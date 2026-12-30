@@ -142,6 +142,7 @@ fn kill_and_wait() -> io::Result<()> {
 fn waitid_children() -> io::Result<()> {
     let exited = Command::new(COMMAND).arg("return").spawn()?;
     let exited_pid = exited.id();
+    let uid = unsafe { libc::getuid() };
     let mut peek: libc::siginfo_t = unsafe { core::mem::zeroed() };
     assert_eq!(
         unsafe { libc::waitid(libc::P_PID, exited_pid, &mut peek, libc::WEXITED | libc::WNOWAIT) },
@@ -150,7 +151,7 @@ fn waitid_children() -> io::Result<()> {
     assert_eq!(peek.si_signo, libc::SIGCHLD);
     assert_eq!(peek.si_code, libc::CLD_EXITED);
     assert_eq!(unsafe { peek.si_pid() }, exited_pid as libc::pid_t);
-    assert_eq!(unsafe { peek.si_uid() }, 0);
+    assert_eq!(unsafe { peek.si_uid() }, uid);
     assert_eq!(unsafe { peek.si_status() }, STATUS);
 
     let mut reaped: libc::siginfo_t = unsafe { core::mem::zeroed() };
@@ -160,6 +161,7 @@ fn waitid_children() -> io::Result<()> {
     );
     assert_eq!(reaped.si_code, libc::CLD_EXITED);
     assert_eq!(unsafe { reaped.si_pid() }, exited_pid as libc::pid_t);
+    assert_eq!(unsafe { reaped.si_uid() }, uid);
     assert_eq!(unsafe { reaped.si_status() }, STATUS);
     no_children();
 
