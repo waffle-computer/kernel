@@ -44,8 +44,9 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async disk() {
     return system!.diskNumbers()
   },
-  async workers() {
-    return system!.remotes.size
+  /** Those for programs that are there now. Numbers can be missing in between, because a Worker that rests for long ends. */
+  async workerNumbers() {
+    return Array.from(system!.remotes.keys()).filter((number) => number !== LANES)
   },
   /** How long each Worker took that was started because one was missing. */
   async added() {

@@ -7,6 +7,7 @@ import type { RustCore } from "../../../kernel/core/core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { L, RINGS, Y } from "../../../kernel/tables/terminal.ts"
 import { BLOCK_BYTES, G, T } from "../../../kernel/tables/layout.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { auditFiles } from "../audit/files.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { terminalWord } from "../audit/terminal-rows.ts"
@@ -96,11 +97,37 @@ function leftAt(stop: number, live: Tables, all: Scene, act: (world: World) => v
   }
   return relic
 }
-/** Ends a Worker at each step of `act`, lets the page bury it, and asks `judge`. The last time it isn't ended before `act` is over. */
+/** What `look` sees before each step of `act` and after the last one, when nobody ends the Worker. Then everything is as it was before. */
+function seenAtEachStep<Seen>(
+  all: Scene,
+  act: (world: World) => void,
+  look: () => Seen,
+): readonly Seen[] {
+  const { memory, at } = all.page
+  const live = tablesOf(all.lost.world)
+  const [before, ringsBefore] = [copyOf(live), all.rings.slice()]
+  const seen: Seen[] = []
+  let hasBegun = false
+  const step = (): void => {
+    if (hasBegun) seen.push(look())
+  }
+  const world = newWorker(memory, at, WORKER, [], step)
+  hasBegun = true
+  act(world)
+  seen.push(look())
+  restore(live, before)
+  all.rings.set(ringsBefore)
+  return seen
+}
+/**
+ * Ends a Worker at each step of `act`, lets the page bury it, and asks `judge`. `find` sees the tables before that, as the Worker has
+ * left them. The last time it isn't ended before `act` is over.
+ */
 async function endAtEachStep(
   all: Scene,
   act: (world: World) => void,
-  judge: () => void,
+  judge: (stop: number) => void,
+  find: (stop: number) => void = () => {},
 ): Promise<number> {
   const live = tablesOf(all.lost.world)
   const before = copyOf(live)
@@ -112,13 +139,29 @@ async function endAtEachStep(
     const relic = leftAt(stop, live, all, act)
     // An exception would tidy up, and a Worker that has ended doesn't.
     if (relic) copyInto(live, relic)
+    find(stop)
     await undertaker.find({ number: WORKER, gone: Promise.resolve() })
-    judge()
+    judge(stop)
     expect(all.audit()).toEqual([])
     if (!relic) return stop
   }
 }
 
+/** What a write has done so far, from where the output ended before. */
+interface Output {
+  /** How many words it would put back. */
+  readonly undo: number
+  readonly written: number
+  readonly shown: number
+}
+/**
+ * How much of the output counts at each step of a write that nobody ends. It writes down what was there before each change, and what is
+ * there when that list is empty stays.
+ */
+function countingIn(whole: readonly Output[]): readonly number[] {
+  let count = 0
+  return whole.map(({ undo, written }) => (count = undo === 0 ? written : count))
+}
 withSteps.each([
   ["some of the room", SHORT],
   ["all of the room", FULL],
@@ -127,23 +170,38 @@ withSteps.each([
   async (_size, printed) => {
     const all = scene()
     const { page, lost, rule, seen, expectAllRoom } = all
-    const start = rule(L.OutHead)
+    const start = [rule(L.OutHead), rule(L.Shown)] as const
     const told = page.words[G.ScreenWake]!
-    const counted = new Set<number>()
+    const print = ({ by }: World): void =>
+      expect(by.write(lost.task, lost.fd, encode(printed))).toBe(printed.length)
+    const output = (): Output => ({
+      undo: tablesOf(lost.world).store[Head.UNDO]!,
+      written: rule(L.OutHead) - start[0],
+      shown: rule(L.Shown) - start[1],
+    })
+    const whole = seenAtEachStep(all, print, output)
+    const counts = countingIn(whole)
+    // The parts of which the output is made, and those of them after which the Worker has ended before anybody could see them.
+    const parts = new Set(counts.filter((count) => count > 0))
+    const unseen = new Set<number>()
     const steps = await endAtEachStep(
       all,
-      ({ by }) => expect(by.write(lost.task, lost.fd, encode(printed))).toBe(printed.length),
-      () => {
-        const count = rule(L.OutHead) - start
-        counted.add(count)
+      print,
+      (stop) => {
+        const count = counts[stop]!
         if (count > 0) expect(page.words[G.ScreenWake]).not.toBe(told)
         expect(seen()).toBe(printed.slice(0, count))
         expectAllRoom()
       },
+      (stop) => {
+        const left = output()
+        expect({ stop, ...left }).toEqual({ stop, ...whole[stop]! })
+        if (left.undo === 0 && left.shown < counts[stop]!) unseen.add(counts[stop]!)
+      },
     )
-    expect(steps).toBeGreaterThan(0)
-    expect(counted).toContain(0)
-    expect(counted).toContain(printed.length)
+    expect(steps).toBe(whole.length - 1)
+    expect([counts[0], counts.at(-1)]).toEqual([0, printed.length])
+    expect(unseen).toEqual(parts)
   },
   ALL_STEPS_HANG_MS,
 )
