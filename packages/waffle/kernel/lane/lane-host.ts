@@ -131,7 +131,7 @@ class Runner {
   busy = false
   /** It has said whether it can run its program, so the message that starts it has arrived. */
   began = false
-  /** Its wait is over, and its call has neither been answered nor begun to wait again. */
+  /** Its call goes on here, now or in microtasks: it has neither been answered nor begun to wait. */
   moving = false
   /** The calls that wait for the program's signal handlers, the innermost last. */
   readonly handling: Handling[] = []
@@ -448,6 +448,11 @@ export class LaneHost extends Host {
     for (const slot of this.wokenHere) this.woken(slot)
     this.wokenHere.length = 0
     if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
+      // `look` leaves out a program in the middle of a call. When that call ends after it, nobody looks again.
+      while (this.isMoving) {
+        found = true
+        await undefined
+      }
       this.isOwnWake = false
       this.seenWake = this.kernel.workerWake
       found = this.look() || found
@@ -460,8 +465,7 @@ export class LaneHost extends Host {
       if (deadlineOf(p) <= now) this.woken(p.slot)
     // One that computes makes no call in which it would hear its alarm.
     for (const runner of this.runners) if (runner.due <= now) this.hear(runner, now)
-    // The calls whose waits are over go on in microtasks.
-    while (this.runners.some(({ moving }) => moving)) {
+    while (this.isMoving) {
       found = true
       await undefined
     }
@@ -469,6 +473,10 @@ export class LaneHost extends Host {
     found = this.place() || found || this.isOwnWake || this.wokenHere.length > 0
     if (found) this.napMs = FIRST_NAP_MS
     return found
+  }
+  /** Microtasks bring each of these calls to its next wait or its answer. */
+  private get isMoving(): boolean {
+    return this.runners.some(({ moving }) => moving)
   }
   private isRung(rings: number): boolean {
     for (let i = 0; i < this.spins; i++) {
@@ -578,6 +586,7 @@ export class LaneHost extends Host {
   private answer(runner: Runner): void {
     const p = runner.task!
     runner.busy = true
+    runner.moving = true
     if (!runner.began && !this.begins(runner, p)) return this.refused(runner, p)
     if (this.mayGoOn(runner, p)) return this.perform(runner)
     this.holdBack(runner, p).catch((error: unknown) => this.leave(runner, error))
@@ -635,7 +644,6 @@ export class LaneHost extends Host {
   }
   /** The call that waits for the innermost handler is over. It says so in a microtask, and then the program's new call is made. */
   private dropCall(runner: Runner): void {
-    runner.moving = true
     runner.handling.pop()!.jumped()
   }
   private rejected(runner: Runner, error: unknown): void {
@@ -705,7 +713,6 @@ export class LaneHost extends Host {
   private handled(runner: Runner, flags: number): void {
     const call = runner.handling.pop()
     if (!call) return this.leave(runner, new Error("no handler ran"))
-    runner.moving = true
     call.returned(flags)
   }
   private ended(runner: Runner): void {

@@ -30,6 +30,7 @@ export const SUSPEND = indexOf("sigsuspend")
 export const EXIT = indexOf("proc_exit")
 /** What a handler does first: it takes the signal, or that would still be there afterwards. */
 export const CLAIM = indexOf("claim_signal")
+export const READ = indexOf("fd_read")
 /** Has nothing to do with signals, so it doesn't ask by itself whether its program is stopped. */
 export const GROUP = indexOf("getpgid")
 
@@ -48,10 +49,15 @@ export interface Programs extends Lanes {
   assign(runner: number, isFirst?: boolean): Promise<Program>
   /** The same, and its adapter works. */
   begin(runner: number, isFirst?: boolean): Promise<Program>
-  /** The Worker takes a turn, which ends when it hears of a lost Worker. It looks at no lane before that. */
+  /** The Worker takes a turn, which ends when it hears of a lost Worker or with `endTurn`. It looks at no lane before that. */
   holdTurn(): Promise<void>
+  endTurn(): void
   /** Does this while the Worker, which has a held turn, wakes the next call. It hears of the lost Worker after `lose`. */
   whileItWakes(lose: () => void, act: () => unknown): Promise<void>
+  /** Does this once the Worker has seen the call that comes with `ask`, before it makes it. It has a held turn, too. */
+  beforeCall(ask: () => void, act: () => unknown): Promise<void>
+  /** Does this once the Worker has made that call, before the program can have its answer. */
+  beforeAnswer(ask: () => void, act: () => unknown): Promise<void>
 }
 /** What else the page does. */
 export interface ProgramsOptions extends Pick<LanesOptions, "spins" | "between"> {
@@ -89,19 +95,30 @@ export async function openPrograms(options: ProgramsOptions = {}): Promise<Progr
     const isHeld = await comes(() => Atomics.load(hold, 0) === (Hold.Held as number))
     if (!isHeld) throw new Error("the Worker takes no turn")
   }
-  const whileItWakes = async (lose: () => void, act: () => unknown): Promise<void> => {
-    Atomics.store(hold, 0, Hold.WakeWanted)
-    lose()
-    const isHeld = await comes(() => Atomics.load(hold, 0) === (Hold.WakeHeld as number))
-    try {
-      if (!isHeld) throw new Error("the Worker wakes no call")
-      await act()
-    } finally {
-      Atomics.store(hold, 0, Hold.No)
-      Atomics.notify(hold, 0)
+  const whileHeld =
+    (wanted: Hold, held: Hold) =>
+    async (start: () => void, act: () => unknown): Promise<void> => {
+      Atomics.store(hold, 0, wanted)
+      start()
+      const isHeld = await comes(() => Atomics.load(hold, 0) === (held as number))
+      try {
+        if (!isHeld) throw new Error("the Worker comes to no call")
+        await act()
+      } finally {
+        Atomics.store(hold, 0, Hold.No)
+        Atomics.notify(hold, 0)
+      }
     }
-  }
-  return { ...page, runners, told, assign, begin, holdTurn, whileItWakes }
+  const whileItWakes = whileHeld(Hold.WakeWanted, Hold.WakeHeld)
+  const endTurn = (): void => told.send({ turnEnds: true })
+  const beforeCall: Programs["beforeCall"] = (ask, act) =>
+    whileItWakes(() => {
+      ask()
+      endTurn()
+    }, act)
+  const beforeAnswer = whileHeld(Hold.AnswerWanted, Hold.AnswerHeld)
+  const holds = { holdTurn, endTurn, whileItWakes, beforeCall, beforeAnswer }
+  return { ...page, ...holds, runners, told, assign, begin }
 }
 
 export class Program {
@@ -109,13 +126,15 @@ export class Program {
   depth = 0
   private readonly words: Int32Array
   readonly bell: Int32Array
+  readonly window: DataView
   constructor(
     readonly runner: number,
     readonly pid: number,
-    { control, bell }: LaneBuffers,
+    { control, bell, window }: LaneBuffers,
   ) {
     this.words = new Int32Array(control)
     this.bell = new Int32Array(bell)
+    this.window = new DataView(window)
   }
   ask(index: number, ...args: readonly number[]): void {
     const { words } = this
