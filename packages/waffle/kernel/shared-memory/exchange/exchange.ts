@@ -12,6 +12,11 @@ import {
 
 const bit = (yes: boolean): 0 | 1 => (yes ? 1 : 0)
 const FILE_NOTE = BigUint64Array.BYTES_PER_ELEMENT
+/**
+ * For an atomic's own vector, whatever was found with Busy. A sibling that goes in before the atomic raises Brings sees no news.
+ * So it doesn't wait, and can store beside the word while the vector is merged.
+ */
+const HAS_COMPANY = 0
 
 /** Borrowed with Busy held. Only the kernel can increment the part's Brings. */
 export interface HeldPart {
@@ -91,7 +96,7 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
     const from = offset - (offset % VECTOR)
     const stage = room + StoreNotes.staged
     home.read(from, stage, VECTOR)
-    if (loops.merge(map.copy + from, map.twin + from, stage, VECTOR, bit(map.alone))) {
+    if (loops.merge(map.copy + from, map.twin + from, stage, VECTOR, HAS_COMPANY)) {
       // A load can still have picked up a store next to it from a sibling.
       if (!op.canStore) publish(piece)
       home.write(from, stage, VECTOR)

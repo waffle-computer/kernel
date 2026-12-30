@@ -15,7 +15,11 @@ import type { NotedProgram } from "../../../../kernel/shared-memory/exchange/con
 import type { FileAtomic, HeldPart } from "../../../../kernel/shared-memory/exchange/exchange.ts"
 import type { Mapping } from "../../../../kernel/shared-memory/exchange/thread.ts"
 import { PageProgress, PageTransfer } from "../../../../kernel/shared-memory/pages/transfer.ts"
-import type { ExchangeBinding, MapReference } from "../../../../kernel/shared-memory/turns/part.ts"
+import type {
+  ExchangeBinding,
+  MapReference,
+  ThreadOptions,
+} from "../../../../kernel/shared-memory/turns/part.ts"
 import type { Steps, Wait } from "../../../../kernel/shared-memory/turns/steps.ts"
 import { ThreadTurns, threadsIn } from "../../../../kernel/shared-memory/turns/thread.ts"
 import { Job, M, MEMORY_BASE, P, PAGE_OWNER, RustCore, type Task } from "../../core.ts"
@@ -317,6 +321,8 @@ export class Program {
 interface More {
   readonly room?: number
   readonly hasNotes?: boolean
+  /** Puts something of a test between the thread and what it is given. */
+  readonly change?: (given: ThreadOptions, thread: Thread) => ThreadOptions
 }
 
 /** The real exchange, which also keeps what it was told about the other threads. */
@@ -344,14 +350,14 @@ export class Thread {
     readonly of: Program,
     world: World,
     readonly slot: number,
-    { room = 0, hasNotes = true }: More,
+    { room = 0, hasNotes = true, change = (given) => given }: More,
   ) {
     const { system, guest, memory } = of
     const core = coreOf(world)
     this.core = core
     this.caller = core.caller(slot)
     this.hasNotes = hasNotes
-    this.turns = new ThreadTurns({
+    const given: ThreadOptions = {
       core,
       caller: this.caller,
       guest,
@@ -365,7 +371,8 @@ export class Thread {
       },
       hold: (part, buffer, brings) => system.hold(this, part, buffer, brings),
       inside: threadsIn(system.words, memory),
-    })
+    }
+    this.turns = new ThreadTurns(change(given, this))
   }
 
   get turn(): number {
