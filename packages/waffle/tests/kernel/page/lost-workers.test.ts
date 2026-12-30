@@ -3,8 +3,13 @@ import { createHost } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Making } from "../../../kernel/core/making.ts"
 import { makeLane } from "../../../kernel/lane/layout.ts"
+import { fillWaiting } from "../../../kernel/late/filled.ts"
+import { workerOn } from "./beside.ts"
 import { OtherBuild, OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
+import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { HOME, LANES, P, ProcState } from "../core.ts"
 import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
@@ -393,9 +398,11 @@ test.each([
 const LATE = { bytes: new Uint8Array([1]), source: new Int32Array(8).fill(1) }
 const WITH_LATE: SystemOptions = { supplier: { contents: async () => LATE.bytes } }
 /** Somebody wants a file whose contents have just come. */
-async function bringLate(signal = new AbortController().signal): Promise<number> {
+async function bringLate(
+  signal = new AbortController().signal,
+  beside = besideOf(system),
+): Promise<number> {
   const { bytes, source } = LATE
-  const beside = besideOf(system)
   beside.make([{ kind: Making.LATER, path: "/late", mode: 0o644, size: bytes.length, source }])
   return system.pending.bringContents(beside.world.rowOf("/late"), source, signal)
 }
@@ -450,4 +457,199 @@ test("contents that nobody wants any more wait for no Worker", async () => {
   } finally {
     losses.end()
   }
+})
+
+test("a file for a replacement Worker waits for welcome and reaches it once", async () => {
+  await boot({ ...FEWEST, ...WITH_LATE })
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    await losses.pause()
+    const next = workers.at(-1)!
+    const sent = spyOn(next, "postMessage")
+    const calls = spyOn(system, "call")
+    const beside = besideOf(system)
+    const brought = bringLate(undefined, beside).catch((error: unknown) => error)
+    await until(() => calls.mock.calls.length > 0)
+    expect(next.asked).toEqual([])
+    const world = workerOn(system.memory, system.at, HOME, [])
+    world.kernel.begin()
+    await losses.ready()
+    await until(() => next.asked.length > 0)
+    const { id, op } = next.asked[0]!
+    const row = beside.world.rowOf("/late")
+    const { source, bytes } = LATE
+    expect(op).toBe("fillPending")
+    expect(sent.mock.calls).toEqual([[{ id, op, args: [row, source, bytes] }]])
+    const value = await fillWaiting(world.kernel, world.files, row, source, bytes)
+    next.onmessage!({ data: { id, value } })
+    expect(await brought).toBe(0)
+    expect(beside.root.read("/late")).toEqual(bytes)
+    expect(next.asked).toHaveLength(1)
+  } finally {
+    losses.end()
+  }
+})
+
+test("a file cancelled while waiting for welcome is never posted", async () => {
+  await boot({ ...FEWEST, ...WITH_LATE })
+  const losses = new Losses(HOME)
+  const wish = new AbortController()
+  try {
+    await losses.lose()
+    await losses.pause()
+    const calls = spyOn(system, "call")
+    const brought = bringLate(wish.signal).catch((error: unknown) => error)
+    await until(() => calls.mock.calls.length > 0)
+    const reason = new Error("no longer needed")
+    wish.abort(reason)
+    await losses.ready()
+    await Bun.sleep(0)
+    expect(workers.at(-1)!.asked).toEqual([])
+    expect(await brought).toBe(reason)
+  } finally {
+    losses.end()
+  }
+})
+
+test("a call waiting for welcome cannot follow a reused Worker number", async () => {
+  await boot(FEWEST)
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    await losses.pause()
+    const second = workers.at(-1)!
+    const remote = system.remotes.get(HOME)!
+    // End it after welcome, before the waiting call can use it.
+    const ending = remote.ready.then(() => system.kill(HOME))
+    const call = answered()
+    second.onmessage!(READY)
+    await ending
+    expect(remote.works).toBe(true)
+    const starting = system.start(HOME)
+    await ready(3)
+    await starting
+    expect(await call).toBe("Worker 0 was ended")
+    expect(second.asked).toEqual([])
+    expect(workers.at(-1)!.asked).toEqual([])
+  } finally {
+    losses.end()
+  }
+})
+
+test("a shutdown ends a call still waiting for welcome without sending it", async () => {
+  await boot(FEWEST)
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    await losses.pause()
+    const call = answered()
+    await system.stop()
+    expect(await call).toBe("this system was given up")
+    expect(workers.at(-1)!.asked).toEqual([])
+  } finally {
+    losses.end()
+  }
+})
+
+test("a throwing send leaves only the other call keeping an idle Worker alive", async () => {
+  let turns = 0
+  await boot({ restMs: 0, supplier: { look: () => turns++ } })
+  const look = async (): Promise<void> => {
+    const before = turns
+    system.kernel.demandWorker()
+    await until(() => turns > before)
+  }
+  const second = workers[SECOND]!
+  const ask = () => system.call("compileAhead", ["/bin/tool"], undefined, SECOND)
+  const first = ask()
+  const error = new RangeError("no memory for the message")
+  spyOn(second, "postMessage").mockImplementationOnce(() => {
+    throw error
+  })
+  await expect(ask()).rejects.toBe(error)
+  workerOf(system, SECOND).begin()
+  await look()
+  await look()
+  expect(second.isEnded).toBe(false)
+  second.onmessage!({ data: { id: second.asked[0]!.id, value: "done" } })
+  expect(await first).toBe("done")
+  await look()
+  await look()
+  expect(system.remotes.has(SECOND)).toBe(false)
+})
+
+/** Count release checks by the name sent to each generation. Only the browser can tell when the last holder is gone. */
+async function countedStart() {
+  const locks = new PlayedLocks()
+  const requests = spyOn(locks, "request")
+  const platform = defaultSharedMemoryPlatform
+  const ledger = new SharedMemoryLedger(platform)
+  const counted = new CountedMemory(ledger.openRuntime(platform))
+  await boot({ locks, counted, warm: 1 })
+  const checks = (name: string): number =>
+    requests.mock.calls.filter(([asked, options]) => asked === name && options.mode === "shared")
+      .length
+  const used = (): number => ledger.snapshot().reservedBytes
+  expect(used()).toBeGreaterThan(0)
+  return { checks, locks, used }
+}
+
+test("a failed setup that was never sent needs no release check", async () => {
+  const { checks, used } = await countedStart()
+  const error = new RangeError("no room for setup")
+  let name = ""
+  const send = spyOn(PlayedWorker.prototype, "postMessage").mockImplementationOnce(() => {
+    name = system.remotes.get(SECOND)!.lockName
+    throw error
+  })
+  try {
+    await expect(system.start(SECOND)).rejects.toBe(error)
+  } finally {
+    send.mockRestore()
+  }
+  expect(name).not.toBe("")
+  await system.stop()
+  await until(() => used() === 0)
+  expect(checks(name)).toBe(0)
+})
+
+test("failed replacements release their lock names before recovery, once per start", async () => {
+  const { checks, used } = await countedStart()
+  const names: string[] = []
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const starting = system.start(SECOND)
+    names.push(system.remotes.get(SECOND)!.lockName)
+    workers.at(-1)!.onerror!({ message: "no script" })
+    await expect(starting).rejects.toThrow("no script")
+  }
+  const recovery = system.start(SECOND)
+  await ready(workers.length)
+  await recovery
+  expect(new Set(names).size).toBe(names.length)
+  expect(names.map(checks)).toEqual([1, 1, 1])
+  await system.stop()
+  await until(() => used() === 0)
+  expect(names.map(checks)).toEqual([1, 1, 1])
+})
+
+test("a failed replacement that still holds its lock keeps the memory charged", async () => {
+  const { checks, locks, used } = await countedStart()
+  const starting = system.start(SECOND)
+  const name = system.remotes.get(SECOND)!.lockName
+  const worker = workers.at(-1)!
+  await until(() => locks.held.has(name))
+  // Termination was requested. The browser has not finished it yet.
+  spyOn(worker, "terminate").mockImplementationOnce(() => {})
+  try {
+    worker.onerror!({ message: "failed after setup" })
+    await expect(starting).rejects.toThrow("failed after setup")
+    expect(checks(name)).toBe(1)
+    await system.stop()
+    await Bun.sleep(0)
+    expect(used()).toBeGreaterThan(0)
+  } finally {
+    worker.vanish()
+  }
+  await until(() => used() === 0)
 })

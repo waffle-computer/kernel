@@ -39,7 +39,12 @@ export class CannotBring extends Error {
 const errnoOf = (error: unknown): number =>
   error instanceof CannotBring && error.errno !== Errno.AGAIN ? -error.errno : -Errno.IO
 /** Writes contents into a pending file, in some Worker. 0 or -errno. It throws when that Worker ended meanwhile. */
-export type Fill = (ino: number, source: Int32Array, bytes: Uint8Array) => Promise<number>
+export type Fill = (
+  ino: number,
+  source: Int32Array,
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+) => Promise<number>
 
 /** The page's own files, with the calls in Rust when the system has that core. */
 export interface LateFiles extends Files {
@@ -196,7 +201,7 @@ export class Pending {
   ): Promise<number> {
     for (let tries = 1; ; tries++) {
       try {
-        return await this.fill(ino, source, bytes)
+        return await this.fill(ino, source, bytes, signal)
       } catch (error) {
         if (tries === FILL_TRIES || signal.aborted || this.isStopped) throw error
         await new Promise((resolve) => setTimeout(resolve, NEXT_TRY_MS))
