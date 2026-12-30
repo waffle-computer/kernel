@@ -567,6 +567,8 @@ async function abandoned(
   if (options.volume) await until(() => isLetGo(w))
   setFileState(w, FileState.CLOSED)
   await stopping
+  // Whoever waits for this goes on too.
+  await left.diskLost
   return new WeakRef(left)
 }
 async function killSecond(left: System): Promise<void> {

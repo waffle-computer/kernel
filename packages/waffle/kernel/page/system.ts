@@ -293,9 +293,9 @@ export class System {
   readonly files: PageFiles
   readonly buffers: PageBuffers | undefined
   readonly remotes = new Map<number, Remote>()
-  /** Settled when the disk Worker is gone, however it ended. */
+  /** Settled when the disk Worker is gone, however it ended, or when the system is over. */
   private diskGone: Promise<void> | undefined
-  /** Settled when everybody has been told of that. */
+  /** Settled when everybody has been told of that, or when nobody will be. */
   diskLost: Promise<void> | undefined
   /** Why the volume was lost, if it was. */
   loss: OwnerLoss | undefined
@@ -560,7 +560,7 @@ export class System {
     const { w } = this.files
     return watchSite(w, this.watchEnd.signal, undefined, () => own?.endCleared(w), own?.sign)
   }
-  /** Resolves when the disk Worker has ended, or has said that it does nothing any more. */
+  /** Resolves when the disk Worker has ended, or has said that it does nothing any more. Also when this system is over. */
   private whenGone(own: OwnDisk | undefined): Promise<void> {
     const wait = this.holders.whenGone(lifeLock(this.pageLock.name))
     const isReleased = whileNeeded(wait, this.ended.signal, this.watchEnd.signal)
@@ -1305,9 +1305,9 @@ function holdersOf(
   return holders
 }
 /**
- * What the system hears of its disk's lock. A refused answer is no end. Once the system is over nobody is told of it either, and
- * `endMemory` asks once more. After the last save, at `over`, nobody needs any answer. The browser may never give one, and must not keep
- * the system for it.
+ * What the system hears of its disk's lock. A refused answer is no end, but once the system stops nobody is told of it either. After the
+ * last save, at `over`, nobody needs an answer that the browser may never give, so whoever waits goes on. That is no proof: `endMemory`
+ * has its own wait.
  */
 async function whileNeeded(
   gone: Promise<void>,
@@ -1318,7 +1318,8 @@ async function whileNeeded(
     await unlessAborted(gone, over)
   } catch (error) {
     if (!ended.aborted) throw error
-    await new Promise<never>(() => {})
+    const never = new Promise<never>(() => {})
+    await unlessAborted(never, over).catch(() => {})
   }
 }
 interface OpenFiles {
