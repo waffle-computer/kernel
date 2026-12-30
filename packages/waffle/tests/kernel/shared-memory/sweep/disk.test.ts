@@ -3,11 +3,12 @@ import { DiskSweep } from "../../../../kernel/shared-memory/sweep/disk.ts"
 import type { MappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
 import { mappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
 import { pause, type Steps } from "../../../../kernel/shared-memory/sweep/steps.ts"
+import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { DISK_OWNER, Head } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
-import { PAGE, PartState, PIECE, type Scene, STORE_PAGE, until } from "./fixture.ts"
-import { PATH, Stored } from "./stored.ts"
+import { type Mapping, PAGE, PartState, PIECE, type Scene, STORE_PAGE, until } from "./fixture.ts"
+import { OTHER, PATH, Stored } from "./stored.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
@@ -18,6 +19,8 @@ const NO_WAIT_MS = 1
 /** The page looks again after 250 ms. Whoever goes round in circles gets round many times in this time. */
 const SOME_LOOKS_MS = 100
 const FEW = 5
+/** The same for looks at parts that somebody holds, of which there is one every 10 ms. */
+const FEW_LOOKS = 100
 let scene: Scene
 afterEach(() => scene?.end())
 function storedVolume(): Stored {
@@ -263,3 +266,84 @@ inRust(
     expect([scene.read(fd, 4), scene.read(fd, 5)]).toEqual([94, 96])
   },
 )
+
+/** Each file has a byte that only its buffer has. */
+async function severalFiles(stored: Stored, paths: readonly string[]): Promise<Mapping[]> {
+  const files: Mapping[] = []
+  for (const path of paths) {
+    const mapping = await scene.map(await stored.cold(PAGE, path))
+    scene.write(mapping.part, 7, 100 + mapping.part)
+    files.push(mapping)
+  }
+  return files
+}
+
+inRust("parts that are held wait together, and not the one behind them", async () => {
+  let looks = 0
+  const stored = new Stored({
+    homes: (own) => ({
+      get(part) {
+        looks++
+        return own.get(part)
+      },
+      request: (part) => own.request(part),
+      leaving: (part) => own.leaving(part),
+    }),
+  })
+  scene = stored.scene
+  const [first, second, last] = await severalFiles(stored, [PATH, OTHER, "/open/last"])
+  const held = [first!.part, second!.part]
+  for (const part of held) scene.busy(part, Busy.Take)
+  const { want } = stored
+  expect(await stored.sweep.save(want, SOME_LOOKS_MS)).toBeUndefined()
+  expect(looks).toBeLessThan(FEW_LOOKS)
+  const { part } = last!
+  expect(held.concat(part).map((id) => scene.isDirty(id))).toEqual([true, true, false])
+  scene.busy(second!.part, Busy.Release)
+  await until("the second one is saved", () => {
+    expect(stored.sweep.saveNow(want + 1)).toBeUndefined()
+    return !scene.isDirty(second!.part)
+  })
+  scene.busy(first!.part, Busy.Release)
+  expect(await stored.sweep.save(want + 1)).toEqual({ want, errno: 0 })
+  expect(stored.sweep.isDirty).toBe(false)
+})
+
+inRust("an unmapped file that is held doesn't keep the others in memory", async () => {
+  const stored = storedVolume()
+  const [first, second] = await severalFiles(stored, [PATH, OTHER])
+  scene.unmap(first!)
+  scene.unmap(second!)
+  scene.busy(first!.part, Busy.Take)
+  await stored.sweep.sweep(SOME_LOOKS_MS)
+  expect(scene.state(first!.part)).toBe(PartState.Full)
+  expect(scene.state(second!.part)).not.toBe(PartState.Full)
+  scene.busy(first!.part, Busy.Release)
+  await stored.sweep.sweep(Infinity)
+  await scene.isBack()
+  expect(await stored.commit()).toBe(0)
+  expect([stored.saved(7), stored.savedIn(OTHER)(7)]).toEqual([
+    100 + first!.part,
+    100 + second!.part,
+  ])
+})
+
+inRust("a save that isn't through has all of the next file in the same row", async () => {
+  const stored = storedVolume()
+  const mapping = await scene.map(await stored.cold(LARGE), LARGE)
+  stored.writeAll(mapping, 91)
+  stored.evict()
+  expect(stored.sweep.saveNow(stored.want)).toBeUndefined()
+  scene.unmap(mapping)
+  await stored.sweep.sweep(Infinity)
+  await scene.isBack()
+  // Only the disk's own save, so that the one of the mapped file stays as it is.
+  expect(stored.disk.commit()).toBe(0)
+  stored.evict()
+  const next = await scene.map(await stored.cold(LARGE, OTHER), LARGE)
+  expect(next.part).toBe(mapping.part)
+  stored.writeAll(next, 92)
+  expect(await stored.commit()).toBe(0)
+  const [saved, savedNext] = [stored.saved, stored.savedIn(OTHER)]
+  for (let at = 0; at < LARGE; at += PIECE) expect([saved(at), savedNext(at)]).toEqual([91, 92])
+})

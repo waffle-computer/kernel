@@ -3,7 +3,7 @@ import { workerBuffers } from "../delivery/worker.ts"
 import { type Homes, PartKeeper } from "./keeper.ts"
 import { bringFromDisk, type DiskLoader } from "./needs.ts"
 import { PartRows } from "./rows.ts"
-import { type PartWait, pause, Run, type Steps } from "./steps.ts"
+import { PartRuns, type PartWait, pause, Run, type Steps } from "./steps.ts"
 
 /** A part that could not be saved is tried again after this long, unless a program asks for a save before. */
 const RETRY_MS = 5000
@@ -16,6 +16,34 @@ export interface Saved {
   readonly errno: number
 }
 
+/** A save that has begun. It has all that was in the buffers then once each of its first parts is done. */
+class Save {
+  readonly runs: PartRuns
+  private readonly first: Set<number>
+  private errno: number = Answer.DONE
+
+  constructor(
+    private readonly want: number,
+    parts: readonly number[],
+    begin: (part: number) => Run<number>,
+    note: (part: number, errno: number) => void,
+  ) {
+    this.first = new Set(parts)
+    this.runs = new PartRuns(begin, (part, errno) => {
+      note(part, errno)
+      if (this.first.delete(part)) this.errno ||= Math.abs(errno)
+    })
+    this.runs.add(parts)
+  }
+
+  get isThrough(): boolean {
+    return this.first.size === 0
+  }
+  get saved(): Saved | undefined {
+    return this.isThrough ? { want: this.want, errno: this.errno } : undefined
+  }
+}
+
 /**
  * The disk Worker's side of mapped files, for the loop of a volume. All of it happens in the loop's own turn: to make room it writes
  * changed pages, and the loop knows when the file may grow for that.
@@ -26,9 +54,12 @@ export class DiskSweep {
   private readonly retryAt = new Map<number, number>()
   private mayWrite = true
   /** One that isn't through goes on with the next call. From the start again, one of a file larger than the cache would never end. */
-  private saving: Run<Saved> | undefined
+  private saving: Save | undefined
   /** The same for each part that nobody maps any more. */
-  private readonly leaving = new Map<number, Run<number>>()
+  private readonly leaving = new PartRuns(
+    (part) => this.run(this.keeper.retire(part)),
+    (part, errno) => this.note(part, errno),
+  )
 
   constructor(
     core: RustCore,
@@ -68,7 +99,7 @@ export class DiskSweep {
   }
   /** Nobody maps some part of a stored file any more. */
   get hasUnmapped(): boolean {
-    return this.leaving.size > 0 || this.unmapped().length > 0
+    return !this.leaving.isEmpty || this.unmapped().length > 0
   }
 
   /**
@@ -77,69 +108,60 @@ export class DiskSweep {
    * next call goes on with it, and answers with the `want` that it began with.
    */
   async save(want: number, limitMs = Infinity): Promise<Saved | undefined> {
-    const run = this.takeSave(want)
-    return this.keep(run, await run.within(limitMs))
+    const save = this.takeSave(want)
+    await save.runs.within(limitMs, () => save.isThrough)
+    return this.keep(save)
   }
 
   /** The same where the loop may neither wait nor let the file grow. What finds no room goes on after the disk's save. */
   saveNow(want: number): Saved | undefined {
-    const run = this.takeSave(want)
+    const save = this.takeSave(want)
     this.mayWrite = false
     try {
-      return this.keep(run, run.go())
+      save.runs.go()
     } finally {
       this.mayWrite = true
     }
+    return this.keep(save)
   }
 
   /** Until a save that isn't through can go on, for `limitMs` at most. The page's messages arrive meanwhile. */
   async settle(limitMs: number): Promise<void> {
-    await (this.saving?.settle(limitMs) ?? pause(0))
+    await (this.saving?.runs.settle(limitMs) ?? pause(0))
   }
 
   /** Saves and lets go what nobody maps. What takes longer than `limitMs` goes on in the next turn. */
   async sweep(limitMs: number): Promise<void> {
-    const until = performance.now() + limitMs
     const parts = this.unmapped()
     // One that is mapped again or has gone would only keep its buffer in memory.
-    for (const part of this.leaving.keys()) if (!parts.includes(part)) this.leaving.delete(part)
-    for (const part of parts) if (!(await this.retire(part, until))) return
+    this.leaving.keep(parts)
+    this.leaving.add(parts)
+    await this.leaving.within(limitMs, () => this.leaving.isEmpty)
   }
 
-  /** False when the time is over. */
-  private async retire(part: number, until: number): Promise<boolean> {
-    const run = this.leaving.get(part) ?? this.run(this.keeper.retire(part))
-    this.leaving.delete(part)
-    const errno = await run.within(until - performance.now())
-    if (errno === undefined) {
-      this.leaving.set(part, run)
-      return false
-    }
-    this.note(part, errno)
-    return true
-  }
-
-  /** Each part has its own stamp, from this begin or from later. */
-  private *all(want: number): Steps<Saved, PartWait> {
-    let errno: number = Answer.DONE
-    for (const part of this.rows.unsaved()) {
-      const saved = yield* this.keeper.save(part)
-      this.note(part, saved)
-      errno ||= Math.abs(saved)
-    }
-    return { want, errno }
-  }
-  /** Steps that have thrown are over, so nobody may find them again. */
-  private takeSave(want: number): Run<Saved> {
-    const run = this.saving ?? this.run(this.all(want))
+  /**
+   * A part can be held for good, by a Worker that has ended. So a save that waits for one also takes what others got since it began,
+   * but it is through without that. Steps that have thrown are over, so nobody may find them again.
+   */
+  private takeSave(want: number): Save {
+    const save = this.saving ?? this.begin(want)
     this.saving = undefined
-    return run
+    save.runs.add(this.rows.unsaved().filter((part) => this.isInTurn(part)))
+    return save
   }
-  private keep(run: Run<Saved>, saved: Saved | undefined): Saved | undefined {
-    if (!saved) this.saving = run
-    return saved
+  private begin(want: number): Save {
+    return new Save(
+      want,
+      this.rows.unsaved(),
+      (part) => this.run(this.keeper.save(part)),
+      (part, errno) => this.note(part, errno),
+    )
   }
-  private run<T>(steps: Steps<T, PartWait>): Run<T> {
+  private keep(save: Save): Saved | undefined {
+    if (!save.isThrough) this.saving = save
+    return save.saved
+  }
+  private run(steps: Steps<number, PartWait>): Run<number> {
     return new Run(steps, (part) => this.homes.request(part))
   }
 

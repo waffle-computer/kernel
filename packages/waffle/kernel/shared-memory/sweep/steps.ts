@@ -59,21 +59,66 @@ export class Run<T> {
     return undefined
   }
 
-  /** The same with its waits, as far as it comes in that time. */
-  async within(limitMs: number): Promise<T | undefined> {
+  /** Until it can go on. In any case messages have a turn. */
+  settle(): Promise<void> {
+    return this.waits ?? pause(0)
+  }
+}
+
+/** Steps for many parts, each on its own. One that waits lets the next ones have their turn. */
+export class PartRuns {
+  private readonly runs = new Map<number, Run<number>>()
+  constructor(
+    private readonly begin: (part: number) => Run<number>,
+    private readonly over: (part: number, errno: number) => void,
+  ) {}
+
+  get isEmpty(): boolean {
+    return this.runs.size === 0
+  }
+  /** One that has begun goes on. */
+  add(parts: readonly number[]): void {
+    for (const part of parts) if (!this.runs.has(part)) this.runs.set(part, this.begin(part))
+  }
+  /** Drops all others. */
+  keep(parts: readonly number[]): void {
+    for (const part of this.runs.keys()) if (!parts.includes(part)) this.runs.delete(part)
+  }
+
+  /** Each as far as it comes without a wait. */
+  go(): void {
+    for (const [part, run] of this.runs) {
+      const errno = this.step(part, run)
+      if (errno === undefined) continue
+      this.runs.delete(part)
+      this.over(part, errno)
+    }
+  }
+  /** Steps that have thrown are over, so nobody may find them again. */
+  private step(part: number, run: Run<number>): number | undefined {
+    try {
+      return run.go()
+    } catch (error) {
+      this.runs.delete(part)
+      throw error
+    }
+  }
+
+  /** The same with their waits, until it is enough or for so long. */
+  async within(limitMs: number, isEnough: () => boolean): Promise<void> {
     const until = performance.now() + limitMs
     for (;;) {
-      const value = this.go()
+      this.go()
       const left = until - performance.now()
-      if (value !== undefined || left <= 0) return value
+      if (isEnough() || left <= 0) return
       await this.settle(left)
     }
   }
 
-  /** Until it can go on, or so long. In any case messages have a turn. */
+  /** Until one of them can go on, or so long. In any case messages have a turn. */
   async settle(limitMs: number): Promise<void> {
-    const waits = this.waits ?? pause(0)
-    await (limitMs === Infinity ? waits : Promise.race([waits, pause(limitMs)]))
+    const waits = Array.from(this.runs.values(), (run) => run.settle())
+    await Promise.race(limitMs === Infinity ? waits : waits.concat(pause(limitMs)))
   }
 }
 

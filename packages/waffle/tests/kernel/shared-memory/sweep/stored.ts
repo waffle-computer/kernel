@@ -11,6 +11,7 @@ import type { MemoryFile } from "../../../store/memory-file.ts"
 import { type Mapping, PIECE, Scene, STORE_PAGE } from "./fixture.ts"
 
 export const PATH = "/open/mapped"
+export const OTHER = "/open/other"
 
 interface Options {
   readonly budget?: number
@@ -66,11 +67,17 @@ export class Stored {
   }
   /** What the next mount finds. */
   get saved(): (at: number) => number {
-    return readerOf(this.volume.file.crashed(() => false))
+    return this.savedIn(PATH)
+  }
+  savedIn(path: string): (at: number) => number {
+    return readerOf(
+      this.volume.file.crashed(() => false),
+      path,
+    )
   }
   /** A file with ones in it, all on the disk and none in memory. */
-  async cold(size: number): Promise<number> {
-    const fd = this.scene.open(PATH)
+  async cold(size: number, path = PATH): Promise<number> {
+    const fd = this.scene.open(path)
     this.scene.resize(fd, size)
     for (let at = 0; at < size; at += PIECE) this.fillPage(fd, at)
     expect(this.disk.commit()).toBe(0)
@@ -96,14 +103,14 @@ export class Stored {
 }
 
 /** A byte of the file, as the next mount of that volume finds it. */
-export function readerOf(file: MemoryFile): (at: number) => number {
+export function readerOf(file: MemoryFile, path = PATH): (at: number) => number {
   const at = layoutOf({ inodes: 4096, dentries: 8192, handles: 32, pages: 1024 })
   const memory = new SharedArrayBuffer(at.bytes)
   const disk = openVolume(memory, at, DISK_OWNER + 1, file)
   const store = new SharedStore(memory, at, 1)
   store.loader = disk.loader
   store.actFor(0, 0)
-  const handle = store.open(ROOT_INO, PATH, OpenFlag.READ, 0)
+  const handle = store.open(ROOT_INO, path, OpenFlag.READ, 0)
   expect(handle).toBeGreaterThanOrEqual(0)
   return (position) => {
     const into = new Uint8Array(1)
