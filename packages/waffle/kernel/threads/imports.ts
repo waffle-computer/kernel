@@ -21,6 +21,8 @@ import type { Task } from "../worker/task/task.ts"
 
 /** The program stops with a trap, as the engine's own instruction would. */
 const TRAP = -1
+const WAIT32 = "iifi"
+const WAIT64 = "iIfi"
 const FOLLOW = 1
 
 type Make = () => WebAssembly.ImportValue
@@ -59,11 +61,11 @@ export function threadImports(
   }
   if (!("fast" in calls)) {
     // With shared memory the bridge replaces both. Waiting on unshared memory traps.
-    const invalid = plain(() => TRAP)
+    const invalid = (): number => TRAP
     return {
       ...host,
-      "runtime_proc.__waffle_wait32": invalid,
-      "runtime_proc.__waffle_wait64": invalid,
+      "runtime_proc.__waffle_wait32": plain(invalid, WAIT32),
+      "runtime_proc.__waffle_wait64": plain(invalid, WAIT64),
     }
   }
   return { ...host, ...otherThreads(seat, guest, calls, placement, plain) }
@@ -149,8 +151,8 @@ function otherThreads(
   }
 
   return {
-    "runtime_proc.__waffle_wait32": waits(4, "iifi", isStill32),
-    "runtime_proc.__waffle_wait64": waits(8, "iIfi", isStill64),
+    "runtime_proc.__waffle_wait32": waits(4, WAIT32, isStill32),
+    "runtime_proc.__waffle_wait64": waits(8, WAIT64, isStill64),
     "runtime_proc.thread_exit": plain(() => calls.retire(seat.proc)),
     "runtime_proc.thread_id": plain(() => calls.threadId(seat.proc)),
     "runtime_proc.thread_id_of": plain((thread: number) =>
