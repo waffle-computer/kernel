@@ -149,6 +149,12 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["proc-links", Core.RUST],
   ["page-bytes", Core.CHECKED],
   ["page-bytes", Core.RUST],
+  ["long-renewals", Core.CHECKED],
+  ["long-renewals", Core.RUST],
+  // Only this build stops before the looks that take no lock.
+  ["found-late", Core.LOADS],
+  ["found-late", Core.CHECKED],
+  ["found-late", Core.RUST],
   ["page-brings", Core.CHECKED],
   ["page-brings", Core.RUST],
   ["page-names", Core.CHECKED],
@@ -183,7 +189,7 @@ async function runScript(run: TestRun): Promise<void> {
 }
 const suite: Suite = {
   about:
-    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules and long writes of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
+    "Borders of the Rust core, calls that wait or are cut off, `poll`, `epoll`, sockets, watched files, those of the page, rules, long writes and renewals of files, `/proc`, volumes, names that the disk has, a second module, and what its build refuses",
   engines: [Engine.Bun],
   kernels: ONLY_NEW,
   parts: Array.from(PARTS.keys()),

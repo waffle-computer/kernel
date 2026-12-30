@@ -682,6 +682,17 @@ pub fn cut_pages(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
     drop_maps(edit, inode, left);
     left
 }
+/// Behind the last page that the map of a file can name, as far as it goes now. Its size says less when it isn't that of these pages.
+#[inline(always)]
+pub fn most_named(row: &Inode) -> u32 {
+    if row.double().get() != Place::Hole {
+        return pages_of(LARGEST);
+    }
+    if row.indirect().get() != Place::Hole {
+        return DIRECT + PAGE_WORDS;
+    }
+    DIRECT
+}
 /// Holes cost next to nothing: a program can make a file of 4 GiB with one call.
 #[inline(never)]
 fn free_down(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
