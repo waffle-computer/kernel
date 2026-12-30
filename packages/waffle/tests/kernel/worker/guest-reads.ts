@@ -490,6 +490,9 @@ const APART = 64
 /** `REGISTERS` in the module beside the program. */
 const IN_REGISTERS = 64
 const LOOKS_AT_LIST = 2
+/** No call here answers with this byte alone. */
+const MARK = 0x5a
+export const isUntouched = (told: Uint8Array): boolean => told.every((byte) => byte === MARK)
 export class Arguments {
   private readonly parts: Part[] = []
   private top = APART
@@ -553,6 +556,15 @@ export class Arguments {
     const at = this.room(name, words.byteLength, Role.INPUT, LOOKS_AT_LIST)
     this.bytes.set(new Uint8Array(words.buffer), at)
     return at
+  }
+  /** Puts the same byte everywhere in these places for an answer, so that what a call leaves there can be told from nothing. */
+  mark(parts: readonly Part[]): void {
+    for (const { role, at, bytes } of parts)
+      if (role === Role.OUTPUT) this.bytes.fill(MARK, at, at + bytes)
+  }
+  /** What is there now. */
+  told({ at, bytes }: Part): Uint8Array {
+    return this.bytes.slice(at, at + bytes)
   }
   /** The first word of an answer. */
   word(at: number): number {
@@ -685,7 +697,9 @@ export class GuestReads {
   private answer(make: () => number): number {
     const { seat } = this
     try {
-      return make() | 0
+      const answer: unknown = make()
+      if (typeof answer !== "number") throw new Error(`a call answers ${String(answer)}`)
+      return answer | 0
     } catch (error) {
       const cause = causeOf(seat, error)
       clearSeat(seat)

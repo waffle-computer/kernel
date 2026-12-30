@@ -5,12 +5,17 @@
  */
 import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { timeOf } from "../../../kernel/abi/clocks.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
+import { processors } from "../../../kernel/abi/processors.ts"
 import { OptionLevel, SocketOption } from "../../../kernel/abi/socket-wire.ts"
 import {
   Clock,
+  EFAULT,
   EINVAL,
+  ENOSYS,
+  KERNEL_RELEASE,
   Resource,
   RIGHT_READ,
   SetTime,
@@ -23,7 +28,7 @@ import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { Kind, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
-import { Access, FD_PREOPEN, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
+import { Access, Errno, FD_PREOPEN, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
@@ -41,6 +46,7 @@ import {
   type Field,
   type Given,
   GuestReads,
+  isUntouched,
   LaneReads,
   type Options,
   type Outcome,
@@ -62,6 +68,12 @@ const [FILE_MODE, DIRECTORY_MODE] = [0o644, 0o755]
 /** `setitimer`'s clock of the wall, and the process for `prlimit` that makes the call. */
 const [REAL_TIMER, ITSELF] = [0, 0]
 const PORT = 8193
+/** What `clock_getres` says. */
+const MILLISECOND_NS = 1_000_000n
+/** A question of `runtime_proc.poll`: whether a child has begun. */
+const [STARTED, ANY_CHILD] = [6, 1]
+/** Bytes that a file has already, beside those that a call here moves. */
+const BEFORE = new Uint8Array(3 * LONG).map((_, i) => i % 251)
 
 /** A program, and what its calls need. */
 class Scene {
@@ -185,22 +197,46 @@ class Scene {
   }
 }
 
+/** What a call leaves in a place for its answer. */
+type Told = (told: DataView, s: Scene) => boolean
 interface Right {
   /** The function of the kernel that does the work, or `host`. */
   readonly by: string
   readonly given: (s: Scene) => Given
   readonly answer?: number
+  /** Of the host, for each place by its name. No export of the module says there that somebody has done the work. */
+  readonly told?: Readonly<Record<string, Told>>
 }
 const as = (by: string, args: (s: Scene) => Args, answer = 0): Right => ({
   by: `kernel.${by}`,
   given: (s) => ({ args: args(s) }),
   answer,
 })
-const ofHost = (args: (s: Scene) => Args, answer = 0): Right => ({
+const ofHost = (args: (s: Scene) => Args, told: Right["told"] = {}, answer = 0): Right => ({
   by: By.HOST,
   given: (s) => ({ args: args(s) }),
   answer,
+  told,
 })
+const isWord =
+  (wanted: (s: Scene) => number): Told =>
+  (told, s) =>
+    told.getUint32(0, true) === wanted(s)
+const nothing: Told = ({ buffer }) => isUntouched(new Uint8Array(buffer))
+/** No time in this file is longer. */
+const MINUTE_NS = 60_000_000_000n
+const isNow: Told = (told) => {
+  const [seen, now] = [told.getBigUint64(0, true), BigInt(Math.ceil(timeOf(Clock.MONOTONIC) * 1e6))]
+  return seen > 0n && seen <= now && seen > now - MINUTE_NS
+}
+/** Bytes by chance can have the mark among them, but never so many in a row. */
+const RUN = 10
+const isRandom: Told = ({ buffer }) =>
+  Array.from({ length: buffer.byteLength / RUN }, (_, i) =>
+    new Uint8Array(buffer).subarray(i * RUN, (i + 1) * RUN),
+  ).every((run) => !isUntouched(run))
+const isRelease: Told = ({ buffer }) =>
+  new TextDecoder().decode(buffer).startsWith(`${KERNEL_RELEASE}\0`)
 /** One read or write with two pieces of `bytes` bytes each. */
 const inPieces = (
   by: string,
@@ -214,7 +250,7 @@ const inPieces = (
       isWrite ? s.args.payload(name, new Uint8Array(bytes).fill(0x61)) : s.args.output(name, bytes),
     ) as [number, number]
     const list = s.args.list("list", [first, bytes], [second, bytes])
-    return { args: [s.file(), list, 2, ...place, s.out()], through: isWrite ? [first, second] : [] }
+    return { args: [s.file(), list, 2, ...place, s.out()], through: [first, second] }
   },
 })
 const path = (s: Scene, text: string, name = "path"): [number, number] => s.args.text(name, text)
@@ -283,11 +319,21 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
   ]),
   [`${WASI}.path_unlink_file`]: as("remove", (s) => [AT_CWD, ...path(s, "/open/b")]),
   [`${WASI}.poll_oneoff`]: as("poll", (s) => [s.ready(), s.out("events", 64), 2, s.out()]),
-  [`${WASI}.clock_res_get`]: ofHost((s) => [Clock.MONOTONIC, s.out("result", 8)]),
-  [`${WASI}.clock_time_get`]: ofHost((s) => [Clock.MONOTONIC, 0n, s.out("result", 8)]),
-  [`${WASI}.random_get`]: ofHost((s) => [s.out("bytes", 100), 100]),
-  [`${WASI}.args_sizes_get`]: ofHost((s) => [s.out("count"), s.out("size")]),
-  [`${WASI}.environ_sizes_get`]: ofHost((s) => [s.out("count"), s.out("size")]),
+  [`${WASI}.clock_res_get`]: ofHost((s) => [Clock.MONOTONIC, s.out("result", 8)], {
+    result: (told) => told.getBigUint64(0, true) === MILLISECOND_NS,
+  }),
+  [`${WASI}.clock_time_get`]: ofHost((s) => [Clock.MONOTONIC, 0n, s.out("result", 8)], {
+    result: isNow,
+  }),
+  [`${WASI}.random_get`]: ofHost((s) => [s.out("bytes", 100), 100], { bytes: isRandom }),
+  [`${WASI}.args_sizes_get`]: ofHost((s) => [s.out("count"), s.out("size")], {
+    count: isWord(({ task }) => task.argv.count),
+    size: isWord(({ task }) => task.argv.bytes.length),
+  }),
+  [`${WASI}.environ_sizes_get`]: ofHost((s) => [s.out("count"), s.out("size")], {
+    count: isWord(({ task }) => task.environ.count),
+    size: isWord(({ task }) => task.environ.bytes.length),
+  }),
 
   [`${WASI}.fd_prestat_get`]: as("is_of_host", (s) => [s.preopened(), s.out("result", 8)]),
   [`${WASI}.fd_prestat_dir_name`]: as("is_of_host", (s) => [s.preopened(), s.out("name", 1), 1]),
@@ -313,10 +359,10 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
     s.out("lock", LOCK_BYTES),
   ]),
   // No file has seals.
-  [`${FS}.fd_get_seals`]: ofHost((s) => [s.file(), s.out()], EINVAL),
+  [`${FS}.fd_get_seals`]: ofHost((s) => [s.file(), s.out()], { result: nothing }, EINVAL),
   [`${FS}.getcwd`]: as("getcwd", (s) => [s.out("path", 100), 100, s.out()]),
-  [`${FS}.nprocessors`]: ofHost((s) => [s.out()]),
-  [`${FS}.uname_release`]: ofHost((s) => [s.out("text", 100), 100]),
+  [`${FS}.nprocessors`]: ofHost((s) => [s.out()], { result: isWord(processors) }),
+  [`${FS}.uname_release`]: ofHost((s) => [s.out("text", 100), 100], { text: isRelease }),
   [`${FS}.path_access`]: as("access", (s) => [AT_CWD, ...path(s, "/etc/passwd"), 4, FOLLOW]),
   [`${FS}.path_create_directory_mode`]: as("mknod", (s) => [
     AT_CWD,
@@ -469,7 +515,11 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
   [`${PROC}.pipe`]: as("pipe", (s) => [s.out("ends", 8)]),
   [`${PROC}.pipe2`]: as("pipe", (s) => [s.out("ends", 8), 0]),
   [`${PROC}.poll`]: ofHost(
-    (s) => [s.args.words("question", 6, 1, 0, 0), 1, 0, s.out("result", 16)],
+    (s) => [s.args.words("question", STARTED, ANY_CHILD, 0, 0), 1, 0, s.out("result", 16)],
+    {
+      result: ({ buffer }) =>
+        Bun.deepEquals(Array.from(new Uint32Array(buffer)), [STARTED, ANY_CHILD, 1, 0]),
+    },
     1,
   ),
   [`${PROC}.ppoll`]: as("poll", (s) => [
@@ -525,11 +575,15 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
   ],
   [`${PROC}.tty_open_peer`]: as("open_peer", (s) => [s.unlocked(), PtyFlag.NOCTTY, s.out()]),
   [`${PROC}.tty_openpt`]: as("open_master", (s) => [PtyFlag.NOCTTY, s.out()]),
-  [`${PROC}.wait_job`]: ofHost((s) => [1, 1, s.out("result", 8)], -12),
+  [`${PROC}.wait_job`]: ofHost(
+    (s) => [1, 1, s.out("result", 8)],
+    { result: nothing },
+    -Errno.CHILD,
+  ),
   [`${PROC}.waitid`]: as(
     "wait",
     (s) => [WaitId.ALL, 0, WaitOption.EXITED | WaitOption.NOHANG, s.out("child", 32)],
-    -12,
+    -Errno.CHILD,
   ),
 }
 /** Calls that lanes have no shape for. */
@@ -560,10 +614,20 @@ function doneBy({ reads }: Scene, { by }: Right, { name, reached }: Outcome): st
   if (!reads.isInModule(name)) return By.HOST
   return reached.includes(by) ? by : reached.join(" ")
 }
+/** The places where the host has left something else than its answer. One that no row says anything about counts as well. */
+function wrongPlaces(scene: Scene, { by, told = {} }: Right, places: readonly Part[]): string[] {
+  if (by !== By.HOST) return []
+  const answers = places.filter(({ role }) => role === Role.OUTPUT)
+  const isRight = (part: Part): boolean =>
+    told[part.name]?.(new DataView(scene.args.told(part).buffer), scene) ?? false
+  return answers.filter((part) => !isRight(part)).map(({ name }) => name)
+}
 /** Makes a call as it is right, and says what is wrong with it. */
 function wrongWith({ name, right }: Row, changes: boolean): object | undefined {
   const scene = new Scene({ changes })
   const { args, through = [] } = right.given(scene)
+  const places = scene.args.leadTo(args, through)
+  scene.args.mark(places)
   const outcome = scene.reads.look(name, args, { through })
   const { answer, unread, repeated, readOutputs } = outcome
   const found = {
@@ -572,6 +636,7 @@ function wrongWith({ name, right }: Row, changes: boolean): object | undefined {
     unread,
     repeated,
     readOutputs,
+    wrongPlaces: wrongPlaces(scene, right, places),
     faults: broken(scene.world),
   }
   const [none, { by, answer: wanted = 0 }] = [[], right]
@@ -581,6 +646,7 @@ function wrongWith({ name, right }: Row, changes: boolean): object | undefined {
     unread: none,
     repeated: none,
     readOutputs: none,
+    wrongPlaces: none,
     faults: none,
   })
   return isRight ? undefined : { name, ...found }
@@ -592,17 +658,33 @@ inRust("a call answers the same when all that it has read changes at once", () =
   const rows = ROWS.filter(({ name }) => !isList(name))
   expect(rows.flatMap((row) => wrongWith(row, true) ?? [])).toEqual([])
 })
+/** Where the open file is before the call, and still after it. */
+const OFFSET = 5
 inRust("a list that changes after the first look moves nothing", () => {
   for (const { name, right } of ROWS.filter((row) => isList(row.name))) {
     const scene = new Scene({ changes: true })
+    const { args: own, reads, task, world } = scene
+    world.root.put("/open/a", BEFORE)
     const { args, through = [] } = right.given(scene)
-    const look = (): unknown => scene.world.by.stat(scene.task, AT_CWD, "/open/a", true)
-    const before = look()
-    const { answer, repeated, unread } = scene.reads.look(name, args, { through })
-    expect(answer).toBeGreaterThan(0)
-    expect(repeated).toEqual([])
-    if (name.endsWith("write")) expect(unread).toEqual(["one", "two"])
-    expect(look()).toEqual(before)
+    const fd = Number(args[0])
+    expect(world.by.seek(task, fd, OFFSET, Whence.SET)).toBe(OFFSET)
+    const places = own.leadTo(args, through)
+    own.mark(places)
+    const { answer, repeated, unread, readOutputs } = reads.look(name, args, { through })
+    const answers = places.filter(({ role }) => role === Role.OUTPUT)
+    const touched = answers.filter((part) => !isUntouched(own.told(part)))
+    // All of the list was read, or it would be among what was not.
+    expect({ name, answer, repeated, unread, readOutputs, touched }).toEqual({
+      name,
+      // A small write takes this for a call that it does not have.
+      answer: right.by === "kernel.write" ? ENOSYS : EFAULT,
+      repeated: [],
+      unread: name.endsWith("write") ? ["one", "two"] : [],
+      readOutputs: [],
+      touched: [],
+    })
+    expect(world.by.seek(task, fd, 0, Whence.CUR)).toBe(OFFSET)
+    expect(world.root.read("/open/a")).toEqual(BEFORE)
   }
 })
 
@@ -737,23 +819,30 @@ function anyArguments(name: string, { bytes }: Arguments): Args {
   return args
 }
 /** They end the program. */
-const ENDS: ReadonlySet<string> = new Set([
-  `${WASI}.proc_exit`,
-  `${PROC}.__waffle_fatal`,
-  `${PROC}.thread_kill`,
-])
+const ENDS: ReadonlySet<string> = new Set([`${WASI}.proc_exit`, `${PROC}.__waffle_fatal`])
+const THREAD_KILL = `${PROC}.thread_kill`
+/** Signal 0 only asks whether the first thread is there. Any other one would end the program. */
+const PROBE: Args = [1, 0]
 inRust("no call reads its memory twice, whatever is in it", () => {
   const wrong: object[] = []
   for (const name of SHAPES.keys()) {
     if (ENDS.has(name)) continue
     const { reads, args, world } = new Scene()
-    const outcome = reads.look(name, anyArguments(name, args))
+    const given = name === THREAD_KILL ? PROBE : anyArguments(name, args)
+    const outcome = reads.look(name, given)
     const [repeated, faults] = [outcome.repeated, broken(world)]
     const hasRead = pointers(name) === 0 && outcome.reads.length > 0
     if (repeated.length + faults.length > 0 || hasRead)
       wrong.push({ name, answer: outcome.answer, repeated: repeated.slice(0, 2), faults, hasRead })
   }
   expect(wrong).toEqual([])
+})
+
+inRust("a signal for a thread reads nothing, and tells whether the thread is there", () => {
+  const { reads } = new Scene()
+  const [there, missing] = [1, 2].map((thread) => reads.look(THREAD_KILL, [thread, 0]))
+  expect([there!.answer, missing!.answer]).toEqual([0, -Errno.SRCH])
+  expect([there!.reads, missing!.reads]).toEqual([[], []])
 })
 
 // Programs behind lanes
@@ -786,6 +875,7 @@ inRust(
         both,
         window: window.repeated,
         room: room.repeated.slice(0, 2),
+        readOutputs: window.readOutputs.concat(room.readOutputs),
         faults: broken(scene.world),
       }
       const none: never[] = []
@@ -796,6 +886,7 @@ inRust(
         both: none,
         window: none,
         room: none,
+        readOutputs: none,
         faults: none,
       })
       if (!isRight) wrong.push({ name, ...found, reached: room.reached.join(" ") })
