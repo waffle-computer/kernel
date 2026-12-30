@@ -3,8 +3,9 @@
  * step and somebody else goes on, the same with the page itself going on, and calls that would have to wait. In a process of its
  * own: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/page.ts [CASE...]`.
  */
-import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
 import { still } from "./still-clock.ts"
+import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
+import { sharedNow } from "../../../store/clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
@@ -1165,15 +1166,19 @@ const cases: Readonly<Record<string, Case>> = {
     const { now } = still
     const moment = now()
     still.now = () => moment
-    for (const name of ofMachine.concat(own)) {
-      const text = page.files.textOf(openIn(h, `/proc/${name}`))
-      const fd = page.open(`/proc/${name}`)
-      const bytes = page.read(fd)
-      f.equal(name, text instanceof Uint8Array ? asText(text) : text, asText(page.got(bytes)))
-      f.isTrue(`${name} is empty`, bytes > 0 || name.endsWith("cmdline"))
-      f.equal("the end", page.close(fd), 0)
+    try {
+      f.equal("the shared clock is frozen", sharedNow(), moment)
+      for (const name of ofMachine.concat(own)) {
+        const text = page.files.textOf(openIn(h, `/proc/${name}`))
+        const fd = page.open(`/proc/${name}`)
+        const bytes = page.read(fd)
+        f.equal(name, text instanceof Uint8Array ? asText(text) : text, asText(page.got(bytes)))
+        f.isTrue(`${name} is empty`, bytes > 0 || name.endsWith("cmdline"))
+        f.equal("the end", page.close(fd), 0)
+      }
+    } finally {
+      still.now = now
     }
-    still.now = now
     f.isWhole(h)
   },
   "the page and a program both lose a process file after the parent collects it"(f) {
