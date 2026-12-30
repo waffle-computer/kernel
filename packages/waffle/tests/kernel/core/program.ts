@@ -167,15 +167,16 @@ export class Program {
     readonly h: Hand,
     pages = 4,
     shared?: WebAssembly.Memory,
-    /** Promises bring the answers of its calls, as for most programs. They go through `promised`. */
-    isPromised = false,
+    /** A JSPI call can resume on the next turn or wait for an explicit wake. */
+    promised: boolean | (() => Promise<void>) = false,
     /** To so many pages its memory can grow. */
     most = pages,
   ) {
     const { world } = h
     const calls = world.calls as Calls<Task>
-    const placement = isPromised
-      ? jspiPlacement(calls, async () => this.onPark())
+    const suspend = typeof promised === "function" ? promised : async () => this.onPark()
+    const placement = promised
+      ? jspiPlacement(calls, suspend)
       : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
     const core = world.kernel.core as RustCore | undefined
@@ -227,6 +228,10 @@ export class Program {
   /** A call of a program that gets its answers from promises. */
   promised(name: "fd_read" | "fd_write", fd: number): Promise<number> {
     return this.promising("iiii", this.begin(WASI, name))(fd, this.listAt, this.pieces, OUT)
+  }
+  promisedConnect(fd: number, at: number, bytes: number): Promise<number> {
+    const [module, name, signature] = SOCKET_IMPORTS.connect
+    return this.promising(signature, this.begin(module, name))(fd, at, bytes)
   }
   promisedIoctl(fd: number, request: Ioctl): Promise<number> {
     return this.promising("iii", this.begin(PROC, "tty_ioctl"))(fd, request, OUT)

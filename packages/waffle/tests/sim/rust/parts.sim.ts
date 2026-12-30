@@ -37,6 +37,7 @@ const ONLY_IN_ORDERS = {
   "given-up-and-counted-in-two-changes": "every-end-of-a-lock-change-in-rust",
   // Seeds find some of these too, but each of the lists has one of its own.
   "connected-and-nobody-told": "every-turn-of-a-connection-in-rust",
+  "longer-queue-admits-nobody": "every-turn-at-a-full-queue-in-rust",
   "queue-is-longer-and-nobody-told": "every-turn-at-a-full-queue-in-rust",
   "listener-closed-and-nobody-told": "every-turn-of-a-listener-that-ends-in-rust",
   "listener-at-a-name-shut-down-and-nobody-told": "every-turn-of-two-at-a-listener-in-rust",
@@ -44,6 +45,8 @@ const ONLY_IN_ORDERS = {
   "nobody-reads-any-more-and-the-writer-not-told": "every-turn-of-a-hang-up-in-rust",
   "waits-for-an-empty-connection-and-asks-for-no-room": "every-turn-of-a-long-write-in-rust",
   "sends-no-more-and-the-reader-not-told": "every-turn-of-the-last-bytes-in-rust",
+  "reserved-without-a-note": "every-end-of-a-connect-in-rust",
+  "admitted-without-a-note": "every-end-of-an-accept-in-rust",
   "queued-without-a-note": "every-end-of-a-connect-in-rust",
   "pipe-taken-before-that-is-noted": "every-end-of-a-connect-with-used-pipes-in-rust",
   "out-of-the-queue-without-a-note": "every-end-of-an-accept-in-rust",

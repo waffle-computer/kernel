@@ -6,6 +6,7 @@ mod names;
 mod options;
 mod page;
 mod paths;
+mod pending;
 mod ready;
 mod streams;
 
@@ -18,7 +19,9 @@ use crate::held::{Step, opened};
 use crate::pipes::{self, End, Ends, close_end, held, new_pipe_within};
 use crate::waits::{give_up_after, wait_if_it_may, wake_waiters};
 use abi::layout::socket_flag;
-use abi::layout::{Domain, Errno, FileKind, SocketState, SocketType, access, fd_flag, kernel};
+use abi::layout::{
+    Domain, Errno, FileKind, FileType, SocketState, SocketType, access, fd_flag, kernel,
+};
 use abi::times::{Handled, Limit, Milliseconds};
 use abi::{Answer, Numbered, Refusal, Small, Stop};
 use ground::free::Fresh;
@@ -28,12 +31,15 @@ use ground::packed::Packed;
 use ground::tables::files::{File, FileFlags, WaitList};
 use ground::tables::processes::Process;
 use ground::tables::sockets::{Marks, Shut, Socket};
+use ground::tables::store::Mode;
 use ground::word::Word;
 
 // Each queued child has two pipes. Without a peer it can release both pipes and their blocks
 // (two counts, two states, two pairs of block fields, one socket state). With a peer it can
-// release at most one pipe and also record the reset. Leave two words per pair for the call
-// around the queue. The wait lists and watches are counted separately in waits.rs.
+// release at most one pipe and record the reset, including the failed connect if admission
+// has not been reported (two counts, three pipe and block fields, two socket states, the peer,
+// shutdown and error). Leave two words per pair for the call around the queue.
+// The wait lists and watches are counted separately in waits.rs.
 const WORDS_PER_PAIR: i32 = 10;
 pub const LISTENER_CHANGE: i32 = (WORDS_PER_PAIR + 2) * (kernel::MOST_PIPES / 2);
 
@@ -227,6 +233,12 @@ fn make_pair(me: Locked, caller: u32, ways: Ways) -> Result<Ends, Errno> {
 fn create(me: Locked, domain: Domain, kind: SocketType) -> Option<SocketId> {
     let new = SocketId::first(SocketId::MOST).find_map(|socket| Fresh::of(me.quiet(), socket))?;
     new.clear(me.quiet());
+    // Linux sockfs starts with all permissions and zero times, also on an accepted socket.
+    const EVERYONE: u32 = 0o777;
+    me.fill(
+        new.field(Socket::mode),
+        Mode::new(FileType::Socket, EVERYONE),
+    );
     me.fill(new.field(Socket::domain), domain);
     me.fill(new.field(Socket::kind), kind);
     me.fill(new.field(Socket::marks), Marks::heard_by(domain));
@@ -286,6 +298,10 @@ pub extern "C" fn shutdown(caller: u32, fd: i32, how: i32) -> Answer {
     with_socket(caller, fd, |me, _, socket| {
         let how = Shut::from_program(how).ok_or(Errno::EINVAL)?;
         let row = socket.row();
+        if let Some(listener) = row.pending_on().get() {
+            pending::shutdown(me, row, listener);
+            return Ok(());
+        }
         if row.state().is(SocketState::Listening) {
             end_listening(me, row, how);
             return Ok(());
@@ -374,6 +390,9 @@ fn end_writing(me: Locked, row: &Socket) {
 /// Nobody has the socket open any more. The connections that wait to be accepted end with it.
 pub fn close(me: Locked, socket: SocketId) {
     let row = socket.row();
+    if let Some(listener) = row.pending_on().get() {
+        pending::cancel(me, row, listener);
+    }
     end_waiting(me, row);
     wake_waiters(me, row.wait());
     end(me, row, false);
@@ -381,6 +400,9 @@ pub fn close(me: Locked, socket: SocketId) {
 /// Nobody will accept the connections that wait for this one.
 #[inline(never)]
 fn end_waiting(me: Locked, row: &Socket) {
+    if row.pending_first().get().is_some() {
+        pending::refuse(me, row);
+    }
     let mut waiting = row.first().get();
     for _ in 0..SocketId::MOST {
         let Some(connection) = waiting else {
@@ -416,6 +438,11 @@ fn leave(me: Locked, row: &Socket, is_reset: bool) {
     };
     let other = peer.row();
     me.set(other.peer(), None);
+    if other.pending_on().get().is_some() {
+        me.set(other.pending_on(), None);
+        me.set(other.peer_port(), 0);
+        return fail(me, other, Errno::ECONNREFUSED);
+    }
     if other.state().is(SocketState::Connecting) {
         return fail(me, other, Errno::ECONNRESET);
     }
@@ -441,9 +468,21 @@ fn leave(me: Locked, row: &Socket, is_reset: bool) {
     } else {
         Errno::ECONNRESET
     };
+    // A reset can overtake local TCP admission. The next connect must take
+    // the error. A connection through a gateway keeps its remote host address.
+    if other.marks().get().has(Marks::FRESH) && other.name_length().is(0) {
+        return fail(me, other, error);
+    }
     me.set(other.shut(), Shut::BOTH);
     me.set(other.error(), Some(error));
     wake_all(me, other);
+}
+/// The first connect to observe the new connection reports success.
+#[inline(always)]
+fn connected(me: Locked, row: &Socket) {
+    me.set(row.state(), SocketState::Connected);
+    me.set(row.marks(), row.marks().get().and(Marks::FRESH));
+    wake_all(me, row);
 }
 /// A connection that was not there yet will never be.
 #[inline(always)]

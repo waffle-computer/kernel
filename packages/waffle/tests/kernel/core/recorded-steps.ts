@@ -2,8 +2,8 @@
  * handled signals, wakeups, guest outputs and regular samples of the compared tables.
  * See recorded-steps.test.ts for examples and beside-disk.ts for checks after reopening a volume.
  */
-import { comparedWords, type Tables } from "../compared-tables.ts"
-import { digestOfText, digestOfWords } from "../compare/look/bytes.ts"
+import { comparedWords, rulesFor, type Tables } from "../compared-tables.ts"
+import { digestOfText, digestOfWords, lettersOf, mixed, sumOfText } from "../compare/look/bytes.ts"
 import type { Side } from "./together.ts"
 
 const INTERVAL = 100
@@ -49,9 +49,27 @@ export class Dispatches {
   }
 }
 
+/** Identify each nonzero kernel word by table, row and offset. Appending a zero field
+ * should not change the history of every table that follows it. */
+export function kernelDigest(kernel: Int32Array, rules: ReturnType<typeof rulesFor>): string {
+  let sum = sumOfText("kernel")
+  for (const { name, of, from, rows, words } of rules) {
+    if (of !== "kernel") continue
+    const table = sumOfText(name)
+    for (let i = 0; i < rows * words; i++) {
+      const value = kernel[from + i]!
+      if (value === 0) continue
+      const row = mixed(table, Math.floor(i / words))
+      sum = mixed(mixed(sum, mixed(row, i % words)), value)
+    }
+  }
+  return lettersOf(sum)
+}
+
 export function tableDigests(tables: Tables): readonly string[] {
   const { kernel, store, watches } = comparedWords(tables)
-  return [digestOfWords(kernel), digestOfWords(store)].concat(watches.map(digestOfWords))
+  const state = kernelDigest(kernel, rulesFor(tables))
+  return [state, digestOfWords(store)].concat(watches.map(digestOfWords))
 }
 
 /** Receives one complete interval before the next one begins. */
