@@ -16,7 +16,14 @@ import {
 } from "../../../kernel/worker/packed.ts"
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
 import { wantedBy } from "../../../kernel/abi/wanted.ts"
-import { Cursor, HAS_MAXIMUM, joined, Kind, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
+import {
+  Cursor,
+  HAS_MAXIMUM,
+  joined,
+  Kind,
+  Section,
+  u32,
+} from "../../../kernel/worker/wasm-code.ts"
 import { copiesIn } from "../../../kernel/worker/fork-stack.ts"
 import { programCopySuffixes } from "../../../../../tools/program-pack.ts"
 import { NONE } from "../../../kernel/tables/layout.ts"

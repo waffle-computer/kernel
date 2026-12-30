@@ -8,19 +8,19 @@ import {
   compileDriver as compileFile,
   type DriverFile as LoadedFile,
   DownloadTimeout,
-} from "../../interrupt/compile-driver.ts"
-import type { PreparedIdentity } from "../../core/wasi/prepared-receipt.ts"
-import { checkCompanionDriver } from "../../interrupt/wafflify.ts"
-import { outOfMemory } from "../../proc/start-failure.ts"
-import { EIO, ENOMEM } from "../abi/wire.ts"
-import { cut } from "../late/pending.ts"
+} from "../../../interrupt/compile-driver.ts"
+import type { PreparedIdentity } from "../../../core/wasi/prepared-receipt.ts"
+import { checkCompanionDriver } from "../../../interrupt/wafflify.ts"
+import { outOfMemory } from "../../../proc/start-failure.ts"
+import { EIO, ENOMEM } from "../../abi/wire.ts"
+import { cut } from "../../late/pending.ts"
 import type {
   CopiesFile,
   ForkFileAnswer,
   ForkFileReply,
   ForkFileRequest,
-} from "../worker/fork-files.ts"
-import { unlessAborted } from "../late/aborts.ts"
+} from "../../worker/fork-files.ts"
+import { unlessAborted } from "../../late/aborts.ts"
 
 /** For the whole file, and also for a second request. A connection can die without a word. */
 const LIMIT_MS = 45_000

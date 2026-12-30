@@ -785,8 +785,7 @@ export abstract class Host implements Lifecycle {
     if (program.companions.length > file) return
     const all = program.companions.concat(copies)
     this.canFork(program, all, hasAll ? all.length : program.fork!.files)
-    const { id, module, first, again, shared, long, tables, fork, outside, companions } =
-      program
+    const { id, module, first, again, shared, long, tables, fork, outside, companions } = program
     if (id === NONE) return
     this.options.share?.({
       id,
@@ -1664,4 +1663,3 @@ export abstract class Host implements Lifecycle {
     return [`Worker ${this.kernel.worker}`].concat(this.kernel.describe(), local).join("\n")
   }
 }
-

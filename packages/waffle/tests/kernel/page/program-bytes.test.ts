@@ -1,7 +1,7 @@
 /** Which programs' bytes the page keeps, because copies for `fork` may have to be made from them. */
 import { getEventListeners } from "node:events"
 import { expect, test } from "bun:test"
-import { ProgramBytes, type ProgramSource } from "../../../kernel/page/program-bytes.ts"
+import { ProgramBytes, type ProgramSource } from "../../../kernel/page/fork/program-bytes.ts"
 
 const PROGRAM = 7
 const BYTES = Uint8Array.of(1, 2, 3)

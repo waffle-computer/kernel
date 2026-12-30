@@ -65,7 +65,7 @@ export interface HostOptions {
   readonly complain?: (problem: string) => void
   /** Print every call that comes over a lane. */
   readonly traceLanes?: boolean
-  /** Tell the other Workers about a program that this one compiled. `bytes` are for the page: see `page/program-bytes.ts`. */
+  /** Tell the other Workers about a program that this one compiled. `bytes` are for the page: see `page/fork/program-bytes.ts`. */
   readonly share?: (compiled: Compiled, bytes?: Uint8Array) => void
   /** The same for a program in a file, which has no number: one that was compiled before anybody started it, or that has threads. */
   readonly shareFile?: (file: CompiledFile) => void

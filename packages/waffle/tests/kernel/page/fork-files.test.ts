@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
 import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
-import { ForkFiles, type ForkFilesOptions } from "../../../kernel/page/fork-files.ts"
+import { ForkFiles, type ForkFilesOptions } from "../../../kernel/page/fork/files.ts"
 import type {
   CopiesFile,
   ForkFileAnswer,

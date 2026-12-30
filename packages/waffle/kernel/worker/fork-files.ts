@@ -1,6 +1,6 @@
 /**
  * A Worker's end of what a program needs when it forks: its copies of functions, or its own bytes and the tool that makes such
- * copies from them. The page loads them, once for all Workers, and only it knows where they are: see `page/fork-files.ts`.
+ * copies from them. The page loads them, once for all Workers, and only it knows where they are: see `page/fork/files.ts`.
  */
 import { synthesizerOf } from "../../interrupt/wafflify.ts"
 import { untilAborted } from "../../core/control/until-aborted.ts"

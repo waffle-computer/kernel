@@ -6,8 +6,8 @@ import {
   readPreparedReceipt,
   type PreparedReceipt,
 } from "../../../../core/wasi/prepared-receipt.ts"
-import { NONE } from "../../../core.ts"
 import { wordsOf } from "../../../late/source.ts"
+import { NONE } from "../../../tables/layout.ts"
 import type { Machine } from "../page.ts"
 import { vouchFor } from "./vouching.ts"
 

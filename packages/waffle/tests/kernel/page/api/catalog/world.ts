@@ -9,7 +9,7 @@ import {
 } from "../../../../../core/wasi/prepared-receipt.ts"
 import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import type { ProgramBytes } from "../../../../../kernel/page/program-bytes.ts"
+import type { ProgramBytes } from "../../../../../kernel/page/fork/program-bytes.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import type { PlaceFiles } from "../../../../../kernel/page/api/catalog/places.ts"

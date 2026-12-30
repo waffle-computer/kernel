@@ -15,7 +15,7 @@ import { unlessAborted } from "../../../late/aborts.ts"
 import { tell } from "../../own/callbacks.ts"
 import { KernelError } from "../../own/kernel-error.ts"
 import type { Supplies } from "../../own/supplies.ts"
-import type { EndOffer } from "../../program-bytes.ts"
+import type { EndOffer } from "../../fork/program-bytes.ts"
 import type { Later } from "../later.ts"
 import type { Machine } from "../page.ts"
 import { check, isScript, type Load, NotRunnable } from "./loads.ts"
@@ -25,13 +25,7 @@ import { vouchFor } from "./vouching.ts"
 
 export interface PayloadParts extends Pick<
   Machine,
-  | "image"
-  | "bring"
-  | "placeCopies"
-  | "offerBytes"
-  | "remember"
-  | "packedProblem"
-  | "openLanes"
+  "image" | "bring" | "placeCopies" | "offerBytes" | "remember" | "packedProblem" | "openLanes"
 > {
   readonly places: Places
   readonly later: Pick<Later, "files">

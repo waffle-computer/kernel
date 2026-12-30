@@ -64,8 +64,16 @@ export class Installer {
     private readonly owners: Owners,
   ) {
     this.parts = page.started.then((started) => {
-      const { files, image, bring, placeCopies, offerBytes, packedProblem, compileAhead, openLanes } =
-        started
+      const {
+        files,
+        image,
+        bring,
+        placeCopies,
+        offerBytes,
+        packedProblem,
+        compileAhead,
+        openLanes,
+      } = started
       const users = new Users(started)
       const places = new Places(files.inRust?.placesOf(files) ?? files, image)
       const forKernel = {

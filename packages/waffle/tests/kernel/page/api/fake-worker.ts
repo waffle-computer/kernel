@@ -27,7 +27,7 @@ import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memor
 import { notStarted } from "../../../../kernel/abi/child-status.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
-import { ProgramBytes } from "../../../../kernel/page/program-bytes.ts"
+import { ProgramBytes } from "../../../../kernel/page/fork/program-bytes.ts"
 import type { World } from "../../world.ts"
 import { askThrough, Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
 import { memoryFor, pageCore } from "./memory.ts"
