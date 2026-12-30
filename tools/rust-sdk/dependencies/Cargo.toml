@@ -1,0 +1,17 @@
+[workspace]
+
+[package]
+name = "unix-dependencies"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+filetime = "=0.2.29"
+libc = "=0.2.191"
+memmap2 = "=0.9.12"
+libsqlite3-sys = { version = "=0.38.2", features = ["bundled"] }
+zstd-sys = { version = "=2.0.16", default-features = false, features = ["no_asm"] }
+
+[build-dependencies]
+cc = { version = "=1.8.0", features = ["parallel"] }
