@@ -10,7 +10,7 @@ import {
 } from "../../../../../kernel/page/api/pixels/source.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { VfsReadRectsClient } from "../../../../../vfs/worker/read-rects-port.ts"
-import { Access, type Task } from "../../../core.ts"
+import { Access, F, FileKind, type Task } from "../../../core.ts"
 import { Core } from "../../../core/builds.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { patiently } from "../../beside.ts"
@@ -225,6 +225,37 @@ inRust(
     expect(isOpen()).toBe(false)
   },
 )
+
+inRust("an installed file that a program sends is read before its sender reads it", async () => {
+  const tool = pattern(9000)
+  const source = await begin({ tool })
+  const { beside, mapper, page, pixels } = source
+  const { kernel, by } = beside.world
+  const fd = openFor(source, TOOL, Access.Read)
+  const sender = beside.programIn(mapper.task.slot)
+  expect(by.seek(mapper.task, fd, 100, Whence.SET)).toBe(100)
+  const { file, closes, isOpen } = received(source, mapper.task, fd)
+  const kind = () => kernel.fileWord(kernel.file(file.slot, fd), F.Kind)
+  expect(kind()).toBe(FileKind.Image)
+  let size = 0
+  const handle = await pixels.retain(async (signal) => {
+    const opened = await retainPixelFile(page, file, signal)
+    size = await opened.size(signal)
+    return opened
+  })
+  expect(size).toBe(tool.length)
+  expect(await readAll(source, handle, tool.length)).toEqual(pixelsIn(tool))
+  // Nothing but the sender's own read makes it an ordinary open file, and that begins where the sender was.
+  expect(kind()).toBe(FileKind.Image)
+  const next = new Uint8Array(20)
+  expect(sender.readFrom(fd, next)).toBe(next.length)
+  expect(next).toEqual(tool.slice(100, 120))
+  expect(kind()).toBe(FileKind.Regular)
+  expect(sender.close(fd)).toBe(0)
+  expect(await readAll(source, handle, tool.length)).toEqual(pixelsIn(tool))
+  await pixels.closeReadFileHandle(handle)
+  expect([closes(), isOpen()]).toEqual([1, false])
+})
 
 inRust("a file that is cut during a read is too short for it", async () => {
   const source = await begin()
