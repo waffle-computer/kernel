@@ -39,8 +39,12 @@ export class LocalService {
   constructor(
     private readonly outside: Outside,
     private readonly listener: Connection,
+    /** The service has closed its end of the port, or its Worker is gone. Not every browser says so. */
+    private readonly lost: () => void,
   ) {
-    this.channel.port1.onmessage = ({ data }: MessageEvent<LocalSocketRequest>) => this.hear(data)
+    const { port1 } = this.channel
+    port1.onmessage = ({ data }: MessageEvent<LocalSocketRequest>) => this.hear(data)
+    port1.addEventListener("close", lost)
     // It rejects when the listener is closed.
     outside.acceptAll(listener, (connection) => void this.welcome(connection)).catch(() => {})
   }
@@ -53,6 +57,7 @@ export class LocalService {
     return (this.ending ??= this.end())
   }
   private async end(): Promise<void> {
+    this.channel.port1.removeEventListener("close", this.lost)
     await this.listener.close()
     await Promise.all(Array.from(this.clients.values(), (client) => this.dismiss(client)))
     refuseAll(this.channel.port1)

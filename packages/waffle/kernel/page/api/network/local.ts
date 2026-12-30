@@ -1,5 +1,6 @@
 /** `network().listenLocal`: sockets with a name in the file tree, where a service of the page answers programs. */
 import type { Outside } from "../../../sockets/outside.ts"
+import { reportLater } from "../../own/callbacks.ts"
 import type { Directories } from "../../own/directories.ts"
 import { LocalService } from "../../own/network/local-service.ts"
 import type { SocketFile, SocketPlace } from "../../own/network/socket-file.ts"
@@ -29,11 +30,11 @@ export class LocalListeners {
   ) {}
 
   async listen(bind: LocalBind): Promise<RuntimeLocalListener> {
-    const starting = this.start(socketPlace(bind))
+    const starting = this.start(socketPlace(bind), () => this.all.delete(starting))
     this.all.add(starting)
     try {
       const { port, close } = await starting
-      return listenerOf(port, () => close().finally(() => this.all.delete(starting)))
+      return listenerOf(port, close)
     } catch (error) {
       this.all.delete(starting)
       throw error
@@ -49,13 +50,17 @@ export class LocalListeners {
     if (failed) throw failed.reason
   }
 
-  private async start(place: SocketPlace): Promise<Listening> {
+  /** `gone` hears of the end of one that has started. */
+  private async start(place: SocketPlace, gone: () => void): Promise<Listening> {
     const { outside } = this
     const file = await this.fileAt(place)
     try {
       const listener = await outside.listenAt(MOST_WAITING, (socket) => file.give(outside, socket))
-      const service = new LocalService(outside, listener)
       let closing: Promise<void> | undefined
+      const close = (): Promise<void> => (closing ??= end().finally(gone))
+      // Nobody else can use this listener any more, and its name would stay taken.
+      const lost = (): void => void close().catch(reportLater)
+      const service = new LocalService(outside, listener, lost)
       const end = async (): Promise<void> => {
         try {
           await service.close()
@@ -63,7 +68,7 @@ export class LocalListeners {
           await file.remove()
         }
       }
-      return { port: service.port, close: () => (closing ??= end()) }
+      return { port: service.port, close }
     } catch (error) {
       await file.remove()
       throw error
