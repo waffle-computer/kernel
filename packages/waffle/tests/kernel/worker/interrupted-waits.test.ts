@@ -455,6 +455,10 @@ testStepsInRust(
     }
     expect(seen).toEqual(wanted)
     expect(program.take(timer)).toBe(BigInt(PERIODS))
+    // Nobody looked for several periods, and the last of them ends now.
+    now += PERIODS * PERIOD_MS
+    expect(leftOf(program, timer)).toBe(PERIOD_MS)
+    expect(program.take(timer)).toBe(BigInt(PERIODS))
     expectWhole(h, "timerfd_gettime", "timerfd_settime")
   },
 )
