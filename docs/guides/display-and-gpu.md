@@ -32,7 +32,7 @@ await surface.presentShm({
 next frame. Both `xrgb8888` and `argb8888` use four bytes per pixel.
 `stride` defaults to `width * 4` bytes. Supply `damage` for rectangles in
 a full buffer or `packedRects` with a byte offset and stride per rectangle
-for [packed reads](shared-memory-files.md#read-changed-rectangles).
+for pixels already in the buffer. [Reading rectangles from a file](shared-memory-files.md#read-changed-rectangles) is unavailable.
 If the presenter reports `full-refresh-required`, resend the whole image.
 
 ## Publish several surfaces together

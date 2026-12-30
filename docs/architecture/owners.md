@@ -12,10 +12,9 @@ exemption or known violation no longer matches the code, or when a change adds a
 an operation violation or an exemption. Change this file and the code in the same pull
 request.
 
-The kernel's core is in `kernel/core-ts/` until its Rust version replaces it piece by piece. `kernel/core.ts`
-and `kernel/core-install.ts` are its only doors, and a lint rule keeps every other file away from it. Nothing
-new goes into that folder. What the core owns, such as processes, open files, pipes and locks, gets its rows
-here with the Rust version.
+The [kernel core](../../crates/kernel/) owns processes, open files, pipes and locks.
+The TypeScript entry points are `kernel/core.ts` and `kernel/core-install.ts`.
+See [the architecture](../architecture.md) for how Workers use the tables.
 
 Paths are relative to `packages/waffle/`. A path ending in `/` names a directory. Production files
 are the package's source directories; `tests/`, `tooling/` and `scripts/` are not production.
@@ -81,8 +80,9 @@ the pattern, as candidates for a second store, but never fails on them.
 | Filesystem for unit tests of products                         | `testing/filesystem.ts`, `testing/memory-machine.ts`                                                                                                                                                                            | `testing/**`                                                                                                       |                                                                |        |
 
 The core answers the calls of programs, and the features add theirs in `kernel/features.ts`, the only
-list of them. Graphics, sound, linking and memory groups are not connected to the kernel yet: their
-modules are here and tested by themselves, and nothing starts them for a program.
+list of them. The graphics feature supplies `runtime_gpu`. The program
+loader can link libraries before launch. Sound and memory groups are
+unavailable. See [release status](../status.md).
 
 C/C++ sysroot and libc profile: `waffle-computer/wasi-libc` builds the C sysroot and its C++
 companion from the same release. `scripts/wasi-libc.json` pins both archives for each target.

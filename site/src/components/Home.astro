@@ -60,10 +60,8 @@ const history = frames
           The host runs Wasm directly with <strong>zero CPU emulation.</strong>
         </p>
         <p class="hero__sizes">
-          <strong>{kilobytes(measurement.core)}</strong> gzip core{" "}
-          <span>
-            · <strong>{initial}</strong> initial page + VFS (gzip)
-          </span>
+          <strong>One runtime per page</strong>
+          <span> · Shared files, pipes and terminals</span>
         </p>
         <div class="hero__actions">
           <a class="btn" href={WAFFLE_OS_URL}>
@@ -142,7 +140,7 @@ const history = frames
           <h2>How programs run in the browser</h2>
         </div>
         <p>
-          Waffle implements POSIX calls in the host. V8, SpiderMonkey or JavaScriptCore executes
+          The kernel runs alongside programs in their Workers. V8, SpiderMonkey or JavaScriptCore executes
           each program as WebAssembly.
         </p>
       </div>
@@ -173,22 +171,22 @@ const history = frames
       </div>
       <div class="measure">
         <div>
-          <h3>{initial} on first load (gzip)</h3>
+          <h3>Previous kernel · {initial} on first load (gzip)</h3>
           <p>
-            A minimal Vite {measurement.vite} app downloads the page, its JavaScript and the
-            filesystem worker to write and read one file. No guest programs run.
+            In the {measurement.date} build, a Vite {measurement.vite} app downloaded the page,
+            JavaScript and a filesystem Worker to read and write one file. The separate
+            {kilobytes(measurement.wafflify)} gzip Wafflify download was outside that measurement.
           </p>
           <p>
-            Processes, OPFS, networking and display load on demand. Only unprepared Wasm binaries
-            need the {kilobytes(measurement.wafflify)} gzip Wafflify download. Prepared packages
-            skip it.
+            The current kernel starts a program Worker right away. Check the Network panel
+            for the files your app downloads and whether your server compresses Wasm.
           </p>
           <a href={`${DOCS}/benchmarks/README.md#full-vite-build`}>
             How we measured the download ↗
           </a>
         </div>
         <div>
-          <h3>Component sizes · gzip</h3>
+          <h3>Previous kernel · gzip</h3>
           <p>
             Separate Bun {measurement.bun} builds overlap. These sizes do not add up to the Vite
             download.
@@ -249,7 +247,8 @@ const history = frames
         <h2>Run your first command</h2>
         <p>
           The Vite plugin sets isolation headers in development and preview. Serve COOP and COEP in
-          production for shared memory.
+          production for shared memory. Compile the hello module in the getting started guide
+          to <code>public/hello.wasm</code>. The browser needs JSPI.
         </p>
         <div class="api__install" data-copy>
           <code>{install}</code>
@@ -269,12 +268,12 @@ const history = frames
             <dd>{baseCount}</dd>
           </div>
           <div>
-            <dt>Shared pipe</dt>
-            <dd>64 KiB</dd>
+            <dt>PTY pairs</dt>
+            <dd>32</dd>
           </div>
           <div>
-            <dt>VFS buffer</dt>
-            <dd>68 KiB</dd>
+            <dt>Open files per process</dt>
+            <dd>1,024</dd>
           </div>
         </dl>
       </div>
@@ -342,12 +341,12 @@ const history = frames
     <div class="wrap">
       <div class="head">
         <div>
-          <p class="mono label">Compatibility & roadmap</p>
+          <p class="mono label">Compatibility</p>
           <h2>Browser and host coverage</h2>
         </div>
         <p>
-          WebKit runs in Playwright. Safari runs separately on macOS and the iPhone Simulator.
-          Physical iPhones need separate testing.
+          The browser suites run in Chromium, Firefox and WebKit. Check your app on the Safari
+          versions and devices you support.
         </p>
       </div>
       <dl class="hosts">
@@ -359,7 +358,7 @@ const history = frames
         ))}
       </dl>
       <div class="next">
-        <h3>What's next</h3>
+        <h3>Before you ship</h3>
         <ul>
           {next.map((item) => (
             <li>{item}</li>
@@ -379,7 +378,7 @@ const history = frames
         waffle
       </a>
       <a class="mono" href={revision}>
-        Kernel source · {shortRevision} · {measurement.date}
+        Previous benchmark · {shortRevision} · {measurement.date}
       </a>
     </div>
     <nav aria-label="Footer">

@@ -2,7 +2,7 @@
 
 The C SDK builds `wayland-client`, `wayland-cursor` and `libxkbcommon`
 for Waffle. The client connects to a compositor supplied by the embedding
-OS. Waffle provides local sockets, descriptor passing and shared files.
+OS. Waffle provides local sockets. Clients that need file descriptors in messages or shared mappings cannot run in this release.
 The [display service](../guides/display-and-gpu.md) presents frames to
 canvases. It doesn't accept Wayland connections or manage desktop windows.
 
@@ -22,7 +22,7 @@ export PKG_CONFIG_LIBDIR="$PKG_CONFIG_PATH"
 pkg-config --static --cflags --libs wayland-cursor xkbcommon
 ```
 
-For pthreads or writable `MAP_SHARED` buffers, set
+For pthreads, set
 `target=wasm32-wasip1-threads` before setting the search paths.
 Restricting both paths to the target keeps host libraries out of the link.
 `wayland-cursor` pulls in `wayland-client` and `libffi`
@@ -43,12 +43,9 @@ after the static SDK libraries.
   The [SDK build](../../tools/wayland-sdk/build.ts) sets
   `-Wl,--max-memory=268435456`. These archives also match the
   [Rust target](rust.md#select-a-target) `wasm32-unknown-waffle`.
-- A client that draws into a writable shared file needs shared Wasm memory,
-  even if it runs on one thread. Use the `wasm32-wasip1-threads` archives
-  and sysroot with
-  `-Wl,--import-memory,--export-memory,--shared-memory,--max-memory=33554432`.
-  For a single-threaded command, omit the pthread entry points at link time.
-- For pthreads, use the same shared memory settings, add `-pthread` and
+- For pthreads, use the threads archives and sysroot. Set
+  `-Wl,--import-memory,--export-memory,--shared-memory,--max-memory=33554432`,
+  add `-pthread` and
   export `__wasi_thread_spawn` and `wasi_thread_start`.
 
 ## Check the libraries

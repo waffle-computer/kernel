@@ -30,7 +30,7 @@ try {
   });
   try {
     await Promise.all([
-      fs.writeFileDurable("/note.txt", "saved\\n"),
+      fs.writeFileDurable("/note.txt", new Date().toISOString()),
       change.promise,
     ]);
   } finally {
@@ -44,17 +44,15 @@ try {
 const terminal = `import { createRuntime } from "@waffle-os/runtime";
 import { defineProgramPackage } from "@waffle-os/runtime/programs";
 
-const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/";
-const catalog = await (await fetch(new URL("catalog.json", release))).json();
-const { programs } = catalog.families.find((f: { name: string }) => f.name === "coreutils");
-const { path, wasm, prepared } = programs.find((p: { id: string }) => p.id === "cat");
+// Serve a WASI build of cat at /cat.wasm.
 const tools = defineProgramPackage({
   name: "cat",
-  programs: [{ path, wasm: new URL(wasm, release), prepared }],
+  programs: [{ path: "/usr/bin/cat", wasm: new URL("/cat.wasm", location.href) }],
 });
 
 const runtime = createRuntime({ programs: { onDemand: [tools] } });
 try {
+  await runtime.programs.ready;
   const terminal = runtime.openTerminal({ cols: 80, rows: 24 });
   const cat = runtime.spawn("/usr/bin/cat", [], {
     terminal, deadlineMs: 10_000,

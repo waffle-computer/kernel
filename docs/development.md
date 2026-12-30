@@ -536,16 +536,15 @@ receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `packages/waffle/kernel/`                             | The kernel: system calls, threads, terminals, sockets, and in `kernel/page/` the page's side of it.                             |
 | `packages/waffle/store/`                              | The volume on disk: its log, tree, checkpoints and rescue.                                                                      |
-| `packages/waffle/kernel/core-ts/`                     | The kernel's core in TypeScript, until the Rust core replaces it. Only `kernel/core.ts` and `kernel/core-install.ts` import it. |
 | `lab/`                                                | Older test pages and cases of the kernel, which its test runner starts.                                                         |
-| `packages/waffle/core/`, `proc/` and `vfs/`           | Shared parts: errno, intrinsics, timezones, the workspace archive, memory helpers.                                              |
+| `packages/waffle/core/`, `proc/` and `vfs/`           | Shared parts: errno, intrinsics, timezones, memory helpers.                                              |
 | `packages/waffle/browser/`                            | Service Workers, display, graphics card, sound and media. `browser/net/` has the network code.                                  |
 | `packages/waffle/interrupt/`                          | Interrupt admission, rewriting and supervised atomic waits.                                                                     |
 | `packages/waffle/index.ts`                            | The package entry with `createRuntime()`, which `kernel/page/api/` implements.                                                  |
 | `packages/waffle/tests/`                              | Unit tests, browser runners and fixtures.                                                                                       |
 | `packages/waffle/testing/`                            | The published `./testing/*` helpers and the files they need. `tests/` is never published.                                       |
 | `packages/waffle/tooling/`                            | Size gate, quality probes, benchmark and storage tooling.                                                                       |
-| `crates/kernel/`                                      | The kernel's core in Rust ([ADR 014](adr/014-rust-for-the-kernel-core.md)). Only tests load it so far.                          |
+| `crates/kernel/`                                      | The kernel's core in Rust ([ADR 014](adr/014-rust-for-the-kernel-core.md)).                          |
 | `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build.                        |
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                                                 |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                                               |
@@ -556,7 +555,7 @@ receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 
 ## Change the docs
 
-Run `bun run check:docs`, `bun run format:check` and `bun run test:ci` after a docs change. Public pages live in `docs/` and never link into `.internal/` or `plans/`. Several source files point at a doc path, so check with `grep -rn "docs/" --include='*.ts' .` before you move or rename a page.
+Run `bun run check:docs`, `bun run format:check` and `bun run test:ci` after a docs change. Keep public pages in `docs/` and link only to public material. Several source files point at a doc path, so check with `grep -rn "docs/" --include='*.ts' --include='*.astro' .` before you move or rename a page.
 
 ## Changesets
 

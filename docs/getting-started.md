@@ -1,10 +1,8 @@
 # Getting started
 
-Add Waffle to a Vite app, write a file to its shared filesystem, and run a WASI command from a published program release.
-
-On 2026-12-23 this example ran in Chromium, Firefox and WebKit with
-`@waffle-os/runtime@0.0.212` and the `programs-v0.0.43` release. Later sections describe this
-checkout. See [release status](status.md) before mixing published commands and source builds.
+Run a small WASI command in a Vite app. You need a browser with module
+Workers, shared memory and WebAssembly JavaScript Promise Integration (JSPI).
+Check [release status](status.md) if you have programs built for an earlier kernel.
 
 ## 1. Install
 
@@ -24,50 +22,45 @@ import { waffle } from "@waffle-os/runtime/vite";
 export default defineConfig({ plugins: [waffle()] });
 ```
 
-## 3. Boot a runtime and run a command
+## 3. Run a command
 
-Create one runtime per page with `createRuntime()`. This one takes `grep` from a [program release](program-release.md). The program installs as a marker, and Waffle downloads and compiles it on first run.
+[Compile the hello example](guides/run-a-wasi-program.md#compile-a-guest)
+with WABT. Put the result at `public/hello.wasm`. The Vite server will serve it
+at `/hello.wasm`. Put this code in the app's entry module.
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
-import { defineProgramPackage } from "@waffle-os/runtime/programs";
+import { createRuntime } from "@waffle-os/runtime"
+import { defineProgramPackage } from "@waffle-os/runtime/programs"
 
-const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/";
-const catalog = await (await fetch(new URL("catalog.json", release))).json();
-const [grep] = catalog.families.find((family: { name: string }) => family.name === "grep").programs;
 const tools = defineProgramPackage({
-  name: "grep",
-  programs: [{ path: grep.path, wasm: new URL(grep.wasm, release), prepared: grep.prepared }],
-});
-
-const runtime = createRuntime({ programs: { onDemand: [tools] } });
-
+  name: "hello",
+  programs: [{ path: "/usr/bin/hello", wasm: new URL("/hello.wasm", location.href) }],
+})
+const runtime = createRuntime({ programs: { onDemand: [tools] } })
 try {
-  await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n");
-  const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"]);
-  console.log(new TextDecoder().decode(stdout.bytes).trim(), exit);
+  await runtime.programs.ready
+  const { stdout, exit } = await runtime.run("/usr/bin/hello")
+  console.log(new TextDecoder().decode(stdout.bytes).trimEnd(), exit)
 } finally {
-  await runtime.dispose();
+  await runtime.dispose()
 }
 ```
 
-This logs `hello from waffle` and `{ kind: "exited", code: 0, status: 0 }`.
+The example prints `hello from a guest`. The program deliberately exits with code 7.
 
-Pass the catalog's `prepared` receipt with each program. Without it, Waffle rejects the released
-file with `ENOEXEC`. Don't add `@waffle-os/base` from npm: its
-latest version, 0.0.25, was built for an older runtime.
-
-This example trusts the release server. In production, pin the SHA-256 of `catalog.json` and check
-it before you parse the file, then check the host interface and each file's size and hash. See
-[the release format](program-release.md#release-format-waffle-program-release5). A receipt from an
-unchecked catalog doesn't prove where the catalog came from.
+The page installs the name at startup. Waffle fetches and compiles the bytes
+when the program first runs. This example uses an ordinary WASI module.
+For a program prepared with Wafflify, include the build's `prepared` receipt.
+[Match the program release to the runtime](reference/compatibility.md)
+and verify its catalog before trusting a receipt.
 
 In an app, keep the runtime while users work. Dispose it when the page no longer
 needs it. This example ends the session as soon as the command finishes.
 
 ## Persistence and browser support
 
-The default filesystem lives in memory and resets on reload. Pass `filesystem: { storage: "opfs", name: "my-workspace" }` for OPFS persistence across reloads, covered in [Persist the filesystem](guides/persist-the-filesystem.md). Call `await probeRuntimeSupport()` from `@waffle-os/runtime` before booting to check module worker and `SharedArrayBuffer` support. Pass `{ jspi: true }` to probe JSPI too. The probe does not select an execution mode.
+The default filesystem lives in memory and resets on reload. Pass `filesystem: { storage: "opfs", name: "my-workspace" }` for OPFS persistence across reloads, covered in [Persist the filesystem](guides/persist-the-filesystem.md). Use [`probeRuntimeSupport({ jspi: true })`](guides/bundlers.md#checking-browser-support-before-booting)
+before startup to check `worker`, `sharedArrayBuffer` and `jspi`.
 
 ## Other bundlers and production headers
 

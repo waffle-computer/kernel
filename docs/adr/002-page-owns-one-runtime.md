@@ -14,11 +14,10 @@ A page can host a shell, a JavaScript engine and an editor at the same time. All
 ## Alternatives considered
 
 - **One runtime per guest or per shell.** Each gets simple ownership but its own tree, pid space and loopback network, so programs in different guests cannot share files, pipes or ports. This is the obvious option and the reason the borrowing rule exists.
-- **Hand guests the owner object.** A guest could then dispose the runtime or reach private state. `runtime.ts` lists each public member in an explicit projection, so a new owner member needs a deliberate capability decision.
+- **Hand guests the owner object.** A guest could then dispose the runtime or reach private state. The page decides which capabilities to grant to each command.
 
 ## Consequences
 
 - Hot reload and tests must await `dispose()` before the next `createRuntime()`.
-- `dispose()` runs in a fixed order: fence admitted filesystem work, stop consumers once quiet, close owned services, release the one-runtime guard.
-- Adapters that start guests register a lease with `retainConsumer` and release it only after another owner has accepted the guest or its physical cleanup is done.
-- A failed fence keeps the resources instead of claiming a clean stop.
+- [Disposal](../storage.md#dispose-a-runtime) stops programs, runs cleanup hooks, closes storage and releases the page.
+- An adapter runs in a separate Worker. See [private authority](../private-authority.md).

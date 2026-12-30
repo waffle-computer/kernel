@@ -64,8 +64,7 @@ bundle bytes with the merge base. See [measurement methods](benchmarks/).
   and exemptions may only shrink against the pull request merge base. A base commit without the map
   is the bootstrap; a missing base ref or a base map that fails to read or parse fails the check. A declaration outside the
   owner that matches a concept's state pattern is printed as advisory and never fails. The check
-  also matches each transport in the map's operation sets (VFS opcodes, owner control and page
-  messages, and the `runtime_proc`, `runtime_fs`, `runtime_shm` and `runtime_net` import tables against
+  also matches each transport in the map's operation sets (the `runtime_proc`, `runtime_fs`, `runtime_shm` and `runtime_net` import tables against
   [the host ABI's import index](host-abi.md#import-index)): every declared operation needs a
   handler, every handler a sender that the package exports can load, every sender a handler, and
   no import may have two handler tables. Its known findings may only shrink, and an operation set
