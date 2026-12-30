@@ -24,7 +24,8 @@ export class CargoFailure extends Error {
   }
 }
 
-interface Output {
+interface Invocation {
+  program?: string
   onStdout?: (chunk: Uint8Array) => void
   diagnosticsOnFailureOnly?: boolean
 }
@@ -32,15 +33,15 @@ interface Output {
 export async function cargo(
   project: Project,
   args: string[],
-  { onStdout, diagnosticsOnFailureOnly }: Output = {},
+  { program = project.sdk.cargo, onStdout, diagnosticsOnFailureOnly }: Invocation = {},
 ) {
-  const { cwd, env, sdk, signal, diagnostics } = project
+  const { cwd, env, signal, diagnostics } = project
   const decoder = new TextDecoder()
   function forward(chunk: Uint8Array) {
     if (diagnostics) diagnostics(decoder.decode(chunk, { stream: true }))
     else process.stderr.write(chunk)
   }
-  const { stdout, stderr, stopped, exitCode } = await startOwned([sdk.cargo].concat(args), {
+  const { stdout, stderr, stopped, exitCode } = await startOwned([program].concat(args), {
     cwd,
     env,
     signal,
