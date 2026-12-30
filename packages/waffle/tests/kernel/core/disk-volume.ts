@@ -230,7 +230,8 @@ export const differ = (some: readonly string[], others: readonly string[]): stri
 /** Whoever opens the volume anew finds what is there now. */
 export function isSaved(f: Findings, { h, file, disk }: Volume): void {
   const live = linesOf(h.world.files, disk)
-  const saved = foundIn(file.crashed(() => false))
+  const crashed = file.crashed(() => false)
+  const saved = foundIn(crashed, h.world)
   f.equal("not saved", differ(live, saved), "")
   f.equal("only saved", differ(saved, live), "")
   f.equal("the tree", lines(disk.index.problems()), "")

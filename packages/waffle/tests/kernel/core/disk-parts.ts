@@ -285,10 +285,11 @@ function noteBroken({ h }: Volume): void {
   h.world.words[G.Broken] = SOME_PLACE
 }
 /** What a crash leaves, whatever of the last writes has got to the disk. */
-const onDisk = ({ file }: Volume): string[] =>
-  [true, false].flatMap((isKept) =>
-    foundIn(file.crashed(() => isKept)).map((line) => `${isKept}: ${line}`),
-  )
+const onDisk = ({ file, h }: Volume): string[] =>
+  [true, false].flatMap((isKept) => {
+    const crashed = file.crashed(() => isKept)
+    return foundIn(crashed, h.world).map((line) => `${isKept}: ${line}`)
+  })
 function isCutOff({ disk }: Volume): boolean {
   try {
     disk.commit()

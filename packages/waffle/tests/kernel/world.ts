@@ -242,11 +242,15 @@ export function stopClock(): () => void {
   return () => void (Date.now = now)
 }
 
-/** Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. */
-export function tablesFor(at: KernelLayout): SharedArrayBuffer {
-  requireChoice()
-  const memory = answering.tables(at)
-  choiceFor(memory)
+/**
+ * Memory for the tables of a system. All systems of a test begin at one moment, so that their tables can be compared. The build of
+ * `like` answers there, or without it the one that is chosen now.
+ */
+export function tablesFor(at: KernelLayout, like?: SharedArrayBuffer): SharedArrayBuffer {
+  if (!like) requireChoice()
+  const choice = like ? choiceFor(like) : answering
+  const memory = choice.tables(at)
+  choiceFor(memory, choice)
   beganIn(memory)[0] = clock.now + clock.ahead
   return memory
 }
