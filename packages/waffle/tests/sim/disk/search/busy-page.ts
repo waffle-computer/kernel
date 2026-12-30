@@ -88,8 +88,7 @@ async function busyRound({ pages, pauseMs }: Round): Promise<void> {
   await live(file, SIZES, function* ({ store, disk }) {
     /** False when nobody has answered after a while. */
     const isSaved = function* (): Generator<number, boolean> {
-      const { ticket } = store.save()
-      if (ticket === undefined) fails(FixedCheck.SAVED, "a busy page does not wait for the save")
+      const ticket = store.askSync()
       let ms = 0
       for (; Atomics.load(store.w, Head.SYNC_DONE) - ticket < 0 && ms < PATIENCE_MS; ms += LOOK_MS)
         yield LOOK_MS

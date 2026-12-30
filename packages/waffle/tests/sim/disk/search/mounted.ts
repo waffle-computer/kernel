@@ -1,12 +1,13 @@
+import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
 import { Errno, ROOT_INO } from "../../../../kernel/tables/files.ts"
-import { layoutOf, PAGE, type Sizes } from "../../../../kernel/tables/store.ts"
+import { Head, layoutOf, PAGE, type Sizes } from "../../../../kernel/tables/store.ts"
 import { type PageLoader, SharedStore } from "../../../kernel/core.ts"
 import type { Tables } from "../../../kernel/audit/tables.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
-import type { Calls, Save } from "../calls.ts"
+import type { Calls } from "../calls.ts"
 import { joinedLayout, pagesPerWrite } from "../sizes.ts"
 import { type BuiltCore, rustTables } from "../../rust/volume-calls.ts"
 import type { Check } from "../../rust/call-watch.ts"
@@ -20,10 +21,8 @@ console.error = () => {}
 export interface SearchStore
   extends
     Tables,
-    Pick<
-      Calls,
-      "open" | "close" | "read" | "write" | "rename" | "unlink" | "saved" | "save" | "names"
-    > {
+    Pick<Calls, "open" | "close" | "read" | "write" | "rename" | "unlink" | "saved" | "names"> {
+  askSync(): number
   size(handle: number): number
   sync(): number
   onSync(): number
@@ -65,7 +64,7 @@ function inTypeScript(file: DiskFile, sizes: Sizes): Mounted {
     rename: (from, to) => files.rename(ROOT_INO, from, ROOT_INO, to),
     unlink: (path) => files.unlink(ROOT_INO, path),
     sync: () => files.sync(),
-    save: (): Save => ({ ticket: files.askSync(), result: 0 }),
+    askSync: () => files.askSync(),
     saved: (ticket) => files.waitSync(ticket),
   }
   const { load, names, room } = disk.loader as Required<PageLoader>
@@ -137,7 +136,14 @@ export function useRust(core: BuiltCore, check: Check): void {
       names: calls.names.bind(calls),
       rename: calls.rename.bind(calls),
       unlink: calls.unlink.bind(calls),
-      save: calls.save.bind(calls),
+      // The page requests a receipt even on a clean volume. A program's save_all may finish without a ticket.
+      askSync() {
+        const before = this.w[Head.SYNC_WANT]!
+        const ticket = PageFiles.prototype.askSync.call(this)
+        if (ticket !== before + 1 || this.w[Head.SYNC_WANT] !== ticket)
+          throw new Error("the page did not request a save")
+        return ticket
+      },
       saved: calls.saved.bind(calls),
     }
     return { store, disk }

@@ -75,8 +75,7 @@ function run(clock: Clock, file: OpenFile, tab: Mounted, programs: Programs): Pr
 
 /** `fsync`: 0, or why not everything is saved. */
 export function* synced(store: SearchStore): Generator<number, number> {
-  const { ticket, result } = store.save()
-  if (ticket === undefined) return result
+  const ticket = store.askSync()
   while (Atomics.load(store.w, Head.SYNC_DONE) - ticket < 0) yield 1
   return store.saved(ticket)
 }

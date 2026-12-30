@@ -348,8 +348,7 @@ function refusedMark(refusals: number, told: Answered): void {
   const refusing = new RefusingFile(medium)
   const second = tabOn(refusing)
   second.disk.save()
-  const { ticket } = second.store.save()
-  if (ticket === undefined) throw new Error("the new tab did not ask for a mark")
+  const ticket = second.store.askSync()
   refusing.isRefusing = true
   for (let i = 0; i < refusals; i++) second.disk.save(i === 0)
   if (told === Answered.AT_ONCE) second.disk.answer(ticket)

@@ -206,10 +206,10 @@ class LateHistory {
   private save(): void {
     const { store, disk } = this.at
     // As a program hears it.
-    const { ticket, result } = store.save()
+    const ticket = store.askSync()
     disk.save(true)
-    if (ticket !== undefined) disk.answer(ticket)
-    const errno = ticket === undefined ? result : store.saved(ticket)
+    disk.answer(ticket)
+    const errno = store.saved(ticket)
     if (errno === 0) {
       this.saved()
       return
