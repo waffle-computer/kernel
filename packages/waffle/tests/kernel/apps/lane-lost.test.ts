@@ -96,7 +96,7 @@ async function endOf(scene: Scene, { pid, runner }: Program): Promise<number> {
   return status
 }
 
-// A program that has said nothing of its end
+// A program that could still run code of its own
 
 type Prepare = (scene: Scene, program: Program) => Promise<unknown> | void
 const waits: Prepare = async ({ isAsleep, until }, program) => {
@@ -170,28 +170,37 @@ const LOST: Readonly<Record<string, Prepare>> = {
     program.ask(EXIT, STATUS)
   },
   "called exit, and runs a signal handler first": exitsInHandler,
-  "makes a call in that handler": async (scene, program) => {
+  "called exit, and makes a call in the handler before it": async (scene, program) => {
     await exitsInHandler(scene, program)
     expect(await program.call(GROUP, 0)).toBe(Reply.Done)
   },
-  "makes one there that nobody has seen": async (scene, program) => {
+  "called exit, and makes a call in the handler before it that nobody has seen": async (
+    scene,
+    program,
+  ) => {
     await exitsInHandler(scene, program)
     await scene.holdTurn()
     program.ask(GROUP, 0)
   },
-  "returns from that handler, and nobody has seen that": async (scene, program) => {
+  "called exit, and returns from the handler before it, which nobody has seen": async (
+    scene,
+    program,
+  ) => {
     await exitsInHandler(scene, program)
     await scene.holdTurn()
     program.ask(Special.Handled, Handled.RAN)
   },
-  "called exit in that handler too, and jumped back to it out of another one": async (
+  "called exit twice, and jumped back into the handler before the first one": async (
     scene,
     program,
   ) => {
     await jumpsBack(scene, program)
     expect(await program.call(GROUP, 0)).toBe(Reply.Done)
   },
-  "did that, and makes a call that nobody has seen": async (scene, program) => {
+  "called exit twice, jumped back like that, and makes a call that nobody has seen": async (
+    scene,
+    program,
+  ) => {
     await jumpsBack(scene, program)
     await scene.holdTurn()
     program.ask(GROUP, 0)
@@ -270,7 +279,7 @@ test(
   HANG_MS,
 )
 
-// A program that has said how it ends
+// A program after whose last word nothing of it can run
 
 interface LastWord {
   readonly as?: StartedAs
