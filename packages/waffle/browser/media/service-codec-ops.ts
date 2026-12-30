@@ -2,6 +2,7 @@ import {
   AUDIO_FORMAT_TO_CODE,
   VIDEO_FORMAT_TO_CODE,
   codecConstructorFor,
+  decodedAudioBytes,
   isSupportedAudioSampleFormat,
   probeCodecConfig,
   readOptionalRect,
@@ -19,6 +20,7 @@ import type { PartitionedMediaCredit } from "./credit.js"
 import { ServiceRun, type ServiceAccess } from "../display/service-readers.js"
 import {
   MEDIA_ERRNO,
+  MEDIA_LIMITS,
   MediaChunkType,
   MediaCodecKind,
   MediaReadFlag,
@@ -441,14 +443,16 @@ function onCodecOutput(
   if (ran === ServiceRun.closed) closeIfDecoder()
 }
 
-/** Past `maxNativeOutputs` this ends the decoder and closes its frames. Other codecs go on. */
+/** Past the limit for open outputs this ends the decoder and closes its frames. Other codecs go on. */
 function holdDecodedOutput(
   ctx: CodecOpsContext,
   slot: MediaCodecSlot,
   kind: "video" | "audio",
   resource: VideoFrameLike | AudioDataLike,
+  cost: number,
 ): PinnedOutputRecord | undefined {
-  if (ctx.slots.hasNativeOutputRoom(slot)) return ctx.slots.pinDecodedOutput(slot, kind, resource)
+  if (ctx.slots.hasNativeOutputRoom(slot, cost))
+    return ctx.slots.pinDecodedOutput(slot, kind, resource, cost)
   safeCloseResource(resource)
   faultCodecSlot(ctx, slot, MEDIA_ERRNO.nospc, "Too many decoded outputs are held")
   return undefined
@@ -465,7 +469,7 @@ function handleDecodedVideoFrame(
     faultCodecSlot(ctx, slot, MEDIA_ERRNO.notsup, "Unsupported or null VideoFrame pixel format")
     return
   }
-  const record = holdDecodedOutput(ctx, slot, "video", frame)
+  const record = holdDecodedOutput(ctx, slot, "video", frame, 1)
   if (!record) return
   let allocSize = 0
   try {
@@ -504,7 +508,8 @@ function handleDecodedAudioData(
     faultCodecSlot(ctx, slot, MEDIA_ERRNO.notsup, "Unsupported AudioData sample format")
     return
   }
-  const record = holdDecodedOutput(ctx, slot, "audio", data)
+  const cost = Math.max(decodedAudioBytes(format, data), MEDIA_LIMITS.minNativeAudioOutputBytes)
+  const record = holdDecodedOutput(ctx, slot, "audio", data, cost)
   if (!record) return
   ctx.emit({
     opcode: MediaReplyOpcode.OUTPUT_AUDIO_DATA,

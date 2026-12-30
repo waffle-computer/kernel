@@ -1,13 +1,17 @@
 import { expect, test } from "bun:test"
 import {
   MEDIA_ERRNO,
-  MEDIA_LIMITS,
   MediaCodecKind,
   MediaCommandOpcode,
   MediaReplyOpcode,
 } from "../browser/media/protocol.js"
 import type { DecodedMediaReply } from "../browser/media/wire.js"
 import { flushMicrotasks, openConnectedPair } from "./helpers/media-harness.js"
+
+/** Fixed numbers, so that a changed limit makes these tests fail instead of changing them. */
+const OPEN_FRAMES = 48
+const HELD_FRAMES = 8
+const HANG_CAP_MS = 5000
 
 const VIDEO_CONFIG = { codec: "avc1.42001F", codedWidth: 128, codedHeight: 128 }
 
@@ -104,9 +108,9 @@ test("one input can give as many outputs as a decoder may hold, and one more end
     program.submit(second, 0)
     await program.pump()
     program.emit(1, 1)
-    program.emit(0, MEDIA_LIMITS.maxNativeOutputs)
+    program.emit(0, OPEN_FRAMES)
     const replies = await program.drainAll()
-    expect(framesOf(replies, first).length).toBe(MEDIA_LIMITS.maxNativeOutputs)
+    expect(framesOf(replies, first).length).toBe(OPEN_FRAMES)
     expect(replies.some((r) => r.opcode === MediaReplyOpcode.CODEC_ERROR)).toBe(false)
     expect(codecs.closedFrames).toBe(0)
 
@@ -117,7 +121,7 @@ test("one input can give as many outputs as a decoder may hold, and one more end
     ])
     expect(codecs.decoders[0]!.closed).toBe(true)
     // All frames of the first decoder are closed, and the frame of the second is still open.
-    expect(codecs.closedFrames).toBe(MEDIA_LIMITS.maxNativeOutputs + 1)
+    expect(codecs.closedFrames).toBe(OPEN_FRAMES + 1)
 
     program.submit(second, 1)
     await program.pump()
@@ -135,12 +139,12 @@ test("a program that ends while replies wait for room leaves no frame open", asy
   try {
     for (const codecId of program.ids) program.submit(codecId, 0)
     await program.pump()
-    program.emit(0, MEDIA_LIMITS.maxNativeOutputs)
-    program.emit(1, MEDIA_LIMITS.maxNativeOutputs)
+    program.emit(0, OPEN_FRAMES)
+    program.emit(1, OPEN_FRAMES)
     expect(codecs.closedFrames).toBe(0)
     grant.dispose()
     await grant.retired()
-    expect(codecs.closedFrames).toBe(2 * MEDIA_LIMITS.maxNativeOutputs)
+    expect(codecs.closedFrames).toBe(2 * OPEN_FRAMES)
     expect(codecs.closedCodecs).toBe(2)
     expect(program.host.service()!.slotTable.totalCodecs).toBe(0)
   } finally {
@@ -187,7 +191,7 @@ test("a program that waits after EAGAIN is told when the decoder made room witho
   const ready = (replies: readonly DecodedMediaReply[]) =>
     replies.filter((r) => r.opcode === MediaReplyOpcode.CODEC_READY).map((r) => r.meta.codecId)
   try {
-    for (let i = 0; i <= MEDIA_LIMITS.maxHeldOutputsUnbounded; i++) program.submit(codecId, i)
+    for (let i = 0; i <= HELD_FRAMES; i++) program.submit(codecId, i)
     await program.pump()
     const answers = await program.drainAll()
     expect(answers.at(-1)?.status).toBe(MEDIA_ERRNO.again)
@@ -203,7 +207,7 @@ test("a program that waits after EAGAIN is told when the decoder made room witho
     decoder.queueSize--
     decoder.triggerDequeue()
     expect(await program.drainAll()).toEqual([])
-    program.submit(codecId, MEDIA_LIMITS.maxHeldOutputsUnbounded)
+    program.submit(codecId, HELD_FRAMES)
     await program.pump()
     expect((await program.drainAll()).map((r) => r.status)).toEqual([0])
   } finally {
@@ -214,21 +218,27 @@ test("a program that waits after EAGAIN is told when the decoder made room witho
 test("a program that waits after EAGAIN is told when it has released enough frames", async () => {
   const program = await openTwoDecoders()
   const [codecId] = program.ids as [number]
+  const { driver, connId } = program
   try {
     program.submit(codecId, 0)
     await program.pump()
     program.codecs.decoders[0]!.queueSize = 0
-    program.emit(0, MEDIA_LIMITS.maxHeldOutputsUnbounded)
-    program.submit(codecId, 1)
+    program.emit(0, HELD_FRAMES)
+    const { requestId } = program.submit(codecId, 1)
     await program.pump()
-    const [frame] = framesOf(await program.drainAll(), codecId)
-    program.driver.sendCommand(program.connId, MediaCommandOpcode.RELEASE_FRAME, {
-      codecId,
-      outputId: frame,
-    })
-    await program.pump()
-    await program.pump()
-    const opcodes = (await program.drainAll()).map((r) => r.opcode)
+    const answers = await program.drainAll()
+    expect(answers.find((r) => r.requestId === requestId)?.status).toBe(MEDIA_ERRNO.again)
+    const [frame] = framesOf(answers, codecId)
+
+    // From here the test never runs the service. It has to notice the command by itself.
+    driver.sendCommand(connId, MediaCommandOpcode.RELEASE_FRAME, { codecId, outputId: frame })
+    const opcodes: number[] = []
+    const deadline = performance.now() + HANG_CAP_MS
+    while (!opcodes.includes(MediaReplyOpcode.CODEC_READY)) {
+      if (performance.now() > deadline) throw new Error("Nothing woke the program")
+      await Bun.sleep(1)
+      opcodes.push(...driver.drainReplies(connId).replies.map((r) => r.opcode))
+    }
     expect(opcodes).toEqual([MediaReplyOpcode.RELEASE_DONE, MediaReplyOpcode.CODEC_READY])
   } finally {
     await program.owner.dispose()

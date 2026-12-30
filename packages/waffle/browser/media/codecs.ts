@@ -497,6 +497,11 @@ export function validateVideoPlaneLayout(
   return { ok: true, planes: packed, totalBytes: offset }
 }
 
+/** Memory that a decoded sound output holds. */
+export function decodedAudioBytes(format: SupportedAudioSampleFormat, data: AudioDataLike): number {
+  return data.numberOfFrames * data.numberOfChannels * audioBytesPerSample(format)
+}
+
 function audioBytesPerSample(format: SupportedAudioSampleFormat): number {
   if (format === "u8" || format === "u8-planar") return 1
   if (format === "s16" || format === "s16-planar") return 2

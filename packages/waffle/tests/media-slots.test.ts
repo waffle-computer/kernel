@@ -97,6 +97,7 @@ describe("MediaSlotTable", () => {
           slot,
           "video",
           mockFrame(() => closedFrames++),
+          1,
         ),
       )
     }
