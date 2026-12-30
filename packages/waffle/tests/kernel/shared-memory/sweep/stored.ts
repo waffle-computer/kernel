@@ -12,6 +12,8 @@ import { type Mapping, PIECE, Scene, STORE_PAGE } from "./fixture.ts"
 
 export const PATH = "/open/mapped"
 export const OTHER = "/open/other"
+/** So many pages of a file are written one after the other, or they would fill the memory for them. */
+const COLD_PAGES = 120
 
 interface Options {
   readonly budget?: number
@@ -45,7 +47,8 @@ export class Stored {
       this.evict()
       return Atomics.load(this.words, Head.PAGES_LEFT) >= pages ? 0 : -ENOSPC
     }
-    return Object.assign({ room: (pages: number) => loader.room!(pages), savedRoom }, loader)
+    const room = (pages: number): number => loader.room!(pages)
+    return Object.assign({ room, savedRoom, placesForMapped: () => Infinity }, loader)
   }
   get want(): number {
     return Atomics.load(this.words, Head.SYNC_WANT)
@@ -79,7 +82,14 @@ export class Stored {
   async cold(size: number, path = PATH): Promise<number> {
     const fd = this.scene.open(path)
     this.scene.resize(fd, size)
-    for (let at = 0; at < size; at += PIECE) this.fillPage(fd, at)
+    for (let at = 0; at < size; at += PIECE) {
+      this.fillPage(fd, at)
+      if ((at + PIECE) % (COLD_PAGES * PIECE) !== 0) continue
+      expect(this.disk.commit()).toBe(0)
+      this.evict()
+      // The file's map has left with its pages.
+      expect(this.disk.loader.load(this.scene.world.rowOf(path), at / STORE_PAGE, 1)).toBe(0)
+    }
     expect(this.disk.commit()).toBe(0)
     this.evict()
     return fd

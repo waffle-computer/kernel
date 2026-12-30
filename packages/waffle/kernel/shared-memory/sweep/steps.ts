@@ -48,11 +48,15 @@ export class Run<T> {
     private readonly request: Driver["request"],
   ) {}
 
-  /** As far as it comes without a wait. `undefined` when it isn't through. */
+  /**
+   * As far as it comes without a wait. `undefined` when it isn't through. One that only lets others run goes on with the next call, so
+   * of many the first ones are done first, and don't share what there is with all others.
+   */
   go(): T | undefined {
     while (!this.waits) {
       const state = this.steps.next()
       if (state.done) return state.value
+      if ("turn" in state.value) return undefined
       const isOver = (): void => void (this.waits = undefined)
       this.waits = settled(state.value, this.request).then(isOver, isOver)
     }

@@ -8,6 +8,7 @@ import {
   type RustCore,
 } from "../../core.ts"
 import { ENOSPC } from "../../../core/control/errno.ts"
+import type { Allowance } from "./allowance.ts"
 import { type PartWait, pause, type Steps } from "./steps.ts"
 
 /** How an owner gets the page or the room that a save lacks. */
@@ -58,6 +59,8 @@ const areaWords = (stage: Uint8Array, at: number, count: number): Int32Array =>
   new Int32Array(stage.buffer, stage.byteOffset - AREA.STAGE + at, count)
 
 interface DiskNeed {
+  /** All that the disk had for this round is used. */
+  readonly isForPlaces: boolean
   readonly inode: number
   readonly first: number
   readonly count: number
@@ -68,35 +71,58 @@ interface DiskNeed {
 export interface DiskLoader extends PageLoader {
   /** It may write changed pages for that. */
   room(pages: number): number
-  /** The same without a write: only pages that are saved leave. */
+  /** The same without a write: only pages leave that a flush has saved. */
   savedRoom(pages: number): number
+  /** In the last save: so many pages may change before the disk's next one. `undefined`: none yet, but perhaps after it. */
+  placesForMapped(): number | undefined
 }
 
 /**
  * The disk Worker brings it itself. It would wait for ever for an answer to its own question. To make room it can write changed pages,
- * but only while `mayWrite` says so. Else the next save of the disk has to come first.
+ * but only while it may. Else the next save of the disk has to come first.
  */
 export function bringFromDisk(
   { stage }: RustCore,
   loader: DiskLoader,
-  mayWrite: () => boolean,
+  allowed: Allowance,
 ): Needs<DiskNeed> {
   const [of, at, many] = [AREA.NEED_OF, AREA.NEED_FIRST, AREA.NEED_COUNT].map((word) =>
     areaWords(stage, word, 1),
   ) as [Int32Array, Int32Array, Int32Array]
   return {
-    capture: (_caller, asked) => ({ inode: of[0]!, first: at[0]!, count: many[0]!, asked }),
-    *bring(_caller, { inode, first, count, asked }) {
+    capture: (_caller, asked) => ({
+      isForPlaces: allowed.isUsedUp,
+      inode: of[0]!,
+      first: at[0]!,
+      count: many[0]!,
+      asked,
+    }),
+    *bring(_caller, { isForPlaces, inode, first, count, asked }) {
+      if (isForPlaces) return yield* morePlaces(allowed)
       if (asked >= ROOM_TRIES) return -ENOSPC
-      // A full disk. Only its own next save can find room there.
-      if (first < 0 && first !== LOAD_ROOM) return -ENOSPC
-      const errno = first === LOAD_ROOM ? -ENOSPC : loader.load(inode, first, count)
+      // A full disk gives nobody a new page. In the last save a saved one can still leave for a change that has a place.
+      const isRefused = first < 0 && first !== LOAD_ROOM
+      if (isRefused && allowed.mayWrite) return -ENOSPC
+      const errno = first < 0 ? -ENOSPC : loader.load(inode, first, count)
       if (errno !== -ENOSPC) return errno
-      while (!mayWrite()) {
-        if (loader.savedRoom(count) === Answer.DONE) return Answer.DONE
-        yield { turn: true }
-      }
-      return loader.room(count)
+      return yield* makeRoom(loader, allowed, Math.max(1, count))
     },
   }
+}
+
+function* morePlaces(allowed: Allowance): Steps<number, PartWait> {
+  while (allowed.isUsedUp) {
+    if (allowed.isFull) return -ENOSPC
+    yield { turn: true }
+  }
+  return Answer.DONE
+}
+
+function* makeRoom(loader: DiskLoader, allowed: Allowance, pages: number): Steps<number, PartWait> {
+  while (!allowed.mayWrite) {
+    if (loader.savedRoom(pages) === Answer.DONE) return Answer.DONE
+    if (allowed.isFull) return -ENOSPC
+    yield { turn: true }
+  }
+  return loader.room(pages)
 }

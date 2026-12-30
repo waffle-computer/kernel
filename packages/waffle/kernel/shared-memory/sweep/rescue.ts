@@ -2,7 +2,7 @@ import { EIO } from "../../../core/control/errno.ts"
 import { Answer, type RustCore } from "../../core.ts"
 import { MappingCalls, type Pages } from "../calls.ts"
 
-type SavePages = (
+export type SavePages = (
   caller: number,
   part: number,
   action: Pages,

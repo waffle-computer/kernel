@@ -1,5 +1,6 @@
 import { Answer, type RustCore } from "../../core.ts"
 import { workerBuffers } from "../delivery/worker.ts"
+import { Allowance } from "./allowance.ts"
 import { type Homes, PartKeeper } from "./keeper.ts"
 import { bringFromDisk, type DiskLoader } from "./needs.ts"
 import { PartRows } from "./rows.ts"
@@ -58,7 +59,7 @@ export class DiskSweep {
   private readonly keeper: PartKeeper<unknown>
   /** When a part could not be saved the last time. */
   private readonly failedAt = new Map<number, number>()
-  private mayWrite = true
+  private readonly allowed = new Allowance()
   /** One that isn't through goes on with the next call. From the start again, one of a file larger than the cache would never end. */
   private saving: Save | undefined
   /** The same for each part that nobody maps any more. */
@@ -69,14 +70,15 @@ export class DiskSweep {
 
   constructor(
     core: RustCore,
-    loader: DiskLoader,
+    private readonly loader: DiskLoader,
     private readonly homes: Homes = workerBuffers(core),
     private readonly failed: (error: unknown) => void = console.error,
   ) {
     this.rows = new PartRows(core.modules.tables.buffer, core.around.at)
-    const needs = bringFromDisk(core, loader, () => this.mayWrite)
+    const needs = bringFromDisk(core, loader, this.allowed)
+    const limited = this.allowed.limit(core)
     this.keeper = new PartKeeper({
-      core: () => core,
+      core: () => limited,
       rows: this.rows,
       homes,
       needs: () => needs,
@@ -121,16 +123,13 @@ export class DiskSweep {
 
   /**
    * The same where the loop may neither wait nor let the file grow. What finds no room goes on after the disk's save. It is only for a
-   * sync and for the last save, so what has failed gets its next try soon.
+   * sync and for the last save, so what has failed gets its next try soon. In the last save the disk also says for how much it
+   * has places.
    */
-  saveNow(want: number): Saved | undefined {
+  saveNow(want: number, isLast = false): Saved | undefined {
+    const places = isLast ? this.loader.placesForMapped() : Infinity
     const save = this.takeSave(want, ASKED_RETRY_MS)
-    this.mayWrite = false
-    try {
-      save.runs.go()
-    } finally {
-      this.mayWrite = true
-    }
+    this.allowed.during(places, () => save.runs.go())
     return this.keep(save)
   }
 

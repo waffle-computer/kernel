@@ -1,4 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
+import { ENOSPC } from "../../../../core/control/errno.ts"
 import { DiskSweep } from "../../../../kernel/shared-memory/sweep/disk.ts"
 import type { MappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
 import { mappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
@@ -346,4 +347,52 @@ inRust("a save that isn't through has all of the next file in the same row", asy
   expect(await stored.commit()).toBe(0)
   const [saved, savedNext] = [stored.saved, stored.savedIn(OTHER)]
   for (let at = 0; at < LARGE; at += PIECE) expect([saved(at), savedNext(at)]).toEqual([91, 92])
+})
+
+/** The disk says how many places it has, and `turn` is one save of the loop for it. */
+function withPlaces() {
+  const given: { places: number | undefined } = { places: Infinity }
+  const stored = new Stored({ loader: (own) => ({ ...own, placesForMapped: () => given.places }) })
+  scene = stored.scene
+  const turn = async (places: number | undefined) => {
+    given.places = places
+    const saved = stored.sweep.saveNow(stored.want, true)
+    const changed = stored.words[Head.DIRTY_PAGE_COUNT]!
+    expect(stored.disk.commit()).toBe(0)
+    await pause(NO_WAIT_MS)
+    return { saved, changed }
+  }
+  return { stored, turn }
+}
+
+inRust("a last save changes as many pages as the disk has places for", async () => {
+  const { stored, turn } = withPlaces()
+  const mapping = await scene.map(await stored.cold(PAGE))
+  expect(stored.disk.commit()).toBe(0)
+  stored.writeAll(mapping, 91)
+  expect(await turn(FEW)).toEqual({ saved: undefined, changed: FEW })
+  // Something else is saved first.
+  expect(await turn(undefined)).toEqual({ saved: undefined, changed: 0 })
+  expect(await turn(FEW)).toEqual({ saved: undefined, changed: FEW })
+  expect(stored.failures).toEqual([])
+  const { want } = stored
+  expect(await turn(0)).toEqual({ saved: { want, errno: ENOSPC }, changed: 0 })
+  expect(stored.failures).toHaveLength(1)
+  expect(scene.isDirty(mapping.part)).toBe(true)
+  // Any other save has no such limit.
+  expect(await stored.commit()).toBe(0)
+  for (let at = 0; at < PAGE; at += PIECE) expect(stored.saved(at)).toBe(91)
+})
+
+inRust("the first file gets the places of a last save, unless it is held", async () => {
+  const { stored, turn } = withPlaces()
+  const [held, first, second] = await severalFiles(stored, [PATH, OTHER, "/open/last"])
+  for (const one of [first!, second!]) stored.writeAll(one, 91)
+  expect(stored.disk.commit()).toBe(0)
+  scene.busy(held!.part, Busy.Take)
+  const pages = PAGE / STORE_PAGE
+  for (let left = pages; left > 0; left -= FEW) await turn(FEW)
+  expect([held, first, second].map((one) => scene.isDirty(one!.part))).toEqual([true, false, true])
+  scene.busy(held!.part, Busy.Release)
+  expect(await stored.commit()).toBe(0)
 })
