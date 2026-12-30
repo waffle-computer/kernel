@@ -1,4 +1,5 @@
 /** A directory whose files are not in the tables: where a path leaves them, and what the kernel does by itself with a file that is open there. */
+import { selectedCore } from "../host-reply.ts"
 import { requiredVolumes, volumesFor } from "./volume-calls.ts"
 import "../../../kernel/core-install.ts"
 import { afterAll, beforeEach, expect, test } from "bun:test"
@@ -26,7 +27,6 @@ import { Ended, Program } from "../compare/program.ts"
 import { Access, F, P } from "../../../kernel/tables/layout.ts"
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { NO_TICKET } from "../../../kernel/core/shared-numbers.ts"
-import type { RustCore } from "../core.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -36,7 +36,6 @@ import { AT_CWD, makeWorld, USERS, type World } from "../world.ts"
 import {
   addKind,
   FOLDER,
-  folderCoreOf,
   LINKS,
   mountOutside,
   mountProc,
@@ -49,7 +48,7 @@ import {
   told,
 } from "./outside.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 const FD = 3
 /** By which locks know the file there. */
 const FILE = 9
@@ -96,7 +95,7 @@ function arrivedBy(call: () => unknown, { slot }: Task = world.seat.proc): reado
     answer = call()
     return answer as number
   }
-  const at = world.kernel.core ? asked() : folderCoreOf(world.calls).follow(slot, asked)
+  const at = asked()
   expect(answer).toBe(-ENOTSUP)
   return at instanceof Arrived ? [at] : came.slice()
 }
@@ -197,7 +196,7 @@ test("a call that is refused there changes nothing", () => {
     const wrong = Object.entries(answers).filter(([, errno]) => errno !== -ENOTSUP)
     expect([path, wrong]).toEqual([path, []])
     // The core in Rust has asked for each of them.
-    const asked = world.kernel.core ? Object.keys(answers) : []
+    const asked = Object.keys(answers)
     expect(came.map(({ from }) => from)).toEqual(asked.map(() => from))
   }
   expect(differences(before, tablesOf(world))).toEqual([])
@@ -222,18 +221,6 @@ const never = (): never => {
 /** Opens a file of the folder as `fd`. Whoever knows the folder does `moves` in it, once the core has found nothing wrong. */
 function opensMoving(calls: WorkerCalls, fd: number, access: number, moves: Moves): void {
   const { readAt = never, writeAt = never } = moves
-  if ("fast" in calls) {
-    const row = openInFolder(world, folder, { fd, access, type: FT_FILE, ticket: TICKETS.start })
-    const isIt = (file: number): void => expect(file).toBe(row)
-    calls.added[Kind.FOLDER] = {
-      type: FT_FILE,
-      read: never,
-      write: never,
-      readAt: (_, file, into, position) => (isIt(file), readAt(into, position)),
-      writeAt: (_, file, from, position) => (isIt(file), writeAt(from, position)),
-    }
-    return
-  }
   const isIt = (file: number): void => expect(file).toBe(COMPUTERS)
   const own: Computer = {
     ...computer,
@@ -246,7 +233,7 @@ function opensMoving(calls: WorkerCalls, fd: number, access: number, moves: Move
   const [thread, turn] = [0, new Turn(new Int32Array(TURN_WORDS))]
   const row = table.take(thread)
   table.set(row, { file: COMPUTERS, seen: undefined as never, isShut: false })
-  addCalls(calls.core as RustCore, new OpenFiles(() => ({ table, turn, thread }), own))
+  addCalls(selectedCore(calls.kernel), new OpenFiles(() => ({ table, turn, thread }), own))
   openInFolder(world, folder, { fd, access, type: FT_FILE, ticket: table.ticketOf(row) })
 }
 test("a read at a place asks whoever knows the file, once nothing else is wrong", () => {

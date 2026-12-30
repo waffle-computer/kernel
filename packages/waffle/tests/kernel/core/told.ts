@@ -442,7 +442,6 @@ const heardAnew =
 function childHasClosed(h: Hand): void {
   childIsInFolder(GONE, FD_CLOEXEC)(h)
   const { kernel, at, tasks } = h.world
-  if (!kernel.core) return
   closesBoth(newWorker(kernel.memory, at, GONE, tasks), child.slot)
   if (rowsOf(kernel).untold !== 2) throw new Error("the files aren't closed")
 }

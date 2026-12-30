@@ -11,7 +11,6 @@ import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { DiskState, Head, PAGE } from "../../../kernel/tables/store.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { Files, Kernel } from "../core.ts"
 import { handlesOf } from "../audit/handles.ts"
 import { emptyPage } from "./page-store.ts"
 import { chooseForFile } from "../scene.ts"
@@ -21,10 +20,6 @@ import { afterCrash, bytesOf, durable, endAll, read, start } from "./api/rooted/
 
 await chooseForFile(afterAll)
 afterEach(endAll)
-
-function forbidden(): never {
-  throw new Error("a page file call reached the comparison store")
-}
 
 /** Report a late error after the kernel has released the descriptor. */
 function failClose(rust: PageFilesInRust) {
@@ -36,9 +31,7 @@ function failClose(rust: PageFilesInRust) {
 }
 
 test("a page can write and read without a Worker or a disk", async () => {
-  const { page, files } = emptyPage()
-  expect(page instanceof Kernel).toBe(false)
-  expect(files instanceof Files).toBe(false)
+  const { files } = emptyPage()
   const { contents } = new PageStore(files)
   const before = handlesOf(files)
   const bytes = bytesOf("a page file")
@@ -67,18 +60,9 @@ test("a sync ticket names this request and wakes the disk", async () => {
 test("the selected owner publishes bytes and a durable receipt that survive reopen", async () => {
   const disk = new MemoryFile()
   const { kernel, files, filesystem } = await start({ disk: Disk.CALM, file: disk })
-  expect(kernel instanceof Kernel).toBe(false)
-  expect(files instanceof Files).toBe(false)
   expect(files.inRust !== undefined).toBe(true)
   expect(files.lock.mayPark).toBe(false)
   expect(files.lock).toBe(kernel.mutex)
-  const traps = [
-    spyOn(Files.prototype, "patient").mockImplementation(forbidden),
-    spyOn(Files.prototype, "open").mockImplementation(forbidden),
-    spyOn(Files.prototype, "write").mockImplementation(forbidden),
-    spyOn(Files.prototype, "close").mockImplementation(forbidden),
-    spyOn(Files.prototype, "askSync").mockImplementation(forbidden),
-  ]
   const { w } = files
   const want = w[Head.SYNC_WANT]!
   const wake = w[Head.DISK_WAKE]!
@@ -95,9 +79,7 @@ test("the selected owner publishes bytes and a durable receipt that survive reop
     await root.close()
     return result.version
   }
-  const version = await publish().finally(() => {
-    for (const trap of traps) trap.mockRestore()
-  })
+  const version = await publish()
   const next = await (await afterCrash(disk)).filesystem.root("/work")
   expect(await read(next, "data")).toBe(text)
   expect(await next.reconcile(operation)).toMatchObject({

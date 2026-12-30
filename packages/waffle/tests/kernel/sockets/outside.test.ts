@@ -90,7 +90,7 @@ test("whoever waits all the time is woken by what comes after the news it was gi
   expect(isWoken(send)).toBe(true)
 })
 
-test("a page that has no TypeScript core holds every kind of connection", async () => {
+test("a page holds every kind of connection", async () => {
   const { page, beside, core } = newPage(at)
   expect(page).toBeInstanceOf(PageInRust.Owner)
   const outside = await Outside.start(page, { core })
@@ -497,10 +497,7 @@ test("page datagrams preserve their length and reject oversized sends", async ()
 /** Bytes that are different at each place of a step. */
 const pattern = (bytes: number): Uint8Array<ArrayBuffer> =>
   Uint8Array.from({ length: bytes }, (_, index) => (index * 7 + (index >> 8)) & 0xff)
-/**
- * `act` comes after the first step of the next write. With the core in TypeScript a call has the lock for all of it, so there
- * nobody comes in between, and the same with `afterCopy`.
- */
+/** `act` comes after the first step of the next write. */
 function afterOneStep(act: () => void): void {
   const { writeStep } = PipesInRust.prototype
   spyOn(PipesInRust.prototype, "writeStep").mockImplementationOnce(function (

@@ -351,7 +351,7 @@ for (const when of ["before the end", "from a hook at the end"])
     expect(await answer).toBe(Errno.EINTR)
     expect(await errnoOf(third.lock(WHOLE))).toBe(Errno.EBADF)
     // That for the locks has ended. With the core in Rust the page keeps one for its files.
-    expect(processes(all)).toBe(all.core ? 1 : 0)
+    expect(processes(all)).toBe(1)
     const program = new Program(all, "/data")
     expect(program.flock(Flock.EXCLUSIVE)).toBe(0)
     expect(program.lock(LockMode.WRITE)).toBe(0)

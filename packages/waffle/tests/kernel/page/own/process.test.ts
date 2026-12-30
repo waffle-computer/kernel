@@ -5,7 +5,6 @@ import type { Program, StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
 import { Errno, exited, G, NONE, P, PIPE_BUF, PROC_BASE } from "../../../../kernel/tables/layout.ts"
 import type { Scheduler } from "../../../../kernel/core/host/scheduler.ts"
-import { Kernel } from "../../core.ts"
 import { LockKeeper } from "../../lock-keeper.ts"
 import { workerOn } from "../beside.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
@@ -101,10 +100,8 @@ const bytesOf = (count: number): Uint8Array<ArrayBuffer> =>
   Uint8Array.from({ length: count }, (_, at) => at % 251)
 const onePipe = async (): Promise<readonly [number, number]> => (await page.process.pipes(1))[0]!
 
-test("with the core in Rust, TypeScript makes no change for the page's programs and pipes", async () => {
-  const { kernel, process } = page
-  if (!page.core) return
-  expect(kernel).not.toBeInstanceOf(Kernel)
+test("the page's programs and pipes come and go", async () => {
+  const { process } = page
   const starts = spyOn(page.core.needed, "startFor")
   const [read, write] = await onePipe()
   await process.give(write, bytesOf(100))

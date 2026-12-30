@@ -158,7 +158,6 @@ class Counting extends SuspendHost {
 /** Another Worker has found the engine out of memory. */
 async function exhausted(host: SuspendHost, worker: number): Promise<void> {
   const { kernel } = await besideHost(host, worker)
-  if (!kernel.core) return kernel.starve(true)
   const before = kernel.words[G.Exhausted]!
   expect(kernel.core.starve(true)).toBe((before + 1) | 0)
   expect(kernel.words[G.Exhausted]).toBe((before + 1) | 0)

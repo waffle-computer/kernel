@@ -4,22 +4,20 @@
  */
 import { requiredVolumes } from "./volume-calls.ts"
 import { ENOTSUP, FT_DIR } from "../../../kernel/abi/wire.ts"
-import { Ready } from "../../../kernel/tables/process.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import type { Arrived, Core, Where } from "../../../kernel/node/folder/core.ts"
 import { CoreInRust, FIRST, SECOND, SINGLE } from "../../../kernel/node/folder/in-rust/core.ts"
-import { CoreInTypeScript } from "../../../kernel/node/folder/in-typescript/core.ts"
-import { handleOf, isUntold, lockOf } from "../../../kernel/node/folder/in-typescript/rows.ts"
 import { NO_NUMBER } from "../../../kernel/node/folder/table.ts"
 import { FolderFile } from "../../../kernel/core/shared-numbers.ts"
 import { Access, F, FD_CLOEXEC, FILE_ACCESS, P } from "../../../kernel/tables/layout.ts"
-import { HandleField, Kernel, type RustCore } from "../core.ts"
+import { HandleField, type RustCore } from "../core.ts"
 import type { WorkerCalls, WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { modules } from "../../../kernel/modules.ts"
 import { MountField } from "../../../kernel/tables/store.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
 import type { Root } from "../callers.ts"
+import { selectedCore } from "../host-reply.ts"
 import { inWorkers, type World } from "../world.ts"
 
 /** Here the files are elsewhere. */
@@ -94,26 +92,9 @@ export function addKind(
   kernel: WorkerKernel,
   closed: Closed = (ticket) => void told.push(ticket),
 ): void {
-  // The core in Rust says it after the lock, and the one in TypeScript under it.
   kernel.onClosedInFolder = (ticket) => {
     closed(ticket)
     return 0
-  }
-  if (kernel instanceof Kernel) addKindInTypeScript(kernel, closed)
-}
-/**
- * The kind of open files that whoever knows the folder adds, as `kindFor` in `kernel/node/folder/in-typescript/file-calls.ts` does. Its
- * handle is one of the folder itself, so nobody can unmount it.
- */
-function addKindInTypeScript(kernel: Kernel, closed: Closed): void {
-  kernel.types[Kind.FOLDER] = {
-    readiness: (_, want) =>
-      (want & Access.Read ? Ready.In : 0) | (want & Access.Write ? Ready.Out : 0),
-    watch: () => {},
-    closed: (file) => closed(kernel.fileWord(file, F.Aux)),
-    handleOf: (file) => handleOf(kernel, file),
-    inodeOf: (file) => lockOf(kernel, file),
-    isUntold: (file) => isUntold(kernel, file),
   }
 }
 /** For every kernel that is made from now on. */
@@ -147,8 +128,7 @@ interface Inside {
   readonly type?: number
 }
 /** What the folder asks of the core that this Worker has. */
-export const folderCoreOf = (calls: WorkerCalls): Core =>
-  "fast" in calls ? new CoreInTypeScript(calls) : new CoreInRust(calls.core)
+export const folderCoreOf = (calls: WorkerCalls): Core => new CoreInRust(selectedCore(calls.kernel))
 
 /** Opens something in the folder, as whoever knows the folder has the kernel do it. Answers its row. */
 export function openInFolder(world: World, folder: number, inside: Inside = {}): number {
@@ -230,8 +210,7 @@ const ABOUT = {
 /** This one tells its errnos below 0. */
 const HAS_RESULTS = /\.tty_ioctl$/
 /**
- * Stands in for whoever knows the folder, for the core in Rust. It refuses each call there, as the core in TypeScript does by itself as long
- * as nobody has told it of the folder. `arrived` hears where a path has come in.
+ * Stands in for whoever knows the folder. It refuses each call there. `arrived` hears where a path has come in.
  */
 export function refuseThere(
   { kernel }: Pick<World, "kernel">,

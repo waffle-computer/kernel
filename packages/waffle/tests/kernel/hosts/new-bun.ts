@@ -7,9 +7,7 @@ import { programsLeft } from "../../../kernel/tables/apps.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { AsRoot } from "../../../kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../../kernel/page/own/name-files.ts"
-import { inTypeScript } from "../../../kernel/page/own/page-in-typescript.ts"
 import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
 import { Screens } from "../../../../../lab/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
 import type { Terminal } from "../../programs/case.ts"
@@ -49,9 +47,6 @@ const LOOK_MS = 5
 
 const statusOf = ({ code, signal }: ExitStatus): number => (signal ? SIGNALLED + signal : code)
 
-/** Only the comparison keeps the tables of terminals beside its kernel. */
-const comparedTerminals = (kernel: WorkerKernel) => addedTo(inTypeScript(kernel)).terminals
-
 export class NewInBun implements Machine {
   private host!: SuspendHost
   private screens!: Screens
@@ -60,7 +55,7 @@ export class NewInBun implements Machine {
   private hasPython = false
   /** Kernels from before whose programs did not end. They still take time from this thread. */
   private readonly unended: WorkerKernel[] = []
-  /** So many processes are there before any program. With the core in Rust the page has one for its files, and keeps it. */
+  /** So many processes are there before any program. The page has one for its files, and keeps it. */
   private kept = 0
   constructor(
     private readonly programs: Programs,
@@ -76,7 +71,7 @@ export class NewInBun implements Machine {
     })
     const { page, files, core } = pageFor(this.host.files)
     await addNameFiles(new AsRoot(files))
-    this.screens = new Screens(core?.terminals ?? addedTo(inTypeScript(page)).terminals)
+    this.screens = new Screens(core!.terminals)
     this.kept = countsOf(this.host.kernel).processes
     this.scene = await besideHost(this.host)
     if (this.hasPython) await this.addPython()
@@ -125,8 +120,7 @@ export class NewInBun implements Machine {
   ): Promise<Terminal> {
     const { host, screens } = this
     const plan = { argv, env: { ...ENV, ...env }, rows: ROWS, columns: COLUMNS }
-    const terminals = host.core ? undefined : comparedTerminals(host.kernel)
-    const { terminal, ended } = await openSession(host, terminals, plan)
+    const { terminal, ended } = await openSession(host, plan)
     const talk = new Talk(limitMs)
     talk.screen = screens.attach(terminal, talk.onOutput)
     talk.exit = ended.then(statusOf, () => HUNG)

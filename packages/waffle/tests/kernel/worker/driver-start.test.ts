@@ -11,7 +11,7 @@ import {
   ROOT_UID,
   Signal,
 } from "../../../kernel/tables/layout.ts"
-import { formatFiles, Files, Kernel } from "../core.ts"
+import { formatFiles, Files } from "../core.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
@@ -73,7 +73,7 @@ testReleased(
     const { kernel, calls } = host
     const { page } = pageFor(host.files)
     expect(page.memory).toBe(kernel.memory)
-    expect(kernel).toBeInstanceOf(host.core ? WorkerInRust : Kernel)
+    expect(kernel).toBeInstanceOf(WorkerInRust)
     const wake = kernel.onWake!
     const seen: string[] = []
     const restored: number[] = []

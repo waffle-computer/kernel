@@ -23,7 +23,7 @@ import {
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { BrokenTable, type CoreModules, Files, Kernel, PageInRust, RustCore } from "../core.ts"
+import { BrokenTable, type CoreModules, PageInRust, RustCore } from "../core.ts"
 import { Core, buildOf, coreNamed } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
@@ -94,8 +94,6 @@ test("the page and lane have distinct owners and only the selected kernel receiv
     expect(bell.worker).toBe(LANES)
     expect(bell.worker).not.toBe(kernel.worker)
     expect(kernel).toBeInstanceOf(PageInRust.Owner)
-    expect(kernel).not.toBeInstanceOf(Kernel)
-    expect(files).not.toBeInstanceOf(Files)
     expect(system.watches).toBeUndefined()
     expect(files.inRust).toBe(core!.files)
     expect(kernel.pageCore).toBe(core)
@@ -267,8 +265,7 @@ test("a negative slot cannot end the page process with the same low bits", async
   const run = await start()
   const { kernel } = run.system
   try {
-    const slot =
-      kernel instanceof Kernel ? kernel.createHost(kernel.worker) : kernel.page.newProcess()
+    const slot = kernel.page.newProcess()
     expect(slot).toBeGreaterThanOrEqual(0)
     const pid = kernel.proc(slot, P.Pid)
     expect(kernel.proc(slot, P.State)).toBe(ProcState.Running)

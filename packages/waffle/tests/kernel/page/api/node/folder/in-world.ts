@@ -3,11 +3,7 @@ import type { WorkerCalls, WorkerKernel } from "../../../../../../kernel/worker/
 import type { Computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { Folders } from "../../../../../../kernel/node/folder/folders.ts"
 import type { ForThreads } from "../../../../../../kernel/node/folder/for-threads.ts"
-import {
-  folderInThread,
-  inThread,
-  pageFolder,
-} from "../../../../../../kernel/node/folder/install.ts"
+import { inThread, pageFolder } from "../../../../../../kernel/node/folder/install.ts"
 import {
   type MountedAs,
   Table,
@@ -115,12 +111,6 @@ function attach(calls: WorkerCalls, { buffer }: Table, thread: number, computer:
   const turn = new Turn(words)
   const shared = { table, turn, thread }
   const find = () => shared
-  if ("fast" in calls) {
-    const feature = folderInThread(find, computer)
-    feature.tables!(calls.kernel)
-    calls.files.lock.onDropped = calls.kernel.mutex.onDropped
-    feature.calls!(calls)
-  }
   return inThread(find, computer)(calls)
 }
 

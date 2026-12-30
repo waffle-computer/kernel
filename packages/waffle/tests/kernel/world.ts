@@ -349,7 +349,7 @@ export function newWorkerWith(
   binding.core?.readFrom(image)
   const { kernel, files } = calls
   seats.set(kernel, { binding, calls, stops })
-  if (kernel.core) for (const add of inWorkers) add(kernel)
+  for (const add of inWorkers) add(kernel)
   const guest = new Guest()
   guest.bind(own)
   const seat = newSeat(tasks[0]!)
@@ -467,7 +467,7 @@ export function maskIn(
   const first = five.quickMask(how, set, old)
   if (first === SLOW) return five.mask(how, set, old)
   const isGone = calls.gone(seat.proc)
-  if (kernel.core) return isGone && first === 0 && set !== 0 ? HAS_LEFT : first
+  return isGone && first === 0 && set !== 0 ? HAS_LEFT : first
   if (first === 0 && (isGone || kernel.deliverable(seat.proc.slot)))
     throw new Error("the quick answer was not all there was to do")
   return first

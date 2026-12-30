@@ -90,10 +90,6 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   ...WATCHING.map((name) => [FS, name] as const),
   ...Object.values(SOCKET_IMPORTS).map(([module, name]) => [module, name] as const),
 ]
-const AT_PLACE: typeof WANTED = [
-  [WASI, "fd_pread"],
-  [WASI, "fd_pwrite"],
-]
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
 const LIST = 0
@@ -179,9 +175,8 @@ export class Program {
       : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
     const { core } = world.kernel
-    if (core && !(core instanceof RustCore)) throw new Error("missing program bridge")
-    const names = core ? WANTED : WANTED.concat(AT_PLACE)
-    const wanted = names.map(([module, name]) => ({ module, name }))
+    if (!(core instanceof RustCore)) throw new Error("missing program bridge")
+    const wanted = WANTED.map(([module, name]) => ({ module, name }))
     const outside = { initial: pages, maximum: most }
     this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
     this.place.guest.bind(this.place.memory!)
