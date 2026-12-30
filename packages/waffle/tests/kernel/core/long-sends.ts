@@ -4,10 +4,10 @@
  * step is there at once or nothing of it. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/long-sends.ts [CASE...]`.
  */
+import { HostSignals } from "../host-signals.ts"
 import { endProcess } from "../processes.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
-import { Signal } from "../../../kernel/abi/wire.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
+import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { NetErrno } from "../../../kernel/tables/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
@@ -358,7 +358,7 @@ const cases: Cases = {
     for (const kind of KINDS) {
       const pair = new Pair(f, kind)
       const { h, one, two, from } = pair
-      h.world.kernel.dispose(two.by!.slot, Signal.PIPE, Disposition.Ignore, false)
+      h.world.by.setSignal(two.by!, Signal.PIPE, SignalMode.IGNORE)
       f.equal(`${kind}: the child has only its end`, two.close(from), 0)
       const copies = whileCopying(
         () => f.equal(`${kind}: the write`, begins(pair, LONG), Errno.PIPE),
@@ -597,12 +597,12 @@ const cases: Cases = {
       const { h, two } = pair
       const { kernel } = h.world
       const { slot, pid } = two.by!
-      kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+      h.world.by.setSignal(two.by!, Signal.INT, SignalMode.HANDLE)
       let sent: number | undefined
       whileCopying(
         () => pair.sends(LONG),
         () => {
-          sent = kernel.kill(pid, Signal.INT)
+          sent = new HostSignals(kernel).kill(pid, Signal.INT)
         },
       )
       f.equal(`${kind}: the signal is sent`, sent, 0)

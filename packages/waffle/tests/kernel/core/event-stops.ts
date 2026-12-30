@@ -84,8 +84,8 @@ export function followed(h: Hand): number {
   return child.slot
 }
 function holdBack(h: Hand, signal: Signal): void {
-  h.world.kernel.changeMask(h.task.slot, MaskChange.Block, 1 << signal)
-  h.world.kernel.kill(h.task.pid, signal)
+  h.world.signals.changeMask(h.task.slot, MaskChange.Block, 1 << signal)
+  h.world.signals.kill(h.task.pid, signal)
 }
 
 /** The last file is an epoll with a pipe and two numbers. The pipe had room, and the first number was there. The second is `last`. */

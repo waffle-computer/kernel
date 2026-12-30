@@ -2,10 +2,11 @@
  * Waits that have another signal mask for as long as they last: `ppoll` and `epoll_pwait`.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/masked.ts [CASE...]`.
  */
+import { HostSignals } from "../host-signals.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Clock, Signal } from "../../../kernel/abi/wire.ts"
-import { MaskChange, Disposition } from "../../../kernel/tables/process.ts"
+import { Clock, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -87,14 +88,14 @@ const WAITS: Readonly<Record<string, Kind>> = {
 }
 
 const maskOf = ({ h }: Waiter): number => h.world.kernel.proc(h.task.slot, P.Blocked)
-const send = ({ h }: Waiter): void => void h.world.kernel.kill(h.task.pid, Signal.INT)
+const send = ({ h }: Waiter): void => void h.world.signals.kill(h.task.pid, Signal.INT)
 /** Has a handler for SIGINT, which runs `act`. Tells how often it ran. */
 function handles({ h, program }: Waiter, act = (): void => {}): () => number {
   const { kernel } = h.world
-  kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+  h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
   let handled = 0
   program.place.seat.dispatch = () => {
-    if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+    if (new HostSignals(kernel).claimSignal(h.task.slot) !== Signal.INT) return 0
     handled++
     act()
     return RAN_AND_RESTARTS
@@ -104,7 +105,7 @@ function handles({ h, program }: Waiter, act = (): void => {}): () => number {
 /** One has come that it would handle, and its dispatcher takes none. */
 function leaves(waiter: Waiter): void {
   const { h, program } = waiter
-  h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+  h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
   program.place.seat.dispatch = () => 0
   program.mask(MaskChange.Block, INT)
   send(waiter)
@@ -227,8 +228,8 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       let atWait: number | undefined
       onWaits(waiter.program, () => {
         atWait = handled()
-        waiter.h.world.kernel.dispose(waiter.h.task.slot, Signal.TERM, Disposition.Default, false)
-        waiter.h.world.kernel.kill(waiter.h.task.pid, Signal.TERM)
+        waiter.h.world.by.setSignal(waiter.h.task, Signal.TERM, SignalMode.DEFAULT)
+        waiter.h.world.signals.kill(waiter.h.task.pid, Signal.TERM)
       })
       send(waiter)
       f.equal("how it ends", endOf(waiter, INT, LONG_MS), "left")
@@ -238,7 +239,7 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
     "a signal that it lets in ends the program"(f) {
       const waiter = make()
       waiter.program.mask(MaskChange.Block, TERM)
-      waiter.h.world.kernel.kill(waiter.h.task.pid, Signal.TERM)
+      waiter.h.world.signals.kill(waiter.h.task.pid, Signal.TERM)
       f.equal("how it ends", endOf(waiter, 0n, LONG_MS), "left")
     },
     "a signal that only it held back ends the program before it has told anything"(f) {
@@ -247,7 +248,7 @@ function casesOf({ make, ready, late, alwaysLooks, counted }: Kind): Cases {
       const other = new Program(h)
       other.by = childOf(h, h.task)
       onWaits(waiter.program, () => {
-        h.world.kernel.kill(h.task.pid, Signal.TERM)
+        h.world.signals.kill(h.task.pid, Signal.TERM)
         other.list([BUFFER, 1])
         f.equal("write", other.write(1), 0)
       })

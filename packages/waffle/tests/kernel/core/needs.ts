@@ -3,6 +3,7 @@
  * which answers where a program would sleep. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
+import { HostSignals } from "../host-signals.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
@@ -10,7 +11,7 @@ import { handleOf as handleOfRow } from "../audit/files.ts"
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { HEAD_BYTES } from "../../../kernel/abi/exec-request.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { Open, Whence, SignalMode } from "../../../kernel/abi/wire.ts"
 import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file.ts"
@@ -41,7 +42,6 @@ import {
   Signal,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { failForGood, HandleField, leftInMemory, loseDisk } from "../core.ts"
 import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
@@ -1619,16 +1619,16 @@ const cases: Cases = {
     const { h } = cold
     const { kernel } = h.world
     const program = new Program(h)
-    kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let handled = 0
     program.place.seat.dispatch = () => {
-      if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+      if (new HostSignals(kernel).claimSignal(h.task.slot) !== Signal.INT) return 0
       handled++
       return RAN
     }
     let parks = 0
     program.onPark = () => {
-      if (++parks === 1) kernel.kill(h.task.pid, Signal.INT)
+      if (++parks === 1) new HostSignals(kernel).kill(h.task.pid, Signal.INT)
       else cold.serve()
     }
     cold.near.forget()

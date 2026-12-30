@@ -1,4 +1,5 @@
 /** Random programs that work with terminals, for `together.ts`. */
+import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { TERMINALS as recorded } from "./answers/together.ts"
 import { Signal, F, MAX_TERMINALS, P, T } from "../../../kernel/tables/layout.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
@@ -13,7 +14,6 @@ import {
   TermiosWord,
 } from "../../../kernel/tables/termios.ts"
 import { Master, Y } from "../../../kernel/tables/terminal.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { isOpen, makeForPage, pageSide, terminalWord } from "./page-terminals.ts"
 import {
   BUFFER,
@@ -248,7 +248,7 @@ const stepOf: Choose = (dice, side, slot, index) => {
   const all = masters.concat(slaves)
   if (all.length === 0) return openMaster()
   const fd = dice.of(all)
-  const { task, worker } = side.runners.get(slot)!
+  const { worker } = side.runners.get(slot)!
   const { kernel } = worker
   const anyPid = (): number => dice.of(Array.from(side.runners.values())).task.pid
   switch (dice.below(30)) {
@@ -272,7 +272,7 @@ const stepOf: Choose = (dice, side, slot, index) => {
     case 4:
       return {
         text: "setsid",
-        run: (at) => at.runners.get(slot)!.worker.kernel.setsid(at.runners.get(slot)!.task.slot),
+        run: (at) => at.call(slot, "setsid", []),
       }
     case 5:
     case 6:
@@ -326,14 +326,13 @@ const stepOf: Choose = (dice, side, slot, index) => {
       return ask(fd, dice.of(ASKED), dice.rarely(40) ? GUEST_PAGES * PAGE - 2 : OUT)
     default: {
       const signal = dice.of(SIGNALS)
-      const hears = side.habits.hasHandlers ? [Disposition.Handle] : []
+      const hears = side.habits.hasHandlers ? [SignalMode.HANDLE] : []
       const how = dice.of(
-        [Disposition.Ignore, Disposition.Ignore, Disposition.Default].concat(hears),
+        [SignalMode.IGNORE, SignalMode.IGNORE, SignalMode.DEFAULT].concat(hears),
       )
       return {
-        text: `dispose ${signal} ${how}`,
-        run: (at) =>
-          at.runners.get(slot)!.worker.kernel.dispose(task.slot, signal, how, false, false),
+        text: `signal(${signal}, ${how})`,
+        run: (at) => at.call(slot, "signal", [signal, how]),
       }
     }
   }

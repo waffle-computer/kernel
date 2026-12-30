@@ -98,7 +98,7 @@ const group = (p: Program): void => {
 const signaled =
   (signal: number) =>
   (p: Program): number =>
-    p.kernel.killGroup(p.children[0]?.pid ?? NOBODY, signal)
+    p.signalGroup(p.children[0]?.pid ?? NOBODY, signal)
 const GROUPS: Cases = {
   // One after the other, as when a program does it.
   "the page signals a group": { isInPieces: true, prepare: group, call: signaled(Signal.INT) },

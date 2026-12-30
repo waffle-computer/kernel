@@ -334,12 +334,12 @@ const THREADS: Cases = {
   "a thread for a process that holds back a signal": {
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
-      p.kernel.kill(p.task.pid, Signal.INT)
+      p.signalProcess(p.task.pid, Signal.INT)
     },
     call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "a thread for a process that has to end": {
-    prepare: (p) => p.kernel.kill(p.task.pid, Signal.TERM),
+    prepare: (p) => p.signalProcess(p.task.pid, Signal.TERM),
     call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "one thread too many": {
@@ -407,7 +407,7 @@ const EXEC: Cases = {
   "begin a program with a signal that waited for a handler": {
     prepare: (p) => {
       isOwn(p, Signal.INT, SignalMode.HANDLE)
-      p.kernel.kill(p.task.pid, Signal.INT)
+      p.signalProcess(p.task.pid, Signal.INT)
     },
     call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
@@ -449,7 +449,7 @@ const EXEC: Cases = {
   "begin a program in a thread that has to end": {
     prepare: (p) => {
       second(p)
-      p.kernel.kill(p.task.pid, Signal.TERM)
+      p.signalProcess(p.task.pid, Signal.TERM)
     },
     call: (p) => p.world.programs.replace(p.task.slot, START, NEXT),
   },
@@ -492,7 +492,7 @@ const EXEC: Cases = {
         isOwn(p, Signal.TERM, SignalMode.HANDLE)
         giveMemory(p.kernel, p.task.slot, SOME_PAGES)
       })
-      p.kernel.kill(p.task.pid, Signal.INT)
+      p.signalProcess(p.task.pid, Signal.INT)
     },
     call: goesOn,
   },
@@ -500,7 +500,7 @@ const EXEC: Cases = {
     isInPieces: true,
     prepare: (p) => {
       replaced(p)
-      p.kernel.kill(p.task.pid, Signal.TERM)
+      p.signalProcess(p.task.pid, Signal.TERM)
     },
     call: goesOn,
   },

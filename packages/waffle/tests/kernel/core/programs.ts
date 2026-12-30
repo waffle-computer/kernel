@@ -1,11 +1,11 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
+import { HostSignals } from "../host-signals.ts"
 import { setProcessWord } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, parkPlacement, type Placement, type Seat } from "../../../kernel/abi/placement.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import {
-  Open,
+import { Open,
   RIGHT_READ,
   RIGHT_READDIR,
   RIGHT_WRITE,
@@ -13,8 +13,7 @@ import {
   type SignalMode,
   WaitId,
   WaitOption,
-  Whence,
-} from "../../../kernel/abi/wire.ts"
+  Whence, SignalMode } from "../../../kernel/abi/wire.ts"
 import { App, APP_BASE } from "../../../kernel/tables/rows.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -352,7 +351,7 @@ export function lock(
 /** From now on a handler of the program takes the signal, and the call that it runs in ends with that. */
 export function handles(h: Hand, signal: Signal): void {
   const { kernel } = h.world
-  placeOf(h.world).seat.dispatch = () => (kernel.claimSignal(h.task.slot) === signal ? 1 : 0)
+  placeOf(h.world).seat.dispatch = () => (new HostSignals(kernel).claimSignal(h.task.slot) === signal ? 1 : 0)
 }
 export const pipe = (h: Hand, flags = 0): number => made(h, PROC, "pipe2", OUT, flags)
 export const read = (h: Hand, fd: number, ...lengths: number[]): number =>

@@ -6,10 +6,9 @@
  */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { FdFlag } from "../../../kernel/abi/wire.ts"
+import { FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { P, Signal, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -59,7 +58,7 @@ class Side {
       throw new Asleep("it sleeps")
     }
     this.program.place.seat.dispatch = () => {
-      this.world.kernel.claimSignal(task.slot)
+      this.world.signals.claimSignal(task.slot)
       return 1
     }
   }
@@ -135,7 +134,7 @@ const ends =
 const signal =
   (to: Who, number: Signal, by: Who = "two"): Act =>
   (sides) =>
-    void sides[by].world.kernel.kill(sides[to].task.pid, number)
+    void sides[by].world.signals.kill(sides[to].task.pid, number)
 const both =
   (...acts: readonly Act[]): Act =>
   (sides) => {
@@ -332,7 +331,7 @@ function sidesOf(isFifo: boolean): { base: World; sides: Sides } {
   const place = (worker: number): Side => {
     const side = new Side(worker, childOf(h, h.task, worker), base)
     if (!isFifo && side.program.open(LOCKED, Rights.BOTH) !== 0) throw new Error("open")
-    side.world.kernel.dispose(side.task.slot, Signal.INT, Disposition.Handle, false)
+    side.world.by.setSignal(side.task, Signal.INT, SignalMode.HANDLE)
     return side
   }
   return { base, sides: { one: place(1), two: place(2), three: place(3), four: place(4) } }

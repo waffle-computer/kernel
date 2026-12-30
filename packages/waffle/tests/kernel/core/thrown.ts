@@ -4,19 +4,20 @@
  * Any other, such as that of a full stack, ends the program, and the next one of the Worker finds nothing of it. In a process of
  * its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
+import { HostSignals } from "../host-signals.ts"
 import { handlesOf } from "../audit/handles.ts"
 import { setProcessWord, endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
-import { FdFlag } from "../../../kernel/abi/wire.ts"
+import { FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
-import { Condemned, Disposition } from "../../../kernel/tables/process.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
 import { DentryField as D, Head } from "../../../kernel/tables/store.ts"
 import { Errno, G, P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import type { Kernel } from "../core.ts"
@@ -81,11 +82,13 @@ const countOf = (program: Program, byte: number): number =>
     .reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
 /** Runs `handler` for each signal that comes. */
 function handles(
-  { task: { slot }, world: { kernel } }: Hand,
+  h: Hand,
   program: Program,
   handler: () => void,
 ): void {
-  kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+  const { kernel } = h.world
+  const { slot } = h.task
+  h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
   program.place.seat.dispatch = () => {
     for (const field of [P.Pending, P.Shared]) kernel.setProc(slot, field, 0)
     handler()
@@ -116,7 +119,7 @@ function interrupt(h: Hand, writer: Program, reader: Program, begins = (): void 
   writer.list([BUFFER, PIPE_BYTES - ROOM])
   writer.write(1)
   writer.list([BUFFER, LONG])
-  writer.onPark = () => void h.world.kernel.kill(h.task.pid, Signal.INT)
+  writer.onPark = () => void h.world.signals.kill(h.task.pid, Signal.INT)
   const { seat } = writer.place
   const { dispatch } = seat
   seat.dispatch = () => {
@@ -184,7 +187,7 @@ function stepsUntilAsleep(f: Findings, isAfterLeft: boolean): number {
     throw JUMP
   })
   if (isAfterLeft) {
-    program.onPark = () => void kernel.kill(h.task.pid, Signal.INT)
+    program.onPark = () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT)
     f.isTrue(
       "the handler jumped",
       isLeft(() => program.read(0)),

@@ -3,6 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
+import { HostSignals } from "../host-signals.ts"
 import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
 import { requiredVolumes } from "./volume-calls.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
@@ -58,7 +59,7 @@ import {
   STEP_LOOKS,
   Head,
 } from "../../../kernel/tables/store.ts"
-import { MaskChange, Ready, Disposition } from "../../../kernel/tables/process.ts"
+import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
@@ -282,8 +283,8 @@ function dropRanges({ task, world: { kernel } }: Hand, inode: number): void {
 }
 /** A signal waits for the caller, and the call that it makes next ends with that. */
 function interrupted(h: Hand): void {
-  h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
-  h.world.kernel.kill(h.task.pid, Signal.INT)
+  h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+  h.world.signals.kill(h.task.pid, Signal.INT)
 }
 
 /** Opens a file for writing, and goes to `place`. */
@@ -667,8 +668,8 @@ const single: Readonly<Record<string, Stop>> = {
       const fd = new EventProgram(h).signalfd(-1, setOf(Signal.INT))!
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, fd)
-      kernel.changeMask(slot, 0, 1 << Signal.INT)
-      kernel.kill(pid, Signal.INT)
+      new HostSignals(kernel).changeMask(slot, 0, 1 << Signal.INT)
+      new HostSignals(kernel).kill(pid, Signal.INT)
     },
     call: (h) => {
       eventsOf(h.world)
@@ -1449,7 +1450,7 @@ const single: Readonly<Record<string, Stop>> = {
     quiet: true,
   },
   "wait for one that has stopped": {
-    prepare: (h) => void h.world.kernel.kill(child(h).pid, Signal.STOP),
+    prepare: (h) => void h.world.signals.kill(child(h).pid, Signal.STOP),
     call: (h) => wait(h, WaitOption.STOPPED),
   },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
@@ -1458,7 +1459,7 @@ const single: Readonly<Record<string, Stop>> = {
   "kill with SIGCHLD": {
     prepare: (h) => {
       aChild(h)
-      h.world.kernel.dispose(LAST.at, Signal.CHLD, Disposition.Handle, false)
+      h.world.by.setSignal(new Task(LAST.at, LAST.pid), Signal.CHLD, SignalMode.HANDLE)
     },
     call: (h) => kill(h, LAST.pid, Signal.CHLD),
     wakes: true,
@@ -1467,7 +1468,7 @@ const single: Readonly<Record<string, Stop>> = {
   "kill that lets a program go on": {
     prepare: (h) => {
       aChild(h)
-      h.world.kernel.kill(LAST.pid, Signal.STOP)
+      h.world.signals.kill(LAST.pid, Signal.STOP)
     },
     call: (h) => kill(h, LAST.pid, Signal.CONT),
     wakes: true,
@@ -1504,9 +1505,9 @@ const single: Readonly<Record<string, Stop>> = {
   "take the handler from a signal that waits": {
     prepare: (h) => {
       const { kernel } = h.world
-      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
       setProcessWord(kernel, h.task.slot, P.Blocked, 1 << Signal.INT)
-      kernel.kill(h.task.pid, Signal.INT)
+      new HostSignals(kernel).kill(h.task.pid, Signal.INT)
       setProcessWord(kernel, h.task.slot, P.Blocked, 0)
     },
     call: (h) => leaves(() => signal(h, Signal.INT, SignalMode.DEFAULT)),
@@ -1623,9 +1624,9 @@ const single: Readonly<Record<string, Stop>> = {
   "wait for a word, and leave": {
     prepare: (h) => {
       const { kernel } = h.world
-      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
-      kernel.critical(h.task.slot, 1)
-      kernel.kill(h.task.pid, Signal.INT)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+      new HostSignals(kernel).critical(h.task.slot, true)
+      new HostSignals(kernel).kill(h.task.pid, Signal.INT)
     },
     call: (h) => waitAt(h, WORD),
     several: true,
@@ -1687,7 +1688,7 @@ const single: Readonly<Record<string, Stop>> = {
   "begin a program": {
     prepare: (h) => {
       for (const fd of [h.open("/etc"), h.open("/open/a")]) closeAtExec(h, fd)
-      h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     },
     // It may close many files, each for itself.
     several: true,
@@ -1827,10 +1828,10 @@ function watchesFour(h: Hand): void {
 function grandchild(h: Hand, signal: Signal, hasThreads = false): number {
   const { kernel } = h.world
   const parent = child(h)
-  kernel.setpgid(h.task.slot, parent.slot, parent.pid)
-  kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
+  h.world.by.setGroup(h.task, parent.pid, parent.pid)
+  h.world.by.setSignal(parent, Signal.CHLD, SignalMode.HANDLE)
   setProcessWord(kernel, parent.slot, P.Blocked, -1)
-  kernel.kill(parent.pid, signal)
+  new HostSignals(kernel).kill(parent.pid, signal)
   setProcessWord(kernel, parent.slot, P.Blocked, 0)
   let slot: number = NONE
   going(h, () => (slot = child(h, WORKER).slot), parent)
@@ -1884,7 +1885,7 @@ function hearsOfSignals(h: Hand): readonly string[] {
   // In TypeScript it has something to tell each time that somebody looks.
   if (!kernel.core) return []
   const program = new EventProgram(h)
-  kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
+  new HostSignals(kernel).changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
   const [signals, epoll] = [program.signalfd(-1, setOf(Signal.INT))!, program.epoll()!]
   const told = (): string => (program.wait(epoll, 0) === 0 ? program.told : "no answer")
   if (program.watch(epoll, signals, Ready.In | EDGE) !== 0) return ["nobody can watch the next one"]
@@ -2068,16 +2069,16 @@ const ends: Readonly<Record<string, End>> = {
       const [one, two] = [child(h), child(h)]
       child(h)
       h.world.processes.end(one.slot, 0)
-      h.world.kernel.kill(two.pid, Signal.STOP)
+      h.world.signals.kill(two.pid, Signal.STOP)
     },
   },
   "exit of the last that holds a group": {
     prepare: (h) => {
       const { kernel } = h.world
       const [one, two] = [child(h), child(h)]
-      kernel.setpgid(h.task.slot, one.slot, one.pid)
-      kernel.setpgid(h.task.slot, two.slot, one.pid)
-      kernel.kill(two.pid, Signal.STOP)
+      h.world.by.setGroup(h.task, one.pid, one.pid)
+      h.world.by.setGroup(h.task, two.pid, one.pid)
+      new HostSignals(kernel).kill(two.pid, Signal.STOP)
     },
   },
   "exit of the last of an app": { prepare: (h) => joinApp(h) },
@@ -2088,10 +2089,10 @@ const ends: Readonly<Record<string, End>> = {
     },
   },
   "exit whose parent does not ask": {
-    prepare: (h) => void h.world.kernel.dispose(0, Signal.CHLD, Disposition.Ignore, false),
+    prepare: (h) => h.world.by.setSignal(h.world.tasks[0]!, Signal.CHLD, SignalMode.IGNORE),
   },
   "exit whose parent is told": {
-    prepare: (h) => void h.world.kernel.dispose(0, Signal.CHLD, Disposition.Handle, false),
+    prepare: (h) => h.world.by.setSignal(h.world.tasks[0]!, Signal.CHLD, SignalMode.HANDLE),
   },
   // Its parent handles SIGCHLD, and has just let in what was held back. It hasn't looked yet.
   "exit whose parent is stopped by it": {
@@ -2182,7 +2183,7 @@ const ends: Readonly<Record<string, End>> = {
       const { kernel } = h.world
       LAST.at = thread(h, true)
       h.world.programs.setRunning(LAST.at, true)
-      kernel.kill(h.task.pid, Signal.STOP)
+      new HostSignals(kernel).kill(h.task.pid, Signal.STOP)
     },
     slot: () => LAST.at,
     status: THREAD_OVER,
@@ -2213,9 +2214,9 @@ const ends: Readonly<Record<string, End>> = {
   "leave with a signal whose handler has not begun": {
     prepare: (h) => {
       const { kernel } = h.world
-      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
-      kernel.kill(h.task.pid, Signal.INT)
-      kernel.claimSignal(h.task.slot)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+      new HostSignals(kernel).kill(h.task.pid, Signal.INT)
+      new HostSignals(kernel).claimSignal(h.task.slot)
       goesOn(h, h.task)
     },
   },

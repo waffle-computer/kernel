@@ -2,11 +2,12 @@
  * What `epoll` watches and tells, and what ends its wait.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/epolls.ts [CASE...]`.
  */
+import { HostSignals } from "../host-signals.ts"
 import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import { ChildCode, Clock, FdFlag } from "../../../kernel/abi/wire.ts"
+import { ChildCode, Clock, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
 import {
   FD_CLOEXEC,
   FILE_BASE,
@@ -18,7 +19,7 @@ import {
   P,
   Signal,
 } from "../../../kernel/tables/layout.ts"
-import { MaskChange, Ready, Disposition } from "../../../kernel/tables/process.ts"
+import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { Flag, Ctl, EpollBit } from "../../../kernel/tables/events.ts"
 import * as rows from "../../../kernel/tables/rows.ts"
@@ -685,7 +686,7 @@ const cases: Readonly<Record<string, Case>> = {
     const epoll = program.epoll()!
     const [timer, later] = [program.timerfd(Clock.MONOTONIC)!, program.timerfd(Clock.MONOTONIC)!]
     const signals = program.signalfd(-1, setOf(Signal.INT))!
-    kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
+    new HostSignals(kernel).changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
     program.watch(epoll, timer, Ready.In | EDGE)
     program.watch(epoll, later)
     program.watch(epoll, signals, Ready.In | EDGE)
@@ -715,24 +716,24 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const epoll = program.epoll()!
     const signals = program.signalfd(-1, setOf(Signal.INT))!
-    kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
+    new HostSignals(kernel).changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
     // The TypeScript sender never records the edge. Its level watch still sees the signal.
     const edge = kernel.core ? EDGE : 0
     program.watch(epoll, signals, Ready.In | edge)
     tells(f, program, epoll, "nothing", "")
     const absent = 30_000
-    f.equal("no such process", kernel.kill(absent, Signal.INT), -Errno.SRCH)
+    f.equal("no such process", new HostSignals(kernel).trySignal(absent, Signal.INT), -Errno.SRCH)
     if (kernel.core) {
       const stale = kernel.core.signalProcess(h.task.pid, Signal.INT, h.task.slot + 1)
       f.equal("a reused pid", stale, -Errno.SRCH)
       tells(f, program, epoll, "nothing for the new process", "")
     }
-    f.equal("send", kernel.kill(h.task.pid, Signal.INT), 0)
+    f.equal("send", new HostSignals(kernel).kill(h.task.pid, Signal.INT), 0)
     tells(f, program, epoll, "a signal", "1 in")
     tells(f, program, epoll, "only level repeats", edge ? "" : "1 in")
     f.equal("read it", program.takeSignals(signals), "2 0 0 0")
     tells(f, program, epoll, "it is taken", "")
-    onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+    onWaits(program, () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT))
     f.equal("a wait for a signal", program.wait(epoll, -1), 0)
     f.equal("the signal", program.told, "1 in")
     isGood(f, h)
@@ -745,13 +746,13 @@ const cases: Readonly<Record<string, Case>> = {
     h.as(1)
     const epoll = program.epoll()!
     const signals = program.signalfd(-1, setOf(Signal.INT, Signal.CHLD), Flag.NONBLOCK)!
-    kernel.changeMask(h.task.slot, MaskChange.Block, (1 << Signal.INT) | (1 << Signal.CHLD))
+    new HostSignals(kernel).changeMask(h.task.slot, MaskChange.Block, (1 << Signal.INT) | (1 << Signal.CHLD))
     f.equal("watch", program.watch(epoll, signals, Ready.In | EDGE), 0)
     tells(f, program, epoll, "nothing pending", "")
     const everybody = -1
-    f.equal("broadcast", kernel.kill(everybody, Signal.INT, sender), 0)
+    f.equal("broadcast", new HostSignals(kernel).kill(everybody, Signal.INT, sender), 0)
     tells(f, program, epoll, "the broadcast", "1 in")
-    f.equal("broadcast again", kernel.kill(everybody, Signal.INT, sender), 0)
+    f.equal("broadcast again", new HostSignals(kernel).kill(everybody, Signal.INT, sender), 0)
     tells(f, program, epoll, "the same signal is still pending", "")
     const child = childOf(h, h.task)
     endProcess(kernel, child.slot, 0)
@@ -893,7 +894,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const fd of [event, read]) f.equal(`onto ${fd}`, program.dup(write, fd, DupFlag.EXACT), fd)
     f.equal("holders", files.map((file) => kernel.fileWord(file, F.Refs)).join(), "0,0,3")
     tells(f, program, epoll, "nobody has the watched ones any more", "")
-    kernel.dispose(h.task.slot, Signal.PIPE, Disposition.Ignore, false)
+    h.world.by.setSignal(h.task, Signal.PIPE, SignalMode.IGNORE)
     program.list([BUFFER, 1])
     f.equal("no reader is left", program.write(event), Errno.PIPE)
     f.equal("one onto its like", program.dup(write, event, DupFlag.EXACT), event)
@@ -928,15 +929,15 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program] = programOf()
     const { kernel } = h.world
     const epoll = program.epoll()!
-    kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let ran = 0
     program.place.seat.dispatch = () => {
-      if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+      if (new HostSignals(kernel).claimSignal(h.task.slot) !== Signal.INT) return 0
       ran++
       return RAN_AND_RESTARTS
     }
     for (const ms of [LONG_MS, -1]) {
-      onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+      onWaits(program, () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT))
       f.equal(`a wait of ${ms}`, program.wait(epoll, ms), -Errno.INTR)
       f.equal(`its count`, program.moved, undefined)
     }

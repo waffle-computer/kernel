@@ -1,4 +1,5 @@
 /** Programs that fault, overflow, grow and never stop, and what their neighbours notice. After `lab/home/abuse.ts`. */
+import { HostSignals } from "../../packages/waffle/tests/kernel/host-signals.ts"
 import { FAULTS } from "../home/abuse.ts"
 import { ENV, type ExitStatus, run, type Runner, sh, type Terminal } from "./driver.ts"
 import { P, ProcState, Signal } from "../../packages/waffle/kernel/tables/layout.ts"
@@ -72,7 +73,7 @@ export async function neighbour(runner: Runner, guest: string, runs: number) {
     runsMs.push(ms)
   }
   if (loud) {
-    kernel.kill(kernel.proc(slot, P.Pid), Signal.KILL)
+    new HostSignals(kernel).kill(kernel.proc(slot, P.Pid), Signal.KILL)
     await loud
   }
   return { guest, runsMs, timerLateMs }

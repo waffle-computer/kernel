@@ -71,6 +71,8 @@ class LinuxProgram extends Program {
   constructor(
     private readonly sandbox: Sandbox,
     world: World,
+    override readonly signalProcess: Program["signalProcess"],
+    override readonly signalGroup: Program["signalGroup"],
     override readonly end: Program["end"],
     override readonly setProcessWord: Program["setProcessWord"],
   ) {
@@ -114,9 +116,9 @@ class LinuxKernel {
     private readonly observer: Observer,
     private readonly taskIn: (slot: number) => Task,
   ) {}
-  readonly kill = (pid: number, signal: number): number =>
+  readonly signalProcess = (pid: number, signal: number): number =>
     this.observer.sys(Sys.KILL, [], pid, signal)
-  readonly killGroup = (group: number, signal: number): number => {
+  readonly signalGroup = (group: number, signal: number): number => {
     const answer = this.observer.tried(Sys.KILL, [], -group, signal)
     return answer < 0 ? -errnoOf(-answer) : answer
   }
@@ -204,6 +206,8 @@ export class LinuxSystem {
     const program: LinuxProgram = new LinuxProgram(
       sandbox,
       worldOf(tasks, observer, kernel),
+      kernel.signalProcess,
+      kernel.signalGroup,
       kernel.end,
       kernel.setProcessWord,
     )

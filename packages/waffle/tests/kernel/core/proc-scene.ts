@@ -1,4 +1,5 @@
 /** Many processes, threads and numbers for the tests of `/proc`, all by chance. */
+import { HostSignals } from "../host-signals.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -54,7 +55,7 @@ export class Scene {
         if (this.h.world.programs.spawnThread(slot, 0, 0) < 0)
           throw new Error("no thread for the process")
     for (const { pid } of parents.slice(tasks.length))
-      if (dice.rarely(4)) kernel.kill(pid, Signal.STOP)
+      if (dice.rarely(4)) new HostSignals(kernel).kill(pid, Signal.STOP)
     for (const { slot } of parents.slice(tasks.length)) if (dice.rarely(4)) this.h.world.processes.end(slot, 0)
   }
   /** What is only told, and not looked at by anybody else here. */

@@ -1,4 +1,5 @@
 /** A long random run of calls, through the kernel and the model. Results, the program's memory and what the tables say must be the same. */
+import { HostSignals } from "../../../packages/waffle/tests/kernel/host-signals.ts"
 import { setProcessWord } from "../../../packages/waffle/tests/kernel/processes.ts"
 import { GONE } from "../../../packages/waffle/kernel/abi/calls.ts"
 import { EFAULT, EINVAL, Open } from "../../../packages/waffle/kernel/abi/wire.ts"
@@ -191,8 +192,8 @@ function otherStep(dice: Dice): Step {
     case 7: return make(`chmod ${path} ${mode}`, ({ by, seat }) => by.chmod(seat.proc, dir, path, mode), ({ model, process }) => model.chmodAt(process, dir, path, mode))
     case 8: return make(`chown ${path} ${user.uid}`, (world) => world.tryMaking({ kind: Making.ATTRIBUTES, path, owner: user }), ({ model }) => model.make({ kind: Making.ATTRIBUTES, path, owner: user }))
     case 9: return make(`chdir ${path}`, ({ by, seat }) => by.chdir(seat.proc, path), ({ model, process }) => model.chdir(process, path))
-    case 10: return make(`kill ${signal}`, ({ kernel, seat }) => kernel.kill(seat.proc.pid, signal), ({ model, process }) => model.raise(process, signal))
-    case 11: return make(`dispose ${signal} ${how}`, ({ kernel, seat }) => kernel.dispose(seat.proc.slot, signal, how, false), ({ model, process }) => model.dispose(process, signal, how))
+    case 10: return make(`kill ${signal}`, ({ kernel, seat }) => new HostSignals(kernel).kill(seat.proc.pid, signal), ({ model, process }) => model.raise(process, signal))
+    case 11: return make(`dispose ${signal} ${how}`, ({ by, seat }) => by.call(seat.proc, "signal", signal, how), ({ model, process }) => model.dispose(process, signal, how))
     case 12: return make(`limit ${limit}`, ({ kernel, seat }) => void setProcessWord(kernel, seat.proc.slot, P.FileLimit, limit), ({ process }) => void (process.limit = limit))
     case 13: return make(`write ${fd}`, ({ by, seat }) => by.write(seat.proc, fd, new Uint8Array(size).fill(size)), ({ model, process }) => model.write(process, fd, size))
     default: return make(`umask ${mode}`, ({ by, seat }) => by.umask(seat.proc, mode & 0o77), ({ model, process }) => model.umask(process, mode & 0o77))

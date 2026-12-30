@@ -692,7 +692,7 @@ const cases: Readonly<Record<string, Case>> = {
     }
     const status = look.text(`/proc/${child.pid}/status`)
     f.isTrue(`its status: ${status}`, status.includes("\nState:\tR (running)\n"))
-    look.h.world.kernel.kill(child.pid, Signal.STOP)
+    look.h.world.signals.kill(child.pid, Signal.STOP)
     f.equal("they are stopped", states(), "TT")
   },
   "the time that programs have run goes on after 12 hours"(f) {

@@ -6,6 +6,7 @@
 // First, because it takes the place of the browser's clock.
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import "./still-clock.ts"
+import { HostSignals } from "../host-signals.ts"
 import { openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { ProgramStarts } from "../program-start.ts"
@@ -22,7 +23,7 @@ import {
   P,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { MaskChange, WaitFor, Disposition } from "../../../kernel/tables/process.ts"
+import { MaskChange, WaitFor } from "../../../kernel/tables/process.ts"
 import { PAGE } from "../../../kernel/tables/store.ts"
 import { Change, ALL_CHANGES, Bit } from "../../../kernel/tables/watches.ts"
 import { Flag, SIGNAL_RECORD } from "../../../kernel/tables/events.ts"
@@ -99,7 +100,7 @@ const maskOf = (...signals: readonly number[]): number =>
 function twoThreads(h: Hand, ...held: readonly number[]): Task {
   const child = childOf(h, h.task)
   setpgid(h, child.pid, child.pid)
-  h.world.kernel.changeMask(child.slot, MaskChange.Block, maskOf(...held))
+  h.world.signals.changeMask(child.slot, MaskChange.Block, maskOf(...held))
   thread(h, child, true)
   return child
 }
@@ -224,7 +225,7 @@ const cases: Cases = {
     const both = [Rare.XCPU, Rare.TSTP]
     const child = twoThreads(h, ...both)
     for (const one of both) kill(h, child.pid, one)
-    kernel.changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
+    new HostSignals(kernel).changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
     isAt(f, h, "after both came free", child, 0, Rare.TSTP)
     kill(h, child.pid, Signal.CONT)
     isAt(f, h, "once it goes on", child, Rare.XCPU, 0)
@@ -248,7 +249,7 @@ const cases: Cases = {
     const child = twoThreads(h, ...both)
     as(h, child, () => threadKill(h, FIRST_THREAD, Signal.TERM))
     kill(h, child.pid, Rare.SYS)
-    h.world.kernel.changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
+    h.world.signals.changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
     isAt(f, h, "after both came free", child, Signal.TERM, 0)
     f.isWhole(h)
   },
@@ -257,11 +258,11 @@ const cases: Cases = {
     const { task, world } = h
     const mask = maskOf(Signal.INT)
     signal(h, Signal.INT, SignalMode.HANDLE)
-    world.kernel.changeMask(task.slot, MaskChange.Block, mask)
+    world.signals.changeMask(task.slot, MaskChange.Block, mask)
     threadKill(h, FIRST_THREAD, Signal.INT)
     kill(h, task.pid, Signal.INT)
-    world.kernel.changeMask(task.slot, MaskChange.Unblock, mask)
-    const handled = [1, 2, 3].map(() => world.kernel.claimSignal(task.slot))
+    world.signals.changeMask(task.slot, MaskChange.Unblock, mask)
+    const handled = [1, 2, 3].map(() => world.signals.claimSignal(task.slot))
     f.equal("what the handlers are called for", handled.join(), [Signal.INT, Signal.INT, 0].join())
     f.isWhole(h)
   },
@@ -283,7 +284,7 @@ const cases: Cases = {
     takes("its own signal", Signal.INT, FROM_THREAD, task.pid, 0)
     kill(h, task.pid, Signal.INT)
     takes("a signal to its process", Signal.INT, 0, 0, 0)
-    kernel.kill(task.pid, Signal.INT)
+    new HostSignals(kernel).kill(task.pid, Signal.INT)
     takes("one that TypeScript sends", Signal.INT, 0, 0, 0)
     kernel.tell(task.slot, FIRST_THREAD, Signal.PIPE)
     takes("the signal for a pipe that nobody reads", Signal.PIPE, 0, 0, 0)
@@ -294,7 +295,7 @@ const cases: Cases = {
     const { task, world } = h
     const { kernel } = world
     const both = [Signal.INT, Signal.TERM]
-    kernel.changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    new HostSignals(kernel).changeMask(task.slot, MaskChange.Block, maskOf(...both))
     threadKill(h, FIRST_THREAD, Signal.INT)
     const second = thread(h, task, true)
     kill(h, task.pid, Signal.TERM)
@@ -307,7 +308,7 @@ const cases: Cases = {
     const h = new Hand(false)
     const { task, world } = h
     const all = [Signal.INT, Signal.CHLD, Signal.TERM]
-    world.kernel.changeMask(task.slot, MaskChange.Block, maskOf(...all))
+    world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...all))
     for (const one of all) {
       signal(h, one, SignalMode.HANDLE)
       kill(h, task.pid, one)
@@ -415,7 +416,7 @@ const cases: Cases = {
     const { task, world } = h
     const program = new Program(h)
     const both = [Signal.INT, Signal.TERM]
-    world.kernel.changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...both))
     thread(h, task, true)
     threadKill(h, FIRST_THREAD, Signal.TERM)
     kill(h, task.pid, Signal.INT)
@@ -434,7 +435,7 @@ const cases: Cases = {
     eventsOf(world)
     const program = new EventProgram(h)
     const both = [Signal.INT, Signal.TERM]
-    world.kernel.changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...both))
     thread(h, task, true)
     threadKill(h, FIRST_THREAD, Signal.TERM)
     kill(h, task.pid, Signal.INT)
@@ -696,18 +697,18 @@ const cases: Cases = {
       const h = new Hand(false)
       const { calls, kernel } = h.world
       const [shell, program] = [new Program(h), new Program(h)]
-      kernel.setsid(h.task.slot)
+      h.world.by.beginSession(h.task)
       const [, slave] = shell.terminal()
       f.equal("TOSTOP", shell.ioctl(slave, Ioctl.TCSETS, toStop()), 0)
       const job = childOf(h, h.task, WORKER)
-      kernel.setpgid(h.task.slot, job.slot, job.pid)
-      kernel.dispose(job.slot, signal, Disposition.Handle, false)
+      h.world.by.setGroup(h.task, job.pid, job.pid)
+      h.world.by.setSignal(job, signal, SignalMode.HANDLE)
       const caller = (program.by = secondThread(h, job))
       const seen = { signal: 0, sleeps: true }
       // The first thread is there before the caller has looked whether a signal waits for it.
       const gone = calls.gone.bind(calls)
       calls.gone = (proc) => {
-        seen.signal ||= kernel.claimSignal(job.slot)
+        seen.signal ||= new HostSignals(kernel).claimSignal(job.slot)
         return gone(proc)
       }
       program.onPark = () => {
@@ -725,7 +726,7 @@ const cases: Cases = {
     const { kernel } = h.world
     const program = new Program(h)
     const terminal = (): number => kernel.proc(h.task.slot, P.Terminal)
-    kernel.setsid(h.task.slot)
+    h.world.by.beginSession(h.task)
     const [, slave] = program.terminal(PtyFlag.WRONLY)
     f.equal("after it was opened", terminal(), 0)
     setProcessWord(kernel, h.task.slot, P.Uid, USERS[OWNER]!.uid)

@@ -2,26 +2,24 @@
  * What went wrong once where the core in Rust ends and something else begins: a program's memory, the JavaScript around it, and
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
+import { HostSignals } from "../host-signals.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { Worker } from "node:worker_threads"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
-import {
-  ENXIO,
+import { ENXIO,
   FdFlag,
   Open,
   Resource,
   WaitId,
   WaitOption,
-  Whence,
-} from "../../../kernel/abi/wire.ts"
+  Whence, SignalMode } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import {
   type ChildStart,
   Ready,
-  Disposition,
   MaskChange,
   WaitResult,
 } from "../../../kernel/tables/process.ts"
@@ -696,7 +694,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const { slot } = h.task
     const { mutex } = kernel
-    kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let heard = 0
     kernel.onWake = () => void heard++
     // Once at the end of the update, and once more when that is cleaned up.
@@ -795,14 +793,14 @@ const cases: Readonly<Record<string, Case>> = {
       const parent = h.task
       const child = childOf(h, parent)
       thread(h, parent, true)
-      kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
+      h.world.by.setSignal(parent, Signal.CHLD, SignalMode.HANDLE)
       const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
       h.world.programs.replace(parent.slot, job, {
         path: "/bin/next",
         args: new Uint8Array(0),
         name: "next",
       })
-      kernel.kill(parent.pid, signal)
+      new HostSignals(kernel).kill(parent.pid, signal)
       endProcess(kernel, child.slot, 0)
       f.isWhole(h)
     }
@@ -816,11 +814,11 @@ const cases: Readonly<Record<string, Case>> = {
     h.world.seat.proc = one
     f.isTrue("the file opens", h.open("/open/a") >= 0)
     h.unlink("/open/a")
-    f.equal("a group of its own", kernel.setpgid(me.slot, one.slot, one.pid), 0)
-    f.equal("the other one in it", kernel.setpgid(me.slot, two.slot, one.pid), 0)
+    f.equal("a group of its own", h.world.by.call(me, "setpgid", one.pid, one.pid), 0)
+    f.equal("the other one in it", h.world.by.call(me, "setpgid", two.pid, one.pid), 0)
     thread(h, one, false)
     endProcess(kernel, one.slot, THREAD_OVER)
-    kernel.kill(two.pid, Signal.STOP)
+    new HostSignals(kernel).kill(two.pid, Signal.STOP)
     f.isWhole(h)
     endProcess(kernel, me.slot, 0)
     f.isWhole(h)
@@ -923,7 +921,7 @@ const cases: Readonly<Record<string, Case>> = {
       const stale = kernel.core.signalProcess(pid, Signal.KILL, slot + 1, true)
       f.equal("a stale port", stale, -Errno.SRCH)
     }
-    f.equal("a runner cannot stop the system", kernel.kill(pid, Signal.KILL), 0)
+    f.equal("a runner cannot stop the system", new HostSignals(kernel).kill(pid, Signal.KILL), 0)
     f.equal("still running", kernel.words[G.Over], Over.NO)
     ports.kill(first)
     f.equal("the page can", kernel.words[G.Over], Over.STOPPED)
@@ -987,7 +985,7 @@ const cases: Readonly<Record<string, Case>> = {
       return parent.moved
     }
     for (const slot of [child.slot, second]) h.world.programs.setRunning(slot, true)
-    kernel.kill(child.pid, Signal.STOP)
+    new HostSignals(kernel).kill(child.pid, Signal.STOP)
     f.equal("while two threads run", heardOf(), 0)
     h.world.programs.setRunning(child.slot, false)
     kernel.stoodStill(child.slot)
@@ -1007,7 +1005,7 @@ const cases: Readonly<Record<string, Case>> = {
       h.world.programs.setRunning(second, true)
       const isHolding = what !== "the program was told to stop"
       if (isHolding) f.isTrue(`${what}: it is the only one`, kernel.holdThreads(child.slot))
-      else kernel.kill(child.pid, Signal.STOP)
+      else new HostSignals(kernel).kill(child.pid, Signal.STOP)
       h.world.programs.setRunning(second, false)
       const before = kernel.proc(child.slot, P.Wake)
       kernel.condemn(GONE)
@@ -1059,11 +1057,11 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("waitid", above.waitid(WaitId.ALL, 0, options), 0)
       return above.moved
     }
-    kernel.setpgid(h.task.slot, parent.slot, parent.pid)
-    kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
+    h.world.by.setGroup(h.task, parent.pid, parent.pid)
+    h.world.by.setSignal(parent, Signal.CHLD, SignalMode.HANDLE)
     // It has just let in what was held back, and hasn't looked yet.
     setProcessWord(kernel, parent.slot, P.Blocked, -1)
-    kernel.kill(parent.pid, Signal.TSTP)
+    new HostSignals(kernel).kill(parent.pid, Signal.TSTP)
     setProcessWord(kernel, parent.slot, P.Blocked, 0)
     h.world.programs.setRunning(parent.slot, true)
     endProcess(kernel, child.slot, 0)
@@ -1114,17 +1112,17 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const program = new Program(h)
     program.pipe()
-    kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let handled = 0
     program.place.seat.dispatch = () => {
-      if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+      if (new HostSignals(kernel).claimSignal(h.task.slot) !== Signal.INT) return 0
       handled++
       return RAN_AND_RESTARTS
     }
     let waits = 0
     program.onPark = () => {
       if (++waits > 1) throw new Asleep("it waits again")
-      kernel.kill(h.task.pid, Signal.INT)
+      new HostSignals(kernel).kill(h.task.pid, Signal.INT)
     }
     program.list([BUFFER, PIPE_BYTES + 5000])
     f.equal("write", program.write(1), 0)
@@ -1224,7 +1222,7 @@ const cases: Readonly<Record<string, Case>> = {
       thread(h, h.task, true)
       h.task.threaded = true
       const { slot } = h.task
-      kernel.dispose(slot, Signal.PIPE, Disposition.Handle, false)
+      h.world.by.setSignal(h.task, Signal.PIPE, SignalMode.HANDLE)
       writer.list([BUFFER, LONG])
       let locks = 0
       const come = (): void => {
@@ -1805,8 +1803,8 @@ const cases: Readonly<Record<string, Case>> = {
       const { kernel } = h.world
       const { slot, pid } = h.task
       const threads = [slot, thread(h, h.task, true), thread(h, h.task, true)]
-      kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
-      if (!isFirst) kernel.changeMask(slot, MaskChange.Block, 1 << Signal.INT)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+      if (!isFirst) new HostSignals(kernel).changeMask(slot, MaskChange.Block, 1 << Signal.INT)
       const wakes = (): readonly number[] => threads.map((at) => kernel.proc(at, P.Wake))
       const woken = (act: () => void): readonly number[] => {
         const before = wakes()
@@ -1814,7 +1812,7 @@ const cases: Readonly<Record<string, Case>> = {
         const after = wakes()
         return threads.filter((_, i) => after[i] !== before[i])
       }
-      const [taker = slot, ...more] = woken(() => void kernel.kill(pid, Signal.INT))
+      const [taker = slot, ...more] = woken(() => void new HostSignals(kernel).kill(pid, Signal.INT))
       f.equal("others that hear of the signal at once", more.length, 0)
       f.equal("the first one takes it", taker === slot, isFirst)
       const heard = woken(() => endProcess(kernel, taker, THREAD_OVER))
@@ -1833,7 +1831,7 @@ const cases: Readonly<Record<string, Case>> = {
     const lock = at.base + Head.LOCK
     const row = PROC_BASE + slot * P.WORDS
     const other = thread(h, h.task, true)
-    kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     // The other one has the lock from step `from` on, when it has seen the old mask. At step `to` it writes the signal down.
     let [step, from, to, isChosen] = [0, 0, 0, false]
     const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {

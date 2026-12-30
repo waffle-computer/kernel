@@ -1,6 +1,7 @@
 /** A small kernel without programs, on which the five calls can be tried. */
 import { openedProgram } from "./program-files.ts"
 import { programsFor } from "../../kernel/worker/starting.ts"
+import { HostSignals } from "./host-signals.ts"
 import { ProgramStarts } from "./program-start.ts"
 import { WorkerJobs } from "./worker-jobs.ts"
 import { endProcess, ProcessCalls, programTask, setProcessWord } from "./processes.ts"
@@ -121,6 +122,7 @@ export class World implements Parts {
   /** What any process does, by the name of the call. */
   readonly by = new Callers(this)
   readonly processes: ProcessCalls
+  readonly signals: HostSignals
   readonly jobs: WorkerJobs
   readonly programs: ProgramStarts
   /** What root does, and what was there before a test begins. */
@@ -143,6 +145,7 @@ export class World implements Parts {
     this.calls = calls
     this.kernel = kernel
     this.processes = new ProcessCalls(kernel)
+    this.signals = new HostSignals(kernel)
     this.jobs = new WorkerJobs(kernel)
     this.programs = new ProgramStarts(kernel)
     this.files = files

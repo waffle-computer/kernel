@@ -1,4 +1,5 @@
 /** A program without code. What it passes to the kernel is put into its memory, and its imports are called one by one. */
+import { HostSignals } from "../host-signals.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { forkProcess, setProcessWord, childSlot, endProcess } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
@@ -242,6 +243,13 @@ export class Program<In extends InWorld = World> {
   /** What the last call wrote or read into its pieces. */
   moved(): Uint8Array {
     return this.bytes.slice(BUFFER, BUFFER + this.word())
+  }
+  /** A signal sent by the system, also on Linux. */
+  signalProcess(pid: number, signal: number): number {
+    return new HostSignals(this.kernel).trySignal(pid, signal)
+  }
+  signalGroup(group: number, signal: number): number {
+    return new HostSignals(this.kernel).tryGroup(group, signal)
   }
   /** Stage a fixture before the next call. Linux has no process table to edit. */
   setProcessWord(slot: number, field: P, value: number): void {

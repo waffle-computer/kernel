@@ -5,6 +5,7 @@
  *
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/lane-calls.ts [CASE...]`
  */
+import { HostSignals } from "../host-signals.ts"
 import { GONE } from "../../../kernel/abi/calls.ts"
 import { endLeft, NO_RESTART } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
@@ -1317,7 +1318,7 @@ const cases: Cases = {
     const { kernel } = lanes.h.world
     const reading = second.read(reads, 100)
     f.equal("a call of the other one", first.now(PROC, "getpid"), first.pid)
-    kernel.kill(second.pid, Signal.KILL)
+    new HostSignals(kernel).kill(second.pid, Signal.KILL)
     const thrown = await lanes.through(reading).catch((error: unknown) => error)
     f.isTrue("the call never returns", thrown === LEAVE)
     f.equal("a kept file", kernel.proc(second.seat.proc.slot, P.Uses), 0)

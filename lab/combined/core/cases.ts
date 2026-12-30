@@ -1,14 +1,14 @@
 /** One case for each thing the five calls must get right, with the answer written down. */
+import { HostSignals } from "../../../packages/waffle/tests/kernel/host-signals.ts"
 import { countsOf } from "../../../packages/waffle/tests/kernel/audit/counts.ts"
 import { setProcessWord } from "../../../packages/waffle/tests/kernel/processes.ts"
-import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal } from "../../../packages/waffle/kernel/abi/wire.ts"
+import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal, SignalMode } from "../../../packages/waffle/kernel/abi/wire.ts"
 import { HandleField as H, Head, InodeField as I } from "../../../packages/waffle/kernel/tables/store.ts"
 import { Errno as StoreErrno, FileType, ROOT_INO } from "../../../packages/waffle/kernel/tables/files.ts"
 import { GONE } from "../../../packages/waffle/kernel/abi/calls.ts"
 import { Making } from "../../../packages/waffle/kernel/core/making.ts"
 import type { Callers } from "../../../packages/waffle/tests/kernel/callers.ts"
 import { Device, DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES, StatHas } from "../../../packages/waffle/kernel/abi/file-calls.ts"
-import { Disposition } from "../../../packages/waffle/kernel/tables/process.ts"
 import { Errno, F, FD_CLOEXEC, FileKind, Kept, MAX_FDS, MAX_FILES, P } from "../../../packages/waffle/kernel/tables/layout.ts"
 import { DEVICE_LINKS } from "../../../packages/waffle/kernel/late/system-image.ts"
 import { allWritten, answering, AT_CWD, broken, LONG, makeWorld, maskIn, newTask, newWorker, OTHER, TOOL, USERS, type World } from "./world.ts"
@@ -518,23 +518,23 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("a wrong way", h.mask(-1, 0n), -EINVAL)
     h.equal("old was left alone", h.world.guest.view.getBigUint64(OLD_AT, true), UNTOUCHED)
     // Caught: it waits, and is ready to be delivered once nothing hides it.
-    kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
-    kernel.kill(pid, Signal.INT)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+    new HostSignals(kernel).kill(pid, Signal.INT)
     h.equal("hidden", kernel.deliverable(slot), false)
     h.equal("uncover", h.mask(1 | NO_DISPATCH, bit(Signal.INT)), all & ~bit(9) & ~bit(19))
     h.equal("ready", kernel.deliverable(slot), true)
     h.equal("hide again", h.mask(0, bit(Signal.INT)), all & ~bit(9) & ~bit(19) & ~bit(Signal.INT))
     h.equal("hidden again", kernel.deliverable(slot), false)
     // Ignored: gone as soon as it is.
-    kernel.dispose(slot, Signal.INT, Disposition.Ignore, false)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.IGNORE)
     h.mask(1, bit(Signal.INT))
     h.equal("nothing waits", waits(), false)
     // Harmless by default.
-    kernel.kill(pid, Signal.CHLD)
+    new HostSignals(kernel).kill(pid, Signal.CHLD)
     h.mask(1, bit(Signal.CHLD))
     h.equal("nothing waits", waits(), false)
     // Deadly by default.
-    kernel.kill(pid, Signal.TERM)
+    new HostSignals(kernel).kill(pid, Signal.TERM)
     h.equal("it lives", h.world.calls.gone(h.task), false)
     h.equal("it dies", h.mask(2, 0n), GONE)
     h.equal("it is gone", h.world.calls.gone(tasks[ROOT]!), true)

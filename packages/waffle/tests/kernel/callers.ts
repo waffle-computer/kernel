@@ -2,14 +2,13 @@
  * What a test makes happen in a system beside the call that it tries. Each of these is a call of a program, by the name of its
  * import, so they do the same whichever core answers. They answer 0 or a number that was asked for, and a negative errno.
  */
-import {
-  type FdFlag,
+import { SPACE_CHILD_STOP, SPACE_CHILD_WAIT } from "../../kernel/abi/process.ts"
+import { type FdFlag,
   FT_DIR,
   RIGHT_READ,
   RIGHT_WRITE,
   SetTime,
-  type Whence,
-} from "../../kernel/abi/wire.ts"
+  type Whence, SignalMode } from "../../kernel/abi/wire.ts"
 import { Making, type Order, type Owner } from "../../kernel/core/making.ts"
 import { failureOf } from "../../kernel/lane/shapes.ts"
 import { type Given, importOf, type InWorld, Program } from "./compare/program.ts"
@@ -17,6 +16,9 @@ import { Access, Errno } from "../../kernel/tables/layout.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../kernel/abi/file-calls.ts"
 import type { Task } from "../../kernel/worker/task/task.ts"
 import type { World } from "./world.ts"
+
+/** A SIGCHLD handler that needs no wait and no news of stops. */
+export const SILENT_CHILD = SignalMode.HANDLE | SPACE_CHILD_WAIT | SPACE_CHILD_STOP
 
 /** From the working directory, or from everything's root when a path begins with a slash. */
 export const AT_CWD = -2
@@ -103,6 +105,19 @@ export class Callers {
     } finally {
       seat.proc = proc
     }
+  }
+  /** Set up an idle program before sending a signal or giving it a terminal. */
+  setSignal(by: Task, signal: number, mode: SignalMode): void {
+    const answer = this.call(by, "signal", signal, mode)
+    if (answer !== 0) throw new Error(`signal ${signal}: ${answer}`)
+  }
+  beginSession(by: Task): void {
+    const session = this.call(by, "setsid")
+    if (session !== by.pid) throw new Error(`setsid for ${by.pid}: ${session}`)
+  }
+  setGroup(by: Task, pid: number, group: number): void {
+    const answer = this.call(by, "setpgid", pid, group)
+    if (answer !== 0) throw new Error(`setpgid for ${pid}: ${answer}`)
   }
   /** The first number that a call has written, when it has gone well. */
   private told(errno: number): number {

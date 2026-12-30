@@ -2,8 +2,8 @@
  * Names that the page brings when a program first wants them. The test is the page. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-names.ts [CASE...]`.
  */
-import { Open } from "../../../kernel/abi/wire.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
+import { HostSignals } from "../host-signals.ts"
+import { Open, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Errno, Signal } from "../../../kernel/tables/layout.ts"
 import type { Question } from "../../../kernel/worker/task/questions.ts"
 import { AT_CWD, stopClock } from "../world.ts"
@@ -121,16 +121,16 @@ const cases: Record<string, Case> = {
   ) {
     const page = new Page()
     const { kernel } = page.h.world
-    const { slot, pid } = page.h.task
+    const { pid } = page.h.task
     const MOST = 100
     let offers = 0
-    kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+    page.h.world.by.setSignal(page.h.task, Signal.INT, SignalMode.HANDLE)
     page.program.place.seat.dispatch = () => {
       if (++offers > MOST) throw new Error("it never sleeps")
       return 0
     }
     page.act = (question) => {
-      if (page.waits === 1) return void kernel.kill(pid, Signal.INT)
+      if (page.waits === 1) return void new HostSignals(kernel).kill(pid, Signal.INT)
       page.put()
       page.answer(question)
     }
@@ -191,10 +191,10 @@ const cases: Record<string, Case> = {
       const { act } = page
       page.act = (question) => {
         if (page.waits > 1) return act(question)
-        kernel.kill(pid, Signal.STOP)
+        new HostSignals(kernel).kill(pid, Signal.STOP)
         f.isTrue(`${what}: it isn't stopped`, kernel.isStopped(slot))
         act(question)
-        kernel.kill(pid, Signal.CONT)
+        new HostSignals(kernel).kill(pid, Signal.CONT)
       }
       f.equal(what, page.program.stat(PATH), answer)
       f.equal(`${what}: handlers`, handled, 1)
