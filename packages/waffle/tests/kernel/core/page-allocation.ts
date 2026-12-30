@@ -13,8 +13,9 @@ import {
   type World,
   worldOn,
 } from "../world.ts"
-import { AllocationDisk } from "./allocation-disk.ts"
-import { firstBatch } from "./allocation-peer.ts"
+import type { AllocationDisk } from "./allocation-disk.ts"
+import { firstBatch, leavePending } from "./allocation-peer.ts"
+import { afterSave, besideDisk, resizeSaved } from "./allocation-saved.ts"
 import { TimedCore } from "./checked.ts"
 import type { Cases, Findings } from "./findings.ts"
 import {
@@ -25,7 +26,6 @@ import {
   fillText,
   makeFarApart,
   open,
-  parking,
   readAt,
   resize,
   truncate,
@@ -41,7 +41,7 @@ const LAST = SIZE - 1
 const LIMIT = PAGES + 1 // one indirect map
 const LONG = (DIRECT_PAGES + PAGE_WORDS + STEP_LOOKS) * PAGE + 1
 const WRITE_LIMIT = 2_000
-interface Page {
+export interface Page {
   readonly world: World
   open(path: string, flags: number, writes: boolean): number
   allocate(fd: number, offset: number, length: number): number | undefined
@@ -199,18 +199,6 @@ function onDisk(
   f.isWhole(h)
 }
 
-function besideDisk(f: Findings, make: (world: World) => Page, saved: boolean): void {
-  const previous = parking.park
-  const disk = new AllocationDisk()
-  parking.park = disk.load
-  try {
-    onDisk(f, make, disk, saved)
-  } finally {
-    parking.park = previous
-    disk.end()
-  }
-}
-
 function afterUndo(a: Allocation, initial: number): void {
   const { f, h } = a
   const fd = open(h, FILE, Open.CREAT)
@@ -239,23 +227,34 @@ function afterUndo(a: Allocation, initial: number): void {
   a.finish()
 }
 
-function tightBudget(f: Findings, make: (world: World) => Page, writes: readonly number[]): void {
-  const pages = Math.ceil(LONG / PAGE)
-  const maps = 1 + Math.ceil((pages - DIRECT_PAGES) / PAGE_WORDS)
-  const limit = pages + maps
-  // The shared memory budget must cover the whole mount as well.
-  const cache = Math.ceil(limit / MEMORY_SHARE) + STEP_PAGES
-  const h = new Hand(false).with(makeWorld(false, cache))
-  const a = new Allocation(f, make, limit, 0, LONG, h)
+const LONG_PAGES = Math.ceil(LONG / PAGE)
+const LONG_LIMIT = LONG_PAGES + 1 + Math.ceil((LONG_PAGES - DIRECT_PAGES) / PAGE_WORDS)
+const LONG_CACHE = Math.ceil(LONG_LIMIT / MEMORY_SHARE) + STEP_PAGES
+
+enum Reclaim {
+  None,
+  Allocator,
+  Peer,
+}
+function tightBudget(
+  f: Findings,
+  make: (world: World) => Page,
+  writes: readonly number[],
+  reclaim = Reclaim.None,
+): void {
+  const h = new Hand(false).with(makeWorld(false, LONG_CACHE))
+  const a = new Allocation(f, make, LONG_LIMIT, 0, LONG, h)
   makeFarApart(h, FILE)
   const fd = open(h, FILE, Open.CREAT)
   const { core } = a.page.world.kernel
   if (!(core instanceof TimedCore)) throw new Error("missing allocation clock")
   let steps = 0
   const filled: number[] = []
+  if (reclaim !== Reclaim.None) leavePending(f, h)
   core.beforeTime = () => {
     if (steps === WRITE_LIMIT) throw new Error("allocation stalled while filling holes")
     if (!writes.includes(steps++)) return
+    if (reclaim === Reclaim.Peer) h.world.kernel.core!.reap()
     // Stay below the first few batches, within the part already counted.
     const offset = LONG - 2 - filled.length * STEP_PAGES * PAGE
     const free = a.left()
@@ -266,7 +265,7 @@ function tightBudget(f: Findings, make: (world: World) => Page, writes: readonly
   f.equal("everything fits on the first call", a.allocate(), 0)
   core.beforeTime = undefined
   f.equal("all writes ran", filled.length, writes.length)
-  f.equal("whole range backed", a.left(), a.free - limit)
+  f.equal("whole range backed", a.left(), a.free - LONG_LIMIT)
   for (const offset of filled) {
     f.equal("read the peer's write", readAt(h, fd, offset, 1), 0)
     f.equal("peer's byte", bytesOf(h)[0], 1)
@@ -278,10 +277,29 @@ function tightBudget(f: Findings, make: (world: World) => Page, writes: readonly
 export function allocationCases(make: (world: World) => Page): Cases {
   return {
     "page memfd allocation returns a dirty batch before a disk Worker saves and reopens"(f) {
-      besideDisk(f, make, false)
+      besideDisk((disk) => onDisk(f, make, disk, false))
     },
     "page memfd allocation keeps a batch saved by the disk Worker until truncate and reopen"(f) {
-      besideDisk(f, make, true)
+      besideDisk((disk) => onDisk(f, make, disk, true))
+    },
+    "page memfd allocation backs the saved batch again after a cut to zero"(f) {
+      besideDisk((disk) => resizeSaved(f, make, disk, 0, SIZE, 0))
+    },
+    "page memfd allocation backs the saved batch again after growth to one page"(f) {
+      besideDisk((disk) => resizeSaved(f, make, disk, 0, SIZE, PAGE))
+    },
+    "page memfd allocation backs an evicted leaf under a resident outer map after a cut"(f) {
+      const start = (DIRECT_PAGES + PAGE_WORDS) * PAGE
+      besideDisk((disk) => resizeSaved(f, make, disk, start, SIZE, 0))
+    },
+    "page memfd allocation fits after a save frees room and a writer fills a counted hole"(f) {
+      besideDisk((disk) => afterSave(f, disk, LONG, LONG_LIMIT, LONG_CACHE), LONG_LIMIT + 64)
+    },
+    "page memfd allocation fits with a pending last close and a counted hole filled"(f) {
+      tightBudget(f, make, [1], Reclaim.Allocator)
+    },
+    "page memfd allocation fits when a peer reaps the last close and fills a counted hole"(f) {
+      tightBudget(f, make, [1], Reclaim.Peer)
     },
     "page memfd allocation refuses 80 holes with 70 pages left"(f) {
       const a = new Allocation(f, make, 70)
