@@ -5,6 +5,7 @@ import { FOREIGN } from "../../../kernel/late/vouched.ts"
 import {
   asleepAt,
   BLOCK_BYTES,
+  G,
   Job,
   M,
   MAX_MEMORIES,
@@ -77,8 +78,13 @@ const job = (kind: Job, more: Partial<JobRequest> = {}): JobRequest => ({
 })
 const START = job(Job.Exec)
 /** A Worker hears of a shared memory from the one that made it. Until then it gets nobody who runs in it. */
-const learns = ({ kernel }: Pick<World, "kernel">, memory: number): void =>
+function learns({ kernel }: Pick<World, "kernel">, memory: number): void {
+  const { worker, words } = kernel
   change(kernel, "learn of the memory", (core) => core.learnMemory(memory))
+  const known = MEMORY_BASE + memory * M.WORDS + M.Known + (worker >>> 5)
+  if ((words[known]! & (1 << (worker & 31))) === 0)
+    throw new Error(`Worker ${worker} does not know memory ${memory}`)
+}
 
 /** The other Worker has nothing to do, and can do jobs of these kinds. */
 function comes(p: Program, ...kinds: readonly Job[]): World {
@@ -568,6 +574,17 @@ const lose = (p: Program, memory: number, worker: number): void => {
 /** The process at `from` runs on in the memory, or its child does. */
 const passes = ({ kernel }: Program, from: number, to: number): void =>
   change(kernel, "pass the memory", (core) => core.passMemory(from, to))
+/** The page allows so many pages for all memories. No core answers that, so the tables have to say it. */
+function limits({ kernel }: Program, pages: number): void {
+  coreOf(kernel).limitMemories(pages)
+  const limit = kernel.words[G.MemoryLimit]! - 1
+  if (limit !== pages) throw new Error(`all memories may have ${limit} pages, not ${pages}`)
+}
+/** So many pages more count for the first memory before it grows. */
+function mayGrow({ kernel }: Program, pages: number): void {
+  const answer = coreOf(kernel).countGrowth(0, pages, GROWTH_LIMITS)
+  if (answer !== true) throw new Error(`no room for ${pages} pages: ${answer}`)
+}
 /** The first memory has not grown by the pages that were counted for it. */
 const shrinks = ({ kernel }: Program, pages: number): void =>
   change(kernel, "take back the growth", (core) => core.undoGrowth(0, pages))
@@ -824,7 +841,7 @@ const MEMORIES: Cases = {
       const first = 2 * SOME_PAGES + 1 + 2 * SPARE
       return [first + 49 + SPARE, first + 50 + SPARE, first + 50 + SPARE, first + 51 + SPARE]
         .map((limit, at) => {
-          coreOf(p.kernel).limitMemories(limit)
+          limits(p, limit)
           return keeps(p, { most: at < 2 ? 50 : 51, spare: SPARE })
         })
         .concat(`${p.kernel.memoryLeft(SPARE)}`)
@@ -834,7 +851,7 @@ const MEMORIES: Cases = {
   "keep a memory that is there when the page allows nothing": {
     prepare: (p) => {
       freeMemories(p, 1, [5])
-      coreOf(p.kernel).limitMemories(0)
+      limits(p, 0)
     },
     call: (p) => [keeps(p, { useful: 1, pages: 7 }), keeps(p)].join(" "),
   },
@@ -900,9 +917,9 @@ const MEMORIES: Cases = {
   "count a memory before it grows": {
     prepare: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES, 5),
     call: (p) => {
-      const limits = { ...GROWTH_LIMITS, shared: 13, pages: 13 }
+      const most = { ...GROWTH_LIMITS, shared: 13, pages: 13 }
       const grown = [9, 4, 4, 1].map(
-        (delta) => `${coreOf(p.kernel).countGrowth(0, delta, limits)} ${rowOf(p, 0)}`,
+        (delta) => `${coreOf(p.kernel).countGrowth(0, delta, most)} ${rowOf(p, 0)}`,
       )
       return grown.join(", ")
     },
@@ -930,11 +947,11 @@ const MEMORIES: Cases = {
   "a memory did not grow": {
     prepare: (p) => {
       giveMemory(p.kernel, p.task.slot, SOME_PAGES, 6)
-      coreOf(p.kernel).countGrowth(0, 3, GROWTH_LIMITS)
+      mayGrow(p, 3)
     },
     call: (p) => {
       // A second thread grows while the first waits for the engine. Only the first growth fails.
-      coreOf(p.kernel).countGrowth(0, 2, GROWTH_LIMITS)
+      mayGrow(p, 2)
       const both = rowOf(p, 0)
       shrinks(p, 3)
       return `${both} ${rowOf(p, 0)}`

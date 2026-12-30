@@ -354,13 +354,14 @@ const NEVER_MS = Infinity
  * `repaired-calls.ts` checks the saturation of larger times, which only Rust implements. */
 const BEAT_MS = 4e12
 const told = ({ left, every }: AlarmSetting): string => `${left} ${every}`
-/** The alarm of the process as it was, and `next` in its place if there is one. A setting that nobody has told is no number. */
+/** The alarm of the process as it was, and `next` in its place if there is one. */
 function exchange({ kernel }: Program, slot: number, next?: AlarmSetting): string {
   const old = { left: NaN, every: NaN }
   const { core } = kernel
   if (core) completed(core.exchangeAlarm(slot, old, next), "exchange the alarm")
   else if (next) setAlarm(comparisonKernel(kernel), slot, next, old)
   else readAlarm(comparisonKernel(kernel), slot, old)
+  if (Number.isNaN(old.left + old.every)) throw new Error("nobody told the old alarm")
   return told(old)
 }
 /** Answers what there was before. */
