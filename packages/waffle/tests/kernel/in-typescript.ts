@@ -15,8 +15,6 @@ export function comparisonFiles(files: World["files"]): Files {
   throw new Error("no TypeScript file store in this Worker")
 }
 
-
-
 /** Makes one thing of a list, with one call after another. */
 export function makerInTypeScript({ files: given }: Store): (order: Order) => number {
   const files = comparisonFiles(given)
@@ -72,7 +70,10 @@ export function lockFifoInTypeScript(
 ): void {
   const { slot } = seat.proc
   const file = kernel.file(slot, fd)
-  const inode = locks.placeOf(file, comparisonFiles(files).inoOf(comparisonKernel(kernel).handleOf(file)))
+  const inode = locks.placeOf(
+    file,
+    comparisonFiles(files).inoOf(comparisonKernel(kernel).handleOf(file)),
+  )
   for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) {
     const all = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
     if (locks.change(slot, file, all, false) !== 0) throw new Error("no lock on the FIFO")

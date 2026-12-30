@@ -11,7 +11,14 @@ import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
 import { Stops } from "./selected-world.ts"
-import { answering, choiceFor, diskWorker, makeOrders, requireChoice, workerFor } from "./core/version.ts"
+import {
+  answering,
+  choiceFor,
+  diskWorker,
+  makeOrders,
+  requireChoice,
+  workerFor,
+} from "./core/version.ts"
 import { check } from "./audit/store.ts"
 import { beganIn, type KernelLayout, type Sizes, kernelLayout } from "../../kernel/tables/memory.ts"
 import { bucketOf } from "../../kernel/tables/name-hash.ts"
@@ -53,7 +60,14 @@ import { WORKER } from "./workers.ts"
 import { auditKernel } from "./audit/kernel.ts"
 import { auditFiles } from "./audit/files.ts"
 
-export { type Answering, answering, diskWorker, type DiskSide, cacheOf, MOST_ROWS } from "./core/version.ts"
+export {
+  type Answering,
+  answering,
+  diskWorker,
+  type DiskSide,
+  cacheOf,
+  MOST_ROWS,
+} from "./core/version.ts"
 export { AT_CWD } from "./callers.ts"
 export { GONE, OTHER, WORKER } from "./workers.ts"
 export interface User {
@@ -315,7 +329,10 @@ export function newWorkerWith(
 ): World {
   const stops = new Stops()
   // Temporary while fixture callers still declare the comparison types. Remove when all use the selected Worker.
-  const calls = workerFor({ memory, at, worker, bell, step, stops, image, lifecycle }, selected) as CombinedCalls
+  const calls = workerFor(
+    { memory, at, worker, bell, step, stops, image, lifecycle },
+    selected,
+  ) as CombinedCalls
   const { kernel, files } = calls
   const guest = new Guest()
   guest.bind(own)

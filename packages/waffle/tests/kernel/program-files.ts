@@ -21,9 +21,8 @@ export function expectProgramClosed(calls: WorkerCalls, handle: number): void {
 /** A stepped replay starts in a new Worker instance. It has a table handle but no JavaScript start to retry. */
 export function closePreparedProgram(calls: WorkerCalls, slot: number, handle: number): void {
   const { core } = calls.kernel
-  const result = "fast" in calls && !core
-    ? calls.files.close(handle)
-    : core?.forgetProgram(slot, handle)
+  const result =
+    "fast" in calls && !core ? calls.files.close(handle) : core?.forgetProgram(slot, handle)
   if (result !== 0 || inodeOf(calls, handle) !== 0)
     throw new Error(`closing program ${handle}: ${result}`)
 }

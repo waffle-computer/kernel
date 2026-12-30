@@ -72,9 +72,8 @@ const choices = new WeakMap<SharedArrayBuffer, Answering>()
 const unchosen: Answering = {
   modules: undefined,
   tables: newMemory,
-  five: (calls: WorkerCalls, seat, guest) => "fast" in calls
-    ? fiveCalls(calls, seat, guest)
-    : fiveInRust(calls, seat, guest),
+  five: (calls: WorkerCalls, seat, guest) =>
+    "fast" in calls ? fiveCalls(calls, seat, guest) : fiveInRust(calls, seat, guest),
   isStepped: true,
   isRepaired: false,
   isChosen: false,
@@ -103,7 +102,9 @@ export function requireChoice(): void {
 export function besideCore(memory: SharedArrayBuffer, core: RustCore | undefined): void {
   if (core && wordsOf(core.modules) !== memory) throw new Error("wrong tables for the host core")
   if (core) memories.set(memory, core.modules)
-  const choice = core ? rust(core.modules, core instanceof CheckedCore) : { ...unchosen, isChosen: true }
+  const choice = core
+    ? rust(core.modules, core instanceof CheckedCore)
+    : { ...unchosen, isChosen: true }
   choices.set(memory, choice)
 }
 
@@ -182,14 +183,13 @@ export interface InWorker {
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
 function withLockPause(all: CoreModules, kernel: Around, stops: Stops, step: () => void): Sim {
   const { tables } = all
-  const look = watch.stores?.(all, {kernel})
+  const look = watch.stores?.(all, { kernel })
   const lock = kernel.at.base + Head.LOCK
   const words = new Int32Array(tables.buffer)
   const pause = (site: number, address: number): void => {
     look?.(site, address)
     step()
-    if (address >> 2 === lock && words[lock] === 0)
-      stops.beforeLock()
+    if (address >> 2 === lock && words[lock] === 0) stops.beforeLock()
   }
   return { ...stoppable(tables, step, look), pause }
 }

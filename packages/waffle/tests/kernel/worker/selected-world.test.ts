@@ -1,6 +1,7 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
+import { wordsOf } from "../../../kernel/core/source.ts"
 import { DISK_OWNER, Errno, P, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Core } from "../core/builds.ts"
@@ -30,7 +31,9 @@ test("a second seat keeps its own guest and jobs on the same tables", () => {
   const { kernel, at, tasks } = world
   const guest = newProgramMemory()
   let steps = 0
-  const step = () => { steps++ }
+  const step = () => {
+    steps++
+  }
   const other = newWorkerWith(guest, kernel.memory, at, OTHER, tasks, step)
   expect(other.guest.memory).toBe(guest)
   expect(other.kernel).not.toBe(kernel)
@@ -44,7 +47,9 @@ test("a second seat keeps its own guest and jobs on the same tables", () => {
   expect(world.words[WORKER_BASE + kernel.worker * W.WORDS + W.Load]).toBe(0)
   const callsBefore = steps
   let paused = 0
-  other.meanwhile = () => { paused++ }
+  other.meanwhile = () => {
+    paused++
+  }
   other.root.put("/open/second", Uint8Array.of(1, 2, 3))
   expect(stat(other, "/open/second")).toBe(3)
   expect(world.root.read("/open/second")).toEqual(Uint8Array.of(1, 2, 3))
@@ -84,26 +89,30 @@ function checkBuild(world: World, isChecked: boolean): void {
   expect(stat(next, "/open/a")).toBe(4096)
   const disk = diskCore(new TableOwner(kernel.memory, at, DISK_OWNER))
   expect(disk instanceof CheckedCore).toBe(isChecked)
-  expect(disk.modules.tables.buffer).toBe(kernel.memory)
+  expect(wordsOf(disk.modules)).toBe(kernel.memory)
 }
 
-inRust("later Workers and the disk use their own world's build after another selection", async () => {
-  const world = makeWorld()
-  const other = checked ? Core.RUST : Core.CHECKED
-  const select = await prepareCore(other, coreFile)
-  try {
-    select()
-    const second = makeWorld()
-    checkBuild(world, checked)
-    forgetCore()
-    checkBuild(second, !checked)
-    expect(() => makeWorld()).toThrow(/chooseForFile/)
-    expect(() => newWorkerWith(newProgramMemory(), new SharedArrayBuffer(0), world.at, OTHER, []))
-      .toThrow(/chooseForFile/)
-  } finally {
-    await chooseCore(chosen, coreFile)
-  }
-})
+inRust(
+  "later Workers and the disk use their own world's build after another selection",
+  async () => {
+    const world = makeWorld()
+    const other = checked ? Core.RUST : Core.CHECKED
+    const select = await prepareCore(other, coreFile)
+    try {
+      select()
+      const second = makeWorld()
+      checkBuild(world, checked)
+      forgetCore()
+      checkBuild(second, !checked)
+      expect(() => makeWorld()).toThrow(/chooseForFile/)
+      expect(() =>
+        newWorkerWith(newProgramMemory(), new SharedArrayBuffer(0), world.at, OTHER, []),
+      ).toThrow(/chooseForFile/)
+    } finally {
+      await chooseCore(chosen, coreFile)
+    }
+  },
+)
 
 inRust("a missing counter reply, an errno and success without a change all fail", () => {
   const { kernel } = makeWorld()
