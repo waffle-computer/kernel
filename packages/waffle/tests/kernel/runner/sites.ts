@@ -7,6 +7,7 @@ import { Kernel } from "./names.ts"
 import { copyCore } from "../core/files.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { LAB, PACKAGE } from "./places.ts"
+import { CORE_MODULES } from "../places.ts"
 import { buildTodaySite } from "./today.ts"
 
 const HOSTS = join(import.meta.dir, "../hosts")
@@ -107,6 +108,9 @@ const LATER: Partial<Record<Site, readonly string[]>> = {
 const CHECKED = { LOCK_CHECKS: "true" }
 /** Beside the page, with all builds. */
 const MODULES = "core"
+/** The suite `abuse` gives one program of a plain page the checked build, which is there only when `LAB_CORE_MODULES` names one. */
+const hasAllBuilds = (site: Site): boolean =>
+  site === Site.Core || (site === Site.New && CORE_MODULES !== "")
 export async function buildSite(
   site: Site,
   out: string,
@@ -115,7 +119,8 @@ export async function buildSite(
   if (site === Site.Today) return buildTodaySite(out)
   await buildScripts(site, out, { define: isChecked ? CHECKED : {} })
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
-  if (site === Site.Core) return copyCore(join(out, MODULES))
+  if (hasAllBuilds(site)) await copyCore(join(out, MODULES))
+  if (site === Site.Core) return
   for (const file of [CORE_FILE, LANES_FILE])
     await cp(join(PACKAGE, "kernel/core", file), join(out, file))
 }
