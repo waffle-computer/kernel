@@ -1,7 +1,7 @@
 import { cleanEnvironment } from "./environment.ts"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { realpathSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { access, copyFile, cp, mkdir, readFile, readdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { runOwned } from "../../packages/waffle/scripts/owned-command.ts"
@@ -10,6 +10,7 @@ import { PROBE } from "./caps.ts"
 import { cache, fingerprint, publish } from "./cache.ts"
 import { profiles, RUST_NIGHTLY, targetJson, writeWaffleTarget } from "./target.ts"
 
+const clippyTools = ["cargo-clippy", "clippy-driver"] as const
 const sources = "lib/rustlib/src/rust"
 const compiler = "574ff7d98bd6d037e5236a8453029173b32631fd"
 const here = (file: string) => join(import.meta.dir, file)
@@ -42,7 +43,8 @@ function toolchain() {
     name: profiles[target].stem + ".json",
     text: targetJson(target),
   }))
-  const identity = { source, host, cargo, version, cargoVersion, specs }
+  const hasClippy = clippyTools.every((tool) => existsSync(join(source, "bin", tool)))
+  const identity = { source, host, cargo, version, cargoVersion, specs, hasClippy }
   const library = join(source, sources, "library")
   const key = fingerprint(
     identity,
@@ -53,13 +55,15 @@ function toolchain() {
 
 type Toolchain = ReturnType<typeof toolchain>
 
-async function stageCompiler(sdk: string, { source, host }: Toolchain) {
+async function stageCompiler(sdk: string, { source, host, hasClippy }: Toolchain) {
   const bin = join(sdk, "bin")
   const lib = join(sdk, "lib")
   const rustlib = join(lib, "rustlib")
   await mkdir(bin, { recursive: true })
   await mkdir(rustlib, { recursive: true })
-  await copyFile(join(source, "bin/rustc"), join(bin, "rustc"))
+  // cargo-clippy finds its driver beside its own executable.
+  const binaries = hasClippy ? ["rustc"].concat(clippyTools) : ["rustc"]
+  for (const name of binaries) await copyFile(join(source, "bin", name), join(bin, name))
   // The physical driver location determines rustc's sysroot.
   for (const name of await readdir(join(source, "lib"))) {
     if (name === "rustlib") continue
@@ -136,6 +140,20 @@ export async function stageLibrary(offline: boolean, signal?: AbortSignal) {
 }
 
 export type Library = Awaited<ReturnType<typeof stageLibrary>>
+
+export function clippy(sdk: Library, env: NodeJS.ProcessEnv) {
+  const [program, driver] = clippyTools.map((tool) => join(sdk.directory, "bin", tool))
+  const options = { env, encoding: "utf8", ...PROBE } as const
+  try {
+    for (const path of [program, driver])
+      assert.ok(execFileSync(path, ["-V"], options).includes(compiler.slice(0, 10)), path)
+    const sysroot = execFileSync(driver, ["--print", "sysroot"], options)
+    assert.equal(realpathSync(sysroot.trim()), realpathSync(sdk.directory))
+    return program
+  } catch (error) {
+    throw new Error(`Clippy needs ${RUST_NIGHTLY}. Run bun ${here("install-nightly.ts")}. ${error}`)
+  }
+}
 
 export async function privateLibrary(sdk: Library, directory: string) {
   await cp(sdk.directory, directory, { recursive: true, verbatimSymlinks: true })
