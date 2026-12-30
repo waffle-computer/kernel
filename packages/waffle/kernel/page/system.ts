@@ -1185,8 +1185,7 @@ export class System {
       this.watchEnd.abort()
       const isFree = this.own?.end()
       this.pageLock.release()
-      this.buffers?.stop()
-      void endMemory(this.options.counted, this.holders, this.buffers)
+      void endMemory(this.options.counted, this.holders, this.buffers?.leave())
       // Else a start right after this one hears that somebody has the volume.
       await isFree
     }
@@ -1265,17 +1264,17 @@ export class System {
 
 /**
  * A Worker that was ended goes on for a moment, and in WebKit one that sleeps may stay for good. Its shared memory stays with it, so
- * it counts until the Worker's Web Lock is free. Nobody waits for that.
+ * it counts until the Worker's Web Lock is free. Nobody waits for that, and it can take forever, so nothing here refers to the system.
  */
 async function endMemory(
   counted: CountedMemory | undefined,
   holders: TableHolders,
-  buffers?: PageBuffers,
+  settleBuffers?: (proven: boolean) => void,
 ): Promise<void> {
   if (!counted) return
   counted.stopFollowing()
   const proven = await holders.allGone()
-  buffers?.end(proven)
+  settleBuffers?.(proven)
   counted.end(proven)
 }
 /** Those of a start that has no system yet: only a volume has a disk Worker by then. */

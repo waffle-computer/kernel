@@ -62,8 +62,8 @@ inRust("a reused disk Worker ignores both directions of a previous mount's deliv
     expect(now.local.get(part)).toBeUndefined()
   } finally {
     now.unmount()
-    old.scene.page.end(true)
-    now.scene.page.end(true)
+    old.scene.page.leave()(true)
+    now.scene.page.leave()(true)
   }
 })
 

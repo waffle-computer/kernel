@@ -20,6 +20,19 @@ interface Destinations {
   failed(error: unknown): void
 }
 
+/** Keeps only these of the system, because the browser may never say whether a Worker has gone. */
+function settling(
+  ledger: RuntimeReservations | undefined,
+  buffers: SharedArrayBuffer[],
+): (proven: boolean) => void {
+  return (proven) => {
+    for (const buffer of buffers.splice(0)) {
+      if (proven) ledger?.release(LABEL, buffer)
+      else ledger?.charge(LABEL, buffer)?.unproven()
+    }
+  }
+}
+
 export class PageBuffers {
   private readonly homes = new Map<number, SharedArrayBuffer>()
   private readonly tails = new Map<number, Promise<number>>()
@@ -67,13 +80,12 @@ export class PageBuffers {
     this.table.stop()
   }
 
-  end(proven: boolean): void {
+  /** Stops too. Call what this answers once it is known whether every Worker has gone. */
+  leave(): (proven: boolean) => void {
     this.stop()
-    for (const buffer of this.homes.values()) {
-      if (proven) this.ledger?.release(LABEL, buffer)
-      else this.ledger?.charge(LABEL, buffer)?.unproven()
-    }
+    const buffers = Array.from(this.homes.values())
     this.homes.clear()
+    return settling(this.ledger, buffers)
   }
 
   /** Only requests for the same row have to wait for one another. */
