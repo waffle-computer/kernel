@@ -7,9 +7,11 @@ import { WorkerJobs } from "../worker-jobs.ts"
 import { condemn } from "./children.ts"
 import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
+import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import {
   Access,
   F,
+  G,
   P,
   ProcState,
   Signal,
@@ -239,6 +241,7 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
   }
   const again = () => endProcess(second.kernel, second.slot, THREAD_OVER)
   const rust = second.kernel.core
+  if (rust) expect(page.proc(second.slot, P.State)).toBe(ProcState.Free)
   try {
     again()
     throw new Error("The thread left twice")
@@ -249,6 +252,7 @@ test("a thread that has left can't leave again, and that doesn't keep the lock",
       : `thread ${second.slot} is not in the list of process ${first.slot}`
     expect(error).toMatchObject({ message: reason })
   }
+  if (rust) expect(page.words[G.Broken]).toBe(BrokenWord.NONE)
   expect(looks).toBeLessThanOrEqual(page.at.processes)
   expect(page.mutex.holder).toBe(0)
   expect(auditKernel(page)).toEqual([])

@@ -47,6 +47,10 @@ use ground::word::{OrZero, Word};
 pub extern "C" fn end(caller: u32, status: i32, now: Moment) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        // A second exit names a vacant slot. Only a live thread must belong to its process.
+        if me.thread.state().is(ProcessState::Free) {
+            ground::trap();
+        }
         leave(locked, me.slot, Status::from_number(status), now);
         Ok::<_, Refusal>(me.process.state().is(ProcessState::Ready))
     })
