@@ -116,9 +116,14 @@ Both Rust sources use the MIT or Apache-2.0 license. The target generator, stagi
 
 The bindings in `src/new/waffle` expose `posix_spawn_file_actions_addclosefrom_np` and `POSIX_SPAWN_SETSID` from
 [`spawn.h`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include/spawn.h).
-Waffle libc 0.4.34 accepts the session flag in the attribute setter.
-[`posix_spawn`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-bottom-half/sources/waffle-process.c#L788-L799)
-returns `ENOSYS` when it sees that flag.
+The [spawn implementation](https://github.com/waffle-computer/wasi-libc/blob/e35f7143383b4d2af6bd0108a4ed6d2b952a9f36/libc-bottom-half/sources/waffle-process.c#L586-L620)
+passes the session and process group attributes to the kernel.
+
+The Rust declarations in `src/new/waffle/events.rs` follow
+[`sys/inotify.h`](https://github.com/waffle-computer/wasi-libc/blob/e35f7143383b4d2af6bd0108a4ed6d2b952a9f36/libc-top-half/musl/include/sys/inotify.h).
+The C wrapper translates `IN_CLOEXEC` and `IN_NONBLOCK` from file flags to
+kernel flags. The ABI probe checks the event header and reads both halves
+of a rename separately to verify their shared cookie.
 
 The network bindings in `src/new/waffle/net.rs` follow the headers of
 [Waffle libc 0.4.34](https://github.com/waffle-computer/wasi-libc/tree/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include).

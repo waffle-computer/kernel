@@ -315,6 +315,19 @@ executable output.
 - Remove guest linker, CC, CXX, AR, RANLIB, CFLAGS, CXXFLAGS, CXXSTDLIB and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
+## Watch a directory
+
+Use `libc::inotify_init1` with `libc::IN_CLOEXEC | libc::IN_NONBLOCK` to
+open a nonblocking watch descriptor. A relative path passed to
+`libc::inotify_add_watch` uses the working directory at registration.
+Changing directories afterward leaves the watch in place.
+
+Read whole events from the descriptor. Each `libc::inotify_event` header
+is followed by `len` bytes of name and padding. Match `IN_MOVED_FROM` and
+`IN_MOVED_TO` by their cookie, even across reads. The
+[watch test](../../tools/rust-sdk/abi/src/events.rs) shows registration,
+rename and removal.
+
 ## Check the installation
 
 Install CMake 3.31 or later. From the kernel checkout, [prepare the runtime](../development.md) and
