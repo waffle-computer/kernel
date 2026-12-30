@@ -164,23 +164,35 @@ test.each([
   expect(open()).toBe(before)
 })
 
-test("an empty image stays pending while the disk refuses changes", async () => {
-  const tool = bytesOf("")
+test.each([
+  ["an empty image", { image: "", source: "", reply: "", expected: -StoreErrno.NOSPC }],
+  [
+    "a nonempty image with a stale source",
+    { image: "new", source: "old", reply: "old", expected: 0 },
+  ],
+  [
+    "a nonempty image with the wrong length",
+    { image: "new", source: "new", reply: "longer", expected: -StoreErrno.IO },
+  ],
+])("%s stays pending on a full disk", async (_what, { image, source, reply, expected }) => {
+  const tool = bytesOf(image)
   const { files, filesystem } = await start({ disk: Disk.CALM, tool })
   const { stat } = (await new Steps(files).findWhole(ROOT_INO, "/bin/tool", false))!
   const fill = fillOnPage(files)
+  const supplied = await sourceOf(bytesOf(source))
   const { w } = files
   await filesystem.sync()
   w[Head.FULL_AT] = w[Head.CHANGES]!
   w[Head.FULL] = StoreErrno.NOSPC
   try {
-    expect(await fill(stat.row, stat.source, tool)).toBe(-StoreErrno.NOSPC)
+    expect(await fill(stat.row, supplied, bytesOf(reply))).toBe(expected)
     expect(files.isElsewhere(stat.row)).toBe(true)
   } finally {
     w[Head.FULL] = 0
   }
   expect(await fill(stat.row, stat.source, tool)).toBe(0)
   expect(files.isElsewhere(stat.row)).toBe(false)
+  expect(await filesystem.readFile("/bin/tool")).toEqual(tool)
 })
 
 rustOnly("an aborted copy returns the held pages before the next file call", async () => {
