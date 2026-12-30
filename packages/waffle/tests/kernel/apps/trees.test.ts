@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { Errno, Signal } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
 import { isInRust } from "../core/files.ts"
 import { boot } from "./one-file/world.ts"
 import { ownCore } from "./own-core.ts"
@@ -19,6 +20,8 @@ const unfinished = ownCore(
     },
 )
 
+/** `trees.ts` still declares the comparison type, though it asks only what every host has. */
+const booted = async () => ({ kernel: (await boot(unfinished)).kernel as Kernel })
 function refused(call: () => number, what: string): void {
   try {
     call()
@@ -36,12 +39,12 @@ function refused(call: () => number, what: string): void {
 test.skipIf(!isInRust())(
   "an unfinished request to signal an app is never tried on another core",
   async () => {
-    const { kernel } = await boot(unfinished)
+    const { kernel } = await booted()
     refused(() => endApp(kernel, 1, Signal.KILL), "signal program tree")
   },
 )
 
 test.skipIf(!isInRust())("a refused count cannot stand for the size of an app", async () => {
-  const { kernel } = await boot(unfinished)
+  const { kernel } = await booted()
   refused(() => appCount(kernel, 1), "count program tree")
 })

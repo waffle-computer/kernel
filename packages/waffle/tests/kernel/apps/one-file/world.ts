@@ -6,12 +6,12 @@ import { admit } from "../../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
-import { bootWith, usualCore } from "../../check.ts"
+import { bootWith, pageFor, usualCore } from "../../check.ts"
 import { codeOf, startErrnoOf } from "../../../../kernel/abi/child-status.ts"
-import { Files, Kernel, type RustCore } from "../../core.ts"
+import { Files, type RustCore } from "../../core.ts"
 import { NONE, Signal, signaled } from "../../../../kernel/tables/layout.ts"
 import { openFiles, sceneOf } from "../../scene.ts"
-import { type AnyRustCore, type OwnCore, ownCore } from "../own-core.ts"
+import { type AnyRustCore, BIRTH, fixtureBinding, type OwnCore, ownCore } from "../own-core.ts"
 import { type Page, pageOn } from "../page.ts"
 import { type Change, clear, put, RUNNABLE } from "./changes.ts"
 import { type Done, OtherProcess, patient, WAITS, whole } from "./other-process.ts"
@@ -98,6 +98,7 @@ export class ApartHost extends SuspendHost {
     return true
   }
 }
+const SECOND = 1
 /** A second Worker beside that of `host`, with the same core. It starts whatever that one doesn't. */
 export function beside(
   { files, kernel: { memory, at }, image, core }: SuspendHost,
@@ -108,13 +109,19 @@ export function beside(
   Host = SuspendHost,
   OwnFiles = Files,
 ): SuspendHost {
-  const host = new Host(new Kernel(memory, at, 1), new OwnFiles(memory, at, 2), image, {
+  pageFor(files).page.allow(SECOND, BIRTH)
+  const binding = fixtureBinding(
+    { memory, at, number: SECOND, bell: undefined, birth: BIRTH },
+    core?.modules,
+    coreOf,
+    () => new OwnFiles(memory, at, SECOND + 1),
+  )
+  const host = new Host(binding, image, {
     spread: Spread.NONE,
     askTurn: (turn) => void setImmediate(turn),
     companion: () => Promise.reject(new Error("nobody forks")),
     // Both Workers have the same page.
     want: (question) => files.questions.tell?.(question),
-    core: core && ((around) => coreOf(core.modules, around)),
     ...options,
   })
   host.open()

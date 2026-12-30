@@ -10,7 +10,6 @@ import { openThere } from "../../../../kernel/page/disk-open.ts"
 import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
 import { troubleOf } from "../../../../kernel/page/disk-trouble.ts"
-import { pageFiles } from "../../../../kernel/page/page-files.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { type FirstLook, VolumeFile } from "../../../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../../../store/disk/disk-loop.ts"
@@ -22,16 +21,15 @@ import { FakeStorage } from "../../../store/fake-storage.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { put as write } from "../../../store/one-value.ts"
 import { Programs } from "../../../store/programs.ts"
-import { DISK_OWNER, PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
+import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
-import { Kernel } from "../../core.ts"
 import { kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { OpenFlag, SOURCE_WORDS } from "../../../../kernel/tables/files.ts"
 import { diskSide } from "../../disk-side.ts"
 import { WORKER } from "../../world.ts"
-import { memoryFor, pageCore, type TestMemory } from "../api/memory.ts"
-import { NO_END } from "../api/start-later.ts"
+import { memoryFor, type TestMemory } from "../api/memory.ts"
 import { workerOn } from "../beside.ts"
+import { pageTables } from "../page-store.ts"
 
 export const AT = kernelLayout({ pages: 512, processes: 32 })
 export const PAGE = 4096
@@ -246,10 +244,8 @@ async function installed(
   return programsWith(tables.memory, disk)
 }
 /** The page's own part of that. */
-export function install({ memory, core }: TestMemory, image: SystemImage): Promise<void> {
-  const page = new Kernel(memory, AT, PAGE_OWNER)
-  page.mutex.mayPark = false
-  return installImage(pageFiles(memory, AT, NO_END, pageCore(page, core)?.files), image)
+export function install(tables: TestMemory, image: SystemImage): Promise<void> {
+  return installImage(pageTables(AT, tables).files, image)
 }
 /** The disk answers the page whenever that waits. Answers how to end it. */
 function attend(memory: SharedArrayBuffer, disk: SharedDisk): () => void {

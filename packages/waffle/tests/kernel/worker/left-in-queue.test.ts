@@ -15,8 +15,9 @@ import type { Program } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { auditKernel } from "../audit/kernel.ts"
-import { bootReleased } from "../check.ts"
-import { Files, Kernel } from "../core.ts"
+import { BIRTH, fixtureBinding } from "../apps/own-core.ts"
+import { bootReleased, pageFor, usualCore } from "../check.ts"
+import { Files } from "../core.ts"
 import { Job, P, PAGE_OWNER, USER } from "../../../kernel/tables/layout.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { testReleased } from "../program-tests.ts"
@@ -79,9 +80,14 @@ class Staying extends SuspendHost {
   /** Another one with the same programs, which tells nobody what it has compiled. */
   another(Host: typeof SuspendHost, more: Partial<HostOptions>, worker = ENDING): SuspendHost {
     const { memory, at } = this.kernel
-    const files = new Files(memory, at, worker + 1)
-    const options = { ...this.options, share: () => {}, ...more }
-    const host = new Host(new Kernel(memory, at, worker), files, this.image, options)
+    pageFor(this.files).page.allow(worker, BIRTH)
+    const binding = fixtureBinding(
+      { memory, at, number: worker, bell: undefined, birth: BIRTH },
+      this.core?.modules,
+      usualCore,
+      () => new Files(memory, at, worker + 1),
+    )
+    const host = new Host(binding, this.image, { ...this.options, share: () => {}, ...more })
     host.open()
     return host
   }
