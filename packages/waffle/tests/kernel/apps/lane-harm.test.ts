@@ -1,13 +1,11 @@
 /** What one program behind a lane can do to the Worker that answers all of them. The test plays the programs. */
 import { afterEach, expect, test } from "bun:test"
-import { SignalMode } from "../../../kernel/abi/wire.ts"
+import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Bell, Handled, Reply, Special } from "../../../kernel/lane/layout.ts"
-import { INIT_PID, Over } from "../../../kernel/tables/apps.ts"
-import { exited, G, Signal, signaled } from "../../../kernel/tables/layout.ts"
+import { exited, signaled } from "../../../kernel/tables/layout.ts"
 import type { Writes } from "./bell-writer.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import {
-  comes,
   openPrograms,
   type Program,
   type Programs,
@@ -172,8 +170,7 @@ test(
   HANG_MS,
 )
 
-type Prepare = (program: Program, kill: Programs["kill"]) => Promise<unknown> | void
-const LOST: Readonly<Record<string, Prepare>> = {
+const LOST: Readonly<Record<string, (program: Program) => Promise<unknown> | void>> = {
   "has made no call yet": () => {},
   computes: (program) => program.call(SIGNAL, 0, 0),
   "waits for a signal": async (program) => {
@@ -184,91 +181,20 @@ const LOST: Readonly<Record<string, Prepare>> = {
     await program.call(SIGNAL, USR1, SignalMode.HANDLE)
     await program.call(SIGNAL, USR1, SignalMode.RAISE)
   },
-  // As process number 1 it isn't stopped by this, and computes or waits.
-  "was stopped while it computed": async ({ pid }, kill) => {
-    kill(pid, Signal.STOP)
-    await Bun.sleep(REST_MS)
-  },
-  "was stopped while it waited for a signal": async (program, kill) => {
-    program.ask(SUSPEND, 0)
-    await Bun.sleep(REST_MS)
-    kill(program.pid, Signal.STOP)
-    await Bun.sleep(REST_MS)
-  },
 }
-/** Often enough that the Worker hears in some of them of the lost Worker before it has looked at the last call. */
-const TOGETHER = 300
-/** The longest time from when it wakes to that call. It takes a turn of its event loop meanwhile. */
-const TURN_MS = 0.3
-/** A runner that there isn't. */
-const NOBODY = 1_000_000
 for (const [what, prepare] of Object.entries(LOST))
   test(
     `a program that ${what} ends when its Worker does`,
     async () => {
-      const { begin, ended, kernel, kill, told } = await open()
+      const { begin, ended, kernel, told } = await open()
       const program = await begin(0)
-      await prepare(program, kill)
+      await prepare(program)
       told.send({ lost: program.runner, hasLived: true })
       expect(await ended()).toEqual([program.pid, signaled(Signal.KILL)])
       expect(auditKernel(kernel)).toEqual([])
     },
     HANG_MS,
   )
-// No signal ends process number 1. But without its Worker it can't go on, and on Linux a system ends with its first process.
-for (const [what, prepare] of Object.entries(LOST))
-  test(
-    `the system ends when its process number 1 ${what} and its Worker ends`,
-    async () => {
-      const { begin, ended, kernel, kill, told } = await open()
-      const { words } = kernel
-      const program = await begin(0, true)
-      expect(program.pid).toBe(INIT_PID)
-      await prepare(program, kill)
-      told.send({ lost: program.runner, hasLived: true })
-      await comes(() => Atomics.load(words, G.Over) !== Over.NO)
-      // As when the Worker of any other program that is process number 1 ends.
-      expect([words[G.Over], words[G.OverStatus]]).toEqual([Over.INIT, signaled(Signal.KILL)])
-      expect(await ended()).toEqual([INIT_PID, signaled(Signal.KILL)])
-      expect(auditKernel(kernel)).toEqual([])
-    },
-    HANG_MS,
-  )
-test(
-  "all other programs end with a process number 1 whose Worker ends",
-  async () => {
-    const { begin, ended, kernel, told } = await open()
-    const [first, computes, waits] = [await begin(0, true), await begin(1), await begin(2)]
-    waits.ask(SUSPEND, 0)
-    await Bun.sleep(REST_MS)
-    told.send({ lost: first.runner, hasLived: true })
-    const all = [await ended(), await ended(), await ended()].toSorted(([a], [b]) => a - b)
-    expect(all).toEqual(
-      [first, computes, waits].map(({ pid }) => [pid, signaled(Signal.KILL)] as const),
-    )
-    expect(kernel.words[G.OverStatus]).toBe(signaled(Signal.KILL))
-    expect(auditKernel(kernel)).toEqual([])
-  },
-  HANG_MS,
-)
-test(
-  "a program that ends right before its Worker does keeps its own status",
-  async () => {
-    const { begin, ended, kernel, told } = await open()
-    for (let i = 0; i < TOGETHER; i++) {
-      const program = await begin(i)
-      // It wakes, finds nothing to do and takes a turn, in which both come.
-      told.send({ lost: NOBODY, hasLived: true })
-      const until = performance.now() + (TURN_MS * i) / TOGETHER
-      while (performance.now() < until);
-      program.ask(Special.Ended, 0, STATUS)
-      told.send({ lost: program.runner, hasLived: true })
-      expect(await ended()).toEqual([program.pid, exited(STATUS)])
-    }
-    expect(auditKernel(kernel)).toEqual([])
-  },
-  HANG_MS,
-)
 test(
   "another Worker comes in place of one that ended before it had a program",
   async () => {

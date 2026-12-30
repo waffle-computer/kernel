@@ -82,7 +82,9 @@ export class Runners {
       // It was ended meanwhile, and its number may belong to another one.
       if (running && this.running.get(number) !== running) return
       tell()
-      this.end(number)
+      // One that has lived is lost only once its lock is free. It runs no more by then, and what it asked last still counts.
+      if (running?.hasLived) this.forget(number)
+      else this.end(number)
       onLost({ lost: number, hasLived: running?.hasLived ?? false })
     }
     const lose = (why: string): void => drop(() => console.error(`runner ${number}: ${why}`))
@@ -223,23 +225,29 @@ export class Runners {
     }
     this.processes.kill(process)
   }
+  /** The page ends this one, whatever it does. */
+  end(number: number): void {
+    const words = this.forget(number)?.words
+    if (!words) return
+    // WebKit keeps a Worker that sleeps, and perhaps nobody answers its call any more. See `Turn` for why only this may do so.
+    words[L.Reply] = Reply.Gone
+    Atomics.store(words, L.Turn, Turn.Program)
+    Atomics.notify(words, L.Turn)
+  }
   /**
    * The program of this one is gone. Its realm may be changed in any way, so nobody uses it again. Its lane stops counting now, although
    * the browser may keep the Worker for a moment longer, and in WebKit for good.
    */
-  end(number: number): void {
+  private forget(number: number): Running | undefined {
     const running = this.running.get(number)
-    if (!running) return
-    const { worker, words, settle, uncount } = running
+    if (!running) return undefined
+    const { worker, settle, uncount } = running
     this.running.delete(number)
     settle()
     worker.terminate()
     uncount?.()
-    // WebKit keeps a Worker that sleeps, and perhaps nobody answers its call any more.
-    words[L.Reply] = Reply.Gone
-    Atomics.store(words, L.Turn, Turn.Program)
-    Atomics.notify(words, L.Turn)
     this.finish(running)
+    return running
   }
   /** Chromium lets a script that computes go on for two seconds after `terminate`. Only the lock tells when it is gone. */
   private finish({ connected, lockName }: Running): void {

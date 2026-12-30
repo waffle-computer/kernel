@@ -30,6 +30,13 @@ export enum Flag {
   Down = 0,
   Up = 1,
 }
+/**
+ * Each side gives the turn away and never takes it: the program with what it asks, and the Worker that answers with its answer.
+ *
+ * Only the page may take it from the kernel's side, and only for a Worker that it ends itself. That one can sleep until it has the
+ * turn, and what it asked last is lost with it. A Worker that has ended without the page keeps the turn as it was. It sleeps no more,
+ * and what it asked last can be how its program has ended, which `LaneHost.lose` still reads.
+ */
 export enum Turn {
   Program = 0,
   Kernel = 1,
