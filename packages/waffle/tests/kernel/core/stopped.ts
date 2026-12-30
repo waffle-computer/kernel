@@ -409,16 +409,16 @@ function worksWhereNamesCome(h: Hand): void {
   chdir(h, NAMES_COME)
   thread(h, true)
 }
-const DOOR = "door"
+const DOOR = `${NAMES_COME}/door`
 /** Where a call in a program with threads keeps its files. */
 const KEPT = [P.Uses, P.UsesToo] as const
-/** The page brings a FIFO when a call first wants it, and the call goes on. */
+/** The page brings a link to the FIFO when a call first wants it, and the call goes on. */
 function bringsDoor(h: Hand): void {
   const { files, wakes } = h.world
   files.questions.tell = (question) => {
     parking.park = () => {
       parking.park = undefined
-      makeFifo(h.other, `${NAMES_COME}/${DOOR}`)
+      h.other.root.symlink(FIFO, DOOR)
       if (!h.other.files.questions.answer(question, 0)) throw new Error("nobody asks any more")
       wakes.wakeProcess(h.task.slot)
     }
@@ -427,11 +427,12 @@ function bringsDoor(h: Hand): void {
 /**
  * A thread opens a FIFO by a name that the page has to bring, and then waits for the other end. By then its call has the directory in
  * which the path begins, and the FIFO. Another thread has left the directory, and a program that writes waits for room. So nobody else
- * has either file. Answers their rows.
+ * has either file. TypeScript lets go of the directory before that wait.
  */
-function keepsTwo(h: Hand): readonly number[] {
+function opensDoor(h: Hand): void {
   const { kernel, files } = h.world
   const { slot, pid } = h.task
+  makeFifo(h.world)
   worksWhereNamesCome(h)
   const works = (): void => {
     const errno = chdir(h, "/open")
@@ -441,21 +442,35 @@ function keepsTwo(h: Hand): readonly number[] {
   going(h, works, writer)
   bringsDoor(h)
   try {
-    waits(() => openAs(h, DOOR, Rights.READ))
+    waits(() => openAs(h, "door", Rights.READ))
   } finally {
     parking.park = undefined
     files.questions.tell = undefined
   }
   going(h, works, makeTask(kernel.nextThread(slot), pid, slot))
   going(h, () => fillsDoor(h), writer)
-  const kept = KEPT.map((word) => kernel.proc(slot, word) - 1)
+}
+/** The call keeps the last end of a pipe, and a file. */
+function usesTwo(h: Hand): void {
+  const { by, kernel } = h.world
+  pipe(h)
+  const files = [0, h.open("/etc/passwd")]
+  for (const fd of files) comparisonKernel(kernel).useFile(h.task.slot, fd)
+  for (const fd of files) by.close(h.task, fd)
+}
+/** Answers the rows of the files that a call of the caller keeps, and nobody else. */
+function keepsTwo(h: Hand): readonly number[] {
+  const { kernel } = h.world
+  if (kernel.core) opensDoor(h)
+  else usesTwo(h)
+  const kept = KEPT.map((word) => kernel.proc(h.task.slot, word) - 1)
   for (const file of kept)
     if (file === NONE || kernel.fileWord(file, F.Refs) !== 1)
       throw new Error(`the call alone should keep two files, and not ${kept.join()}`)
   return kept
 }
 function fillsDoor(h: Hand): void {
-  const fd = openAs(h, `${NAMES_COME}/${DOOR}`, Rights.WRITE)
+  const fd = openAs(h, FIFO, Rights.WRITE)
   if (fd !== 0) throw new Error(`the FIFO has no reader: ${fd}`)
   waits(() => {
     while (fill(h, fd, PAGE) === 0);
@@ -1667,7 +1682,7 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => going(h, () => threadExit(h), makeTask(LAST.at, h.task.pid, h.task.slot)),
   },
-  // One is the last reader of a FIFO, which has to tell the writer.
+  // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {
     prepare: (h) => void (LAST.files = keepsTwo(h)),
     call: letsGoOfBoth,

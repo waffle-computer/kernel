@@ -5,7 +5,7 @@ import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { endApp } from "../apps/trees.ts"
 import { comparisonKernel, completed } from "../host-reply.ts"
-import { childSlot, createHost, startFor, setProcessWord } from "../processes.ts"
+import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
@@ -121,7 +121,7 @@ function hasOpen(h: Hand, worker: number): void {
 function keepProgram(h: Hand): void {
   const { slot } = h.task
   const answer = programFiles(h).keep(slot, opened)
-  if (answer !== 0 || h.world.kernel.proc(slot, P.Program) === 0)
+  if (answer !== 0 || h.world.kernel.proc(slot, P.Uses) === 0)
     throw new Error(`the process did not keep its program: ${answer}`)
 }
 /** What a start does with the file of its program. */
@@ -324,8 +324,10 @@ const FIRST_FREE = 3
 /** The program must begin as a child of the caller. An errno would leave changes behind that look like a start. */
 function start(h: Hand, request: Uint8Array, isFirst = false): void {
   const { kernel } = h.world
-  const slot = childSlot(kernel, h.task.slot, startFor(kernel, h.task.slot, request, isFirst))
-  if (slot < 0) throw new Error(`the program was not started: ${slot}`)
+  const pid = startFor(kernel, h.task.slot, request, isFirst)
+  const slot = pid > 0 ? kernel.find(pid) : NONE
+  if (slot === NONE || kernel.proc(slot, P.Parent) !== h.task.slot)
+    throw new Error(`the program was not started: ${pid}`)
   if (isFirst && kernel.words[G.First] !== slot + 1)
     throw new Error(`slot ${slot} did not become the first process`)
 }
