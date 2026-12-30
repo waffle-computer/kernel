@@ -106,7 +106,7 @@ test("disk loss releases its lock and keeps the first failure across repeated no
 
 function openTerminal(durable = Durable.NO) {
   const { page, disk, core } = owners(durable)
-  const rust = pageCore(page, core)!
+  const rust = pageCore(page, core)
   const host = rust.needed
   const slot = host.createHost()
   expect(slot).toBeGreaterThanOrEqual(0)
@@ -271,7 +271,7 @@ test("a healthy disk commit delivers a pending key exactly once", () => {
 
 test("the page opens and closes real pipes with only a table owner", () => {
   const { page, core } = owners()
-  const rust = pageCore(page, core)!
+  const rust = pageCore(page, core)
   const process = rust.openProcess()
   if (typeof process === "number") throw new Error(`cannot open process ${process}`)
   try {
@@ -294,7 +294,7 @@ test("the page recovers an interrupted Worker before its number is reused", asyn
   const { page, core, store } = owners()
   const number = 3
   const worker = new TableOwner(page.memory, page.at, number)
-  pageCore(page, core)!.makeReady()
+  pageCore(page, core).makeReady()
   const undertaker = new Undertaker(page)
   const lock = new LockKeeper(page, number)
   const before = page.words[G.Blocks]!

@@ -15,8 +15,8 @@ import { mounted } from "../../../store/mounted.ts"
 import { put } from "../../../store/one-value.ts"
 import { coreFile } from "../../core/files.ts"
 import { chooseCore } from "../../core/version.ts"
-import { diskSide } from "../../disk-side.ts"
-import { receivedMemory, type TestMemory } from "../api/memory.ts"
+import { diskSide, receivedMemory } from "../../disk-side.ts"
+import type { TestMemory } from "../api/memory.ts"
 
 /** For the volumes that are looked at in here. Nobody waits for it before this Worker listens, or the first message would be lost. */
 const chosen = chooseCore(process.env.LAB_CORE, coreFile)

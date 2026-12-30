@@ -3,8 +3,7 @@
  * with may have another name, and its name may mean another file. A call empties one file to its end, and no other one.
  */
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
-import { closeOrphans } from "../in-typescript.ts"
-import { handlesOf } from "../audit/handles.ts"
+import { handlesOf, orphansOf } from "../audit/handles.ts"
 import "../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { FileActionKind } from "../../../kernel/abi/calls.ts"
@@ -253,7 +252,7 @@ function sizeAfterwards(judge: World, slot: number, openBefore: number, nextFd: 
   answering.takeOver(judge, WORKER)
   endInterruptedCut(kernel, slot)
   expect(kernel.proc(slot, P.Cuts)).toBe(0)
-  closeOrphans(judge, WORKER)
+  expect(orphansOf(files, WORKER)).toEqual([])
   expect(broken(judge)).toEqual([])
   const stat = judge.root.look(LOG)
   // What the call has opened by then has a descriptor, or its thread keeps it. Both go with the process.

@@ -45,7 +45,7 @@ function scene(number = NUMBER) {
   formatFiles(memory, at, Durable.NO)
   const page = new Scheduler(memory, at, PAGE_OWNER)
   page.mutex.mayPark = false
-  pageCore(page, core)!.makeReady()
+  pageCore(page, core).makeReady()
   page.core!.allow(number, BIRTH)
   const join = (birth: number) =>
     bindWorker({ memory, at, number, bell: undefined, birth }, (around) => coreOf(core, around))

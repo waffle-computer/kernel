@@ -1,8 +1,7 @@
 /** Files whose contents are not in the store. It has their size, and something that stands for what they are. */
 import { Making } from "../../kernel/core/making.ts"
 import { DentryField, InodeField as I, OverflowField } from "../../kernel/tables/store.ts"
-import { FileType, SOURCE_WORDS, Errno as StoreErrno } from "../../kernel/tables/files.ts"
-import { MORE, type SharedStore } from "../kernel/core.ts"
+import { FileType, SOURCE_WORDS } from "../../kernel/tables/files.ts"
 import type { Programs } from "./programs.ts"
 
 const { LATER } = Making

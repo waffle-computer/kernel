@@ -61,7 +61,7 @@ function pageOn(volume?: MemoryFile) {
   } else formatFiles(memory, AT, Durable.NO)
   const kernel = new Kernel(memory, AT, PAGE_OWNER)
   kernel.mutex.mayPark = false
-  const files = pageFiles(memory, AT, NO_END, pageCore(kernel, core)?.files)
+  const files = pageFiles(memory, AT, NO_END, pageCore(kernel, core).files)
   /** Saves all and ends the disk Worker, as a page that is closed. */
   const close = (): void => {
     near!.forget()

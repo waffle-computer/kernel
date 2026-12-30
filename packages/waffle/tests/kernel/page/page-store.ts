@@ -4,10 +4,8 @@ import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.t
 import type { BellOf } from "../../../kernel/tables/process.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
-import { attachHandles } from "../../../kernel/page/own/page-in-typescript.ts"
 import { pageFiles } from "../../../kernel/page/page-files.ts"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"
-import { selectedCore } from "../host-reply.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { memoryFor, pageCore, type TestMemory } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
@@ -30,23 +28,21 @@ export function pageTables(
   bell?: BellOf,
 ) {
   const { memory } = tables
-  const modules = selectedCore(tables)
-  const page = new PageInRust.Owner(memory, at, bell, (owner) => pageCore(owner, modules)!)
+  const page = new PageInRust.Owner(memory, at, bell, (owner) => pageCore(owner, tables.core))
   page.broken.errorOf = brokenTable
   const core = page.page
   const files = pageFiles(memory, at, lastCalls, core.files)
-  const attached = attachHandles(page, files)
   const beside = new Beside(memory, at)
-  return { page, files, beside, tables: attached, core }
+  return { page, files, beside, core }
 }
 
 export function pageStore(lastCalls = NO_END) {
   const store = emptyPage(lastCalls)
-  const { page, files, tables, core } = store
+  const { page, files, core } = store
   const words = page.words.subarray(page.at.base)
   const lock = new LockKeeper(page, KEEPER)
   const inRust = core.watches
-  const watches = new PageWatches(page, files, tables, inRust)
+  const watches = new PageWatches(page, files, undefined, inRust)
   return { ...store, words, lock, inRust, watches }
 }
 export type PageStore = ReturnType<typeof pageStore>

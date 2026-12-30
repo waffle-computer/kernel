@@ -48,11 +48,11 @@ function pairWithChild(h: Hand): Task {
 }
 const socket = (h: Hand, type: number = SocketType.STREAM, domain = Domain.INET4): number =>
   net(h, "socket", domain, type, 0, RESULT)
-/** Descriptor 0 listens, and one connection can wait. As on Linux, one more than was asked for. */
+/** Descriptor 0 listens, and one connection can wait. As on Linux, that is one more than was asked for. */
 function listens(h: Hand, address = HERE): void {
   socket(h, SocketType.STREAM, address[0])
   netWith(h, "bind", 0, address)
-  net(h, "listen", 0, h.world.kernel.core ? 0 : 1)
+  net(h, "listen", 0, 0)
 }
 /** Descriptor 0 listens, and descriptor 1 has connected to it. */
 function connected(h: Hand, address = HERE): void {
