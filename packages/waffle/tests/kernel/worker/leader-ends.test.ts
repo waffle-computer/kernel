@@ -14,6 +14,9 @@ import {
   ProcState,
   Signal,
   THREAD_OVER,
+  W,
+  WORKER_BASE,
+  WorkerState,
   exited,
 } from "../../../kernel/tables/layout.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
@@ -86,6 +89,11 @@ function endOf({ page, slot, parent }: Scene): number {
   expect(page.proc(parent, P.ChildStatus)).toBe(page.proc(slot, P.Status))
   return page.proc(slot, P.Status)
 }
+/** The page cleans up after a Worker that has ended. Its row is free for another one then. */
+async function recover({ page }: Scene, worker: number): Promise<void> {
+  await page.recover(worker)
+  expect(page.words[WORKER_BASE + worker * W.WORDS + W.State]).toBe(WorkerState.Off)
+}
 const exit = ({ slot, kernel }: Scene[Who]): void => endProcess(kernel, slot, STATUS)
 
 test("one thread ends the process, and the threads leave in any order", () => {
@@ -113,7 +121,7 @@ async function endedLeaving(
       continue
     }
     isInside = endedAt(all.page, all[who].kernel, step, go)
-    if (isInside) await all.page.recover(WORKERS[who])
+    if (isInside) await recover(all, WORKERS[who])
   }
   return isInside
 }
@@ -154,7 +162,7 @@ test("a Worker is told to stop, and is gone only when all others have left", asy
       exit(all[order[0]!])
       condemn(all.page, WORKERS[stopped])
       for (const who of order.slice(1).filter((one) => one !== stopped)) leave(all[who])
-      await all.page.recover(WORKERS[stopped])
+      await recover(all, WORKERS[stopped])
       expect(endOf(all)).toBe(STATUS)
     }
 })
@@ -222,7 +230,7 @@ for (const [what, leaveAlone] of Object.entries(LEFT_ALONE))
     expect(auditKernel(page)).toEqual([])
     expect(callAs(all, { kernel: starter, slot: parent }, "fd_close", fd)).toBe(0)
     expect(endOf(all)).toBe(HUP)
-    await page.recover(WORKERS.first)
+    await recover(all, WORKERS.first)
     expect(endOf(all)).toBe(HUP)
   })
 
