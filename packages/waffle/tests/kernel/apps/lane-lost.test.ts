@@ -186,10 +186,10 @@ test(
       const program = await begin(runner)
       await act(scene, program)
       await holdTurn()
-      kill(program.pid, Signal.TERM)
-      expect(wordOf(program, P.Kill)).toBe(Signal.TERM)
+      kill(program.pid, Signal.INT)
+      expect(wordOf(program, P.Kill)).toBe(Signal.INT)
       lose(program)
-      expect(await endOf(scene, program)).toBe(signaled(Signal.TERM))
+      expect(await endOf(scene, program)).toBe(signaled(Signal.INT))
     }
     expect(auditKernel(kernel)).toEqual([])
   },
