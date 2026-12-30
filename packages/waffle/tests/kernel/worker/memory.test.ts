@@ -10,6 +10,7 @@ import { testReleased } from "../program-tests.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { besideHost, sceneOf } from "../scene.ts"
 import { sh } from "./driver.ts"
+import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { brokenRules } from "../audit/rules.ts"
 import { Doing, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { condemn } from "./children.ts"
@@ -629,6 +630,16 @@ testReleased(
 /** Shells that wait for each other, so that several need an instance at the same time. */
 const NESTED =
   "( ( ( sleep 0.02; echo a ); echo b | cat ); echo c ) | cat; echo $(sleep 0.02; echo d)"
+/** With very little the shell itself can't start. Whoever starts it hears that there is no memory, and nothing else. */
+async function endOf(host: SuspendHost, script: string): Promise<string> {
+  try {
+    const { out, status } = await sh(host, script)
+    return `status ${status}, ${JSON.stringify(out)}`
+  } catch (error) {
+    if (!(error instanceof KernelError) || error.errno !== ENOMEM) throw error
+    return "not started"
+  }
+}
 testReleased(
   "however little memory there is, every process ends and everything is given back",
   async () => {
@@ -640,8 +651,7 @@ testReleased(
       })
       const { root } = await sceneOf(host)
       root.mkdir("/work")
-      const { out, status } = await sh(host, NESTED)
-      ends.push(`${pages} pages: status ${status}, ${JSON.stringify(out)}`)
+      ends.push(`${pages} pages: ${await endOf(host, NESTED)}`)
       isRight(host)
     }
     console.log(ends.join("\n"))
