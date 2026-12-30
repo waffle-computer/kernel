@@ -103,7 +103,7 @@ const hasBegun = (h: Hand, { slot }: Task): void =>
 /** A system whose tables count the ends of connections too. */
 export function newHand(): Hand {
   const h = new Hand(false)
-  socketsOf(h.world.kernel)
+  if (!h.world.kernel.core) socketsOf(h.world.kernel)
   hasBegun(h, h.task)
   return h
 }

@@ -481,7 +481,7 @@ const cases = {
     f.isWhole(h)
     isInRust(f, h, "connect")
   },
-  "a datagram finds the socket for its kind of address, also when TypeScript sends it"(f) {
+  "a connected datagram finds the socket for its kind of address"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
     const { kernel } = h.world
@@ -490,15 +490,16 @@ const cases = {
     talker.bind(there, HERE)
     const sender = talker.socket(Domain.INET4, SocketType.DGRAM)
     f.equal("connect", talker.connect(sender, HERE), 0)
-    // As the call does with which the time of a program is over.
-    const { slot } = h.task
-    const sent = socketsOf(kernel).send(
-      slot,
-      kernel.file(slot, sender),
-      Uint8Array.of(ONE),
-      undefined,
-    )
-    f.equal("send", sent, 1)
+    if (kernel.core) {
+      f.equal("send", talker.send(sender, ONE, 1), 0)
+      f.equal("bytes sent", talker.told, 1)
+      isInRust(f, h, "send")
+    } else {
+      // Exercise the old direct send whose wrong choice the TypeScript count checks.
+      const { slot } = h.task
+      const sent = socketsOf(kernel).send(slot, kernel.file(slot, sender), Uint8Array.of(ONE), undefined)
+      f.equal("send", sent, 1)
+    }
     talker.receives(there, ONE, 1)
     f.isWhole(h)
   },
@@ -613,7 +614,7 @@ const FAULTS: Readonly<Record<string, number>> = {
   "a socket has neither the addresses nor the options of another family": 10,
   "a listener for IPv6 alone leaves IPv4 and its port to others": 6,
   "a client that an epoll watches finds the listener for its kind of address too": 3,
-  "a datagram finds the socket for its kind of address, also when TypeScript sends it": 4,
+  "a connected datagram finds the socket for its kind of address": 4,
   "whoever talks by IPv4 has such an address for a socket of IPv6": 5,
   "a datagram socket lets go of its peer when it connects to nobody": 6,
   "a datagram by IPv6 may be 20 bytes longer": 4,
