@@ -11,6 +11,7 @@ import {
   SOCKET_BASE,
 } from "../../../kernel/tables/rows.ts"
 import { Domain, SocketState, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Core } from "../core/builds.ts"
 import type { KernelTables } from "./processes.ts"
 
 /** Rows are named by their number plus one, so 0 is none. */
@@ -22,6 +23,8 @@ class Audit {
   /** The queue that each row was found in, and the rows of each socket. */
   private readonly queueOf = new Map<number, string>()
   private readonly rowsOf = new Map<number, readonly number[]>()
+  /** Unix sockets that a program can get to: those that processes hold, and then what those hold. */
+  private readonly reached = new Set<number>()
   private readonly words: Int32Array
   private readonly pipes: number
 
@@ -29,12 +32,14 @@ class Audit {
     { words, at }: KernelTables,
     private readonly refs: Int32Array,
     private readonly wrong: string[],
+    private readonly core: Core,
   ) {
     this.words = words
     this.pipes = at.pipes
   }
 
   run(): void {
+    this.checkFiles()
     this.countFiles()
     for (let socket = 0; socket < MAX_SOCKETS; socket++) this.checkQueue(socket)
     this.checkDropped()
@@ -61,7 +66,26 @@ class Audit {
   private unixSocket(file: number): number | undefined {
     if (file < 0 || this.file(file, F.Kind) !== Kind.SOCKET) return undefined
     const socket = this.file(file, F.Target)
+    if (!isRow(socket + 1, MAX_SOCKETS)) return undefined
     return this.socket(socket, Socket.Domain) === Domain.UNIX ? socket : undefined
+  }
+
+  /** While `refs` has only what processes hold. Whoever has the file, its socket has to be there. */
+  private checkFiles(): void {
+    for (let file = 0; file < MAX_FILES; file++) {
+      if (this.file(file, F.Kind) !== Kind.SOCKET) continue
+      const target = this.file(file, F.Target)
+      const fault = this.faultOfTarget(target)
+      if (fault) this.wrong.push(`file ${file} names socket ${target}, ${fault}`)
+      const socket = this.unixSocket(file)
+      if (socket !== undefined && this.refs[file]! > 0) this.reached.add(socket)
+    }
+  }
+  private faultOfTarget(socket: number): string | undefined {
+    if (!isRow(socket + 1, MAX_SOCKETS)) return "which doesn't exist"
+    const state = this.socket(socket, Socket.State)
+    if (state === SocketState.FREE) return "which is free"
+    return state === SocketState.GONE ? "which is closed" : undefined
   }
 
   private countFiles(): void {
@@ -174,10 +198,17 @@ class Audit {
     for (let socket = 0; socket < MAX_SOCKETS; socket++) {
       const state = this.socket(socket, Socket.State)
       if (state === SocketState.FREE) continue
-      this.equal(`peers of socket ${socket}`, this.socket(socket, Socket.Peers), peers[socket]!)
+      this.checkPeerCount(socket, peers[socket]!)
       if (state === SocketState.GONE && peers[socket] === 0)
         this.wrong.push(`socket ${socket} is closed and kept for nobody`)
     }
+  }
+  /** The core in TypeScript never notes a peer. So a number here shows that somebody has said the wrong core. */
+  private checkPeerCount(socket: number, there: number): void {
+    const noted = this.socket(socket, Socket.Peers)
+    if (this.core !== Core.TYPESCRIPT) return this.equal(`peers of socket ${socket}`, noted, there)
+    if (noted !== 0)
+      this.wrong.push(`peers of socket ${socket}: ${noted} noted, and TypeScript notes none`)
   }
   /** A closed peer is only a name. One that is there has to be the other side of this very connection. */
   private faultOfPeer(socket: number, peer: number): string | undefined {
@@ -208,13 +239,8 @@ class Audit {
 
   /** A queue that no program can get to any more keeps its files open for ever. */
   private checkReach(): void {
-    if (this.network(Network.Passed) === 0) return
-    const reached = new Set<number>()
-    for (let file = 0; file < MAX_FILES; file++) {
-      const socket = this.unixSocket(file)
-      if (socket !== undefined && this.file(file, F.Refs) > this.inFlight[socket]!)
-        reached.add(socket)
-    }
+    const { reached } = this
+    if (this.rowsOf.size === 0) return
     // What is added meanwhile has its turn too.
     for (const socket of reached) this.heldBy(socket).forEach((held) => reached.add(held))
     for (const socket of this.rowsOf.keys())
@@ -238,6 +264,10 @@ class Audit {
   }
 }
 
-/** Adds what messages hold to `refs`, which has what processes hold already. */
-export const auditPassedFiles = (tables: KernelTables, refs: Int32Array, wrong: string[]): void =>
-  new Audit(tables, refs, wrong).run()
+/** Adds what messages hold to `refs`, which has what processes hold already. `core` has made these tables. */
+export const auditPassedFiles = (
+  tables: KernelTables,
+  refs: Int32Array,
+  wrong: string[],
+  core: Core,
+): void => new Audit(tables, refs, wrong, core).run()

@@ -2,9 +2,18 @@
 import { expect, test } from "bun:test"
 import { MAX_PASSED_FILES, PASSED_FILE_BASE } from "../../../kernel/core/regions.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
-import { F, FILE_BASE, FileKind, I, PIPE_BASE, PROC_BASE } from "../../../kernel/tables/layout.ts"
+import {
+  F,
+  FILE_BASE,
+  FileKind,
+  I,
+  MAX_FILES,
+  PIPE_BASE,
+  PROC_BASE,
+} from "../../../kernel/tables/layout.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import {
+  MAX_SOCKETS,
   Network,
   NETWORK_BASE,
   PassedFile,
@@ -12,11 +21,12 @@ import {
   SOCKET_BASE,
 } from "../../../kernel/tables/rows.ts"
 import { Domain, SocketState, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Core } from "../core/builds.ts"
 import { auditPassedFiles } from "./passed-files.ts"
 
 const PIPES = 8
-/** Two connected sockets, and one that has closed and is still the peer of a third. */
-const [LEFT, RIGHT, CLOSED, LONELY] = [3, 5, 8, 9]
+/** Two connected sockets, one that has closed and is still the peer of a third, and a free row. */
+const [LEFT, RIGHT, CLOSED, LONELY, UNUSED] = [3, 5, 8, 9, 60]
 /** Files of the two, and one that isn't a socket. */
 const [LEFT_FILE, RIGHT_FILE, PLAIN] = [20, 21, 22]
 /** Rows for passed files. The free one between them keeps what it held before. */
@@ -27,8 +37,9 @@ const BYTES = 12
 
 class Scene {
   readonly words = new Int32Array(PROC_BASE)
-  /** What processes hold. */
-  readonly refs = new Int32Array(FILE_BASE + 4096)
+  /** What processes hold, and what the last check has counted with the messages. */
+  readonly refs = new Int32Array(MAX_FILES)
+  counted = this.refs
 
   constructor() {
     for (const [socket, peer, from, to] of [
@@ -44,9 +55,9 @@ class Scene {
     this.setSocket(CLOSED, Socket.In, 4)
     this.setSocket(CLOSED, Socket.Peers, 1)
 
-    this.open(LEFT_FILE, Kind.SOCKET, LEFT, 1)
-    this.open(RIGHT_FILE, Kind.SOCKET, RIGHT, 2)
-    this.open(PLAIN, FileKind.Regular, 1, 3)
+    this.open(LEFT_FILE, Kind.SOCKET, LEFT, 0)
+    this.open(RIGHT_FILE, Kind.SOCKET, RIGHT, 1)
+    this.open(PLAIN, FileKind.Regular, 1, 2)
     this.pipe(2, TAIL, TAIL + BYTES)
     // Two files with the first message, one with the second, and a byte without any between them.
     this.passed(FIRST, PLAIN, SECOND, TAIL, TAIL + 5)
@@ -68,11 +79,13 @@ class Scene {
     this.setSocket(socket, Socket.In, from)
     this.setSocket(socket, Socket.Out, to)
   }
-  private open(file: number, kind: number, target: number, refs: number): void {
+  /** A process has it, and `passed` messages too. */
+  private open(file: number, kind: number, target: number, passed: number): void {
     const row = FILE_BASE + file * F.WORDS
     this.words[row + F.Kind] = kind
     this.words[row + F.Target] = target
-    this.words[row + F.Refs] = refs
+    this.words[row + F.Refs] = 1 + passed
+    this.refs[file] = 1
   }
   private pipe(name: number, tail: number, head: number): void {
     const row = PIPE_BASE + (name - 1) * I.WORDS
@@ -98,9 +111,11 @@ class Scene {
   setFile(file: number, field: F, value: number): void {
     this.words[FILE_BASE + file * F.WORDS + field] = value
   }
-  wrong(): string[] {
+  wrong(core: Core = Core.RUST): string[] {
     const wrong: string[] = []
-    auditPassedFiles({ words: this.words, at: { pipes: PIPES } as KernelLayout }, this.refs, wrong)
+    const at = { pipes: PIPES } as KernelLayout
+    this.counted = this.refs.slice()
+    auditPassedFiles({ words: this.words, at }, this.counted, wrong, core)
     return wrong
   }
 }
@@ -108,9 +123,9 @@ class Scene {
 test("tables that are right, with what free rows and closed sockets have kept", () => {
   const scene = new Scene()
   expect(scene.wrong()).toEqual([])
-  expect(scene.refs[PLAIN]).toBe(2)
-  expect(scene.refs[RIGHT_FILE]).toBe(1)
-  expect(scene.refs[LEFT_FILE]).toBe(0)
+  expect(scene.counted[PLAIN]).toBe(3)
+  expect(scene.counted[RIGHT_FILE]).toBe(2)
+  expect(scene.counted[LEFT_FILE]).toBe(1)
 })
 
 test("each row counts, up to the last one", () => {
@@ -122,7 +137,7 @@ test("each row counts, up to the last one", () => {
   scene.setPassed(SECOND, PassedFile.Next, MAX_PASSED_FILES)
   scene.setSocket(RIGHT, Socket.LastPassed, MAX_PASSED_FILES)
   expect(scene.wrong()).toEqual([])
-  expect(scene.refs[PLAIN]).toBe(2)
+  expect(scene.counted[PLAIN]).toBe(3)
 })
 
 type Fault = readonly [name: string, breaks: (scene: Scene) => void, ...says: string[]]
@@ -159,6 +174,36 @@ const faults: readonly Fault[] = [
     "a file that doesn't exist",
     (s) => s.setPassed(THIRD, PassedFile.File, 5000),
     `passed file ${THIRD} names file 5000`,
+  ],
+  // Sockets of open files.
+  [
+    "a process has a socket that is free",
+    (s) => s.setFile(LEFT_FILE, F.Target, UNUSED),
+    `file ${LEFT_FILE} names socket ${UNUSED}, which is free`,
+  ],
+  [
+    "a process has a socket that is closed",
+    (s) => s.setFile(LEFT_FILE, F.Target, CLOSED),
+    `file ${LEFT_FILE} names socket ${CLOSED}, which is closed`,
+  ],
+  [
+    "a socket that doesn't exist",
+    (s) => s.setFile(LEFT_FILE, F.Target, MAX_SOCKETS),
+    `file ${LEFT_FILE} names socket ${MAX_SOCKETS}, which doesn't exist`,
+  ],
+  [
+    "only a message has a socket, which is free",
+    (s) => onlyInMessage(s, UNUSED),
+    `file ${PLAIN} names socket ${UNUSED}, which is free`,
+  ],
+  [
+    "only a message has a socket, which is closed",
+    (s) => {
+      onlyInMessage(s, CLOSED)
+      s.setSocket(CLOSED, Socket.InFlight, 2)
+      s.setNetwork(Network.SocketsPassed, 3)
+    },
+    `file ${PLAIN} names socket ${CLOSED}, which is closed`,
   ],
   // Chains.
   [
@@ -315,16 +360,50 @@ const faults: readonly Fault[] = [
   // Who can still get to them.
   [
     "a circle that nobody holds",
-    (s) => s.setFile(RIGHT_FILE, F.Refs, 1),
+    (s) => (s.refs[RIGHT_FILE] = 0),
+    `socket ${RIGHT} has files, and only messages hold it`,
+  ],
+  [
+    "the same circle, and a count that says that no message has files",
+    (s) => {
+      s.refs[RIGHT_FILE] = 0
+      s.setNetwork(Network.Passed, 0)
+    },
+    "files in messages: 0 noted, 3 there",
     `socket ${RIGHT} has files, and only messages hold it`,
   ],
 ]
+/** No process has the file any more that is in two messages, and it is this socket. */
+function onlyInMessage(scene: Scene, socket: number): void {
+  scene.setFile(PLAIN, F.Kind, Kind.SOCKET)
+  scene.setFile(PLAIN, F.Target, socket)
+  scene.refs[PLAIN] = 0
+}
 for (const [name, breaks, ...says] of faults)
   test(`wrong: ${name}`, () => {
     const scene = new Scene()
     breaks(scene)
     expect(scene.wrong()).toEqual(says)
   })
+
+test("TypeScript counts no peers, and everything else is checked there too", () => {
+  const scene = new Scene()
+  for (const socket of [LEFT, RIGHT, CLOSED]) scene.setSocket(socket, Socket.Peers, 0)
+  expect(scene.wrong(Core.TYPESCRIPT)).toEqual([])
+  scene.setSocket(LEFT, Socket.Peer, UNUSED + 1)
+  expect(scene.wrong(Core.TYPESCRIPT)).toEqual([
+    `socket ${LEFT} has peer ${UNUSED}, which is free`,
+    `socket ${RIGHT} has peer ${LEFT}, which has another one`,
+  ])
+})
+
+test("who takes tables of Rust for those of TypeScript hears of it", () => {
+  expect(new Scene().wrong(Core.TYPESCRIPT)).toEqual(
+    [LEFT, RIGHT, CLOSED].map(
+      (socket) => `peers of socket ${socket}: 1 noted, and TypeScript notes none`,
+    ),
+  )
+})
 
 test("a peer stays until somebody has heard why the connection failed", () => {
   const scene = new Scene()
@@ -342,7 +421,8 @@ test("one side may have let go of its pipe", () => {
 test("a socket that waits to be accepted is held by its listener", () => {
   const [LISTENER, LISTENER_FILE] = [40, 41]
   const scene = new Scene()
-  scene.setFile(RIGHT_FILE, F.Refs, 1)
+  scene.refs[RIGHT_FILE] = 0
+  scene.refs[LEFT_FILE] = 0
   scene.setSocket(LISTENER, Socket.State, SocketState.LISTENING)
   scene.setSocket(LISTENER, Socket.Domain, Domain.UNIX)
   scene.setSocket(LISTENER, Socket.Type, SocketType.STREAM)
@@ -350,7 +430,7 @@ test("a socket that waits to be accepted is held by its listener", () => {
   scene.setSocket(LEFT, Socket.Next, RIGHT + 1)
   scene.setFile(LISTENER_FILE, F.Kind, Kind.SOCKET)
   scene.setFile(LISTENER_FILE, F.Target, LISTENER)
-  scene.setFile(LISTENER_FILE, F.Refs, 1)
+  scene.refs[LISTENER_FILE] = 1
   expect(scene.wrong()).toEqual([])
   // One that has closed keeps the names of those that waited, and holds none of them.
   scene.setSocket(LISTENER, Socket.State, SocketState.GONE)

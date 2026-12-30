@@ -1,3 +1,5 @@
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { F } from "../../../kernel/tables/layout.ts"
 import {
   MAX_SOCKETS,
   Network,
@@ -6,6 +8,9 @@ import {
   SOCKET_BASE,
 } from "../../../kernel/tables/rows.ts"
 import { SocketState } from "../../../kernel/tables/sockets.ts"
+import { orphansOf } from "../audit/handles.ts"
+import { OTHER } from "../world.ts"
+import { Findings } from "./findings.ts"
 import { BUFFER } from "./program.ts"
 import { COUNT, FLAGS, RESULT } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
@@ -15,6 +20,8 @@ const WORD = Uint32Array.BYTES_PER_ELEMENT
 const UNTOUCHED = 0xffffffff
 
 export class Channel extends Talker {
+  /** What another Worker had for itself before this one began, as `tryAll` arranges it. */
+  readonly own = orphansOf(this.h.world.files, OTHER)
   sendFiles(fd: number, files: readonly number[], length = 1, flags = 0): number | undefined {
     new Uint32Array(this.program.bytes.buffer, FDS, files.length).set(files)
     return this.net("sendmsg", fd, BUFFER, length, flags, 0, 0, FDS, files.length, RESULT)
@@ -64,15 +71,14 @@ export class Channel extends Talker {
     this.f.equal("whole batch", this.program.view.getUint32(FLAGS, true), 0)
     return got
   }
-  /** `own` are handles that a Worker has for itself. */
-  checkCounts(passed: number, sockets: number, own: readonly number[] = []): void {
+  checkCounts(passed: number, sockets: number): void {
     const { words } = this.h.world.kernel
     this.f.equal("queued", words[NETWORK_BASE + Network.Passed], passed)
     this.f.equal("sockets queued", words[NETWORK_BASE + Network.SocketsPassed], sockets)
     this.f.equal("nothing dropped", words[NETWORK_BASE + Network.FirstDropped], 0)
     this.f.equal("no tail on the dropped list", words[NETWORK_BASE + Network.LastDropped], 0)
     this.f.equal("nothing left to search", words[NETWORK_BASE + Network.SearchDue], 0)
-    this.f.isWhole(this.h, own)
+    this.f.isWhole(this.h, this.own)
   }
   socketCount(): number {
     const { words } = this.h.world.kernel
@@ -86,4 +92,11 @@ export class Channel extends Talker {
   close(fd: number): void {
     this.f.equal("close", this.program.close(fd), 0)
   }
+}
+/** Two connected Unix sockets in a system of their own, by the numbers of their rows. */
+export function joinedSockets() {
+  const [f, h] = [new Findings(), new Hand(false)]
+  const pair = new Channel(f, h).pair()
+  if (f.wrong.length > 0) throw new Error(f.wrong.join("; "))
+  return { world: h.world, sockets: pair.map((fd) => h.row(fd, F.Target)) }
 }

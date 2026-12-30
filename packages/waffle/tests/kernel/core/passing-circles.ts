@@ -4,7 +4,6 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, tryAll, type Stop } from "../../../../../lab/combined/core/stops.ts"
-import { OTHER } from "../../../../../lab/combined/core/world.ts"
 import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { ENOBUFS } from "../../../core/control/errno.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
@@ -12,8 +11,8 @@ import { Errno } from "../../../kernel/tables/layout.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
-import { orphansOf } from "../audit/handles.ts"
 import { Core, coreNamed } from "./builds.ts"
+import { Circle, circlesIn } from "./circle-kinds.ts"
 import { Dice } from "./dice.ts"
 import { Channel } from "./file-channel.ts"
 import { coreFile } from "./files.ts"
@@ -113,12 +112,10 @@ class Circles {
 function replay(f: Findings, h: Hand, seed: number, steps: number): Circles {
   const circles = new Circles(f, h)
   const dice = new Dice(seed)
-  // `tryAll` has opened one for another Worker, which goes on.
-  const own = orphansOf(h.world.files, OTHER)
   for (let step = 1; step <= steps; step++) {
     circles.step(dice)
     const { length } = f.wrong
-    f.isWhole(h, own)
+    f.isWhole(h, circles.channel.own)
     if (f.wrong.length > length) throw new Error(`seed ${seed}, wrong since step ${step}`)
   }
   return circles
@@ -147,15 +144,24 @@ function upToTheLast(f: Findings, h: Hand, seed: number): number {
   history.closeDownTo(1)
   return history.open[0]!
 }
-/** Seeds with which the last descriptor holds files in messages, so that its close has more to do than its own socket. */
+/**
+ * Seeds with which the last descriptor holds files in messages, so that its close has more to do than its own socket. Files in a plain
+ * chain would do for that, and nobody would have to look for circles. So together these histories have every kind of them.
+ */
 function worthwhile(f: Findings): readonly number[] {
   const found: number[] = []
+  const circles = new Set<Circle>()
   for (let seed = 1; seed <= INTERRUPTED.tried && found.length < INTERRUPTED.histories; seed++) {
     const h = new Hand(false)
     upToTheLast(f, h, seed)
-    if (h.world.kernel.words[NETWORK_BASE + Network.Passed]! >= INTERRUPTED.held) found.push(seed)
+    const { words } = h.world.kernel
+    if (words[NETWORK_BASE + Network.Passed]! < INTERRUPTED.held) continue
+    found.push(seed)
+    for (const circle of circlesIn(words)) circles.add(circle)
   }
   f.equal("histories whose last descriptor holds files", found.length, INTERRUPTED.histories)
+  for (const circle of Object.values(Circle))
+    f.isTrue(`no last descriptor holds ${circle}`, circles.has(circle))
   return found
 }
 /** Only the checked build stops at each store. */
