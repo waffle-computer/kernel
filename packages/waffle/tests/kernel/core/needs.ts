@@ -24,13 +24,16 @@ import {
   WRITE_PAGES,
   END,
   FileState,
+  FIRST_VOLUME,
   HandleField,
   Head,
   InodeField as Inode,
   LoadField,
   LoadState,
+  MountField,
   STEP_PAGES,
 } from "../../../kernel/tables/store.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
@@ -43,7 +46,7 @@ import {
   Signal,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { failForGood, leftInMemory, loseDisk } from "../core.ts"
+import { failForGood, loseDisk } from "../core.ts"
 import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { NearDisk } from "../late/near-disk.ts"
@@ -108,6 +111,16 @@ const MANY_WAITS = 65
 const MOST_PARKS = 5000
 /** For all files of a system that saves nothing. */
 const FEW_PAGES = 100
+/**
+ * How many pages may still come where nothing is saved. What the disk Worker has kept and what it has not taken yet have their room
+ * already.
+ */
+function pagesWithRoom(words: Int32Array): number {
+  const row = mountRow(FIRST_VOLUME)
+  const kept = words[Head.DISK_BLOCKS]! - words[Head.DISK_FREE]!
+  const left = words[row + MountField.LIMIT]! - words[row + MountField.PAGES]!
+  return left - kept - words[Head.DIRTY_PAGE_COUNT]!
+}
 /** What a program's dispatcher answers after a handler. */
 const RAN = 1
 /** A descriptor that no other has in these cases. */
@@ -1525,11 +1538,11 @@ const cases: Cases = {
       (h: Hand) => number,
       (h: Hand) => number,
     ]
-    while (leftInMemory(words) > 1) cold.gives("a page", one, 0)
-    f.equal("so many pages have room", leftInMemory(words), 1)
+    while (pagesWithRoom(words) > 1) cold.gives("a page", one, 0)
+    f.equal("so many pages have room", pagesWithRoom(words), 1)
     cold.gives("two pages", two, 0)
     f.equal("what fits of them", moved(h), PAGE_BYTES)
-    f.equal("so many pages have room then", leftInMemory(words), 0)
+    f.equal("so many pages have room then", pagesWithRoom(words), 0)
     for (const write of [one, two]) {
       cold.gives("a page too much", write, Errno.NOSPC)
       f.isTrue(`it waits for one save: ${cold.parks}`, cold.parks <= 1)
