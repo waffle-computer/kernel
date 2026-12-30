@@ -13,6 +13,8 @@ import { Ready } from "../../../kernel/tables/process.ts"
 import { P, PAGE_OWNER, WOULD_BLOCK, Errno } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
+import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
+import { SocketsInTypeScript } from "../../../kernel/sockets/in-typescript.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Socket } from "../../../kernel/tables/rows.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -22,14 +24,8 @@ import { BYTES_AT_ONCE, type PageCore } from "../../../kernel/core/page.ts"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
-import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
-import { SocketsInTypeScript } from "../../../kernel/sockets/in-typescript.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
-import {
-  PAGE_DATAGRAM_BYTES,
-  type PageSockets,
-  type Server,
-} from "../../../kernel/sockets/tables.ts"
+import { PAGE_DATAGRAM_BYTES, type Server } from "../../../kernel/sockets/tables.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
@@ -282,28 +278,12 @@ test("a connection leaves through the way that its program was given, and throug
   await outside.stop()
 })
 
-test("a gateway whose name server could not be loaded fails, and the next one loads it", async () => {
-  const outcomes = [new TypeError("Failed to fetch dynamically imported module"), undefined]
-  let loads = 0
-  const { page, core } = newPage(at)
-  const load = async () => {
-    const failure = outcomes[loads++]
-    if (failure) throw failure
-    return import("../../../kernel/sockets/names.ts")
-  }
-  const outside = await Outside.start(page, { load, core })
-  const way = { resolve: () => Promise.reject(new Error("nobody asks")) }
-  await expect(outside.gateway(way)).rejects.toThrow("Failed to fetch")
-  expect(await outside.gateway(way)).toBeGreaterThan(0)
-  expect(await outside.gateway(way)).toBeGreaterThan(0)
-  expect(loads).toBe(2)
-  await outside.stop()
-})
-
 /** As when no port is free. */
 function refuseGateways() {
-  const calls: PageSockets = isInRust() ? SocketsInRust.prototype : SocketsInTypeScript.prototype
-  return spyOn(calls, "openGateway").mockReturnValue(-NetErrno.ADDRINUSE)
+  const opening = isInRust()
+    ? spyOn(SocketsInRust.prototype, "openGateway")
+    : spyOn(SocketsInTypeScript.prototype, "openGateway")
+  return opening.mockReturnValue(-NetErrno.ADDRINUSE)
 }
 const nobody = { connect: () => Promise.reject(new Error("nobody connects")) }
 test("a gateway that the kernel refuses gives its socket back, and the next one works", async () => {
@@ -332,6 +312,24 @@ test("whoever asks for a gateway hears why there is none, also when its socket c
   expect(close).toHaveBeenCalledTimes(1)
   close.mockRestore()
   refused.mockRestore()
+  await outside.stop()
+})
+
+test("a gateway whose name server could not be loaded fails, and the next one loads it", async () => {
+  const outcomes = [new TypeError("Failed to fetch dynamically imported module"), undefined]
+  let loads = 0
+  const { page, core } = newPage(at)
+  const load = async () => {
+    const failure = outcomes[loads++]
+    if (failure) throw failure
+    return import("../../../kernel/sockets/names.ts")
+  }
+  const outside = await Outside.start(page, { load, core })
+  const way = { resolve: () => Promise.reject(new Error("nobody asks")) }
+  await expect(outside.gateway(way)).rejects.toThrow("Failed to fetch")
+  expect(await outside.gateway(way)).toBeGreaterThan(0)
+  expect(await outside.gateway(way)).toBeGreaterThan(0)
+  expect(loads).toBe(2)
   await outside.stop()
 })
 
