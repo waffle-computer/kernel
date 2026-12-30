@@ -4,7 +4,7 @@
 //! so no Worker needs a timer that outlives its program.
 use crate::calls::{Caller, begin};
 use crate::signals::{send, threads_of};
-use abi::layout::ProcessState;
+use abi::layout::{Left, ProcessState};
 use abi::times::{Milliseconds, Moment};
 use abi::{Answer, Refusal};
 use ground::host;
@@ -95,7 +95,8 @@ pub fn pass_alarm_on(me: Locked, slot: Slot) {
     if !process.alarm_by().is(Some(slot)) {
         return;
     }
-    let goes_on = |&other: &Slot| other != slot && (other != home || !process.first_left().get());
+    let goes_on =
+        |&other: &Slot| other != slot && (other != home || process.first_left().is(Left::Nobody));
     let others = || threads_of(me.quiet(), home).filter(goes_on);
     let running = others().find(|other| other.row().state().is(ProcessState::Running));
     let next = running.or_else(|| others().last()).unwrap_or(home);

@@ -32,6 +32,10 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["waiting", Core.TYPESCRIPT],
   ["memory-groups", Core.CHECKED],
   ["memory-groups", Core.RUST],
+  // Only this build can be cut short.
+  ["cut-burials", Core.CHECKED],
+  ["next-worker", Core.CHECKED],
+  ["next-worker", Core.RUST],
   ["page", Core.CHECKED],
   ["page", Core.RUST],
   ["talks", Core.CHECKED],
@@ -155,6 +159,9 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["broken-rows", Core.RUST],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
+  // Only these two stop at each step.
+  ["half-ended", Core.CHECKED],
+  ["half-ended", Core.TYPESCRIPT],
   ["proc-linux", Core.CHECKED],
   ["proc-linux", Core.RUST],
   ["proc-later", Core.CHECKED],

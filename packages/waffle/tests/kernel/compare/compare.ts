@@ -3,7 +3,10 @@
  * of them. The first version is the measure, so nobody writes down what is right.
  */
 import { differences, nextDifference, type Tables } from "../compared-tables.ts"
+import { Left as FirstLeft, P } from "../../../kernel/tables/layout.ts"
 import { Head, LoadField } from "../../../kernel/tables/store.ts"
+import { processRow } from "../audit/processes.ts"
+import { WORKER } from "../world.ts"
 import type { Case } from "./case.ts"
 import { withOwnEnd } from "../how-it-ends.ts"
 import { type Left, type Seen, Side, type Version, waysOf } from "./side.ts"
@@ -58,11 +61,21 @@ async function compareWhole(sides: readonly [Side, Side], tried: Case): Promise<
   )
 }
 
+/** While Rust ends a process, its row says that all threads have left. In TypeScript it says that it is with this Worker. */
+function asInTypeScript({ kernel, at }: Tables): void {
+  for (let slot = 0; slot < at.processes; slot++) {
+    const row = processRow(slot)
+    if (kernel[row + P.FirstLeft] !== FirstLeft.AllThreads) continue
+    kernel[row + P.FirstLeft] = FirstLeft.Nobody
+    kernel[row + P.Worker] = WORKER
+  }
+}
 /** The tables go to `room`, if there is some. */
 function leftBy(side: Side, { waitsForSave, isDiskWokenByRust }: Case, room?: Tables): Left {
   const left = side.left(room)
   if (waitsForSave) clearQuestions(left.tables)
   if (isDiskWokenByRust) left.tables.store[Head.DISK_IDLE] = 0
+  asInTypeScript(left.tables)
   return left
 }
 function differencesAfter(a: Left, b: Left): string[] {
@@ -73,7 +86,7 @@ function differencesAfter(a: Left, b: Left): string[] {
 }
 const isSame = (a: Left, b: Left): boolean => differencesAfter(a, b).length === 0
 function brokenAt(side: Side, step: number): string[] {
-  return side.broken().map((text) => `${side.version.name} stopped at step ${step}: ${text}`)
+  return side.brokenByStop().map((text) => `${side.version.name} stopped at step ${step}: ${text}`)
 }
 
 /**

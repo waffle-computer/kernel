@@ -288,6 +288,7 @@ const processes: readonly Numbers[] = [
   states("ProcessState", kernel.ProcState),
   states("WorkerState", kernel.WorkerState),
   values("knows", kernel.Knows),
+  states("Left", kernel.Left),
   states("Futex", kernel.Futex),
   states("WaitResult", WaitResult),
   states("ChildNews", kernel.ChildNews),
