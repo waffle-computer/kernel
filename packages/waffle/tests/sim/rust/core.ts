@@ -97,7 +97,7 @@ function newCore(kernel: Kernel, wasm: WasmContext): RustCore {
   return new OnlyRust(modulesWith(module, wasm), kernel, imports, () => kernel.heed())
 }
 /**
- * SharedLock in core-ts has four ways to take the lock.
+ * SharedLock has four ways to take the lock.
  * - `take` covers updates, `condemn`, `auditNow` and cleanup. Only `awaitLock` may take it, including repair of a broken call.
  * - `tryTake` serves `tryUpdate`. Even a read under the lock belongs in Rust.
  * - `whenTaken` takes the lock itself. A page that gave up during `revive` or `endDiskWaits` may skip the change.
