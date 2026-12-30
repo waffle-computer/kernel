@@ -1402,7 +1402,8 @@ export class Kernel {
     if (kind === Job.Thread) return from
     if (kind !== Job.Resume && kind !== Job.ResumeWhole) return NONE
     const memory = this.words[row + P.Memory]! - 1
-    if (memory !== NONE) return memory
+    // Below NONE it has only a list of mappings, for the memory that is kept for it.
+    if (memory > NONE) return memory
     const kept = this.words[row + P.KeptMemory]! - 1
     return kept !== NONE && this.words[MEMORY_BASE + kept * M.WORDS + M.Size] !== 0 ? kept : NONE
   }
