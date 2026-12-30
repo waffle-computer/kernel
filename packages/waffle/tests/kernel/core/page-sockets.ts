@@ -459,7 +459,7 @@ export const PAGE_SOCKET_CASES: Cases = {
     world.make([{ kind: Making.LATER, path, mode: 0o644, size: PAGE, source }])
     const slot = pageProcess(world)
     const page = new OwnPage(world)
-    const sockets = new SocketsInRust(page.core, slot, socketsOf(kernel))
+    const sockets = new SocketsInRust(page.core, slot, socketRows(kernel.words))
     const fd = here(sockets.open(LOCAL, true))
     f.isTrue("a socket", fd >= 0)
     const handle = here(page.rust.hold(world.rowOf(path), source))

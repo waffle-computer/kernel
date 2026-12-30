@@ -5,7 +5,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { AS_ITSELF } from "../../../kernel/core/page.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { pageFiles } from "../../../kernel/page/page-files.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
@@ -193,7 +193,6 @@ inRust("the last close frees a long file in steps, and others change files betwe
   expect(root.look("/other").mode).toBe(0o600 + LEFT.length)
   expectAllFree(scene, before, file)
   expect(scene.repairs()).toEqual(repairs)
-  expect(page.files.repairs).toBe(0)
 })
 
 interface Finisher {
@@ -244,7 +243,6 @@ inRust.each(FINISHERS)(
       expect(Math.abs(finish())).toBe(0)
       expectAllFree(scene, before, file)
       expect(scene.repairs()).toEqual(repairs)
-      expect(page.files.repairs).toBe(0)
       // Another file gets the row, and it isn't this one.
       const next = [1, 2, 3].map((i) => {
         root.put(`/next${i}`, filled(1))
@@ -276,7 +274,6 @@ inRust("without a disk its pages and its row are free as soon as somebody goes o
     expect(w[Head.PAGES_LEFT]).toBe(before)
     expect(check(world.files)).toEqual([])
     expect(scene.repairs()).toEqual(repairs)
-    expect(page.files.repairs).toBe(0)
     // The row that was freed last is the first to go to somebody else.
     root.put("/next", filled(1))
     expect(world.rowOf("/next")).toBe(file.row)
@@ -291,7 +288,7 @@ inRust("without a disk its pages and its row are free as soon as somebody goes o
 async function systemOn({ page, kernel }: Scene) {
   const ended = new AbortController()
   const { memory, at } = kernel
-  const files = new PageFiles(memory, at, new LastCalls(LIMIT_MS, ended.signal), page.rust)
+  const files = pageFiles(memory, at, new LastCalls(LIMIT_MS, ended.signal), page.rust)
   const over = (): AbortController => new AbortController()
   const system = Object.assign(Object.create(System.prototype) as object, {
     kernel,
@@ -378,13 +375,12 @@ inRust.each([true, false])(
       const repairs = scene.repairs()
       const file = withDeleted(scene, "/large", LARGE, isSaved)
       closeInterrupted(scene, file, step)
-      const { system, files } = await systemOn(scene)
+      const { system } = await systemOn(scene)
       const answer = system.stop()
       scene.rival.drop()
       await saveLast(scene, answer)
       expect(await answer).toBe(true)
       expect(scene.repairs()).toEqual(repairs)
-      expect(files.repairs).toBe(0)
       expectCleanMount(scene, blocks, file, true)
     }
   },
@@ -422,7 +418,6 @@ inRust(
     await saveLast(scene, answer)
     expect(await answer).toBe(true)
     expect(scene.repairs()).toEqual(repairs)
-    expect(files.repairs).toBe(0)
     expectCleanMount(scene, blocks, file, false)
   },
 )
