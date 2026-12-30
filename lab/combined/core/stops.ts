@@ -36,8 +36,10 @@ export interface Stop {
   afterStop?(judge: World, before: Tables): readonly string[]
   /** It is several changes, each whole in itself. Then the tables only have to be right. */
   readonly several?: boolean
-  /** It changes nothing in the tables. */
+  /** It changes nothing in the tables, or in no step. So in TypeScript there may be nothing to stop at. */
   readonly quiet?: boolean
+  /** Why there is nothing to stop at in Rust either. Without it a call that is never stopped there is wrong, also a quiet one. */
+  readonly neverStops?: string
   /** Within one page a write changes the bytes in place, so of a write that was cut short some bytes may be there. */
   readonly inPlace?: boolean
   /** It wakes somebody when the change is done. Of a Worker that is lost before that, whoever buries it wakes everybody, and nobody buries it here. */
@@ -304,6 +306,7 @@ export function tryAll(
     several = false,
     halfway = false,
     quiet = false,
+    neverStops,
     inPlace = false,
     wakes = false,
     worker = WORKER,
@@ -435,7 +438,9 @@ export function tryAll(
     isListed(after, before)
   )
     bad.push(`${name}: the disk does not hear of it`)
-  if (steps === 0 && !quiet && bad.length === 0) bad.push(`${name}: changed nothing`)
+  const mayBeNone = isRust ? neverStops !== undefined : quiet
+  if (steps === 0 && !mayBeNone && bad.length === 0) bad.push(`${name}: there was nothing to stop at`)
+  if (steps > 0 && isRust && neverStops) bad.push(`${name}: there are steps now, although "${neverStops}"`)
   return { steps, ...count, bad }
 }
 
