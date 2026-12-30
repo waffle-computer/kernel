@@ -62,7 +62,7 @@ export interface Lifecycle {
 
 /** The row of the child, or why there is none. */
 export function spawnChild(
-  calls: CombinedCalls,
+  calls: { readonly kernel: Pick<CombinedCalls["kernel"], "spawnChild"> },
   p: Task,
   { beginsSession, group, signalMask, signalDefault }: SpawnRequest,
 ): number {

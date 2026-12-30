@@ -1,9 +1,8 @@
-import { AT_CWD, BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, GONE, NO_LIMIT, type PollEntry, type SignalInfo, type SpawnRequest, Stat, type StringBlock } from "../../abi/calls.ts"
+import { AT_CWD, BLOCK, type Calls, type ChildEvent, type DirEntry, type FdStat, GONE, NO_LIMIT, type PollEntry, type SignalInfo, Stat } from "../../abi/calls.ts"
 import { ofShared } from "../../../store/clock.ts"
 import { writeStat } from "../../abi/results.ts"
-import { BYTES_PER_CALL, type Note, type Seat } from "../../abi/placement.ts"
+import { TaskCalls } from "../../worker/task/callbacks.ts"
 import { Access, CHANGEABLE_FLAGS, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENFILE, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, SAVING_FLAGS, Signal, SignalMode, WaitId, WaitOption } from "../../abi/wire.ts"
-import { handling, isAskedToEnd } from "../../abi/handling.ts"
 import type { DirSink } from "../files/src/store.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, May } from "../../tables/files.ts"
 import { blocksOf, COMPUTED, LONGEST_PATH } from "../../tables/store.ts"
@@ -17,18 +16,17 @@ import type { Files } from "./files.ts"
 import { ringAlarm } from "./kernel/alarms.ts"
 import { codeOf, valueOf } from "../../abi/child-status.ts"
 import { INIT_PID } from "../../tables/apps.ts"
-import { parentPid } from "./kernel/first.ts"
 import { Disposition, MaskChange, WaitEvent, WaitFor } from "../../tables/process.ts"
 import type { Kernel } from "./kernel/kernel.ts"
-import { descriptorsIn, Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "../../tables/layout.ts"
+import { descriptorsIn, Errno as ProcErrno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "../../tables/layout.ts"
 import { modules } from "../../modules.ts"
 import { fchdir } from "./more-calls.ts"
 import { host } from "../../worker/task/host-calls.ts"
 import type { SystemImage } from "../../late/system-image.ts"
-import { ForRoom, type Task } from "../../worker/task/task.ts"
+import { type Task } from "../../worker/task/task.ts"
 import type { Unfinished } from "../../worker/task/unfinished.ts"
 import { EVERYBODY, SPACE_CHILD_STOP, SPACE_CHILD_WAIT, FROM_THREAD, LIBC_CANCEL, CANCEL_BIT, toBits, fromTables, signalZero, take } from "../../abi/process.ts"
-import { type Lifecycle, spawnChild } from "../../worker/task/spawn.ts"
+import type { Lifecycle } from "../../worker/task/spawn.ts"
 const SLASH = 47
 
 /** Following a path of this many bytes takes as long as a short call. */
@@ -114,16 +112,12 @@ const fromBits = (bits: number): bigint => BigInt(bits >>> 1) | (bits & 1 ? CANC
 const toTables = (signal: number): number => (signal === LIBC_CANCEL ? Sig.CANCEL : signal)
 
 
-export class CombinedCalls implements Calls<Task>, Beside {
+export class CombinedCalls extends TaskCalls<Kernel, Files> implements Calls<Task>, Beside {
   private readonly out = new Int32Array(2)
   private readonly found = newStat()
   private readonly stated = new Stat()
-  /** Calls and data that may still pass before the next look at the clock. */
-  private credit = 0
   /** `/proc`, as this Worker sees it. */
   readonly proc: Proc
-  /** Count a call that takes long as so many. The host sets it. */
-  charge: (units: number) => void = () => {}
   /** Children of this Worker that have ended but not left yet. */
   leaving = 0
   /** By file kind, from `FIRST_ADDED_KIND` on, and by device number. */
@@ -135,18 +129,16 @@ export class CombinedCalls implements Calls<Task>, Beside {
   readonly nodes: (NodeCalls | undefined)[] = []
   /** The descriptor plus one, when the last `open` is only over after what `FINISH_OPEN` does, and 0 otherwise. */
   halfOpen = 0
-  /** Those who start programs from outside and take what these print within the write, by their process. See `Launch.atOnce`. */
-  readonly atOnce = new Map<number, () => void>()
-
   readonly fast: Fast
   constructor(
-    readonly kernel: Kernel,
-    readonly files: Files,
-    readonly image: SystemImage,
-    private readonly lifecycle: Lifecycle,
+    kernel: Kernel,
+    files: Files,
+    image: SystemImage,
+    lifecycle: Lifecycle,
     /** See `makeFast`. */
     step?: () => void,
   ) {
+    super(kernel, files, image, lifecycle, ringAlarm)
     this.fast = makeFast(kernel, files, this, step)
     kernel.handles = files
     this.proc = new Proc(kernel, files)
@@ -158,86 +150,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
     }
     files.questions.note = (slot) => void kernel.blockUntil(slot)
     for (const add of modules.calls) add(this)
-  }
-
-  // Turns
-
-  gone(p: Task): boolean {
-    // A program's start function runs before its instance has a process.
-    if (host.calling) return false
-    if (p.alarm !== Infinity) this.ring(p)
-    return p.over !== undefined || this.kernel.isEnding(p.slot)
-  }
-  /** Every wait and every loop check asks `gone` first, so an alarm needs no timer of its own. */
-  private ring(p: Task): void {
-    if (performance.now() >= p.alarm) p.alarm = ringAlarm(this.kernel, p.slot)
-  }
-  inherited(p: Task): readonly number[] {
-    return p.inherited
-  }
-  /** Never while the kernel calls a program's helpers: no handler may run there, and nothing can suspend. */
-  deliverable(p: Task): boolean {
-    return !host.calling && this.kernel.deliverable(p.slot)
-  }
-  isStopped(p: Task): boolean {
-    return this.kernel.isStopped(p.slot)
-  }
-  /** With the TypeScript core a call that was stopped while it slept looks again before any handler runs, as it always did. */
-  stops(p: Task): number {
-    return this.kernel.core ? this.kernel.proc(p.home, P.Stops) : 0
-  }
-  /** Moving many bytes costs as much of a program's turn as many calls. */
-  moves(bytes: number): void {
-    this.credit -= 1 + bytes / BYTES_PER_CALL
-  }
-  spent(p: Task): boolean {
-    if (host.calling || (this.credit > 0 && !this.kernel.proc(p.home, P.Stopped))) return false
-    // A call that is over asks once more before it waits, so the answer has to stay the same until then.
-    if (this.lifecycle.tick(p) === BLOCK) return true
-    this.credit = this.lifecycle.meteredCalls || Infinity
-    return false
-  }
-  tick(p: Task): number {
-    return this.lifecycle.tick(p)
-  }
-  /** What calls note on the task and under its number. */
-  noteOf(seat: Seat<Task>): Note {
-    const clear = ({ proc }: Seat<Task>): void => {
-      proc.ticket = 0
-      proc.saves = false
-      proc.deadline = Infinity
-      proc.callers = undefined
-      proc.rounds = undefined
-      proc.needsRoom = ForRoom.NO
-    }
-    return {
-      putAside: () => {
-        const { proc } = seat
-        const { ticket, saves, slot, callers, rounds } = proc
-        const wasWoken = this.kernel.endWaitAt(slot)
-        const { questions } = this.files
-        questions.putAside(slot)
-        proc.startsAside.push(proc.starting)
-        proc.starting = undefined
-        clear(seat)
-        return () => {
-          questions.bringBack(slot)
-          proc.starting?.close()
-          proc.starting = proc.startsAside.pop()
-          proc.ticket = ticket
-          proc.saves = saves
-          proc.callers = callers
-          proc.rounds = rounds
-          if (wasWoken) this.kernel.wakeAgain(slot)
-        }
-      },
-      forget: () => {
-        clear(seat)
-        seat.proc.starting?.close()
-        seat.proc.starting = undefined
-        this.files.callOver(seat.proc.slot)
-      },
-    }
   }
 
   // Files of the store and their rows
@@ -263,8 +175,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
   keptCwd(p: Task): number {
     return (p.uses.find(({ fd }) => fd === AT_CWD)?.file ?? NONE) + 1
   }
-  /** While a spawned child is prepared, its parent, whose call that is. */
-  caller: Task | undefined
   /** What follows may answer `BLOCK`, up to `files.waited`. */
   mayWait(p: Task): void {
     this.files.waiter = (this.caller ?? p).slot
@@ -535,12 +445,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
     return n === -EPIPE ? this.brokenPipe(p) : n
   }
-  /** Nobody can read what a program writes. */
-  brokenPipe(p: Task): number {
-    // As on Linux, it is for the thread that wrote.
-    this.kernel.tell(p.slot, this.kernel.proc(p.slot, P.Thread), Signal.PIPE)
-    return this.gone(p) ? GONE : -EPIPE
-  }
   seek(p: Task, fd: number, offset: number, whence: number): number {
     const file = this.fileOf(p, fd)
     return file < 0 ? -EBADF : this.seekFile(p, file, offset, whence)
@@ -666,9 +570,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
       return true
     })
     return result < 0 ? result : Math.min(count, 1)
-  }
-  preopen(p: Task, fd: number): string | undefined {
-    return this.kernel.fdWord(p.home, fd) & FD_PREOPEN ? "/" : undefined
   }
   dup(p: Task, fd: number, target: number, exact: boolean, cloexec: boolean): number {
     return this.kernel.dup(p.home, fd, target, exact, cloexec)
@@ -876,18 +777,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
 
   // Processes
 
-  argv(p: Task): StringBlock {
-    return p.argv
-  }
-  environ(p: Task): StringBlock {
-    return p.environ
-  }
-  pid(p: Task): number {
-    return p.pid
-  }
-  ppid(p: Task): number {
-    return parentPid(this.kernel, p.home)
-  }
   private slotOf(p: Task, pid: number): number {
     return pid === 0 || pid === p.pid ? p.home : this.kernel.find(pid)
   }
@@ -922,10 +811,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const result = this.kernel.reboot(command)
     return this.gone(p) ? GONE : result
   }
-  exit(p: Task, code: number): number {
-    p.over ??= exited(code)
-    return GONE
-  }
   waitid(p: Task, idtype: number, id: number, options: number, out: ChildEvent): number {
     if (!(options & (WaitOption.EXITED | WaitOption.STOPPED | WaitOption.CONTINUED))) return -EINVAL
     const which = waitFor(idtype)
@@ -942,19 +827,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (performance.now() >= deadlineMs) return 0
     p.deadline = deadlineMs
     return this.kernel.blockUntil(p.slot)
-  }
-  exec(p: Task, request: ExecRequest): number {
-    return this.lifecycle.exec(p, request)
-  }
-  spawn(p: Task, request: SpawnRequest): number {
-    return this.lifecycle.spawn(p, request)
-  }
-  spawnChild(p: Task, request: SpawnRequest): number { return spawnChild(this, p, request) }
-  forkReserve(p: Task): number {
-    return this.lifecycle.forkReserve(p)
-  }
-  forkResume(p: Task): number {
-    return p.forkResult
   }
   /** `chdir` for a process that runs no program yet. */
   workIn(p: Task, path: string, by: Unfinished): number {
@@ -982,10 +854,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
 
   // Threads
 
-  /** Another thread, which begins with `argument`. Answers its number. */
-  spawnThread(p: Task, argument: number): number {
-    return this.lifecycle.spawnThread(p, argument)
-  }
   /** The number by which other processes would know a thread of this one. */
   threadId(p: Task, thread = 0): number {
     const slot = thread === 0 ? p.slot : this.kernel.threadOf(p.slot, thread)
@@ -1014,11 +882,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
   wakeAt(p: Task, address: number, count: number): number {
     return this.kernel.wakeAt(p.slot, address, count)
   }
-  /** Milliseconds that this thread has computed, or with `all` its whole process. */
-  cpuTime(p: Task, all: boolean): number {
-    return this.lifecycle.cpuTime(p, all)
-  }
-
   // Signals
 
   signal(p: Task, signal: number, mode: number): number {
@@ -1044,11 +907,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
     }
     return -EINVAL
   }
-  cutShort(p: Task, restarts: boolean): boolean {
-    if (!this.kernel.isPutOff(p.slot)) return false
-    p.restarts = restarts
-    return true
-  }
   signalMask(p: Task): bigint {
     return fromBits(this.kernel.proc(p.slot, P.Blocked))
   }
@@ -1067,28 +925,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
   maskDuring(p: Task, set: bigint): void {
     this.kernel.suspend(p.slot, toBits(set))
   }
-  putMaskAside({ slot }: Task): (() => void) | undefined {
-    const { kernel } = this
-    if (!kernel.proc(slot, P.Suspended)) return undefined
-    const saved = kernel.proc(slot, P.SavedMask)
-    kernel.setSuspended(slot, 0, saved)
-    return () => kernel.setSuspended(slot, 1, saved)
-  }
   endSuspend(p: Task): number {
     this.kernel.endSuspend(p.slot)
     return this.gone(p) ? GONE : -EINTR
-  }
-  handling(p: Task): () => boolean {
-    return handling(p)
-  }
-  takeAskedPage({ slot }: Task): boolean {
-    return this.files.questions.takeAsker(slot)
-  }
-  leaveSpawn(p: Task): void {
-    this.lifecycle.leaveSpawn(p)
-  }
-  isAskedToEnd(p: Task): boolean {
-    return isAskedToEnd(this.kernel, p)
   }
   claim(p: Task, out: SignalInfo): number {
     const signal = take(this, p)

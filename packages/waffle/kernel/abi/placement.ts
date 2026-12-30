@@ -240,9 +240,23 @@ export function jspiEntrance(once = true): Entrance {
   }
 }
 
+type TurnCalls<P> = Pick<
+  Calls<P>,
+  | "deliverable"
+  | "takeAskedPage"
+  | "isAskedToEnd"
+  | "cutShort"
+  | "gone"
+  | "stops"
+  | "isStopped"
+  | "tick"
+  | "handling"
+  | "spent"
+>
+
 /** Whether a handler has to run now, while the call waits or before it returns. */
 const isDue = <P>(
-  calls: Calls<P>,
+  calls: TurnCalls<P>,
   { proc }: Seat<P>,
   { isQuiet }: BlockingImport,
   a: number,
@@ -250,7 +264,7 @@ const isDue = <P>(
 
 /** What a signal does to the wait that a call has just asked for. While the page brings a file, it is the same for all calls. */
 const ruleNow = <P>(
-  calls: Calls<P>,
+  calls: TurnCalls<P>,
   { proc }: Seat<P>,
   { restart }: SeldomWaits | BlockingImport,
 ): Restart => (calls.takeAskedPage?.(proc) ? Restart.DOWNLOAD : restart)
@@ -278,12 +292,12 @@ function madeAfter(
  * Whether the call ends for a signal that the C library has put off. It tells the library so, which lets the signal in and
  * makes the call again. In a program without a dispatcher no handler can end a download, so there the signal itself does.
  */
-function isCut<P>(calls: Calls<P>, { proc, dispatch }: Seat<P>, restart: Restart): boolean {
+function isCut<P>(calls: TurnCalls<P>, { proc, dispatch }: Seat<P>, restart: Restart): boolean {
   if (restart === Restart.DOWNLOAD) return !dispatch && calls.isAskedToEnd?.(proc) === true
   return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
 }
 /** The same, before each wait. A signal that has ended the program may have come before the call could note that it waits. */
-function endsNow<P>(calls: Calls<P>, seat: Seat<P>, restart: Restart): boolean {
+function endsNow<P>(calls: TurnCalls<P>, seat: Seat<P>, restart: Restart): boolean {
   if (calls.gone(seat.proc)) throw LEAVE
   return isCut(calls, seat, restart)
 }
@@ -291,7 +305,12 @@ function endsNow<P>(calls: Calls<P>, seat: Seat<P>, restart: Restart): boolean {
 const isFutile = <P>({ dispatch }: Seat<P>, restart: Restart): boolean =>
   !dispatch && (restart === Restart.NOINTR || restart === Restart.DOWNLOAD)
 /** Notes whether the program has left the signals that are due, after its handlers `ran`. Then the call looks once more and waits. */
-function noteLeft<P>(calls: Calls<P>, { proc }: Seat<P>, { left }: SeldomWaits, ran: number): void {
+function noteLeft<P>(
+  calls: TurnCalls<P>,
+  { proc }: Seat<P>,
+  { left }: SeldomWaits,
+  ran: number,
+): void {
   if (left) left.isLeft = !(ran & RAN) && calls.deliverable(proc)
 }
 /** In the place of a number of stops: it is stopped now. */
@@ -300,12 +319,12 @@ const IS_STOPPED = -1
  * What `wasStopped` compares after a sleep. To be asked before `deliverable`: it may go on between the two looks, and then its handlers
  * are due at once. The number comes first, or a stop between the two would count as an old one.
  */
-function stopsBefore<P>(calls: Calls<P>, { proc }: Seat<P>): number {
+function stopsBefore<P>(calls: TurnCalls<P>, { proc }: Seat<P>): number {
   const stops = calls.stops?.(proc) ?? 0
   return calls.isStopped?.(proc) ? IS_STOPPED : stops
 }
 /** Whether a sleep began or went on while the program was stopped. */
-const wasStopped = <P>(calls: Calls<P>, proc: P, before: number): boolean =>
+const wasStopped = <P>(calls: TurnCalls<P>, proc: P, before: number): boolean =>
   (calls.stops?.(proc) ?? 0) !== before
 /** Whether a call that waits sleeps now, or runs its handlers first. Signals that the program has left alone wait until after a sleep. */
 function hasToSleep<P>(seat: Seat<P>, isHandlerDue: boolean): boolean {
@@ -362,7 +381,7 @@ export interface Waits<P> {
   again(seat: Seat<P>, waits: SeldomWaits): Promise<number>
 }
 /** Calls that wait without stopping their Worker, whatever carries the promise to the program. */
-export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>): Waits<P> {
+export function promisedWaits<P>(calls: TurnCalls<P>, wait: (p: P) => Promise<void>): Waits<P> {
   async function rest(p: P): Promise<void> {
     await wait(p)
     if (calls.gone(p)) throw LEAVE
@@ -539,7 +558,7 @@ function newWaiter(): Waiter {
 }
 
 /** The meter and a transfer inside an existing promise use the same turn boundary. */
-function renewBudget<P>(calls: Calls<P>, budget: WebAssembly.Global, units: number) {
+function renewBudget<P>(calls: TurnCalls<P>, budget: WebAssembly.Global, units: number) {
   return (seat: Seat<P>): number => {
     budget.value = units
     const turn = calls.tick(seat.proc)
@@ -554,7 +573,7 @@ function renewBudget<P>(calls: Calls<P>, budget: WebAssembly.Global, units: numb
  * engine allows no suspension, such as an export that the kernel calls directly.
  */
 export function jspiPlacement<P>(
-  calls: Calls<P>,
+  calls: TurnCalls<P>,
   wait: (p: P) => Promise<void>,
   meteredCalls = 0,
 ): Placement<P> {
@@ -648,7 +667,7 @@ export function jspiPlacement<P>(
  * Stop the whole Worker while the guest waits, for a kernel whose state is shared memory. `park`
  * returns when the wait may be over. Handlers run on the guest's own stack.
  */
-export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placement<P> {
+export function parkPlacement<P>(calls: TurnCalls<P>, park: (p: P) => void): Placement<P> {
   /** Waits for a call, and answers whether the program was stopped, as above. */
   function sleep(p: P, stops: number): boolean {
     park(p)
