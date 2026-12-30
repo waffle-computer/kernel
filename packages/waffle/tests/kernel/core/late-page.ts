@@ -129,16 +129,30 @@ export class Page {
     const other = thread(h, h.task, true)
     h.task.threaded = true
     return () => {
-      if (way === Way.REUSES) {
-        const { by } = this.own
-        by.close(h.task, program.from)
-        const again = by.open(h.task, AT_CWD, ELSEWHERE, true, 0, 1, 0, 0)
-        if (again !== program.from) throw new Error(`it has another number: ${again}`)
-        return
-      }
-      this.goTo(ELSEWHERE)
+      if (way === Way.REUSES) this.reuses(program.from)
+      else this.goTo(ELSEWHERE)
       if (way === Way.ENDS) endProcess(kernel, other, THREAD_OVER)
+      const isAlone = !kernel.hasThreads(h.task.slot)
+      if (isAlone !== (way === Way.ENDS)) throw new Error(`it ${way}, and is alone: ${isAlone}`)
     }
+  }
+  /** This number of the process stands for the other directory from now on. */
+  private reuses(fd: number): void {
+    const { own, h } = this
+    own.by.close(h.task, fd)
+    const again = own.by.open(h.task, AT_CWD, ELSEWHERE, true, 0, 1, 0, 0)
+    if (again !== fd) throw new Error(`it has another number: ${again}`)
+  }
+  /** That the process still works where the other thread has left it. Another Worker looks. */
+  isWhereItWent(f: Findings, way: Way): void {
+    const { own, h } = this
+    const path = way === Way.REUSES ? FOLDER : ELSEWHERE
+    const identityOf = (directory: string): string => {
+      const seen = own.by.stat(h.task, AT_CWD, directory, true)
+      if (typeof seen === "number") throw new Error(`no directory ${directory}: ${seen}`)
+      return `${seen.dev}:${seen.ino}`
+    }
+    f.equal(`it works in ${path}`, identityOf("."), identityOf(path))
   }
   /** Another Worker has the lock until the program waits for that. Answers how often it has waited. */
   takesLock(): () => number {
