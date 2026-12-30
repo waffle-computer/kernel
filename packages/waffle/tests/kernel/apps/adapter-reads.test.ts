@@ -1,11 +1,12 @@
 /** Count only the caller's reads. The Worker that runs lanes reads its own file when it needs to compile it. */
 import { expect, test } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
+import { Errno, exited } from "../../../kernel/tables/layout.ts"
 import { withSection } from "../../../kernel/worker/pack.ts"
 import { HEADER_BYTES, I32, joined } from "../../../kernel/worker/wasm-code.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { adapt } from "../check.ts"
-import { Errno, exited, Files, type RustCore } from "../core.ts"
+import { Files, type RustCore } from "../core.ts"
 import { sceneOf } from "../scene.ts"
 import { build } from "../worker/module.ts"
 import { givesWorkers, type Lanes, type LanesOptions, openLanes } from "./lane-page.ts"
