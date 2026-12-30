@@ -29,7 +29,7 @@ import { notStarted } from "../../../../kernel/abi/child-status.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
 import type { World } from "../../world.ts"
-import { askThrough, type Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
+import { type Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
 import { pageTables } from "../page-store.ts"
 import { memoryFor } from "./memory.ts"
 import { startLater } from "./start-later.ts"
@@ -365,7 +365,7 @@ export function makeRuntime(
     sent.push(bytes.buffer.byteLength)
     return fill(ino, source, bytes)
   })
-  askThrough(own, (question) => queueMicrotask(() => pending.ask(question)))
+  own.files.questions.tell = (question) => queueMicrotask(() => pending.ask(question))
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring
   const lanes = new FakeLanes(image)

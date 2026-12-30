@@ -10,7 +10,7 @@ import { runInput, showTrace, turnsOf, type TurnNote } from "./trace.ts"
 /**
  * Two visits of the same tab or of two, each with a torn root record, in every combination. Or with `--refused` two
  * visits of one tab where some writes are refused, and from some root record on all of them are torn:
- * `disk/torn-pairs.ts` and `rust/torn-pairs.ts` are the programs, one for each core:
+ * `rust/torn-pairs.ts` is the program:
  * `bun torn-pairs.ts [--refused] [--with DEFECT,…] [--part I/N] [--seconds S] [--all] [--show PLAN]`. It ends at the
  * first one that is wrong, or with `--all` at the end.
  *

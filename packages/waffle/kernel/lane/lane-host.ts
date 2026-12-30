@@ -843,8 +843,6 @@ export class LaneHost extends Host {
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
     this.rust.join(imports, seat, runner.lane.window)
-    p.isWatched = guest.isShared
-    p.hears = true
     seat.dispatch = async () => {
       const flags = await this.dispatch(runner, p)
       if (flags === (Handled.NOBODY as number)) seat.dispatch = undefined

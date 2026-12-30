@@ -123,10 +123,6 @@ export class PendingQuestions {
     this.asker = NO_SLOT
     return isIt
   }
-  /** The call went on without that wait. */
-  goesOn(): void {
-    this.asker = NO_SLOT
-  }
   private lastAside(slot: number): Aside | undefined {
     return this.aside.get(slot)?.at(-1)
   }

@@ -69,7 +69,7 @@ function targetIn({ kernel, image, core }: SuspendHost): Target {
       const compiled = await compileCore(modulesFrom(checkedFile))
       // It has the same tables and the same area as the other instance, which nobody uses now: no program runs in this Worker.
       checked = new CheckedCore({ ...core.modules, ...compiled }, kernel)
-      checked.askThrough(core.pending)
+      checked.pending = core.pending
       checked.readFrom(image)
       checked.onMeasure = core.onMeasure
       core.beside = (...given) => {

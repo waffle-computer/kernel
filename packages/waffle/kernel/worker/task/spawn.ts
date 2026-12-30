@@ -51,8 +51,6 @@ export interface Lifecycle {
   /** A signal has ended the `spawn` that this process waited in. */
   leaveSpawn(p: Task): void
   forkReserve(p: Task): number
-  /** It controls a terminal, as a shell with a prompt does, so it will fork for the first command. */
-  willFork(p: Task): void
   spawnThread(p: Task, argument: number): number
   cpuTime(p: Task, all: boolean): number
   /** Whether the program has had its turn. */

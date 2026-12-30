@@ -112,7 +112,6 @@ export class OpenedFile {
   private readonly files: PageFiles
   private readonly steps: Steps
   private holders = 1
-  private finish = (): Promise<unknown> => this.step(() => this.files.close(this.handle))
   /** Calls that use the position come one after another. */
   private lastTurn: Promise<unknown> = Promise.resolve()
 
@@ -133,11 +132,7 @@ export class OpenedFile {
     return this
   }
   async close(): Promise<void> {
-    if (--this.holders === 0) await this.finish()
-  }
-  /** Somebody else has the handle now, and closes it this way. */
-  closeWith(finish: () => Promise<unknown>): void {
-    this.finish = finish
+    if (--this.holders === 0) await this.step(() => this.files.close(this.handle))
   }
   /** A call holds the file too. Otherwise its next step could work on another file, which has the handle by then. */
   async during<T>(work: () => Promise<T>): Promise<T> {

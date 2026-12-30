@@ -399,7 +399,6 @@ export abstract class Host implements Lifecycle {
     seat.proc = p
     guest.follow()
     beside?.enter(p.slot)
-    p.isWatched = guest.isShared
     p.image = image
     if (seat.dispatch) return
     const dispatch = image.exports.__waffle_signal_dispatch
@@ -722,10 +721,6 @@ export abstract class Host implements Lifecycle {
     const failure = forkFailures.get(p) ?? 0
     forkFailures.delete(p)
     return failure
-  }
-  willFork({ image }: Task): void {
-    const { program } = image!
-    if (program.fork && program.companions.length === 0) this.loadCompanion(program)
   }
   /** `BLOCK` while the program's companion is made, for a host whose programs can suspend. */
   protected abstract awaitCompanion(p: Task, program: Program): number

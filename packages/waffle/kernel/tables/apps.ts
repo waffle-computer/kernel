@@ -1,7 +1,7 @@
 import { App, APP_BASE } from "./rows.ts"
 import { G, NONE, P, PROC_BASE, ProcState } from "./layout.ts"
 import type { Tables } from "./readers.ts"
-/** What a request of `startLocked` begins with, in words. All behind it is for the Worker that starts the program. */
+/** What a request of `start_for` in `apps.rs` begins with, in words. All behind it is for the Worker that starts the program. */
 export enum Start {
   Uid = 0,
   Gid = 1,

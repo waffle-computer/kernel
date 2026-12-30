@@ -252,7 +252,7 @@ export const MAX_WATCH_BLOCKS = Watching.WORDS - Watching.Blocks
 /** Lists of watches, by the number of the file. */
 export const WATCH_LISTS = 256
 
-/** A command or app that the page has started: its first process and all that came of it, see `combined/kernel/apps.ts`. */
+/** A command or app that the page has started: its first process and all that came of it, see `apps.rs`. */
 export enum App {
   /** The number of its first process, which is its own number too. */
   First = 0,
@@ -275,7 +275,7 @@ export enum Life {
   Ended = 2,
   Gone = 3,
 }
-/** An open file that stands for a process, see `process-files.ts`. */
+/** An open file that stands for a process, see `process_files.rs`. */
 export enum ProcessFile {
   /** A `Life`. */
   Life = 0,

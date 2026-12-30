@@ -272,7 +272,7 @@ pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32, how: 
         };
         let row = pipe.row();
         let there = held(row);
-        // What TypeScript reads changes the place alone.
+        // When this Worker has looked again since then, for another program, only the place says so.
         let is_untouched = row.shown().is(Some(me.worker)) && row.tail().is(tail);
         let is_theirs = is_untouched && count <= there;
         if is_theirs {

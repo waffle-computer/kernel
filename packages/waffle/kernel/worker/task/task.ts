@@ -140,23 +140,8 @@ export interface Task {
   /** The same of the calls whose handlers run, the outermost first. */
   readonly startsAside: (Starting | undefined)[]
 
-  /** It has an event loop, so it also hears of the descriptors that it only looked at. */
-  hears: boolean
-
-  /** Lets others write where its `write` has begun and isn't through. */
-  endWrite: (() => void) | undefined
-
-  /** The `sync` it waits for, or 0. */
-  ticket: number
-
-  /** Its `write` is over when the disk has what was written: the file was opened with `O_SYNC` or the like. */
-  saves: boolean
-
   /** Its process has or had more than one thread. */
   threaded: boolean
-
-  /** Others can look at its memory during a call, see `Guest.isShared`. So nothing is copied there that may turn out to be wrong. */
-  isWatched: boolean
 
   /** The program that it waited for last. */
   awaited: Program | undefined
@@ -214,12 +199,7 @@ export function makeTask(slot: number, pid: number, home = slot, thread = MAIN_T
     preparing: undefined,
     starting: undefined,
     startsAside: [],
-    hears: false,
-    endWrite: undefined,
-    ticket: 0,
-    saves: false,
     threaded: false,
-    isWatched: false,
     awaited: undefined,
     entry: undefined,
     ran: 0,
@@ -231,12 +211,4 @@ export function makeTask(slot: number, pid: number, home = slot, thread = MAIN_T
 /** When it has to look again, for either. */
 export function deadlineOf(task: Task): number {
   return Math.min(task.deadline, task.alarm)
-}
-
-/** For a call that takes no more steps, whatever ended it. */
-export function writeEnds(task: Task): void {
-  const { endWrite } = task
-  if (!endWrite) return
-  task.endWrite = undefined
-  endWrite()
 }

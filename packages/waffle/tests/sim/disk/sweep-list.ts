@@ -11,7 +11,7 @@ import { runInput, showTrace, turnsOf, type TurnNote } from "./trace.ts"
 /**
  * Take each directed case, and let one more thing happen at every single step of it: a crash, a failure, a change of
  * tabs or a call. It ends at the first of these that is wrong, or with `--all` at the end.
- * `disk/sweep.ts` and `rust/sweep.ts` are the programs, one for each core:
+ * `rust/sweep.ts` is the program:
  * `bun sweep.ts [--with DEFECT,…] [--part I/N] [--seconds S] [--event NAME,…] [--all] [--packed] [--forgetful] [CASE…]`,
  * or `bun sweep.ts [--with DEFECT,…] --show CASE/TURN/EVENT/STEP` for one of them line by line. `--show CASE/TURN` is the turn without
  * an event, whose steps the sweep counts.

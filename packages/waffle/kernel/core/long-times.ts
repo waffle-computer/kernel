@@ -9,7 +9,7 @@
 export const LONG_TIME = { STEP: 2 ** 31, MARGIN: 2 ** 30, MOST_STEPS: 0xff } as const
 /** So many of them are a millisecond. */
 export const TIME_UNITS = 100
-const { STEP, MARGIN, MOST_STEPS } = LONG_TIME
+const { STEP } = LONG_TIME
 /** Which byte of `P.LongTimes` belongs to which time. */
 export enum LongTime {
   Cpu,
@@ -20,10 +20,4 @@ export enum LongTime {
 export function longTime(word: number, steps: number): number {
   const least = steps * STEP
   return least + ((word - least) >>> 0)
-}
-/** What the byte says of a time, when it said `before` until now. */
-export function stepsOf(units: number, before: number): number {
-  const past = units - before * STEP
-  if (past >= 0 && past < STEP + MARGIN) return before
-  return Math.min(Math.max(Math.floor((units - MARGIN) / STEP), 0), MOST_STEPS)
 }

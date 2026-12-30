@@ -1,4 +1,4 @@
-/** Faults in the pipes of the core in Rust. Those with the name of one in `parts/pipe/faults.ts` do the same. */
+/** Faults in the pipes of the core in Rust. */
 import { ThreadProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"
 import { PipeProperty } from "../parts/pipe/rules.ts"

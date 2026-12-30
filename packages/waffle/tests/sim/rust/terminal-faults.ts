@@ -1,5 +1,5 @@
 /**
- * Faults in the terminals of the core in Rust. Those with the name of one in `parts/terminal/faults.ts` do the same.
+ * Faults in the terminals of the core in Rust.
  *
  * For `group-in-front-changed-without-the-lock`, a change in Rust can't give the lock back and take it again. In its place the page
  * changes that word, which has no lock.

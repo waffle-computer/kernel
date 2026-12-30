@@ -191,7 +191,7 @@ export class RustCore extends HostCalls {
     const { at, worker } = around
     this.worker = worker
     this.words = new Int32Array(modules.tables.buffer)
-    this.questions = new Questions(this.words.subarray(at.base))
+    this.pending = new Questions(this.words.subarray(at.base))
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     this.staged = new Part(this.stage)
     this.tables = new Uint8Array(modules.tables.buffer)
@@ -232,7 +232,7 @@ export class RustCore extends HostCalls {
         const all = program === NO_PROGRAM ? this.given!.bytes : this.contents.bytesOf(program - 1)
         this.held.add(all.subarray(from, from + bytes))
       },
-      asked_over: (slot: number) => this.questions.withdraw(slot),
+      asked_over: (slot: number) => this.pending.withdraw(slot),
       closed: (ticket: number) => this.around.onClosedInFolder?.(ticket) ?? 0,
       spend: (calls: number) => this.spend(calls),
       random: (bytes: number) => this.random(bytes),
@@ -299,15 +299,8 @@ export class RustCore extends HostCalls {
   protected measure(slot: number): void {
     this.onMeasure?.(slot)
   }
-  /** What the processes of this Worker want from the page. */
-  private questions: Questions
-  get pending(): Questions {
-    return this.questions
-  }
-  /** The host has one that also tells the page. This uses it from now on. */
-  askThrough(questions: Questions): void {
-    this.questions = questions
-  }
+  /** What the processes of this Worker want from the page. The host tells the page of them. */
+  pending: Questions
   /** 1 when the process has to wait for the answer. */
   protected request(
     slot: number,
@@ -316,7 +309,7 @@ export class RustCore extends HostCalls {
     hash: number,
     more: Pick<Question, "name" | "source">,
   ): number {
-    return this.questions.request(slot, ino, what, hash, more) ? 1 : 0
+    return this.pending.request(slot, ino, what, hash, more) ? 1 : 0
   }
   /** The programs of the system. Files of them have their bytes only once somebody changes them. */
   private contents: Programs = NO_PROGRAMS

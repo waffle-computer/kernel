@@ -79,8 +79,6 @@ export class TaskCalls {
   /** What calls note on the task and under its number. */
   noteOf(seat: Seat<Task>): Note {
     const clear = ({ proc }: Seat<Task>): void => {
-      proc.ticket = 0
-      proc.saves = false
       proc.deadline = Infinity
       proc.callers = undefined
       proc.rounds = undefined
@@ -89,7 +87,7 @@ export class TaskCalls {
     return {
       putAside: () => {
         const { proc } = seat
-        const { ticket, saves, slot, callers, rounds } = proc
+        const { slot, callers, rounds } = proc
         const wasWoken = this.kernel.changes.endWaitAt(slot)
         const { questions } = this.files
         questions.putAside(slot)
@@ -100,8 +98,6 @@ export class TaskCalls {
           questions.bringBack(slot)
           proc.starting?.close()
           proc.starting = proc.startsAside.pop()
-          proc.ticket = ticket
-          proc.saves = saves
           proc.callers = callers
           proc.rounds = rounds
           if (wasWoken) this.kernel.changes.wakeAgain(slot)

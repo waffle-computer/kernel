@@ -69,7 +69,6 @@ export class PageOwner extends Scheduler {
 
 export class PageInRust extends PageCore {
   readonly files = new PageFilesInRust(this)
-  readonly questions = this.files.questions
   readonly watches = new WatchesInRust(this)
   /** Of the process that has the descriptors. */
   pipesOf(slot: number): PipesInRust {
