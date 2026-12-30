@@ -152,6 +152,9 @@ for (const one of CASES)
 
 // Names
 
+/** It changes nothing, so it isn't among the cases, which look at what a call leaves. */
+const ACCESS = `${FS}.path_access`
+const asksForPasswd = (s: Records): Args => [AT_CWD, ...s.path(PASSWD), 4, FOLLOW]
 inRust("access says what the mode of the named file allows", () => {
   const [, owner] = USERS
   const [READS, RUNS] = [4, 1]
@@ -166,9 +169,18 @@ inRust("access says what the mode of the named file allows", () => {
     world.seat.proc = world.tasks[1]!
     const s = new Records(IMPORTS, true, world)
     expect(owner.uid).toBeGreaterThan(0)
-    const outcome = s.reads.call(`${FS}.path_access`, [AT_CWD, ...s.path(path), how, FOLLOW])
+    const outcome = s.reads.call(ACCESS, [AT_CWD, ...s.path(path), how, FOLLOW])
     expect([path, how, outcome.answer]).toEqual([path, how, answer])
   }
+})
+inRust("access with a path outside the memory is refused", () => {
+  const s = new Records(IMPORTS, false)
+  const args = asksForPasswd(s)
+  for (const address of OUTSIDE)
+    expect([address, s.refused(ACCESS, args.with(1, address))]).toEqual([
+      address,
+      { answer: failureOf(ACCESS, FAULT), changes: [] },
+    ])
 })
 inRust("a directory with something in it stays", () => {
   const s = new Records(IMPORTS)
@@ -209,9 +221,10 @@ inRust(
 )
 inRust("a path that is too long is refused, and no more of it is read than of the longest", () => {
   const LONG = 0x10000
-  for (const { name, given } of NAMES) {
+  const calls = NAMES.map(({ name, given }) => ({ name, given: (s: Records) => given(s).args }))
+  for (const { name, given } of calls.concat({ name: ACCESS, given: asksForPasswd })) {
     const s = new Records(IMPORTS, false)
-    const { args } = given(s)
+    const args = given(s)
     const at = 0x8000
     s.args.bytes.fill(0x61, at, at + LONG)
     const places = args.flatMap((value, i) => (s.paths.has(Number(value)) ? [i] : []))
@@ -228,41 +241,84 @@ inRust("a path that is too long is refused, and no more of it is read than of th
     }
   }
 })
-const LONG_NAME = "n".repeat(200)
-/** Opens a file that isn't there yet. The names that are new, in the working directory and in the root, say where it is then. */
+/** The last byte is another one, so a name that has lost its end is a different name. */
+const LONG_NAME = `${"n".repeat(199)}z`
+const [OPEN, STAT] = [`${FS}.path_open_mode`, `${FS}.path_filestat_ext`]
+const OPENS_NEW = { open: 0, stat: 0, ino: true, again: 0 }
+/**
+ * Opens a file that isn't there yet, looks at it and opens it again, each time with a fresh copy of its path. The names that are new,
+ * in the working directory and in the root, say where it is then.
+ */
 function opensNew(changes: boolean, path: string): unknown {
   const s = new Records(IMPORTS, changes)
-  const out = s.room("descriptor")
-  const rights = BigInt(RIGHT_READ)
-  const args = [AT_CWD, FOLLOW, ...s.path(path), Open.CREAT, rights, 0n, 0, 0o644, out]
   const { root } = s.world
-  const before = root.names("/").length
-  const { answer } = s.reads.look(`${FS}.path_open_mode`, args)
-  const added = s.changedNames().map((name) => name.length - 1)
-  return { answer, added, inRoot: root.names("/").length - before, faults: s.faults() }
+  const inRoot = (): readonly string[] => root.names("/").map(({ name }) => name)
+  const before = new Set(inRoot())
+  const [out, facts] = [s.room("descriptor"), s.room("facts", STAT_BYTES)]
+  const open = (name: string): number => {
+    const rights = BigInt(RIGHT_READ)
+    const args = [AT_CWD, FOLLOW, ...s.path(path, name), Open.CREAT, rights, 0n, 0, 0o644, out]
+    return seenOnce(s, OPEN, args)
+  }
+  const added = (): unknown => ({
+    here: s.changedNames(),
+    inRoot: inRoot().filter((name) => !before.has(name)),
+  })
+  const first = open("path")
+  const made = s.fileOf(s.word(out))
+  const names = added()
+  const stat = seenOnce(s, STAT, [
+    AT_CWD,
+    FOLLOW,
+    ...s.path(path, "second path"),
+    facts,
+    STAT_BYTES,
+  ])
+  const ino = s.long(facts + 8) === BigInt(made)
+  const again = open("third path")
+  const isSame = s.fileOf(s.word(out)) === made
+  const calls = { open: first, stat, ino, again }
+  return { calls, names, later: added(), isSame, faults: s.faults() }
 }
-const MADE = { answer: 0, added: [LONG_NAME.length], inRoot: 0, faults: [] }
-inRust("an open makes the file that a long path names", () => {
-  for (const changes of [false, true])
-    for (const path of [`/open/${LONG_NAME}`, LONG_NAME])
-      expect([changes, path, opensNew(changes, path)]).toEqual([changes, path, MADE])
+/** So much of a path goes into registers. Of a longer one the kernel reads that a second time, with the rest. */
+const IN_REGISTERS = 64
+/** The call reads all of its path, and nothing twice but what is in registers of a long one. */
+function seenOnce(s: Records, name: string, args: Args): number {
+  const [, , at, bytes] = args.map(Number) as [number, number, number, number]
+  const { answer, unread, repeated } = s.reads.look(name, args)
+  const inBoth = bytes > IN_REGISTERS ? IN_REGISTERS : 0
+  const wrong = repeated.filter((one) => one.times > 2 || one.at < at || one.at >= at + inBoth)
+  expect([name, unread, wrong]).toEqual([name, [], []])
+  return answer
+}
+const madeAs = (here: readonly string[], inRoot: readonly string[] = []): unknown => ({
+  calls: OPENS_NEW,
+  names: { here: here.map((name) => `+${name}`), inRoot },
+  later: { here: here.map((name) => `+${name}`), inRoot },
+  isSame: true,
+  faults: [],
 })
+inRust(
+  "an open makes the file that a path names, and a stat and another open find that one",
+  () => {
+    for (const changes of [false, true])
+      for (const name of ["new-file", LONG_NAME])
+        for (const path of [`/open/${name}`, name])
+          expect([changes, path, opensNew(changes, path)]).toEqual([changes, path, madeAs([name])])
+  },
+)
 /** What a second thread makes a slash of. */
 const NO_SLASH = String.fromCharCode(0xd0)
 const RELATIVE = NO_SLASH + LONG_NAME.slice(1)
 inRust("the same for one that begins with a byte of which a slash can become", () => {
-  expect(opensNew(false, RELATIVE)).toEqual(MADE)
+  expect(opensNew(false, RELATIVE)).toEqual(madeAs([RELATIVE]))
 })
 /**
  * The kernel takes the text of such a path from the first read, and whether it begins at the root from a second one. So the file is in
- * the root now. This passes once the path is read once, and is a case like the others then.
+ * the root now. Once the path is read once, this is a case like the others.
  */
-test.failing("the same while what it has read changes", () => {
-  expect(isInRust()).toBe(true)
-  const made = opensNew(true, RELATIVE)
-  // Any other mistake is a new one, and then this doesn't fail as it has to.
-  if (!Bun.deepEquals(made, { ...MADE, added: [], inRoot: 1 })) return
-  expect(made).toEqual(MADE)
+inRust("while such a path changes, the file is made in the root", () => {
+  expect(opensNew(true, RELATIVE)).toEqual(madeAs([], [RELATIVE]))
 })
 
 // Records
@@ -303,6 +359,18 @@ inRust("times that are none change nothing", () => {
       ])
   }
 })
+inRust(
+  "a sleep whose time is outside the memory is refused, also without a place for the rest",
+  () => {
+    const s = new Records(IMPORTS, false)
+    const [name, NO_REST] = [`${PROC}.clock_nanosleep`, 0]
+    for (const address of OUTSIDE)
+      expect([address, s.refused(name, [Clock.MONOTONIC, 0, address, NO_REST])]).toEqual([
+        address,
+        { answer: -FAULT, changes: [] },
+      ])
+  },
+)
 inRust("a length that is none, or too long for an address, is refused", () => {
   const s = new Records(IMPORTS, false)
   const fd = s.socket(Domain.INET4, SocketType.STREAM)

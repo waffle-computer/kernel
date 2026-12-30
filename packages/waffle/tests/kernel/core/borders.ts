@@ -173,14 +173,26 @@ function cutShort(times: number, work: () => void): () => void {
     throw new RangeError("the stack is full")
   }
 }
-function isCutShort(work: () => unknown): boolean {
+/** The same once, and with a name that tells which one it was: `cuts` has it then, and the error too. */
+function cutOnce(cuts: string[], name: string, work: () => void): () => void {
+  return () => {
+    if (cuts.includes(name)) return work()
+    cuts.push(name)
+    throw new RangeError(name)
+  }
+}
+/** What `work` throws when the stack has no room for it. */
+function cutIn(work: () => unknown): string | undefined {
   try {
     work()
-    return false
+    return undefined
   } catch (error) {
     if (!(error instanceof RangeError)) throw error
-    return true
+    return error.message
   }
+}
+function isCutShort(work: () => unknown): boolean {
+  return cutIn(work) !== undefined
 }
 /** More than any case here has. A call that goes on waiting would never end. */
 const MOST_WAITS = 10
@@ -762,12 +774,15 @@ const cases: Readonly<Record<string, Case>> = {
       if (waits() === 1) rival.drop()
     })
     // The wait has the lock by then. Its call is cleaned up, and that is cut short too.
-    mutex.drop = cutShort(1, mutex.drop.bind(mutex))
-    core.abandon = cutShort(1, core.abandon.bind(core))
-    f.isTrue(
-      "the signal was sent",
-      isCutShort(() => signals.kill(pid, Signal.INT)),
+    const cuts: string[] = []
+    mutex.drop = cutOnce(cuts, "the end of the wait", mutex.drop.bind(mutex))
+    core.abandon = cutOnce(cuts, "what cleans up", core.abandon.bind(core))
+    f.equal(
+      "what the signal was cut short by",
+      cutIn(() => signals.kill(pid, Signal.INT)),
+      "what cleans up",
     )
+    f.equal("all that was cut short", cuts.join(", "), "the end of the wait, what cleans up")
     f.equal("waits for the lock", waits(), 1)
     f.isTrue("the lock was given back", mutex.held())
     f.equal("the signal waits already", kernel.deliverable(slot), false)

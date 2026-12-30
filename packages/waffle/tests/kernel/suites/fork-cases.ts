@@ -162,16 +162,26 @@ async function sound(forks: ForkPage): Promise<readonly [boolean, string]> {
   const wrong = await forks.page.call<readonly string[]>("pageAudit")
   return [wrong.length === 0, wrong.join("\n")]
 }
-/** The second file takes for ever. `open` lets it come. */
-function hold(forks: ForkPage): { readonly isAsked: Promise<void>; readonly open: () => void } {
+/** The second file is asked for and doesn't come. */
+interface Held {
+  /** Whoever has asked for the file waits in its fork from then on, until `open` lets the file come. */
+  readonly isAsked: Promise<true>
+  readonly open: () => void
+}
+/** The second file takes as long as `work`, also when that throws. */
+async function whileHeld<T>(forks: ForkPage, work: (held: Held) => Promise<T>): Promise<T> {
   const { promise: isOpen, resolve: open } = Promise.withResolvers<void>()
-  const { promise: isAsked, resolve: ask } = Promise.withResolvers<void>()
+  const { promise: isAsked, resolve: ask } = Promise.withResolvers<true>()
   forks.answers.rest = async (file) => {
-    ask()
+    ask(true)
     await isOpen
     return file
   }
-  return { isAsked, open }
+  try {
+    return await work({ isAsked, open })
+  } finally {
+    open()
+  }
 }
 /** It writes its number down before the fork that waits. */
 const waits = (program: Program): string =>
@@ -183,19 +193,22 @@ async function next(forks: ForkPage, program: Program): Promise<readonly [boolea
 }
 function signalled(program: Program, name: "TERM" | "KILL", isLate: boolean): ForkCase["work"] {
   const status = name === "TERM" ? Killed.Term : Killed.Kill
-  return async (forks) => {
-    await forks.begin(onlySecond(program), { isLate })
-    const { isAsked, open } = hold(forks)
+  // The C library holds signals back while it forks, as musl does, and `bash` blocks this one even before. So it ends
+  // once the file is there.
+  const needsFile = (isLate || program === Program.Bash) && name === "TERM"
+  const signal = async (forks: ForkPage, { isAsked, open }: Held) => {
     const running = forks.sh(`${waits(program)} wait $!; echo status $?`, OTHER[program])
     // A shell that ends without asking is wrong too, and nobody has to wait for it.
     await Promise.race([isAsked, running])
     await forks.sh(`read pid <pid; kill -${name} $pid`, OTHER[program])
-    // The C library holds signals back while it forks, as musl does, and `bash` blocks this one even before. So it ends
-    // once the file is there.
-    if ((isLate || program === Program.Bash) && name === "TERM") open()
+    if (needsFile) open()
     const { out } = await running
     const { rest, tool } = forks.asked
-    open()
+    return { out, rest, tool }
+  }
+  return async (forks) => {
+    await forks.begin(onlySecond(program), { isLate })
+    const { out, rest, tool } = await whileHeld(forks, (held) => signal(forks, held))
     return wrongs({
       output: [out === `status ${status}\n`, out],
       asked: [rest === 1 && tool === 0, { rest, tool }],
@@ -204,32 +217,55 @@ function signalled(program: Program, name: "TERM" | "KILL", isLate: boolean): Fo
     })
   }
 }
-/** The last of three Workers starts the shell, so that this one goes on when the one ends that the other shell waits in. */
-const [WAITS_IN, STARTS_IN] = [1, 2]
-const pidOf = async (page: KernelPage): Promise<number> =>
-  Number((await page.call<Ended>("on", STARTS_IN, "sh", "cat pid", {})).out)
+/** The last of these starts the shell and hears how it ends, so it has to go on when another one ends. */
+const [WORKERS, STARTS_IN] = [4, 3]
+/** Where the two shells are, once the one in the background waits for its file. */
+interface Places {
+  readonly waiting: number
+  readonly other: number
+}
+/** Undefined when one of the shells isn't there any more. */
+async function placesOf(page: KernelPage): Promise<Places | undefined> {
+  const script = "read pid <pid; read other <other; kill -0 $pid $other && echo $pid $other"
+  const { out, status } = await page.call<Ended>("on", STARTS_IN, "sh", script, {})
+  const [pid, other] = out.trim().split(" ").map(Number)
+  if (status !== 0 || !pid || !other) return undefined
+  const workerOf = (process: number): Promise<number> => page.call("workerOf", process)
+  return { waiting: await workerOf(pid), other: await workerOf(other) }
+}
+/** Ends the Worker in which a shell waits for its file. Answers what the other shell has said about that, or what is wrong before. */
+async function endWaiting(
+  { page }: ForkPage,
+  { isAsked }: Held,
+  script: string,
+  isMarked: boolean,
+): Promise<Ended | string> {
+  const running = page.call<Ended>("on", STARTS_IN, "sh", script, {})
+  const first = await Promise.race([isAsked, running])
+  if (first !== true) return `it never asks for the second file: ${JSON.stringify(first)}`
+  const places = await placesOf(page)
+  if (!places) return "the shell that waits for the second file is gone"
+  const { waiting, other } = places
+  // Without its Worker nobody could say what comes of this.
+  if (waiting === STARTS_IN || waiting === other)
+    return `it waits beside others: ${JSON.stringify(places)}`
+  await page.call("kill", waiting, isMarked)
+  return running
+}
 function ended(program: Program, isMarked: boolean, isLate: boolean): ForkCase["work"] {
   return async (forks) => {
-    const { page } = forks
-    const busy = { workers: 3, warm: 3, host: { spread: "busy" }, isLate }
+    const busy = { workers: WORKERS, warm: WORKERS, host: { spread: "busy" }, isLate }
     await forks.begin(onlySecond(program), busy)
-    const { isAsked, open } = hold(forks)
     // So that the other Workers know the program, and the shell in the background goes to one of them.
     const many = `for i in 1 2 3 4 5 6; do ${program} -c 'sleep 0.1; :' & done; wait`
-    await forks.sh(many, OTHER[program])
-    const script = `${waits(program)} wait $!; echo ended with $?; ${program} -c '(echo b); :'`
-    // Whoever starts a command gives it to the first idle Worker. So this shell is in Worker 0, and the one that it starts in Worker 1.
-    const running = page.call<Ended>("on", STARTS_IN, "sh", script, {})
-    // A shell that ends without asking is wrong too, and nobody has to wait for it.
-    await Promise.race([isAsked, running])
-    await Bun.sleep(100)
-    const waiting = await page.call<number>("workerOf", await pidOf(page))
-    if (waiting === WAITS_IN) await page.call("kill", waiting, isMarked)
-    else open()
-    const { out, status } = await running
-    open()
+    const script = `echo $$ >other; ${waits(program)} wait $!; echo ended with $?; ${program} -c '(echo b); :'`
+    const said = await whileHeld(forks, async (held) => {
+      await forks.sh(many, OTHER[program])
+      return endWaiting(forks, held, script, isMarked)
+    })
+    if (typeof said === "string") return said
+    const { out, status } = said
     return wrongs({
-      "the Worker that ended": [waiting === WAITS_IN, waiting],
       output: [out === `ended with ${Killed.Kill}\nb\n` && status === 0, { out, status }],
       "the next one": await next(forks, program),
       tables: await sound(forks),

@@ -1787,10 +1787,19 @@ jobs:
         run: |
           LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps \
             ./tests/kernel/abi/emptied-file.test.ts ./tests/kernel/compare/written.test.ts ./tests/kernel/core/recorded-steps.test.ts \
+            ./tests/kernel/page/image-renewal.test.ts \
             ./tests/kernel/page/lock-recovery.test.ts ./tests/kernel/page/retired-lock.test.ts \
             ./tests/kernel/page/selected-owner.test.ts ./tests/kernel/page/table-owner.test.ts \
             ./tests/kernel/page/api/node/folder/retries.test.ts ./tests/kernel/page/api/node/folder/stopped.test.ts \
             ./tests/store/memory-stops.test.ts --parallel=4
+      # Only this job has both builds. Here the Worker that ends has the checked one, and everybody else the plain one that apps get.
+      - name: Recover with the plain core what a Worker with the checked one leaves
+        if: matrix.half == 'programs'
+        working-directory: packages/waffle
+        run: |
+          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/page/image-renewal.test.ts \
+            ./tests/kernel/page/lock-recovery.test.ts ./tests/kernel/worker/interrupted-open.test.ts \
+            ./tests/kernel/worker/interrupted-terminal.test.ts
       # The one suite for browsers that needs a build with steps. It comes after all others: some tests start each browser that is there.
       - name: Resolve the Playwright browser cache key
         id: playwright-cache
