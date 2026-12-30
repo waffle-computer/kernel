@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
+import { workerBuffers } from "../shared-memory/delivery/worker.ts"
 import { admissionBy } from "./admission/office.ts"
 import { coreFrom, type Files, type Kernel } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
@@ -101,6 +102,8 @@ export const receive = async ({ data }: MessageEvent<ToWorker>) => {
     host.open()
     return
   }
+  if ("home" in data || "forgetPart" in data || "answeredPart" in data)
+    return host.core && workerBuffers(host.core).receive(data)
   if ("id" in data) return serve(data.id, ops[data.op as keyof typeof ops], data.args)
   if ("graphics" in data) return page.hear(data)
   if ("forkFile" in data) return takeForkFile(data)
