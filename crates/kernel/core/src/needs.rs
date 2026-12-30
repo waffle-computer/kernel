@@ -36,6 +36,12 @@ pub enum Need {
 const SAVE: i32 = i32::MIN;
 const PREVIOUS: i32 = SAVE + 1;
 impl Need {
+    /// Only a request for space or a save can be satisfied by freeing a closed file.
+    #[inline(always)]
+    pub fn is_for_room(area: &Area) -> bool {
+        matches!(area.need_first().get(), store::LOAD_ROOM | SAVE)
+    }
+
     /// Notes it, and says so.
     #[inline(always)]
     pub fn note(self, area: &Area) -> Refusal {
