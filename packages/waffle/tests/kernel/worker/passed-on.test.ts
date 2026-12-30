@@ -207,15 +207,19 @@ testReleased("a program that runs again has the globals of one that never ran", 
   const row = { id: "bash", path: "/usr/bin/bash", aliases: [] }
   const host = await bootWith([row], () => source, undefined, { checked: true })
   const script = "f() { echo $1 $(echo b); }; f a"
-  for (let time = 0; time < 2; time++)
-    expect(await sh(host, script, { argv: [row.path, "-c", script] })).toMatchObject({
-      out: "a b\n",
-      status: 0,
-    })
-  const { checked, reused, wrong } = host.slots.counts
-  expect(wrong).toEqual([])
-  expect(checked).toBeGreaterThan(0)
-  expect(reused).toBeGreaterThan(0)
+  try {
+    for (let time = 0; time < 2; time++)
+      expect(await sh(host, script, { argv: [row.path, "-c", script] })).toMatchObject({
+        out: "a b\n",
+        status: 0,
+      })
+    const { checked, reused, wrong } = host.slots.counts
+    expect(wrong).toEqual([])
+    expect(checked).toBeGreaterThan(0)
+    expect(reused).toBeGreaterThan(0)
+  } finally {
+    host.stop()
+  }
 })
 
 /** What the memories of seven programs that have ended take is all that there is. */

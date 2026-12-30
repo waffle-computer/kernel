@@ -66,10 +66,14 @@ export async function bashFunctions(folder: string): Promise<BashFunctions> {
     if (status !== 0) throw new Error(`${script} ended with ${status}: ${err}`)
     return new Set(noted.functions)
   }
-  const below = await functionsOf("(echo a); :")
-  const substitution = await functionsOf("x=$(echo a); :")
-  const forSubstitution = usual.find((one) => substitution.has(one) && !below.has(one))
-  if (below.size === 0 || forSubstitution === undefined)
-    throw new Error(`${path}: both ways to fork need the same functions`)
-  return { usual, forSubstitution }
+  try {
+    const below = await functionsOf("(echo a); :")
+    const substitution = await functionsOf("x=$(echo a); :")
+    const forSubstitution = usual.find((one) => substitution.has(one) && !below.has(one))
+    if (below.size === 0 || forSubstitution === undefined)
+      throw new Error(`${path}: both ways to fork need the same functions`)
+    return { usual, forSubstitution }
+  } finally {
+    host.stop()
+  }
 }

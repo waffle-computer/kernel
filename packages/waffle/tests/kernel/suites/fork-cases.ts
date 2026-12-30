@@ -257,7 +257,7 @@ const SELDOM = "seldom 46 200\n"
 /** Long after the test is over. */
 const KEPT: ResponseInit = { headers: { "cache-control": "max-age=600" } }
 const beginWays = (forks: ForkPage, isNamed = true): Promise<void> =>
-  forks.begin({ dash: Files.Whole }, { isNamed })
+  forks.begin({}, { isNamed })
 
 /** The server hasn't got the right file yet, nor the tool. A cache keeps its answer, and then the server has both. */
 function kept(answer: Answer, isNewPage: boolean): ForkCase["work"] {

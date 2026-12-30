@@ -258,7 +258,7 @@ testReleased(
     for (const name of ["bash.wasm", "git.wasm"]) {
       const source = undone(await readFile(`${RELEASE}/${name}`))
       const known = tryPrepare(source, false)
-      if (typeof known === "string") continue
+      if (typeof known === "string") throw new Error(`${name}: ${known}`)
       const strict = tryPrepare(withChecks(source), true)
       if (typeof strict === "string") throw new Error(`${name}: ${strict}`)
       expect([name, WebAssembly.validate(strict)]).toEqual([name, true])
