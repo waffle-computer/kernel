@@ -241,7 +241,7 @@ function waysOf(writes: readonly Write[]): readonly Arrives[] {
   return ways
 }
 /** Every choice of one way for each of these flushes. */
-const cutsOf = (flushes: readonly (readonly Write[])[]): readonly (readonly Arrives[])[] =>
+const choicesOf = (flushes: readonly (readonly Write[])[]): readonly (readonly Arrives[])[] =>
   flushes.reduce<readonly (readonly Arrives[])[]>(
     (cuts, writes) => cuts.flatMap((cut) => waysOf(writes).map((way) => cut.concat(way))),
     [[]],
@@ -254,7 +254,7 @@ test("a volume opens after every power cut that undoes some of the last flushes,
     const unsure = Math.max(0, flushes - APART)
     const sure = flushOf.filter((step) => step > 0 && step < unsure).length
     const wanted = Array.from({ length: sure }, (_, i) => i + 1)
-    for (const cut of cutsOf(file.steps.slice(unsure, flushes))) {
+    for (const cut of choicesOf(file.steps.slice(unsure, flushes))) {
       const left = file.after((step, write) => step < unsure || !!cut[step - unsure]?.(write))
       // The same tables each time: a Wasm memory for each of so many mounts takes longer than all the rest.
       expect(lookAll(reopen(readVolume(left)).store, sure)).toEqual(wanted)
