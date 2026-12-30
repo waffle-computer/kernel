@@ -274,6 +274,7 @@ export class Guest {
       if (this.words[at + MemoryPart.Kind] !== MemoryObjectKind.Part) continue
       const state = this.words[at + MemoryPart.State]
       if (state === State.Leaving || this.words[at + MemoryPart.Maps] !== 0) continue
+      if (Atomics.load(this.words, at + MemoryPart.Busy) !== FREE) continue
       if (state === State.Ready || state === State.Full)
         this.withBusy(part, () => this.retire(part))
       else this.retire(part)

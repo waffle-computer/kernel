@@ -86,17 +86,19 @@ function seals(): void {
 
 function duplicate(): void {
   const g = new Guest()
+  const attempts: number[] = []
   g.beforeFill = () => {
-    assert.equal(g.seal(SEAL_WRITE), -Errno.BUSY)
-    assert.equal(g.request(), Errno.AGAIN)
+    attempts.push(g.seal(SEAL_WRITE), g.request())
     return 0
   }
   assert.equal(g.request(readOnly), 0)
+  assert.deepEqual(attempts, [-Errno.BUSY, Errno.AGAIN])
   const first = g.first
   assert.ok(first > 0)
   assert.equal(g.request(), 0)
   assert.deepEqual(Array.from(g.output), [PAGE, 0, BASE, 0, 0])
   assert.equal(g.request(fresh), 0)
+  assert.deepEqual(attempts, [-Errno.BUSY, Errno.AGAIN, -Errno.BUSY, Errno.AGAIN])
   assert.equal(g.first, first)
   assert.equal(g.words[mapAt(first) + MemoryMap.Count], 2)
   g.release(BASE)
