@@ -37,6 +37,7 @@ import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { STATFS_BYTES } from "../../../kernel/abi/room.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
 import {
+  BLOCK_BYTES,
   FD_CLOEXEC,
   Kept,
   Access,
@@ -72,7 +73,13 @@ import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { pageFiles } from "../../../kernel/page/page-files.ts"
 import { LockErrno, LockKind, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
-import { FileType, newStat, OpenFlag, type Stat } from "../../../kernel/tables/files.ts"
+import {
+  Errno as StoreErrno,
+  FileType,
+  newStat,
+  OpenFlag,
+  type Stat,
+} from "../../../kernel/tables/files.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { type Answer, Ended, Program } from "../compare/program.ts"
@@ -1082,6 +1089,17 @@ class OwnVolumes {
     return this.own.rust.mounts.unmount({ patient: async (work) => work() }, row)
   }
 }
+/** Writes into the page's empty pipe until it has to wait, and answers how many bytes went in. */
+function fillUp(page: Page): number {
+  let full = 0
+  while (full <= BLOCK_BYTES) {
+    const count = page.write(WRITE, PIPE_BUF, OLD)
+    if (count === BLOCK) return full
+    if (count !== PIPE_BUF) throw new Error(`a write into a pipe with room: ${count}`)
+    full += count
+  }
+  throw new Error(`the pipe has more than its room: ${full}`)
+}
 /** All bytes that the first descriptor of the page still has. */
 function restOf(page: Page): Uint8Array {
   const pieces: Uint8Array[] = []
@@ -1377,7 +1395,7 @@ const cases: Readonly<Record<string, Case>> = {
     const volumes = new OwnVolumes(h.world)
     f.equal("mount", await volumes.mount(path), -Errno.ACCES)
     f.isTrue("mount by name", (await volumes.mount(PLACE)) > 0)
-    f.equal("unmount", await volumes.unmount(path), -Errno.XDEV)
+    f.equal("unmount", await volumes.unmount(path), -StoreErrno.XDEV)
     f.equal("unmount by name", await volumes.unmount(PLACE), 0)
     f.isWhole(h)
   },
@@ -1751,8 +1769,7 @@ const cases: Readonly<Record<string, Case>> = {
     }
     const page = pageOf(h.world, pageProcess(h.world), takeBetween)
     page.pipe()
-    let full = 0
-    for (let count = 0; count !== BLOCK; count = page.write(WRITE, PIPE_BUF, OLD)) full += count
+    const full = fillUp(page)
     f.equal("a read", page.read(READ, PIPE_BUF), PIPE_BUF)
     before = words[PIPE_BASE + Pipe.Head]!
     f.equal("the write", page.write(WRITE, 2 * PIPE_BUF, NEW), PIPE_BUF)
@@ -1775,8 +1792,7 @@ const cases: Readonly<Record<string, Case>> = {
     }
     const page = pageOf(h.world, pageProcess(h.world), closeBetween)
     page.pipe()
-    let full = 0
-    for (let count = 0; count !== BLOCK; count = page.write(WRITE, PIPE_BUF, OLD)) full += count
+    const full = fillUp(page)
     f.equal("a read", page.read(READ, PIPE_BUF), PIPE_BUF)
     before = words[PIPE_BASE + Pipe.Head]!
     f.equal("the write", page.write(WRITE, 2 * PIPE_BUF, NEW), PIPE_BUF)
