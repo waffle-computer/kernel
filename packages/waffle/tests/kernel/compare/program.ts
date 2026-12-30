@@ -2,7 +2,6 @@
 import { HostSignals } from "../host-signals.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { forkProcess, setProcessWord, endProcess, ProcessCalls } from "../processes.ts"
-import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
@@ -10,7 +9,7 @@ import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { correctBlocks } from "../blocks.ts"
 import type { ChildStart } from "../../../kernel/tables/process.ts"
 import { P } from "../../../kernel/tables/layout.ts"
-import type { RustCore } from "../core.ts"
+import { RustCore } from "../core.ts"
 import { jumpOut, StillWaits } from "../still-waits.ts"
 import { OTHER } from "../workers.ts"
 import type { World } from "../world.ts"
@@ -349,13 +348,15 @@ export class Program<In extends InWorld = World> {
     const stop = (): never => {
       throw new StillWaits(place.seat)
     }
-    const placement = parkPlacement(calls as Calls<Task>, whileWaiting ?? stop)
+    const placement = parkPlacement(calls, whileWaiting ?? stop)
+    const { core } = kernel
+    if (core && !(core instanceof RustCore)) throw new Error("missing program bridge")
     const place: Place = makePlace(
       // Only a program that has this one has threads, and its calls hold the files that they use.
       { wanted: [{ module, name }].concat(this.isShared || threaded ? THREADS : []) },
       calls,
       placement,
-      kernel.core as RustCore | undefined,
+      core,
       this.memory,
     )
     place.guest.bind(this.memory)
