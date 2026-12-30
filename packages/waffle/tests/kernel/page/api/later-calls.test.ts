@@ -8,6 +8,7 @@ import {
   type ProgramLoadState,
   type ProgramPackage,
   ProgramRollbackError,
+  type ProgramsOptions,
 } from "../../../../kernel/page/types/programs.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { exited, NONE } from "../../../../kernel/tables/layout.ts"
@@ -15,6 +16,7 @@ import { endProcess } from "../../processes.ts"
 import { workerOn } from "../beside.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
 import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled, source } from "./later-page.ts"
+import { NotedClocks } from "../played.ts"
 import { chooseForFile } from "../../scene.ts"
 
 await chooseForFile(afterAll)
@@ -151,6 +153,49 @@ test("the end doesn't wait for good for code that never comes, and calls that wa
   await end()
   expect(await installing).toMatchObject({ message: "Runtime is disposed" })
   expect(await reading).toMatchObject({ errno: Errno.ECANCELED })
+})
+type Begun = ReturnType<typeof begin>
+/** What asks for that code before the system is there. */
+const ASKING: readonly (readonly [string, ProgramsOptions, (begun: Begun) => unknown])[] = [
+  ["loaded with the start", { preload: [one("tool")] }, () => {}],
+  ["there from the start on", { onDemand: [one("tool")] }, () => {}],
+  [
+    "registered",
+    {},
+    ({ catalog }) => catalog.registerProgram("/bin/tool", { source, preload: true }),
+  ],
+]
+test.each(ASKING)(
+  "a runtime that ends in its start, with a program that is %s, leaves no clock of the import behind",
+  async (_, programs, ask) => {
+    const { promise, resolve } = Promise.withResolvers<LaterCode>()
+    const clocks = new NotedClocks()
+    const begun = begin(() => promise, programs, { isStuck: true })
+    ask(begun)
+    const { made } = clocks
+    await begun.end()
+    const { left } = clocks
+    clocks.end()
+    resolve(code)
+    expect(begun.download).toHaveBeenCalledTimes(1)
+    expect(made).toBe(1)
+    expect(left).toBe(0)
+  },
+)
+test("neither does one whose last call has waited for that code for as long as it may", async () => {
+  const { promise, resolve } = Promise.withResolvers<LaterCode>()
+  const clocks = new NotedClocks()
+  const filesystem = { shutdownTimeoutMs: 50 }
+  const { page, files, end } = begin(() => promise, {}, { filesystem })
+  const writing = failureOf(files.writeFile("/tmp/a", "a"))
+  await page.started
+  await end()
+  const { made, left } = clocks
+  clocks.end()
+  expect(await writing).toMatchObject({ errno: Errno.ECANCELED })
+  resolve(code)
+  expect(made).toBe(1)
+  expect(left).toBe(0)
 })
 test("a server that never sends it ends the call, and says who has asked", async () => {
   const { files } = begin(() => new Promise(() => {}), {}, { limitMs: 40 })
