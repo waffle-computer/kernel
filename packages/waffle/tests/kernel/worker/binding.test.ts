@@ -21,6 +21,7 @@ import { WasmWaitImport } from "../../../memory/wasm-format.ts"
 import { build, I64 } from "./module.ts"
 import { ownCore } from "../apps/own-core.ts"
 import { isInRust } from "../core/files.ts"
+import { noteBroken } from "../page/broken-note.ts"
 import { memoryFor, pageCore } from "../page/api/memory.ts"
 
 const inRust = test.skipIf(!isInRust())
@@ -65,6 +66,16 @@ for (const number of [NUMBER, LANES]) {
     },
   )
 }
+
+inRust("a Worker that found broken tables leaves terminal notes alone on unlock", () => {
+  const { kernel } = scene().join(BIRTH)!
+  kernel.take()
+  kernel.words[G.Notes] = 1
+  noteBroken(kernel)
+  expect(() => kernel.awaitLock()).toThrow(Condemned)
+  expect(kernel.mutex.holder).toBe(0)
+  expect(kernel.words[G.Notes]).toBe(1)
+})
 
 inRust("the page area is never cleared by a Worker binding", () => {
   const { page, core, at } = scene()
