@@ -1,7 +1,7 @@
 import { basename } from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
-import { MEDIA_ERRNO } from "../browser/media/protocol.js"
+import { MEDIA_ERRNO, MEDIA_LIMITS } from "../browser/media/protocol.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { GpuQualificationLifecycle } from "./gpu-browser-qualification.js"
 
@@ -81,6 +81,11 @@ async function runEngine(
           readonly validLayout: boolean
           readonly nonZeroPixels: number
         }
+        readonly pastLimit: {
+          readonly supported: boolean
+          readonly accepted: number
+          readonly delivered: number
+        }
       }
       readonly stripResult: {
         readonly stripResult: {
@@ -108,6 +113,16 @@ async function runEngine(
         video.nonZeroPixels <= 0
       ) {
         throw new Error(`${engine} video roundtrip failed validation: ${JSON.stringify(video)}`)
+      }
+      const pastLimit = result.mainResult.pastLimit
+      if (
+        !pastLimit.supported ||
+        pastLimit.accepted <= MEDIA_LIMITS.maxHeldOutputsUnbounded ||
+        pastLimit.delivered !== pastLimit.accepted
+      ) {
+        throw new Error(
+          `${engine} decoder lost frames past the limit: ${JSON.stringify(pastLimit)}`,
+        )
       }
       const strip = result.stripResult.stripResult
       if (

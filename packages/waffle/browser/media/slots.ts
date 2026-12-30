@@ -110,8 +110,9 @@ function browserQueueSizeOf(slot: MediaCodecSlot): number {
  * Service-side codec slot table enforcing:
  * - codec instance caps (16 per connection / 32 runtime-wide)
  * - pending probe caps (16 per connection / 32 runtime-wide)
- * - hard `maxHeldOutputs` cap (4 bounded / 8 unbounded) counting EVERY pinned output
- *   (`writing` + `reading` + live unclosed) INCLUDING across `RESET` & reconfigure
+ * - no new input while `maxHeldOutputs` (4 bounded / 8 unbounded) or more outputs are pinned
+ *   (`writing` + `reading` + live unclosed), counted across `RESET` and reconfigure. Input the
+ *   decoder already took still delivers every output, so the pinned count can pass the limit.
  * - continuous `maxInFlight` admission governed live by `decodeQueueSize`/`encodeQueueSize`
  * - fresh codec instance per `CODEC_CONFIGURE` with `codecEpoch` tagging
  */
@@ -309,20 +310,16 @@ export class MediaSlotTable {
   }
 
   /**
-   * Admits one newly emitted decoded `VideoFrame` or `AudioData`.
-   * If `heldOutputs >= maxHeldOutputs`, immediately closes the output and returns `undefined`.
+   * Pins one newly emitted decoded `VideoFrame` or `AudioData`, also past `maxHeldOutputs`: the
+   * limit only refuses input. Counting input that has no output yet could not replace this. A
+   * decoder that reorders frames may give its next output only after more input, so a program that
+   * keeps a frame until then would wait for ever.
    */
-  admitDecodedOutput(
+  pinDecodedOutput(
     slot: MediaCodecSlot,
     kind: "video" | "audio",
     resource: VideoFrameLike | AudioDataLike,
-    reapReleasedRanges?: (slot: MediaCodecSlot) => void,
-  ): PinnedOutputRecord | undefined {
-    if (reapReleasedRanges) reapReleasedRanges(slot)
-    if (slot.pinnedOutputs.size >= slot.maxHeldOutputs) {
-      safeCloseResource(resource)
-      return undefined
-    }
+  ): PinnedOutputRecord {
     const outputId = slot.nextOutputId++
     const record: PinnedOutputRecord = {
       outputId,

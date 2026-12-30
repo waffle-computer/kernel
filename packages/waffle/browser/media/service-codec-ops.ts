@@ -452,11 +452,7 @@ function handleDecodedVideoFrame(
     faultCodecSlot(ctx, slot, MEDIA_ERRNO.notsup, "Unsupported or null VideoFrame pixel format")
     return
   }
-  const record = ctx.slots.admitDecodedOutput(slot, "video", frame, ctx.reapReleasedRanges)
-  if (!record) {
-    faultCodecSlot(ctx, slot, MEDIA_ERRNO.nospc, "Held output surface limit exceeded")
-    return
-  }
+  const record = ctx.slots.pinDecodedOutput(slot, "video", frame)
   let allocSize = 0
   try {
     allocSize = frame.allocationSize()
@@ -494,11 +490,7 @@ function handleDecodedAudioData(
     faultCodecSlot(ctx, slot, MEDIA_ERRNO.notsup, "Unsupported AudioData sample format")
     return
   }
-  const record = ctx.slots.admitDecodedOutput(slot, "audio", data, ctx.reapReleasedRanges)
-  if (!record) {
-    faultCodecSlot(ctx, slot, MEDIA_ERRNO.nospc, "Held output limit exceeded")
-    return
-  }
+  const record = ctx.slots.pinDecodedOutput(slot, "audio", data)
   ctx.emit({
     opcode: MediaReplyOpcode.OUTPUT_AUDIO_DATA,
     requestId: 0,

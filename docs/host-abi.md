@@ -110,6 +110,12 @@ next `open` first waits for the cancellation to finish, and a signal interrupts 
 | `arena_read(id, handle, dst, len)`               | Claim and copy a download range using a handle from a reply.                                                    |
 | `close(id)`                                      | Close the shared connection.                                                                                    |
 
+A decoder refuses a chunk with `-EAGAIN` while the program holds 8 of its outputs (4 where shared
+memory has a budget, as on iPhone) or while that many chunks wait in the browser's queue. An output
+is held until it is released and its ranges are read. The limit applies to input only: every chunk that was
+accepted still delivers its outputs, so more than 8 can be held for a while, most of all during a
+flush. After `-EAGAIN`, release outputs or wait for replies, then send the same chunk again.
+
 ## WebGPU presentation
 
 Pass the result of `display.createGraphicsSession(onOpen)` as the `graphics` option to
