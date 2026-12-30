@@ -37,6 +37,10 @@ function checkEnvironment(
     "CARGO_ENCODED_RUSTFLAGS",
     "CARGO_BUILD_RUSTFLAGS",
     names.rustflags,
+    // Clang searches these directories before the selected sysroot's headers.
+    "CPATH",
+    "C_INCLUDE_PATH",
+    "CPLUS_INCLUDE_PATH",
   ])
   // cc-rs appends these to the per-target flags, even when a compiler is pinned.
   for (const name of ["CFLAGS", "CXXFLAGS", "ARFLAGS", "RANLIBFLAGS"]) {

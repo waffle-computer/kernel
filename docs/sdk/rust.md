@@ -116,7 +116,10 @@ Host dependencies retain their own C++ runtime.
 Use `HOST_CFLAGS` and `HOST_CXXFLAGS` for flags that apply only to host
 builds. The SDK rejects unqualified and `TARGET_` forms of `CFLAGS`,
 `CXXFLAGS`, `ARFLAGS` and `RANLIBFLAGS` because cc-rs adds those flags to
-the guest build as well.
+the guest build as well. Clear `CPATH`, `C_INCLUDE_PATH` and
+`CPLUS_INCLUDE_PATH` in the shell and Cargo configuration. Clang searches
+those directories before the SDK headers. Add project headers to the
+library that needs them with `cc::Build::include` or `target_include_directories`.
 
 ### Build a native archive before Cargo runs
 

@@ -107,14 +107,16 @@ async function checkMixed(input: Project) {
   }
 }
 
-async function rejectInheritedFlags(input: Project) {
-  const pack = "-fpack-struct=1"
-  for (const key of ["CFLAGS", "CXXFLAGS", "TARGET_CFLAGS", "TARGET_CXXFLAGS"]) {
-    const env = { ...input.env, [key]: pack }
+async function rejectInheritedSettings(input: Project) {
+  const flags = ["CFLAGS", "CXXFLAGS", "TARGET_CFLAGS", "TARGET_CXXFLAGS"]
+  const includes = ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"]
+  for (const key of flags.concat(includes)) {
+    const value = includes.includes(key) ? input.cwd : "-fpack-struct=1"
+    const env = { ...input.env, [key]: value }
     await invoke({ ...input, env }, args, new RegExp(`Remove ${key}`))
     await invoke(
       input,
-      args.concat("--config", `env.${key}="${pack}"`),
+      args.concat("--config", `env.${key}=${JSON.stringify(value)}`),
       new RegExp(`Remove env\\.${key}`),
     )
   }
@@ -137,7 +139,7 @@ test(
         CARGO_TARGET_DIR: join(scratch, privateTarget),
       }
       const input = { cwd, signal, env }
-      await rejectInheritedFlags(input)
+      await rejectInheritedSettings(input)
       await invoke(
         input,
         args.concat("--config", 'env.CXXFLAGS_wasm32_unknown_waffle="-fexceptions"'),

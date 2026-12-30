@@ -1,6 +1,8 @@
 #include <string>
 
 #ifdef __wasm__
+#include <sys/socket.h>
+static_assert(sizeof(struct sockaddr_storage) == 128, "expected Waffle socket headers");
 #if !defined(__wasip1__) || defined(__EXCEPTIONS) || defined(HOST_ONLY)
 #error Wrong guest C++ settings
 #endif
