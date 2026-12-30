@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { basename, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { PAGE_BYTES } from "../../packages/waffle/memory/wasm-pages.ts"
 import { verifyPrivateStack } from "../program-fork-wasm.ts"
 import { THREAD_DEFAULT_MEMORY_PAGES } from "../shared-memory-limits.ts"
@@ -49,11 +49,15 @@ function runtimeRequest(directive: string) {
   return names.some((name) => runtimes.has(basename(name).replace(/^lib(.+)\.a$/, "$1")))
 }
 
+// Pinned Cargo uses <profile>/build/<package>/<unit>/out for both compilation and
+// execution. The script executable always belongs to the host, even for a guest run.
+function packageDirectory(out: string) {
+  return resolve(out, "../..")
+}
+
 function checkScripts(scripts: readonly Script[], hostBuilds: ReadonlySet<string>) {
-  // Cargo puts the script executable and host OUT_DIR under the same profile/build.
-  // A guest execution of that same script gets its own target-specific OUT_DIR.
   for (const script of scripts) {
-    if (hostBuilds.has(resolve(script.out_dir, "../.."))) continue
+    if (hostBuilds.has(packageDirectory(script.out_dir))) continue
     const request = script.linked_libs.find(runtimeRequest)
     if (request)
       throw new Error(
@@ -114,7 +118,7 @@ export async function compile(
     if (message.reason === event.script && message.linked_libs.length) scripts.push(message)
     if (message.reason !== event.artifact) return
     if (message.target.kind.includes("custom-build"))
-      hostBuilds.add(resolve(message.filenames[0], "../.."))
+      hostBuilds.add(packageDirectory(dirname(message.filenames[0])))
     if (message.target.name === "libc" && message.target.kind.includes("lib")) {
       assert.equal(
         message.manifest_path,
