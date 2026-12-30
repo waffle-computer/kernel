@@ -4,6 +4,7 @@
  */
 #include "common.h"
 #include <signal.h>
+#define WAFFLE_SHARED_MAPPINGS
 #include <sys/mman.h>
 
 enum { SIZE = 65536 };

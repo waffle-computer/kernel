@@ -1,5 +1,6 @@
 /* Locks of the C library in memory that several processes have. */
 #define _GNU_SOURCE
+#define WAFFLE_SHARED_MAPPINGS
 #include <pthread.h>
 #include <semaphore.h>
 #include <signal.h>

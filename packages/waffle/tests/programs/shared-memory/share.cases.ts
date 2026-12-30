@@ -2,7 +2,7 @@
 import { type Case, lines } from "../case.ts"
 import { notYet } from "./not-yet.ts"
 
-/** The same scenes with threads and without. Only a program with threads has a memory that others can map. */
+/** Both programs map shared files. Only `share` also runs the atomic sums case. */
 const PROGRAMS = ["share", "share-alone"] as const
 /** Nothing is shared in this one. */
 const PRIVATE = "private"

@@ -1,10 +1,10 @@
 /* One process maps a file with MAP_SHARED: what it writes is in the file, and what is written to the file is there. */
 #define _GNU_SOURCE
+#define WAFFLE_SHARED_MAPPINGS
 #include <pthread.h>
 #include <sys/mman.h>
 
 #include "pieces.h"
-/* `<pthread.h>` is here only so that it gets a memory that others can map. */
 #define BOTH (PROT_READ | PROT_WRITE)
 
 static const char *try_map(size_t length, int prot, int flags, int fd, off_t offset) {
