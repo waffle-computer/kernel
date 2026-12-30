@@ -71,8 +71,19 @@ type ColdPage = ReturnType<typeof coldPage>
 
 /** Counts what the page does in one call, and runs `meanwhile` after each look that found something missing. */
 function watched({ look, question, w }: ColdPage, meanwhile: (looks: number) => void) {
-  const seen = { looks: 0, taken: 0, asked: new Array<string>() }
+  const seen = { looks: 0, taken: 0, asked: new Array<string>(), sleptMs: new Array<number>() }
+  const { calls } = spyOn(globalThis, "setTimeout").mock
+  let isForDisk = false
+  let known = calls.length
+  /** What the page has slept since the last look. After one that found the lock taken, that is up to the lock. */
+  const noteSleep = (): void => {
+    const slept = calls.slice(known).map(([, ms]) => ms ?? 0)
+    if (isForDisk) seen.sleptMs.push(...slept)
+    known = calls.length
+    isForDisk = false
+  }
   const step = (): number => {
+    noteSleep()
     const woken = w[Head.DISK_WAKE]
     seen.looks++
     let result: number
@@ -83,6 +94,7 @@ function watched({ look, question, w }: ColdPage, meanwhile: (looks: number) => 
       throw error
     }
     if (result !== BLOCK) return result
+    isForDisk = true
     const asked = question()
     if (asked === undefined) throw new Error("the page would wait, and has asked for nothing")
     expect(w[Head.DISK_WAKE]).not.toBe(woken)
@@ -91,11 +103,6 @@ function watched({ look, question, w }: ColdPage, meanwhile: (looks: number) => 
     return result
   }
   return { seen, step }
-}
-/** How long the page has slept each time for the disk. A page that waits for the lock names no time. */
-function pauses(): () => readonly number[] {
-  const sleeps = spyOn(globalThis, "setTimeout")
-  return () => sleeps.mock.calls.flatMap(([, ms]) => (ms === undefined ? [] : [ms]))
 }
 /** The file was found, and the disk was asked once for each thing on the way to it. */
 function expectFound({ stat, question, inRust }: ColdPage, asked: readonly string[]): void {
@@ -109,16 +116,15 @@ function expectFound({ stat, question, inRust }: ColdPage, asked: readonly strin
 testInRust("a disk that answers before the page sleeps is asked once for each thing", async () => {
   const page = coldPage()
   const { seen, step } = watched(page, () => expect(page.near.disk.serveLoads()).toBe(true))
-  const slept = pauses()
   expect(await page.files.patient(step)).toBe(0)
   expectFound(page, seen.asked)
   // One look for each answer, and the one that finds the file.
   expect(seen.looks).toBe(seen.asked.length + 1)
-  expect(slept()).toEqual(seen.asked.map(() => SHORTEST_MS))
+  expect(seen.sleptMs).toEqual(seen.asked.map(() => SHORTEST_MS))
   // Now all of it is in memory.
   const again = watched(page, () => {})
   expect(await page.files.patient(again.step)).toBe(0)
-  expect(again.seen).toEqual({ looks: 1, taken: 0, asked: [] })
+  expect(again.seen).toEqual({ looks: 1, taken: 0, asked: [], sleptMs: [] })
 })
 
 testInRust(
@@ -129,12 +135,11 @@ testInRust(
       if (looks < PAUSES_MS.length) return
       expect(page.near.disk.serveLoads()).toBe(true)
     })
-    const slept = pauses()
     expect(await page.files.patient(step)).toBe(0)
     expectFound(page, seen.asked)
     const later = seen.asked.slice(1)
     expect(seen.looks).toBe(PAUSES_MS.length + later.length + 1)
-    expect(slept()).toEqual(Array.from<number>(PAUSES_MS).concat(later.map(() => SHORTEST_MS)))
+    expect(seen.sleptMs).toEqual(Array.from<number>(PAUSES_MS).concat(later.map(() => SHORTEST_MS)))
   },
 )
 
@@ -148,7 +153,6 @@ testInRust(
       expect(near.disk.serveLoads()).toBe(true)
       if (looks === 1) lock.take()
     })
-    const slept = pauses()
     const result = await files.patient(() => {
       try {
         return step()
@@ -162,7 +166,7 @@ testInRust(
     expect(seen.taken).toBe(TRIES)
     expect(seen.looks).toBe(seen.asked.length + TRIES + 1)
     // The tries for the lock are no waits for the disk.
-    expect(slept()).toEqual(seen.asked.map(() => SHORTEST_MS))
+    expect(seen.sleptMs).toEqual(seen.asked.map(() => SHORTEST_MS))
   },
 )
 
