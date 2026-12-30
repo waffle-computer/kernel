@@ -1,21 +1,11 @@
-import { execFileSync } from "node:child_process"
-import { resolve } from "node:path"
 import { StoreNotes, type NotedProgram } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
 import { Guest } from "../../../kernel/abi/guest.ts"
-import { loadExchange } from "../../../kernel/shared-memory/exchange/exchange.ts"
+import { exchangeLoader } from "../../../kernel/shared-memory/exchange/loader.ts"
 import type { Mapping } from "../../../kernel/shared-memory/exchange/thread.ts"
 
-const root = resolve(import.meta.dir, "../../../../..")
-const manifest = "crates/kernel/exchange/Cargo.toml"
-const binary = execFileSync("cargo", ["run", "--locked", "--quiet", "--manifest-path", manifest], {
-  cwd: root,
-})
-export const wasm = new WebAssembly.Module(Uint8Array.from(binary))
-export const bind = await loadExchange(async (file) => {
-  if (file !== "exchange.wasm") throw new Error(file)
-  return wasm
-})
+const load = exchangeLoader()
+export const bind = await load()
 
 export const { piece, batch } = StoreNotes
 export const page = PAGE_BYTES

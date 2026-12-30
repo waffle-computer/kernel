@@ -12,7 +12,12 @@ import {
   waylandSdkBuildInputs,
 } from "./package-inputs.js"
 import { verifyBuilt } from "./built-wasm.ts"
-import { KERNEL, WAFFLIFY, WAFFLIFY_ASSETS } from "./program-tools-package.ts"
+import {
+  KERNEL,
+  PACKAGED_KERNEL_MODULES,
+  WAFFLIFY,
+  WAFFLIFY_ASSETS,
+} from "./program-tools-package.ts"
 import { assertSamePackagePayload } from "../../../scripts/npm-release-archive.ts"
 import { assertPackedStackTrace } from "../scripts/packed-source/stack-trace.ts"
 import { CommandCleanupError, confirmsRetirement, startOwned } from "../scripts/owned-command.ts"
@@ -29,23 +34,28 @@ function record(value: unknown): Record<string, unknown> {
   return value
 }
 
-/** Both Wafflify builds and their checksums ship as built, for the source and the Node output. */
-async function assertWafflifyAssets(packedRoot: string): Promise<void> {
+/** Compare the source and Node copies with the producer's bytes, including after packing rewrites the source. */
+async function assertWasmAssets(packedRoot: string): Promise<void> {
   const { companion, prepare, checksums } = WAFFLIFY_ASSETS
-  for (const asset of [companion, prepare, checksums]) {
-    const source = await readFile(join(packageRoot, "interrupt", asset))
-    for (const directory of ["interrupt", "dist/interrupt"]) {
+  const check = async (folder: string, asset: string) => {
+    const source = await readFile(join(packageRoot, folder, asset))
+    for (const directory of [folder, join("dist", folder)]) {
       const packed = await readFile(join(packedRoot, directory, asset))
       if (!source.equals(packed)) throw new Error(`archive changed ${directory}/${asset} bytes`)
     }
   }
+  for (const asset of [companion, prepare, checksums]) await check(WAFFLIFY.folder, asset)
   verifyBuilt(packedRoot, WAFFLIFY)
-  // Nothing in the archive loads it yet.
-  const cores = [KERNEL.folder, join("dist", KERNEL.folder)].flatMap((directory) =>
-    KERNEL.modules.map((module) => join(directory, module)),
-  )
-  const packed = cores.find((path) => existsSync(join(packedRoot, path)))
-  if (packed) throw new Error(`the archive has ${packed}, which nothing loads`)
+  verifyBuilt(packageRoot, KERNEL)
+  for (const file of PACKAGED_KERNEL_MODULES) await check(KERNEL.folder, file)
+  for (const file of KERNEL.modules) {
+    if (PACKAGED_KERNEL_MODULES.includes(file)) continue
+    for (const folder of [KERNEL.folder, join("dist", KERNEL.folder)]) {
+      const path = join(folder, file)
+      if (existsSync(join(packedRoot, path)))
+        throw new Error(`the archive has ${path}, which nothing loads`)
+    }
+  }
 }
 
 function verifyExportTargets(root: string, entry: Record<string, unknown>): void {
@@ -247,7 +257,7 @@ async function prepareArchive(
     const packedInput = await readFile(join(packedRoot, input))
     if (!sourceInput.equals(packedInput)) throw new Error(`archive changed ${input} bytes`)
   }
-  await assertWafflifyAssets(packedRoot)
+  await assertWasmAssets(packedRoot)
   const metadata = record(JSON.parse(await readFile(join(packedRoot, "package.json"), "utf8")))
   const peers = record(metadata.peerDependencies)
   const peerMeta = record(record(metadata.peerDependenciesMeta).playwright)

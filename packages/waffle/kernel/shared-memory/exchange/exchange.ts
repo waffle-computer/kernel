@@ -1,6 +1,6 @@
 import { StoreNotes, type Exchange, type ExchangeImports } from "./contract.ts"
 import type { Guest } from "../../abi/guest.ts"
-import type { ModuleOf } from "../../core/source.ts"
+import { EXCHANGE_FILE, type ModuleOf } from "../../core/source.ts"
 import {
   ABSENT,
   threadOf,
@@ -12,7 +12,6 @@ import {
 
 const bit = (yes: boolean): 0 | 1 => (yes ? 1 : 0)
 const FILE_NOTE = BigUint64Array.BYTES_PER_ELEMENT
-const EXCHANGE_FILE = "exchange.wasm"
 
 /** Borrowed with Busy held. Only the kernel can increment the part's Brings. */
 export interface HeldPart {
