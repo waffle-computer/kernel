@@ -25,13 +25,13 @@ import {
   Head,
 } from "../../../kernel/tables/store.ts"
 import { Change } from "../../../kernel/tables/watches.ts"
-import { Errno } from "../../../kernel/tables/layout.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, keepInMemory, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { CheckedCore } from "./checked.ts"
+import { CheckedCore, TimedCore } from "./checked.ts"
 import { ColdFile } from "./cold-file.ts"
 import {
   answerAll,
@@ -43,7 +43,7 @@ import {
   runCases,
   whileCopying,
 } from "./findings.ts"
-import { BUFFER, type Piece, Program } from "./program.ts"
+import { BUFFER, type Piece, Program, threadsMemory } from "./program.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
@@ -726,6 +726,57 @@ const cases: Cases = {
     const got = team.contents()
     f.isTrue("the bytes", isSame(got, team.model.bytes))
     f.isWhole(h)
+  },
+  "a long write stops when another thread empties the list and replaces the descriptor"(f) {
+    for (const positioned of [false, true]) {
+      const h = new Hand(false)
+      const { kernel } = h.world
+      const { core } = kernel
+      if (!(core instanceof TimedCore)) throw new Error("missing the clock")
+      const helper = secondThread(h)
+      const writer = new Program(h, 1, threadsMemory())
+      const [reader, pipe] = [0, 1]
+      f.equal("pipe", writer.pipe(), 0)
+      // One byte keeps the pipe on the staged path and makes its contents easy to check.
+      writer.list([BUFFER, 1])
+      f.equal("prime the pipe", writer.write(pipe), 0)
+      f.equal("bytes in the pipe", writer.moved, 1)
+      const fd = h.open(PATH, { flags: Open.CREAT, write: true })
+      const each = 6000
+      const restoreList = (): void => writer.list([BUFFER, each], [BUFFER + each, each])
+      writer.fill(NEW, 2 * each)
+      restoreList()
+      // The bridge has counted the bytes when it first needs the lock. It asks for
+      // the time after copying, while the original file and its pages are still held.
+      const { mutex } = h.other.kernel
+      const { awaitLock } = kernel
+      mutex.take()
+      kernel.awaitLock = () => {
+        kernel.awaitLock = awaitLock
+        mutex.drop()
+        writer.list([BUFFER, 0], [BUFFER, 0])
+      }
+      core.beforeTime = () => {
+        core.beforeTime = undefined
+        f.isTrue("pages borrowed", heldBy(h, WORKER) > 0)
+        f.isTrue("file held", kernel.proc(h.task.slot, P.Uses) !== 0)
+        f.equal("replace the descriptor", h.other.by.dup(helper, pipe, fd, true, false), fd)
+        restoreList()
+      }
+      const errno = positioned ? writer.writeAt(fd, 0) : writer.write(fd)
+      f.isTrue("the list changed after validation", kernel.awaitLock === awaitLock)
+      f.isTrue("the descriptor changed during the write", core.beforeTime === undefined)
+      f.equal("the write", errno, Errno.FAULT)
+      f.equal("no count on failure", writer.moved, undefined)
+      f.equal("pages returned", heldBy(h, WORKER), 0)
+      f.equal("file released", kernel.proc(h.task.slot, P.Uses), 0)
+      f.equal("file size", h.look(PATH).size, 0)
+      writer.list([BUFFER, 2 * each + 1])
+      f.equal("read the pipe", writer.read(reader), 0)
+      f.equal("only the original byte", writer.moved, 1)
+      isInRust(f, h, positioned ? "fd_pwrite" : "fd_write")
+      f.isWhole(h)
+    }
   },
   "another thread makes the list shorter in the middle, and nothing of old pages comes into the file"(
     f,
