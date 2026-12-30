@@ -34,6 +34,18 @@ interface FinishesOpen {
   finish_open(caller: number, closesWithExec: number): bigint
 }
 
+/** The signals that end a wait at once. */
+const WAKING: ReadonlySet<Signal> = new Set([Signal.INT, Signal.KILL])
+
+/** Whether the tables show what a signal to a program that lives has to change. */
+function hasArrived({ kernel }: World, slot: number, number: Signal): boolean {
+  if (number === Signal.KILL) return kernel.proc(slot, P.Kill) === number
+  if (number === Signal.STOP) return kernel.isStopped(slot)
+  if (number === Signal.CONT) return !kernel.isStopped(slot)
+  const waiting = kernel.proc(slot, P.Pending) | kernel.proc(slot, P.Shared)
+  return (waiting & (1 << number)) !== 0
+}
+
 class Side {
   readonly world: World
   readonly program: Program
@@ -44,6 +56,10 @@ class Side {
   last: (() => number | undefined) | undefined
   answer: number | undefined
   hasLeft = false
+  /** How many of its acts took place. */
+  acts = 0
+  /** What it opened the FIFO for, or tried to. */
+  opens: Rights | undefined
   constructor(
     readonly worker: number,
     readonly task: Task,
@@ -62,7 +78,7 @@ class Side {
       throw new Asleep("it sleeps")
     }
     this.program.place.seat.dispatch = () => {
-      this.world.signals.claimSignal(task.slot)
+      if (this.world.signals.claimSignal(task.slot) === 0) throw new Error("no signal to handle")
       return 1
     }
   }
@@ -77,6 +93,7 @@ class Side {
   /** The whole of an `open` can't be made again while it waits, so it goes on with `next`. */
   does(call: () => number | undefined, next = call): number | undefined {
     if (this.hasLeft) return undefined
+    this.acts++
     this.asleep = undefined
     this.last = next
     try {
@@ -92,9 +109,28 @@ class Side {
   }
   ends(): void {
     if (this.hasLeft) return
+    this.acts++
     this.hasLeft = true
     this.asleep = undefined
     this.world.processes.end(this.task.slot, 0)
+  }
+  closes(): void {
+    if (this.hasLeft) return
+    this.acts++
+    this.world.five.close(0)
+  }
+  /** Sends a signal, and looks at once whether it arrived: a later act may wake the same program. */
+  signals(to: Side, number: Signal): void {
+    const { kernel, signals } = this.world
+    const { slot, pid } = to.task
+    const before = kernel.proc(slot, P.Wake)
+    const mustWake = to.asleep !== undefined && WAKING.has(number)
+    signals.kill(pid, number)
+    this.acts++
+    if (!to.hasLeft && !hasArrived(this.world, slot, number))
+      throw new Error(`signal ${number} did not arrive`)
+    if (mustWake && kernel.proc(slot, P.Wake) === before)
+      throw new Error(`signal ${number} woke nobody`)
   }
   /** What the `open` of a FIFO does after a wait. `undefined` when it has met nobody yet, and waits on. */
   finishesOpen(): number | undefined {
@@ -134,17 +170,30 @@ const lock =
   (who: Who, command: Command, mode: LockMode, start = 0, length = 1): Act =>
   (sides) =>
     sides[who].does(() => sides[who].program.lock(0, command, mode, start, length))
+/** An `open` that may wait ends well only once somebody has opened the other end. */
+function meets(sides: Sides, rights: Rights, answer: number | undefined): number | undefined {
+  if (answer !== 0) return answer
+  const other = rights === Rights.READ ? Rights.WRITE : Rights.READ
+  const hasMet = Object.values(sides).some(({ opens }) => opens === other || opens === Rights.BOTH)
+  if (!hasMet) throw new Error("an open of a FIFO ends, and nobody has the other end")
+  return answer
+}
 const open =
   (who: Who, rights: Rights, flags = 0): Act =>
-  (sides) =>
-    sides[who].does(
-      () => sides[who].program.open(FIFO, rights, flags),
-      () => sides[who].finishesOpen(),
+  (sides) => {
+    const side = sides[who]
+    side.opens = rights
+    const judged = (answer: number | undefined): number | undefined =>
+      flags === FdFlag.NONBLOCK ? answer : meets(sides, rights, answer)
+    side.does(
+      () => judged(side.program.open(FIFO, rights, flags)),
+      () => judged(side.finishesOpen()),
     )
+  }
 const close =
   (who: Who): Act =>
   (sides) =>
-    sides[who].hasLeft ? undefined : sides[who].world.five.close(0)
+    sides[who].closes()
 const ends =
   (who: Who): Act =>
   (sides) =>
@@ -152,7 +201,7 @@ const ends =
 const signal =
   (to: Who, number: Signal, by: Who = "two"): Act =>
   (sides) =>
-    void sides[by].world.signals.kill(sides[to].task.pid, number)
+    sides[by].signals(sides[to], number)
 const both =
   (...acts: readonly Act[]): Act =>
   (sides) => {
@@ -403,12 +452,15 @@ function meet(
   const { base, sides } = sidesOf(fifo)
   const all = Object.values(sides)
   before?.(sides)
-  const kept = all.map(({ asleep, last }) => ({ asleep, last }))
+  const kept = all.map(({ asleep, last, opens }) => ({ asleep, last, opens }))
   const live = tablesOf(base)
   const start = copyOf(live)
   const lockWord = base.at.base + Head.LOCK
   const { words } = base
-  let [runs, between] = [0, 0]
+  let runs = 0
+  const actsOf = (): number => all.reduce((sum, { acts }) => sum + acts, 0)
+  /** Which of the acts took place in the middle of the call. */
+  const between = new Set<number>()
   const run = (steps: readonly number[]): boolean => {
     restore(live, start)
     all.forEach((side, i) => {
@@ -423,9 +475,10 @@ function meet(
       step++
       if (next >= steps.length || step < steps[next]! || words[lockWord] !== 0) return
       isInside = true
-      between++
+      const before = actsOf()
       inner[next++]!(sides)
       isInside = false
+      if (actsOf() > before) between.add(next - 1)
     }
     for (const side of all) side.onStep = onStep
     outer(sides)
@@ -444,7 +497,9 @@ function meet(
     for (let second = first; second < MOST_STEPS && f.wrong.length < 5; second++)
       if (!run([first, second])) break
   }
-  if (chosen === Core.CHECKED) f.isTrue(`${name}: nobody acted in the middle`, between > 0)
+  // Two acts at most are placed between the steps. A third one always follows the call.
+  if (chosen === Core.CHECKED)
+    f.equal(`${name}: acts in the middle`, between.size, Math.min(inner.length, 2))
   return `${runs} orders`
 }
 const cases: Readonly<Record<string, Case>> = Object.fromEntries(
