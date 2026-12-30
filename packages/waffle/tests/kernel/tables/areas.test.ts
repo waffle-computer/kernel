@@ -10,7 +10,16 @@ import {
   roomOf,
 } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
-import { DISK_OWNER, kernelLayout, LANES, newMemory, PAGE_OWNER } from "../core.ts"
+import {
+  DISK_OWNER,
+  HandleField,
+  InodeField,
+  kernelLayout,
+  LANES,
+  newMemory,
+  PAGE_OWNER,
+  PageField,
+} from "../core.ts"
 
 const at = kernelLayout({ pages: 256, processes: 64 })
 const WASM_PAGE = 65_536
@@ -54,4 +63,21 @@ test("a torn number of a row stays in the memory, also with small tables and one
   const small = kernelLayout({ processes: 32, pipes: 16, blocks: 32, pages: 64, rows: 64 })
   const made = newTables(small, { workers: 1 })
   expect(addressesOf(made, small, 0).processes).toBe(32)
+})
+test.each([65, 8192])("backing loss counters have their own words for %d inodes", (rows) => {
+  const layout = kernelLayout({ rows, pages: 64 })
+  const made = newTables(layout, { workers: 1, hasDisk: true })
+  const { base, inode, dentry, handle, handles, losses, stays, pageTable } = layout
+  expect(InodeField.WORDS).toBe(32)
+  expect(dentry).toBe(inode + rows * InodeField.WORDS)
+  expect(losses).toBe(handle + handles * HandleField.WORDS)
+  expect(stays).toBeGreaterThanOrEqual(losses + rows)
+  expect(pageTable % PageField.WORDS).toBe(0)
+  for (const worker of [PAGE_OWNER, DISK_OWNER, 0]) {
+    const addresses = addressesOf(made, layout, worker)
+    expect(addresses.losses).toBe((base + losses) * Int32Array.BYTES_PER_ELEMENT)
+    expect(
+      addresses.losses! + (addresses.inode_mask! + 1) * Int32Array.BYTES_PER_ELEMENT,
+    ).toBeLessThanOrEqual(made.tables.buffer.byteLength)
+  }
 })

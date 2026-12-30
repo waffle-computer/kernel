@@ -12,6 +12,7 @@ import { begin, type KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import {
   DentryField,
   HandleField,
+  INODE_LOSS_WORDS,
   InodeField,
   PAGE as FILE_PAGE,
   PageField,
@@ -72,6 +73,7 @@ function reachOf(at: KernelLayout): number {
     [at.inode, at.inodes, InodeField.WORDS],
     [at.dentry, at.dentries, DentryField.WORDS],
     [at.handle, at.handles, HandleField.WORDS],
+    [at.losses, at.inodes, INODE_LOSS_WORDS],
   ] as const
   const ends = rows.map(([first, count, words]) => bytesAt(at, first + (maskOf(count) + 1) * words))
   const processes = (PROC_BASE + MOST_PROCS * P.WORDS) * WORD_BYTES
@@ -167,6 +169,7 @@ export function addressesOf(
     inodes: bytes(at.inode),
     dentries: bytes(at.dentry),
     handles: bytes(at.handle),
+    losses: bytes(at.losses),
     stays: bytes(at.stays),
     areas: areasOf(at),
     area: areaAt(at, areas, worker),
