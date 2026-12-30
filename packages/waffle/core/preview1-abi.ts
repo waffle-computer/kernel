@@ -292,7 +292,7 @@ const WASI_THREADS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new 
   [WasiThreads.Spawn, fn([I32])],
 ])
 
-export const DEFAULT_NAMESPACES: ReadonlyMap<string, ReadonlyMap<string, WasmFunctionSignature>> = new Map(
+const DEFAULT_NAMESPACES: ReadonlyMap<string, ReadonlyMap<string, WasmFunctionSignature>> = new Map(
   [
     [WasmImportModule.WasiPreview1, WASI_PREVIEW1_SIGNATURES],
     [WasmImportModule.RuntimeFs, RUNTIME_FS_SIGNATURES],
@@ -335,6 +335,7 @@ export const DEFAULT_NAMESPACES: ReadonlyMap<string, ReadonlyMap<string, WasmFun
     [WasiThreads.Module, WASI_THREADS_SIGNATURES],
   ],
 )
+export { DEFAULT_NAMESPACES }
 
 const MAPPED_ATOMIC_IMPORT = "__waffle_atomic"
 
