@@ -3,6 +3,7 @@
  * step and somebody else goes on, the same with the page itself going on, and calls that would have to wait. In a process of its
  * own: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/page.ts [CASE...]`.
  */
+import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
 import { still } from "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
@@ -287,9 +288,19 @@ const pageOf = (world: World, slot: number, step?: () => void): Page =>
   new Page(pageBeside(world, step), slot)
 
 type Range = readonly [start: number, end: number]
-const [LOCKED, ALL_BYTES] = ["/open/a", [0, NO_END] as const]
+const ALL_BYTES = [0, NO_END] as const
 /** The first descriptor of a process is this file, so that it can have locks there. */
-const openLocked = (page: Page): number => page.open(LOCKED, 0, true)
+function openLocked(page: Page): void {
+  const fd = page.open(LOCKED, 0, true)
+  if (fd !== 0) throw new Error(`expected the first descriptor for the lock, got ${fd}`)
+}
+function lockTwoRanges(page: Page): void {
+  openLocked(page)
+  for (const start of [0, 20]) {
+    const reply = page.lock(LockMode.READ, [start, start + 9])
+    if (reply !== 0) throw new Error(`could not lock byte ${start}: ${reply}`)
+  }
+}
 /** A process of another Worker, which has that file open and wants locks there too. */
 class Rival {
   private readonly slot: number
@@ -303,7 +314,8 @@ class Rival {
     this.file = kernel.file(this.slot, fd)
   }
   lock(kind: LockKind, mode: LockMode, [start, end]: Range, mayWait = false): number {
-    const request = { kind, inode: this.h.look(LOCKED).ino, mode, start, end }
+    const inode = this.h.world.rowOf(this.h.look(LOCKED))
+    const request = { kind, inode, mode, start, end }
     const { locks } = addedTo(this.h.other.kernel)
     return locks.change(this.slot, this.file, request, mayWait)
   }
@@ -653,13 +665,16 @@ const stops: Readonly<Record<string, Stop>> = {
   },
   "drop the ranges of a file": {
     prepare: (h) => {
-      before((page) => {
-        openLocked(page)
-        for (const start of [0, 20]) page.lock(LockMode.READ, [start, start + 9])
-      })(h)
-      new Rival(h).waitsForAll()
+      replaceLocked(h)
+      before(lockTwoRanges)(h)
+      if (new Rival(h).waitsForAll() !== BLOCK) throw new Error("the rival did not wait")
     },
-    call: (h) => onPage((page) => page.locks.unlockRanges(slot, h.look(LOCKED).ino))(h),
+    call: (h) => {
+      const row = h.world.rowOf(h.look(LOCKED))
+      requireRanges(h.world.kernel, slot, row, 2)
+      onPage((page) => page.locks.unlockRanges(slot, row))(h)
+      requireRanges(h.world.kernel, slot, row, 0)
+    },
     wakes: true,
   },
   "close a file with locks": {
@@ -1779,16 +1794,18 @@ const cases: Readonly<Record<string, Case>> = {
   "the page's locks wait until the tables are free, and are refused under its own lock"(f) {
     const h = new Hand(false)
     const page = pageOf(h.world, pageProcess(h.world))
-    const { ino } = h.look(LOCKED)
+    replaceLocked(h)
+    const row = h.world.rowOf(h.look(LOCKED))
     openLocked(page)
-    page.lock(LockMode.WRITE, [0, 9])
-    new Rival(h).lock(LockKind.PROCESS, LockMode.WRITE, [50, 59])
+    f.equal("the page's range", page.lock(LockMode.WRITE, [0, 9]), 0)
+    const rival = new Rival(h)
+    f.equal("the rival's range", rival.lock(LockKind.PROCESS, LockMode.WRITE, [50, 59]), 0)
     f.equal("the wait", page.lock(LockMode.WRITE, [40, 50], true), BLOCK)
     const calls: Readonly<Record<string, () => unknown>> = {
       "give up": () => page.locks.giveUp(page.slot),
       flock: () => page.flock(LockMode.READ, true),
       "lock bytes": () => page.lock(LockMode.WRITE, [20, 29]),
-      "drop the ranges": () => page.locks.unlockRanges(page.slot, ino),
+      "drop the ranges": () => page.locks.unlockRanges(page.slot, row),
     }
     const { mutex } = h.other.kernel
     const before = copyOf(tablesOf(h.world))
@@ -1808,6 +1825,12 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`${name}: under the page's lock`, own, "Error")
       same(`${name}: changes under the page's lock`)
     }
+    requireRanges(h.world.kernel, page.slot, row, 1)
+    page.locks.giveUp(page.slot)
+    page.locks.unlockRanges(page.slot, row)
+    requireRanges(h.world.kernel, page.slot, row, 0)
+    const acquired = rival.lock(LockKind.PROCESS, LockMode.WRITE, [0, 9])
+    f.equal("the rival can take the released range", acquired, 0)
     f.isWhole(h)
   },
   "names that are only on the disk are a reason to wait"(f) {
