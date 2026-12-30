@@ -3,6 +3,14 @@ import type { Kernel } from "../../kernel/core.ts"
 import { Futex, P } from "../../kernel/tables/layout.ts"
 import { completed } from "./host-reply.ts"
 
+export function wakeProcess(kernel: Kernel, slot: number): void {
+  const { core } = kernel
+  if (!core) return kernel.wakeProcess(slot)
+  const before = kernel.proc(slot, P.Wake)
+  completed(core.wakeProcess(slot), "wake the process")
+  if (kernel.proc(slot, P.Wake) === before) throw new Error(`process ${slot} did not hear the wake`)
+}
+
 export class Wakes {
   private answer?: () => void
   constructor(
@@ -10,13 +18,7 @@ export class Wakes {
     private readonly openDisk: () => () => void,
   ) {}
   wakeProcess(slot: number): void {
-    const { kernel } = this
-    const { core } = kernel
-    if (!core) return kernel.wakeProcess(slot)
-    const before = kernel.proc(slot, P.Wake)
-    completed(core.wakeProcess(slot), "wake the process")
-    if (kernel.proc(slot, P.Wake) === before)
-      throw new Error(`process ${slot} did not hear the wake`)
+    wakeProcess(this.kernel, slot)
   }
 
   wakeAgain(slot: number): void {

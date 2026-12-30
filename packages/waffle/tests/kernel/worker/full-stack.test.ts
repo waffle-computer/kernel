@@ -2,7 +2,7 @@
  * What another Worker or the page sends begins on the stack of a program that is about to wait here, and that can be nearly
  * full. If the new one has to wait itself before it runs, nobody would hear what fails in there, or it would end with `ENOMEM`.
  */
-import { Wakes } from "../wakes.ts"
+import { wakeProcess } from "../wakes.ts"
 import { HostSignals } from "../host-signals.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { countPages } from "../given-memory.ts"
@@ -235,7 +235,7 @@ testReleased(
     let count = 0
     calls.workIn = (p, ...given) => {
       if (count++ > 0) return workIn.call(calls, p, ...given)
-      setTimeout(() => new Wakes(kernel).wakeProcess(p.slot), 1)
+      setTimeout(() => wakeProcess(kernel, p.slot), 1)
       // This Worker has something to look at when that begins to wait.
       other.starve(false)
       return kernel.blockUntil(p.slot)
