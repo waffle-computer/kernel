@@ -316,7 +316,8 @@ export class Contents {
   }
   /**
    * From a file as long as `from`. The kernel takes only so many pages of a mapped one away in one change, and none when there are more.
-   * Programs can change its length meanwhile. One that is short enough by then must not grow again.
+   * Programs can change its length meanwhile. One that is short enough by then must not grow again, and what somebody appends after the
+   * last cut stays.
    */
   private async shorten(handle: number, name: string, from: number, to: number): Promise<void> {
     if (from <= to) return
@@ -324,10 +325,11 @@ export class Contents {
       await this.cut(handle, name, to)
       return
     }
-    for (;;) {
+    for (let next = Infinity; next > to;) {
       const { size } = await this.steps.statOpen(handle, name)
       if (size <= to) return
-      await this.cut(handle, name, Math.max(to, size - STEP))
+      next = Math.max(to, size - STEP)
+      await this.cut(handle, name, next)
     }
   }
   private cut(handle: number, name: string, length: number, seen?: StoreStat): Promise<number> {
