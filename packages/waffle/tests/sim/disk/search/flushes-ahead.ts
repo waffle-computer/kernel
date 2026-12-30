@@ -1,4 +1,4 @@
-import { OpenFlag, ROOT_INO } from "../../../../kernel/tables/files.ts"
+import { OpenFlag } from "../../../../kernel/tables/files.ts"
 import { PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
 import { Recorder, type Write } from "../../../store/recorder.ts"
@@ -103,16 +103,17 @@ function afterLargeDeletion(): Recorder {
   const { store } = tabOn(file, SIZES)
   const paths = Array.from({ length: LARGE.FILES }, (_, i) => `/large${i}`)
   for (const path of paths) {
-    const handle = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    const handle = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     for (let i = 0; i < LARGE.PIECES; i++) {
       const piece = new Uint8Array(LARGE.PAGES * PAGE).fill(1)
-      store.write(handle, piece, i * piece.length)
+      if (store.write(handle, piece, i * piece.length) !== piece.length)
+        throw new Error(`incomplete write of ${path}`)
       // Memory has room for one of them.
       if (store.sync() !== 0) throw new Error(`${path} is not saved`)
     }
-    store.close(handle)
+    if (store.close(handle) !== 0) throw new Error(`cannot close ${path}`)
   }
-  for (const path of paths) store.unlink(ROOT_INO, path)
+  for (const path of paths) if (store.unlink(path) !== 0) throw new Error(`cannot delete ${path}`)
   if (store.sync() !== 0) throw new Error("the deletion is not saved")
   return file
 }
