@@ -3,7 +3,9 @@
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
 use crate::calls::begin;
-use crate::ends::{close_orphan, give_up_blocks, hand_over, leave, let_go, release_handle};
+use crate::ends::{
+    close_orphan, finish_closing, give_up_blocks, hand_over, leave, let_go, release_handle,
+};
 use crate::jobs::running_in;
 use crate::long_writes::free_held;
 use crate::memories::{forget_memories, lose_memory};
@@ -183,22 +185,49 @@ fn release_rows(me: Locked, gone: WorkerId, now: Moment) {
         let_go(me, slot, now);
     }
 }
-/// Open files that nobody has, and that a Worker was still closing.
+/// Open files that nobody has.
+fn orphans() -> impl Iterator<Item = FileId> {
+    FileId::first(FileId::MOST).filter(|file| file.row().refs().is(0))
+}
+/// Orphans that a Worker was still closing.
 ///
 /// Some in a folder of the computer are closed already, and only the host has to hear so. It hears from this Worker of those that the one
-/// that is gone has closed, and that one may have told it before. Of the others it hears from whoever has closed them. That one lives, and
-/// needs no lock to make such a row free. So this looks only once at what kind of file it is.
+/// that is gone has closed, and that one may have told it before.
 fn close_orphans(me: Locked, gone: WorkerId) {
     let theirs = InFolder::told_by(gone.into());
-    for file in FileId::first(FileId::MOST).filter(|file| file.row().refs().is(0)) {
+    for file in orphans() {
+        let row = file.row();
+        if row.kind().is(FileKind::Folder) && row.in_folder().is(theirs) {
+            lock::tell_later(me, file);
+            me.savepoint();
+        }
+    }
+    close_unfinished(me);
+}
+/// The others. Of a file in a folder that is closed already the host hears from whoever has closed it. That one lives, or `bury` comes
+/// for it, and it needs no lock to make such a row free. So this looks only once at what kind of file it is.
+fn close_unfinished(me: Locked) {
+    for file in orphans() {
         let row = file.row();
         match row.kind().get() {
             Some(FileKind::Free) => continue,
-            Some(FileKind::Folder) if row.in_folder().is(theirs) => lock::tell_later(me, file),
             Some(FileKind::Folder) if row.in_folder().get().is_untold() => continue,
             _ => close_orphan(me, file),
         }
         me.savepoint();
+    }
+}
+/// The lock was with a change that was cut off, and that is undone up to its last savepoint. Before that a file may have lost its last
+/// holder, or a process its descriptor, and not all that goes with it is gone.
+#[unsafe(no_mangle)]
+fn finish_interrupted(me: Locked, _: Owner) {
+    close_unfinished(me);
+    for slot in Slot::first(Slot::count()) {
+        let row = slot.row();
+        if !row.closing().is(None) {
+            finish_closing(me, row);
+            me.savepoint();
+        }
     }
 }
 /// What the Worker had for itself, and no process: the file of a program that it was about to start, and pages for a long write.

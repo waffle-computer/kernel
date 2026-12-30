@@ -117,8 +117,8 @@ const lives = [
     "broken-call-keeps-the-lock",
     FREE,
     LOCK,
-    "        tell_disk();\n        unlock();\n",
-    "        tell_disk();\n",
+    "        return held.finish();\n",
+    "        core::mem::forget(held);\n",
   ),
   fault(
     "broken-call-left-half-done",

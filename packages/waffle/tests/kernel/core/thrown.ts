@@ -445,6 +445,43 @@ function cutAtEachStep(f: Findings, call: (h: Hand) => number): void {
   f.isTrue("it never had the lock when it was cut off", held > 0)
 }
 
+const UNSHOWN =
+  "a print is cut off with its clean-up, and after the next call the page sees all that was printed"
+/** Another size than the terminal has. */
+const [ROWS, COLUMNS] = [25, 80]
+/**
+ * What the page sees after a print whose stack is full from that step on, and what it still finds once somebody has looked after the
+ * terminal. Undefined when the print is over before that step.
+ */
+function printCutOff(f: Findings, step: number): readonly [seen: string, late: string] | undefined {
+  const h = new Hand(false)
+  const { at, kernel, tasks } = h.world
+  const terminal = makeTerminal(kernel)
+  const fd = openSide(kernel, h.task.slot, terminal, false)
+  let left = Infinity
+  const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {
+    if (left-- <= 0) breaksDown()
+  })
+  const page = pageSide(newWorker(kernel.memory, at, OTHER, tasks).kernel)
+  const look = (): string => {
+    const into = new Uint8Array(LITTLE)
+    return new TextDecoder().decode(into.subarray(0, page.look(terminal, into)))
+  }
+  const program = new Program(h.with(doomed))
+  program.fill(OWN)
+  program.list([BUFFER, 5])
+  left = step
+  isThrown(() => program.write(fd))
+  const isOver = left >= 0
+  if (!isOver) isThrown(() => abandonCall(doomed))
+  left = Infinity
+  doomed.kernel.awaitLock()
+  f.equal(`step ${step}: the lock`, kernel.mutex.holder, 0)
+  const seen = look()
+  page.askSize(terminal, ROWS, COLUMNS)
+  return isOver ? undefined : [seen, look()]
+}
+
 /** Its call keeps the file when it begins, and has no other thread any more when it waits. */
 const ALONE = "the other thread ends in the middle of a long write"
 const LEFT_WAIT = "a read was left while it slept, and the next one sleeps as soon as it has looked"
@@ -630,6 +667,16 @@ const cases: Readonly<Record<string, Case>> = {
       (f) => cutAtEachStep(f, call),
     ]),
   ),
+  [UNSHOWN](f) {
+    const seen = new Set<string>()
+    for (let step = 0; f.wrong.length === 0; step++) {
+      const printed = printCutOff(f, step)
+      if (!printed) break
+      seen.add(printed[0])
+      f.equal(`step ${step}: what the page finds only later`, printed[1], "")
+    }
+    if (f.wrong.length === 0) f.equal("what it saw", Array.from(seen).join(), ",AAAAA")
+  },
   [`${ALONE}: it is left, and a reader hears of the end of its pipe`](f) {
     const h = new Hand(false)
     const [writer, reader] = [new Program(h), new Program(h)]
@@ -802,7 +849,9 @@ const NEEDS_TYPESCRIPT: ReadonlySet<string> = new Set(
   Object.entries(BROKEN).flatMap(([call, { inRust }]) => (inRust ? [] : [brokenIn(call)])),
 )
 /** Only the build for tests can be cut off at any step. */
-const NEEDS_STEPS: ReadonlySet<string> = new Set([LEFT_WAIT].concat(Object.keys(CUT).map(cutOff)))
+const NEEDS_STEPS: ReadonlySet<string> = new Set(
+  [LEFT_WAIT, UNSHOWN].concat(Object.keys(CUT).map(cutOff)),
+)
 stopClock()
 await chooseCore(chosen, coreFile)
 const isRust = chosen === Core.RUST || chosen === Core.CHECKED

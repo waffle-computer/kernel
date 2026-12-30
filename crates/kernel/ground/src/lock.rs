@@ -22,6 +22,18 @@ use core::mem::ManuallyDrop;
 
 const SPINS: u32 = 200;
 
+// What closes files is in the module around this crate, and every way in which Rust gives the lock back is here. TypeScript leaves
+// a lock that a call in Rust has kept to [`abandon`], see `take` in `table-owner.ts`.
+//
+// SAFETY: each module that is made of this crate has both, with exactly this signature, or it does not link. They take the proof
+// that the lock is taken, and only `Held` makes one.
+unsafe extern "Rust" {
+    /// Closes the files that messages have lost, and finds sockets that only messages have.
+    safe fn finish_dropped(me: Locked<'_>);
+    /// A change of `gone` was cut off behind a savepoint. Finishes what it was closing. `gone` is this Worker, or has stopped.
+    safe fn finish_interrupted(me: Locked<'_>, gone: Owner);
+}
+
 /// Proof that this Worker does not have the lock. Whoever takes it borrows this until it is given back. So in between nobody takes
 /// it once more, which would wait for itself, and nobody calls JavaScript, which would run while all others wait.
 pub struct Outside(());
@@ -121,6 +133,8 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     held.savepoint();
     count_recovered(held.changes(), settled);
     note_terminals(held.changes());
+    held.savepoint();
+    finish_interrupted(held.changes(), gone);
     held.finish();
     Some(settled)
 }
@@ -158,11 +172,14 @@ pub fn abandon(_: &mut Outside, worker: Owner) {
         // It may have been a call in TypeScript, which says that it is at work.
         head().at_work().put(0);
         settle();
-        // `unlock` gives it back.
-        note_terminals(ManuallyDrop::new(Held { worker }).changes());
+        let held = Held { worker };
+        note_terminals(held.changes());
         // The change may have been over, and only the disk not told yet.
         tell_disk();
-        unlock();
+        // This may run out of stack too. Then the lock stays with this Worker. Its next call finds that, and TypeScript comes here
+        // once more before it repeats the call.
+        finish_interrupted(held.changes(), worker);
+        return held.finish();
     }
     wake_marked(worker);
 }
@@ -254,6 +271,10 @@ impl Held {
     }
     #[inline(always)]
     pub(crate) fn release(self) {
+        // Also after an undo, because an earlier savepoint of the same call may have left some.
+        if !Network::first_dropped().is(None) || Network::search_due().get() {
+            finish_dropped(self.changes());
+        }
         let worker = ManuallyDrop::new(self).worker;
         unlock();
         wake_marked(worker);

@@ -79,6 +79,11 @@ pub fn drop_file(me: Locked, file: FileId) {
     me.add_hot(row.refs(), -1);
     if row.refs().is(0) {
         close_file(me, file, behind);
+        return;
+    }
+    // Those that are left may all be messages.
+    if matches!(behind, Behind::Socket) {
+        sockets::lost_holder(me, file);
     }
 }
 /// Closes an open file that nobody has any more. A Worker was lost before it was through with that.
@@ -86,12 +91,12 @@ pub fn close_orphan(me: Locked, file: FileId) {
     if !global::locks().is(0) {
         locks::closed(me, file);
     }
-    match Behind::of(file.row().kind().get()) {
+    let behind = Behind::of(file.row().kind().get());
+    // A file from a message loses its last holder before its watches, also one in the store.
+    empty(me, file, &behind);
+    match behind {
         Behind::Store => drop_stored(me, file),
-        behind => {
-            empty(me, file, &behind);
-            close_apart(me, file, behind);
-        }
+        other => close_apart(me, file, other),
     }
 }
 // Not inlined, because the compiler would make one store of the last ones of both arms, and that one would have no line of its own.

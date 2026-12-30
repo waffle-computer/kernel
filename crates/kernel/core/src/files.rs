@@ -13,6 +13,7 @@ use crate::path::*;
 use crate::proc;
 use crate::reopen::reopen;
 use crate::room::{before_reuse, with_room};
+use crate::sockets::unix_socket;
 use crate::stat::Question;
 use crate::terminals::{self, TerminalName};
 use crate::writes::empty;
@@ -32,6 +33,7 @@ use ground::tables::area::Side;
 use ground::tables::files::{Descriptor, File, FileFlags};
 use ground::tables::global;
 use ground::tables::processes::Process;
+use ground::tables::sockets::Network;
 use ground::tables::store::{Handle, HandleOwner, Inode, OpenedBy, head};
 use ground::undo::{Marked, Notes};
 use ground::word::Named;
@@ -811,7 +813,7 @@ fn replace(
     closes_with_exec: bool,
 ) -> Result<(), Refusal> {
     let descriptor = |fd: Fd| process.fds().at(fd.index());
-    lock::with(outside, worker, |locked| {
+    let is_there = lock::with(outside, worker, |locked| {
         let next = match Fd::from_program(from) {
             None => None,
             Some(from) => {
@@ -819,12 +821,19 @@ fn replace(
                 Some(Descriptor::new(file, closes_with_exec))
             }
         };
-        if next.is_none() && descriptor(place).is(None) {
-            return Err(Errno::EBADF.into());
+        let old = descriptor(place).get();
+        if next.is_none() && old.is_none() {
+            return Err(Refusal::from(Errno::EBADF));
         }
+        let is_there = old.is_some_and(|old| old.file().row().kind().is(FileKind::Folder));
         put_descriptor(locked, process, descriptor(place), next);
-        Ok(())
-    })
+        Ok(is_there)
+    })?;
+    // A socket can close files of the computer that wait in its messages. As on Linux nobody hears what the computer says of those.
+    if !is_there {
+        worker.area().close_errno().put(0);
+    }
+    Ok(())
 }
 /// One reference less to an open file.
 #[derive(Clone, Copy)]
@@ -853,6 +862,10 @@ impl Dropped {
     pub fn of(_: Quiet, file: FileId) -> Result<Dropped, Refusal> {
         let row = file.row();
         if row.refs().get() > 1 {
+            // Those that are left may all be messages, and `ends::drop_file` looks for that.
+            if !Network::sockets_passed().is(0) && unix_socket(file).is_some() {
+                return Err(Refusal::NotHere);
+            }
             return Ok(Dropped { file, last: None });
         }
         if !is_stored(row.kind().get()) || !row.watches().is(0) {

@@ -465,6 +465,8 @@ const STOPPED_BY: Readonly<Record<string, string>> = {
   undo_allocation: "page.ts stops rollback after a competing write",
   finish_memfd: "page.ts stops the transfer to a read-only descriptor",
   abandon: "second-module.ts, because a call that was cut off comes before it",
+  finish_dropped: "circle-closes.ts stops a close, a dup2 and an exit that empty messages",
+  finish_interrupted: "circle-closes.ts, because the Worker before it was cut off",
   release_retired: "page/retired-lock.test.ts pauses while a waiter takes the lock",
   make_all: "making.ts, with a list that has every kind of order",
   bind_to_file: "page.ts, which says the directory beside the call",

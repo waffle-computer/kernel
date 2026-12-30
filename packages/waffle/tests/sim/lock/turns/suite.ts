@@ -85,7 +85,8 @@ export const lockTurns: ThreadSuite<TurnsPlan> = {
   globals: checks,
   actors: MOST_WRITERS + MOST_WAITERS + 1,
   length: 1_200,
-  limit: 60_000,
+  // Whoever takes the lock from an ended Worker looks at all open files, and so does its burial. That is 65,560 steps for one seed.
+  limit: 100_000,
   holdups: {
     seeds: 0.6,
     actors: 0.5,

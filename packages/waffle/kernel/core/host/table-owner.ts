@@ -9,6 +9,7 @@ import type { KernelLayout } from "../../tables/memory.ts"
 import { type BellOf, Condemned } from "../../tables/process.ts"
 import { Tables } from "../../tables/readers.ts"
 import { SharedLock } from "../../tables/shared-lock.ts"
+import { Head } from "../../tables/store.ts"
 import { settle } from "../../tables/undo.ts"
 
 export class TableOwner extends Tables {
@@ -84,9 +85,9 @@ export class TableOwner extends Tables {
   /** Take the lock and settle any interrupted update before reading the tables. */
   take(): void {
     if (!this.mutex.take()) return
-    // An update of ours threw and even its undo ran out of stack, or this is the page, which took the lock ahead.
-    // The update may have been over but for the wakes, so they stay for the end of the next one. To wake somebody for nothing does no harm.
-    this.words[G.WordsUndone]! += Math.abs(this.mend())
+    // The lock may be free for a moment in there, so the count is read after it.
+    const undone = this.settleOwn()
+    this.words[G.WordsUndone]! += undone
     if (this.words[G.Broken] === BrokenWord.NONE) return
     // The call that was cut off has found a broken table. Nothing is changed after that.
     this.mutex.drop()
@@ -94,6 +95,20 @@ export class TableOwner extends Tables {
   }
   protected mend(): number {
     return settle(this.words, this.at)
+  }
+  /**
+   * An update of ours threw and even its undo ran out of stack, or this is the page, which took the lock ahead. Answers how many words
+   * were settled. The lock stays ours.
+   */
+  private settleOwn(): number {
+    const { core } = this
+    // The update may have been over but for the wakes, so they stay for the end of the next one. To wake somebody for nothing does no harm.
+    if (!core) return Math.abs(this.mend())
+    // Its clean-up was cut off as well. Only Rust can finish what that has begun, and it gives the lock back.
+    const left = Math.abs(this.words[this.at.base + Head.UNDO]!)
+    core.abandon()
+    this.mutex.take()
+    return left
   }
 
   /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. Rust makes it, if it can. */
