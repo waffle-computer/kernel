@@ -93,8 +93,8 @@ export interface DiskJob {
   giveLockBack(): Promise<void>
   /**
    * Hears as soon as something stands in the way of saving what programs change: the error of a disk that does not take it, or 0
-   * for the first change after the file was given up that would be lost with this memory. `undefined` says that nothing does any more. It hears the same error once more
-   * when the store has failed for good.
+   * for the first change after the file was given up that would be lost with this memory. `undefined` says that nothing does any more.
+   * It hears the same error once more when the store has failed for good.
    */
   onUnsaved?(refusal: number | undefined): void
 }
