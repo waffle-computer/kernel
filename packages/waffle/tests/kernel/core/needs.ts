@@ -400,14 +400,14 @@ const forChild =
       calls.caller = undefined
     }
   }
-/** Which file `look` finds for `task`: its volume and its number. */
+/** Which file `look` finds for `task`: its volume and its number. It has to find one, because two that find nothing are alike too. */
 function whereIs(cold: Cold, task: Task, look: (h: Hand) => number): string {
   const { seat } = cold.h.world
   const { proc } = seat
   seat.proc = task
   try {
-    const errno = cold.try(look)
-    return errno === 0 ? identityOf(cold.h) : `errno ${errno}`
+    cold.gives("look which file it is", look, 0)
+    return identityOf(cold.h)
   } finally {
     seat.proc = proc
   }
