@@ -117,10 +117,13 @@ const ENDING = ["INT", "TERM", "HUP", "QUIT"] as const
 const OTHERS = ["CHLD", "ALRM", "WINCH"] as const
 /** Those that `page-names.ts` has with a Worker that stops. */
 const KNOWN: ReadonlySet<string> = new Set(["INT", "HUP", "CHLD"])
-const signals = [
-  ...ENDING.map((name) => ({ name, whenItRan: Errno.INTR })),
-  ...OTHERS.map((name) => ({ name, whenItRan: 0 })),
-]
+interface Comes {
+  readonly name: (typeof ENDING | typeof OTHERS)[number]
+  readonly whenItRan: number
+}
+const signals = ENDING.map((name): Comes => ({ name, whenItRan: Errno.INTR })).concat(
+  OTHERS.map((name) => ({ name, whenItRan: 0 })),
+)
 const pageWaits = Object.values(PLACES).flatMap((place) =>
   signals
     .filter(({ name }) => place === PLACES.suspends || !KNOWN.has(name))
