@@ -1963,9 +1963,12 @@ test("the checked core gets every test file with steps that the packaged core le
     (path) => needsSteps.test(readFileSync(join(runtimeSource, path), "utf8")),
   )
   expect(stepped).toContain("tests/store/memory-stops.test.ts")
+  // This one only counts the parts of a script for each build, and starts none.
+  const naming = "tests/kernel/core/making-parts.test.ts"
+  expect(stepped).toContain(naming)
   const isGiven = (path: string): boolean =>
     given.some((entry) => path === entry || path.startsWith(`${entry}/`))
-  expect(stepped.filter((path) => !isGiven(path))).toEqual([])
+  expect(stepped.filter((path) => path !== naming && !isGiven(path))).toEqual([])
 })
 
 const tryCalls =
