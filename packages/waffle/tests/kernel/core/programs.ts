@@ -316,6 +316,8 @@ export const besideBlocks = (h: Hand): string => {
 }
 /** How many bytes the last call has moved. */
 export const moved = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT, true)
+/** From now on `moved` doesn't tell of the call before any more. */
+export const forgetMoved = (h: Hand): void => void wordAt(h, OUT, 0)
 /** What a program wants to do with a file, as `open` gets it. */
 export enum Rights {
   NONE = 0,

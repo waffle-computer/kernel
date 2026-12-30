@@ -47,6 +47,7 @@ import {
   MOST_PROCS,
   NONE,
   P,
+  PIPE_BYTES,
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
@@ -115,6 +116,7 @@ import {
   closesAtExec,
   fill,
   flock,
+  forgetMoved,
   handles,
   joinApp,
   fillAt,
@@ -203,6 +205,8 @@ const CORE = 4
 /** Where a thread waits. */
 const WORD = 64
 const NAMES_COME = "/open/names"
+/** Why some calls have no step at which their Worker can be lost. */
+const ONE_LOOK = "it looks once, without the lock, and changes nothing"
 
 // ---- Processes ----
 
@@ -402,6 +406,11 @@ function askDisk(h: Hand): void {
   awaitDisk(h)
   h.world.wakes.diskAnswered()
 }
+/** Whether this process or thread is on the list of those who wait for the disk. */
+const waitsForDisk = ({ world: { words } }: Hand, slot: number): boolean =>
+  (words[G.DiskWait + (slot >>> 5)]! & (1 << (slot % 32))) !== 0
+/** It changes when somebody wakes this process. */
+const wakeWord = ({ world: { kernel } }: Hand, slot: number): number => kernel.proc(slot, P.Wake)
 /** One of its two threads makes the next call, in a directory whose names the page brings. */
 function worksWhereNamesCome(h: Hand): void {
   mkdir(h, NAMES_COME)
@@ -427,9 +436,9 @@ function bringsDoor(h: Hand): void {
 /**
  * A thread opens a FIFO by a name that the page has to bring, and then waits for the other end. By then its call has the directory in
  * which the path begins, and the FIFO. Another thread has left the directory, and a program that writes waits for room. So nobody else
- * has either file. TypeScript lets go of the directory before that wait.
+ * has either file. TypeScript lets go of the directory before that wait. Answers which process writes.
  */
-function opensDoor(h: Hand): void {
+function opensDoor(h: Hand): number {
   const { kernel, files } = h.world
   const { slot, pid } = h.task
   makeFifo(h.world)
@@ -449,37 +458,52 @@ function opensDoor(h: Hand): void {
   }
   going(h, works, makeTask(kernel.nextThread(slot), pid, slot))
   going(h, () => fillsDoor(h), writer)
+  return writer.slot
 }
 /** The call keeps the last end of a pipe, and a file. */
-function usesTwo(h: Hand): void {
+function usesTwo(h: Hand): number {
   const { by, kernel } = h.world
   pipe(h)
   const files = [0, h.open("/etc/passwd")]
   for (const fd of files) comparisonKernel(kernel).useFile(h.task.slot, fd)
   for (const fd of files) by.close(h.task, fd)
+  return NONE
 }
-/** Answers the rows of the files that a call of the caller keeps, and nobody else. */
-function keepsTwo(h: Hand): readonly number[] {
+/**
+ * A call of the caller keeps two files, and nobody else has them. Notes their rows, and who waits for room in the first one. In
+ * TypeScript that is nobody.
+ */
+function keepsTwo(h: Hand): void {
   const { kernel } = h.world
-  if (kernel.core) opensDoor(h)
-  else usesTwo(h)
+  LAST.at = kernel.core ? opensDoor(h) : usesTwo(h)
   const kept = KEPT.map((word) => kernel.proc(h.task.slot, word) - 1)
   for (const file of kept)
     if (file === NONE || kernel.fileWord(file, F.Refs) !== 1)
       throw new Error(`the call alone should keep two files, and not ${kept.join()}`)
-  return kept
+  LAST.files = kept
 }
+/** Writes until there is no room. */
 function fillsDoor(h: Hand): void {
   const fd = openAs(h, FIFO, Rights.WRITE)
   if (fd !== 0) throw new Error(`the FIFO has no reader: ${fd}`)
   waits(() => {
-    while (fill(h, fd, PAGE) === 0);
-    return NONE
+    let held = 0
+    for (; held <= PIPE_BYTES; held += PAGE) {
+      forgetMoved(h)
+      const errno = fill(h, fd, PAGE)
+      if (errno !== 0 || moved(h) !== PAGE)
+        throw new Error(`behind ${held} bytes the FIFO took ${moved(h)}, with error ${errno}`)
+    }
+    throw new Error(`the FIFO has room for ${held} bytes, and nobody reads`)
   })
 }
-function letsGoOfBoth(h: Hand): void {
+function letsGoOfBoth(h: Hand, inSweep = false): void {
   const { kernel, programs } = h.world
+  const writer = LAST.at
+  const before = writer === NONE ? 0 : wakeWord(h, writer)
   programs.releaseFiles(h.task.slot)
+  if (!inSweep && writer !== NONE && wakeWord(h, writer) === before)
+    throw new Error("nobody has woken the writer that waits for room")
   if (KEPT.some((word) => kernel.proc(h.task.slot, word) !== 0))
     throw new Error("the call still keeps a file")
   if (LAST.files.some((file) => kernel.fileWord(file, F.Refs) !== 0))
@@ -542,7 +566,12 @@ const SECOND_MAPPED = (7 + 1024) * 4096
 const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
 const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 /** The thread or the process that a case has made. */
-const LAST: { at: number; pid: number; files: readonly number[] } = { at: NONE, pid: 0, files: [] }
+const LAST: { at: number; pid: number; files: readonly number[]; wake: number } = {
+  at: NONE,
+  pid: 0,
+  files: [],
+  wake: 0,
+}
 function aChild(h: Hand): void {
   const { slot, pid } = child(h)
   LAST.at = slot
@@ -1684,7 +1713,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {
-    prepare: (h) => void (LAST.files = keepsTwo(h)),
+    prepare: keepsTwo,
     call: letsGoOfBoth,
     wakes: true,
   },
@@ -1700,12 +1729,13 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => closesAtExec(h, 0),
     quiet: true,
+    neverStops: ONE_LOOK,
   },
-  // Rust looks a second time with the lock, because TypeScript empties a place for a moment.
   "ask in a thread whether a number without a file closes at exec": {
     prepare: (h) => void thread(h, true),
     call: (h) => closesAtExec(h, 0),
     quiet: true,
+    neverStops: ONE_LOOK,
   },
   "write a file at the end from now on": {
     prepare: (h) => void h.open("/home/u/file"),
@@ -1961,6 +1991,8 @@ interface End {
   /** Which thread leaves, or the process itself. */
   readonly slot?: (h: Hand) => number
   readonly status?: number
+  /** What the call has not done when nobody stops it. */
+  notDone?(h: Hand): readonly string[]
   /** What somebody else still has to get done after each stop, and what is wrong with it. */
   afterwards?(h: Hand): readonly string[]
 }
@@ -2076,8 +2108,17 @@ const ends: Readonly<Record<string, End>> = {
       askDisk(h)
       const reader = makeTask(thread(h, true), h.task.pid, h.task.slot)
       going(h, () => waits(() => read(h, 0, 100)), reader)
+      if (!waitsForDisk(h, reader.slot)) throw new Error("the reader does not wait for the disk")
+      LAST.at = reader.slot
+      LAST.wake = wakeWord(h, reader.slot)
     },
     call: (h) => h.world.kernel.endDiskWaits(),
+    notDone: (h) => {
+      const bad: string[] = []
+      if (waitsForDisk(h, LAST.at)) bad.push("the reader still waits for the disk")
+      if (wakeWord(h, LAST.at) === LAST.wake) bad.push("nobody has woken the reader")
+      return bad
+    },
   },
   "copy a file onto the last end of a pipe, and be lost": {
     prepare: (h) => {
@@ -2425,7 +2466,7 @@ function comparable(live: Tables): Tables {
  */
 async function tryEnd(
   name: string,
-  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, afterwards }: End,
+  { prepare, call, gone, slot = (h) => h.task.slot, status = STATUS, notDone, afterwards }: End,
   fate: Fate,
 ): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
@@ -2492,6 +2533,7 @@ async function tryEnd(
   const killed = kernel.core ? [old, withOwnEnd(old, pid, status)] : [old]
   const bad: string[] = []
   if (await run(Infinity)) bad.push(`${name}: stopped too early`)
+  for (const text of notDone?.(hand.with(judge)) ?? []) bad.push(`${name}: ${text}`)
   const done = await lost()
   const count = { old: 0, done: 0 }
   let steps = 0
@@ -2509,6 +2551,7 @@ async function tryEnd(
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
     for (const text of afterwards?.(hand.with(judge)) ?? []) say(text)
   }
+  if (steps === 0 && bad.length === 0) bad.push(`${name}: there was nothing to stop at`)
   return {
     steps,
     bad,
