@@ -8,7 +8,7 @@ use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
 use crate::proc;
 use crate::signals::settle;
-use abi::layout::{Job, LongTime, kernel};
+use abi::layout::{Job, Left, LongTime, kernel};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
 use ground::Cut;
@@ -16,7 +16,7 @@ use ground::ids::{Owner, Slot, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::area::Side;
 use ground::tables::files::Descriptor;
-use ground::tables::processes::{Command, Lives, Process, Reason, SignalSet, Status};
+use ground::tables::processes::{Command, Process, Reason, SignalSet, Status};
 use ground::word::Named;
 
 /// What a program that begins doesn't get from the one before: descriptors that close with `exec`, and handlers of signals with
@@ -110,13 +110,10 @@ pub extern "C" fn replace(
     })
     .into()
 }
-/// All threads have left for the program that is in the row of the process.
+/// All threads have left for the program that is in the row of the process, and the row says so. Whoever is cut off here leaves it to
+/// `finish_left_behind`.
 pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     let row = home.row();
-    // If this Worker is ended before it is through, whoever buries it goes on from here.
-    me.set(row.worker(), Lives::from(me.worker()));
-    // Closing its files can send it a signal, and that must not end it once more in the middle of this.
-    me.set(row.first_left(), false);
     me.savepoint();
     begin_program(me, row);
     // Such a signal has ended it, so nothing follows.
@@ -125,6 +122,7 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     }
     free_memory(me, home);
     count_as_first(me, row);
+    me.set(row.first_left(), Left::Nobody);
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);
     me.set(row.kill(), None);

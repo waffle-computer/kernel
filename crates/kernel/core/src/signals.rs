@@ -4,7 +4,7 @@ use crate::ends::{dismiss, finish_when_left};
 use crate::groups::{Group, is_orphaned};
 use crate::signal_files;
 use crate::waits::end_call;
-use abi::layout::{ChildNews, Job, Over, ProcessState};
+use abi::layout::{ChildNews, Job, Left, Over, ProcessState};
 use ground::ids::Slot;
 use ground::lock::{Locked, Quiet};
 use ground::tables::global;
@@ -182,7 +182,7 @@ pub fn kill(me: Locked, home: Slot, signal: Signal) {
     let row = home.row();
     // Its first thread may be the last that leaves for the next program. Then that one must not begin.
     let goes_on = !row.after().is(Job::None);
-    if !row.threads().is(0) || row.first_left().get() || goes_on {
+    if !row.threads().is(0) || row.first_left().is(Left::FirstThread) || goes_on {
         dismiss(me, home, Status::ended_by(signal), Reason::Signal(signal));
         return finish_when_left(me, home);
     }

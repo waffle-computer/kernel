@@ -150,8 +150,11 @@ fn count_recovered(me: Locked, settled: i32) {
 /// its readers, gives the lock back, and wakes whoever the change was going to wake. Without this nobody else gets the lock until
 /// this Worker makes its next change, and it may have nothing to do for long. A call that left nothing needs nothing, so this may
 /// follow any error.
+///
+/// A call can make several changes with the lock. `go_on` does what the ones before have left to do, with the tables whole and before
+/// anybody else gets the lock.
 #[inline(always)]
-pub fn abandon(_: &mut Outside, worker: Owner) {
+pub fn abandon(_: &mut Outside, worker: Owner, go_on: impl FnOnce(Locked<'_>)) {
     let mine = owner_word(worker, life(worker));
     // Nobody works under it any more: that call is over, and `Outside` says that no other has begun.
     if is_owned_as(mine) && may_keep(worker, mine) {
@@ -159,7 +162,10 @@ pub fn abandon(_: &mut Outside, worker: Owner) {
         head().at_work().put(0);
         settle();
         // `unlock` gives it back.
-        note_terminals(ManuallyDrop::new(Held { worker }).changes());
+        let held = ManuallyDrop::new(Held { worker });
+        note_terminals(held.changes());
+        go_on(held.changes());
+        held.savepoint();
         // The change may have been over, and only the disk not told yet.
         tell_disk();
         unlock();

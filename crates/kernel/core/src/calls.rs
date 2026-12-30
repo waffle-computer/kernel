@@ -1,5 +1,6 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
+use crate::ends::finish_left_behind;
 use crate::files::{self, Wanted};
 use crate::outside::{self, Onward};
 use crate::path::{SLASH, Who, charge_links};
@@ -7,8 +8,9 @@ use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
 use crate::threads::NO_THREAD;
-use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
-use abi::times::Milliseconds;
+use crate::workers::demand_worker;
+use abi::layout::{Errno, FileKind, Job, VERSION, area, broken, caller, open_how};
+use abi::times::{Milliseconds, Moment};
 use abi::{Answer, LED, ON_STAGE, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
@@ -16,6 +18,7 @@ use ground::ids::{Fd, FileId, Node, Owner, Slot, WorkerId};
 use ground::lock::{self, Outside, Quiet};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded, Side};
 use ground::tables::files::{Descriptor, File};
+use ground::tables::global;
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 
@@ -34,11 +37,20 @@ pub fn begin(caller: u32) -> (Caller, Outside) {
     (Caller::of(caller), Outside::at_the_start())
 }
 
-/// A call of this Worker was cut off, whoever made it. See [`lock::abandon`].
+/// A call of this Worker was cut off, whoever made it. See [`lock::abandon`]. It may have been ending a process of which no thread is
+/// left, or taking it to its next program. Nobody else would go on with that, so this Worker does it before others get the lock.
 #[unsafe(no_mangle)]
-pub extern "C" fn abandon(caller: u32) {
+pub extern "C" fn abandon(caller: u32, now: Moment) {
     let (me, mut outside) = begin(caller);
-    lock::abandon(&mut outside, me.worker);
+    lock::abandon(&mut outside, me.worker, |locked| {
+        // After a broken table nobody knows what else is wrong, and nothing goes on.
+        if global::broken().is(broken::NONE) {
+            finish_left_behind(locked, now);
+        }
+    });
+    if !global::queued().is(0) {
+        demand_worker();
+    }
 }
 
 /// Who makes a call.

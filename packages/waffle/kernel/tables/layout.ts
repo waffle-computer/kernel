@@ -192,7 +192,7 @@ export enum P {
   LastThread = 36,
   /** Signals for the whole process, which wait for a thread that takes them. Used once it has a second thread. */
   Shared = 37,
-  /** How the process ends when its threads have left, plus one, and whether the first one has left. */
+  /** How the process ends when its threads have left, plus one, and which have left, see `Left`. */
   Exit = 38,
   FirstLeft = 39,
   /** The `Job` that the process goes on with instead of ending: another program. */
@@ -304,6 +304,16 @@ export const MAIN_THREAD = 1
 export const LEAVING = 0x100
 /** The status of a thread that ended by itself. Its process goes on. */
 export const THREAD_OVER = -1
+export enum Left {
+  /** The first thread has not. */
+  Nobody = 0,
+  FirstThread = 1,
+  /**
+   * No thread is left, and whoever took the last one away ends the process or begins its next program. That takes several changes, all
+   * with the lock. Whoever finds this at the start of a call goes on with it, because somebody was cut off. Only the core in Rust says it.
+   */
+  AllThreads = 2,
+}
 export enum Futex {
   None = 0,
   Waiting = 1,

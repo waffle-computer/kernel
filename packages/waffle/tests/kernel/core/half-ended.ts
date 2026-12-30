@@ -67,6 +67,7 @@ class Tries {
   private readonly before: Tables
   /** The tables as they were when the call was cut off. */
   private readonly relic: Tables
+  private readonly others = new Map<number, World>()
   constructor(
     private readonly h: Hand,
     private readonly worker: number,
@@ -76,10 +77,14 @@ class Tries {
     this.before = copyOf(this.live)
     this.relic = copyOf(this.live)
   }
-  /** Somebody whom nobody cuts off. */
+  /** Somebody whom nobody cuts off, the same for all tries. */
   other(worker = OTHER): World {
+    const known = this.others.get(worker)
+    if (known) return known
     const { kernel, at, tasks } = this.h.world
-    return newWorker(kernel.memory, at, worker, tasks)
+    const other = newWorker(kernel.memory, at, worker, tasks)
+    this.others.set(worker, other)
+    return other
   }
   /**
    * Cuts the call off after so many steps, and then the same with what the Worker does about that, after `again` more. Nothing when

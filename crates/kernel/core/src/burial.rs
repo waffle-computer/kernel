@@ -3,7 +3,9 @@
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
 use crate::calls::begin;
-use crate::ends::{close_orphan, give_up_blocks, hand_over, leave, let_go, release_handle};
+use crate::ends::{
+    close_orphan, finish_left_behind, give_up_blocks, hand_over, leave, let_go, release_handle,
+};
 use crate::jobs::running_in;
 use crate::long_writes::free_held;
 use crate::memories::{forget_memories, lose_memory};
@@ -64,6 +66,8 @@ pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
         terminals::recover_page(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
         end_programs(locked, gone, false, now);
+        // Those that this Worker was ending when it was lost, or the page in a burial before.
+        finish_left_behind(locked, now);
         release_rows(locked, gone, now);
         hand_over(locked, BlockOwner::from(gone), None, 0, 0);
         free_own(locked, gone);

@@ -26,7 +26,14 @@ export class TableOwner extends Tables {
   }
   private ownCore: HostCalls | undefined
   /** In the page: what makes its core with the first call, and has none while the page has the lock. */
-  pageCore: { readonly ready: HostCalls | undefined; afterDrop?(): void } | undefined
+  pageCore:
+    | {
+        readonly ready: HostCalls | undefined
+        /** Also while the page has the lock. */
+        readonly forNotes?: Pick<HostCalls, "abandon"> | undefined
+        afterDrop?(): void
+      }
+    | undefined
   /** Whether Rust makes changes here too. It takes a signal that waits for a thread for one that another thread has sent. */
   protected get isBesideRust(): boolean {
     return (this.ownCore ?? this.pageCore) !== undefined
@@ -70,8 +77,13 @@ export class TableOwner extends Tables {
     return before
   }
 
-  /** A busy call has not changed anything. Wait for the lock, then let the caller retry on its own. */
+  /**
+   * A busy call has not changed anything. Wait for the lock, then let the caller retry on its own. When the lock is ours, a call was cut
+   * off, and so was `abandon` after it. Then Rust does that once more: only it goes on with a process whose end was cut off.
+   */
   awaitLock(): void {
+    const rust = this.ownCore ?? this.pageCore?.forNotes
+    if (rust && this.mutex.held()) return rust.abandon()
     this.take()
     this.finishWait()
   }
