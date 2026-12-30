@@ -73,7 +73,7 @@ class Files {
   }
   /** What a new page finds after a crash that loses everything that was not flushed. */
   checkSaved(): void {
-    const { store, disk } = mounted(
+    const { store } = mounted(
       this.file.crashed(() => false),
       SIZES,
     )
