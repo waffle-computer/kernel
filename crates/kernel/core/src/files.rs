@@ -12,7 +12,7 @@ use crate::notices::{is_told_of_end, tell_opened};
 use crate::path::*;
 use crate::proc;
 use crate::reopen::reopen;
-use crate::room::with_room;
+use crate::room::{before_reuse, with_room};
 use crate::stat::Question;
 use crate::terminals::{self, TerminalName};
 use crate::writes::empty;
@@ -117,7 +117,11 @@ pub fn open(
     } else {
         0.0
     };
+    let is_used_up = given.is_used_up(me);
     let opened = with_room::<true, _, _>(outside, me.worker, |edit| {
+        if is_used_up {
+            before_reuse(edit)?;
+        }
         let question = given.by(edit.quiet(), me)?;
         let opening = Opening::plan(edit, me, question, wanted)?;
         let is_path_only = wanted.has(flag::PATH);
@@ -567,7 +571,8 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
         }
         count_link(at.area)?;
         at.bytes = size_of_link(inode).ok_or(Errno::ENOENT)?;
-        crate::room::before_reuse(edit)?;
+        // The link takes the place of the path. A host may have put that there once for all tries, also a short one.
+        before_reuse(edit)?;
         lay_out_link(at.area, inode, at.bytes, at.area.path(Side::First));
         at.start = if at.area.path(Side::First).byte(0) == SLASH {
             Node::ROOT
