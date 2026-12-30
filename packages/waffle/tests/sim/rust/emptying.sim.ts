@@ -54,7 +54,8 @@ function shorten(calls: Calls, size: number): void {
   const handle = calls.open(PATH, OpenFlag.WRITE, 0)
   expect(handle).toBeGreaterThan(0)
   expect(calls.fill(handle, BYTES)).toBe(0)
-  expect(calls.truncate(handle, size)).toBe(0)
+  const errno = calls.truncate(handle, size)
+  if (errno !== 0) throw new Error(`cannot shorten the file to ${size} bytes: ${errno}`)
   expect(calls.close(handle)).toBe(0)
 }
 
