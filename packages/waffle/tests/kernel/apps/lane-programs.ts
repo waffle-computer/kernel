@@ -39,8 +39,8 @@ export interface Programs extends Lanes {
   /** The runners that the Worker has asked for. */
   readonly runners: LaneBuffers[]
   readonly told: Told
-  /** Starts a program, which gets this runner. Its adapter works. */
-  begin(runner: number): Promise<Program>
+  /** Starts a program, which gets this runner. Its adapter works. `isFirst`: as process number 1 of a system. */
+  begin(runner: number, isFirst?: boolean): Promise<Program>
 }
 /** Whoever opens them closes them. The Worker looks for the next call `spins` times before it takes a turn. */
 export async function openPrograms(spins?: number): Promise<Programs> {
@@ -54,8 +54,8 @@ export async function openPrograms(spins?: number): Promise<Programs> {
     },
   }
   const page = await openLanes({ lane: NOTHING }, ["lane"], plan, { spins })
-  const begin = async (runner: number): Promise<Program> => {
-    const pid = page.start(LANE)
+  const begin = async (runner: number, isFirst = false): Promise<Program> => {
+    const pid = page.start(LANE, {}, isFirst)
     // Once it has its runner, another spare one is wanted.
     while (runners.length < runner + 2) await Bun.sleep(1)
     const program = new Program(runner, pid, runners[runner]!)
