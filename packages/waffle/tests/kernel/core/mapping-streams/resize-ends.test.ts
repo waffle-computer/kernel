@@ -3,12 +3,14 @@ import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EAGAIN } from "../../../../core/control/errno.ts"
-import { Open } from "../../../../kernel/abi/wire.ts"
+import { FdFlag, Open } from "../../../../kernel/abi/wire.ts"
+import { AREA, ASKED } from "../../../../kernel/core/area.ts"
 import { LockTaken } from "../../../../kernel/core-ts/files/src/shared/lock.ts"
 import { Head, P, type RustCore, STEP_PAGES } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { makeWorld } from "../../world.ts"
 import { Core } from "../builds.ts"
+import { ColdFile } from "../cold-file.ts"
 import { CREATE, PAGE } from "../disk-volume.ts"
 import { PART } from "../mapping-resize/host.ts"
 import { BUFFER, Program } from "../program.ts"
@@ -16,10 +18,12 @@ import { rename } from "../programs.ts"
 import { BOTH, filled, OTHER_PATH } from "./mapped-file.ts"
 import {
   allInUse,
+  LONG,
   type Mappings,
   mappedAt,
   NEW,
   OLD,
+  one,
   PATH,
   SIZE,
   toWrite,
@@ -96,6 +100,96 @@ for (const [name, [bytes, call]] of Object.entries(WAYS)) {
     file.homes.over()
   })
 }
+
+inRust(
+  "a write that comes with fewer bytes than its gap was made for leaves nothing charged",
+  () => {
+    for (const count of [2 * PAGE, LONG]) {
+      const undisturbed = two()
+      toWrite(undisturbed.homes, 4)
+      expect(undisturbed.program.writeAt(undisturbed.fd, GAP_END)).toBe(0)
+      const file = two()
+      const { homes, program, fd } = file
+      toWrite(homes, count)
+      const waited = allInUse(file)
+      const { onWait } = homes
+      homes.onWait = (part) => {
+        onWait(part)
+        // Another thread changes the list.
+        program.list([BUFFER, 4])
+      }
+      expect(program.writeAt(fd, GAP_END)).toBe(0)
+      expect(program.moved).toBe(4)
+      expect(waited.length).toBeGreaterThan(0)
+      hasGrown(file, NEW)
+      expect(leftOf(file)).toBe(leftOf(undisturbed))
+      homes.over()
+    }
+  },
+)
+
+/** The call waits for the disk without a part, the lock or the pages of a write. Answers how often. */
+function waitsForDisk({ h, homes, program }: Mappings, page: number): () => number {
+  const cold = new ColdFile(h, PATH, page)
+  let waits = 0
+  program.onPark = () => {
+    waits++
+    const of = (name: string): number => homes.log.filter((one) => one === name).length
+    expect(of("take")).toBe(of("finish"))
+    expect(homes.loan).toBe(0)
+    expect(h.world.lockHolder).toBe(0)
+    cold.answer()
+  }
+  return () => waits
+}
+for (const [name, [bytes, call]] of Object.entries(WAYS))
+  inRust(`${name} waits for the last page, which only the disk has`, () => {
+    const file = two()
+    const waits = waitsForDisk(file, 0)
+    toWrite(file.homes, 4)
+    expect(call(file)).toBe(0)
+    expect(waits()).toBe(1)
+    hasGrown(file, bytes)
+    file.homes.over()
+  })
+inRust("an append waits for the last page, which only the disk has", () => {
+  const size = 2 * PAGE + 100
+  for (const count of [4, 2 * PAGE, LONG]) {
+    const file = one(size)
+    const { homes, program } = file
+    expect(program.open(PATH, BOTH, FdFlag.APPEND)).toBe(0)
+    const fd = program.opened!
+    const waits = waitsForDisk(file, 2)
+    toWrite(homes, count)
+    expect(program.write(fd)).toBe(0)
+    expect(program.moved).toBe(count)
+    expect(waits()).toBe(1)
+    expect(file.size()).toBe(size + count)
+    expect(file.bytesAt(0, size)).toEqual(filled(size, OLD))
+    expect(file.bytesAt(size, size + count)).toEqual(filled(count, NEW))
+    homes.over()
+  }
+})
+
+inRust("the steps begin with what the page has said beside the truncate", () => {
+  const file = two()
+  const { h, homes, program, fd } = file
+  const { stage } = h.world.kernel.core as RustCore
+  const at = stage.byteOffset - AREA.STAGE + AREA.ASKED
+  const asked = new Int32Array(stage.buffer, at, ASKED.WORDS)
+  const said = asked.map((_, index) => index + 1)
+  const seen: Int32Array[] = []
+  homes.after = (call) => {
+    if (call === "truncate") asked.set(said)
+    if (call !== "mapping_resize") return
+    // The first step reads them, and leaves them there.
+    seen.push(asked.slice())
+    asked.fill(0)
+  }
+  expect(program.resize(fd, GROWN)).toBe(0)
+  expect(seen[0]).toEqual(said)
+  hasGrown(file, 0)
+})
 
 inRust("a truncate begins anew when a handler has let go of its file", () => {
   const file = two()
