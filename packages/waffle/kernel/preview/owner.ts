@@ -8,7 +8,7 @@ import { Domain } from "../tables/sockets.ts"
 import { F, P, ProcState } from "../tables/layout.ts"
 import { Kind } from "../tables/kinds.ts"
 import type { Tables } from "../tables/readers.ts"
-import { listeningIn, socketRows, type SocketRows } from "../sockets/listening.ts"
+import { type Listening, listeningIn, socketRows, type SocketRows } from "../sockets/listening.ts"
 import type { RuntimeNetworkListenerOwner } from "../page/types/network.ts"
 
 interface Holder {
@@ -23,9 +23,12 @@ const MANUAL: RuntimeNetworkListenerOwner = Object.freeze({ kind: "manual" })
  * The owner of each listener that has a port, by the listener's number. It takes one look at all descriptors, however many
  * listeners there are, and never the lock: a page may ask at any time. What changes during the look can be missing.
  */
-export function ownersOf(kernel: Tables): ReadonlyMap<number, RuntimeNetworkListenerOwner> {
+export function ownersOf(
+  kernel: Tables,
+  listeners?: readonly Listening[],
+): ReadonlyMap<number, RuntimeNetworkListenerOwner> {
   const sockets = socketRows(kernel.words)
-  const wanted = new Set(listeningIn(sockets).map(({ number }) => number))
+  const wanted = new Set((listeners ?? listeningIn(sockets)).map(({ number }) => number))
   const holders = new Map<number, Holder[]>()
   if (wanted.size === 0) return new Map()
   for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {

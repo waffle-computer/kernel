@@ -218,8 +218,9 @@ export class Outside {
     const make = core ? () => core.newProcess() : () => comparison(kernel).createHost(kernel.worker)
     const slot = await answered(whenFree(kernel, patience, make))
     if (slot < 0) throw new SocketError(-slot)
-    const calls =
-      core ? core.socketsOf(slot, sockets) : new SocketsInTypeScript(comparison(kernel), slot, new Uint8Array(CHUNK))
+    const calls = core
+      ? core.socketsOf(slot, sockets)
+      : new SocketsInTypeScript(comparison(kernel), slot, new Uint8Array(CHUNK))
     try {
       const news = await answered(whenFree(kernel, patience, () => calls.openNews()))
       if (news < 0) throw new SocketError(-news)

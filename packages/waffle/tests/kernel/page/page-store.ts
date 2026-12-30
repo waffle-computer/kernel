@@ -21,7 +21,11 @@ export function emptyPage(lastCalls = NO_END) {
   return pageTables(at, tables, lastCalls)
 }
 
-export function pageTables(at: KernelLayout, { memory, core: modules }: TestMemory, lastCalls = NO_END) {
+export function pageTables(
+  at: KernelLayout,
+  { memory, core: modules }: TestMemory,
+  lastCalls = NO_END,
+) {
   const page = modules
     ? new PageInRust.Owner(memory, at, undefined, (owner) => pageCore(owner, modules)!)
     : pageInTypeScript(memory, at)

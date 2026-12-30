@@ -118,13 +118,13 @@ export class PageTerminals {
   }
   private async make(
     inRust: (rust: TerminalsInRust) => number,
-    inTypeScript: () => number,
+    comparison: () => number,
     mustGoOn?: () => void,
   ): Promise<number> {
     const { call, kernel } = this.owner
     const made = await call(() => {
       mustGoOn?.()
-      return this.inRust ? inRust(this.inRust) : inTypeScript(kernel).update(inTypeScript)
+      return this.inRust ? inRust(this.inRust) : inTypeScript(kernel).update(comparison)
     })
     if (made < 0) throw new KernelError(-made, "no terminal")
     return made
