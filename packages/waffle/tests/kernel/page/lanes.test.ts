@@ -300,10 +300,10 @@ test.skipIf(!isInRust())(
     await settle()
     const { made, left } = clocks
     clocks.end()
-    held.resolve()
     expect(made).toBeGreaterThan(0)
     expect(left).toBe(0)
     expect(await opening).toContain("given up")
+    held.resolve()
     expect(errors).toEqual([])
   },
 )

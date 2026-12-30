@@ -73,12 +73,12 @@ const say = async ({ runtime }: Place): Promise<string> =>
 /** From here on the browser's hashes come only once they are let go. */
 function holdHashes() {
   const { subtle } = crypto
-  const digest = subtle.digest.bind(subtle)
+  const { digest } = subtle
   const [asked, held] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
   subtle.digest = async (...given) => {
     asked.resolve()
     await held.promise
-    return digest(...given)
+    return digest.apply(subtle, given)
   }
   const letGo = (): void => {
     subtle.digest = digest
