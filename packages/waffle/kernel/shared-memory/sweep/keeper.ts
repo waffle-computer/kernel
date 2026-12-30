@@ -1,0 +1,227 @@
+import { EAGAIN, EBUSY, EIO } from "../../../core/control/errno.ts"
+import { Answer, LockTaken, type RustCore } from "../../core.ts"
+import { Busy, MappingCalls, Pages, PartState } from "../calls.ts"
+import { PageProgress, type PageResult, PageTransfer } from "../pages/transfer.ts"
+import type { Needs } from "./needs.ts"
+import { Rescue } from "./rescue.ts"
+import type { PartRows } from "./rows.ts"
+import { type PartWait, pause, type Steps } from "./steps.ts"
+
+const RETIRED = 1
+/** A buffer that was asked for so often and is not there does not come. */
+const BUFFER_TRIES = 3
+
+/** A buffer of this Worker or of the page, as the delivery has it. */
+export interface Homes {
+  get(part: number): SharedArrayBuffer | undefined
+  request(part: number): Promise<number>
+  leaving(part: number): void
+}
+
+export interface Owner<T> {
+  /** Nothing for a moment, while the page itself has the lock. */
+  core(): RustCore | undefined
+  readonly rows: PartRows
+  readonly homes: Homes
+  needs(core: RustCore): Needs<T>
+  /** The disk Worker saves the last bytes of files that have a disk, and everybody else those of the others. */
+  readonly isDisk: boolean
+  /** Others have a turn between two stretches of a long save. */
+  readonly givesTurns?: boolean
+  /** Only the page may give bytes up, once the disk is gone that had their pages. It hears how many pages those are. */
+  onLost?(part: number, pages: number): void
+}
+
+/** One part, and whose calls are about it. */
+interface Subject {
+  readonly core: RustCore
+  readonly calls: MappingCalls
+  readonly caller: number
+  readonly part: number
+}
+type Row = ReturnType<MappingCalls["part"]>
+type Waiting<T> = Steps<T, PartWait>
+
+/** Saves what is in a part's buffer to its file's pages, and lets the part go once nobody maps it. */
+export class PartKeeper<T> {
+  constructor(private readonly owner: Owner<T>) {}
+
+  /**
+   * All that the part has when this begins. What comes later stays for the next save. 0, or a negative errno. A part that is not full, or
+   * that has gone, has nothing to save. Without `caller` it is for no process.
+   */
+  *save(part: number, caller?: number): Waiting<number> {
+    const subject = yield* this.subject(part, caller)
+    while (yield* this.dirty(subject)) {
+      const buffer = yield* this.home(part)
+      // Without one the part may have gone meanwhile.
+      if (!buffer) return (yield* this.dirty(subject)) ? -EIO : Answer.DONE
+      const errno = yield* this.pass(subject, buffer)
+      if (errno !== -EAGAIN) return errno
+    }
+    return Answer.DONE
+  }
+
+  /** 0 when the part has gone, somebody still uses it, or the disk Worker saves it. Else a negative errno, and the part stays. */
+  *retire(part: number): Waiting<number> {
+    const subject = yield* this.subject(part)
+    let given: Rescue | undefined
+    for (;;) {
+      const answer = yield* this.letGo(subject, given)
+      if (answer === RETIRED) return this.left(part, given)
+      if (answer !== Answer.DONE || !(yield* this.isOurs(subject))) return answer
+      const errno = yield* this.save(part)
+      given = this.mayGiveUp(errno) ? yield* this.rescue(subject) : undefined
+      if (errno !== Answer.DONE && !given) return errno
+    }
+  }
+
+  private left(part: number, given: Rescue | undefined): number {
+    this.owner.homes.leaving(part)
+    if (given?.lost) this.owner.onLost?.(part, given.lost)
+    return Answer.DONE
+  }
+
+  /** 1 when it is leaving, or 0 when it is mapped, waited on, dirty or gone. Else a negative errno. */
+  private *letGo(subject: Subject, given: Rescue | undefined): Waiting<number> {
+    const { core, calls, caller, part } = subject
+    for (;;) {
+      // One without bytes needs no Busy.
+      const free = yield* unlocked(core, () => calls.call("mapping_retire", caller, part, false))
+      if (free !== -EBUSY) return free
+      const held = this.whileBusy(subject, given)
+      if (typeof held === "object") yield held
+      else if (held === Answer.BUSY) yield* lockWait(core)
+      else if (held !== -EAGAIN) return held
+      else if (!(yield* this.home(part))) return -EIO
+    }
+  }
+
+  /** Between the two calls nobody can change the bytes, so the look at them and the end of the part are one step. */
+  private whileBusy(
+    { calls, caller, part }: Subject,
+    given: Rescue | undefined,
+  ): PartWait | number {
+    const taken = calls.call("mapping_busy", caller, part, Busy.Take)
+    if (taken > 0) return { part, holder: taken }
+    if (taken < 0) return taken
+    let answer: number
+    let released: number
+    try {
+      const isLost = given !== undefined && isAllGivenUp(calls, caller, part, given)
+      answer = calls.call("mapping_retire", caller, part, isLost)
+    } finally {
+      released = calls.call("mapping_busy", caller, part, Busy.Release)
+    }
+    if (released !== Answer.DONE) throw new Error("Could not release the shared file buffer")
+    return answer
+  }
+
+  /** Whether its last bytes are for this Worker to save. */
+  private *isOurs(subject: Subject): Waiting<boolean> {
+    const { isDisk, rows } = this.owner
+    const row = yield* this.dirty(subject)
+    if (!row) return false
+    if (isDisk || !row.stored) return true
+    rows.wakeDisk()
+    return false
+  }
+
+  private mayGiveUp(errno: number): boolean {
+    const { onLost, rows } = this.owner
+    return errno === -EIO && onLost !== undefined && rows.isDiskGone
+  }
+
+  /** `undefined` when even that did not get through the part. */
+  private *rescue(subject: Subject): Waiting<Rescue | undefined> {
+    const buffer = this.owner.homes.get(subject.part)
+    if (!buffer) return undefined
+    const rescue = new Rescue(subject.core)
+    const errno = yield* this.pass({ ...subject, calls: rescue.calls }, buffer)
+    return errno === Answer.DONE || errno === -EAGAIN ? rescue : undefined
+  }
+
+  /** The row, when it has bytes that the file's pages lack. */
+  private *dirty({ core, calls, caller, part }: Subject): Waiting<Row | undefined> {
+    const state = yield* unlocked(core, () => calls.call("mapping_part", caller, part))
+    if (state !== PartState.Full) return undefined
+    const row = calls.part()
+    return row.brings === row.saved ? undefined : row
+  }
+
+  private *home(part: number): Waiting<SharedArrayBuffer | undefined> {
+    const { homes } = this.owner
+    for (let tries = 0; tries < BUFFER_TRIES && !homes.get(part); tries++) yield { part }
+    return homes.get(part)
+  }
+
+  private *pass(subject: Subject, buffer: SharedArrayBuffer): Waiting<number> {
+    const { core, calls, caller, part } = subject
+    const { homes, givesTurns } = this.owner
+    const needs = this.owner.needs(core)
+    const transfer = new PageTransfer<T>({
+      calls,
+      caller,
+      part,
+      action: Pages.Save,
+      buffer,
+      current: (id) => homes.get(id),
+      capture: needs.capture,
+    })
+    for (;;) {
+      const result = transfer.step()
+      if (typeof result === "object") {
+        const errno = yield* this.wanted(caller, part, needs, result)
+        if (errno < 0) return errno
+      } else if (result === Answer.BUSY) yield* lockWait(core)
+      else if (result !== PageProgress.More) return result
+      else if (givesTurns) yield { turn: true }
+    }
+  }
+
+  private *wanted(
+    caller: number,
+    part: number,
+    needs: Needs<T>,
+    result: Exclude<PageResult<T>, number>,
+  ): Waiting<number> {
+    if ("need" in result) return yield* needs.bring(caller, result.need)
+    yield { part, holder: result.holder }
+    return Answer.DONE
+  }
+
+  private *subject(part: number, by?: number): Waiting<Subject> {
+    let core = this.owner.core()
+    while (!core) {
+      yield { settles: pause() }
+      core = this.owner.core()
+    }
+    return { core, calls: new MappingCalls(core), caller: by ?? core.caller(0), part }
+  }
+}
+
+/** All that is newer than `Saved` was tried, and nothing has come since. */
+function isAllGivenUp(calls: MappingCalls, caller: number, part: number, given: Rescue): boolean {
+  if (given.lost === 0 || calls.call("mapping_part", caller, part) !== PartState.Full) return false
+  return calls.part().brings === given.stamp
+}
+
+/** A Worker sleeps until the kernel's lock is free. The page may not, so it looks again later. */
+export function* lockWait({ around }: RustCore): Waiting<void> {
+  try {
+    around.awaitLock()
+  } catch (error) {
+    if (!(error instanceof LockTaken)) throw error
+    yield { settles: pause() }
+  }
+}
+
+/** Whatever the call has left on the stage is there until the next one. */
+export function* unlocked(core: RustCore, call: () => number): Waiting<number> {
+  let answer = call()
+  while (answer === Answer.BUSY) {
+    yield* lockWait(core)
+    answer = call()
+  }
+  return answer
+}
