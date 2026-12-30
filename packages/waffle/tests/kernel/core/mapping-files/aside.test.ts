@@ -5,8 +5,9 @@ import { EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { Whence } from "../../../../kernel/abi/wire.ts"
 import { AS_ITSELF } from "../../../../kernel/core/page.ts"
-import { Busy } from "../../../../kernel/shared-memory/calls.ts"
+import { Busy, Pages } from "../../../../kernel/shared-memory/calls.ts"
 import { serveFiles } from "../../../../kernel/shared-memory/files/page.ts"
+import { FileVisits } from "../../../../kernel/shared-memory/files/visit.ts"
 import { Steps } from "../../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
 import { FileLocks, type LockOrder } from "../../../../kernel/page/own/rooted/locks.ts"
@@ -16,8 +17,10 @@ import { Errno } from "../../../../vfs/errno.ts"
 import { LockKind, LockMode, OpenFlag } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Core } from "../builds.ts"
-import { type File, PATH } from "../mapping-pages/file.ts"
+import { File, PATH } from "../mapping-pages/file.ts"
+import { CREATE } from "../disk-volume.ts"
 import { OwnPage } from "../own-page.ts"
+import { resize } from "../programs.ts"
 import { coldFile, evict, HOME, PAGE, PART, REST, Shared, SIZE, tick } from "./shared.ts"
 import { never } from "./page-side.ts"
 
@@ -199,6 +202,84 @@ inRust("a wait for the disk keeps its turn beside a wait for a part", async () =
   expect(await inPart).toBe(into.length)
   file.free()
 })
+
+/** A cold file, and one whose part is in use. The page has both open. */
+async function coldAndUsed() {
+  const { file: cold, volume } = coldFile()
+  const { h } = cold
+  const path = "/open/used"
+  const fd = h.open(path, CREATE)
+  expect(resize(h, fd, PAGE)).toBe(0)
+  const used = new File(h, fd, PART, 0, 3 * PART)
+  used.run(Pages.Load)
+  const a = new Aside(cold)
+  a.others.push(used)
+  const { files, rust } = a.own
+  const until = async <T>(work: Promise<T>): Promise<T> => {
+    const noted = new Noted(work)
+    while (!noted.isOver) {
+      volume.disk.serveLoads()
+      await tick()
+    }
+    return work
+  }
+  const open = (name: string): Promise<number> =>
+    until(files.patient(() => rust.sure(rust.open(name, FLAGS, 0, AS_ITSELF))))
+  const handles = { inUse: await open(path), onDisk: await open(PATH) }
+  evict(volume)
+  used.busy(Busy.Take)
+  const free = (): void => {
+    used.free()
+    cold.free()
+  }
+  return { a, used, handles, until, free }
+}
+inRust(
+  "a visit that waits for the disk behind a call that has left its turn keeps its own",
+  async () => {
+    const { a, used, handles, until, free } = await coldAndUsed()
+    const { files, rust, core } = a.own
+    const write = new Noted(files.patient(() => files.writeNext(handles.inUse, filled(5, 7), 0)))
+    const order: string[] = []
+    const visits = new FileVisits(core, (step) => files.patient(step))
+    const file = rust.descriptorOf(handles.onDisk)!
+    const visit = visits
+      .visit(file, 0, 4, never, () => void order.push("visit"))
+      .then((size) => expect(size).toBe(SIZE))
+    const behind = files.patient(() => order.push("other"))
+    await Bun.sleep(LOOKS_MS)
+    // The disk hasn't answered, so the visit still has its turn.
+    expect(order).toEqual([])
+    await until(Promise.all([visit, behind]))
+    expect(write.isOver).toBe(false)
+    used.busy(Busy.Release)
+    expect(await write.answer).toBe(5)
+    free()
+  },
+)
+
+inRust(
+  "a call outside the turns that waits for a part takes no turn from the next one",
+  async () => {
+    const { a, used, handles, until, free } = await coldAndUsed()
+    const { files, rust } = a.own
+    const order: string[] = []
+    const into = new Uint8Array(REST.length)
+    const reading = files.patient(() => {
+      const count = rust.sure(rust.read(handles.onDisk, into, PART))
+      if (count !== BLOCK) order.push("read")
+      return count
+    })
+    const behind = files.patient(() => order.push("other"))
+    expect(rust.read(handles.inUse, new Uint8Array(1), 0)).toBe(BLOCK)
+    await Bun.sleep(LOOKS_MS)
+    expect(order).toEqual([])
+    await until(Promise.all([reading, behind]))
+    expect(order).toEqual(["read", "other"])
+    used.busy(Busy.Release)
+    free()
+  },
+)
 
 inRust("whole contents that come one after another stay in that order", async () => {
   const a = await Aside.withOther()

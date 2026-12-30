@@ -537,6 +537,8 @@ export class PageCore {
     for (const process of this.waiting) this.instance?.core.fileOver(process)
     this.waiting.clear()
     this.parts?.forgetAll()
+    // Not every step makes a call that sets it back.
+    if (this.parts) this.parts.parts.waitsForOthers = false
     this.owed = undefined
     this.endResizing()
     this.giveBack()
