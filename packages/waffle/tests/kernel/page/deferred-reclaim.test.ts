@@ -8,6 +8,7 @@ import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import {
@@ -51,6 +52,8 @@ const LEFT = [LARGE, LARGE - STEP_PAGES, LARGE - 2 * STEP_PAGES, LARGE - 3 * STE
 const SIZES = { inodes: 256, pages: 2048 }
 const VALUE = 7
 const LIMIT_MS = 3000
+/** Longer than any limit of a system that ends. What takes this long never comes. */
+const HANG_MS = 20_000
 /** What the kernel counts when it takes the lock from somebody or takes a change back. */
 const REPAIRS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
 
@@ -283,7 +286,7 @@ inRust("without a disk its pages and its row are free as soon as somebody goes o
 
 /**
  * The page's system at its end. Its files end their open calls with it. What is left of a deleted file then may stay in memory, which
- * goes with the system. The disk gives its blocks back with the first save of the next mount.
+ * goes with the system. The next mount has it on its list, and the first save there takes it off the disk.
  */
 async function systemOn({ page, kernel }: Scene) {
   const ended = new AbortController()
@@ -305,9 +308,31 @@ async function systemOn({ page, kernel }: Scene) {
   }) as unknown as System
   return { system, files }
 }
-/** The disk Worker hears that the system ends, saves for the last time and closes the volume. */
-async function saveLast({ w, disk }: Scene): Promise<void> {
-  while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
+interface Watched {
+  isOver: boolean
+}
+/** Whether it has an answer or an error by now. */
+function watched(work: Promise<unknown>): Watched {
+  const seen = { isOver: false }
+  const over = (): void => void (seen.isOver = true)
+  work.then(over, over)
+  return seen
+}
+/** Looks until `isSo`. False when `work` is over without it, or when it never comes. */
+async function happens(isSo: () => boolean, work: Watched): Promise<boolean> {
+  const end = performance.now() + HANG_MS
+  while (!isSo()) {
+    if (work.isOver || performance.now() > end) return false
+    await Bun.sleep(1)
+  }
+  return true
+}
+/** The disk Worker hears that the system ends, saves for the last time and closes the volume. The system waits for all of that. */
+async function saveLast({ w, disk }: Scene, stopping: Promise<boolean>): Promise<void> {
+  const stop = watched(stopping)
+  const isAsked = (): boolean => Atomics.load(w, Head.DISK_HOLD) !== DiskHold.KEEP
+  expect(await happens(isAsked, stop)).toBe(true)
+  expect(stop.isOver).toBe(false)
   expect(disk.commit()).toBe(0)
   setFileState(w, FileState.CLOSED)
 }
@@ -316,14 +341,27 @@ const blocksOfFiles = ({ disk }: Pick<Mounted, "disk">): Map<number, number> => 
   disk.index.eachBlock((file) => blocks.set(file, (blocks.get(file) ?? 0) + 1))
   return blocks
 }
-/** The next page has the files that are left, and after its first save nothing else takes room. */
-function expectCleanMount({ file }: Scene, blocks: Map<number, number>, deleted: Deleted): void {
+/**
+ * The next page has the files that are left. When the deleted one `isLeft` on the disk, the first save drops it with all its blocks.
+ * Other files can have those some flushes later.
+ */
+function expectCleanMount(
+  { file }: Scene,
+  blocks: Map<number, number>,
+  deleted: Deleted,
+  isLeft: boolean,
+): void {
   const next = reopens(SIZES)(readVolume(file.crashed(() => false)))
   const { store, disk } = next
   expect(valueOf(store, "/kept")).toBe(VALUE)
   expect(sizeOf(store, "/large")).toBe(-Errno.NOENT)
+  expect(disk.index.orphans()).toEqual(isLeft ? [deleted.ino] : [])
+  expect(blocksOfFiles(next).has(deleted.ino)).toBe(isLeft)
+  expect(store.chmod("/kept", 0o640)).toBe(0)
+  expect(disk.commit()).toBe(0)
+  expect(disk.index.orphans()).toEqual([])
+  expect(blocksOfFiles(next)).toEqual(blocks)
   settle(next, () => store.chmod("/kept", 0o600))
-  expect(blocksOfFiles(next).has(deleted.ino)).toBe(false)
   expect(blocksOfFiles(next)).toEqual(blocks)
   expect(disk.index.orphans()).toEqual([])
   expect(disk.index.problems()).toEqual([])
@@ -332,7 +370,7 @@ function expectCleanMount({ file }: Scene, blocks: Map<number, number>, deleted:
 }
 
 inRust.each([true, false])(
-  "a system that ends right after such a close leaves nothing of the file to the next mount (deletion saved before: %p)",
+  "the first save of the next mount drops what is left when a system ends right after such a close (deletion saved before: %p)",
   async (isSaved) => {
     for (const step of LEFT.keys()) {
       const scene = mountedPage()
@@ -343,11 +381,11 @@ inRust.each([true, false])(
       const { system, files } = await systemOn(scene)
       const answer = system.stop()
       scene.rival.drop()
-      await saveLast(scene)
+      await saveLast(scene, answer)
       expect(await answer).toBe(true)
       expect(scene.repairs()).toEqual(repairs)
       expect(files.repairs).toBe(0)
-      expectCleanMount(scene, blocks, file)
+      expectCleanMount(scene, blocks, file, true)
     }
   },
 )
@@ -361,26 +399,34 @@ inRust(
     const file = withDeleted(scene)
     const { system, files } = await systemOn(scene)
     rival.take()
-    let isOver = false
-    const closing = files.patient(() => files.close(file.handle)).finally(() => (isOver = true))
+    let isRefused = false
+    const closing = files.patient(() => {
+      try {
+        return files.close(file.handle)
+      } catch (error) {
+        isRefused ||= error instanceof LockTaken
+        throw error
+      }
+    })
+    const close = watched(closing)
+    // The system asks for the same lock. So only the close itself can say that it waits, and the end begins after that.
+    const isWaiting = await happens(() => isRefused, close)
     const answer = system.stop()
-    expect(await rival.isAskedFor()).toBe(true)
-    expect(isOver).toBe(false)
-    expect(w[Head.DYING]).toBe(0)
-    expect(file.isGone()).toBe(false)
+    const seen = { isWaiting, isOver: close.isOver, dying: w[Head.DYING], isGone: file.isGone() }
     rival.drop()
+    expect(seen).toEqual({ isWaiting: true, isOver: false, dying: 0, isGone: false })
     expect(await closing).toBe(0)
     expect(page.rust.close(file.handle)).toBeUndefined()
     expect(w[Head.DYING]).toBe(0)
     expect(file.isGone()).toBe(true)
-    await saveLast(scene)
+    await saveLast(scene, answer)
     expect(await answer).toBe(true)
     expect(scene.repairs()).toEqual(repairs)
     expect(files.repairs).toBe(0)
-    expectCleanMount(scene, blocks, file)
+    expectCleanMount(scene, blocks, file, false)
   },
 )
-inRust("the next mount has nothing of the file either when the lock never comes back", async () => {
+inRust("the first save of the next mount also drops it when the lock never came back", async () => {
   const scene = mountedPage()
   const blocks = blocksOfFiles(scene)
   const file = withDeleted(scene)
@@ -388,5 +434,5 @@ inRust("the next mount has nothing of the file either when the lock never comes 
   const { system } = await systemOn(scene)
   expect(await system.stop()).toBe(false)
   expect(scene.w[Head.DYING]).toBe(file.row)
-  expectCleanMount(scene, blocks, file)
+  expectCleanMount(scene, blocks, file, true)
 })

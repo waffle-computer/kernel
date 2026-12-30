@@ -121,6 +121,9 @@ function filled(unsaved: number) {
 
 /** The second number is the most that one write leaves unsaved here. */
 const MOST = USABLE - LEFT_BY_BUSY - 3
+/** With one more the write asks once when nothing saved can make the room. The disk writes what is unsaved then, and these come after. */
+const LAST_ASKED: Asked = { wanted: 20, left: 16, dirty: 44, dirtyAfter: 0 }
+const AFTER_THAT = MOST + 1 - LAST_ASKED.dirty
 inRust.each([28, MOST])(
   "one read gets a whole file that doesn't fit beside %p unsaved pages, and nothing is saved for that",
   (unsaved) => {
@@ -148,17 +151,26 @@ inRust.each([28, MOST])(
 inRust(
   "unsaved pages are written early only when no others can make the room, and a read after that still needs no save",
   () => {
-    const { store, disk, handle, big, asked, saves, saved, expectRight } = filled(MOST + 1)
+    const { store, disk, handle, big, dirty, asked, loads, saves, saved, expectRight } = filled(
+      MOST + 1,
+    )
     for (const { wanted, left, dirty, dirtyAfter } of asked) {
       const others = USABLE - left - dirty
       expect(dirtyAfter).toBe(left + others < wanted ? 0 : dirty)
     }
     expect(asked.filter(({ dirtyAfter }) => dirtyAfter === 0)).toHaveLength(1)
-    expect(asked.at(-1)!.dirtyAfter).toBe(0)
+    expect(asked.at(-1)).toEqual(LAST_ASKED)
+    expect(dirty()).toBe(AFTER_THAT)
     // Their bytes are in the file, and no commit names them yet.
     expect(disk.isGathering).toBe(true)
     expect(saves()).toEqual(saved)
+    const { length } = asked
+    loads.length = 0
     expectWhole(store, handle, big)
+    // The read had to bring pages, and has written none for that, not even without a save.
+    expect(loads.length).toBeGreaterThan(0)
+    expect(asked).toHaveLength(length)
+    expect(dirty()).toBe(AFTER_THAT)
     expect(saves()).toEqual(saved)
     expect(disk.isGathering).toBe(true)
     expectRight()
