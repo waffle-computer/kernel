@@ -33,7 +33,7 @@ import { FIRST, foundAt, isBehindTables, namePair, PairWatch, SECOND, seenBy } f
 import { rest } from "../rest.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { tidy } from "../tidy.ts"
-import { Seen } from "../watch.ts"
+import { LOCK, Seen } from "../watch.ts"
 import { bringPrograms, FilesInTypeScript, installProgram, keptIn, openIn } from "./files.ts"
 import {
   actorOf,
@@ -60,6 +60,10 @@ const isState = (address: number): boolean => {
 const NO_BIRTH = 0
 /** Writes down every change that needs the lock, whoever makes it, and whatever the program says of itself. */
 class LivesWatch extends PairWatch {
+  override wakes(address: number, actors: readonly number[]): void {
+    if (address === LOCK) this.watching.note(N.NOTIFIES)
+    super.wakes(address, actors)
+  }
   override stored(address: number, old: number, now: number): void {
     if (isGuarded(address)) this.watching.note(N.STORED, address)
     const handle = handleAt(address)
