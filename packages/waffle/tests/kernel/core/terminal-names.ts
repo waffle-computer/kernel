@@ -314,7 +314,8 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue(`the page opens it without a name: ${side}`, side >= 0)
     isFree("after that too")
     opens(f, program, FIRST_SIDE)
-    f.equal("the session that has it", terminalWord(kernel, 0, TerminalRow.Session), program.by!.pid)
+    const session = terminalWord(kernel, 0, TerminalRow.Session)
+    f.equal("the session that has it", session, program.by!.pid)
     opens(f, program, OWN)
     isGood(f, h, "path_open_mode")
   },
