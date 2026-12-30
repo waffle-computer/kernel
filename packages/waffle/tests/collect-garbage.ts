@@ -31,8 +31,9 @@
  * scope as a constant, and while a word on a stack keeps the closure, the engine marks the code as a
  * root of its own. A snapshot then shows a precise root that leads to what the scope has, such as
  * `this`, although nobody holds it. So when something stays after the first passes, `Bun.shrink()`
- * drops all compiled code before each further pass, and at least one such pass runs. It waits until
- * no JavaScript runs, so it does nothing for a caller that Bun waits for within a synchronous call.
+ * asks the engine to drop all compiled code before each further pass, and it is asked at least once.
+ * The engine does so when no JavaScript and no collection runs, so never for a caller that Bun waits
+ * for within a synchronous call.
  */
 export async function collectGarbage(
   settled: () => boolean = () => true,
@@ -59,7 +60,7 @@ export async function collectGarbage(
 /** So many passes run before anybody asks whether it settled. */
 const FIRST_PASSES = 5
 
-/** The engine does it at the end of this turn, when no JavaScript runs. */
+/** The engine does it at the end of this turn, unless JavaScript or a collection still runs. */
 function dropCompiledCode(): Promise<void> {
   Bun.shrink()
   return Bun.sleep(0)

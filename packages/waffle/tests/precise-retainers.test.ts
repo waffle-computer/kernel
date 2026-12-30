@@ -88,16 +88,19 @@ test("a program that waits may hold what is on its stack", async () => {
 
 /** Far more calls than an optimizing compile needs. */
 const MOST_CALLS = 1_000_000
+let closures = 0
 /**
  * The only closure of its function, and optimized. Such code has what the closure captured as constants. While something keeps
  * the closure, a word on a stack too, the engine marks the code, in most collections as a root of its own that leads to the target.
  */
 function optimizedClosure(target: Target): () => number {
-  // A function of its own each time: after a second closure of one, its code has no such constants.
-  const make = new Function("target", "return () => target.value") as (of: Target) => () => number
+  // A text of its own each time. The engine shares the code of equal texts, and after a second closure it has no such constants.
+  const text = `return () => target.value // ${closures++}`
+  const make = new Function("target", text) as (of: Target) => () => number
   const closure = make(target)
   noInline(closure)
   noFTL(closure)
+  expect(numberOfDFGCompiles(closure)).toBe(0)
   for (let i = 0; i < MOST_CALLS && numberOfDFGCompiles(closure) === 0; i++) closure()
   expect(numberOfDFGCompiles(closure)).toBeGreaterThan(0)
   return closure
