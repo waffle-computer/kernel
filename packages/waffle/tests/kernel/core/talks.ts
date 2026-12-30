@@ -2,6 +2,7 @@
  * How sockets wait, and what ends that: another side, a time limit, a handler, or an answer from another computer.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/talks.ts [CASE...]`.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { DNS_PORT } from "../../../browser/net/net-constants.ts"
@@ -14,15 +15,10 @@ import {
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, ENOTSUP, ENXIO, FT_SOCKET, FT_SYMLINK, Open } from "../../../kernel/abi/wire.ts"
-import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
-import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import {
-  Domain,
-  NetErrno,
-  Shut,
-  SocketType,
-} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, F, P, Signal, Task } from "../core.ts"
+import { FileSystem } from "../../../kernel/abi/file-calls.ts"
+import { Socket } from "../../../kernel/tables/rows.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Errno, F, P, Signal } from "../../../kernel/tables/layout.ts"
 import { answering, AT_CWD, newWorker, OTHER, USERS } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -85,10 +81,13 @@ function beforeStep({ world }: Hand, step: number, act: () => void): void {
 function fullListener(talker: Talker, address = inet(PORT)): number {
   const listener = talker.listener(address)
   const quick = SocketType.STREAM | TypeFlag.NONBLOCK
-  const connects = (): number | undefined =>
-    talker.connect(talker.socket(address[0], quick), address)
-  while (connects() === 0);
-  return listener
+  // The first call without room can have a pending TCP connection. Withdraw that probe.
+  for (;;) {
+    const fd = talker.socket(address[0], quick)
+    if (talker.connect(fd, address) === 0) continue
+    talker.f.equal("close the probe", talker.program.close(fd), 0)
+    return listener
+  }
 }
 
 const cases: Readonly<Record<string, Case>> = {
@@ -124,7 +123,7 @@ const cases: Readonly<Record<string, Case>> = {
     setProcessWord(kernel, slot, P.Executed, IMAGE)
     // One of its threads connects. Which program it is stands in the row of the process.
     const other = thread(child.h, child.program.by!, true)
-    const client = new Talker(f, child.h, new Task(other, pid, slot, kernel.proc(other, P.Thread)))
+    const client = new Talker(f, child.h, makeTask(other, pid, slot, kernel.proc(other, P.Thread)))
     const fd = client.socket(Domain.UNIX)
     f.equal("connect", client.connect(fd, unix("\0there")), 0)
     f.equal("accept", server.accept(listener), 0)
@@ -295,7 +294,7 @@ const cases: Readonly<Record<string, Case>> = {
     f,
   ) {
     const h = new Hand(false)
-    mountOutside(h.world.files)
+    mountOutside(h.world)
     const talker = new Talker(f, h)
     const name = putAddress(talker.program.place.memory!, unix(`${FOLDER}/name`))
     for (const call of ["bind", "connect"] as const)

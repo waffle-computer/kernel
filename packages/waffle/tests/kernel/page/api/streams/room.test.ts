@@ -1,6 +1,6 @@
 /** More commands at once than the tables have room for. */
 import { KernelError } from "../../../../../kernel/page/own/kernel-error.ts"
-import { Errno, MAX_FDS } from "../../../core.ts"
+import { Errno, MAX_FDS } from "../../../../../kernel/tables/layout.ts"
 import { countsOf } from "../../../audit/counts.ts"
 import type { KernelTables } from "../../../audit/processes.ts"
 import { afterAll, expect, test } from "bun:test"

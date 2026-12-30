@@ -3,6 +3,7 @@
  * volume that has as many pages as it may, and then the part that fits is written, as on Linux. All of it in Rust, and in a
  * process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/little-room.ts [CASE...]`.
  */
+import { requiredVolumes } from "./volume-calls.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
@@ -17,19 +18,15 @@ import {
   MountField,
   PAGE,
   ROOM_TRIES,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+  DIRECT_PAGES as DIRECT,
+  Head,
+} from "../../../kernel/tables/store.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import {
-  DIRECT_PAGES as DIRECT,
-  Errno,
-  F,
-  FIRST_PROCESS_LOAD,
-  Head,
-  mountRow,
-  OpenFlag,
-} from "../core.ts"
+import { Errno, F } from "../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { newWorker, OTHER, stopClock, WORKER, worldOn } from "../world.ts"
@@ -88,8 +85,7 @@ class Scene {
     this.near = disks[0]!
     this.h = new Hand(false).with(world)
     this.volume =
-      limit === undefined ? FIRST_VOLUME : new Volumes(world.files).mount("/open", { pages: limit })
-    f.isTrue(`a volume: ${this.volume}`, this.volume >= FIRST_VOLUME)
+      limit === undefined ? FIRST_VOLUME : requiredVolumes(world).mount("/open", { pages: limit })
     this.memory = Math.ceil(bytes / WASM_PAGE) + 1
     this.program = this.programIn(this.h)
     const open = (appends: boolean): number =>

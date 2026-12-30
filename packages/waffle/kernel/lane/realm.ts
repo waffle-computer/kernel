@@ -30,7 +30,10 @@ interface Closing {
   /** What the browser has put there. */
   readonly was: PropertyDescriptor
 }
-/** Noted before an adapter comes, so that what it adds or puts in place of these can stay. */
+/**
+ * Noted before an adapter comes, so that what it adds or puts in place of these can stay. This also reads `TypeError`, which WebKit
+ * needs before it ends this Worker, see `../worker/worker.ts`.
+ */
 const closing: readonly Closing[] = ownersOf(globalThis).flatMap((owner) =>
   Object.entries(Object.getOwnPropertyDescriptors(owner))
     .filter(([name, was]) => !MAY_STAY.has(name) && !isConstant(was))

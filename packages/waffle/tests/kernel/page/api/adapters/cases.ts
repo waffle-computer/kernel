@@ -1,7 +1,7 @@
 /** Programs that bring JavaScript along, in a real browser: what gets their adapter, and what never does. */
 import type { AdapterOptions } from "../../../../../kernel/page/types/programs.ts"
 import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
-import { ROOT_INO } from "../../../core.ts"
+import { ROOT_INO } from "../../../../../kernel/tables/files.ts"
 import { type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { builtProgram, until, Watch, withOptions } from "../catalog/cases.ts"
 import { ASKED, GUARDED_RUNNER, SCRIPTS } from "./asked.ts"

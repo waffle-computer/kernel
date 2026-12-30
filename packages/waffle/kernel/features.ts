@@ -3,7 +3,7 @@
  * this is the only list of them. What a prompt does not need loads the rest of its code when a program first asks for it.
  */
 import { apps } from "./apps/install.ts"
-import { modules } from "./core.ts"
+import { modules } from "./modules.ts"
 import { devices } from "./devices/install.ts"
 import type { Feature } from "./feature.ts"
 import { graphics } from "./graphics/install.ts"

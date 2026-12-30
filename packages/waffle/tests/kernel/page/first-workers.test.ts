@@ -23,7 +23,10 @@ import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-wor
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import { AREAS, Core, modulesFor } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
-import { DISK_OWNER, Durable, formatFiles, kernelLayout } from "../core.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
+import { formatFiles } from "../core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms, playSite } from "./played.ts"
 import { chosenCore } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
@@ -160,7 +163,7 @@ const startMachine: StartMachine = async (_options, onError, life) => {
     remember: (program) => system.remembered?.note([program]),
     openLanes: () => system.openLanes(),
     packedProblem,
-    stop: () => system.stop(),
+    stop: async () => (await system.stop()) || system.saveFailure,
   }
 }
 type Loaded = { readonly startMachine: StartMachine }

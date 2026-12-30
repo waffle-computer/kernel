@@ -2,7 +2,11 @@
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { type DiskSleep, type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
 import type { GiveBack } from "../../store/disk/web-locks.ts"
-import { DISK_OWNER, Doing, Head, type Kernel, type KernelLayout, sleep } from "../core.ts"
+import { DISK_OWNER, Doing } from "../tables/layout.ts"
+import { Head } from "../tables/store.ts"
+import type { Kernel } from "../core.ts"
+import type { KernelLayout } from "../tables/memory.ts"
+import { sleep } from "../tables/sleep.ts"
 
 /** Its number in the lock of the file store. */
 export const STORE_OWNER = DISK_OWNER + 1

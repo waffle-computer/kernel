@@ -1,13 +1,8 @@
 /** Who has the blocks of a system. What is in them is told where it belongs. */
-import {
-  BLOCK_BASE,
-  EVENTS_TAG,
-  KernelRows,
-  MAX_WORKERS,
-  MODULE_TAG,
-  MOST_PROCS,
-  ROWS_TAG,
-} from "../../core.ts"
+import { BLOCK_BASE, KernelRows } from "../../core.ts"
+import { EVENTS_TAG, ROWS_TAG } from "../../../../kernel/tables/watches.ts"
+import { MAX_WORKERS, MOST_PROCS } from "../../../../kernel/tables/layout.ts"
+import { MODULE_TAG } from "../../../../kernel/tables/process.ts"
 import type { Part, Seen } from "./seen.ts"
 
 /** The kinds of owners, each from its first number on. */

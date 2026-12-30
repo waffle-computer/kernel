@@ -1,24 +1,23 @@
 /** The Linux fields for the rows made by proc-scene. Check even the bytes outside a short read. */
 import { KERNEL_RELEASE, Signal } from "../../../kernel/abi/wire.ts"
-import { ChildNews, LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { C, NAME_BYTES } from "../../../kernel/core-ts/late/commands.ts"
-import { Entry } from "../../../kernel/core-ts/late/proc.ts"
 import {
+  ChildNews,
+  LAST_PID,
   asleepAt,
   COMMAND_BASE,
   COMMAND_WORDS,
   G,
-  type Kernel,
   MAX_WORKERS,
   P,
-  processors,
   ProcState,
   T,
-  TERMINAL_BASE,
   W,
   WORD_BYTES,
   WORKER_BASE,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { C, NAME_BYTES, Entry } from "../../../kernel/tables/commands.ts"
+import { type Kernel, TERMINAL_BASE } from "../core.ts"
+import { processors } from "../../../kernel/abi/processors.ts"
 import { asText } from "./proc-scene.ts"
 
 const MS_PER_SECOND = 1000

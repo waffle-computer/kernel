@@ -1,23 +1,16 @@
 /** Giving a system up, step by step, with its disk Worker's part done here. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { Park } from "../../../kernel/page/api/life/options.ts"
+import { Parking, Sight } from "../../../kernel/page/api/life/parking.ts"
+import { playTime } from "../../store/disk/played-time.ts"
+import { Eyes } from "./api/life/tools.ts"
 import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
-import {
-  isDirty,
-  InodeField,
-  fileAt,
-  ActsAs,
-  DiskHold,
-  FileState,
-  Head,
-  type KernelLayout,
-  StoreErrno as Errno,
-  ROOT_INO,
-  HOME,
-  Kernel,
-  DISK_OWNER,
-  PAGE_OWNER,
-  kernelLayout,
-} from "../core.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import { InodeField, fileAt, DiskHold, FileState, Head } from "../../../kernel/tables/store.ts"
+import { ActsAs, Kernel } from "../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Errno, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { HOME, DISK_OWNER, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { flushedReader } from "../../store/disk/reopens.ts"
@@ -133,6 +126,42 @@ test.each([0, Errno.NOSPC])(
     expect(sizeOf(after, "/last")).toBe(errno === 0 ? 0 : -Errno.NOENT)
   },
 )
+test.each([false, true])(
+  "a hidden page still needs the Worker's answer even if its last write reached disk: %p",
+  async (reachedDisk) => {
+    const { system, files, disk, file, beside } = await openSystem()
+    beside.root.put("/kept", ONE)
+    expect(disk.commit()).toBe(0)
+    beside.root.put("/last", ONE)
+    const eyes = new Eyes()
+    const parking = new Parking(eyes, Park.Hidden, "one")
+    parking.opened({ files })
+    parking.end(false)
+    using clock = playTime()
+    let now = 0
+    const elapsed = spyOn(performance, "now").mockImplementation(() => now)
+    try {
+      const answer = system.stop()
+      await clock.pass(0)
+      expect(files.w[Head.DISK_HOLD]).toBe(DiskHold.ONCE_SAVED)
+      if (reachedDisk) expect(disk.commit()).toBe(0)
+      eyes.see(Sight.Hidden)
+      eyes.see(Sight.Visible)
+      now = SAVE_LIMIT_MS
+      await clock.pass(SAVE_LIMIT_MS)
+      now += SAVE_LIMIT_MS
+      await clock.pass(SAVE_LIMIT_MS)
+      expect(await Promise.race([answer, Promise.resolve("no answer")])).toBe(false)
+      expect(system.saveFailure).toContain("did not confirm the last save")
+      const after = flushed(file)
+      expect(valueOf(after, "/kept")).toBe(1)
+      expect(valueOf(after, "/last")).toBe(reachedDisk ? 1 : -Errno.NOENT)
+    } finally {
+      elapsed.mockRestore()
+      parking.stop()
+    }
+  },
+)
 /** The last save is done, and another tab can have the volume. */
 async function awaySystem(errno: number) {
   const opened = await openSystem()
@@ -235,7 +264,9 @@ test.each(Object.values(Moment))(
       call = files.patient(() => unlink(files, "/none"))
     }
     if (moment === Moment.BEFORE) {
-      page.condemn(HOME)
+      if (page.core) expect(page.core.condemn(HOME)).toBe(true)
+      else page.condemn(HOME)
+      expect(worker.tryTake()).toBe(false)
       stopNow()
     }
     const answer = system.stop()

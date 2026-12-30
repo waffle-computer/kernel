@@ -1,7 +1,8 @@
 /** Programs that share a terminal with somebody who types, a shell that changes its settings, and a page that ends their Workers. */
 import { join } from "node:path"
 import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
-import { Flush, Signal } from "../../../kernel/core.ts"
+import { Flush } from "../../../../kernel/tables/termios.ts"
+import { Signal } from "../../../../kernel/tables/layout.ts"
 import { change, CHANGES, checks } from "../../lock/changes.ts"
 import { Source } from "../changes.ts"
 import { PartProperty } from "../rules.ts"

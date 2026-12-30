@@ -3,7 +3,8 @@
  * the tree and the log. Each call of the module here is one stretch for which it needs the lock.
  */
 import type { MakeHelpers } from "../../../store/disk/helpers.ts"
-import type { Changes, Copy } from "../../core.ts"
+import type { Changes } from "../../core.ts"
+import type { Copy } from "../../tables/disk.ts"
 import { AREA, FREE_ROWS, PAGES_EXPECTED, PAGES_GONE, TAKEN_PART } from "../area.ts"
 import type { RustCore } from "../core.ts"
 import { type FreeRows, NamesInRust } from "./names.ts"

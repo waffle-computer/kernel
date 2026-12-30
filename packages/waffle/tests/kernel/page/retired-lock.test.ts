@@ -2,7 +2,8 @@ import { afterAll, expect, spyOn, test } from "bun:test"
 import { Caller } from "../../../kernel/core/shared-numbers.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { untilObserved } from "../../../testing/page-wait.ts"
-import { DISK_OWNER, Head, LOCK_WAITERS, PAGE_OWNER } from "../core.ts"
+import { DISK_OWNER, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { Core } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
@@ -41,8 +42,8 @@ test("the page returns a lock won after condemnation before reusing the number",
   expect(result.held).toBe(false)
   expect(result.undone).toBe(0)
   if (release) expect(release).toHaveBeenCalledWith(GONE)
-  const { kernel } = workerOn(page.memory, page.at, GONE, [])
-  kernel.begin()
+  const { kernel, jobs } = workerOn(page.memory, page.at, GONE, [])
+  jobs.begin()
   expect(createHost(kernel, GONE)).toBeGreaterThanOrEqual(0)
 })
 

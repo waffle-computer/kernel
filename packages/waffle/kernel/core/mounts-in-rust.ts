@@ -3,9 +3,9 @@
  * the directory itself and not its path, because no path may lead there: another volume can hide it, and where a folder of the
  * computer is mounted, every path is for the computer.
  */
-import { ModeFlag } from "../core-ts/files/src/shared/layout.ts"
-import { Errno, FileType } from "../core-ts/files/src/store.ts"
-import type { MountOptions } from "../core-ts/late/volumes.ts"
+import { ModeFlag } from "../tables/store.ts"
+import { Errno, FileType } from "../tables/files.ts"
+import type { MountOptions } from "../tables/mounts.ts"
 import { type FilesInRust, orAgain } from "./files-in-rust.ts"
 import { FactsText } from "./facts.ts"
 import type { Patient, Refused } from "./lists-in-rust.ts"

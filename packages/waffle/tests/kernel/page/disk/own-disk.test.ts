@@ -10,7 +10,8 @@ import { OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
 import type { StuckVolume } from "../../../../kernel/page/stuck-volume.ts"
 import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
-import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { hasUnsaved } from "../../../../store/disk/unsaved.ts"
+import { isComingBack, letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { MountOver, type OpenFile } from "../../../../store/disk/disk-loop.ts"
 import { Errno as PageErrno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import {
@@ -19,16 +20,11 @@ import {
   UnsupportedFormatError,
   type VfsError,
 } from "../../../../vfs/runtime-error.ts"
-import {
-  DiskHold,
-  Durable,
-  FileState,
-  formatFiles,
-  Head,
-  kernelLayout,
-  newMemory,
-  StoreErrno as Errno,
-} from "../../core.ts"
+import { DiskHold, Durable, FileState, Head } from "../../../../kernel/tables/store.ts"
+import { formatFiles } from "../../core.ts"
+import { kernelLayout } from "../../../../kernel/tables/memory.ts"
+import { Errno } from "../../../../kernel/tables/files.ts"
+import { memoryFor } from "../api/memory.ts"
 import { LoopFile } from "../../../store/disk-day.ts"
 import { playTime } from "../../../store/disk/played-time.ts"
 import { mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-worker.ts"
@@ -51,7 +47,7 @@ const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
   )
 const at = kernelLayout()
 function words(): Int32Array {
-  const memory = newMemory(at)
+  const { memory } = memoryFor(at)
   formatFiles(memory, at, Durable.NO)
   return new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
 }
@@ -235,6 +231,24 @@ test.each([
   const disk = await startMounted({ stuck: { ...FREE, isThere } })
   setFileState(w, FileState.CLOSING)
   expect(await disk.close({ w, at }, 20)).toBe(false)
+  expect(disk.failure({ w, at }, new Int32Array(w.buffer))).toContain("closing")
+})
+test("a close finishing during the final file check does not imply unsaved changes", async () => {
+  const w = words()
+  const store = { w, at }
+  const isThere = async (): Promise<boolean> => {
+    setFileState(w, FileState.CLOSED)
+    return false
+  }
+  const disk = await startMounted({ stuck: { ...FREE, isThere } })
+  letGo(w)
+  setFileState(w, FileState.CLOSING)
+  expect(await disk.close(store, 0)).toBe(false)
+  expect(w[Head.FILE_STATE]).toBe(FileState.CLOSED)
+  expect(hasUnsaved(store)).toBe(false)
+  expect(disk.failure(store, new Int32Array(w.buffer))).toContain(
+    "confirm the file while it was closing",
+  )
 })
 /** Notes each time that a page wants to let others have the volume whether its Worker was told to end by then. */
 function noteFree(worker: QuietWorker) {
@@ -348,8 +362,9 @@ test("so has a disk whose every call is short, when the page may wait for no lon
 /** So much of a long limit is kept for the close. */
 const CLOSE_MS = 1000
 /** Plays the time for the end of a page. `isWaitingAt` goes to a moment, and answers whether the page waits then. */
-async function closeInPlayedTime(limitMs: number) {
+async function closeInPlayedTime(limitMs: number, first = FileState.OPEN) {
   const w = words()
+  setFileState(w, first)
   const disk = await mountedDisk()
   let ms = 0
   const clock = spyOn(performance, "now").mockImplementation(() => ms)
@@ -393,6 +408,16 @@ test.each([FileState.OPEN, FileState.CLOSING])(
     expect(await closing).toBe(state === FileState.CLOSING)
   },
 )
+test("a close that blocks the return of a volume gets only one inactivity limit", async () => {
+  using played = await closeInPlayedTime(NEVER, FileState.CLOSING)
+  try {
+    expect(await played.isWaitingAt(NEVER / 2)).toBe(true)
+    expect(await played.isWaitingAt(NEVER)).toBe(false)
+    expect(await played.closing).toBe(true)
+  } finally {
+    setFileState(played.w, FileState.CLOSED)
+  }
+})
 test("a disk that fails at the end is not waited for", async () => {
   const w = words()
   const worker = new QuietWorker()
@@ -472,6 +497,8 @@ test.each([
     setFileState(w, last)
     gone.resolve()
     expect(await closing).toBe(isSaved)
+    if (!isSaved)
+      expect(disk.failure({ w, at }, new Int32Array(w.buffer))).toContain("disk Worker ended")
   },
 )
 test.each([0, Errno.NOSPC])(
@@ -485,6 +512,38 @@ test.each([0, Errno.NOSPC])(
     expect(await disk.close({ w, at }, NEVER)).toBe(errno === 0)
   },
 )
+/** Finish the close just after the page reads the file state, before it decides whether to wait. */
+function closeAfterLook(first: FileState, when: (w: Int32Array) => boolean) {
+  const w = words()
+  setFileState(w, first)
+  const load = Atomics.load.bind(Atomics)
+  const observe = (words: Int32Array, at: number): number => {
+    const seen = load(words, at)
+    if (words === w && at === Head.FILE_STATE && when(w)) {
+      spy.mockRestore()
+      setFileState(w, FileState.CLOSED)
+    }
+    return seen
+  }
+  const spy = spyOn(Atomics, "load").mockImplementation(observe as typeof Atomics.load)
+  return { w, [Symbol.dispose]: () => spy.mockRestore() }
+}
+test("the page still waits for its volume if the file finishes closing as it looks", () => {
+  using close = closeAfterLook(FileState.CLOSING, () => true)
+  takeBack(close.w)
+  expect(isComingBack(close.w)).toBe(true)
+  expect(close.w[Head.FILE_STATE]).toBe(FileState.CLOSED)
+})
+test("a close between the last look and the wait needs no further wake or timer", async () => {
+  const disk = await mountedDisk()
+  using time = playTime()
+  using close = closeAfterLook(FileState.OPEN, (w) => w[Head.DISK_HOLD] === DiskHold.ONCE_SAVED)
+  const saved = disk.close({ w: close.w, at }, NEVER)
+  await time.pass(0)
+  expect(close.w[Head.FILE_STATE]).toBe(FileState.CLOSED)
+  expect(await Promise.race([saved, Promise.resolve("still waiting")])).toBe(true)
+})
+
 /** The page has asked for its volume again, and then its runtime ends. */
 async function endWhileComingBack(from: FileState, limitMs = NEVER) {
   const w = words()

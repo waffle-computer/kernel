@@ -1,6 +1,8 @@
 /** Programs that lock files, and the page, which ends the process of the first one after its Worker has ended. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import { KernelRows, LockKind, Locks, ModuleRows, P } from "../../../kernel/core.ts"
+import { KernelRows, Locks, ModuleRows } from "../../../kernel/core.ts"
+import { LockKind } from "../../../../kernel/tables/file-locks.ts"
+import { P } from "../../../../kernel/tables/layout.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"

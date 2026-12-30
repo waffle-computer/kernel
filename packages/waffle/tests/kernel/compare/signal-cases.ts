@@ -1,18 +1,10 @@
 /** What a Worker asks the kernel around a wait or a handler: other masks, parts that nothing may cut short, and the next signal. */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
-import {
-  type AlarmSetting,
-  Disposition,
-  Job,
-  MaskChange,
-  P,
-  readAlarm,
-  ringAlarm,
-  setAlarm,
-  Signal as KernelSignal,
-  Task,
-  THREAD_OVER,
-} from "../core.ts"
+import type { AlarmSetting } from "../../../kernel/tables/alarms.ts"
+import { Disposition, MaskChange } from "../../../kernel/tables/process.ts"
+import { Job, P, Signal as KernelSignal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { readAlarm, ringAlarm, setAlarm } from "../core.ts"
 import { as, CANCEL, type Cases, joined, childOf, isOwn, mask, thread } from "./case.ts"
 import type { Answer, At, Program } from "./program.ts"
 
@@ -167,7 +159,7 @@ const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 
 /** Another thread of the caller has started a program, and the caller has still to leave. */
 function goesOn(p: Program): void {
   const slot = thread(p)
-  p.kernel.replace(slot, START, NEXT)
+  p.world.programs.replace(slot, START, NEXT)
   p.kernel.end(slot, 0)
 }
 /** It has taken a signal that was sent to its process, and its handler has not begun. */
@@ -271,13 +263,13 @@ const WORD = 64
 /** Another thread of the caller, which waits. */
 function sleeper(p: Program): number {
   const slot = thread(p)
-  as(p, new Task(slot, p.task.pid, p.task.slot), () => p.waitAt(WORD))
+  as(p, makeTask(slot, p.task.pid, p.task.slot), () => p.waitAt(WORD))
   return slot
 }
 const second = ({ kernel, task }: Program): number => kernel.threadOf(task.slot, 2)
 /** The second thread of the caller doesn't run any more. */
 function stands(p: Program, slot = second(p)): void {
-  p.kernel.setRunning(slot, false)
+  p.world.programs.setRunning(slot, false)
   p.kernel.stoodStill(p.task.slot)
 }
 const THREADS: Cases = {
@@ -298,7 +290,7 @@ const THREADS: Cases = {
   "the last thread of a stopped program stands still": {
     prepare: (p) => {
       thread(p)
-      p.kernel.setRunning(second(p), true)
+      p.world.programs.setRunning(second(p), true)
       kill(p, Signal.STOP)
     },
     call: (p) => stands(p),
@@ -306,7 +298,7 @@ const THREADS: Cases = {
   "one of two threads of a stopped program stands still": {
     prepare: (p) => {
       thread(p)
-      for (const slot of [p.task.slot, second(p)]) p.kernel.setRunning(slot, true)
+      for (const slot of [p.task.slot, second(p)]) p.world.programs.setRunning(slot, true)
       kill(p, Signal.STOP)
     },
     call: (p) => stands(p),
@@ -315,19 +307,19 @@ const THREADS: Cases = {
     prepare: (p) => {
       handled(p, Signal.CHLD)
       const child = childOf(p)
-      p.kernel.setRunning(child.slot, true)
+      p.world.programs.setRunning(child.slot, true)
       p.kernel.kill(child.pid, Signal.STOP)
     },
     call: (p) => {
       const [child] = p.children
-      p.kernel.setRunning(child!.slot, false)
+      p.world.programs.setRunning(child!.slot, false)
       p.kernel.stoodStill(child!.slot)
     },
   },
   "a thread stands still for one that wants to copy their memory": {
     prepare: (p) => {
       thread(p)
-      p.kernel.setRunning(second(p), true)
+      p.world.programs.setRunning(second(p), true)
       p.kernel.holdThreads(p.task.slot)
     },
     call: (p) => {
@@ -335,7 +327,7 @@ const THREADS: Cases = {
       const wakes: number[] = []
       p.kernel.onWake = (woken) => void wakes.push(woken)
       const before = p.kernel.areHeld(slot)
-      p.kernel.setRunning(second(p), false)
+      p.world.programs.setRunning(second(p), false)
       for (const stands of [second(p), slot]) p.kernel.stoodStill(stands)
       return [before, p.kernel.areHeld(slot), wakes.map((woken) => woken === slot)].join()
     },

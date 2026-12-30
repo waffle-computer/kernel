@@ -1,4 +1,4 @@
-import { processors } from "../core.ts"
+import { processors } from "./processors.ts"
 import {
   BLOCK,
   type Calls,

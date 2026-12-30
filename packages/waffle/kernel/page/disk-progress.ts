@@ -2,6 +2,8 @@
 import { HandleLost } from "../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../store/disk/disk-loop.ts"
 import { isLetGo } from "../../store/disk/disk-hold.ts"
+import type { Kernel } from "../core.ts"
+import { Doing } from "../tables/layout.ts"
 import { TELL_EVERY_MS } from "./disk-messages.ts"
 
 /** The page waits throughout an erasure (no shared store), and only during a last save otherwise. */
@@ -22,6 +24,7 @@ export class ToldFile implements OpenFile {
   constructor(
     protected readonly file: OpenFile,
     private readonly onMoved: () => void,
+    private readonly kernel?: Kernel,
   ) {}
   get isLost(): boolean {
     return this.file.isLost
@@ -36,7 +39,7 @@ export class ToldFile implements OpenFile {
     return this.file.signComing
   }
   read(into: Uint8Array, options: { at: number }): number {
-    return this.finished(() => this.readNow(into, options))
+    return this.finished(Doing.Load, () => this.readNow(into, options))
   }
   private readNow(into: Uint8Array, options: { at: number }): number {
     try {
@@ -47,18 +50,21 @@ export class ToldFile implements OpenFile {
     }
   }
   write(from: Uint8Array, options: { at: number }): number {
-    return this.finished(() => this.file.write(from, options))
+    return this.finished(Doing.Write, () => this.file.write(from, options))
   }
   flush(): void {
-    this.finished(() => this.file.flush())
+    this.finished(Doing.Flush, () => this.file.flush())
   }
   truncate(size: number): void {
-    this.finished(() => this.file.truncate(size))
+    this.finished(Doing.Write, () => this.file.truncate(size))
   }
-  private finished<T>(call: () => T): T {
+  private finished<T>(doing: Doing, call: () => T): T {
+    // A call can already be in progress when the page asks for its last save.
+    const before = this.kernel?.doing(doing) ?? Doing.Other
     try {
       return call()
     } finally {
+      this.kernel?.doing(before)
       this.onMoved()
     }
   }

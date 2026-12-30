@@ -1,4 +1,6 @@
-import { ENXIO, G, Master, PTY_MAJOR, TerminalRow } from "../core.ts"
+import { ENXIO } from "../abi/wire.ts"
+import { G } from "../tables/layout.ts"
+import { Master, PTY_MAJOR, Y as TerminalRow } from "../tables/terminal.ts"
 import { addedTo } from "../core-install.ts"
 import type { Feature } from "../feature.ts"
 import { CONSOLE, CONSOLE_TERMINAL } from "./number.ts"

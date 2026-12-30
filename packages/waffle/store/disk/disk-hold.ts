@@ -1,5 +1,5 @@
 import { msAt } from "../time.ts"
-import { DiskHold, FileState, Head, LossState } from "../../kernel/core.ts"
+import { DiskHold, FileState, Head, LossState } from "../../kernel/tables/store.ts"
 import { Flag } from "./head-values.ts"
 
 /**
@@ -87,25 +87,32 @@ export function setFileState(w: Int32Array, state: FileState): void {
 }
 export const fileState = (w: Int32Array): FileState => Atomics.load(w, Head.FILE_STATE) as FileState
 export const isLetGo = (w: Int32Array): boolean => Atomics.load(w, Head.DISK_HOLD) !== DiskHold.KEEP
-/** The last save begins, and has everything that was changed before the page has let go. */
-export const hearLetGo = (w: Int32Array): void =>
-  void Atomics.compareExchange(w, Head.DISK_HOLD, DiskHold.LET_GO, DiskHold.HEARD)
+export type Heard = DiskHold.HEARD | DiskHold.ONCE_SAVED
+/** Which request this save covers, or nothing if the page has taken the volume back. */
+export function hearLetGo(w: Int32Array): Heard | undefined {
+  const request = Atomics.compareExchange(w, Head.DISK_HOLD, DiskHold.LET_GO, DiskHold.HEARD)
+  if (request === DiskHold.KEEP) return undefined
+  return request === DiskHold.ONCE_SAVED ? DiskHold.ONCE_SAVED : DiskHold.HEARD
+}
 /** The page ends, and gives the disk time to take the last save. */
 export const isOnceSaved = (w: Int32Array): boolean =>
   Atomics.load(w, Head.DISK_HOLD) === DiskHold.ONCE_SAVED
-/** The page has not let go once more since then, and hasn't asked for the file back. One that ends does so only once. */
-export const isHeard = (w: Int32Array): boolean =>
-  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD || isOnceSaved(w)
+/** A page that lets go again writes LET_GO. Only the disk Worker can write HEARD. */
+export const isHeard = (w: Int32Array, heard: Heard): boolean =>
+  Atomics.load(w, Head.DISK_HOLD) === heard
 /** Its last save is done, and nobody can use the file. It may be on its way back. */
-export const isClosed = (w: Int32Array): boolean =>
-  isOut(fileState(w)) || fileState(w) === FileState.RETURNING
+export const isClosed = (w: Int32Array): boolean => closed(fileState(w))
+const closed = (state: FileState): boolean => isOut(state) || state === FileState.RETURNING
 const isOut = (state: FileState): boolean =>
   state === FileState.CLOSED || state === FileState.LEAVING
+/** The Worker announces the close only after its last save. */
+export const hadLastSave = (state: FileState): boolean =>
+  closed(state) || state === FileState.CLOSING
 /** The page has given its file to others, and hasn't asked for it back. */
 export const isAway = (w: Int32Array): boolean => isOut(fileState(w)) && isLetGo(w)
 /** The lock is free for others too, and the disk Worker asks for it only when the page wants the file back. */
 export const isVolumeFree = (w: Int32Array): boolean =>
   fileState(w) === FileState.CLOSED && isLetGo(w)
-/** It has asked for it back, and doesn't have it yet. */
-export const isComingBack = (w: Int32Array): boolean =>
-  !isLetGo(w) && (isClosed(w) || fileState(w) === FileState.CLOSING)
+/** A close can finish as we look. Both sides of that transition mean the file is still on its way back. */
+export const isComingBack = (w: Int32Array, state = fileState(w)): boolean =>
+  hadLastSave(state) && !isLetGo(w)

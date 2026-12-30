@@ -5,30 +5,28 @@ import {
   FILE_BASE,
   FILE_PATH_ONLY,
   FileKind,
-  FileType,
-  Flock,
-  KernelRows,
-  MAX_FILES,
-  OpenFlag,
   P,
   ProcState,
+} from "../../../kernel/tables/layout.ts"
+import { FileType, OpenFlag } from "../../../kernel/tables/files.ts"
+import { Flock, KernelRows, MAX_FILES, HandleField as H } from "../core.ts"
+import {
   BUCKET_NAMES,
   DentryField as D,
   DIRECT_PAGES,
-  HandleField as H,
   Head,
   InodeField as N,
   LoadField,
   LoadState,
   LONGEST_NAME,
-  STORE_PATH_LIMIT,
+  LONGEST_PATH as STORE_PATH_LIMIT,
   MapPage,
   NAME_LENGTH,
   PAGE,
   PAGE_WORDS,
   PageField as Q,
-  TYPE_SHIFT,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import { type KernelTables, processRow } from "./processes.ts"
 import type { Tables } from "./tables.ts"
 import { LAST_OWNER, Rule, type Say, within } from "./rule.ts"

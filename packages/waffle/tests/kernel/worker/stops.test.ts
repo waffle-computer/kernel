@@ -1,4 +1,6 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
+import { ProgramStarts } from "../program-start.ts"
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
 import { Core } from "../core/builds.ts"
 import { childNews, condemn, signalFrom } from "./children.ts"
@@ -6,19 +8,10 @@ import { createHost, endProcess, forkProcess } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
-import {
-  CONTINUED,
-  Errno,
-  type Kernel,
-  Job,
-  P,
-  Signal,
-  THREAD_OVER,
-  Task,
-  WaitEvent,
-  signaled,
-  stoppedBy,
-} from "../core.ts"
+import { CONTINUED, stoppedBy } from "../../../kernel/abi/child-status.ts"
+import { Errno, Job, P, Signal, THREAD_OVER, signaled } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
+import { WaitEvent } from "../../../kernel/tables/process.ts"
 import { testReleased } from "../program-tests.ts"
 import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
 import { sh } from "./driver.ts"
@@ -67,9 +60,10 @@ function stopScene() {
   const signal = (number: number): void => {
     send(all, number)
   }
-  const runs = (thread: Thread): void => thread.kernel.setRunning(thread.slot, true)
+  const runs = (thread: Thread): void =>
+    new ProgramStarts(thread.kernel).setRunning(thread.slot, true)
   const pauses = (thread: Thread): void => {
-    thread.kernel.setRunning(thread.slot, false)
+    new ProgramStarts(thread.kernel).setRunning(thread.slot, false)
     thread.kernel.stoodStill(slot)
   }
   return { page, first, second, third, news, signal, runs, pauses }
@@ -145,7 +139,7 @@ async function bareHost() {
   const parent = createHost(kernel, 0)
   const slot = forkProcess(kernel, parent)
   expect(slot).toBeGreaterThanOrEqual(0)
-  const p = new Task(slot, kernel.proc(slot, P.Pid))
+  const p = makeTask(slot, kernel.proc(slot, P.Pid))
   const news = newsFor(kernel, parent, p.pid)
   const inside = host as unknown as Inside
   inside.resumed()
@@ -157,7 +151,7 @@ async function bareHost() {
 test("a program that is stopped before it begins, or gets its turn back, doesn't run", async () => {
   const { kernel, p, news, signal, inside } = await bareHost()
   // Its Worker has just taken it up.
-  kernel.setRunning(p.slot, true)
+  new ProgramStarts(kernel).setRunning(p.slot, true)
   signal(Signal.STOP)
   news(0)
   expect(inside.mayRun(p)).toBe(false)
@@ -182,15 +176,15 @@ test("a thread that forks sleeps until the others stand still", async () => {
   const { host, kernel, p, inside } = await bareHost()
   giveMemory(kernel, p.slot, SOME_PAGES)
   // The second thread runs in another Worker.
-  const other = (await besideHost(host, 1)).kernel
-  other.begin()
-  other.addModule(PROGRAM, Job.Thread)
+  const { kernel: other, jobs, programs } = await besideHost(host, 1)
+  jobs.begin()
+  jobs.addModule(PROGRAM, Job.Thread)
   other.learnMemory(kernel.memoryOf(p.slot))
-  expect(kernel.spawnThread(p.slot, PROGRAM, 0)).toBeGreaterThan(0)
-  const thread = other.nextJob()
+  expect(new ProgramStarts(kernel).spawnThread(p.slot, PROGRAM, 0)).toBeGreaterThan(0)
+  const thread = jobs.nextJob()
   expect(thread).toBeGreaterThanOrEqual(0)
-  other.finishJob(thread)
-  other.setRunning(thread, true)
+  jobs.finishJob(thread)
+  programs.setRunning(thread, true)
   p.threaded = true
   expect(inside.mayRun(p)).toBe(true)
   const holding = inside.holdOthers(p)
@@ -203,7 +197,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   })()
   await Promise.race([isHeld, Bun.sleep(1)])
   expect(looks).toBeGreaterThan(0)
-  other.setRunning(thread, false)
+  programs.setRunning(thread, false)
   other.stoodStill(thread)
   await isHeld
   expect(kernel.areHeld(p.slot)).toBe(true)

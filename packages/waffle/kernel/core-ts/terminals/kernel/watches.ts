@@ -1,77 +1,33 @@
-/**
- * Watching files. Whoever changes a file notes it for those who watch, inside the change and with the lock held. So an
- * event is there exactly when the change is, in the same order, whoever is ended in between. A reader that is too slow
- * loses events, and is then told so, after all that came before.
- */
-import { type Change, Change as C, type Witness } from "../../files/src/shared/witness.ts"
-import { COMPUTED, DentryField as D, DentryFlag, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as N, type Layout, NAME_LENGTH, NAME_REMOVED, OVERFLOW_WORDS, OverflowField as O, stayBit, stayWord } from "../../files/src/shared/layout.ts"
-import { FileType as StoreType, ROOT_INO } from "../../files/src/store.ts"
-import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, BLOCK_BYTES, Errno, F, FD_CLOEXEC, FILE_ACCESS, MAX_TERMINALS, NONE } from "../../combined/kernel/layout.ts"
+import { type Change, Change as C, Bit, ALL_CHANGES, InotifyState, Event, EVENT_BYTES, NAME_UNIT, BlockHead, BLOCK_HEAD_BYTES, MOST_BLOCKS, LONGEST_PATH, ROWS_PER_BLOCK, MAX_FILE_WATCHES, EVENTS_TAG, ROWS_TAG } from "../../../tables/watches.ts"
+import type { Witness } from "../../files/src/shared/witness.ts"
+import { COMPUTED, DentryField as D, DentryFlag, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as N, type Layout, NAME_LENGTH, NAME_REMOVED, OVERFLOW_WORDS, OverflowField as O, stayBit, stayWord } from "../../../tables/store.ts"
+import { FileType as StoreType, ROOT_INO } from "../../../tables/files.ts"
+import type { FileType, Kernel } from "../../combined/kernel/kernel.ts"
+import { Ready } from "../../../tables/process.ts"
+import { Access, BLOCK_BYTES, Errno, F, FD_CLOEXEC, FILE_ACCESS, NONE } from "../../../tables/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { claim } from "./events.ts"
-import { Kind, NONBLOCK } from "./kinds.ts"
-import { FileWatch as W, Inotify as V, INOTIFY_BASE, MAX_INOTIFY, MAX_WATCH_BLOCKS, WATCH_LIST_BASE, WATCH_LISTS, Watching as G, WATCHING_BASE } from "./rows.ts"
-
-/** Bits of a mask beside those of `Change`, as Linux has them. */
-export enum Bit {
-  OVERFLOW = 0x4000,
-  IGNORED = 0x8000,
-  ONLYDIR = 0x0100_0000,
-  DONT_FOLLOW = 0x0200_0000,
-  EXCL_UNLINK = 0x0400_0000,
-  /** Not on Linux: the watch is for all that is below the directory too, and names are paths from there. */
-  RECURSIVE = 0x0800_0000,
-  MASK_CREATE = 0x1000_0000,
-  MASK_ADD = 0x2000_0000,
-  ISDIR = 0x4000_0000,
-  /** Bit 31, as a signed word. */
-  ONESHOT = 1 << 31,
-}
-export const ALL_CHANGES = 0xfff
+import { Kind, NONBLOCK } from "../../../tables/kinds.ts"
+import { FileWatch as W, Inotify as V, INOTIFY_BASE, MAX_INOTIFY, WATCH_LIST_BASE, WATCH_LISTS, Watching as G, WATCHING_BASE } from "../../../tables/rows.ts"
 /** What `Head.WATCHED` can say. */
 const HEARD = ALL_CHANGES | Bit.RECURSIVE
+
 /** What stays in the mask of a watch. */
 const KEPT = HEARD | Bit.ONESHOT
+
 /** Of these, those who watch the file itself are told as well as those who watch its directory. */
 const TOLD_TO_ITSELF = C.READ | C.WRITTEN | C.ATTRIBUTES | C.CLOSED_WRITER | C.CLOSED_READER | C.OPENED | C.MOVED
 
-export enum InotifyState {
-  FREE = 0,
-  DESCRIPTOR = 1,
-  PAGE = 2,
-}
-/** `struct inotify_event`, in words. The name follows. */
-export enum Event {
-  Number = 0,
-  Mask = 1,
-  Pair = 2,
-  NameBytes = 3,
-  WORDS = 4,
-}
-export const EVENT_BYTES = Event.WORDS * 4
-/** Names are filled up with zeros to a multiple of this, with one at least. */
-export const NAME_UNIT = 16
-/** An unread block says first which one follows and where its records end. */
-export enum BlockHead {
-  NEXT = 0,
-  END = 1,
-  WORDS = 2,
-}
-export const BLOCK_HEAD_BYTES = BlockHead.WORDS * 4
-/** About 16,000 events with short names, as many as Linux keeps. */
-export const MOST_BLOCKS = 8
-export const LONGEST_PATH = 4096
 const NOBODY = -1
-const ROWS_PER_BLOCK = BLOCK_BYTES / 4 / W.WORDS
-export const MAX_FILE_WATCHES = MAX_WATCH_BLOCKS * ROWS_PER_BLOCK
-export const EVENTS_TAG = MODULE_TAG + MAX_TERMINALS
-export const ROWS_TAG = EVENTS_TAG + MAX_INOTIFY
+
 /** Directories whose name a Worker remembers. */
 const NAMES_KEPT = 1024
 
+
 const rowOf = (inotify: number): number => INOTIFY_BASE + inotify * V.WORDS
+
 const listOf = (ino: number): number => WATCH_LIST_BASE + (ino & (WATCH_LISTS - 1))
+
 
 /** What this needs of the file store. */
 export interface WatchedStore {
@@ -79,6 +35,7 @@ export interface WatchedStore {
   readonly bytes: Uint8Array
   readonly at: Layout
 }
+
 
 export class FileWatches implements FileType, Witness {
   /** The path that is being told, at its end, because the names of directories go before it. */

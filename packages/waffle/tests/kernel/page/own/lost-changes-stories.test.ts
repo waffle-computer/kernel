@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import type { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { FailingFile, Unflushed } from "../../../store/failing-file.ts"
-import { FileState } from "../../core.ts"
+import { FileState } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
 import { isInVolume, type Page, Site } from "./played-pages.ts"
 

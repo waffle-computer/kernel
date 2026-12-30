@@ -2,7 +2,7 @@
  * What happens at one terminal: programs that print and one that reads, a shell that has started them, somebody who types, and
  * what gets in their way.
  */
-import { Flush } from "../../../kernel/core.ts"
+import { Flush } from "../../../../kernel/tables/termios.ts"
 import type { Checked } from "../../lock/changes.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 

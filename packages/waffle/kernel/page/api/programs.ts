@@ -7,7 +7,8 @@ import {
   type ProcessSignal,
   Signal,
 } from "../../../proc/types.ts"
-import { Errno, unlessTold } from "../../core.ts"
+import { Errno } from "../../tables/layout.ts"
+import { unlessTold } from "../../core.ts"
 import { exitOf, startFailure } from "../own/exits.ts"
 import { KernelError } from "../own/kernel-error.ts"
 import type { PageProcess, Program } from "../own/process.ts"

@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
-import { Head, OpenFlag, PAGE, FOLLOW, ROOT_INO, StoreErrno } from "../../kernel/core.ts"
+import { Head, PAGE } from "../../../kernel/tables/store.ts"
+import { OpenFlag, ROOT_INO, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"

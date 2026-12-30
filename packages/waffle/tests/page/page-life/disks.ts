@@ -51,12 +51,15 @@ export function fullForNow(room: Int32Array): Worker {
   worker.postMessage({ room })
   return worker
 }
-/** Once it was given the marked text, each write and each flush takes this long. */
-export const slowDisk = (ms: number): Worker =>
-  changedDisk(`
+const STEP = "slow disk step"
+/** The page counts the pauses, separately from how long the real storage calls take. */
+export function slowDisk(ms: number, step: () => void): Worker {
+  const worker = changedDisk(`
     let isSlow = false
     const pause = () => {
-      if (isSlow) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms})
+      if (!isSlow) return
+      postMessage(${JSON.stringify(STEP)})
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${ms})
     }
     prototype.write = function (from, options) {
       isSlow ||= isMarked(from)
@@ -67,3 +70,10 @@ export const slowDisk = (ms: number): Worker =>
       pause()
       return flush.call(this)
     }`)
+  worker.addEventListener("message", (event) => {
+    if (event.data !== STEP) return
+    event.stopImmediatePropagation()
+    step()
+  })
+  return worker
+}

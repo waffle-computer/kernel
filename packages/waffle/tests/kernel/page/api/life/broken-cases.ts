@@ -6,17 +6,11 @@
 import type { Machine, StartMachine } from "../../../../../kernel/page/api/page.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { BrokenWord } from "../../../../../kernel/core/shared-numbers.ts"
-import {
-  DentryField as D,
-  G,
-  Head,
-  HOME,
-  Over,
-  ownerWord,
-  P,
-  PROC_BASE,
-  ROOT_INO,
-} from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
+import { DentryField as D, Head } from "../../../../../kernel/tables/store.ts"
+import { G, HOME, PAGE_OWNER, P, PROC_BASE } from "../../../../../kernel/tables/layout.ts"
+import { Over } from "../../../../../kernel/tables/apps.ts"
+import { ROOT_INO } from "../../../../../kernel/tables/files.ts"
 import { FileRows } from "../../../core/file-rows.ts"
 import { pageCore } from "../../../hosts/page-core.ts"
 import { bytesAt, moduleOf } from "../adapters/cases.ts"
@@ -84,24 +78,27 @@ function breakRow(files: Files, finder: Finder): string {
   if (isFoundBySave(finder)) return breakSave(files, entry)
   const row = rowOf(files, entry)
   w[entry + D.CHILD] = 0
-  if (finder === Finder.GONE) leaveWithLock(new Int32Array(memory), w, row)
+  if (finder === Finder.GONE) leaveWithLock(new Int32Array(memory), row)
   return `Broken kernel table: entry without child at row ${row}`
 }
 /** As the first Worker leaves it that is ended right after the trap. Nobody can walk through the processes either. */
-function leaveWithLock(words: Int32Array, w: Int32Array, row: number): void {
+function leaveWithLock(words: Int32Array, row: number): void {
   words[G.Broken] = (row << BrokenWord.PLACE_BITS) | ENTRY_WITHOUT_CHILD
   for (let slot = 0; slot < SOME_PROCESSES; slot++)
     words[PROC_BASE + slot * P.WORDS + P.Parent] = NOBODY
-  const owner = HOME + 1
-  Atomics.store(w, Head.LOCK, ownerWord(owner, w[Head.RETIRED + owner]!))
+}
+async function breakUnderLock(files: Files, leave: boolean, change: () => string): Promise<string> {
+  const lock = new LockKeeper(files, leave ? HOME : PAGE_OWNER)
+  if (!(await until(() => lock.tryTake())))
+    throw new Error("could not take the lock to break the row")
+  try {
+    return change()
+  } finally {
+    if (!leave) lock.drop()
+  }
 }
 function broken(files: Files, finder: Finder): Promise<string> {
-  const { lock } = files
-  return lock.whenTaken(() => {
-    const reason = breakRow(files, finder)
-    if (finder !== Finder.GONE) lock.drop()
-    return reason
-  })
+  return breakUnderLock(files, finder === Finder.GONE, () => breakRow(files, finder))
 }
 
 /** Has it found, and checks what the finder's own call says, if it has one. */
@@ -267,12 +264,10 @@ function breakInStart(start: StartMachine, hear: (reason: string) => void): Star
   return async (...given) => {
     const machine = await start(...given)
     const { files } = machine
-    const { lock, memory } = files
-    const reason = await lock.whenTaken(() => {
-      const said = breakSave(files, new FileRows(files).entryIn(ROOT_INO, "etc"))
-      lock.drop()
-      return said
-    })
+    const { memory } = files
+    const reason = await breakUnderLock(files, false, () =>
+      breakSave(files, new FileRows(files).entryIn(ROOT_INO, "etc")),
+    )
     hear(reason)
     files.askSync()
     const words = new Int32Array(memory)

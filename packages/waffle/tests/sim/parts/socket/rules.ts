@@ -6,7 +6,8 @@
  * queue of the listener or at who waits.
  */
 import { AREA } from "../../../../kernel/core/area.ts"
-import { BLOCK_BYTES, Errno, NetErrno } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, Errno } from "../../../../kernel/tables/layout.ts"
+import { NetErrno } from "../../../../kernel/tables/sockets.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
@@ -210,7 +211,8 @@ class Story {
       `actor ${actor} heard ${a} ${should}, in ${N[does]} at step ${step}`,
     )
     const heard = a === -Errno.AGAIN ? TURNED_AWAY.get(does) : HEARD.get(a)
-    if (heard !== undefined) this.rules.sometimes(heard)
+    // A reserved pair can also return EINPROGRESS. Only a deferred refusal counts here.
+    if (heard !== undefined && call.seen?.comes !== Comes.JOINS) this.rules.sometimes(heard)
     if (does === N.WRITES) this.hasNoLoan(actor, step, party)
     if (does !== N.READS) return
     if (a === 0) this.rules.sometimes(Moment.END)

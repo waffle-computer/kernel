@@ -1,6 +1,7 @@
 import type { Programs } from "../programs.ts"
 import { afterAll, expect, test } from "bun:test"
-import { OpenFlag, PAGE, StoreErrno as Errno, type StoreSizes as Sizes } from "../../kernel/core.ts"
+import { OpenFlag, Errno } from "../../../kernel/tables/files.ts"
+import { PAGE, type Sizes } from "../../../kernel/tables/store.ts"
 import { VolumeError } from "../../../store/disk/damage.ts"
 import { Unreadable } from "../../../store/disk/disk-file.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"

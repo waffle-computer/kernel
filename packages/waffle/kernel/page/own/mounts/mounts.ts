@@ -6,21 +6,11 @@
  * system.
  */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
-import {
-  FileType,
-  FIRST_VOLUME,
-  LockTaken,
-  MountField,
-  type MountOptions,
-  mountRow,
-  MountState,
-  newStat,
-  PAGE,
-  ROOT_INO,
-  StoreErrno,
-  Volumes,
-  volumesOf,
-} from "../../../core.ts"
+import { FileType, newStat, ROOT_INO, Errno as StoreErrno } from "../../../tables/files.ts"
+import { FIRST_VOLUME, MountField, MountState, PAGE } from "../../../tables/store.ts"
+import { LockTaken } from "../../../tables/lock.ts"
+import { type MountOptions, mountRow, volumesOf } from "../../../tables/mounts.ts"
+import { Volumes } from "../../../core.ts"
 import type { Root, Unmounted } from "../../../core/mounts-in-rust.ts"
 import { DEVICE_PAGES, devices } from "../../../late/system-image.ts"
 import {

@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
-import { checksum, PAGE, OpenFlag } from "../../kernel/core.ts"
+import { checksum } from "../../../store/log/checksum.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { HandleLost, Unreadable } from "../../../store/disk/disk-file.ts"

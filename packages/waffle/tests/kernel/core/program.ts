@@ -3,12 +3,12 @@ import type { Calls } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, Jspi, jspiPlacement, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, RIGHT_READ, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
-import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
-import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import { Ioctl } from "../../../kernel/tables/termios.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import type { Task } from "../core.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { AT_CWD } from "../world.ts"
 import { SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
 import { answersAt, type Asked, putQuestions } from "./polling.ts"
@@ -167,15 +167,16 @@ export class Program {
     readonly h: Hand,
     pages = 4,
     shared?: WebAssembly.Memory,
-    /** Promises bring the answers of its calls, as for most programs. They go through `promised`. */
-    isPromised = false,
+    /** A JSPI call can resume on the next turn or wait for an explicit wake. */
+    promised: boolean | (() => Promise<void>) = false,
     /** To so many pages its memory can grow. */
     most = pages,
   ) {
     const { world } = h
     const calls = world.calls as Calls<Task>
-    const placement = isPromised
-      ? jspiPlacement(calls, async () => this.onPark())
+    const suspend = typeof promised === "function" ? promised : async () => this.onPark()
+    const placement = promised
+      ? jspiPlacement(calls, suspend)
       : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
     const core = world.kernel.core as RustCore | undefined
@@ -227,6 +228,10 @@ export class Program {
   /** A call of a program that gets its answers from promises. */
   promised(name: "fd_read" | "fd_write", fd: number): Promise<number> {
     return this.promising("iiii", this.begin(WASI, name))(fd, this.listAt, this.pieces, OUT)
+  }
+  promisedConnect(fd: number, at: number, bytes: number): Promise<number> {
+    const [module, name, signature] = SOCKET_IMPORTS.connect
+    return this.promising(signature, this.begin(module, name))(fd, at, bytes)
   }
   promisedIoctl(fd: number, request: Ioctl): Promise<number> {
     return this.promising("iii", this.begin(PROC, "tty_ioctl"))(fd, request, OUT)

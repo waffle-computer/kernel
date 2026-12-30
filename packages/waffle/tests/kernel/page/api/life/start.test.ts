@@ -20,7 +20,9 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater as begunLater } from "../start-later.ts"
-import { DISK_OWNER, Durable, Head, loseDisk, PAGE_OWNER } from "../../../core.ts"
+import { DISK_OWNER, PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { Durable, Head } from "../../../../../kernel/tables/store.ts"
+import { loseDisk } from "../../../core.ts"
 import { isInRust } from "../../../core/files.ts"
 import { BROKEN, noteBroken } from "../../broken-note.ts"
 import { PlayedWorker } from "../../played.ts"
@@ -131,7 +133,12 @@ function crowdedMachine(stop: Machine["stop"]): Machine {
 test("a start that fails half way ends what it had started, once", async () => {
   let stops = 0
   const { runtime, resolve } = startLater()
-  resolve(crowdedMachine(async () => ++stops > 0))
+  resolve(
+    crowdedMachine(async () => {
+      stops++
+      return true
+    }),
+  )
   expect(String(await reasonOf(runtime.filesystem.ready()))).toContain(NO_PROCESS)
   await runtime.dispose()
   expect(stops).toBe(1)

@@ -1,72 +1,5 @@
-/**
- * The rules of a terminal: line editing, echo, signals from keys, output changes. They are those of
- * `packages/waffle/proc/tty/discipline.ts`, but all state is in shared words and shared bytes, so any
- * Worker and the page can run them. The caller holds the kernel's lock.
- *
- * Two words change without the lock: the page alone adds typed bytes and moves `RawHead`, and whoever
- * reads the output moves `OutTail` with a compare-and-swap.
- */
-import { Cc, CC_BYTE, DISABLED, Flush, Iflag, Lflag, Oflag, TermiosWord } from "./termios.ts"
-
-/** The part of a terminal's row that belongs to the rules. The first words change only under the lock. */
-export enum L {
-  RawTail = 0,
-  OutHead = 1,
-  /** Finished input is between `ReadTail` and `ReadHead`, the line that is being typed after it. */
-  ReadTail = 2,
-  ReadHead = 3,
-  EditHead = 4,
-  /** Where finished lines end. An empty one is an end of file. Only used in line mode. */
-  LineTail = 5,
-  LineHead = 6,
-  /** The cursor's column, and where the typed line began. */
-  Column = 7,
-  Origin = 8,
-  Flow = 9,
-  /** What can be seen ends here while the output is stopped. */
-  StopAt = 10,
-  /** Echo after this mark can still be taken back by a signal key. */
-  MarkAt = 11,
-  MarkColumn = 12,
-  MarkOrigin = 13,
-  /** The next key is taken as it is. */
-  Literal = 14,
-  /** Counts arrivals of input. */
-  Arrived = 15,
-  STATE_WORDS = 16,
-
-  RawHead = 16,
-  OutTail = 17,
-  /** Output up to here may be read. It follows from the words above, and is written after each of their updates. */
-  Shown = 18,
-  /** `RawTail` after each update that counts. The page may type over the keys before it, which no undo brings back any more. */
-  Taken = 19,
-  WORDS = 20,
-}
-export enum Flow {
-  RUNNING = 0,
-  STOPPED = 1,
-  /** Stopped, and there was no room to keep the echo. */
-  MUTED = 2,
-  /** The same two, but a program has stopped it with `tcflow`. No key starts it again, only that program. */
-  HELD = 3,
-  HELD_MUTED = 4,
-}
-/** Sizes of the rings, each a power of two. */
-export interface RingSizes {
-  readonly raw: number
-  readonly read: number
-  readonly out: number
-  /** In lines. */
-  readonly lines: number
-  /** How much finished input there may be, and the longest typed line. Together at most `read`. */
-  readonly readable: number
-  readonly line: number
-}
-/** One terminal fits in one block of 64 KiB. */
-export const RINGS: RingSizes = { raw: 8192, read: 16384, out: 32768, lines: 1024, readable: 12288, line: 4096 }
-export const ringBytes = ({ raw, read, out, lines }: RingSizes): number => lines * Int32Array.BYTES_PER_ELEMENT + raw + read + out
-
+import { Cc, CC_BYTE, DISABLED, Flush, Iflag, Lflag, Oflag, TermiosWord } from "../../../tables/termios.ts"
+import { L, Flow, type RingSizes, RINGS } from "../../../tables/terminal.ts"
 /** How the rules change shared memory. */
 export interface Store {
   readonly words: Int32Array
@@ -75,14 +8,17 @@ export interface Store {
   set(at: number, value: number): void
   savepoint(): void
 }
+
 export enum KeySignal {
   NONE = 0,
   INT = 2,
   QUIT = 3,
   TSTP = 20,
 }
+
 /** What `read` answers when there is nothing to give yet. */
 export const NOTHING = -1
+
 
 enum Ascii {
   BEL = 0x07,
@@ -95,24 +31,34 @@ enum Ascii {
   UNDERSCORE = 0x5f,
   DEL = 0x7f,
 }
+
 const TAB_STOP = 8
+
 /** Finished keys are shown in pieces of this many bytes. */
 const ECHO_BYTES = 256
+
 /** Turns a control character into the letter that stands for it, and DEL into `?`. */
 const CARET_BIT = 0x40
+
 /** With all of these the kill key takes the line off the screen. */
 const WIPES = Lflag.ECHOE | Lflag.ECHOK | Lflag.ECHOKE
+
 const ERASED_COLUMN = 3
+
 const SEVEN_BITS = 0x7f
 
+
 const tabWidth = (column: number): number => TAB_STOP - (column % TAB_STOP)
+
 const isControl = (byte: number): boolean => byte === Ascii.DEL || (byte < Ascii.SPACE && byte !== Ascii.TAB && byte !== Ascii.LF)
+
 /** As Linux decides it, by the first byte of each character. High bytes are letters except for the two signs of Latin-1. */
 function isWordByte(byte: number): boolean {
   const lower = byte | 0x20
   if (byte >= 0xc0) return byte !== 0xd7 && byte !== 0xf7
   return (byte >= 0x30 && byte <= 0x39) || (lower >= 0x61 && lower <= 0x7a && byte < 0x80) || byte === Ascii.UNDERSCORE
 }
+
 
 export class Line {
   /** Called in the same update that takes the key away, so a signal is sent exactly once. */

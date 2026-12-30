@@ -1,19 +1,19 @@
 /** The calls of the module that a Worker makes by itself, and not for a call of a program. */
-import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
-import type {
-  ChildStart,
-  JobRequest,
-  Kernel,
-  MemoryLimits,
-  MemoryNeeds,
-  MemoryRoom,
-} from "../core-ts/combined/kernel/kernel.ts"
-import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../core-ts/combined/kernel/layout.ts"
+import type { AlarmSetting } from "../tables/alarms.ts"
+import {
+  type ChildStart,
+  type JobRequest,
+  type MemoryLimits,
+  type MemoryNeeds,
+  type MemoryRoom,
+  WaitResult,
+} from "../tables/process.ts"
+import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
+import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../tables/layout.ts"
 import type { BrokenTables } from "./broken-tables.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
-import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
+import { NAME_BYTES, type Runs } from "../tables/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { byteString } from "../abi/wire.ts"
 import { AREA, PROGRAM } from "./area.ts"
@@ -30,8 +30,8 @@ import {
   Step,
   TakenOver,
 } from "./shared-numbers.ts"
-import { keyOf, type ProgramFacts } from "../core-ts/combined/program-files.ts"
-import { type Filling, NO_THREAD, Unfinished } from "../core-ts/combined/unfinished.ts"
+import { keyOf, type ProgramFacts } from "../worker/task/program-facts.ts"
+import { type Filling, NO_THREAD, Unfinished } from "../worker/task/unfinished.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -177,7 +177,8 @@ export interface KernelExports {
   close(caller: number, fd: number): number
   close_with_exec(caller: number, fd: number, closes: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
-  pipes(caller: number, count: number): number
+  pipes(caller: number, count: number, deferred: number): number
+  input_demand(caller: number, fd: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
   chdir_staged(caller: number, bytes: number): number
   fchdir(caller: number, fd: number): number
@@ -299,6 +300,7 @@ export interface WithoutLock {
   release_retired(caller: number, gone: number): undefined
   count_memory(caller: number, pages: number): number
   count_memories(caller: number, change: number): number
+  limit_memories(pages: number): undefined
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
   grow_memory(memory: number, from: number, to: number): number
@@ -917,13 +919,17 @@ export abstract class HostCalls {
   }
 
   /** So many pipes at once, or a negative errno and none. */
-  pipes(slot: number, count: number): readonly PipePair[] | number {
-    const at = this.ask("pipes", this.caller(slot), count)
+  pipes(slot: number, count: number, deferred = false): readonly PipePair[] | number {
+    const at = this.ask("pipes", this.caller(slot), count, Number(deferred))
     if (at < 0) return at
     return Array.from({ length: count }, (_, index): PipePair => {
       const ends = this.words[at / WORD_BYTES + index]!
       return [ends & PipeEnds.READS, ends >>> PipeEnds.WRITES_SHIFT]
     })
+  }
+
+  inputDemand(slot: number, fd: number): number {
+    return this.ask("input_demand", this.caller(slot), fd)
   }
 
   /** A call that is all in Rust. */
@@ -1314,6 +1320,9 @@ export abstract class HostCalls {
   }
   countMemories(change: number): number | undefined {
     return this.withoutLock("count_memories", this.caller(0), change)
+  }
+  limitMemories(pages: number): void {
+    this.withoutLock("limit_memories", pages)
   }
   reserveMemory(pages: number, most: number): boolean {
     return this.withoutLock("reserve_memory", this.caller(0), pages, most) !== 0

@@ -26,6 +26,7 @@ testFaultsInOrders(ONLY_IN_ORDERS, lockSearchesInRust, suites)
 /** One has a few thousand, the others a few hundred at most. The long run has the rest. */
 const SHORT_LISTS = [
   "last-win-in-rust",
+  "retired-writer-in-rust",
   "ends-after-stop-in-rust",
   "owner-of-the-lock-dies-in-rust",
   "owner-of-the-lock-tidies-up-in-rust",

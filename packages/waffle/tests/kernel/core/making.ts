@@ -17,29 +17,21 @@ import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
+import { Device } from "../../../kernel/abi/file-calls.ts"
+import { HandleField, MAX_FILES, type PageLoader, type RustCore, SIZE_MOST } from "../core.ts"
 import {
-  Device,
-  HandleField,
   Head,
-  HOME,
   InodeField,
-  isDirty,
-  MAX_FILES,
   ModeFlag,
   MountField,
-  mountRow,
-  NO_PROGRAM,
   PAGE,
-  PAGE_OWNER,
-  type PageLoader,
-  type RustCore,
-  SIZE_MOST,
-  SOURCE_WORDS,
   STEP_PAGES,
-  StoreErrno,
-  Unfinished,
-  USER,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { HOME, PAGE_OWNER, USER } from "../../../kernel/tables/layout.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
+import { NO_PROGRAM, Unfinished } from "../../../kernel/worker/task/unfinished.ts"
+import { SOURCE_WORDS, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { copyOf, differences, restore, type Tables, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, broken, clock, LONG, makeWorld, stopClock, type World, worldOn } from "../world.ts"
 import { areAtOdds } from "./at-odds.ts"

@@ -3,10 +3,15 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { P as Proc, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MountField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { P as Proc, PROC_BASE, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import {
+  InodeField as I,
+  MountField,
+  PageField as P,
+  PageState,
+} from "../../../kernel/tables/store.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
 import {
   Link,
   Socket,
@@ -17,18 +22,11 @@ import {
   WATCH_LISTS,
   Watching as Watched,
   WATCHING_BASE,
-} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+} from "../../../kernel/tables/rows.ts"
+import { Change } from "../../../kernel/tables/watches.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { PLACES } from "../../../tooling/kernel-numbers.ts"
-import {
-  Change,
-  Domain,
-  InodeField as I,
-  PageField as P,
-  PageState,
-  ROOT_INO,
-  SocketType,
-  THREAD_OVER,
-} from "../core.ts"
 import { stopClock } from "../world.ts"
 import { stopped } from "./broken.ts"
 import { coreNamed } from "./builds.ts"

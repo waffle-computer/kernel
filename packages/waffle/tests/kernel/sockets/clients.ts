@@ -1,21 +1,14 @@
 /** A page, and programs beside it that use its network with the calls of their libc. One thread plays all of them. */
 import { setProcessWord } from "../processes.ts"
 import { inet } from "../core/socket-steps.ts"
-import {
-  Ctl,
-  Domain,
-  Durable,
-  Errno,
-  formatFiles,
-  Kernel,
-  type KernelLayout,
-  NetErrno,
-  P,
-  PAGE_OWNER,
-  Ready,
-  SocketType,
-  type Task,
-} from "../core.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
+import { Errno, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { formatFiles, Kernel } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { memoryFor, pageCore } from "../page/api/memory.ts"
 import { Beside } from "../page/beside.ts"
 import { ProgramCalls } from "../page/program-calls.ts"

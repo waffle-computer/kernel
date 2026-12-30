@@ -1,7 +1,6 @@
 /** `statfs` and `fstatfs`: the kind of file system that a file is on, and how much room there is. */
+import { requiredVolumes } from "../core/volume-calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
-import { FIRST_VOLUME, Volumes } from "../core.ts"
 import {
   type Cases,
   joined,
@@ -26,12 +25,10 @@ const OUTSIDE: At = { at: -8, length: BYTES }
 const statfs = (p: Program, path: string, { dir = CWD, follow = 1 } = {}): Answer =>
   p.call("path_statfs", dir, follow, path, BYTES)
 const fstatfs = (p: Program, fd: number): Answer => p.call("fd_statfs", fd, BYTES)
-function mountProc({ world: { files, kernel } }: Program): void {
-  files.makeDirs(PROC)
-  const volume = new Volumes(files, kernel.core as RustCore | undefined).mount(PROC, {
-    computed: true,
-  })
-  if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
+function mountProc({ world }: Program): void {
+  const volumes = requiredVolumes(world)
+  world.root.mkdir(PROC)
+  volumes.mount(PROC, { computed: true })
 }
 
 const NAMES: Cases = {

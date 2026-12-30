@@ -2,6 +2,7 @@
  * What another Worker or the page sends begins on the stack of a program that is about to wait here, and that can be nearly
  * full. If the new one has to wait itself before it runs, nobody would hear what fails in there, or it would end with `ENOMEM`.
  */
+import { WorkerJobs } from "../worker-jobs.ts"
 import { countPages } from "../given-memory.ts"
 import { expect } from "bun:test"
 import { sh } from "./driver.ts"
@@ -10,7 +11,8 @@ import type { Image } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { pageOn } from "../apps/page.ts"
 import { bootReleased } from "../check.ts"
-import { Job, NONE, P, Signal, type Task } from "../core.ts"
+import { Job, NONE, P, Signal } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { testReleased } from "../program-tests.ts"
 import { besideHost } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -135,15 +137,16 @@ async function bootNarrow() {
 async function withSender(arrives = (_slot: number): void => {}) {
   const { host, other, memory } = await bootNarrow()
   const { kernel, image } = host
-  other.begin()
+  const jobs = new WorkerJobs(other)
+  jobs.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
-  other.addModule(dash, Job.Exec)
+  jobs.addModule(dash, Job.Exec)
   const { dispatchJob } = kernel
   kernel.dispatchJob = (slot, job, queue) => {
     if (!dispatchJob.call(kernel, slot, job, queue)) return false
     host.comes = () => {
-      other.giveJob(slot, kernel.worker, job)
-      other.setIdle(true)
+      jobs.giveJob(slot, kernel.worker, job)
+      jobs.setIdle(true)
       arrives(slot)
     }
     return true

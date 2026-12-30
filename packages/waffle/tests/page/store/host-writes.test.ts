@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { Runtime } from "../../../runtime.ts"
 import { FT_SYMLINK } from "../../../kernel/abi/wire.ts"
-import { USER } from "../../kernel/core.ts"
+import { USER } from "../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../../kernel/lock-keeper.ts"
 import { makeRuntime } from "../../kernel/page/api/fake-worker.ts"
 import type { Beside, Someone } from "../../kernel/page/beside.ts"

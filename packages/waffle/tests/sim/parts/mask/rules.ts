@@ -1,5 +1,5 @@
 /** What a signal does to a thread that holds it back, and once it lets it in. */
-import { P } from "../../../kernel/core.ts"
+import { P } from "../../../../kernel/tables/layout.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"

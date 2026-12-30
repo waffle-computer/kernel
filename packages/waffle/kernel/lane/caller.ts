@@ -15,7 +15,7 @@ import {
   MOST_PIECES,
   writeNs,
 } from "../abi/wire.ts"
-import { sleep } from "../core.ts"
+import { sleep } from "../tables/sleep.ts"
 import { moveRequest } from "./exec-move.ts"
 import { folderInPieces } from "./folders.ts"
 import {

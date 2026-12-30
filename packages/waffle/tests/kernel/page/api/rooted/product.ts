@@ -1,7 +1,7 @@
 /** What the tests of folders have in common: a runtime, and short words for what a product does with it. */
 import { expect } from "bun:test"
 import type { FileStage, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
-import { Kernel, P, PAGE_OWNER, ProcState } from "../../../core.ts"
+import { P, ProcState } from "../../../../../kernel/tables/layout.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Disk, fileRuntime, type FileRuntime, type Wanted } from "../files/file-runtime.ts"
 
@@ -47,8 +47,7 @@ export async function read(
   return textOf((await root.readFile(path, maxBytes === undefined ? {} : { maxBytes })).bytes)
 }
 /** How many processes there are, with those of the page and without what `beside` has. */
-export function processes({ memory, at, beside }: FileRuntime): number {
-  const kernel = new Kernel(memory, at, PAGE_OWNER + 5)
+export function processes({ kernel, beside }: FileRuntime): number {
   const states = Array.from({ length: kernel.procHigh }, (_, slot) => kernel.proc(slot, P.State))
   return states.filter((state) => state === ProcState.Running).length - beside.living
 }

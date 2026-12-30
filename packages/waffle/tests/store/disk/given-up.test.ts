@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import { PAGE, StoreErrno as Errno, newStat, OpenFlag } from "../../kernel/core.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import { Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/flushes.ts"

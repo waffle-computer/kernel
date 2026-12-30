@@ -1,11 +1,13 @@
 /** What becomes of a connection to another computer when that computer takes nothing, and the program may have ended. */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { countsOf } from "../audit/counts.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { NetConnect, NetOutboundStream } from "../../../browser/net/outbound.ts"
 import { STEP } from "../../../kernel/sockets/far-side.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { inet } from "../core/socket-steps.ts"
-import { kernelLayout, NetErrno, Task } from "../core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { NetErrno } from "../../../kernel/tables/sockets.ts"
 import { Client, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
 
@@ -262,7 +264,9 @@ test("a thread leaves through the way of its process", async () => {
   const { client } = await program(() => new Promise(() => {}))
   const { kernel } = beside.world
   const { slot, pid } = client.task
-  const thread = new Task(kernel.threadOf(slot, kernel.spawnThread(slot, 0, 0)), pid, slot)
+  const tid = beside.world.programs.spawnThread(slot, 0, 0)
+  expect(tid).toBeGreaterThan(0)
+  const thread = makeTask(kernel.threadOf(slot, tid), pid, slot)
   const dial = (who: Client): number => who.open().connect(FAR)
   const second = new Client(beside, 0, thread)
   expect([client, second].map(dial)).toEqual([-NetErrno.INPROGRESS, -NetErrno.INPROGRESS])

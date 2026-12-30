@@ -2,16 +2,16 @@
  * Of a `vfork` parent only the stack is saved. When its child lends their memory to a process of its own and is killed, the
  * parent gets what was saved of the child, with its own stack put back.
  */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { expect, test } from "bun:test"
 import { PAGE, type Snapshot, wholeFrom } from "../../../kernel/worker/program.ts"
-import { Task } from "../core.ts"
 
 const PAGES = 4
 const STACK_TOP = 2 * PAGE
 const ARENA = { from: 3 * PAGE, end: 3 * PAGE + 100 }
 const OF_PARENT = 255
 const childs = Uint8Array.from({ length: PAGES * PAGE }, (_, at) => at % OF_PARENT)
-const taskOf = (slot: number): Task => new Task(slot, slot, slot, 0)
+const taskOf = (slot: number): Task => makeTask(slot, slot, slot, 0)
 
 test.each([
   {

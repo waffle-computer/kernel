@@ -1,6 +1,7 @@
 /** The first FIFO and its replacements use the same calls. Only a replacement can wait for the lock. */
 import type { HostCalls } from "../../../../kernel/core/host-calls.ts"
-import { Files, FileType, ROOT_INO } from "../../../kernel/core.ts"
+import { Files } from "../../../kernel/core.ts"
+import { FileType, ROOT_INO } from "../../../../kernel/tables/files.ts"
 import { offeredBy } from "../../rust/core.ts"
 import { stagePath } from "../../rust/program.ts"
 import { makesOf } from "../../rust/removes.ts"

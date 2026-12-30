@@ -1,5 +1,5 @@
 /** Two programs that want each other's bytes. One goes on in the middle of the other one's calls, or that one ends there. */
-import { LockKind, LockMode } from "../../../kernel/core.ts"
+import { LockKind, LockMode } from "../../../../kernel/tables/file-locks.ts"
 import type { Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { LockOrders, type Script } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"

@@ -1,6 +1,6 @@
 /** The Worker that answers all lanes is ended while programs wait for it: they end, and nothing of theirs stays. */
 import type { ConsoleMessage } from "playwright"
-import { LANES } from "../../../kernel/core.ts"
+import { LANES } from "../../../kernel/tables/layout.ts"
 import { OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { adapterPathOf } from "../adapters/folder.ts"
 import { KernelPage } from "../runner/kernel-page.ts"

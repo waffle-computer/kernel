@@ -2,7 +2,7 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import { PAGE } from "../../kernel/core.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { afterCut, filled, oldIn, setAside, SparseFile, without } from "../full-device.ts"

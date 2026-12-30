@@ -1,19 +1,19 @@
 /** One word missing or wrong where only the disk Worker looks. Each case has a volume of its own. */
 import type { DiskCore, Listed } from "../../../kernel/core/disk/disk.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import type { Copy } from "../../../kernel/core-ts/files/src/shared/changes.ts"
-import { MountField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
-import { PLACES } from "../../../tooling/kernel-numbers.ts"
+import type { Copy } from "../../../kernel/tables/disk.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import {
   DentryField as D,
   fileAt,
   Head,
   InodeField as I,
+  MountField,
   OverflowField,
   PageField as P,
-  ROOT_INO,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { PLACES } from "../../../tooling/kernel-numbers.ts"
 import { LONG, stopClock } from "../world.ts"
 import { stopped } from "./broken.ts"
 import { coreNamed } from "./builds.ts"

@@ -1,13 +1,13 @@
-/** The lock between two steps of a long write: who waits for it has it then, whoever ends or stands still meanwhile. */
+/** Repeated writes compete with waiting Workers and page calls while Workers stop or lose their turn to run. */
 import { join } from "node:path"
 import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
 import { CHANGES, checks } from "../changes.ts"
-import { FROM_STOPPED, LockProperty } from "../properties.ts"
+import { LockProperty } from "../properties.ts"
 import { faults } from "./faults.ts"
 import { Call, type PageCall, pageOf, type TurnsPlan } from "./plan.ts"
 import { Moment, TurnProperty } from "./properties.ts"
 
-/** A writer waits for the page for ten milliseconds. */
+/** How long the page can be busy before retrying a call. */
 const BUSY_MS = [2, 5, 15, 60] as const
 const [MOST_WRITERS, MOST_WAITERS, MOST_CALLS] = [2, 3, 3] as const
 const CALLS = [
@@ -78,7 +78,8 @@ export const lockTurns: ThreadSuite<TurnsPlan> = {
     Object.values(TurnProperty),
     Object.values(ThreadProperty),
   ),
-  sometimes: Object.values<string>(Moment).concat(FROM_STOPPED),
+  // The retired writer's last acquisition is checked by a scripted handoff on both cores.
+  sometimes: Object.values(Moment),
   mutants: faults,
   changes: CHANGES,
   globals: checks,

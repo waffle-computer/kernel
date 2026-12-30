@@ -1,8 +1,10 @@
 /** One word missing or wrong in a live file. A closed descriptor still answers EBADF. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
-import { FileKind } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { COMPUTED, DentryField as D, F, InodeField as I, Ioctl, ROOT_INO } from "../core.ts"
+import { F, FileKind } from "../../../kernel/tables/layout.ts"
+import { COMPUTED, DentryField as D, InodeField as I } from "../../../kernel/tables/store.ts"
+import { Ioctl } from "../../../kernel/tables/termios.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { opened, stopped } from "./broken.ts"

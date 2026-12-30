@@ -6,21 +6,21 @@
  */
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
-import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { NetErrno } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import { NetErrno } from "../../../kernel/tables/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   BLOCK_BYTES,
-  DupFlag,
   Errno,
   G,
   KEPT_BLOCKS,
   NONE,
   SMALL_PIPE_BYTES,
   THREAD_OVER,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { newWorker, OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -113,9 +113,9 @@ function losesIn(pair: Pair, act: () => void): void {
   pair.f.isTrue(`${pair.kind}: it is lost`, isLost)
 }
 /** The Worker of the child has begun, and a program runs in it. */
-function worksIn({ there: { kernel } }: Pair): void {
-  kernel.begin()
-  kernel.setIdle(false)
+function worksIn(pair: Pair): void {
+  pair.there.jobs.begin()
+  pair.there.jobs.setIdle(false)
 }
 /** The block that the Worker of the child has got last. */
 const lentTo = ({ there }: Pair): number => wordOnStage(there.kernel.core as RustCore, Shown.TAIL)
@@ -548,9 +548,9 @@ const cases: Cases = {
       losesIn(pair, () => {})
       const kept = keptFor(lentTo(pair))
       saysLive(pair, "before its program ends", "")
-      kernel.setIdle(true)
+      pair.there.jobs.setIdle(true)
       saysLive(pair, "while it rests", kept)
-      kernel.setIdle(false)
+      pair.there.jobs.setIdle(false)
       // Its number is given out again, and nobody has buried it.
       coreOf(pair).revive(OTHER)
       saysLive(pair, "before the next one has begun", kept)

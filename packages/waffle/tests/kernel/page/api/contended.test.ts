@@ -1,7 +1,9 @@
 /** The page's calls while somebody else takes the kernel's lock all the time. */
 import { handlesOf } from "../../audit/handles.ts"
 import { afterAll, expect, test } from "bun:test"
-import { type KernelLayout, MountField, mountRow, MountState, volumesOf } from "../../core.ts"
+import type { KernelLayout } from "../../../../kernel/tables/memory.ts"
+import { MountField, MountState } from "../../../../kernel/tables/store.ts"
+import { mountRow, volumesOf } from "../../../../kernel/tables/mounts.ts"
 import { type Behaviour, makeRuntime } from "./fake-worker.ts"
 import { type Rivalry, Turn } from "./lock-rival.ts"
 import { chooseForFile } from "../../scene.ts"

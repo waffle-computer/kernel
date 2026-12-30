@@ -12,7 +12,7 @@
  * while he has that lock.** So neither ever waits for the other.
  */
 import { atomicsWait } from "../../../proc/intrinsics/core.ts"
-import { MAX_WORKERS } from "../../core.ts"
+import { MAX_WORKERS } from "../../tables/layout.ts"
 import type { Seen } from "./computer.ts"
 import { TURN_WORDS } from "./turn.ts"
 import type { Entry } from "./walk.ts"

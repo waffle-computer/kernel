@@ -1,7 +1,8 @@
 /** What callers give to the calls of a folder. Everything is checked and copied before the call waits. */
 import { Errno, type ErrnoCode, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
-import { LockKind, LockMode, OpenFlag } from "../../../core.ts"
+import { LockKind, LockMode } from "../../../tables/file-locks.ts"
+import { OpenFlag } from "../../../tables/files.ts"
 import { toStore } from "../../own/files/paths.ts"
 import type { LockOrder } from "../../own/rooted/locks.ts"
 import type { OpenOrder } from "../../own/rooted/opened.ts"

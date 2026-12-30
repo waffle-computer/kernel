@@ -9,7 +9,7 @@
 import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
-import { PAGE } from "../../core.ts"
+import { PAGE } from "../../tables/store.ts"
 import type { Supplier } from "../../late/pending.ts"
 import { SystemImage } from "../../late/system-image.ts"
 import { packedProblem } from "../../worker/packed.ts"
@@ -80,7 +80,8 @@ export async function startSystem(
     stop: async () => {
       lostChanges?.end()
       // Whoever has lost the volume was told of it, and has nothing left to save.
-      return (await system.stop()) || system.loss !== undefined
+      if ((await system.stop()) || system.loss !== undefined) return true
+      return system.saveFailure
     },
   }
 }

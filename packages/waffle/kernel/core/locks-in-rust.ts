@@ -1,7 +1,7 @@
 /** The page's locks on files in Rust, for the process of the page that has these files open. */
 import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
-import { LockKind, LockMode, type LockRequest, NO_END } from "../core-ts/terminals/kernel/locks.ts"
+import { LockKind, LockMode, type LockRequest, NO_END } from "../tables/file-locks.ts"
 import type { PageCore } from "./page.ts"
 
 /** What `fd_flock` can ask for, as `LOCK_SH` and the others of the C library. */

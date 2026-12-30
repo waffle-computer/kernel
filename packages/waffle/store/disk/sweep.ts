@@ -1,5 +1,6 @@
 /** Frees what no name leads to any more, with all that is in it, some names at a time. */
-import { FileType, Record, Saved, SavedName, TYPE_SHIFT, Words } from "../../kernel/core.ts"
+import { FileType } from "../../kernel/tables/files.ts"
+import { Record, Saved, SavedName, TYPE_SHIFT, Words } from "../log/records.ts"
 import { isMissing } from "./disk-file.ts"
 import { putInode, withoutName } from "./emptied.ts"
 import { type Index, readInode } from "./index.ts"

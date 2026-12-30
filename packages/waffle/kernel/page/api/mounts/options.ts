@@ -1,6 +1,6 @@
 /** What a caller says about file systems beside the root. All of it is checked and copied before anything waits or starts. */
 import type { RuntimeOptions } from "../../../../runtime.ts"
-import { USER } from "../../../core.ts"
+import { USER } from "../../../tables/layout.ts"
 import { Errno, type ErrnoCode, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { straight, toStore } from "../../own/files/paths.ts"

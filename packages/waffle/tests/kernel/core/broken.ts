@@ -4,7 +4,9 @@
  */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
-import { Condemned, F, FILE_BASE, G, HandleField as H, InodeField as I } from "../core.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
+import { F, FILE_BASE, G } from "../../../kernel/tables/layout.ts"
+import { HandleField as H, InodeField as I } from "../../../kernel/tables/store.ts"
 import type { Findings } from "./findings.ts"
 
 export function stopped(

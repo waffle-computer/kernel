@@ -1,50 +1,51 @@
 /** What each word of the shared tables is called: its table, the row and the field. */
+import { APP_BASE, INOTIFY_BASE, NETWORK_BASE } from "../../../../kernel/tables/rows.ts"
 import {
-  APP_BASE,
   AskField,
+  DentryField,
+  DentryFlag,
+  Head,
+  InodeField,
+  type Layout,
+  LoadField,
+  MountField,
+  PAGE_WORDS,
+  PageField,
+} from "../../../../kernel/tables/store.ts"
+import {
   BLOCK_BASE,
+  HandleField,
+  KernelRows,
+  MAX_FILES,
+  ModuleRows,
+  SOCKET_BASE,
+  TERMINAL_BASE,
+} from "../../core.ts"
+import {
   BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
-  DentryField,
-  DentryFlag,
   F,
   FILE_BASE,
   G,
-  HandleField,
-  Head,
   I as Pipe,
-  InodeField,
-  INOTIFY_BASE,
-  KernelRows,
-  type Layout,
-  LineWord,
-  LoadField,
   M,
-  MAX_FILES,
   MAX_MEMORIES,
   MAX_TERMINALS,
   MAX_WORKERS,
   MEMORY_BASE,
-  ModuleRows,
-  MountField,
-  mountRow,
   MOST_PROCS,
-  NETWORK_BASE,
   P,
-  PAGE_WORDS,
-  PageField,
   PIPE_BASE,
   PROC_BASE,
   QUEUE_BASE,
-  SOCKET_BASE,
   T,
-  TERMINAL_BASE,
-  TerminalRow,
   W,
   WORD_BYTES,
   WORKER_BASE,
-} from "../../core.ts"
+} from "../../../../kernel/tables/layout.ts"
+import { L as LineWord, Y as TerminalRow } from "../../../../kernel/tables/terminal.ts"
+import { mountRow } from "../../../../kernel/tables/mounts.ts"
 
 type Numbers = Readonly<Record<string, number | string>>
 /** A table, or a stretch of words that all mean the same. */

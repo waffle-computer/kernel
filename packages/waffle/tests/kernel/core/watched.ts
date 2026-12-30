@@ -3,34 +3,24 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/watched.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { F, FD_CLOEXEC, G } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
+import { F, FD_CLOEXEC, G, Access, Errno, P } from "../../../kernel/tables/layout.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import { Head, PAGE as STORE_PAGE, PAGE_WORDS, STEP_LOOKS } from "../../../kernel/tables/store.ts"
 import {
-  Head,
-  PAGE as STORE_PAGE,
-  PAGE_WORDS,
-  STEP_LOOKS,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { ENOTSUP, FdFlag, Open, SetTime } from "../../../kernel/abi/wire.ts"
-import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import {
-  INOTIFY_BASE,
-  Inotify,
-  MAX_INOTIFY,
-} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import {
+  Change,
   ALL_CHANGES,
   Bit,
   EVENT_BYTES,
   InotifyState,
   MAX_FILE_WATCHES,
   MOST_BLOCKS,
-} from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+} from "../../../kernel/tables/watches.ts"
+import { ENOTSUP, FdFlag, Open, SetTime } from "../../../kernel/abi/wire.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import { INOTIFY_BASE, Inotify, MAX_INOTIFY } from "../../../kernel/tables/rows.ts"
 import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
-import { Access, Errno, P } from "../core.ts"
 import { AT_CWD, LONG, USERS, type World } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -168,7 +158,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "nobody watches a folder of the computer, and nobody but the kernel has to know that"(f) {
     const [h, program] = programOf()
-    mountOutside(h.world.files)
+    mountOutside(h.world)
     const fd = program.inotify(Flag.NONBLOCK)!
     for (const path of [FOLDER, `${FOLDER}/a`])
       f.equal(path, program.observe(fd, path, ALL_CHANGES), -ENOTSUP)

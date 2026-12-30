@@ -421,6 +421,18 @@ const alone: readonly Case[] = [
     ),
   },
   {
+    name: "socket state after a TCP connect reaches its send deadline",
+    script: "backlog pending-tcp",
+    out: lines("connect: EINPROGRESS, pending: nothing, again: EALREADY", "after accept: x"),
+    fails: { typescript: "a full TCP queue leaves no pending connection" },
+  },
+  {
+    name: "socket state after changing a duplicate and unlinking its path",
+    script: "names attributes",
+    out: lines("path 640, descriptor 610, times 1"),
+    fails: { typescript: "socket descriptors have no mode or times of their own" },
+  },
+  {
     name: "a queue for N connections takes one more",
     script: "backlog size",
     out: lines("0: 1 wait", "1: 2 wait", "2: 3 wait", "3: 4 wait"),

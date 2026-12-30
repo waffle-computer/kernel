@@ -1,5 +1,6 @@
 /** A path on which the page works in a folder, in the core that the system has. What it may do there says `walk.ts`. */
-import { type AskedPath, FactsText, type StoreStat } from "../../../core.ts"
+import { type AskedPath, FactsText } from "../../../core.ts"
+import type { Stat as StoreStat } from "../../../tables/files.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { type End, type Start, Walk } from "./walk.ts"
 import { WalkInRust } from "./walk-in-rust.ts"

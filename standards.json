@@ -248,7 +248,7 @@
       ],
       // Two pairs of numbers that are equal by definition: the owner after the last Worker is the
       // page, and a pipe is one block long.
-      "packages/waffle/kernel/core-ts/combined/kernel/layout.ts": ["duplicates"],
+      "packages/waffle/kernel/tables/layout.ts": ["duplicates"],
       // Sound. No program can open it until the kernel has its imports, so nothing calls these
       // yet. Each file is named, and goes when its caller comes.
       // scripts/quality.test.ts has the same list.

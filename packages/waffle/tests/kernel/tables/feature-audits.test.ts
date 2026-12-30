@@ -1,28 +1,20 @@
 import { afterAll, expect, test } from "bun:test"
 import { isolationRules } from "../audit/isolation.ts"
-import { holderOf } from "../lock-keeper.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { brokenRules, brokenRulesIn, brokenRulesLocked } from "../audit/rules.ts"
+import { Change, InotifyState } from "../../../kernel/tables/watches.ts"
 import {
-  Change,
   DentryField as D,
-  F,
-  FILE_BASE,
-  Kind,
   stayBit,
   stayWord,
   Head,
   InodeField as I,
-  InotifyState,
-  WORD_BYTES,
-  LineWord,
-  LockKind,
-  ModuleRows as R,
-  P,
-  PROC_BASE,
-  T,
-  TERMINAL_BASE,
-  TerminalRow,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { F, FILE_BASE, WORD_BYTES, P, PROC_BASE, T } from "../../../kernel/tables/layout.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { L as LineWord, Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
+import { LockKind } from "../../../kernel/tables/file-locks.ts"
+import { ModuleRows as R, TERMINAL_BASE } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 import { auditFifos, auditLocks } from "../audit/features.ts"
@@ -134,8 +126,11 @@ test("the simulator reads the same isolation diagnostics without a kernel, and t
   expect(wrong).toEqual(brokenRules(kernel, files))
   const message = `P9: process row ${slot} is to end by 0, depth -1`
   expect(wrong).toContain(message)
-  kernel.mutex.take()
-  expect(brokenRulesLocked(kernel, files)).toContain(message)
+  const lock = new LockKeeper(kernel, kernel.worker)
+  lock.take()
+  expect(brokenRulesLocked(kernel, { memory: kernel.memory, at, w: files.w, lock })).toContain(
+    message,
+  )
   expect(holderOf(kernel)).toBe(0)
 })
 
@@ -182,7 +177,10 @@ test("a live audit that throws still gives the lock back", () => {
       throw new Error("cannot read the kernel")
     },
   }
-  kernel.mutex.take()
-  expect(() => brokenRulesLocked(unreadable, files)).toThrow("cannot read the kernel")
+  const lock = new LockKeeper(kernel, kernel.worker)
+  lock.take()
+  expect(() =>
+    brokenRulesLocked(unreadable, { memory: kernel.memory, at, w: files.w, lock }),
+  ).toThrow("cannot read the kernel")
   expect(holderOf(kernel)).toBe(0)
 })

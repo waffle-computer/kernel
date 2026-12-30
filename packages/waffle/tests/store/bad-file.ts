@@ -1,4 +1,4 @@
-import { PAGE } from "../kernel/core.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { MemoryFile } from "./memory-file.ts"
 
 /** The device cannot read one block of it. */

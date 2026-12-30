@@ -1,5 +1,5 @@
 /** Two processes at one listener or at one connection: each goes on in the middle of the other one's calls, or one of them ends there. */
-import { BLOCK_BYTES, PIPE_BUF } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, PIPE_BUF } from "../../../../kernel/tables/layout.ts"
 import type { ThreadSuite } from "../../engine.ts"
 import { AT } from "../../lock/tables.ts"
 import { everyEndOf } from "../every-end.ts"
@@ -108,7 +108,11 @@ export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
     reaches: [Moment.EMPTY],
   }),
   "every-turn-at-a-full-queue": everyTurnOf(suite, {
-    plans: [waiting, { ...waiting, servers: [{ listens: 1, sides: [] }] }],
+    plans: [
+      waiting,
+      { ...waiting, servers: [{ listens: 1, sides: [] }] },
+      { ...waiting, isLocal: false, servers: [{ listens: 1, sides: [] }] },
+    ],
     first: CLIENT,
     other: SERVER,
     reaches: [Moment.FULL, Moment.LONGER],
@@ -144,7 +148,8 @@ export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
     reaches: [Moment.SILENT, Moment.END],
   }),
   "every-end-of-a-connect": everyEndOf(suite, {
-    plans: [connecting, connectingPort],
+    // The last client can disappear while reserving its second connection.
+    plans: [connecting, connectingPort, { ...waiting, isLocal: false, ends: CLIENT }],
     mortal: CLIENT,
     first: CLIENT,
     reaches: [Moment.UNDONE],
@@ -157,7 +162,9 @@ export const socketSearchesOf = (suite: ThreadSuite<SocketPlan>) => ({
     reaches: [Moment.UNDONE, CLEARED],
   }),
   "every-end-of-an-accept": everyEndOf(suite, {
-    plans: [accepting, acceptingPort],
+    // In the last plan the client fills the queue, closes and blocks on a second connect.
+    // Lose the accepting Worker at every access, including between admission and wake.
+    plans: [accepting, acceptingPort, { ...waiting, isLocal: false, ends: SERVER }],
     mortal: SERVER,
     first: 2,
     reaches: [Moment.UNDONE],

@@ -9,13 +9,15 @@ use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
 use crate::memories::has_memory_alone;
 use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, FileType, access, kept_rows, kernel, pipe_ends, shown};
+use abi::layout::{
+    Errno, FileKind, FileType, InputDemand, access, kept_rows, kernel, pipe_ends, shown,
+};
 use abi::{Answer, Refusal, Small, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::free::Fresh;
 use ground::host;
-use ground::ids::{BlockId, Fd, FileId, Owner, PipeId};
+use ground::ids::{BlockId, Fd, FileId, Owner, PipeId, Slot};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::{Loaded, STAGE_BYTES};
 use ground::tables::files::{BlockOwner, File, FileFlags, Pipe, WaitList};
@@ -55,6 +57,29 @@ fn ask_for_input(locked: Locked, row: &Pipe) -> bool {
     locked.set(row.source(), None);
     locked.wake(slot);
     true
+}
+
+/// The page holds the writing end. A reader may have asked and then closed before the page woke.
+#[unsafe(no_mangle)]
+pub extern "C" fn input_demand(caller: u32, fd: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |_| {
+        let Ok(file) = me.file(fd) else {
+            return Ok::<_, Refusal>(InputDemand::Gone);
+        };
+        if !file.kind().is(FileKind::PipeWrite) {
+            return Ok(InputDemand::Gone);
+        }
+        let row = file.pipe().get().row();
+        if row.readers().is(0) {
+            return Ok(InputDemand::Gone);
+        }
+        if row.source().is(None) {
+            return Ok(InputDemand::Wanted);
+        }
+        Ok(InputDemand::Waiting)
+    })
+    .into()
 }
 
 /// What a reader can take now, for both readiness checks and FIONREAD.
@@ -466,14 +491,15 @@ pub extern "C" fn pipe(caller: u32, flags: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
     lock::with(&mut outside, me.worker, |locked| {
-        make(locked, me, flags & CLOSES_WITH_EXEC != 0, ms)
+        make(locked, me, flags & CLOSES_WITH_EXEC != 0, ms, None)
     })
     .into()
 }
 /// So many pipes for the page, all or none. If a command took them one by one, many at once could each get a first one, and then
 /// nobody would find the rest. Their descriptors close with `exec`. Each pipe has one word of the reply, as `pipe` answers it.
+/// With deferred input the first pair carries stdin. Arm it before even the first poll can see it.
 #[unsafe(no_mangle)]
-pub extern "C" fn pipes(caller: u32, count: u32) -> Loaded {
+pub extern "C" fn pipes(caller: u32, count: u32, deferred: bool) -> Loaded {
     let (me, mut outside) = begin(caller);
     let reply = me.area().reply();
     let ms = host::now(&outside);
@@ -482,7 +508,9 @@ pub extern "C" fn pipes(caller: u32, count: u32) -> Loaded {
             return Err(Errno::EINVAL.into());
         }
         for at in 0..count {
-            reply.at(at).put(make(locked, me, true, ms)?.small() as i32);
+            let source = (deferred && at == 0).then_some(me.slot);
+            let ends = make(locked, me, true, ms, source)?;
+            reply.at(at).put(ends.small() as i32);
         }
         Ok::<_, Refusal>(())
     });
@@ -500,11 +528,20 @@ impl Small for Ends {
     }
 }
 #[inline(always)]
-fn make(me: Locked, caller: Caller, closes_with_exec: bool, ms: f64) -> Result<Ends, Refusal> {
+fn make(
+    me: Locked,
+    caller: Caller,
+    closes_with_exec: bool,
+    ms: f64,
+    source: Option<Slot>,
+) -> Result<Ends, Refusal> {
     const PRIVATE: u32 = 0o600;
     let new = free_pipe(me.quiet(), kept_from(caller.process)).ok_or(Errno::ENFILE)?;
     let pipe = new.id();
     start(&mut me.notes(), new, 1, 1);
+    if source.is_some() {
+        me.fill(new.field(Pipe::source), source);
+    }
     // As on Linux, ordinary transfers on an anonymous pipe leave these times alone.
     let now = pipe_time(ms);
     me.fill(new.field(Pipe::mode), Mode::new(FileType::Fifo, PRIVATE));

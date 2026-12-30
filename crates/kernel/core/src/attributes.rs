@@ -21,7 +21,7 @@ use ground::ids::{FileId, HandleId, InodeId, Node};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Found, Loaded};
-use ground::tables::files::{Descriptor, File, Pipe};
+use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Gid, Uid};
 use ground::tables::store::{Inode, Mode};
 use ground::word::Word;
@@ -58,8 +58,8 @@ pub fn tell_nameless(quiet: Quiet, caller: u32, file: FileId) -> Packed<Result<(
         behind,
     ))
 }
-/// Without the lock this can say [`ANOTHER_BY_NOW`]: somebody was changing the file, or it is one of `/proc` or a pipe, which are
-/// looked at with the lock.
+/// Without the lock this can say [`ANOTHER_BY_NOW`] if the file changed. Files in `/proc`, pipes and sockets always
+/// need the lock.
 #[inline(always)]
 fn tell(quiet: Option<Quiet>, me: Caller, file: FileId) -> Result<&'static Found, Refusal> {
     let row = file.row();
@@ -86,8 +86,8 @@ fn tell(quiet: Option<Quiet>, me: Caller, file: FileId) -> Result<&'static Found
             };
             tell_stored(quiet, me, inode_at(quiet, name)?)?;
         }
-        // Another process can change both ends' shared metadata, even when this process has only one thread.
-        Behind::Pipe(_) if quiet.is_none() => return Err(ANOTHER_BY_NOW),
+        // An inherited file can change even when this process has only one thread.
+        Behind::Pipe(_) | Behind::Socket if quiet.is_none() => return Err(ANOTHER_BY_NOW),
         Behind::Pipe(_)
         | Behind::Terminal
         | Behind::Tty
@@ -150,9 +150,11 @@ fn tell_by_row(
             tell_row(out, file.index(), file_system::OTHERS, FileType::Unknown);
         }
         Behind::Socket => {
-            const FOR_ALL: u32 = 0o777;
-            tell_row(out, file.index(), file_system::OTHERS, FileType::Socket);
-            out.mode().put(out.mode().get() | FOR_ALL);
+            let socket = row.socket().get().row();
+            tell_mode(out, file.index(), file_system::OTHERS, socket.mode().get());
+            out.accessed().put(socket.accessed().get());
+            out.modified().put(socket.modified().get());
+            out.changed().put(socket.changed().get());
             out.uid().put(row.uid().get());
             out.gid().put(row.gid().get());
         }
@@ -261,19 +263,51 @@ pub extern "C" fn chmod(
         })
     })
 }
-/// Preserve the order of changes to this pipe within a millisecond.
-#[inline(always)]
-fn touch_pipe(locked: Locked, row: &Pipe, ms: f64) {
-    let latest = pipe_time(ms).max(row.changed().get() + 1);
-    locked.set(row.changed(), latest);
+/// Ownership travels with the open file. Pipes and sockets keep their own mode and times outside the store.
+struct Attributes {
+    mode: &'static Word<Mode>,
+    accessed: &'static Word<i64>,
+    modified: &'static Word<i64>,
+    changed: &'static Word<i64>,
 }
-/// Ownership travels with each end. The permissions belong to the pipe itself.
-#[inline(always)]
-fn pipe_rights(file: &File) -> Rights {
-    Rights {
-        uid: file.uid().get(),
-        gid: file.gid().get(),
-        mode: file.pipe().get().row().mode().get(),
+impl Attributes {
+    #[inline(always)]
+    fn of(file: &File) -> Result<Attributes, Refusal> {
+        match Behind::of(file.kind().get()) {
+            Behind::Pipe(_) => {
+                let row = file.pipe().get().row();
+                Ok(Attributes {
+                    mode: row.mode(),
+                    accessed: row.accessed(),
+                    modified: row.modified(),
+                    changed: row.changed(),
+                })
+            }
+            Behind::Socket => {
+                let row = file.socket().get().row();
+                Ok(Attributes {
+                    mode: row.mode(),
+                    accessed: row.accessed(),
+                    modified: row.modified(),
+                    changed: row.changed(),
+                })
+            }
+            _ => Err(Errno::EPERM.into()),
+        }
+    }
+    #[inline(always)]
+    fn rights(&self, file: &File) -> Rights {
+        Rights {
+            uid: file.uid().get(),
+            gid: file.gid().get(),
+            mode: self.mode.get(),
+        }
+    }
+    /// Preserve the order of changes within a millisecond.
+    #[inline(always)]
+    fn touch(&self, locked: Locked, ms: f64) {
+        let latest = pipe_time(ms).max(self.changed.get() + 1);
+        locked.set(self.changed, latest);
     }
 }
 #[inline(always)]
@@ -285,16 +319,16 @@ fn set_nameless_mode(
     ms: f64,
 ) -> Result<(), Refusal> {
     let behind = Behind::of(file.kind().get());
-    if let Behind::Pipe(_) = behind {
-        let row = file.pipe().get().row();
-        locked.set(row.mode(), pipe_rights(file).permitting(who, mode)?);
-        touch_pipe(locked, row, ms);
-        return Ok(());
-    }
     if let Behind::Tty | Behind::Master = behind {
         return terminals::set_open_mode(locked, who, file, mode).unpack();
     }
-    Err(Errno::EPERM.into())
+    let attributes = Attributes::of(file)?;
+    locked.set(
+        attributes.mode,
+        attributes.rights(file).permitting(who, mode)?,
+    );
+    attributes.touch(locked, ms);
+    Ok(())
 }
 /// `fchmod`
 #[unsafe(no_mangle)]
@@ -305,7 +339,7 @@ pub extern "C" fn chmod_open(caller: u32, fd: i32, mode: u32) -> Answer {
         let file = me.file(fd)?;
         let who = Who::of(me.process);
         let behind = Behind::of(file.kind().get());
-        if let Behind::Pipe(_) | Behind::Tty | Behind::Master = behind {
+        if let Behind::Pipe(_) | Behind::Socket | Behind::Tty | Behind::Master = behind {
             return set_nameless_mode(*edit, who, file, mode, ms);
         }
         let (handle, inode) = opened_inode(edit.quiet(), file, behind, Errno::ESPIPE)?;
@@ -426,8 +460,8 @@ pub extern "C" fn set_times(
     edit(&mut outside, me.worker, |edit| {
         let file = me.file(fd)?;
         let behind = Behind::of(file.kind().get());
-        if let Behind::Pipe(_) = behind {
-            return give_pipe_times(*edit, Who::of(me.process), file, new, ms);
+        if let Behind::Pipe(_) | Behind::Socket = behind {
+            return give_nameless_times(*edit, Who::of(me.process), file, new, ms);
         }
         let (handle, inode) = opened_inode(edit.quiet(), file, behind, Errno::EBADF)?;
         give_times(edit, Who::of(me.process), inode, new, ms)?;
@@ -467,7 +501,7 @@ pub extern "C" fn set_times_at(
                     return Ok(proc::may_give_times(edit.quiet(), uid, file, are_now)?);
                 }
                 Ending::Nameless(Nameless { file, .. }) => {
-                    return give_pipe_times(*edit, question.who, file.row(), new, ms);
+                    return give_nameless_times(*edit, question.who, file.row(), new, ms);
                 }
             };
             give_times(edit, question.who, inode, new, ms)?;
@@ -477,20 +511,17 @@ pub extern "C" fn set_times_at(
     })
 }
 #[inline(always)]
-fn give_pipe_times(
+fn give_nameless_times(
     locked: Locked,
     who: Who,
     file: &File,
     new: NewTimes,
     ms: f64,
 ) -> Result<(), Refusal> {
-    if !matches!(Behind::of(file.kind().get()), Behind::Pipe(_)) {
-        return Err(Errno::EPERM.into());
-    }
-    new.check(who, pipe_rights(file))?;
-    let row = file.pipe().get().row();
-    touch_pipe(locked, row, ms);
-    new.apply(locked, pipe_time(ms), row.accessed(), row.modified());
+    let row = Attributes::of(file)?;
+    new.check(who, row.rights(file))?;
+    row.touch(locked, ms);
+    new.apply(locked, pipe_time(ms), row.accessed, row.modified);
     Ok(())
 }
 #[inline(always)]

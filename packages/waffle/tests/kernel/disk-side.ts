@@ -3,7 +3,9 @@
  * file has chosen, see `chooseForFile` of `scene.ts`.
  */
 import type { SharedDisk } from "../../store/disk/disk.ts"
-import { DISK_OWNER, Kernel, type KernelLayout } from "./core.ts"
+import { DISK_OWNER } from "../../kernel/tables/layout.ts"
+import { Kernel } from "./core.ts"
+import type { KernelLayout } from "../../kernel/tables/memory.ts"
 import { answering, type DiskSide } from "./world.ts"
 
 interface Beside extends DiskSide {

@@ -15,21 +15,18 @@ import {
   type PageCalls,
 } from "../../../kernel/core/page.ts"
 import { ActsAs, PageErrno, PathHow } from "../../../kernel/core/shared-numbers.ts"
-import { ModeFlag } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { ModeFlag, Head } from "../../../kernel/tables/store.ts"
 import { areaOf } from "../../../kernel/core/tables.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
 import { Rights } from "../../../kernel/page/own/files/rights.ts"
+import { Errno, MAX_FDS, USER } from "../../../kernel/tables/layout.ts"
 import {
-  Errno,
   FileType,
-  Head,
-  MAX_FDS,
   newStat,
   OpenFlag,
   ROOT_INO,
-  type StoreStat,
-  USER,
-} from "../core.ts"
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
 import { answering, makeWorld, newWorker, OTHER, WORKER } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"

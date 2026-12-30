@@ -1,8 +1,11 @@
 /** How the page ends a Worker. One thread plays all Workers. */
+import { WorkerJobs } from "../worker-jobs.ts"
 import { orphansOf } from "../audit/handles.ts"
 import { createHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { DISK_OWNER, G, Head, LoadField, LoadState, P, ProcState, StoreErrno } from "../core.ts"
+import { DISK_OWNER, G, P, ProcState } from "../../../kernel/tables/layout.ts"
+import { Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { isInRust } from "../core/files.ts"
@@ -24,7 +27,7 @@ function burying(lastCalls?: LastCalls) {
   const { page, files, beside } = pageStore(lastCalls)
   const worker = workerOn(page.memory, page.at, OTHER, [])
   const { kernel: there } = worker
-  there.begin()
+  new WorkerJobs(there).begin()
   return {
     page,
     files,
