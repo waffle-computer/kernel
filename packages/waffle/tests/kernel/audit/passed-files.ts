@@ -183,10 +183,7 @@ class Audit {
   private faultOfPeer(socket: number, peer: number): string | undefined {
     if (!isRow(peer, MAX_SOCKETS)) return "which doesn't exist"
     const other = peer - 1
-    const [own, state] = [
-      this.socket(socket, Socket.State),
-      this.socket(other, Socket.State),
-    ]
+    const [own, state] = [this.socket(socket, Socket.State), this.socket(other, Socket.State)]
     if (own === SocketState.GONE) return "though it is closed itself"
     if (own === SocketState.LISTENING) return "though it listens"
     if (own === SocketState.NEW && this.hasNothingToTell(socket)) return "though it is new"
@@ -201,9 +198,7 @@ class Audit {
   }
   /** After a `connect` that failed, the peer may stay until a call has taken the error. */
   private hasNothingToTell(socket: number): boolean {
-    return (
-      this.socket(socket, Socket.Error) === 0 && this.socket(socket, Socket.Connectors) === 0
-    )
+    return this.socket(socket, Socket.Error) === 0 && this.socket(socket, Socket.Connectors) === 0
   }
   /** `shutdown` lets one side go of a pipe before the other. */
   private isSamePipe(one: number, end: Socket, other: number, otherEnd: Socket): boolean {
@@ -244,8 +239,5 @@ class Audit {
 }
 
 /** Adds what messages hold to `refs`, which has what processes hold already. */
-export const auditPassedFiles = (
-  tables: KernelTables,
-  refs: Int32Array,
-  wrong: string[],
-): void => new Audit(tables, refs, wrong).run()
+export const auditPassedFiles = (tables: KernelTables, refs: Int32Array, wrong: string[]): void =>
+  new Audit(tables, refs, wrong).run()

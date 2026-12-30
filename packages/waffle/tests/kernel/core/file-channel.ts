@@ -15,9 +15,9 @@ const WORD = Uint32Array.BYTES_PER_ELEMENT
 const UNTOUCHED = 0xffffffff
 
 export class Channel extends Talker {
-  sendFiles(fd: number, files: readonly number[], length = 1): number | undefined {
+  sendFiles(fd: number, files: readonly number[], length = 1, flags = 0): number | undefined {
     new Uint32Array(this.program.bytes.buffer, FDS, files.length).set(files)
-    return this.net("sendmsg", fd, BUFFER, length, 0, 0, 0, FDS, files.length, RESULT)
+    return this.net("sendmsg", fd, BUFFER, length, flags, 0, 0, FDS, files.length, RESULT)
   }
   take(fd: number, room: number, length = 1, flags = 0): number[] {
     const { errno, files } = this.tryTake(fd, room, length, flags)
@@ -64,14 +64,15 @@ export class Channel extends Talker {
     this.f.equal("whole batch", this.program.view.getUint32(FLAGS, true), 0)
     return got
   }
-  checkCounts(passed: number, sockets: number): void {
+  /** `own` are handles that a Worker has for itself. */
+  checkCounts(passed: number, sockets: number, own: readonly number[] = []): void {
     const { words } = this.h.world.kernel
     this.f.equal("queued", words[NETWORK_BASE + Network.Passed], passed)
     this.f.equal("sockets queued", words[NETWORK_BASE + Network.SocketsPassed], sockets)
     this.f.equal("nothing dropped", words[NETWORK_BASE + Network.FirstDropped], 0)
     this.f.equal("no tail on the dropped list", words[NETWORK_BASE + Network.LastDropped], 0)
     this.f.equal("nothing left to search", words[NETWORK_BASE + Network.SearchDue], 0)
-    this.f.isWhole(this.h)
+    this.f.isWhole(this.h, own)
   }
   socketCount(): number {
     const { words } = this.h.world.kernel

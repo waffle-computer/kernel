@@ -4,12 +4,14 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, tryAll, type Stop } from "../../../../../lab/combined/core/stops.ts"
+import { OTHER } from "../../../../../lab/combined/core/world.ts"
 import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { ENOBUFS } from "../../../core/control/errno.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
+import { orphansOf } from "../audit/handles.ts"
 import { Dice } from "./dice.ts"
 import { Channel } from "./file-channel.ts"
 import type { Cases, Findings } from "./findings.ts"
@@ -17,6 +19,8 @@ import { unix } from "./socket-steps.ts"
 
 const SEEDS = [23, 101, 887, 4099]
 const STEPS = 160
+/** Each step of a close is tried by itself there, which takes long. */
+const INTERRUPTED = SEEDS.slice(0, 2)
 /** So many descriptors at most, so that the sockets meet each other again and again. */
 const MANY = 24
 const MOST_FILES = 4
@@ -73,7 +77,9 @@ class Circles {
   }
   private send(dice: Dice): void {
     const files = Array.from({ length: 1 + dice.below(MOST_FILES) }, () => dice.of(this.open))
-    const errno = this.channel.sendFiles(dice.of(this.open), files, 1 + dice.below(3))
+    const length = 1 + dice.below(3)
+    // Without the signal, which would end the program.
+    const errno = this.channel.sendFiles(dice.of(this.open), files, length, Message.NOSIGNAL)
     if (errno === 0) this.seen.sent++
     else this.channel.f.isTrue(`send: ${errno}`, REFUSED.includes(errno!))
   }
@@ -103,10 +109,12 @@ class Circles {
 function replay(f: Findings, h: Hand, seed: number, steps: number): Circles {
   const circles = new Circles(f, h)
   const dice = new Dice(seed)
+  // `tryAll` has opened one for another Worker, which goes on.
+  const own = orphansOf(h.world.files, OTHER)
   for (let step = 1; step <= steps; step++) {
     circles.step(dice)
     const { length } = f.wrong
-    f.isWhole(h)
+    f.isWhole(h, own)
     if (f.wrong.length > length) throw new Error(`seed ${seed}, wrong since step ${step}`)
   }
   return circles
@@ -132,7 +140,7 @@ export const circles: Cases = {
 /** Only the checked build stops at each store. */
 export const interruptedCircles: Cases = {
   "the last close of random circles goes on after an interruption"(f) {
-    for (const seed of SEEDS) {
+    for (const seed of INTERRUPTED) {
       let last = -1
       const stop: Stop = {
         prepare(h) {

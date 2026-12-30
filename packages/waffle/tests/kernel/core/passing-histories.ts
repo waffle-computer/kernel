@@ -1,6 +1,8 @@
 /** Independently count each holder while a program sends copies of the same few descriptions. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, tryAll, type Stop } from "../../../../../lab/combined/core/stops.ts"
+import { OTHER } from "../../../../../lab/combined/core/world.ts"
+import { orphansOf } from "../audit/handles.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { F } from "../../../kernel/tables/layout.ts"
 import { Dice } from "./dice.ts"
@@ -100,6 +102,8 @@ function replay(h: Hand, f: Findings, seed: number): History {
   history.channel.checkCounts(
     history.queue.reduce((n, batch) => n + batch.files.length, 0),
     0,
+    // `tryAll` has opened one for another Worker, which goes on.
+    orphansOf(h.world.files, OTHER),
   )
   return history
 }

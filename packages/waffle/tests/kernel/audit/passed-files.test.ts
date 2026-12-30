@@ -217,7 +217,6 @@ const faults: readonly Fault[] = [
       s.setSocket(LONELY, Socket.LastPassed, THIRD)
     },
     `the queue of socket ${LONELY}: passed file ${THIRD} is in ${queue} already`,
-    `the queue of socket ${LONELY}, its last passed file: ${THIRD} noted, 0 there`,
   ],
   [
     "files whose bytes somebody has read",

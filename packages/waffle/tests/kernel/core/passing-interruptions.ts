@@ -4,6 +4,8 @@ import { Message, RING_BYTES } from "../../../kernel/abi/socket-wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
 import { Errno, F, P, Signal } from "../../../kernel/tables/layout.ts"
+import { orphansOf } from "../audit/handles.ts"
+import { OTHER } from "../../../../../lab/combined/core/world.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { Channel } from "./file-channel.ts"
@@ -28,7 +30,8 @@ function watched(h: Hand, f: Findings, queued: boolean): void {
   if (!queued) return
   f.equal("send the receiver and a watched socket", c.sendFiles(send, [receive, target]), 0)
   c.close(target)
-  c.checkCounts(2, 2)
+  // `tryAll` has opened one for another Worker, which goes on.
+  c.checkCounts(2, 2, orphansOf(h.world.files, OTHER))
 }
 
 function cuts(f: Findings, queued: boolean): void {
