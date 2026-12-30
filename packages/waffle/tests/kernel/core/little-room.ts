@@ -11,7 +11,6 @@ import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import {
   FIRST_VOLUME,
-  HandleField,
   InodeField,
   LOAD_ROOM,
   LoadField,
@@ -23,15 +22,15 @@ import {
 } from "../../../kernel/tables/store.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { Errno, F } from "../../../kernel/tables/layout.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { NearDisk } from "../late/near-disk.ts"
-import { newWorker, OTHER, stopClock, WORKER, worldOn } from "../world.ts"
+import { newWorker, OTHER, stopClock, WORKER, type World, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
-import { CheckedCore } from "./checked.ts"
+import { CheckedCore, TimedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { answerAll, askedFor, type Cases, type Findings, isInRust, runCases } from "./findings.ts"
 import { OwnPage } from "./own-page.ts"
@@ -121,11 +120,15 @@ class Scene {
   get maps(): number {
     return this.h.world.files.w[mountRow(FIRST_VOLUME) + MountField.MAPS]!
   }
+  /** How many pages of the cache nobody has. */
+  get free(): number {
+    return this.h.head(Head.PAGES_LEFT)
+  }
   /** Nothing of the file stays in memory that can leave it. */
   makeCold(): void {
-    const before = this.h.head(Head.PAGES_LEFT)
+    const before = this.free
     this.near.forget()
-    this.f.isTrue("no page has left memory", this.h.head(Head.PAGES_LEFT) > before)
+    this.f.isTrue("no page has left memory", this.free > before)
   }
   /** `length` bytes that are in no write before this one. */
   bytes(length: number): Uint8Array {
@@ -149,7 +152,7 @@ class Scene {
     if (way === Way.POSITION) {
       const position = program.seek(fd, 0, Whence.CUR)
       f.equal(`${what}: the seek`, position, 0)
-      f.equal(`${what}: the position`, h.world.calls.seek(h.task, fd, 0, Whence.CUR), place + count)
+      f.equal(`${what}: the position`, h.world.by.seek(h.task, fd, 0, Whence.CUR), place + count)
     }
     isInRust(f, h, "fd_write", "fd_pwrite")
     return count
@@ -193,15 +196,14 @@ class Scene {
   }
   /**
    * What is at each place of the file, as the tables have it: the bytes of a page, or a word that leads nowhere in memory. Nobody has
-   * to bring anything for that.
+   * to bring anything for that, and no program has to have the file open.
    */
   look(): readonly (Uint8Array | number)[] {
-    const { h, fds } = this
-    const { at, files } = h.world
-    const { w } = files
+    const { world } = this.h
+    const { at } = world
+    const { w } = world.files
     const pageAt = (page: number): number => at.page + (page * PAGE) / Int32Array.BYTES_PER_ELEMENT
-    const handle = at.handle + h.row(fds[Way.PLACE], F.Target) * HandleField.WORDS
-    const inode = at.inode + w[handle + HandleField.INODE]! * InodeField.WORDS
+    const inode = at.inode + world.rowOf(PATH) * InodeField.WORDS
     const map = w[inode + InodeField.INDIRECT]!
     const words = Array.from(
       w.subarray(inode + InodeField.DIRECT, inode + InodeField.DIRECT + DIRECT),
@@ -233,7 +235,10 @@ class Scene {
     h.with(world)
     return { steps, isWhole }
   }
-  /** Ends the Worker of a write at each of its steps. Then somebody else takes the lock over and gives its pages back. */
+  /**
+   * Ends the Worker of a write at each of its steps. Then somebody else takes the lock over and buries it. That closes the files of its
+   * programs and gives its pages back.
+   */
   loseAt(losing: Losing): void {
     const { f, h, salt } = this
     const { kernel, at, tasks } = h.world
@@ -241,26 +246,41 @@ class Scene {
     const live = tablesOf(h.world)
     const before = copyOf(live)
     const old = this.look()
+    const free = { old: this.free, done: 0 }
     const { steps, isWhole } = this.writeUntil(Infinity, losing, salt)
     f.equal("it is one change", isWhole, losing.isOne)
     const done = this.look()
+    free.done = this.free
     const seen = { old: 0, done: 0 }
     for (let last = 0; last < steps && f.wrong.length === 0; last++) {
       restore(live, before)
       const { way, place, length } = losing
       const what = `${length} bytes ${way}, ${place}, stopped at step ${last} of ${steps}`
       f.isTrue(`${what}: it goes on`, !this.writeUntil(last, losing, salt).isWhole)
-      if (judge.files.lock.holder === WORKER + 1) repair.with(judge, WORKER)
-      while (judge.files.freeHeld(WORKER));
+      const { lock } = judge.files
+      if (lock.holder === WORKER + 1) repair.with(judge, WORKER)
+      if (lock.holder !== 0) throw new Error(`${what}: ${lock.holder} still has the lock`)
+      bury(judge, WORKER)
+      f.equal(`${what}: pages that the Worker still has`, h.head(Head.HELD + WORKER), 0)
       const got = this.look()
-      if (isLike(got, old)) seen.old++
-      else if (isLike(got, done)) seen.done++
-      else f.wrong.push(`${what}: the file is neither as it was nor as it was to be`)
+      const end = isLike(got, old) ? "old" : "done"
+      seen[end]++
+      f.isTrue(
+        `${what}: the file is as it was or as it was to be`,
+        end === "old" || isLike(got, done),
+      )
+      f.equal(`${what}: free pages`, this.free, free[end])
       f.isWhole(h)
     }
     f.isTrue(`${seen.old} times before it, ${seen.done} times after it`, seen.old * seen.done > 0)
     restore(live, before)
   }
+}
+/** As the page does it once a Worker is gone and nobody has the lock because of it. */
+function bury({ kernel: { core } }: World, gone: number): void {
+  if (!(core instanceof TimedCore)) throw new Error("no Rust core to bury a Worker")
+  core.bury(gone)
+  while (core.reapStep());
 }
 /** A write that is cut short. */
 interface Losing {

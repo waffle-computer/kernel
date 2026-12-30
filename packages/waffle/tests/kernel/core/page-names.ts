@@ -170,8 +170,10 @@ const cases: Record<string, Case> = {
       [Signal.INT, RAN, INTR],
       [Signal.HUP, RAN, INTR],
       [Signal.INT, RAN_AND_RESTARTS, 0],
+      [Signal.HUP, RAN_AND_RESTARTS, 0],
       [USR1, RAN, 0],
       [Signal.CHLD, RAN, 0],
+      [Signal.CHLD, RAN_AND_RESTARTS, 0],
     ] as const) {
       const page = new Page()
       let handled = 0
@@ -213,6 +215,7 @@ const cases: Record<string, Case> = {
       }
       f.equal(what, page.program.stat(PATH), answer)
       f.equal(`${what}: handlers`, handled, 1)
+      f.equal(`${what}: waits`, page.waits, answer === 0 ? 2 : 1)
       page.hasAsked(f, NAME)
     }
   },
@@ -286,6 +289,7 @@ const cases: Record<string, Case> = {
         const own = new Findings()
         own.equal("the call", call(page.program), 0)
         page.keepsNothing(own)
+        page.isWhereItWent(own, way)
         const hasTwo = HAS_TWO.has(what)
         page.hasAsked(own, ...(hasTwo ? [NAME, "second"] : [NAME]))
         if (hasTwo) page.look(`${FOLDER}/second`)
@@ -360,6 +364,7 @@ const cases: Record<string, Case> = {
       f.equal(`open when it ${way}`, page.program.open(NAME), 0)
       f.equal(`its contents when it ${way}`, contentsOf(page), CONTENTS.join())
       page.keepsNothing(f)
+      page.isWhereItWent(f, way)
       page.hasAsked(f, NAME, "")
     }
   },
