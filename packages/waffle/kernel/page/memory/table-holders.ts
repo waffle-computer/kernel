@@ -14,6 +14,9 @@ export class TableHolders {
   add(lockName: string): void {
     this.waits.set(lockName, undefined)
   }
+  has(lockName: string): boolean {
+    return this.waits.has(lockName)
+  }
   /** Resolves when the lock is free. That is the proof for `allGone` too, also when it comes only after the end of the system. */
   whenGone(lockName: string): Promise<void> {
     const gone = whenReleased(this.locks, lockName)

@@ -784,8 +784,9 @@ export class System {
     this.fail(startFailed(number), number)
     // It may not join later, even if it has not yet asked for its lock.
     this.kernel.allow(number, NO_BIRTH)
+    if (!this.holders.has(lockName)) return
     // Without an answer until the system is over, `endMemory` goes on with this wait, or asks again.
-    if (this.options.counted) void this.holders.whenGone(lockName).catch(() => {})
+    void this.holders.whenGone(lockName).catch(() => {})
   }
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)
@@ -1285,10 +1286,7 @@ export class System {
  * A Worker that was ended goes on for a moment, and in WebKit one that sleeps may stay for good. Its shared memory stays with it, so
  * it counts until the Worker's Web Lock is free. Nobody waits for that, and it can take forever, so nothing here refers to the system.
  */
-async function endMemory(
-  counted: CountedMemory | undefined,
-  holders: TableHolders,
-): Promise<void> {
+async function endMemory(counted: CountedMemory | undefined, holders: TableHolders): Promise<void> {
   if (!counted) return
   counted.stopFollowing()
   counted.end(await holders.allGone())
