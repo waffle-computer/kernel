@@ -43,14 +43,18 @@ test.skipIf(!isInRust())(
     const area = areaOf(modules, at, DISK_OWNER)
     const previous = 0xa5
     area.fill(previous)
-    const {kernel, begin} = diskStart(
-      { memory: wordsOf(modules), at, core: {
-        ...modules,
-        get bridge() {
-          reads++
-          return modules.bridge
+    const { kernel, begin } = diskStart(
+      {
+        memory: wordsOf(modules),
+        at,
+        core: {
+          ...modules,
+          get bridge() {
+            reads++
+            return modules.bridge
+          },
         },
-      } },
+      },
       diskFrom,
     )
     expect(kernel).not.toBeInstanceOf(Kernel)

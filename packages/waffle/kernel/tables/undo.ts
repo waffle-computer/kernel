@@ -19,7 +19,8 @@ export function closeSequences(all: Int32Array, at: Layout, count: number): void
   const log = at.base + at.undo
   for (let i = 0; i < count; i++) {
     const address = all[log + i * 2]!
-    if (isSequenceWord(at, address) && (all[address]! & 1) !== 0) store(all, address, all[address]! + 1)
+    if (isSequenceWord(at, address) && (all[address]! & 1) !== 0)
+      store(all, address, all[address]! + 1)
   }
 }
 

@@ -208,7 +208,7 @@ export const faults = [
     "names-stay-closed",
     CLEARED,
     DISK_STATE,
-    "  for (const seq of [Head.NAMES, Head.MOVED]) if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)\n",
+    "  for (const seq of [Head.NAMES, Head.MOVED])\n    if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)\n",
     "",
   ),
   // Beside the exception for a system that was given up, whose tables nobody looks at any more.

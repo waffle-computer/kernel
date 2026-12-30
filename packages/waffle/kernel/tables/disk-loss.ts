@@ -11,7 +11,6 @@ export function failForGood(w: Int32Array): void {
   Atomics.store(w, Head.FULL, Errno.IO)
 }
 
-
 /**
  * The disk Worker is proven gone, or says so itself with its last breath. Whoever waits for it gets an error now, and
  * so does every later sync, write, new file or fetched page. What is in memory can still be read. Takes no lock, so
@@ -33,19 +32,18 @@ export function loseDisk(w: Int32Array, at: Layout, disk: number): void {
   for (let load = Head.LOADS; load < at.undo; load += LoadField.WORDS) failLoad(w, load)
 }
 
-
 /**
  * It died holding the lock. It keeps no undo log for files and names, because every step it makes there leaves something
  * that can be read. So nothing needs to be put back, but readers must not wait for the end of that change.
  */
 function openToReaders(w: Int32Array, at: Layout): void {
-  for (const seq of [Head.NAMES, Head.MOVED]) if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)
+  for (const seq of [Head.NAMES, Head.MOVED])
+    if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)
   for (let ino = ROOT_INO; ino < w[Head.INODE_HIGH]!; ino++) {
     const seq = at.inode + ino * I.WORDS + I.SEQ
     if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)
   }
 }
-
 
 function failLoad(w: Int32Array, at: number): void {
   if (Atomics.load(w, at + LoadField.STATE) !== LoadState.ASKED) return

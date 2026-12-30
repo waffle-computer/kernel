@@ -13,17 +13,17 @@ import { isInRust } from "../core/files.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 
 function owners() {
-  const at = kernelLayout({pages: 512, processes: 64})
-  const {memory, core} = memoryFor(at)
+  const at = kernelLayout({ pages: 512, processes: 64 })
+  const { memory, core } = memoryFor(at)
   formatFiles(memory, at, Durable.NO)
   const page = new TableOwner(memory, at, PAGE_OWNER)
   page.mutex.mayPark = false
   const disk = new TableOwner(memory, at, DISK_OWNER)
-  return {page, disk, core, store: page.words.subarray(at.base)}
+  return { page, disk, core, store: page.words.subarray(at.base) }
 }
 
 test("the page marks its wait without sleeping and retries once the disk lets go", async () => {
-  const {page, disk, store} = owners()
+  const { page, disk, store } = owners()
   disk.take()
   expect(() => page.awaitLock()).toThrow(LockTaken)
   expect(page.mutex.parks).toBe(0)
@@ -42,7 +42,7 @@ test("the page marks its wait without sleeping and retries once the disk lets go
 })
 
 test("a retired owner cannot wait or go on even if it just won the lock", () => {
-  const {page, disk} = owners()
+  const { page, disk } = owners()
   page.take()
   page.mutex.retire(disk.mutex.owner)
   page.mutex.drop()
@@ -52,15 +52,17 @@ test("a retired owner cannot wait or go on even if it just won the lock", () => 
 })
 
 test("a wait repairs an interrupted update before giving the lock back", () => {
-  const {disk,store} = owners()
+  const { disk, store } = owners()
   disk.take()
-  const {undo} = disk.at
+  const { undo } = disk.at
   store[undo] = G.Demand
-  store[undo+1] = 17
+  store[undo + 1] = 17
   store[Head.UNDO] = 1
   disk.words[G.Demand] = 31
   let observed: number | undefined
-  disk.mutex.onDropped = () => { observed = disk.words[G.Demand] }
+  disk.mutex.onDropped = () => {
+    observed = disk.words[G.Demand]
+  }
   disk.awaitLock()
   expect(observed).toBe(17)
   expect(store[Head.UNDO]).toBe(0)
@@ -69,7 +71,7 @@ test("a wait repairs an interrupted update before giving the lock back", () => {
 })
 
 test("disk loss releases its lock and keeps the first failure across repeated notices", () => {
-  const {disk, store} = owners()
+  const { disk, store } = owners()
   disk.take()
   store[Head.FAILED] = 9
   store[Head.NAMES] = 3
@@ -85,7 +87,7 @@ test("disk loss releases its lock and keeps the first failure across repeated no
 })
 
 test.skipIf(!isInRust())("the page opens and closes real pipes with only a table owner", () => {
-  const {page, core} = owners()
+  const { page, core } = owners()
   const rust = pageCore(page, core)!
   const process = rust.openProcess()
   if (typeof process === "number") throw new Error(`cannot open process ${process}`)

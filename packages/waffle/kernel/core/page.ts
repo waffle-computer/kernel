@@ -18,7 +18,7 @@ import { causeOf, ENDLESS } from "../abi/placement.ts"
 import { LockTaken } from "../tables/lock.ts"
 import type { TableOwner } from "../tables/owner.ts"
 import { Kind } from "../tables/kinds.ts"
-import { Errno, F, type FileKind, isStored, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
+import { Errno, F, isStored, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
 import { KernelError } from "../page/own/kernel-error.ts"
 import { type Stat, Time, OUTSIDE } from "../tables/files.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
@@ -455,9 +455,11 @@ export class PageCore {
   handleOf(slot: number, fd: number): number {
     const { kernel } = this
     const file = kernel.file(this.processOf(slot), fd)
-    const kind: FileKind = kernel.fileWord(file, F.Kind)
-    if (isStored(kind)) return kernel.fileWord(file, F.Target)
-    return kind === (Kind.FIFO as number) ? kernel.fileWord(file, F.Aux) : 0
+    const kind = kernel.fileWord(file, F.Kind)
+    if (kind === Kind.FIFO) return kernel.fileWord(file, F.Aux)
+    // A folder close awaiting delivery to the host has already given its handle back.
+    if (kind === Kind.FOLDER && kernel.fileWord(file, F.Own) < 0) return 0
+    return kind === Kind.FOLDER || isStored(kind) ? kernel.fileWord(file, F.Target) : 0
   }
   private processOf(slot: number): number {
     return slot === PAGE_ITSELF ? this.itself! : slot
