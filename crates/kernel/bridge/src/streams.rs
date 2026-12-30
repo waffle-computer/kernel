@@ -668,8 +668,9 @@ fn write_long(
             Tried::NotHere => break None,
         };
         if poured == 0 {
-            // Another thread has changed the list.
-            break if done == 0 { None } else { Some(Ok(())) };
+            // The list changed after validation. We already hold the file, so falling
+            // through to a stream write could send bytes to a replacement descriptor.
+            break Some(Err(Errno::EFAULT.into()));
         }
         has_to_save |= gone & TO_SAVE != 0;
         let gone = gone & !TO_SAVE;
