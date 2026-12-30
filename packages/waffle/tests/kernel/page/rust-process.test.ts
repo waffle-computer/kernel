@@ -368,11 +368,21 @@ withPage(
   },
 )
 
+withPage("the last reader can close after requesting input", async ({ process }) => {
+  const [read, write] = (await process.pipes(1, true))[0]!
+  expect(await process.take(read, 1, () => true)).toBeUndefined()
+  expect(await process.whenReading(write, () => false)).toBe(true)
+  await process.close(read)
+  expect(await process.whenReading(write, () => false)).toBe(false)
+})
+
 withPage("a refused demand check cannot open a source in TypeScript", async ({ process, core }) => {
   const [, write] = (await process.pipes(1, true))[0]!
   const refused = spyOn(core!.ready!, "inputDemand").mockReturnValueOnce(Answer.NOT_HERE)
   try {
-    await expect(process.whenReading(write, () => false)).rejects.toMatchObject({ errno: Errno.IO })
+    const demand = process.whenReading(write, () => false)
+    await expect(demand).rejects.toBeInstanceOf(KernelError)
+    await expect(demand).rejects.toMatchObject({ errno: Errno.IO })
     expect(refused).toHaveBeenCalled()
   } finally {
     refused.mockRestore()
