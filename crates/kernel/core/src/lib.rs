@@ -47,6 +47,7 @@ mod locks;
 mod long_times;
 mod long_writes;
 mod making;
+mod mappings;
 mod masks;
 mod memories;
 mod memory_files;
