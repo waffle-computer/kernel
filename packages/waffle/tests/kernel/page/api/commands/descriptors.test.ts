@@ -1,4 +1,6 @@
 /** The page's descriptors: none is closed twice, because another command may have its number by then, and none is lost. */
+import { countsOf } from "../../../audit/counts.ts"
+import type { KernelTables } from "../../../audit/processes.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Kernel, PAGE_OWNER } from "../../../core.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
@@ -25,9 +27,9 @@ const programs: Record<string, Behaviour> = {
 const endless = (): ReadableStream<Uint8Array> => new ReadableStream<Uint8Array>()
 
 const made: Made[] = []
-function make(onlooker?: (kernel: Kernel) => void): Made["runtime"] {
+function make(onlooker?: (kernel: KernelTables) => void): Made["runtime"] {
   const all = makeRuntime(programs, {}, (memory, at) => {
-    onlooker?.(new Kernel(memory, at, PAGE_OWNER))
+    onlooker?.({ words: new Int32Array(memory), at })
     return Promise.resolve()
   })
   made.push(all)
@@ -130,20 +132,20 @@ test(
 test(
   "commands that find no room all say so, and leave nothing behind",
   async () => {
-    let look!: Kernel
+    let look!: KernelTables
     const runtime = make((kernel) => (look = kernel))
     await runtime.run("/bin/true")
     await Bun.sleep(20)
-    const before = look.counts()
+    const before = countsOf(look)
     const kinds = new Set<string | undefined>()
     for (let round = 0; round < 4; round++) {
       const all = Array.from({ length: MANY }, () => runtime.run("/bin/true"))
       for (const { exit } of await Promise.all(all))
         kinds.add(exit?.kind === "start-failed" ? exit.error : exit?.kind)
-      for (let i = 0; i < 200 && !Bun.deepEquals(look.counts(), before); i++) await Bun.sleep(5)
+      for (let i = 0; i < 200 && !Bun.deepEquals(countsOf(look), before); i++) await Bun.sleep(5)
     }
     expect(kinds).toEqual(new Set(["exited", "EAGAIN"]))
-    expect(look.counts()).toEqual(before)
+    expect(countsOf(look)).toEqual(before)
   },
   HANG_MS,
 )

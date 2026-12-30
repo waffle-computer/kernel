@@ -2,7 +2,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { PageAllowance } from "../../../kernel/page/memory/page-allowance.ts"
-import { ALL_ROOM, needs } from "../given-memory.ts"
+import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -10,7 +10,7 @@ import {
   type SharedMemoryPlatform,
 } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { kernelLayout, newMemory } from "../core.ts"
+import { kernelLayout, newMemory, NONE } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedWorker } from "./played.ts"
 import { makeWorld } from "../world.ts"
@@ -155,8 +155,14 @@ function workers() {
     /** A Worker makes a memory that may become so large. Whether it may, and how to give that up again. */
     makes(most: number): (() => void) | undefined {
       const slot = slots.next().value!
-      const isKept = kernel.keepMemory(slot, needs({ most }), ALL_ROOM)
-      return isKept ? () => kernel.giveUpMemory(slot) : undefined
+      const isKept = memoryCalls(kernel).keepMemory(slot, needs({ most }), ALL_ROOM)
+      expect(typeof isKept).toBe("boolean")
+      if (!isKept) return undefined
+      expect(kernel.keptFor(slot)).toBeGreaterThanOrEqual(0)
+      return () => {
+        memoryCalls(kernel).giveUpMemory(slot)
+        expect(kernel.keptFor(slot)).toBe(NONE)
+      }
     },
   }
 }

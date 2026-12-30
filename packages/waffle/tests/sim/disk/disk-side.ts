@@ -91,9 +91,10 @@ function open(
   make: MakeHelpers,
   { file, isRescue, isLater }: MountOptions,
 ): Opened {
-  if (isLater) return { disk: rescueLater(memory, at, DISK, file)!.disk, saysAllIsThere: true }
+  if (isLater)
+    return { disk: rescueLater(memory, at, DISK, file, make)!.disk, saysAllIsThere: true }
   if (isRescue) {
-    const { disk, missing } = rescueVolume(memory, at, DISK, file)
+    const { disk, missing } = rescueVolume(memory, at, DISK, file, make)
     return { disk, saysAllIsThere: missing.nodes === 0 && !missing.isLogCut }
   }
   const emptied = oldFiles > 0 ? EMPTIED : undefined
