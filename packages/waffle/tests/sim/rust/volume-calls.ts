@@ -197,8 +197,11 @@ class CallsInRust implements Calls {
     check: Check,
   ) {
     const { memory, at } = tables
-    this.kernel = new RustPageOwner(memory, at, undefined, (owner) =>
-      new PageAlone(owner, modules, planted, check),
+    this.kernel = new RustPageOwner(
+      memory,
+      at,
+      undefined,
+      (owner) => new PageAlone(owner, modules, planted, check),
     )
     const { page } = this.kernel
     if (!(page instanceof PageAlone)) throw new Error("missing volume call observer")

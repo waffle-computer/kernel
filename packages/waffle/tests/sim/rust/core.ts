@@ -32,8 +32,8 @@ const told = (
 /** None of them, for what is made before a run and asked after it. */
 const NO_FAULT = { planted: 0 } as const
 /**
- * In the system the core in Rust may leave any call to TypeScript, and nobody notices, because both cores keep the same rules. Here
- * each such call fails the run, so a suite that passes has looked at Rust. These may answer so, for these reasons:
+ * A missing Rust answer fails the run even when a caller would accept it. These exports use
+ * the same answers for ordinary outcomes:
  *
  * - `take_over`: it says so that the Worker didn't have the lock, see `TakenOver`.
  * - `take_pages` and `rest`: only a file has pages and a place where the next step goes on. The part beside a program asks for both
@@ -44,7 +44,7 @@ export function leave(name: string): never {
   throw new Error(`the core in Rust left ${name} to TypeScript`)
 }
 type Call = (...given: unknown[]) => unknown
-/** After these the host makes the call in TypeScript. The second one says that the page has to bring a name first. */
+/** These replies would leave a call to the host or ask the page to bring a name first. */
 const FOR_TYPESCRIPT: ReadonlySet<unknown> = new Set([Answer.NOT_HERE, Answer.FROM_PAGE])
 /** One number, two in one, or a long one, see `Answer`, `Reply` and `LongAnswer` in `crates/kernel/abi`. */
 const isOneOf = (answers: ReadonlySet<unknown>, answer: unknown): boolean =>

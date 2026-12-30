@@ -251,12 +251,11 @@ export function runShell(context: Context<TerminalPlan>, tables: Tables): void {
 export function runSender({ plan, note }: Context<TerminalPlan>, { kernel }: Tables): void {
   hostOf(kernel).begin()
   const sender = kernel instanceof Kernel ? kernel : new ProgramInRust(kernel, PAGES_OWN)
-  const kill = (pid: number, signal: number): number => sender.kill(pid, signal)
   const pids = plan.groups.map((_, program) => processWord(kernel, slotOf(program), P.Pid))
   for (const { to, afterMs, signal } of plan.sends) {
     for (const end = performance.now() + afterMs; performance.now() < end;)
       sleepWhile(kernel, timesCalled(kernel), end - performance.now())
     note(N.SENDS, to, signal)
-    kill(pids[to]!, signal)
+    sender.kill(pids[to]!, signal)
   }
 }

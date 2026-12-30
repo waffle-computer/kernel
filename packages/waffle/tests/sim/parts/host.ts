@@ -29,7 +29,15 @@ export interface Host {
   releaseBlocks(first: number, bytes: number): void
   killGroup(group: number, signal: number): number
   /** Read the child's number and status in `out` only on success (0). Otherwise returns a negative errno or `WOULD_BLOCK`. */
-  wait: Kernel["wait"]
+  wait(
+    slot: number,
+    which: WaitFor,
+    id: number,
+    waits: boolean,
+    out: Int32Array,
+    keep?: boolean,
+    events?: number,
+  ): number
 }
 
 /** Each call goes straight to the module. One that it leaves to TypeScript ends the run, see `useRust`. */

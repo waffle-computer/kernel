@@ -11,8 +11,8 @@ import {
   DISK_OWNER,
   MAX_WORKERS,
   PAGE_OWNER,
-  WORD_BYTES,
   W,
+  WORD_BYTES,
   WORKER_BASE,
 } from "../../../../kernel/tables/layout.ts"
 import { TableOwner } from "../../../../kernel/core/host/table-owner.ts"
