@@ -38,6 +38,7 @@ export const Crate = {
   GROUPS: join(CRATES, "core/src/groups.rs"),
   SOCKETS: join(CRATES, "core/src/sockets/mod.rs"),
   CONNECTIONS: join(CRATES, "core/src/sockets/connections.rs"),
+  PENDING: join(CRATES, "core/src/sockets/pending.rs"),
   STREAMS: join(CRATES, "core/src/sockets/streams.rs"),
   TERMINALS: join(CRATES, "ground/src/tables/terminals.rs"),
   LINE: join(CRATES, "core/src/terminals/line.rs"),

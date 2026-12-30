@@ -8,6 +8,7 @@ use crate::ids::{PipeId, SocketId};
 use crate::rows::{piece, row, row_at};
 use crate::tables::files::WaitList;
 use crate::tables::processes::Pid;
+use crate::tables::store::Mode;
 use crate::word::{Named, OrZero, Word};
 
 const WORD: u32 = 4;
@@ -15,7 +16,7 @@ const WORD: u32 = 4;
 row! {
     /// One side of a connection, a listener, or a socket for datagrams. A connection is two pipes, so its bytes need no code of
     /// their own.
-    Socket at socket, socket::WORDS, aligned 4 {
+    Socket at socket, socket::WORDS, aligned 8 {
         state: Word<SocketState> = STATE;
         domain: Word<Domain> = DOMAIN;
         kind: Word<SocketType> = TYPE;
@@ -53,8 +54,21 @@ row! {
         linger: Word<u32> = LINGER;
         /// Who waits for a connection, or for a place among those that wait for `accept`.
         wait: WaitList = WAIT;
+        /// Reserved TCP children that are not yet in the accept queue, linked through next.
+        pending_first: Word<OrZero<SocketId>> = PENDING_FIRST;
+        pending_last: Word<OrZero<SocketId>> = PENDING_LAST;
+        /// The listener holding this client's reserved child, until admission or cancellation.
+        pending_on: Word<OrZero<SocketId>> = PENDING_ON;
+        /// Blocking calls that still have a claim on the current attempt.
+        connectors: Word<u32> = CONNECTORS;
+        /// Independent of the inode at a bound path.
+        mode: Word<Mode> = MODE;
+        accessed: Word<i64> = ACCESSED;
+        modified: Word<i64> = MODIFIED;
+        changed: Word<i64> = CHANGED;
     }
 }
+const _: () = assert!(feature::SOCKET_BASE % 2 == 0);
 impl SocketId {
     #[inline(always)]
     pub fn row(self) -> &'static Socket {
@@ -72,7 +86,7 @@ impl Socket {
     /// The bytes of its name, of which `name_length` count.
     #[inline(always)]
     pub fn name(&self) -> &Bytes {
-        piece(self, socket::NAME, socket::WORDS - socket::NAME)
+        piece(self, socket::NAME, socket::PENDING_FIRST - socket::NAME)
     }
 }
 /// An errno that waits for somebody to ask.
@@ -132,7 +146,7 @@ impl Marks {
     pub const RESET: Marks = Marks(socket_mark::RESET);
     /// It was bound to every address.
     pub const ANY: Marks = Marks(socket_mark::ANY);
-    /// Its connection to another computer is made, and no `connect` has said so yet.
+    /// An asynchronous connection has completed, and no `connect` has reported it yet.
     pub const FRESH: Marks = Marks(socket_mark::FRESH);
     /// It listens for connections to other computers.
     pub const GATEWAY: Marks = Marks(socket_mark::GATEWAY);

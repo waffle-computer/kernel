@@ -135,9 +135,29 @@ static void two_names(void) {
   puts(end_of(second));
 }
 
+/* A timeout ends the call. The same connection completes after accept makes room. */
+static void pending_tcp(void) {
+  int server = listening(here(0), 0);
+  struct address to = name_of(server);
+  must(connected(to), "first client");
+  int client = socket_of(AF_INET, SOCK_STREAM);
+  set_time(client, SO_SNDTIMEO, AT_REST_MS);
+  printf("connect: %s, ", answer(connect_to(client, to)));
+  int copy = must(dup(client), "dup");
+  must(fcntl(copy, F_SETFL, O_NONBLOCK), "nonblocking");
+  printf("pending: %s, ", state_of(copy));
+  int again = connect_to(copy, to);
+  printf("again: %s\n", again < 0 && errno == EALREADY ? "EALREADY" : answer(again));
+  take(server);
+  if (waits_for(client, POLLOUT, PATIENCE_MS) != POLLOUT) give_up("poll");
+  tell(copy, 'x');
+  printf("after accept: %c\n", hear(must(accept(server, NULL, NULL), "second client")));
+}
+
 int main(int count, char **args) {
   begin();
   const char *scene = args[1];
+  if (strcmp(scene, "pending-tcp") == 0) pending_tcp();
   if (strcmp(scene, "size") == 0) size();
   if (strcmp(scene, "taken") == 0) taken();
   if (strcmp(scene, "longer") == 0) longer();
