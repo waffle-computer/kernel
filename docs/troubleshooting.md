@@ -34,6 +34,12 @@ The start fails with a `RuntimeFileError`. Its `url` is the address and its `rea
 
 Once the file is right, `createRuntime()` can start again on the same page. The error for `kernel-lanes.wasm` comes later, when a [program with an adapter](guides/program-adapters.md) starts, and [`onError`](runtime-startup.md#files-that-fail-to-load-later) receives it.
 
+## `Broken kernel table`
+
+The kernel found that its own tables contradict each other, which is a fault in Waffle. The message names the table and the row, such as `Broken kernel table: entry without child at row 12`. `onError` hears it once. Every waiting and every later call fails with the same error, `dispose()` too.
+
+The runtime writes nothing more to the volume, so the next page opens it as the last save left it. Load the page again, and report the message as a bug.
+
 ## Node cannot load the runtime or start a worker
 
 In a source checkout, run `bun run prepare:package` at the root to generate
@@ -94,7 +100,7 @@ output and supplying the input it expects.
 ## A Wasm download is unexpectedly large
 
 Some servers compress JavaScript but send `.wasm` files uncompressed.
-[Check the response headers](guides/bundlers.md#compress-wasm-files)
+[Check the response headers](guides/bundlers.md#without-vite)
 on the deployed site.
 
 ## Files disappear after a page reload

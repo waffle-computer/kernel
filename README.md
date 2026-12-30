@@ -30,9 +30,9 @@ Several programs can share a Worker. When one blocks on a pipe, JavaScript Promi
 
 ## Performance and footprint
 
-A runtime starts its first program Worker right away. With OPFS it starts the disk Worker too. A memory-only runtime starts that Worker when files need more room. Programs installed on demand load on first use. A prepared program can load additional code the first time it forks.
+A runtime loads the kernel, `kernel.wasm`, and starts its first program Worker right away. With OPFS it starts the disk Worker too. A memory-only runtime starts that Worker when files need more room. Programs installed on demand load on first use. A prepared program can load additional code the first time it forks. The first program with a [JavaScript adapter](docs/guides/program-adapters.md) loads `kernel-lanes.wasm`.
 
-See [how to measure a build](docs/benchmarks/README.md) and [how to check Wasm compression](docs/guides/bundlers.md#compress-wasm-files).
+See [how to measure a build](docs/benchmarks/README.md) and [how to check Wasm compression](docs/guides/bundlers.md#without-vite).
 
 ## Quick start
 
