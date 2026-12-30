@@ -42,7 +42,7 @@ const NOTHING: readonly { readonly what: string; readonly folders: Tree }[] = [
   { what: "a file instead of the workspace", folders: { [PLAIN]: { main: FILE } } },
   { what: "a file instead of all workspaces", folders: { [PLAIN]: FILE } },
   { what: "a folder that no version counted", folders: { [RANDOM]: { main: SAVED } } },
-  { what: "a folder of the app", folders: { "waffle-disks.old": { main: SAVED } } },
+  { what: "a folder of the app", folders: { "waffle-disks-of.app": { ...MARK, main: SAVED } } },
 ]
 test.each(NOTHING)("beside $what a volume is made as always", async ({ folders }) => {
   const storage = storageWith(folders)
