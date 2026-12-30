@@ -19,7 +19,8 @@ const equivalents: Readonly<Record<string, string>> = {
   "told-to-stop-and-keeps-what-it-had-left": "told-to-stop-and-tidies-up-under-the-lock",
   "kept-handle-stays-open": "kept-file-stays-open",
   "kept-handle-closed-without-the-lock": "told-to-stop-and-tidies-up-under-the-lock",
-  "group-in-front-changed-without-the-lock": "page-that-shuts-the-terminal-takes-the-group-from-the-front",
+  "group-in-front-changed-without-the-lock":
+    "page-that-shuts-the-terminal-takes-the-group-from-the-front",
 }
 /** Rust takes the first keys before sleeping. The reader can return a short count instead of an error. */
 const reports: Readonly<Record<string, string>> = {

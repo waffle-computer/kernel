@@ -304,6 +304,8 @@ const turns = [
 ]
 /** Which suite finds which of them. */
 export const RustFaults = {
+  // Plant the faulty takeover first. Its correct arm still contains the notify that LIVES removes.
+  FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
   LIVES: lives,
   TURNS: turns,
   PIPE: pipeFaults,
@@ -315,7 +317,6 @@ export const RustFaults = {
   TERMINAL: terminalFaults,
   MASK: maskFaults,
   FAMILIES: familyFaults,
-  FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
   DISK: diskFaults,
 } as const
 /** Each of them once. */
