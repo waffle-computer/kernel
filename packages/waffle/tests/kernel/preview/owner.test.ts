@@ -4,9 +4,8 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { ownersOf } from "../../../kernel/preview/owner.ts"
 import { APP_BASE, App, Socket } from "../../../kernel/tables/rows.ts"
 import { Domain } from "../../../kernel/tables/sockets.ts"
-import { F, P } from "../../../kernel/tables/layout.ts"
+import { F, FileKind, P, ProcState } from "../../../kernel/tables/layout.ts"
 import { SOCKET_BASE } from "../core.ts"
-import { WaitFor } from "../../../kernel/tables/process.ts"
 import { unix } from "../core/socket-steps.ts"
 import { Place, type Process } from "./place.ts"
 import { chooseForFile } from "../scene.ts"
@@ -61,16 +60,22 @@ test("a server that forks twice for each connection stays the owner", async () =
   const { page, worker } = place
   const gone = place.process()
   const server = place.process()
-  const { listener } = server.listen(PORT)
+  const { listener, fd } = server.listen(PORT)
   gone.end()
-  const child = worker.fork(server.slot)
-  const between = worker.fork(child)
-  worker.end(child, 0)
-  worker.wait(server.slot, WaitFor.Any, 0, false, new Int32Array(2))
+  const child = server.fork()
+  const between = child.fork()
+  child.end()
+  expect(worker.proc(child.slot, P.State)).toBe(ProcState.Zombie)
+  expect(server.collect(child)).toBe(0)
+  expect(worker.proc(child.slot, P.State)).toBe(ProcState.Free)
   // It gets the row that the first child had, before that of the server. Its parent has ended.
-  const grandchild = worker.fork(between)
-  worker.end(between, 0)
-  expect(grandchild).toBeLessThan(server.slot)
+  const grandchild = between.fork()
+  between.end()
+  expect(grandchild.slot).toBe(child.slot)
+  expect(grandchild.slot).toBeLessThan(server.slot)
+  expect(new Set([server, child, between, grandchild].map(({ pid }) => pid)).size).toBe(4)
+  // Both have the listener, so the look has to choose between them.
+  expect(worker.file(grandchild.slot, fd)).toBe(worker.file(server.slot, fd))
   expect([ownersOf(page).get(listener.number)!]).toEqual(programs(server))
 })
 
@@ -129,11 +134,18 @@ test("a listener of the page itself belongs to no program", async () => {
 test("connections, datagrams, pipes and other files are nobody's port", async () => {
   const place = await open()
   const [server, client] = [place.process(), place.process()]
-  const { listener } = server.listen(PORT)
+  const { listener, fd } = server.listen(PORT)
+  const { worker } = place
   const connection = await place.outside.dial(listener)
   await place.outside.datagrams(PORT)
-  // Their targets are small numbers, as those of the sockets are.
-  for (let count = 0; count < 4; count++) client.kernel.pipe(client.slot, false)
+  // Their targets are small numbers, as those of the sockets are. One has the number of the listener's socket.
+  const pipes = Array.from({ length: 4 }, () => client.pipe())
+  expect(new Set(pipes.flat()).size).toBe(2 * pipes.length)
+  const wordsOf = (word: F) =>
+    pipes.map((ends) => ends.map((end) => worker.fileWord(worker.file(client.slot, end), word)))
+  expect(wordsOf(F.Kind)).toEqual(pipes.map(() => [FileKind.PipeRead, FileKind.PipeWrite]))
+  const socket = worker.fileWord(worker.file(server.slot, fd), F.Target)
+  expect(wordsOf(F.Target).flat()).toContain(socket)
   expect(Array.from(ownersOf(place.page))).toEqual([[listener.number, programs(server)[0]!]])
   await connection.close()
 })

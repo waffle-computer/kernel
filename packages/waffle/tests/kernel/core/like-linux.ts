@@ -18,6 +18,7 @@ import { ENOPROTOOPT, ENXIO, Open } from "../../../kernel/abi/wire.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Errno, Signal } from "../../../kernel/tables/layout.ts"
+import { comparisonKernel } from "../processes.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, Findings, runCases } from "./findings.ts"
@@ -497,7 +498,7 @@ const cases = {
     } else {
       // Exercise the old direct send whose wrong choice the TypeScript count checks.
       const { slot } = h.task
-      const sent = socketsOf(kernel).send(
+      const sent = socketsOf(comparisonKernel(kernel)).send(
         slot,
         kernel.file(slot, sender),
         Uint8Array.of(ONE),
