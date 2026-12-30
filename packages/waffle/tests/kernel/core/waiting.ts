@@ -41,6 +41,7 @@ import {
   Job,
   NONE,
   P,
+  signaled,
   THREAD_OVER,
   W,
   WORKER_BASE,
@@ -1352,6 +1353,7 @@ const cases: Readonly<Record<string, Case>> = {
       end = error
     }
     f.isTrue("the program goes on", end === LEAVE)
+    f.equal("the signal that ends it", h.world.kernel.proc(h.task.slot, P.Kill), Signal.TERM)
     isInRust(f, h, "signal_mask")
   },
   "a stop holds before the mask that lets it in comes back"(f) {
@@ -1427,6 +1429,7 @@ const cases: Readonly<Record<string, Case>> = {
       end = error
     }
     f.isTrue("the program goes on", end === LEAVE)
+    f.equal("the signal that ends it", h.world.kernel.proc(h.task.slot, P.Kill), Signal.TERM)
   },
   "a wait for a signal takes one that is held back, and no other"(f) {
     const h = new Hand(false)
@@ -1545,6 +1548,7 @@ const cases: Readonly<Record<string, Case>> = {
       heard = error
     }
     f.isTrue("the program goes on", heard === LEAVE)
+    f.equal("its status", h.world.kernel.exitOf(h.task.slot), signaled(Signal.TERM))
   },
   // The C library ends each handler with such a change. If the next handler began within it, many signals would nest.
   "a quiet change of the mask runs no handler, and the next call does"(f) {
