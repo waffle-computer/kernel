@@ -80,63 +80,63 @@ give a process whose program was a file to a certain Worker
 give a process to a certain Worker
   wakes root and Worker 2
   root: worker 1 → 2, job none → exec
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 learn programs
   worker 1 is new: can start the programs 0 77, can go on with forks of 77, can go on with all forks of 77
   may stop with: worker 1 is new: can start the programs 77
   may stop with: worker 1 is new: can start the programs 77, can go on with forks of 77
   may stop with: worker 1 is new: can start the programs 77, can go on with forks of 77, can go on with all forks of 77
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 take a process that was given to this Worker
   answers 4,4
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 take the process that has waited longest
   answers 6,6
   child 3: state is ready → runs, worker -1 → 1
   the system: queued 3 → 2
   worker 1: state idle → busy
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 take the first of two that have waited equally long
   answers 4
   child 1: state is ready → runs, worker -1 → 1
   the system: queued 2 → 1
   worker 1: state idle → busy
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 take one that waits since a time to come
   answers 5
   child 2: state is ready → runs, worker -1 → 1
   the system: queued 2 → 1
   worker 1: state idle → busy
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 take nothing from the queue
   answers -1
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 take nothing that this Worker does not know
   answers -1
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 take nothing before the Worker has begun
   answers -1
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 take one as a Worker that is busy
   answers 4
   child 1: state is ready → runs, worker -1 → 1
   the system: queued 1 → none
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 finish a job
   root: job exec → none, gets 131072 × 0 → none
   the system: blocks 2 → none
   the blocks: of root 2 → none
-  no Linux has checked this: `world.kernel.reserve`
+  no Linux has checked this: `world.jobs`
 
 reserve blocks
   answers 0
@@ -207,7 +207,7 @@ another thread, made by the second
   root: threads 1 → 2, last thread 2 → 3, its threads 2 → 3 and 2
   the system: next pid 7 → 8, queued none → 1
   thread 3 of root is new: state is ready, pid 7, group 7, worker -1, blocked INT TERM, umask 022, job thread, thread 3, session 7, began now, arena 3, in memory -1, its threads row 4
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 a thread for a process that holds back a signal
   answers 2
@@ -231,7 +231,7 @@ a thread when all rows are used
 hold the other threads
   answers true,false,false
   root: still none → 1
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 let the other threads go on
   wakes root and root's thread
@@ -280,11 +280,11 @@ begin a program as one of several threads
   thread 2 of root: state runs → has to leave
   thread 3 of root is gone
   the system: queued 1 → none
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 begin a program in a thread that has to end
   changes nothing
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 the last thread leaves for the next program
   wakes root
@@ -293,7 +293,7 @@ the last thread leaves for the next program
   root fd 2 is gone
   the system: queued none → 1
   pipe 0: readers 1 → 0
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 the last thread leaves for a program that somebody can start
   wakes root and Worker 2
@@ -302,7 +302,7 @@ the last thread leaves for a program that somebody can start
   root fd 2 is gone
   worker 2: state idle → busy
   pipe 0: readers 1 → 0
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 the last thread leaves for a program that one Worker can start
   wakes root and Worker 2
@@ -310,7 +310,7 @@ the last thread leaves for a program that one Worker can start
   root fd 0 is gone
   root fd 2 is gone
   pipe 0: readers 1 → 0
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 the last thread leaves a program that was a file
   wakes root
@@ -335,7 +335,7 @@ the last thread leaves for a program that gets signals
   root fd 3 is gone
   memory 0: state used → free
   pipe 0 is gone
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 the last thread leaves for a program that was ended before
   root is gone
@@ -344,7 +344,7 @@ the last thread leaves for a program that was ended before
   root fd 2 is gone
   root fd 3 is gone
   pipe 0 is gone
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 a thread that is not the first leaves last for the next program
   wakes root and root's thread (gone)
@@ -352,7 +352,7 @@ a thread that is not the first leaves last for the next program
   thread 2 of root is gone
   the system: queued none → 1
   may stop with: root: worker -1 → 1, threads 1 → none, no longer first left, its threads 2 → none, cpu past none → 11; thread 2 of root is gone
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 close the program that was read
   root: runs the file /bin/tool → none
@@ -361,7 +361,7 @@ close the program that was read
 one of several threads leaves for the next program
   root: threads 2 → 1, its threads 3 and 2 → 2
   thread 3 of root is gone
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 count what the programs of a Worker have
   answers 300,299,399
@@ -409,7 +409,7 @@ a Worker that has nothing to do, and has
   answers 1,-1,2,3
   the system: uses none → 3
   worker 1 is new: state idle, used 3
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 a Worker that was told to stop is ready for nothing
   the system: uses none → 1
@@ -420,7 +420,7 @@ what the page says about its Workers
   answers 5
   the system: room none → 5
   worker 2 is new: birth 77
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 ask all Workers for a memory
   answers false,true,true
@@ -626,7 +626,7 @@ lend a memory to a child
 give a memory back, as a thread
   root: memory 0 → none
   memory 0: state used → free
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 give back a memory that nobody has
   changes nothing

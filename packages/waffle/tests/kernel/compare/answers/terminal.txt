@@ -323,7 +323,7 @@ read in a thread when there is no line
   fd_read → waits
   root: now has begun on a terminal, uses none → terminal 0 for reading and writing
   terminal 0: reader none → 1, waits to read none → root
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 read when there is nothing, without waiting
   fd_read → EAGAIN
@@ -1030,7 +1030,7 @@ type what ends the only one who has the other side
   child 1 fd 1 is gone
   the system: queued 1 → none
   terminal 0: foreground 6 → none, session 6 → none, slaves 1 → none, column none → 3, origin none → 2, taken none → 3, unfinished line none → "b", printed none → "^Cb"
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 type what ends somebody with the last use of a deleted file
   fd_write → 0, 3
@@ -1044,7 +1044,7 @@ type what ends somebody with the last use of a deleted file
   terminal 0: foreground 6 → none, session 6 → none, slaves 1 → none, column none → 3, origin none → 2, taken none → 3, unfinished line none → "b", printed none → "^Cb"
   with a disk:
     + to save: what has no name itself, cut at page 0, and pages 0 → itself, pages that no file has any more none → 1
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 keys of the page that end somebody with the last use of a deleted file
   fd_write → 0, 1
@@ -1074,7 +1074,7 @@ give up the terminal, which ends somebody with the last use of a deleted file
   terminal 0: foreground 2 → none, session 2 → none
   with a disk:
     + to save: what has no name itself, cut at page 0, and pages 0 → itself, pages that no file has any more none → 1
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 hang-up of the page that ends the leader at once
   fd_write → 0, 1

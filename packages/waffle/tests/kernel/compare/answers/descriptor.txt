@@ -241,7 +241,7 @@ a umask with other bits
 the umask of a thread
   umask → 0, 18
   root: umask 022 → 077
-  no Linux has checked this: `world.kernel.core`
+  no Linux has checked this: `world.jobs`
 
 a umask with a wrong pointer
   umask → EFAULT
