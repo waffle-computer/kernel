@@ -359,6 +359,18 @@ inRust("times that are none change nothing", () => {
       ])
   }
 })
+inRust(
+  "a sleep whose time is outside the memory is refused, also without a place for the rest",
+  () => {
+    const s = new Records(IMPORTS, false)
+    const [name, NO_REST] = [`${PROC}.clock_nanosleep`, 0]
+    for (const address of OUTSIDE)
+      expect([address, s.refused(name, [Clock.MONOTONIC, 0, address, NO_REST])]).toEqual([
+        address,
+        { answer: -FAULT, changes: [] },
+      ])
+  },
+)
 inRust("a length that is none, or too long for an address, is refused", () => {
   const s = new Records(IMPORTS, false)
   const fd = s.socket(Domain.INET4, SocketType.STREAM)
