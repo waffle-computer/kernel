@@ -101,7 +101,7 @@ const CALLS: Readonly<Record<string, Call>> = {
 
 /**
  * What became of the lock of somebody who took it from a Worker that was told to stop. It can take it only at a pause, so in a
- * module without any the Worker gives the lock back and stops.
+ * module without any the Worker gives the lock back and stops. In one with pauses each call has to lose the lock.
  */
 function takenOver(): string[] {
   const {
@@ -128,6 +128,7 @@ function takenOver(): string[] {
   // Where it would wait for the lock, which the other one never gives back here, it throws.
   mutex.mayPark = false
   const bad: string[] = []
+  const [heir, Ending] = answering.isStepped ? [other, LockTaken] : [0, Condemned]
   const tries = { fork: () => core.fork(task.slot), exit: () => core.end(task.slot, 0) }
   for (const [name, act] of Object.entries(tries)) {
     words[lock] = owner = 0
@@ -135,10 +136,11 @@ function takenOver(): string[] {
       act()
       bad.push(`${name}: a Worker that was told to stop still changes the tables`)
     } catch (error) {
-      if (!(error instanceof (owner === 0 ? Condemned : LockTaken))) throw error
+      if (!(error instanceof Ending)) bad.push(`${name}: not ${Ending.name}, but ${error}`)
     }
-    if ((words[lock]! & LOCK_OWNER) !== owner)
-      bad.push(`${name}: it freed a lock that was not its own: ${words[lock]}`)
+    if (owner !== heir) bad.push(`${name}: ${owner} took the lock over, and not ${heir}`)
+    if ((words[lock]! & LOCK_OWNER) !== heir)
+      bad.push(`${name}: the lock belongs to ${words[lock]}, and not to ${heir}`)
   }
   return bad
 }
