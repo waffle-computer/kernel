@@ -177,6 +177,7 @@ export interface KernelExports {
   close(caller: number, fd: number): number
   close_with_exec(caller: number, fd: number, closes: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
+  pipe(caller: number, flags: number): number
   pipes(caller: number, count: number, deferred: number): number
   input_demand(caller: number, fd: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number

@@ -198,6 +198,7 @@ export function makeImports<P>(
   guest: GuestMemory,
   calls: Calls<P>,
   placement: Placement<P>,
+  jobs?: () => ReturnType<typeof releasedImports>,
 ): WebAssembly.Imports {
   const stat = new Stat()
   const entry = new DirEntry()
@@ -1037,7 +1038,7 @@ export function makeImports<P>(
       WebAssembly.ImportValue
     >)
     const known = blocking[key] ?? plain[key]
-    if (!known) old ??= releasedImports(seat, guest, calls)
+    if (!known && module === "runtime_proc") old ??= jobs?.() ?? releasedImports(seat, guest, calls)
     const spec = blocking[key] ?? old?.blocking[key]
     const direct = plain[key] ?? old?.plain[key]
     if (spec) space[name] = blockingImport(placement, seat, spec)

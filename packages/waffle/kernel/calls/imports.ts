@@ -30,6 +30,7 @@ import {
 } from "../abi/wire.ts"
 import { threadImports } from "../threads/imports.ts"
 import { movesAtPlace, type CombinedCalls, fiveCalls } from "../core.ts"
+import { releasedInRust } from "../abi/today/released.ts"
 import { SIGNATURES } from "../abi/file-calls.ts"
 import { holding } from "../worker/task/holding.ts"
 import { PIPE_BUF } from "../tables/layout.ts"
@@ -72,7 +73,10 @@ export function makeGuestImports(
   seat.notes.push(calls.noteOf(seat))
   const placement = wanted.some(({ name }) => name === SPAWNS) ? holding(given, seat, calls) : given
   const five = fiveCalls(calls, seat, raw)
-  const imports = makeImports(wanted, seat, guest, calls, placement) as Record<
+  const { kernel } = calls
+  const { core } = kernel
+  const jobs = core ? () => releasedInRust(seat, guest, core, kernel, calls) : undefined
+  const imports = makeImports(wanted, seat, guest, calls, placement, jobs) as Record<
     string,
     Record<string, WebAssembly.ImportValue>
   >
