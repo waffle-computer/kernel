@@ -286,8 +286,8 @@ inRust("without a disk its pages and its row are free as soon as somebody goes o
 })
 
 /**
- * The page's system at its end. Its files end their open calls with it. What is left of a deleted file then may stay in memory, which
- * goes with the system. The next mount has it on its list, and the first save there takes it off the disk.
+ * The page's system at its end. Its files end their open calls with it. It frees what is left of a deleted file before its last save.
+ * When it never gets the lock for that, the next mount has the file on its list, and the first save there takes it off the disk.
  */
 async function systemOn({ page, owner }: Scene) {
   const ended = new AbortController()
@@ -371,7 +371,7 @@ function expectCleanMount(
 }
 
 inRust.each([true, false])(
-  "the first save of the next mount drops what is left when a system ends right after such a close (deletion saved before: %p)",
+  "a system that ends right after such a close frees the rest before its last save (deletion saved before: %p)",
   async (isSaved) => {
     for (const step of LEFT.keys()) {
       const scene = mountedPage()
@@ -384,8 +384,10 @@ inRust.each([true, false])(
       scene.rival.drop()
       await saveLast(scene, answer)
       expect(await answer).toBe(true)
+      expect(scene.w[Head.DYING]).toBe(0)
+      expect(file.isGone()).toBe(true)
       expect(scene.repairs()).toEqual(repairs)
-      expectCleanMount(scene, blocks, file, true)
+      expectCleanMount(scene, blocks, file, false)
     }
   },
 )
@@ -425,7 +427,7 @@ inRust(
     expectCleanMount(scene, blocks, file, false)
   },
 )
-inRust("the first save of the next mount also drops it when the lock never came back", async () => {
+inRust("the first save of the next mount drops it when the lock never came back", async () => {
   const scene = mountedPage()
   const blocks = blocksOfFiles(scene)
   const file = withDeleted(scene)
