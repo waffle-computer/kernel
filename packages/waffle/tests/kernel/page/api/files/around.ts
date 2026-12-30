@@ -10,6 +10,7 @@ type FileCall =
   | "readdir"
   | "rename"
   | "rmdir"
+  | "symlink"
   | "truncate"
   | "unlink"
   | "write"

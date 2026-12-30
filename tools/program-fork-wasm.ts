@@ -6,6 +6,7 @@ import {
   WasmAtomic,
   WasmCatch,
   WasmImportKind,
+  WasmJsKind,
   WasmMisc,
   WasmOp,
   WasmSection,
@@ -531,16 +532,56 @@ function inspectNameSubsection(data: BinaryReader, target: Map<number, string>):
 
 function inspectCustomSection(
   section: BinaryReader,
-  funcNames: Map<number, string>,
+  funcNames: Map<number, string> | undefined,
   globalNames: Map<number, string>,
 ): void {
   if (section.name() !== "name") return
   while (section.offset < section.bytes.length) {
     const kind = section.integer()
     const payload = new BinaryReader(section.slice(section.integer()))
-    if (kind === NameSubsection.Function) inspectNameSubsection(payload, funcNames)
+    if (kind === NameSubsection.Function && funcNames) inspectNameSubsection(payload, funcNames)
     else if (kind === NameSubsection.Global) inspectNameSubsection(payload, globalNames)
   }
+}
+
+const STACK_POINTER = "__stack_pointer"
+
+/** A stack-first command starts with its main stack pointer at the requested byte count. */
+export function verifyPrivateStack(
+  path: string,
+  bytes: Uint8Array,
+  module: WebAssembly.Module,
+  expected: number,
+) {
+  const reader = new BinaryReader(bytes)
+  reader.slice(8)
+  const names = new Map<number, string>()
+  let globals: BinaryReader | undefined
+  while (reader.offset < bytes.length) {
+    const kind = reader.integer()
+    const section = new BinaryReader(reader.slice(reader.integer()))
+    if (kind === WasmSection.Global) globals = section
+    if (kind === WasmSection.Custom) inspectCustomSection(section, undefined, names)
+  }
+  const [pointer, duplicate] = Array.from(names).filter(([, name]) => name === STACK_POINTER)
+  assert.ok(pointer && !duplicate, `${path}: expected one named __stack_pointer`)
+  const imported = WebAssembly.Module.imports(module).filter(
+    (entry) => entry.kind === WasmJsKind.Global,
+  )
+  const index = pointer[0] - imported.length
+  const message = `${path}: expected a defined mutable i32 __stack_pointer initialized to ${expected}`
+  assert.ok(globals && index >= 0 && index < globals.integer(), message)
+  const references = new Set<number>()
+  for (let i = 0; i < index; i++) {
+    readValueType(globals, path)
+    globals.byte()
+    skipConstExpr(globals, path, references)
+  }
+  assert.equal(globals.byte(), WasmValType.I32, message)
+  assert.equal(globals.byte(), WasmMutability.Var, message)
+  assert.equal(globals.byte(), WasmOp.I32Const, message)
+  assert.equal(globals.signed(5) >>> 0, expected, message)
+  assert.equal(globals.byte(), WasmOp.End, message)
 }
 
 function verifyStackPointerIdentity(
@@ -553,7 +594,7 @@ function verifyStackPointerIdentity(
     if (index === stackPointerGlobal) continue
     assert.notEqual(
       name,
-      "__stack_pointer",
+      STACK_POINTER,
       `${path}: __stack_pointer global ${index} does not match sole mutable global ${stackPointerGlobal}`,
     )
   }
@@ -561,21 +602,21 @@ function verifyStackPointerIdentity(
     if (entry.index === stackPointerGlobal) {
       assert.equal(
         entry.name,
-        "__stack_pointer",
+        STACK_POINTER,
         `${path}: fork profile mutable global ${entry.index} must be __stack_pointer (exported as ${entry.name})`,
       )
       continue
     }
     assert.notEqual(
       entry.name,
-      "__stack_pointer",
+      STACK_POINTER,
       `${path}: exported __stack_pointer global ${entry.index} does not match sole mutable global ${stackPointerGlobal}`,
     )
   }
   if (stackPointerGlobal < 0 || globalNames.size === 0) return
   assert.equal(
     globalNames.get(stackPointerGlobal),
-    "__stack_pointer",
+    STACK_POINTER,
     `${path}: fork profile mutable global ${stackPointerGlobal} must be named __stack_pointer`,
   )
 }
