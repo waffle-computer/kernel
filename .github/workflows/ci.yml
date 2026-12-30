@@ -546,7 +546,7 @@ jobs:
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command,runtime-archive}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{helpers,page,store}/**/*.ts"
-              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps}.ts"
+              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps,weak-map-entries}.ts"
               # What the graphics fixtures use.
               - "packages/waffle/tests/fixtures/{display,gpu}/**/*.ts"
               - "packages/waffle/tests/fixtures/stack-depths.ts"

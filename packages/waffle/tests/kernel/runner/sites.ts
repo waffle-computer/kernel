@@ -51,7 +51,7 @@ const newEntries = (more: Entries): Entries => ({
   "worker.js": join(TERMINALS, "worker.ts"),
   "disk-worker.js": join(TERMINALS, "disk-worker.ts"),
   "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
-  "lane-worker.js": join(LAB, "threads/lane/worker.ts"),
+  "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
   "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
   ...ADAPTER_FILES,
   ...more,

@@ -1,5 +1,7 @@
 /// <reference lib="webworker" />
 /** The Worker of the browser runners: the kernel's own, and what only tests ask of it. */
+// First the Worker as it ships, with what it does for its page at the start. Only who hears the messages is another one below.
+import "../../packages/waffle/kernel/worker/worker.ts"
 import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import { DASH, type Launch, type Result, sh } from "./driver.ts"
 import { bind } from "../../packages/waffle/kernel/worker/join.ts"

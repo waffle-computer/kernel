@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { clock, stopClock } from "../world.ts"
-import { BESIDE_DISK } from "./beside-disk.ts"
+import { BESIDE_DISK, done } from "./beside-disk.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { OUT, type Side, type Subject, together } from "./together.ts"
@@ -62,18 +62,51 @@ function atOpen(change: (side: Side, view: DataView) => void): Subject {
   }
 }
 
+/** What a step is recorded with, in this order, see `RecordedSteps`. */
+const RECORDED = ["call", "answer", "outcomes", "woken", "outputs", "tables"] as const
+type Part = (typeof RECORDED)[number]
+type Noted = Readonly<Record<Part, unknown>>
+
+/** The first interval, step by step. */
+async function noted(subject: Subject): Promise<readonly Noted[]> {
+  const steps: Noted[] = []
+  const { bad } = await run(
+    {
+      ...subject,
+      note(_seed, _first, _expected, _digest, events) {
+        for (const event of events) {
+          const values: readonly unknown[] = JSON.parse(event)
+          steps.push(Object.fromEntries(RECORDED.map((part, i) => [part, values[i]])) as Noted)
+        }
+      },
+    },
+    TERMINAL_SEED,
+  )
+  // Both builds do the same, also where that is wrong.
+  expect(bad).toEqual([])
+  expect(steps).toHaveLength(INTERVAL)
+  return steps
+}
+/** The history is right without the change. With it, the step that was changed is the first one that differs, and only in `part`. */
+async function expectNoticed(changed: Subject, part: Part): Promise<void> {
+  expect((await run(TERMINALS, TERMINAL_SEED)).bad).toEqual([])
+  const [right, wrong] = [await noted(TERMINALS), await noted(changed)]
+  expect(wrong[0]![part]).not.toEqual(right[0]![part])
+  expect({ ...wrong[0]!, [part]: right[0]![part] }).toEqual(right[0]!)
+  const { bad } = await run(changed, TERMINAL_SEED)
+  expect(bad.at(-1)).toMatch(/steps 0 to 99 gave .*recorded/)
+}
+
 inRust("a master opened as fd 0 cannot return fd 9 on both builds", async () => {
   const badFd = atOpen((_, view) => view.setUint32(OUT, 9, true))
-  const { bad } = await run(badFd, TERMINAL_SEED)
-  expect(bad.at(-1)).toMatch(/steps 0 to 99 gave .*recorded/)
+  await expectNoticed(badFd, "outputs")
 })
 
 inRust("a shared change to the first process's umask fails the history", async () => {
   const badMask = atOpen((side) => {
     side.tables.kernel[PROC_BASE + P.Umask] = 0o023
   })
-  const { bad } = await run(badMask, TERMINAL_SEED)
-  expect(bad.at(-1)).toMatch(/steps 0 to 99 gave .*recorded/)
+  await expectNoticed(badMask, "tables")
 })
 
 inRust("a seed starts at the same time after a different seed", async () => {
@@ -103,6 +136,8 @@ inRust("a save shows only the calls dispatched, including the fallback stats", a
     3,
   )
   expect(bad).toEqual([])
+  expect(done["reopened by the plain build"]).toBeGreaterThan(0)
+  expect(done["reopened by the checked build"]).toBeGreaterThan(0)
   expect(events[13]).toBe(
     "disk commit(1); 3 fchdir(2); 0 stat(-2,1,512,11,4096,96) /none/loop1; 1 stat(2,1,512,9,4096,96) /open/d/d; 2 truncate(8,512,9,4222966) /open/d/e",
   )
