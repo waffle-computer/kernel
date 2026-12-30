@@ -247,7 +247,7 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     let still = process.still();
     // A `fork` may be waiting until this one runs no more, or until it lets the others go on.
     let is_held = !still.is(None);
-    // Its Worker may have ended while it held the others. Its process can go on with another program, and nobody would hold that.
+    // Its Worker may have ended while it held the others. Nobody else would let them go, nor those of a program that follows.
     if still.is(Some(slot)) {
         me.set(still, None);
     }

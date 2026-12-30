@@ -1898,7 +1898,7 @@ export class Kernel extends TableOwner {
     this.set(row + P.Active, 0)
     this.passOn(row, ~words[row + P.Blocked]!)
     const holder = words[process + P.Still]! - 1
-    // Its Worker may have ended while it held the others. Its process can go on with another program, and nobody would hold that.
+    // Its Worker may have ended while it held the others. Nobody else would let them go, nor those of a program that follows.
     if (holder === slot) this.set(process + P.Still, 0)
     if (slot === home) this.leaveFirst(row, status)
     else this.dropThread(slot)
