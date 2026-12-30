@@ -21,13 +21,18 @@ use ground::tables::sockets::{Marks, Network, Shut, Socket};
 /// Others may connect from now on, and so many of them wait until somebody accepts them.
 #[unsafe(no_mangle)]
 pub extern "C" fn listen(caller: u32, fd: i32, backlog: i32) -> Answer {
-    with_socket(caller, fd, |me, _, socket| {
-        start_listening(me, socket, backlog).map_err(Refusal::from)
+    with_socket(caller, fd, |me, caller, socket| {
+        start_listening(me, caller, socket, backlog).map_err(Refusal::from)
     })
     .into()
 }
 #[inline(always)]
-fn start_listening(me: Locked, socket: SocketId, backlog: i32) -> Result<(), Errno> {
+fn start_listening(
+    me: Locked,
+    caller: Caller,
+    socket: SocketId,
+    backlog: i32,
+) -> Result<(), Errno> {
     let row = socket.row();
     if row.kind().is(SocketType::Dgram) {
         return Err(Errno::ENOTSUP);
@@ -40,7 +45,10 @@ fn start_listening(me: Locked, socket: SocketId, backlog: i32) -> Result<(), Err
     if is_unix && row.name_length().is(0) {
         return Err(Errno::EINVAL);
     }
-    if is_new && !is_unix {
+    if is_unix {
+        // Each successful listen supplies the identity for future connects.
+        me.set(row.peer_pid(), caller.process.pid().get());
+    } else if is_new {
         have_port_to_listen(me, socket)?;
     }
     let was_full = row.queued().get() >= row.backlog().get();
@@ -236,7 +244,9 @@ impl Try {
         }
         connect_to(me, socket, child, back, forth, None);
         connect_to(me, child, socket, forth, back, Some(self.me.process));
-        if !address.is_unix() {
+        if address.is_unix() {
+            me.set(row.peer_pid(), there.peer_pid().get());
+        } else {
             have_port(me, row, kind_of(row), address.port());
         }
         talk_to(me, row, address);

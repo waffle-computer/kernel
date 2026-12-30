@@ -8,15 +8,17 @@ import {
   diskSuite,
   type DiskSuite,
   orderSuite,
+  looseSuites,
   preparedWith,
   promptSuite,
   tornSuites,
 } from "../disk/suite.ts"
-import type { Mutant, SuiteMutant } from "../engine.ts"
+import type { Mutant, SuiteMutant, Suite } from "../engine.ts"
 import { coreOfPage, isInRust } from "./build.ts"
 import { RustCheck } from "./call-watch.ts"
 import { diskFaultsInCalls, pageFaults } from "./disk-faults.ts"
 import { RUST_CHANGES, RustFaults } from "./planted.ts"
+import { searchesInRust } from "./search-suites.ts"
 import { SUFFIX } from "./suffix.ts"
 import type * as volumeProgram from "./volume-program.ts"
 
@@ -38,7 +40,7 @@ const FORGETS_NAMES: Mutant = {
   replace: "inodes, entries: dentries })",
 }
 export const isForRust = (mutant: SuiteMutant): boolean => !CORE.has(mutant.file)
-const inRust = (suite: DiskSuite): DiskSuite => ({
+export const inRust = (suite: DiskSuite): DiskSuite => ({
   ...suite,
   name: suite.name + SUFFIX,
   always: suite.always.concat(Object.values(RustCheck)),
@@ -69,14 +71,12 @@ export const diskInRust: DiskSuite = {
     .filter(isForRust)
     .concat(RustFaults.DISK, pageFaults, diskFaultsInCalls),
 }
-export const promptInRust = inRust(promptSuite)
+export const promptInRust = { ...inRust(promptSuite), mutants: diskInRust.mutants }
 export const orderInRust = inRust(orderSuite)
-export const tornInRust = tornSuites.map(inRust)
-export const diskSuitesInRust: readonly DiskSuite[] = [
-  diskInRust,
-  promptInRust,
-  orderInRust,
-].concat(tornInRust)
+export const beyondInRust = looseSuites.map(inRust)
+export const tornInRust = [inRust(tornSuites[0]), inRust(tornSuites[1])] as const
+const volumes: readonly Suite[] = [diskInRust, promptInRust, orderInRust]
+export const diskSuitesInRust = volumes.concat(tornInRust, searchesInRust)
 
 /** The faults around the core, each with the cases that show it. */
 export const defectsInRust = (
