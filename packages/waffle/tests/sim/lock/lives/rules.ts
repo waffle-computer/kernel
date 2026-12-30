@@ -1,5 +1,5 @@
 /** What must hold when Workers are ended, from what everybody said, what the simulator saw and what is left in the tables. */
-import { IS_RETIRED, LOCK_OWNER } from "../../../../kernel/tables/store.ts"
+import { IS_RETIRED } from "../../../../kernel/tables/store.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { NOBODY } from "../owners.ts"
 import { LockProperty } from "../properties.ts"
@@ -83,8 +83,6 @@ class Story {
   private readonly broken = new Set<number>()
   /** Those of them for whom the first try to tidy up broke down as well. */
   private readonly brokenAgain = new Set<number>()
-  /** Whose call was cut off with the lock, which nobody else has had since. */
-  private cutWithLock = NOBODY
   /** Whose code was cut off by its end, and only tidies up. */
   private readonly tidying = new Set<number>()
   /** Who has asked whether it was told to stop, and was. */
@@ -149,7 +147,6 @@ class Story {
     if (kind === N.STOPPED) this.lock.leaves(note)
     // It does nothing with the lock. If it was woken for it, nobody else has heard yet that this is free.
     else if (kind !== N.HEARS) this.lock.add(note)
-    if (kind === Seen.LOCK && (a & LOCK_OWNER) !== (b & LOCK_OWNER)) this.cutWithLock = NOBODY
     switch (kind) {
       case Happened.DIED:
         return void (this.inside === note.actor && this.half.add(note.actor))
@@ -234,7 +231,6 @@ class Story {
     const isEnded = a === 1
     if (isEnded) this.tidying.add(actor)
     const { holder, isStopped } = this.lock.owners
-    if (holder === actor) this.cutWithLock = actor
     if (holder === actor && isStopped && !isEnded) this.rules.sometimes(BROKEN_AFTER_STOP)
     if (this.broken.has(actor)) this.brokenAgain.add(actor)
     if (this.inside === actor) this.broken.add(actor)
@@ -308,11 +304,11 @@ class Story {
   }
   /** Everybody is done. */
   end(): void {
-    const { rules, lock, isGivenUp, cutWithLock } = this
-    const { holder, isStopped } = lock.owners
-    const isLeft = isStopped && holder !== NOBODY && holder === cutWithLock
-    if (isGivenUp && isLeft && !lock.owners.isGone(holder)) rules.sometimes(LEFT_FOR_GOOD)
-    lock.end(isGivenUp, cutWithLock)
+    const { rules, lock, isGivenUp } = this
+    const { holder, isStopped, wasCutOff } = lock.owners
+    if (isGivenUp && isStopped && wasCutOff && !lock.owners.isGone(holder))
+      rules.sometimes(LEFT_FOR_GOOD)
+    lock.end(isGivenUp)
     if (this.owesWake.size > 0)
       rules.always(
         LockProperty.WOKEN,
@@ -357,7 +353,7 @@ class Story {
     if (hasLock) rules.sometimes(LEFT_TO_PAGE)
     rules.always(
       LockProperty.FREE,
-      !hasLock || this.cutWithLock === actor,
+      !hasLock || lock.owners.wasCutOff,
       "somebody was told to stop, and has a lock with which no call was cut off",
       `actor ${actor} at step ${step}`,
     )

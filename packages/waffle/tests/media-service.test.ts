@@ -11,7 +11,7 @@ import {
   RetryDisposition,
 } from "../browser/media/protocol.js"
 import { encodeMediaCommand } from "../browser/media/wire.js"
-import { OpenControl, OpenStatus, ReaderControl, ReaderLock } from "../browser/display/protocol.js"
+import { OpenControl, ReaderControl, ReaderLock } from "../browser/display/protocol.js"
 import { GPU_COMMAND_HEADER_BYTES } from "../browser/display/generated/graphics-layout.js"
 import { GPU_TERMINAL } from "../browser/gpu/protocol.js"
 import { RecordRing } from "../browser/gpu/ring.js"
@@ -21,45 +21,8 @@ import {
   createFakeCodecController,
   createInProcessMediaHost,
   flushMicrotasks,
+  openConnectedPair,
 } from "./helpers/media-harness.js"
-
-async function openConnectedPair(options?: {
-  readonly bounded?: boolean
-  readonly flushDrainTimeoutMs?: number
-  readonly commandBytes?: number
-  readonly replyBytes?: number
-  readonly uploadArenaBytes?: number
-  readonly downloadArenaBytes?: number
-  readonly allowSmallTestArena?: boolean
-}) {
-  const codecs = createFakeCodecController()
-  const host = createInProcessMediaHost({
-    env: codecs.env,
-    bounded: options?.bounded ?? true,
-    flushDrainTimeoutMs: options?.flushDrainTimeoutMs ?? 80,
-  })
-  const owner = createMediaOwner(() => {}, {
-    workerFactory: host.workerFactory,
-    retireTimeoutMs: 250,
-    joinTimeoutMs: 120,
-  })
-  const grant = owner.media.grant({
-    commandBytes: options?.commandBytes,
-    replyBytes: options?.replyBytes,
-    uploadArenaBytes: options?.uploadArenaBytes,
-    downloadArenaBytes: options?.downloadArenaBytes,
-    allowSmallTestArena: options?.allowSmallTestArena,
-  })
-  const driver = new GuestMediaDriver(grant.connection)
-  // Open asynchronously: mark status open via host message loop by letting MessageChannel deliver.
-  const control = new Int32Array(grant.connection.shared.control, 0, 16)
-  // Because GuestMediaDriver runs on the same thread in unit tests, simulate open handshake:
-  grant.connection.port.postMessage({ type: "open", id: grant.connection.shared.id })
-  await flushMicrotasks()
-  expect(Atomics.load(control, OpenControl.status)).toBe(OpenStatus.open)
-  Atomics.store(control, OpenControl.claim, 2) // OpenClaim.open
-  return { codecs, host, owner, grant, driver, connId: grant.connection.shared.id }
-}
 
 describe("MediaService codec epochs, continuous admission, strips, reset, and credit", () => {
   test("continuous stream > maxInFlight (16 delta frames) proceeds without flushing via dequeue", async () => {
@@ -680,8 +643,8 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
     }
   })
 
-  test("mixed batch [A, B] returns correlated per-command status, null frame format emits -ENOTSUP, and reply-ring exhaustion terminates cleanly with GPU_TERMINAL.resource", async () => {
-    const { codecs, host, owner, grant, driver, connId } = await openConnectedPair({
+  test("mixed batch [A, B] returns correlated per-command status, null frame format emits -ENOTSUP, and a full reply ring keeps the connection", async () => {
+    const { codecs, host, owner, driver, connId } = await openConnectedPair({
       bounded: true,
       replyBytes: 4096,
     })
@@ -732,20 +695,28 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       expect(errReply.opcode).toBe(MediaReplyOpcode.CODEC_ERROR)
       expect(errReply.status).toBe(MEDIA_ERRNO.notsup)
 
-      // Reply-ring exhaustion: emit many replies into 4 KiB reply ring without draining -> GPU_TERMINAL.resource!
+      // The 4 KiB reply ring has no room for this many answers, and the program doesn't read any.
+      const sent: number[] = []
       for (let i = 0; i < 120; i++) {
-        driver.sendCommand(connId, MediaCommandOpcode.RESET, { codecId })
+        sent.push(driver.sendCommand(connId, MediaCommandOpcode.RESET, { codecId }).requestId)
       }
       host.service()!.pumpOnce()
       await flushMicrotasks(4)
-      const cmdRing = new RecordRing(grant.connection.shared.commands, GPU_COMMAND_HEADER_BYTES)
-      expect(cmdRing.terminal()?.reason).toBe(GPU_TERMINAL.resource)
+      const answered: number[] = []
+      while (answered.length < sent.length) {
+        const { status, replies: more } = driver.drainReplies(connId)
+        expect(status).toBe(0)
+        expect(more.length).toBeGreaterThan(0)
+        answered.push(...more.map((reply) => reply.requestId))
+        host.service()!.pumpOnce()
+      }
+      expect(answered).toEqual(sent)
     } finally {
       await owner.dispose()
     }
   })
 
-  test("interrupted LogicalAppend delivers clean pre-advance -EINTR, cancels after advance() before signalDispatcher, and releases ReaderLock / posts CANCEL_OPEN before siglongjmp", async () => {
+  test("interrupted LogicalAppend returns a retryable -EINTR while nothing is written, and releases ReaderLock / posts CANCEL_OPEN before siglongjmp", async () => {
     const codecs = createFakeCodecController()
     const host = createInProcessMediaHost({ env: codecs.env, bounded: true })
     const owner = createMediaOwner(() => {}, {
@@ -804,7 +775,7 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       expect(preRes).toBe(MEDIA_ERRNO.intr)
       expect(cmdRing.terminal()).toBeUndefined()
 
-      // 4. Interrupt AFTER advance() acquires writer on a full ring -> LogicalAppend.cancel() terminalizes BEFORE signalDispatcher!
+      // 4. Interrupt while waiting for room on a full ring: nothing is written, so -EINTR is retryable too.
       pendingSignal = false
       // Fill the 4096-byte ring with a 3500-byte chunked-free record so the next multi-record batch hits "full" mid-batch.
       const filler = encodeMediaCommand(
@@ -823,12 +794,13 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       expect(driver.appendRaw(1, filler2)).toBe(0)
 
       // Now ring has ~400 bytes free. Submit a 1024-byte command: advance() acquires writer, returns "full",
-      // wait() sleeps 10 ms, and on next loop iteration interruptPending() triggers -> MUST cancel writer BEFORE signalDispatcher!
+      // wait() sleeps 10 ms, and on the next loop iteration interruptPending() triggers.
       let polls = 0
+      let interrupted = true
       const driver2 = new GuestMediaDriver(grant.connection, {
         interruptPending: () => {
           polls++
-          return polls >= 2
+          return interrupted && polls >= 2
         },
         signalDispatcher: () => {
           dispatcherSawTerminal = cmdRing.terminal() !== undefined
@@ -842,8 +814,13 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       )
       const midRes = driver2.appendRaw(1, blockedCmd)
       expect(midRes).toBe(MEDIA_ERRNO.intr)
-      expect(dispatcherSawTerminal).toBe(true)
-      expect(cmdRing.terminal()?.reason).toBe(GPU_TERMINAL.revoked)
+      expect(dispatcherSawTerminal).toBe(false)
+      expect(cmdRing.terminal()).toBeUndefined()
+
+      // The same command goes in once the service has made room.
+      interrupted = false
+      host.service()!.pumpOnce()
+      expect(driver2.appendRaw(1, blockedCmd)).toBe(0)
     } finally {
       await owner.dispose()
     }
@@ -891,7 +868,7 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
     }
   })
 
-  test("P1 #2, #3, #4, #5, #7 regressions: RESET invalidates encoded chunks, out-of-order strip AUTO_RELEASE closes frame, CONFIGURE rejects configured/flushing & closes throwing instance, 6-frame fault drops late outputs, and staging pressure rejects direct encode before encode()", async () => {
+  test("P1 #2, #3, #4, #5, #7 regressions: RESET invalidates encoded chunks, out-of-order strip AUTO_RELEASE closes frame, CONFIGURE rejects configured/flushing & closes throwing instance, a decoder error drops late outputs, and staging pressure rejects direct encode before encode()", async () => {
     const smallData = 8192
     const arenaBytes = 2112 + smallData
     const { codecs, host, owner, driver, connId } = await openConnectedPair({
@@ -1125,23 +1102,24 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       expect(slotRef.pinnedOutputs.size).toBe(0)
       codecs.deferCopyTo = false
 
-      // --- P1 #5: 6-frame burst in bounded 4-surface mode -> frame 5 faults -ENOSPC, frame 6 closes with zero output, and CONFIGURE cannot revive ---
+      // --- P1 #5: a decoder error closes the held frames and a late one, and CONFIGURE cannot revive ---
       const framesBeforeBurst = codecs.allocatedFrames
       const closedBeforeBurst = codecs.closedFrames
-      for (let i = 0; i < 6; i++) {
+      for (let i = 0; i < 5; i++) {
         nativeDec.emitOutput(codecs.makeFrame({ timestamp: 100 + i }))
       }
+      nativeDec.emitError(new Error("Simulated decode failure"))
+      nativeDec.emitOutput(codecs.makeFrame({ timestamp: 105 }))
       await flushMicrotasks(2)
       const burstReplies = driver.drainReplies(connId).replies
-      const admittedFrames = burstReplies.filter(
+      const deliveredFrames = burstReplies.filter(
         (r) => r.opcode === MediaReplyOpcode.OUTPUT_VIDEO_FRAME,
       )
       const codecErrors = burstReplies.filter((r) => r.opcode === MediaReplyOpcode.CODEC_ERROR)
-      expect(admittedFrames.length).toBe(4)
+      expect(deliveredFrames.length).toBe(5)
       expect(codecErrors.length).toBe(1)
-      expect(codecErrors[0]!.status).toBe(MEDIA_ERRNO.nospc)
+      expect(codecErrors[0]!.status).toBe(MEDIA_ERRNO.io)
       expect(nativeDec.closed).toBe(true)
-      // All 6 frames allocated in the burst are closed (4 unpinned closed on fault + 5th overflow + 6th post-fault)!
       expect(codecs.allocatedFrames - framesBeforeBurst).toBe(6)
       expect(codecs.closedFrames - closedBeforeBurst).toBe(6)
 
@@ -1167,7 +1145,7 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
     expect(codecs.closedCodecs).toBe(codecs.allocatedCodecs)
   })
 
-  test("RESET racing async probe, full maxHeldOutputs pinned across RESET+reconfigure, probe quota + post-probe codec cap recheck, overflow -ENOSPC, and padded SUBMIT_FRAME", async () => {
+  test("RESET racing async probe, full maxHeldOutputs pinned across RESET+reconfigure, probe quota + post-probe codec cap recheck, outputs past the limit, and padded SUBMIT_FRAME", async () => {
     const { codecs, host, owner, driver, connId } = await openConnectedPair({ bounded: true })
     try {
       // 1. Open codec without config, then race RESET against deferred CODEC_CONFIGURE probe.
@@ -1306,22 +1284,30 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
         driver.drainReplies(connId).replies.find((r) => r.requestId === okSubmit.requestId)?.status,
       ).toBe(0)
 
-      // 4. Overflow burst beyond maxHeldOutputs closes unadmitted outputs and faults with -ENOSPC!
+      // 4. Outputs past maxHeldOutputs are delivered; only the next input is refused.
       const dec = codecs.decoders[codecs.decoders.length - 1]!
-      const beforeOverflow = codecs.closedFrames
-      // Currently 1 held output; emit 4 more -> 4th admitted, 5th overflows!
-      dec.emitOutput(codecs.makeFrame({ timestamp: 1 }))
-      dec.emitOutput(codecs.makeFrame({ timestamp: 2 }))
-      dec.emitOutput(codecs.makeFrame({ timestamp: 3 }))
-      dec.emitOutput(codecs.makeFrame({ timestamp: 4 }))
+      const closedBeforeBurst = codecs.closedFrames
+      // Currently 1 held output; emit 4 more.
+      for (const timestamp of [1, 2, 3, 4]) dec.emitOutput(codecs.makeFrame({ timestamp }))
+      const pastLimit = driver.sendCommand(
+        connId,
+        MediaCommandOpcode.SUBMIT_CHUNK,
+        { codecId, chunkType: "delta", timestamp: 502 },
+        new Uint8Array([1, 2]),
+      )
+      host.service()!.pumpOnce()
       await flushMicrotasks(2)
-      const overflowReplies = driver.drainReplies(connId).replies
+      const burstReplies = driver.drainReplies(connId).replies
       expect(
-        overflowReplies.some(
-          (r) => r.opcode === MediaReplyOpcode.CODEC_ERROR && r.status === MEDIA_ERRNO.nospc,
-        ),
-      ).toBe(true)
-      expect(codecs.closedFrames).toBeGreaterThan(beforeOverflow)
+        burstReplies
+          .filter((r) => r.opcode === MediaReplyOpcode.OUTPUT_VIDEO_FRAME)
+          .map((r) => r.meta.timestamp),
+      ).toEqual([1, 2, 3, 4])
+      expect(burstReplies.some((r) => r.opcode === MediaReplyOpcode.CODEC_ERROR)).toBe(false)
+      expect(burstReplies.find((r) => r.requestId === pastLimit.requestId)?.status).toBe(
+        MEDIA_ERRNO.again,
+      )
+      expect(codecs.closedFrames).toBe(closedBeforeBurst)
 
       // 5. Direct SUBMIT_FRAME with padded strides and slot release on -EAGAIN.
       driver.sendCommand(connId, MediaCommandOpcode.CODEC_OPEN, {
