@@ -7,7 +7,7 @@ import type { WorkerCalls } from "../worker/binding.ts"
 import { writeEnds, type Task } from "../worker/task/task.ts"
 import { BLOCK, type Calls, FdStat, GONE } from "../abi/calls.ts"
 import { follow, SLOW } from "../abi/gate.ts"
-import { GOES_ON, type GuestImport, isQuietMask, makeImports } from "../abi/imports.ts"
+import { GOES_ON, type GuestImport, isQuietMask, makeImports, hostImports } from "../abi/imports.ts"
 import { accessErrno, areEmpty, MOST_AT_ONCE } from "../abi/results.ts"
 import {
   type BlockingImport,
@@ -70,7 +70,7 @@ export function makeGuestImports(
 ): WebAssembly.Imports {
   seat.notes.push(calls.noteOf(seat))
   if ("fast" in calls) return comparison(wanted, seat, raw, calls, given)
-  const imports = makeImports(wanted, seat, raw, calls, given, () =>
+  const imports = hostImports(wanted, seat, raw, calls, given, () =>
     releasedInRust(seat, raw, calls.core, calls.kernel, calls),
   ) as Record<string, Record<string, WebAssembly.ImportValue>>
   const threads = threadImports(seat, raw, calls, given)
