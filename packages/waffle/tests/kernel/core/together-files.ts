@@ -228,15 +228,19 @@ class CopiedWorker {
     return program
   }
 }
-/** By the modules, because tables take much memory and a run has many systems. */
-const copies = new WeakMap<object, CopiedWorker>()
-function lookFrom({ runners }: Side, { slot }: Now): Look {
-  const { worker, task } = runners.get(slot)!
+/**
+ * One for each system. A Worker remembers what it found at a path for as long as the versions in the tables stay the same, and another
+ * system can have the same ones with other files.
+ */
+const copies = new WeakMap<Side, CopiedWorker>()
+function lookFrom(side: Side, { slot }: Now): Look {
+  const { worker, task } = side.runners.get(slot)!
+  const known = copies.get(side)
+  if (known) return known.look(worker, task)
   const choice = choiceFor(worker.kernel.memory)
   if (!choice.modules) throw new Error("these programs need the Rust core")
-  const known = copies.get(choice.modules)
-  const copy = known ?? new CopiedWorker(choice, worker.at)
-  if (!known) copies.set(choice.modules, copy)
+  const copy = new CopiedWorker(choice, worker.at)
+  copies.set(side, copy)
   return copy.look(worker, task)
 }
 /**
