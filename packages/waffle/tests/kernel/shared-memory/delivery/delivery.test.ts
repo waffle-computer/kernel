@@ -1,0 +1,181 @@
+import { afterAll, afterEach, expect, test } from "bun:test"
+import { PartState } from "../../../../kernel/shared-memory/calls.ts"
+import type { FromPage } from "../../../../kernel/shared-memory/delivery/mail.ts"
+import { DISK_OWNER, Errno, LANES } from "../../core.ts"
+import { Core } from "../../core/builds.ts"
+import { PAGE } from "../../core/mapping-fixture.ts"
+import { chooseForFile } from "../../scene.ts"
+import { Scene, SIZE } from "./fixture.ts"
+
+const chosen = await chooseForFile(afterAll)
+const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+let scene: Scene
+afterEach(() => scene?.page.end(true))
+
+inRust("a single charge and one wrapper per Worker through retirement and row reuse", async () => {
+  scene = new Scene()
+  const first = scene.join(scene.core.worker)
+  const disk = scene.join(DISK_OWNER)
+  const a = scene.begin()
+  const part = a.part
+  const one = first.local.request(part)
+  expect(first.local.request(part)).toBe(one)
+  expect(await Promise.all([one, scene.page.request(part)])).toEqual([0, 0])
+  expect(scene.state(part)).toBe(PartState.Ready)
+  expect(scene.reader.part().stored).toBe(false)
+  expect(disk.messages).toEqual([])
+  expect(await disk.local.request(part)).toBe(Errno.AGAIN)
+  const buffer = first.local.get(part)!
+  expect(buffer.byteLength).toBe(SIZE)
+  expect(buffer.growable).toBe(false)
+  expect(scene.ledger.snapshot().reservedBytes).toBe(SIZE)
+  const later = scene.join(LANES)
+  expect(await later.local.request(part)).toBe(0)
+  scene.page.welcome(first.target)
+  expect(await scene.page.request(part)).toBe(0)
+  expect(first.messages.filter((mail) => "home" in mail)).toHaveLength(1)
+  expect(first.local.get(part)).toBe(buffer)
+  expect(later.local.get(part)).toBe(buffer)
+  expect(scene.state(part)).toBe(PartState.Ready)
+  expect(scene.reader.part().high).toBe(0x80000000)
+  scene.rollback(a)
+  first.local.leaving(part)
+  scene.page.leaving(part)
+  await scene.freed(part)
+  expect(later.local.get(part)).toBeUndefined()
+  expect(first.local.get(part)).toBeUndefined()
+  expect(scene.ledger.snapshot().uncollectedBytes).toBe(SIZE)
+  const b = scene.begin()
+  expect(b.part).toBe(part)
+  expect(await first.local.request(part)).toBe(0)
+  expect(first.local.get(part)).not.toBe(buffer)
+  scene.rollback(b)
+  scene.page.leaving(part)
+  await scene.freed(part)
+  expect(scene.errors).toEqual([])
+})
+
+inRust("the last drop makes room for exactly one retry of a refused charge", async () => {
+  scene = new Scene()
+  const a = scene.begin()
+  const delayed = Promise.withResolvers<FromPage>()
+  const worker = scene.join(scene.core.worker, (message, local) => {
+    if ("forgetPart" in message && message.forgetPart === a.part) delayed.resolve(message)
+    else local.receive(message)
+  })
+  expect(await worker.local.request(a.part)).toBe(0)
+  scene.rollback(a)
+  const b = scene.begin(PAGE)
+  const next = worker.local.request(b.part)
+  const drop = await delayed.promise
+  expect(scene.ledger.snapshot().reservedBytes).toBe(SIZE)
+  expect(scene.state(b.part)).toBe(PartState.Asked)
+  expect(scene.state(a.part)).toBe(PartState.Leaving)
+  worker.local.receive(drop)
+  expect(await next).toBe(0)
+  expect(scene.state(a.part)).toBe(PartState.None)
+  expect(scene.page.get(b.part)?.byteLength).toBe(SIZE)
+  expect(scene.ledger.snapshot().reservedBytes).toBe(SIZE)
+  scene.rollback(b)
+  scene.page.leaving(b.part)
+  await scene.freed(b.part)
+})
+
+for (const config of [{ budget: SIZE - 1 }, { counted: false }]) {
+  inRust(`refusal wakes all waiters and sends no buffer ${JSON.stringify(config)}`, async () => {
+    scene = new Scene(config)
+    const a = scene.begin()
+    const one = scene.join(scene.core.worker)
+    const two = scene.join(LANES, () => {})
+    const results = await Promise.all([one.local.request(a.part), two.local.request(a.part)])
+    expect(results).toEqual([Errno.NOMEM, Errno.NOMEM])
+    expect(scene.state(a.part)).toBe(PartState.Refused)
+    expect(scene.reader.part().low | scene.reader.part().high).toBe(0)
+    expect(one.messages.some((mail) => "home" in mail)).toBe(false)
+    expect(scene.page.get(a.part)).toBeUndefined()
+    scene.rollback(a)
+    scene.page.leaving(a.part)
+    await scene.freed(a.part)
+  })
+}
+
+inRust("a failed post undoes only that Share and a later request can try again", async () => {
+  scene = new Scene({ stored: true })
+  const disk = scene.join(DISK_OWNER)
+  const error = new Error("failed post")
+  let refused = true
+  const worker = scene.join(scene.core.worker, (mail, local) => {
+    if ("home" in mail && refused) throw error
+    local.receive(mail)
+  })
+  const a = scene.begin()
+  expect(await worker.local.request(a.part)).toBe(Errno.IO)
+  expect(scene.errors).toEqual([error])
+  expect(scene.state(a.part)).toBe(PartState.Ready)
+  expect(scene.reader.part().low).toBe(0)
+  expect(scene.reader.part().disk).toBe(2)
+  expect(disk.local.get(a.part)?.byteLength).toBe(SIZE)
+  refused = false
+  expect(await worker.local.request(a.part)).toBe(0)
+  expect(worker.local.get(a.part)).toBe(disk.local.get(a.part))
+  scene.rollback(a)
+  disk.local.leaving(a.part)
+  await scene.freed(a.part)
+  expect(disk.local.get(a.part)).toBeUndefined()
+})
+
+inRust("a failed start cannot claim the bit of its replacement", async () => {
+  scene = new Scene()
+  const a = scene.begin()
+  expect(await scene.page.request(a.part)).toBe(0)
+  const old = scene.join(LANES)
+  const next = scene.join(LANES)
+  scene.page.receive(old.target, { wantPart: a.part, request: 1 })
+  expect(await scene.page.request(a.part)).toBe(0)
+  expect(old.messages).toHaveLength(0)
+  expect(next.local.get(a.part)).toBe(scene.page.get(a.part))
+  scene.rollback(a)
+  scene.page.leaving(a.part)
+  await scene.freed(a.part)
+})
+
+inRust("a blocked delivery cannot outlive termination or refund an unproven mapping", async () => {
+  scene = new Scene()
+  const a = scene.begin()
+  const arrived = Promise.withResolvers<void>()
+  const recipient = scene.join(LANES, (message) => {
+    if ("home" in message) arrived.resolve()
+  })
+  const wanted = recipient.local.request(a.part)
+  await arrived.promise
+  recipient.local.close()
+  expect(await wanted).toBe(Errno.IO)
+  scene.page.stop()
+  expect(await scene.page.request(a.part)).toBe(Errno.IO)
+  expect(scene.ledger.snapshot().reservedBytes).toBe(SIZE)
+  scene.page.end(false)
+  expect(scene.ledger.snapshot().debtBytes).toBe(SIZE)
+  expect(scene.page.get(a.part)).toBeUndefined()
+})
+
+inRust("lock contention leaves the page free to run, then delivery resumes", async () => {
+  scene = new Scene()
+  const a = scene.begin()
+  const { mutex } = scene.world.kernel
+  mutex.take()
+  let delivery: Promise<number>
+  try {
+    delivery = scene.page.request(a.part)
+    await Promise.resolve()
+    expect(scene.page.get(a.part)).toBeUndefined()
+    expect(mutex.held()).toBe(true)
+  } finally {
+    mutex.drop()
+  }
+  expect(await delivery).toBe(0)
+  expect(scene.page.get(a.part)?.byteLength).toBe(SIZE)
+  scene.rollback(a)
+  scene.page.leaving(a.part)
+  await scene.freed(a.part)
+  expect(scene.errors).toEqual([])
+})
