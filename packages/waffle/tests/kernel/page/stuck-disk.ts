@@ -5,9 +5,10 @@ import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
+import { diskSide, receivedMemory } from "../disk-side.ts"
+import type { TestMemory } from "./api/memory.ts"
 
-export interface StuckDisk {
-  readonly memory: SharedArrayBuffer
+export interface StuckDisk extends TestMemory {
   readonly at: KernelLayout
   /** The disk takes nothing more once the volume is mounted. */
   readonly isFull: boolean
@@ -32,10 +33,12 @@ class StuckFile extends MemoryFile implements OpenFile {
   }
 }
 
-async function serve({ memory, at, isFull }: StuckDisk): Promise<void> {
+async function serve({ at, isFull, ...tables }: StuckDisk): Promise<void> {
+  const memory = receivedMemory(tables)
+  const side = diskSide(memory, at)
   const file = new StuckFile()
   const owner = DISK_OWNER + 1
-  const disk = openVolume(memory, at, owner, file)
+  const disk = side.wakes(openVolume(memory, at, owner, file, undefined, undefined, side.make))
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
   disk.commit()
