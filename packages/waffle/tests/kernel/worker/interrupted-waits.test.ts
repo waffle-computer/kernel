@@ -163,12 +163,11 @@ testInRust(
       const { h } = page
       const program = callerOf(page, PLACES.suspends)
       const handled = handles(h, program, Signal[name], flags)
-      const { act } = page
-      page.act = (question) => {
-        if (page.waits > 1) return act(question)
+      page.act = () => {
+        if (page.waits > 1) return brings(page)
         h.world.signals.kill(h.task.pid, Signal.STOP)
         expect(h.world.kernel.isStopped(h.task.slot)).toBe(true)
-        act(question)
+        h.world.signals.kill(h.task.pid, Signal[name])
         h.world.signals.kill(h.task.pid, Signal.CONT)
       }
       expect(await resultOf(program, () => program.stat(PATH))).toBe(answer)
