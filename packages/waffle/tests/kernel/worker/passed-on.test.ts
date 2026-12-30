@@ -12,7 +12,8 @@ import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { type Image, type Program, sizeOf } from "../../../kernel/worker/program.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
-import { Signal } from "../../../kernel/tables/layout.ts"
+import { KernelError } from "../../../kernel/tables/kernel-error.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
 import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { besideHost, sceneOf } from "../scene.ts"
@@ -284,14 +285,20 @@ testInRust("none are made while a program waits for room, or after it has found 
   // Others have left enough for empty ones, but not for `bash`.
   const others = memory.pages - 4
   countPages(host.kernel, others)
-  const exit = await run(host, {
+  const start = run(host, {
     argv: ["/usr/bin/bash", "-c", ":"],
     env: ENV,
     cwd: "/work",
     stdout() {},
     stderr() {},
   })
-  expect(exit.signal).toBe(Signal.KILL)
+  // It never began, and whoever has started it hears why, as an app does from the page.
+  const error = await start.then(
+    () => undefined,
+    (reason: unknown) => reason,
+  )
+  expect(error).toBeInstanceOf(KernelError)
+  expect(error).toMatchObject({ errno: Errno.NOMEM })
   expect(host.counters.starved).toBeGreaterThan(0)
   expect(await afterwards(host)).toEqual({ ahead: 2, held: 0 })
   countPages(host.kernel, -others)

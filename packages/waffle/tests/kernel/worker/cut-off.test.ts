@@ -11,10 +11,11 @@ import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { afterSteps, Files, type Kernel, Mishap } from "../core.ts"
+import { afterSteps, CombinedCalls, Files, Mishap } from "../core.ts"
 import { Job, NONE, P, ProcState, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
 import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased as test } from "../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost, sceneOf } from "../scene.ts"
@@ -271,7 +272,8 @@ test("a program that breaks down while it starts another one leaves those alone 
   await put(host, STARTS)
   const count = processes(host)
   const { spawnChild } = calls
-  const { forgetChild } = kernel
+  const { changes } = kernel
+  const { forgetChild } = changes
   let [sent, made] = [NONE, NONE]
   const ended: number[] = []
   calls.spawnChild = (p, request) => {
@@ -282,12 +284,13 @@ test("a program that breaks down while it starts another one leaves those alone 
     made = spawnChild.call(calls, p, request)
     return fault()
   }
-  kernel.forgetChild = (slot) => {
-    kernel.forgetChild = forgetChild
+  changes.forgetChild = (slot) => {
+    changes.forgetChild = forgetChild
     ended.push(slot)
     // There is no program for that job, so nobody may take it.
     setProcessWord(kernel, sent, P.Job, Job.None)
     new ProcessCalls(kernel).forgetChild(slot)
+    return true
   }
   expect(await runIt(host, () => {})).toEqual(BROKEN)
   expect(ended).toEqual([made])
@@ -297,11 +300,17 @@ test("a program that breaks down while it starts another one leaves those alone 
   expect(auditKernel(kernel)).toEqual([])
 })
 
+/** What only a call in TypeScript has: the store's transaction and the notes of its Worker. */
+function inTypeScript({ calls }: SuspendHost): CombinedCalls {
+  if (calls instanceof CombinedCalls) return calls
+  throw new Error("this Worker has no calls in TypeScript")
+}
 testInTypeScript(
   "what a call that broke down has noted does not count for the next one",
   async () => {
     const host = await bootReleased()
-    const { calls, files, kernel } = host
+    const calls = inTypeScript(host)
+    const { files, kernel } = calls
     await put(host, MAKES)
     const SOMEBODY = 7
     const { mkdir } = calls
@@ -319,7 +328,7 @@ testInTypeScript(
 
 testInTypeScript("a call that breaks down between two steps no longer keeps the file", async () => {
   const host = await bootReleased()
-  const { files, kernel } = host
+  const { files, kernel } = inTypeScript(host)
   await put(host, EMPTIES)
   await fill(host)
   const kept = (): number => orphansOf(files, kernel.worker).length
@@ -354,12 +363,13 @@ testInTypeScript(
   async () => {
     const host = await bootReleased({ Files: Breaking })
     await put(host, MAKES)
-    const files = host.files as Breaking
+    const calls = inTypeScript(host)
+    const files = calls.files as Breaking
     for (let step = 0; step < WORDS; step++) {
       const cutAt = (): void => void (files.left = step)
       // Its end closes this file, and that is the next change of files here.
       const ended = await runIt(host, cutAt, `exec ${PROGRAM} 5<${PROGRAM}`)
-      expect([step, ended, broken(host)]).toEqual([step, BROKEN, []])
+      expect([step, ended, broken(calls)]).toEqual([step, BROKEN, []])
     }
     expect((await sh(host, "echo went on")).out).toBe("went on\n")
   },
@@ -402,36 +412,47 @@ const BREAKS: Readonly<Record<string, (host: SuspendHost, fault: () => never) =>
     }
   },
 }
+/** As a call has it in the middle of a change. In TypeScript the store has begun one too. Answers whether this Worker has the lock. */
+function takeLock({ calls, kernel }: SuspendHost): boolean {
+  if (calls instanceof CombinedCalls) calls.files.begin()
+  else kernel.take()
+  return kernel.mutex.held()
+}
 for (const [name, breakIn] of Object.entries(BREAKS))
   test(`a child is gone when its parent's call breaks down while ${name}`, async () => {
     const host = await bootReleased()
     await put(host, STARTS)
     const before = processes(host)
     let during = 0
+    let faults = 0
+    let held = false
     breakIn(host, () => {
       during = processes(host)
-      host.files.begin()
+      faults++
+      // The program ends by whatever is thrown in here, a failed check too.
+      held = takeLock(host)
       return fault()
     })
     expect(await runIt(host, () => {})).toEqual(BROKEN)
+    expect([faults, held]).toEqual([1, true])
     expect([during - before, processes(host) - before]).toEqual([WITH_CHILD, 0])
     expect([host.kernel.mutex.holder, host.calls.caller]).toEqual([0, undefined])
     expect(auditKernel(host.kernel)).toEqual([])
   })
 
 /** Where the end of a child that can't start breaks down: before anything has happened, in the middle, and at the last step. */
-const UNFINISHED: Readonly<Record<string, (kernel: Kernel, fault: () => never) => void>> = {
-  "it leaves its parent": (kernel, fault) => {
-    const { forgetChild } = kernel
-    kernel.forgetChild = () => {
-      kernel.forgetChild = forgetChild
+const UNFINISHED: Readonly<Record<string, (kernel: WorkerKernel, fault: () => never) => void>> = {
+  "it leaves its parent": ({ changes }, fault) => {
+    const { forgetChild } = changes
+    changes.forgetChild = () => {
+      changes.forgetChild = forgetChild
       return fault()
     }
   },
-  "its Worker counts its programs": (kernel, fault) => {
-    const { setLoad } = kernel
-    kernel.setLoad = () => {
-      kernel.setLoad = setLoad
+  "its Worker counts its programs": ({ changes }, fault) => {
+    const { setLoad } = changes
+    changes.setLoad = () => {
+      changes.setLoad = setLoad
       return fault()
     }
   },
