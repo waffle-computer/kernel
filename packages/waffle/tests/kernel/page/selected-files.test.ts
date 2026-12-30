@@ -145,6 +145,25 @@ rustOnly("a short write reports its prefix, a failed close releases the handle o
   await root.close()
 })
 
+test.each([
+  ["a stale source", "old", 0],
+  ["the wrong length", "", -StoreErrno.IO],
+])("an empty image stays pending after a fill with %s", async (_reason, sourceText, expected) => {
+  const tool = bytesOf("")
+  const { files, open } = await start({ tool })
+  const before = open()
+  const { stat } = (await new Steps(files).findWhole(ROOT_INO, "/bin/tool", false))!
+  const source = await sourceOf(tool)
+  expect(stat.size).toBe(0)
+  expect(stat.source).toEqual(source)
+  const fill = fillOnPage(files)
+  expect(await fill(stat.row, await sourceOf(bytesOf(sourceText)), bytesOf("old"))).toBe(expected)
+  expect(files.isElsewhere(stat.row)).toBe(true)
+  expect(await fill(stat.row, source, tool)).toBe(0)
+  expect(files.isElsewhere(stat.row)).toBe(false)
+  expect(open()).toBe(before)
+})
+
 rustOnly("an aborted copy returns the held pages before the next file call", async () => {
   const { files, filesystem, kernel, open } = await start()
   const root = await filesystem.root("/work")
