@@ -119,6 +119,7 @@ export interface FakeAudioHarnessOptions {
 export function createFakeTrack(onStop: () => void): AudioMediaTrackLike {
   let stopped = false
   return {
+    onended: null,
     stop() {
       if (stopped) return
       stopped = true
