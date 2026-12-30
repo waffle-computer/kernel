@@ -11,7 +11,9 @@ import {
 import { verifyCommandTables } from "./program-optimize.ts"
 import type { ProgramFunctionLayout } from "./program-symbols.ts"
 import { WAFFLIFY_MODULE } from "./program-fork-verifier.ts"
-import { wasmFunctionImports } from "./wasm-function-imports.ts"
+import { BinaryReader, skipConstExpr } from "./program-fork-wasm.ts"
+import { WasmImportKind, WasmMutability, WasmOp, WasmSection, WasmValType } from "./wasm-format.ts"
+import { wasmImports } from "./wasm-function-imports.ts"
 
 type InterruptRewriteProfile = PreparedReceipt["profile"]
 
@@ -43,20 +45,100 @@ export type ProcessProgram = (
 /** The derivation operation that records a `wafflify process` run. */
 export const wafflifyProcessOperation = "wafflify-process"
 const ATOMIC_IMPORT = "__waffle_atomic"
+const STORE_NOTES_EXPORT = "store_notes"
+const STORE_NOTES_HEADER = 16
+const WASM_PREAMBLE_BYTES = 8
+const I32_LEB_BYTES = 5
 
 /** The generated module beside each prepared program, which its package index imports. */
 export const preparedModuleSuffix = "-prepared.ts"
 
-/** What `wafflify process` did to one program, as the derivation records it. */
-export interface WafflifyProcessOperation {
-  readonly operation: typeof wafflifyProcessOperation
+export interface WafflifyOptions {
+  /** Byte address of the guest reservation, including its header. */
+  readonly storeNotes?: number
+}
+
+interface WafflifyIdentity extends WafflifyOptions {
   readonly revision: number
   readonly interruptRevision: number
-  /** The build added the store helpers and the mapped atomic import. */
-  readonly storeNotes?: true
+}
+
+/** What `wafflify process` did to one program, as the derivation records it. */
+export interface WafflifyProcessOperation extends WafflifyIdentity {
+  readonly operation: typeof wafflifyProcessOperation
   readonly input: ProgramIdentity
   readonly output: ProgramIdentity
   readonly receipt: PreparedReceipt
+}
+
+export function storeNotesAddress(value: unknown): number | undefined {
+  if (value === undefined) return
+  assert.ok(
+    typeof value === "number" &&
+      value > 0 &&
+      value <= 0xffff_ffff &&
+      value % STORE_NOTES_HEADER === 0,
+    "storeNotes must name an aligned reservation in wasm32 memory",
+  )
+  return value
+}
+
+/** Keep the recipe inputs identical in cache keys and the recorded operation. */
+export function wafflifyIdentity(
+  { prepared, rewriter }: PreparationRuntime,
+  options: WafflifyOptions,
+): WafflifyIdentity {
+  const storeNotes = storeNotesAddress(options.storeNotes)
+  return {
+    revision: prepared.WAFFLIFY_REVISION,
+    interruptRevision: rewriter.INTERRUPT_REWRITER_REVISION,
+    ...(storeNotes !== undefined && { storeNotes }),
+  }
+}
+
+function storeNotesIndex(section: BinaryReader): number {
+  for (let left = section.integer(); left > 0; left--) {
+    const name = section.name()
+    const kind = section.byte()
+    const index = section.integer()
+    if (name !== STORE_NOTES_EXPORT) continue
+    assert.equal(kind, WasmImportKind.Global, "store_notes must export a global")
+    return index
+  }
+  assert.fail("Missing store_notes export")
+}
+
+function storeNotesInitializer(globals: BinaryReader, index: number): number {
+  assert.ok(index >= 0 && index < globals.integer(), "store_notes must be defined")
+  const referenced = new Set<number>()
+  for (let i = 0; i < index; i++) {
+    const type = globals.byte()
+    if (type === WasmValType.Ref || type === WasmValType.RefNull) globals.signed(I32_LEB_BYTES)
+    globals.byte() // mutability
+    skipConstExpr(globals, STORE_NOTES_EXPORT, referenced)
+  }
+  assert.equal(globals.byte(), WasmValType.I32, "store_notes must be i32")
+  assert.equal(globals.byte(), WasmMutability.Const, "store_notes must be immutable")
+  assert.equal(globals.byte(), WasmOp.I32Const, "store_notes must be an i32 constant")
+  const pointer = globals.signed(I32_LEB_BYTES) >>> 0
+  assert.equal(globals.byte(), WasmOp.End, "Invalid store_notes initializer")
+  return pointer
+}
+
+/** Read the initializer without allocating the guest's memory or running its start function. */
+function storeNotesPointer(bytes: Uint8Array, importedGlobals: number): number {
+  const module = new BinaryReader(bytes)
+  module.slice(WASM_PREAMBLE_BYTES)
+  let globals: BinaryReader | undefined
+  while (module.offset < bytes.length) {
+    const kind = module.byte()
+    const body = module.slice(module.integer())
+    if (kind === WasmSection.Global) globals = new BinaryReader(body)
+    if (kind !== WasmSection.Export) continue
+    assert.ok(globals, "Missing store_notes global")
+    return storeNotesInitializer(globals, storeNotesIndex(new BinaryReader(body)) - importedGlobals)
+  }
+  assert.fail("Missing store_notes export")
 }
 
 /** The stripped program's imported function count and definitions, from the function map, which
@@ -141,7 +223,7 @@ function preparationValidation(preparingRuntime: () => PreparationRuntime) {
       programProfile(finalBytes),
       "Prepared receipt profile differs from the bytes",
     )
-    assertInstrumentation(finalBytes, receipt.profile, operation.storeNotes === true)
+    assertInstrumentation(finalBytes, receipt.profile, storeNotesAddress(operation.storeNotes))
     return receipt
   }
 
@@ -159,19 +241,34 @@ function preparationValidation(preparingRuntime: () => PreparationRuntime) {
   function assertInstrumentation(
     bytes: Uint8Array,
     profile: InterruptRewriteProfile,
-    noted: boolean,
+    storeNotes: number | undefined,
   ): void {
     const { format } = preparingRuntime()
-    const imported = new Set(
-      wasmFunctionImports(bytes, format, WAFFLIFY_MODULE)
-        .filter((entry) => entry.module === format.WasmImportModule.RuntimeProc)
-        .map((entry) => entry.name),
-    )
+    const imported = new Set<string>()
+    let importedGlobals = 0
+    for (const entry of wasmImports(bytes, format, WAFFLIFY_MODULE)) {
+      if (entry.kind === WasmImportKind.Global) importedGlobals++
+      if (
+        entry.kind === WasmImportKind.Function &&
+        entry.module === format.WasmImportModule.RuntimeProc
+      )
+        imported.add(entry.name)
+    }
     assert.ok(
       imported.has(format.WASM_FATAL_IMPORT),
       "Prepared program lacks the interrupt instrumentation imports",
     )
-    assert.equal(imported.has(ATOMIC_IMPORT), noted, "Store notes and atomic import disagree")
+    assert.equal(
+      imported.has(ATOMIC_IMPORT),
+      storeNotes !== undefined,
+      "Store notes and atomic import disagree",
+    )
+    if (storeNotes !== undefined)
+      assert.equal(
+        storeNotesPointer(bytes, importedGlobals),
+        storeNotes + STORE_NOTES_HEADER,
+        "store_notes export differs from the reservation address",
+      )
     const expected = preparedInstrumentationImports(profile)
     for (const name of Object.values(format.WasmWaitImport))
       assert.equal(
@@ -181,7 +278,12 @@ function preparationValidation(preparingRuntime: () => PreparationRuntime) {
       )
   }
 
-  return { programProfile, preparedInstrumentationImports, validateWafflifyProcess }
+  return {
+    programProfile,
+    preparedInstrumentationImports,
+    validateWafflifyProcess,
+    assertInstrumentation,
+  }
 }
 
 /** Validate a published program without loading a compiler or running a preparation step. */
@@ -207,7 +309,7 @@ export function validatePreparation(
       kind: wafflifyProcessOperation,
       validate(operation, bytes) {
         receipt = validateWafflifyProcess(operation, bytes)
-        noted = operation.storeNotes === true
+        noted = operation.storeNotes !== undefined
         return definitionLayout(receipt)
       },
     },
@@ -220,9 +322,14 @@ export function validatePreparation(
 export function preparationContract(
   preparingRuntime: () => PreparationRuntime,
   process: ProcessProgram,
+  { storeNotes }: WafflifyOptions = {},
 ) {
-  const { programProfile, preparedInstrumentationImports, validateWafflifyProcess } =
-    preparationValidation(preparingRuntime)
+  const {
+    programProfile,
+    preparedInstrumentationImports,
+    validateWafflifyProcess,
+    assertInstrumentation,
+  } = preparationValidation(preparingRuntime)
 
   function processProgram(stripped: Uint8Array): {
     readonly bytes: Uint8Array
@@ -232,17 +339,13 @@ export function preparationContract(
     const { bytes, receipt } = process(stripped, profile)
     const module = new WebAssembly.Module(bytes)
     verifyCommandTables(bytes, module)
-    const { format, prepared, rewriter } = preparingRuntime()
-    const noted = WebAssembly.Module.imports(module).some(
-      (entry) => entry.module === format.WasmImportModule.RuntimeProc && entry.name === ATOMIC_IMPORT,
-    )
+    const identity = wafflifyIdentity(preparingRuntime(), { storeNotes })
+    assertInstrumentation(bytes, profile, identity.storeNotes)
     return {
       bytes,
       operation: {
         operation: wafflifyProcessOperation,
-        ...(noted && { storeNotes: true }),
-        revision: prepared.WAFFLIFY_REVISION,
-        interruptRevision: rewriter.INTERRUPT_REWRITER_REVISION,
+        ...identity,
         input: programBytesIdentity(stripped),
         output: programBytesIdentity(bytes),
         receipt,
@@ -253,7 +356,15 @@ export function preparationContract(
   const wafflifyPreparation: ProgramPreparation<WafflifyProcessOperation> = {
     kind: wafflifyProcessOperation,
     prepare: processProgram,
-    validate: (operation, bytes) => definitionLayout(validateWafflifyProcess(operation, bytes)),
+    validate(operation, bytes) {
+      const receipt = validateWafflifyProcess(operation, bytes)
+      assert.equal(
+        operation.storeNotes,
+        storeNotes,
+        "Store note reservation differs from the recipe",
+      )
+      return definitionLayout(receipt)
+    },
     companion: {
       suffix: preparedModuleSuffix,
       render: (base, operation) => preparedReference(base, operation.receipt),
