@@ -100,8 +100,8 @@ test("a reservation only moves to an empty slot, and never from an empty one", (
   const kept = () => [kernel.keptFor(first), kernel.keptFor(second)]
   const moved = kernel.core && spyOn(kernel.core, "passKept")
   try {
-    kernel.passKept(first, second)
-    if (moved) expect(moved).not.toHaveBeenCalled()
+    kernel.changes.passKept(first, second)
+    if (moved) expect(moved).toHaveBeenCalledWith(first, second)
     expect(kept()).toEqual([NONE, NONE])
   } finally {
     moved?.mockRestore()
@@ -110,12 +110,13 @@ test("a reservation only moves to an empty slot, and never from an empty one", (
   const other = kernel.keptFor(second)
   expect(other).not.toBe(NONE)
   // Invalid moves exercise the guard on the host that Workers actually use.
-  kernel.passKept(first, second)
+  kernel.changes.passKept(first, second)
   expect(kept()).toEqual([NONE, other])
+  expect(kernel.sharedHeld()).toBe(1)
   expect(calls.keepMemory(first, needs(), ALL_ROOM)).toBe(true)
   const own = kernel.keptFor(first)
   expect(own).not.toBe(NONE)
-  kernel.passKept(first, second)
+  kernel.changes.passKept(first, second)
   expect(kept()).toEqual([own, other])
   expect(kernel.sharedHeld()).toBe(2)
   calls.giveUpMemory(second)
