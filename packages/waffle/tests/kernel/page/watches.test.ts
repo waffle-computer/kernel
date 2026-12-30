@@ -69,9 +69,10 @@ test("events that were taken reach their watcher, also when something throws aft
   try {
     create("one")
     expect(await thrown.promise).toBe(failure)
+    expect(heard).toEqual(["one"])
     restore()
     create("two")
-    await watches.flush()
+    while (!heard.includes("two")) await Bun.sleep(1)
     expect(heard).toEqual(["one", "two"])
   } finally {
     restore()

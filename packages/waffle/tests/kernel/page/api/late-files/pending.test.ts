@@ -9,6 +9,7 @@ import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { endAll, fill, forever, optionsFor, type Reader, soon, start } from "./reader.ts"
 import { chooseForFile } from "../../../scene.ts"
+import { closePageFile } from "../../close-page-file.ts"
 
 await chooseForFile(afterAll)
 
@@ -221,7 +222,7 @@ test("a handler that is gone by the time its code is there isn't asked", async (
     errno: StoreErrno.IO,
   })
   expect(handler).not.toHaveBeenCalled()
-  expect(pageFiles.close(handle)).toBe(0)
+  closePageFile(pageFiles, handle)
   expect(open()).toBe(before)
 })
 
