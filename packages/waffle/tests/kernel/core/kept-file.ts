@@ -2,8 +2,10 @@
  * Runs calls that take several steps, with a signal between two of these. Its handler puts another file at the descriptor of the call,
  * or cuts another one. Every step has to stay in the file that the call began with. The handler runs when the call is over.
  */
-import { Open, SignalMode } from "../../../kernel/abi/wire.ts"
-import { P, Signal } from "../../../kernel/tables/layout.ts"
+import { Open, Signal, SignalMode, Whence } from "../../../kernel/abi/wire.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { TimedCore } from "./checked.ts"
@@ -12,7 +14,7 @@ import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import { makeFarApart, open, resize, truncate } from "./programs.ts"
-import { secondThread } from "./relatives.ts"
+import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const [LONG, OTHER] = ["/open/long", "/open/other"]
@@ -36,6 +38,18 @@ const moves = {
   pread: (program: Program, fd: number) => program.readAt(fd, 0),
 } as const
 
+/** The same in a program whose stack is put aside while it waits. */
+const promisedMoves = {
+  write: (program: Program, fd: number) => program.promised("fd_write", fd),
+  read: (program: Program, fd: number) => program.promised("fd_read", fd),
+} as const
+type Move = (program: Program, fd: number) => number | undefined | Promise<number>
+interface Moving {
+  readonly isRead: boolean
+  readonly isThreaded: boolean
+  readonly isPromised: boolean
+}
+
 const make = ({ h }: Cold, path: string): number => open(h, path, Open.CREAT)
 const numbersOf = (program: Program): Uint32Array =>
   new Uint32Array(program.bytes.buffer, BUFFER, WORDS)
@@ -44,10 +58,11 @@ const isCounted = (numbers: Uint32Array): boolean => numbers.every((each, i) => 
 /** From now on `handler` runs for each SIGINT that the program takes. The answer tells how often it did. */
 function handles({ h }: Cold, program: Program, handler: () => void): () => number {
   const { by, signals } = h.world
+  const task = program.by ?? h.task
   let ran = 0
-  by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+  by.setSignal(task, Signal.INT, SignalMode.HANDLE)
   program.place.seat.dispatch = () => {
-    if (signals.claimSignal(h.task.slot) !== Signal.INT) return 0
+    if (signals.claimSignal(task.slot) !== Signal.INT) return 0
     ran++
     handler()
     return RAN
@@ -63,7 +78,8 @@ function holds(cold: Cold, path: string, bytes: number, isRight: (all: Uint32Arr
   return program.readAt(fd, 0) === 0 && program.moved === bytes && isRight(numbersOf(program))
 }
 
-function movesOn(f: Findings, name: keyof typeof moves, isThreaded: boolean, size: number): void {
+async function movesOn(f: Findings, move: Move, how: Moving, size: number): Promise<void> {
+  const { isRead, isThreaded, isPromised } = how
   for (const at of WAITS) {
     const what = `wait ${at}, the other file has ${size} bytes`
     const cold = new Cold(f, { pages: FEW_PAGES })
@@ -73,14 +89,15 @@ function movesOn(f: Findings, name: keyof typeof moves, isThreaded: boolean, siz
     cold.gives(`${what}: the other file`, () => resize(h, other, size), 0)
     const fd = cold.try(() => make(cold, LONG))
     if (isThreaded) secondThread(h)
-    const program = new Program(h, Math.ceil((BUFFER + BYTES) / WASM_PAGE))
+    const program = new Program(h, Math.ceil((BUFFER + BYTES) / WASM_PAGE), undefined, isPromised)
     const numbers = numbersOf(program)
     for (let i = 0; i < WORDS; i++) numbers[i] = i
     program.list([BUFFER, BYTES])
     program.onPark = () => cold.serve()
-    const isRead = name === "read" || name === "pread"
     if (isRead) {
-      f.equal(`${what}: the bytes to read`, program.writeAt(fd, 0), 0)
+      const written = isPromised ? await program.promised("fd_write", fd) : program.writeAt(fd, 0)
+      f.equal(`${what}: the bytes to read`, written, 0)
+      h.world.by.seek(h.task, fd, 0, Whence.SET)
       numbers.fill(0)
       cold.near.forget()
     }
@@ -97,7 +114,7 @@ function movesOn(f: Findings, name: keyof typeof moves, isThreaded: boolean, siz
       if (waits === at) signals.kill(h.task.pid, Signal.INT)
       cold.serve()
     }
-    f.equal(`${what}: errno`, moves[name](program, fd), 0)
+    f.equal(`${what}: errno`, await move(program, fd), 0)
     f.equal(`${what}: how many bytes`, program.moved, BYTES)
     f.isTrue(`${what}: it waited only ${waits} times`, waits > at)
     f.equal(`${what}: handlers that ran`, ran(), 1)
@@ -111,6 +128,57 @@ function movesOn(f: Findings, name: keyof typeof moves, isThreaded: boolean, siz
     f.isTrue(`${what}: the other file has changed`, isEmpty)
     f.isWhole(h)
   }
+}
+
+/** What ends a program that waits for a disk which never answers. */
+const ENDS = { "SIGKILL ends it": Signal.KILL, "SIGTERM without a handler ends it": Signal.TERM }
+const THIRD = 3
+/**
+ * A long write whose disk says nothing from the first wait on. A signal with a handler comes at each wait, and `act` runs at the third.
+ * The process isn't number 1, which a signal can't end.
+ */
+function waitsForNothing(f: Findings, act: (cold: Cold, writer: Task) => void) {
+  const cold = new Cold(f, { pages: FEW_PAGES })
+  const { h } = cold
+  const fd = cold.try(() => make(cold, LONG))
+  const program = new Program(h, Math.ceil((BUFFER + BYTES) / WASM_PAGE))
+  const writer = childOf(h, h.task)
+  program.by = writer
+  program.list([BUFFER, BYTES])
+  const ran = handles(cold, program, () => {})
+  let waits = 0
+  program.onPark = () => {
+    waits++
+    if (waits > THIRD) throw new Error("it waits on")
+    if (waits === THIRD) act(cold, writer)
+    else h.world.signals.kill(writer.pid, Signal.INT)
+  }
+  return { cold, program, fd, ran, writer, waits: () => waits }
+}
+function endsThere(f: Findings, signal: Signal): void {
+  const { cold, program, fd, ran, writer, waits } = waitsForNothing(f, ({ h }, { pid }) =>
+    h.world.signals.kill(pid, signal),
+  )
+  let end: unknown
+  try {
+    program.write(fd)
+  } catch (error) {
+    end = error
+  }
+  f.isTrue(`the program goes on: ${String(end)}`, end === LEAVE)
+  f.equal("waits", waits(), THIRD)
+  f.equal("handlers that ran", ran(), 0)
+  f.equal("what ends it", cold.h.world.kernel.proc(writer.slot, P.Kill), signal)
+}
+/** The page finds out that the Worker of the disk is gone, and wakes whoever waits for that. */
+function losesTheDisk(f: Findings): void {
+  const { cold, program, fd, ran, writer, waits } = waitsForNothing(f, (cold) => cold.lose())
+  const errno = program.write(fd)
+  const { moved = 0 } = program
+  f.isTrue(`errno ${errno} and ${moved} bytes`, errno === Errno.IO || (moved > 0 && moved < BYTES))
+  f.equal("waits", waits(), THIRD)
+  f.equal("handlers that ran", ran(), 1)
+  f.equal("a file that it keeps", cold.h.world.kernel.proc(writer.slot, P.Uses), 0)
 }
 
 /** What each cut leaves of the file. */
@@ -129,8 +197,7 @@ type Files = { readonly cold: Cold; readonly fd: number; readonly other: number 
 const meanwhile: Readonly<Record<string, (files: Files) => boolean>> = {
   "dup2 of another file": ({ cold: { h }, fd, other }) =>
     h.world.by.dup(h.task, other, fd, true, false) === fd,
-  "truncate of another file": ({ cold }) =>
-    cold.try((h) => truncate(h, OTHER, OTHERS_LEFT)) === 0,
+  "truncate of another file": ({ cold }) => cold.try((h) => truncate(h, OTHER, OTHERS_LEFT)) === 0,
   "ftruncate of another file": ({ cold, other }) =>
     cold.try((h) => resize(h, other, OTHERS_LEFT)) === 0,
 }
@@ -189,22 +256,41 @@ function cutsOn(f: Findings, name: keyof typeof cuts, isThreaded: boolean): void
   }
 }
 
-const cases: Cases = Object.fromEntries(
-  ([false, true] as const).flatMap((isThreaded) => {
-    const who = isThreaded ? "one of two threads" : "a program"
-    const moving = (Object.keys(moves) as (keyof typeof moves)[]).flatMap((name) =>
-      OTHER_BYTES.map((size) => [
-        `a long ${name} of ${who} stays in its file, and the other has ${size} bytes`,
-        (f: Findings) => movesOn(f, name, isThreaded, size),
-      ]),
-    )
-    const cutting = (Object.keys(cuts) as (keyof typeof cuts)[]).map((name) => [
-      `a long ${name} of ${who} stays in its file`,
-      (f: Findings) => cutsOn(f, name, isThreaded),
-    ])
-    return moving.concat(cutting)
-  }),
+const moving = ([false, true] as const).flatMap((isPromised) =>
+  Object.entries<Move>(isPromised ? promisedMoves : moves).flatMap(([name, move]) =>
+    ([false, true] as const).flatMap((isThreaded) =>
+      OTHER_BYTES.map((size) => {
+        const who = isThreaded ? "one of two threads" : "a program"
+        const where = isPromised ? " whose stack is put aside" : ""
+        const how = { isRead: name.includes("read"), isThreaded, isPromised }
+        return [
+          `a long ${name} of ${who}${where} stays in its file, and the other has ${size} bytes`,
+          (f: Findings) => movesOn(f, move, how, size),
+        ] as const
+      }),
+    ),
+  ),
 )
+const cutting = (Object.keys(cuts) as (keyof typeof cuts)[]).flatMap((name) =>
+  ([false, true] as const).map(
+    (isThreaded) =>
+      [
+        `a long ${name} of ${isThreaded ? "one of two threads" : "a program"} stays in its file`,
+        (f: Findings) => cutsOn(f, name, isThreaded),
+      ] as const,
+  ),
+)
+const cases: Cases = {
+  ...Object.fromEntries(moving),
+  ...Object.fromEntries(cutting),
+  ...Object.fromEntries(
+    Object.entries(ENDS).map(([what, signal]) => [
+      `a long write waits for a disk that never answers, and ${what}`,
+      (f: Findings) => endsThere(f, signal),
+    ]),
+  ),
+  "a long write waits for a disk that is lost, and its handler runs": losesTheDisk,
+}
 
 const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
