@@ -89,9 +89,11 @@ inRust("a refused group signal cannot go to the other host", () => {
 })
 
 test("a saved wait restores the original mask and keeps thread signals separate", () => {
-  const { kernel, seat, by, signals } = makeWorld()
+  const { kernel, seat, by, signals, programs } = makeWorld()
   const { slot } = seat.proc
   const thread = kernel.proc(slot, P.Thread)
+  const other = programs.spawnThread(slot, 7, 24)
+  expect(other).not.toBe(thread)
   const held = 1 << Signal.INT
   by.setSignal(seat.proc, Signal.INT, SignalMode.HANDLE)
   signals.changeMask(slot, MaskChange.Set, held)
@@ -103,9 +105,18 @@ test("a saved wait restores the original mask and keeps thread signals separate"
   signals.setSuspended(slot, true, held)
   signals.endSuspend(slot)
   expect(kernel.proc(slot, P.Blocked)).toBe(held)
-  signals.tell(slot, thread, Signal.INT)
+  signals.tell(kernel.threadOf(slot, other), thread, Signal.INT)
   expect(signals.takeClaim(slot)).toBeUndefined()
   signals.changeMask(slot, MaskChange.Unblock, held)
   expect(signals.takeClaim(slot)).toEqual({ signal: Signal.INT, isFromThread: true })
   expect(signals.takeClaim(slot)).toBeUndefined()
+})
+
+// Rust uses the target of the send even if the recipient is the only thread left.
+inRust("a signal to the only thread keeps its thread origin", () => {
+  const { kernel, seat, by, signals } = makeWorld()
+  const { slot } = seat.proc
+  by.setSignal(seat.proc, Signal.INT, SignalMode.HANDLE)
+  signals.tell(slot, kernel.proc(slot, P.Thread), Signal.INT)
+  expect(signals.takeClaim(slot)).toEqual({ signal: Signal.INT, isFromThread: true })
 })

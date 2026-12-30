@@ -4,7 +4,7 @@ import { Clock, ENXIO, FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
-import { openedProgram } from "../program-files.ts"
+import { expectProgramClosed, openedProgram } from "../program-files.ts"
 import { programsFor, Starting } from "../../../kernel/worker/starting.ts"
 import {
   type OpenPrograms,
@@ -148,6 +148,7 @@ export const fileCases: Cases = {
     const now = next.now(theirs.slot, reused.handle)
     f.equal("the other Worker's file", typeof now === "number" ? now : now.key, reused.key)
     if (typeof now !== "number") next.close(theirs.slot, reused.handle, again)
+    expectProgramClosed(other.calls, reused.handle)
     f.isWhole(h)
   },
   "an unsupported device has no driver to open"(f) {

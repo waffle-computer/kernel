@@ -6,7 +6,7 @@
 // First, because it takes the place of the browser's clock.
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import "./still-clock.ts"
-import { openedProgram } from "../program-files.ts"
+import { expectProgramClosed, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { setProcessWord, endProcess, forkProcess } from "../processes.ts"
@@ -805,6 +805,7 @@ const cases: Cases = {
     const kept = kernel.fileWord(kernel.proc(h.task.slot, P.Uses) - 1, F.Target)
     n.isOf("the one that is kept", kept, SECOND_NAME)
     programs.close(h.task.slot, found.handle, by)
+    expectProgramClosed(calls, found.handle)
     n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
     n.isOf("after a rename", kept, "/open/moved")
     h.world.programs.releaseFiles(h.task.slot)

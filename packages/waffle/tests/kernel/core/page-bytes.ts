@@ -2,7 +2,7 @@
  * Files whose contents are elsewhere: a program of the system image, or what the page brings when somebody wants it. The test is the
  * page and has the image. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-bytes.ts [CASE...]`.
  */
-import { openedProgram } from "../program-files.ts"
+import { expectProgramClosed, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { FdFlag, Open, Whence, SignalMode } from "../../../kernel/abi/wire.ts"
@@ -560,6 +560,7 @@ const cases: Record<string, Case> = {
       0,
     )
     files.close(task.slot, tool.handle, first)
+    expectProgramClosed(world.calls, tool.handle)
 
     const own = files.open(task, PATH, new Unfinished(task.slot))
     // Nobody may execute what the page has promised here.
@@ -581,6 +582,7 @@ const cases: Record<string, Case> = {
       new Uint8Array(CONTENTS.length).fill(OF_PAGE),
     )
     files.close(task.slot, late.handle, by)
+    expectProgramClosed(world.calls, late.handle)
     page.state = 0
     page.hasAsked(f, "")
   },
