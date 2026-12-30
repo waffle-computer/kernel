@@ -22,7 +22,7 @@ import {
 import { Outside } from "../../../../../kernel/sockets/outside.ts"
 import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
-import { socketsAtWork } from "../../sockets.ts"
+import { socketsAtWork, socketsInUse } from "../../sockets.ts"
 import { fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, processes, start, textOf } from "../rooted/product.ts"
 import { Program, type Stream } from "./program.ts"
@@ -403,10 +403,13 @@ test("the end of the runtime ends every listener, also one that is on its way", 
   })
   await Promise.all([runtime.dispose(), late.catch(() => {})])
   expect(left).toEqual([undefined, undefined, "Error: Runtime is disposed"])
-  // The program is over too, so nobody can read any more that its connection has ended.
-  expect(socketsAtWork(all.beside.world.kernel)).toBe(0)
+  const { kernel } = all.beside.world
+  // The program is told to end too, so it reads nothing any more. This thread plays it, and until it leaves it has its socket.
+  expect(socketsAtWork(kernel)).toBe(0)
   // With the core in Rust, the one of the page that asks for files is left.
   expect(processes(all)).toBe(all.core ? 1 : 0)
+  program.end()
+  expect(socketsInUse(kernel)).toBe(0)
   expect(await runtime.network().catch(String)).toBe("Error: Runtime is disposed")
 })
 test("the runtime ends also when a Worker keeps the kernel's lock for good", async () => {

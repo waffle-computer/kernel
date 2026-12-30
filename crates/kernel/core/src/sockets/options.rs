@@ -89,24 +89,24 @@ pub extern "C" fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer 
     })
     .into()
 }
-
-/// TCP records a process for the gateway, but only Unix sockets have peer credentials.
+/// The process, the user and the group. As on Linux only Unix sockets have them, and only once they listen or are connected.
+/// TCP notes the process too, for the gateway.
 #[inline(always)]
 fn peer_credentials(row: &Socket, to: &Bytes) -> Length {
-    const NO_PEER: Pid = Pid(0);
-    const UNKNOWN_ID: u32 = u32::MAX;
+    const NOBODY: Pid = Pid(0);
+    const UNKNOWN: u32 = u32::MAX;
     let pid = row.peer_pid().get();
-    let (pid, uid, gid) = if row.domain().is(Domain::Unix) && pid != NO_PEER {
-        (pid, Uid::PROGRAMS.0 as u32, Gid::PROGRAMS.0 as u32)
+    let (pid, uid, gid) = if row.domain().is(Domain::Unix) && pid != NOBODY {
+        let (Uid(uid), Gid(gid)) = (row.peer_user().get(), row.peer_group().get());
+        (pid, uid as u32, gid as u32)
     } else {
-        (NO_PEER, UNKNOWN_ID, UNKNOWN_ID)
+        (NOBODY, UNKNOWN, UNKNOWN)
     };
     to.put_word(0, pid.0 as u32);
     to.put_word(WORD, uid);
     to.put_word(2 * WORD, gid);
     Length(3 * WORD)
 }
-
 #[inline(always)]
 fn value_of(me: Locked, row: &Socket, option: SocketOption) -> Option<i32> {
     let is_stream = row.kind().is(SocketType::Stream);

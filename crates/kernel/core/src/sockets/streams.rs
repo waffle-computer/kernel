@@ -3,14 +3,15 @@
 use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::held::{Step, hold, keep, opened};
 use crate::pipes::{PIPE_BUF, ask_for_room, fits, held, parts, put_in, take_out};
-use crate::sockets::{socket_of, told, wait};
+use crate::sockets::{passing, peers, socket_of, told, wait};
 use crate::waits::wake_waiters;
-use abi::layout::{Domain, Errno, FileKind, SocketState, SocketType};
+use abi::layout::{Domain, Errno, FileKind, SocketState, SocketType, moved, step};
 use abi::{Refusal, Reply, Stop};
 use ground::ids::{FileId, PipeId};
 use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
+use ground::tables::passing::PassedId;
 use ground::tables::sockets::{Shut, Socket};
 
 /// Up to `bytes` onto the stage. What has come is there to be read, whatever happened afterwards. A call that only looks begins
@@ -45,13 +46,16 @@ fn read_within(
     let pipe = socket.incoming().get();
     if let Some(pipe) = pipe {
         let there = held(pipe.row());
-        if step.is_peek() && there > 0 {
-            keep(locked, me, file, step);
-            return Ok(look_at(locked, pipe, there, bytes, from));
-        }
         if there > 0 {
             keep(locked, me, file, step);
-            return Ok(take_out(locked, me, pipe, there, bytes, step));
+            return Ok(match socket.first_passed().get() {
+                Some(first) => {
+                    let caller = me.number();
+                    take_files(locked, caller, socket, pipe, first, (bytes, from), step)
+                }
+                None if step.is_peek() => look_at(locked, pipe, there, bytes, from),
+                None => take_out(locked, me, pipe, there, bytes, step),
+            });
         }
     }
     // The call ends with what it has, and the next one hears of an error.
@@ -84,6 +88,37 @@ fn read_within(
     Err(wait(locked, me, file, step, list, socket.receive_limit()))
 }
 
+/// Bytes of a socket with files in its queue, `bytes` at most and `from` bytes on when it only looks. They end with those of the first
+/// message that has files, and the files come with them. Nothing is lent here: the bytes leave the pipe in the change that hands over
+/// the files.
+#[inline(never)]
+fn take_files(
+    me: Locked,
+    caller: u32,
+    socket: &Socket,
+    pipe: PipeId,
+    first: PassedId,
+    (bytes, from): (u32, u32),
+    step: Step,
+) -> u32 {
+    let there = held(pipe.row());
+    let tail = pipe.row().tail().get();
+    if step.is_peek() {
+        let count = look_at(me, pipe, there, bytes, from);
+        // Nothing when somebody else has read since the step before.
+        let wanted = if count < STAGE_BYTES {
+            count
+        } else {
+            bytes.min(there - from)
+        };
+        let at = tail.wrapping_add(from);
+        return passing::receive(me, caller, socket, first, at, wanted, step);
+    }
+    let came = passing::receive(me, caller, socket, first, tail, there.min(bytes), step);
+    let bytes = came & !(moved::END_MESSAGE | moved::NEEDS_MORE);
+    take_out(me, Caller::of(caller), pipe, there, bytes, step);
+    came
+}
 /// As `take_out`, and all of it stays in the pipe. Of a call with several steps, a later one brings nothing when somebody else has
 /// read meanwhile.
 #[inline(always)]
@@ -215,6 +250,10 @@ fn write_within(locked: Locked, me: Caller, fd: i32, bytes: u32, step: Step) -> 
         return Ok(count);
     }
     if let Some(count) = put_in(locked, pipe, staged, step.is_whole()) {
+        let files = step.0 >> step::FILES_SHIFT;
+        if files != 0 && count != 0 && is_unix {
+            passing::attach(locked, me.number(), socket, pipe, count, files)?;
+        }
         keep(locked, me, file, step);
         return Ok(count);
     }
@@ -251,7 +290,7 @@ pub fn way_out(socket: &Socket) -> Option<PipeId> {
 /// TCP only resets on new data after both directions have shut. SHUT_RD alone still accepts it.
 #[inline(always)]
 fn shut_peer(socket: &Socket) -> Option<&'static Socket> {
-    let peer = socket.peer().get()?.row();
+    let peer = peers::live(socket)?;
     (peer.shut().is(Shut::BOTH) && !socket.domain().is(Domain::Unix)).then_some(peer)
 }
 /// Why no more goes out. A call that has sent a part ends with that, so nobody is told the number of a later step. But `EPIPE` would

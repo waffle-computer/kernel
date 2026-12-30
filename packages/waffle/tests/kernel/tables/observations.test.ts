@@ -73,6 +73,13 @@ test("two listeners on one port stay distinct, and only a listener with a port i
   set(4, Socket.State, SocketState.FREE)
   set(4, Socket.Peer, 1)
   expect(counts()).toEqual([5, 3])
+  // The other end is there, and then it has closed and only its name is left.
+  set(5, Socket.State, SocketState.CONNECTED)
+  set(5, Socket.Peer, 7)
+  set(6, Socket.State, SocketState.CONNECTED)
+  expect(counts()).toEqual([7, 4])
+  set(6, Socket.State, SocketState.GONE)
+  expect(counts()).toEqual([7, 3])
   expect(listenersOf(tables)).toEqual([
     { port: 80, number: 21 },
     { port: 80, number: 19 },

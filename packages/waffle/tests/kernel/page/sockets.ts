@@ -116,10 +116,13 @@ function inUse(kernel: Pick<Kernel, "words">): readonly number[] {
   return all.filter((at) => socketField(kernel, at, Socket.State) !== SocketState.FREE)
 }
 export const socketsInUse = (kernel: Pick<Kernel, "words">): number => inUse(kernel).length
-/** How many of them wait for connections, or have another end. */
+/** How many of them wait for connections, or have another end that is still open. One that has closed keeps its row while it is named. */
 export function socketsAtWork(kernel: Pick<Kernel, "words">): number {
-  const isAtWork = (at: number): boolean =>
-    socketField(kernel, at, Socket.State) === SocketState.LISTENING ||
-    socketField(kernel, at, Socket.Peer) !== 0
+  const stateOf = (at: number): number => socketField(kernel, at, Socket.State)
+  const isAtWork = (at: number): boolean => {
+    if (stateOf(at) === SocketState.LISTENING) return true
+    const peer = socketField(kernel, at, Socket.Peer)
+    return peer !== 0 && stateOf(peer - 1) !== SocketState.GONE
+  }
   return inUse(kernel).filter(isAtWork).length
 }

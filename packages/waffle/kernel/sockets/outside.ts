@@ -531,7 +531,10 @@ export class Outside {
   async wayOfPeer(connection: Connection): Promise<NetworkEgress | undefined> {
     return this.ways.get((await this.factsOf(connection)).gateway)?.way
   }
-  /** Who has connected. Of the process the kernel remembers only the number, so of one that has ended already nobody knows the user. */
+  /**
+   * Who has connected. With the core in Rust these are the user and the group from the `connect`, also when that process has ended. The
+   * core in TypeScript remembers only the number of the process, and looks for the rest now. When nobody is known, both are 65534.
+   */
   async peerOf(connection: Connection): Promise<Peer> {
     const { pid, uid, gid, image } = await this.factsOf(connection)
     return { pid, uid, gid, image }
