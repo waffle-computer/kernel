@@ -4,7 +4,7 @@
 use crate::abi::stored::Stored;
 use crate::abi::times::Moment;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicI32, Ordering::SeqCst};
+use core::sync::atomic::{AtomicI32, AtomicI64, Ordering::SeqCst};
 
 /// One word, or two for a time or a size.
 ///
@@ -91,6 +91,21 @@ impl<T: Stored<Bits = i32>> Word<T> {
         self.atomic()
             .compare_exchange(T::bits(from), T::bits(to), SeqCst, SeqCst)
             .is_ok()
+    }
+}
+impl Word<u64> {
+    /// Publication counters can also be read outside the part's lock.
+    #[inline(always)]
+    pub fn load_long(&self) -> u64 {
+        // SAFETY: the cell is an aligned i64 and lives for the borrow.
+        unsafe { AtomicI64::from_ptr(self.0.get()) }.load(SeqCst) as u64
+    }
+}
+impl WithoutLock<'_, u64> {
+    #[inline(always)]
+    pub fn store_long(self, value: u64) {
+        // SAFETY: as in load_long. The cell permits shared mutation.
+        unsafe { AtomicI64::from_ptr(self.0.0.get()) }.store(value as i64, SeqCst);
     }
 }
 impl Word<u32> {

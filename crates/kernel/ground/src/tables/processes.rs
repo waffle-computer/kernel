@@ -14,7 +14,8 @@ use crate::abi::times::{Milliseconds, Moment};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    AppId, BlockId, Fd, FileId, InodeId, MemoryId, Owner, ProgramId, Slot, TerminalId, WorkerId,
+    AppId, BlockId, Fd, FileId, InodeId, MemoryId, MemoryMapId, MemoryObjectId, Owner, ProgramId,
+    Slot, TerminalId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::word::{Named, OneMore, OrMinusOne, OrNever, OrZero, Word};
@@ -110,6 +111,7 @@ row! {
         /// Whether it waits for a word of its memory, for which, and in which turn it came.
         futex: Word<Futex> = FUTEX;
         futex_at: Word<u32> = FUTEX_AT;
+        futex_in: Word<OrZero<MemoryObjectId>> = FUTEX_IN;
         futex_turn: Word<u32> = FUTEX_TURN;
         /// How many threads of the process do that, and how many turns there were.
         waiters: Word<u32> = WAITERS;
@@ -570,6 +572,12 @@ row! {
         /// How many pages the memory itself has, or 0 until a Worker has made it, and how many count for it.
         size: Word<u32> = SIZE;
         counts: Word<u32> = COUNTS;
+        turn: Word<u32> = TURN;
+        in_turn: Word<u32> = IN;
+        in_next: Word<u32> = IN_NEXT;
+        torn: Word<bool> = TORN;
+        notes: Word<u32> = NOTES;
+        maps: Word<OrZero<MemoryMapId>> = MAPS;
     }
 }
 pub type Workers = [Word<u32>; (kernel::MAX_WORKERS as u32 / u32::BITS) as usize];
