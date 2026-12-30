@@ -89,6 +89,10 @@ fn ask(
     if !file.row().kind().is(FileKind::Regular) {
         return Err(changed(locked.quiet(), file.row()));
     }
+    // `O_PATH` opens a link, a FIFO or a socket as this kind too, and those have no bytes.
+    if file.row().flags().get().is_path_only() {
+        return Err(Errno::EBADF.into());
+    }
     let reader = Reader::with_bytes(locked.quiet(), file);
     let row = me.slot.load();
     let state = row.state().load();

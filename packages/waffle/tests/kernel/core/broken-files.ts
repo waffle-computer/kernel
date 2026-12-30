@@ -1,7 +1,8 @@
 /** One word missing or wrong in a live file. A closed descriptor still answers EBADF. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
-import { F, FileKind } from "../../../kernel/tables/layout.ts"
+import { F, FileKind, WORD_BYTES } from "../../../kernel/tables/layout.ts"
+import { bucketOf, hashOf } from "../../../kernel/tables/name-hash.ts"
 import { COMPUTED, DentryField as D, InodeField as I } from "../../../kernel/tables/store.ts"
 import { Ioctl } from "../../../kernel/tables/termios.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
@@ -23,8 +24,16 @@ const FILE = "/open/a"
 const DIRECTORY = "/open"
 // The first gap in the numbers of /proc.
 const UNKNOWN_PROC = COMPUTED + 26
+/** Room for any number below 2⁵³, in whole words. */
+const LONGEST_NUMBER = 16
 const { EntryWithoutChild, InvalidOpenFileKind, FileWithoutHandle, HandleWithoutNode } = PLACES
 
+/** Of the name that is this number. */
+function hashOfNumber(number: number): number {
+  const name = Buffer.alloc(LONGEST_NUMBER)
+  const length = name.write(String(number))
+  return hashOf(new Int32Array(name.buffer, name.byteOffset, LONGEST_NUMBER / WORD_BYTES), length)
+}
 type Call = (h: Hand, fd: number, program: Program) => unknown
 function withBytes(p: Program): Program {
   p.list([BUFFER, 100])
@@ -78,6 +87,18 @@ const cases: Cases = {
     const directory = fileRow(h, DIRECTORY)
     store[at.inode + directory * I.WORDS + I.PARENT] = 0
     stopped(f, h, PLACES.DirectoryWithoutParent, directory, () => h.stat("/open/.."))
+  },
+  "the names in one bucket lead in a circle"(f) {
+    const h = new Hand(false)
+    const { at, store } = h.world
+    const directory = fileRow(h, DIRECTORY)
+    const names = new FileRows({ memory: h.world.kernel.memory, at, w: store })
+    const entry = names.entryIn(directory, "a")
+    store[entry + D.BUCKET_NEXT] = (entry - at.dentry) / D.WORDS
+    const bucket = bucketOf(at, store[entry + D.HASH]!, directory)
+    let other = 0
+    while (bucketOf(at, hashOfNumber(other), directory) !== bucket) other++
+    stopped(f, h, PLACES.TornPath, 0, () => h.stat(`${DIRECTORY}/${other}`))
   },
   "a file that needs contents has no source"(f) {
     const h = new Hand(false)

@@ -36,13 +36,14 @@ const MOST_WAITS = 5
 const OWNER = 0
 
 type Call = (p: Program, fd: number) => number | undefined
-const CALLS: Readonly<Record<string, Call>> = {
+/** Any number of them leave the file as long as it is. */
+const SAME_SIZE: Readonly<Record<string, Call>> = {
   read: (p, fd) => p.read(fd),
   pread: (p, fd) => p.readAt(fd, 0),
   write: (p, fd) => p.write(fd),
   pwrite: (p, fd) => p.writeAt(fd, 0),
-  ftruncate: (p, fd) => p.resize(fd, LONGER),
 }
+const CALLS = { ...SAME_SIZE, ftruncate: (p: Program, fd: number) => p.resize(fd, LONGER) }
 /** What the other thread puts at the descriptor. */
 const OTHERS: Readonly<Record<string, (h: Hand) => number>> = {
   "the same file again": (h) => h.open(FILE, { write: true }),
@@ -73,6 +74,7 @@ class Scene {
     const { h } = this
     const { root, by } = h.world
     makeFifo(h.world)
+    h.addProc()
     root.put(FILE, new Uint8Array(SIZE).fill(OLD), 0o666)
     root.symlink(FILE, LINK)
     root.device(ZERO, Device.ZERO)
@@ -139,7 +141,6 @@ function swapAtEachStep(f: Findings, name: string, call: Call, what: string): vo
     if (isSwapped) seen.set(answer, (seen.get(answer) ?? 0) + 1)
   })
   f.isWhole(h)
-  if (!answering.isStepped) return
   for (const answer of right)
     f.isTrue(`${steps}, and with ${what} none of them: ${answer}`, seen.has(answer))
 }
@@ -219,12 +220,12 @@ async function main(): Promise<never> {
   stopClock()
   await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
   const cases: Record<string, Cases[string]> = {}
-  for (const [name, call] of Object.entries(CALLS)) {
+  for (const [name, call] of Object.entries(answering.isStepped ? CALLS : {}))
     cases[`${name}, stopped at every step`] = (f) => {
       for (const what of Object.keys(OTHERS)) swapAtEachStep(f, name, call, what)
     }
+  for (const [name, call] of Object.entries(SAME_SIZE))
     cases[`${name} beside a thread`] = (f) => besideThread(f, call)
-  }
   return runCases(cases, () => false)
 }
 if (Bun.isMainThread) await main()
