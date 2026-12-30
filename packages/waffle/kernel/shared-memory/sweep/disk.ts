@@ -7,6 +7,11 @@ import { PartRuns, type PartWait, pause, Run, type Steps } from "./steps.ts"
 
 /** A part that could not be saved is tried again after this long, unless a program asks for a save before. */
 const RETRY_MS = 5000
+/**
+ * Where a program or the last save of the page waits for it, that would be too long: a page has 10 s for all, and one that is left far
+ * less. But a save that waits for another part looks every 10 ms, and so often nobody may ask a full disk.
+ */
+const ASKED_RETRY_MS = 250
 
 /** What a save has brought to the files' pages. */
 export interface Saved {
@@ -51,7 +56,8 @@ class Save {
 export class DiskSweep {
   private readonly rows: PartRows
   private readonly keeper: PartKeeper<unknown>
-  private readonly retryAt = new Map<number, number>()
+  /** When a part could not be saved the last time. */
+  private readonly failedAt = new Map<number, number>()
   private mayWrite = true
   /** One that isn't through goes on with the next call. From the start again, one of a file larger than the cache would never end. */
   private saving: Save | undefined
@@ -108,14 +114,17 @@ export class DiskSweep {
    * next call goes on with it, and answers with the `want` that it began with.
    */
   async save(want: number, limitMs = Infinity): Promise<Saved | undefined> {
-    const save = this.takeSave(want)
+    const save = this.takeSave(want, RETRY_MS)
     await save.runs.within(limitMs, () => save.isThrough)
     return this.keep(save)
   }
 
-  /** The same where the loop may neither wait nor let the file grow. What finds no room goes on after the disk's save. */
+  /**
+   * The same where the loop may neither wait nor let the file grow. What finds no room goes on after the disk's save. It is only for a
+   * sync and for the last save, so what has failed gets its next try soon.
+   */
   saveNow(want: number): Saved | undefined {
-    const save = this.takeSave(want)
+    const save = this.takeSave(want, ASKED_RETRY_MS)
     this.mayWrite = false
     try {
       save.runs.go()
@@ -141,12 +150,13 @@ export class DiskSweep {
 
   /**
    * A part can be held for good, by a Worker that has ended. So a save that waits for one also takes what others got since it began,
-   * but it is through without that. Steps that have thrown are over, so nobody may find them again.
+   * and after `retryMs` what has failed since then, but it is through without that. Steps that have thrown are over, so nobody may
+   * find them again.
    */
-  private takeSave(want: number): Save {
+  private takeSave(want: number, retryMs: number): Save {
     const save = this.saving ?? this.begin(want)
     this.saving = undefined
-    save.runs.add(this.rows.unsaved().filter((part) => this.isInTurn(part)))
+    save.runs.add(this.rows.unsaved().filter((part) => this.isInTurn(part, retryMs)))
     return save
   }
   private begin(want: number): Save {
@@ -172,13 +182,13 @@ export class DiskSweep {
   }
 
   /** Whether it is time for its next try. */
-  private isInTurn(part: number): boolean {
-    return (this.retryAt.get(part) ?? 0) <= performance.now()
+  private isInTurn(part: number, retryMs = RETRY_MS): boolean {
+    return performance.now() - (this.failedAt.get(part) ?? -Infinity) >= retryMs
   }
 
   private note(part: number, errno: number): void {
-    if (errno === Answer.DONE) return void this.retryAt.delete(part)
+    if (errno === Answer.DONE) return void this.failedAt.delete(part)
     if (this.isInTurn(part)) this.failed(new Error(`could not save mapped part ${part} (${errno})`))
-    this.retryAt.set(part, performance.now() + RETRY_MS)
+    this.failedAt.set(part, performance.now())
   }
 }
