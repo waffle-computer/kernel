@@ -1,6 +1,6 @@
 /** A program with threads that forks, with real shared memories and no program in them. Somebody else may want all that there is. */
-import type { Kernel } from "../../../kernel/core.ts"
-import { MAX_MEMORIES, MemoryState, NONE } from "../../../kernel/tables/layout.ts"
+import type { WorkerKernel as Kernel } from "../../../kernel/worker/task/binding.ts"
+import { G, M, MAX_MEMORIES, MEMORY_BASE, MemoryState, NONE } from "../../../kernel/tables/layout.ts"
 import type { MemoryRoom } from "../../../kernel/tables/process.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { Instances } from "../../../kernel/worker/instances/instances.ts"
@@ -19,6 +19,7 @@ export const LARGE = { pages: USUAL + 1, most: USUAL + 50 }
 /** What one memory of the usual size takes of the page's limit. */
 export const ONE = reservedFor(USUAL)
 const SPARE = reservedFor(0)
+const WORD_BITS = 32
 /** More than anybody asks for. */
 const PLENTY = 2 ** 30
 
@@ -75,11 +76,12 @@ class Greedy {
     for (let pages = PLENTY; pages >= 1; pages /= 2) take(pages)
   }
 }
-/** The same kernel, and `between` runs before and after each call of it. */
-function withBetween(kernel: Kernel, between: () => void): Kernel {
-  return new Proxy(kernel, {
+/** The same host, and `between` runs before and after each call of it, and of what makes its changes. */
+function withBetween<T extends object>(host: T, between: () => void): T {
+  return new Proxy(host, {
     get(target, name) {
       const value: unknown = Reflect.get(target, name)
+      if (name === "changes") return withBetween(value as object, between)
       if (typeof value !== "function") return value
       return (...given: unknown[]): unknown => {
         between()
@@ -89,6 +91,20 @@ function withBetween(kernel: Kernel, between: () => void): Kernel {
       }
     },
   })
+}
+
+/** All shared memories may become so large together. Throws when the host has not taken that in. */
+export function limitMemories({ changes, words }: Kernel, pages: number): void {
+  changes.limitMemories(pages)
+  const allowed = Atomics.load(words, G.MemoryLimit) - 1
+  if (allowed !== pages) throw new Error(`expected a limit of ${pages} pages, got ${allowed}`)
+}
+/** The Worker has received this memory, and the table says so. */
+export function learnMemory({ changes, words, worker }: Kernel, memory: number): void {
+  changes.learnMemory(memory)
+  const known = Atomics.load(words, MEMORY_BASE + memory * M.WORDS + M.Known + (worker >>> 5))
+  if ((known & (1 << (worker % WORD_BITS))) === 0)
+    throw new Error(`Worker ${worker} does not know memory ${memory}`)
 }
 
 /** So many pages of the page's limit are in use. */
@@ -123,7 +139,7 @@ export function begin(given: Given = {}) {
   const number = made(parent, has)
   /** Another program leaves a memory that everybody knows. */
   const leaves = (pages: number): void => {
-    beside.learnMemory(made(other, pages))
+    learnMemory(beside, made(other, pages))
     memoryCalls(kernel).releaseMemory(other.slot)
   }
   if (left !== undefined) leaves(left)
@@ -131,7 +147,7 @@ export function begin(given: Given = {}) {
     const free = MAX_MEMORIES - (left === undefined ? 1 : 2)
     for (const { slot } of others.splice(given.rows - free)) giveMemory(kernel, slot, 1)
   }
-  if (given.room !== undefined) kernel.limitMemories(usedOf(kernel) + given.room)
+  if (given.room !== undefined) limitMemories(kernel, usedOf(kernel) + given.room)
   const first = isLarge ? LARGE : { pages: 1 }
   const program = { name: "threads", shared: true, first, tables: TABLES } as Program
   const place = { guest: { all: { length: has * PAGE } } }

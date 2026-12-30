@@ -568,6 +568,7 @@ async function mostOf(script: string): Promise<number> {
     return has
   }
   await sh(host, script)
+  expect(most).toBeGreaterThan(LARGE_PAGES)
   return most
 }
 /** Starts with too little for a second shell of that size, though there is enough to save the first one. */

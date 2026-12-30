@@ -17,6 +17,7 @@ import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
 import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
+import { learnMemory } from "./fork-scene.ts"
 import { SECOND, scene, send, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
@@ -179,7 +180,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   const { kernel: other, jobs, programs } = await besideHost(host, 1)
   jobs.begin()
   jobs.addModule(PROGRAM, Job.Thread)
-  other.learnMemory(kernel.memoryOf(p.slot))
+  learnMemory(other, kernel.memoryOf(p.slot))
   expect(new ProgramStarts(kernel).spawnThread(p.slot, PROGRAM, 0)).toBeGreaterThan(0)
   const thread = jobs.nextJob()
   expect(thread).toBeGreaterThanOrEqual(0)
