@@ -43,6 +43,7 @@ import {
   somebodyLocks,
   thread,
 } from "./case.ts"
+import { completed } from "../host-reply.ts"
 import type { Program } from "./program.ts"
 import {
   ALL_ROOM,
@@ -581,10 +582,8 @@ function limits({ kernel }: Program, pages: number): void {
   if (limit !== pages) throw new Error(`all memories may have ${limit} pages, not ${pages}`)
 }
 /** So many pages more count for the first memory before it grows. */
-function mayGrow({ kernel }: Program, pages: number): void {
-  const answer = coreOf(kernel).countGrowth(0, pages, GROWTH_LIMITS)
-  if (answer !== true) throw new Error(`no room for ${pages} pages: ${answer}`)
-}
+const mayGrow = ({ kernel }: Program, pages: number): void =>
+  completed(coreOf(kernel).countGrowth(0, pages, GROWTH_LIMITS), "count the growth")
 /** The first memory has not grown by the pages that were counted for it. */
 const shrinks = ({ kernel }: Program, pages: number): void =>
   change(kernel, "take back the growth", (core) => core.undoGrowth(0, pages))
