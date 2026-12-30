@@ -15,13 +15,7 @@ import type { RustCalls } from "../../kernel/core/host/rust-calls.ts"
 import type { WorkerFiles } from "../../kernel/core/host/worker-files.ts"
 import type { WorkerInRust } from "../../kernel/core/host/worker-in-rust.ts"
 import { fiveInRust, Stops } from "./selected-world.ts"
-import {
-  answering,
-  choiceFor,
-  diskWorker,
-  madeInRust,
-  workerFor,
-} from "./core/version.ts"
+import { answering, choiceFor, diskWorker, madeInRust, workerFor } from "./core/version.ts"
 import { check } from "./audit/store.ts"
 import { beganIn, type KernelLayout, type Sizes, kernelLayout } from "../../kernel/tables/memory.ts"
 import { bucketOf } from "../../kernel/tables/name-hash.ts"

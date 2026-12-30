@@ -19,7 +19,12 @@ export function replaceLocked(h: Hand): void {
 }
 
 /** Count the process's own byte ranges. A waiting rival has no range yet. */
-export function requireRanges(kernel: TableOwner, slot: number, inode: number, expected: number): void {
+export function requireRanges(
+  kernel: TableOwner,
+  slot: number,
+  inode: number,
+  expected: number,
+): void {
   const { Lock, LOCK_BASE, MAX_LOCKS } = ModuleRows
   const { words } = kernel
   const pid = kernel.proc(slot, P.Pid)

@@ -281,12 +281,7 @@ export class Steps {
   }
 
   /** How to open a file from the root, for `asOwner` and the like. `using` closes it again. `made` hears whether the file is new. */
-  opens(
-    name: string,
-    flags: number,
-    mode = 0,
-    made: (isNew: boolean) => void = () => {},
-  ): InRust {
+  opens(name: string, flags: number, mode = 0, made: (isNew: boolean) => void = () => {}): InRust {
     return (rust, acts) => {
       const handle = rust.open(name, flags, mode, { acts })
       made(rust.hasMade)

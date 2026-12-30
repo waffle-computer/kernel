@@ -122,11 +122,7 @@ export class ProcessCalls {
     const { kernel } = this
     const how = WaitHow.RETURNS | (WaitEvent.Ended << WaitHow.EVENTS_SHIFT)
     const waited = selectedCore(kernel).wait(parent, WaitFor.Any, 0, how)
-    if (
-      waited.answer < 0 ||
-      waited.value !== expected ||
-      !Number.isInteger(waited.status)
-    )
+    if (waited.answer < 0 || waited.value !== expected || !Number.isInteger(waited.status))
       throw new Error(`no exit status for child ${expected}`)
     return waited.status
   }

@@ -364,9 +364,7 @@ withPage("the last reader can close after requesting input", async ({ process })
 
 withPage("a refused demand check cannot open a source in TypeScript", async ({ process, core }) => {
   const [, write] = (await process.pipes(1, true))[0]!
-  const refused = spyOn(core!.ready!, "inputDemand").mockImplementationOnce(
-    undone("input_demand"),
-  )
+  const refused = spyOn(core!.ready!, "inputDemand").mockImplementationOnce(undone("input_demand"))
   try {
     const demand = process.whenReading(write, () => false)
     await expect(demand).rejects.toBeInstanceOf(KernelError)

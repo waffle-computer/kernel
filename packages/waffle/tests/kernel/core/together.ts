@@ -307,13 +307,7 @@ export class Side {
       module: IMPORTS[name][0] as string,
       name: IMPORTS[name][1] as string,
     })).concat(this.habits.hasThreads ? THREADS : [])
-    const place = makePlace(
-      { wanted },
-      calls,
-      placement,
-      kernel.core as RustCore,
-      this.lend(),
-    )
+    const place = makePlace({ wanted }, calls, placement, kernel.core as RustCore, this.lend())
     place.guest.bind(place.memory)
     place.seat.proc = task
     place.beside.enter(task.slot)

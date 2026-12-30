@@ -49,4 +49,3 @@ test("stopping the system is visible to every Worker", () => {
   stopSystem(kernel)
   expect(words[G.Over]).toBe(Over.STOPPED)
 })
-

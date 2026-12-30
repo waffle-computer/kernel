@@ -2,12 +2,7 @@
 import { selectedCore } from "../host-reply.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { FIRST_VOLUME, ModeFlag, MountField, MountState } from "../../../kernel/tables/store.ts"
-import {
-  type MountOptions,
-  mountRow,
-  volumeIn,
-  volumesOf,
-} from "../../../kernel/tables/mounts.ts"
+import { type MountOptions, mountRow, volumeIn, volumesOf } from "../../../kernel/tables/mounts.ts"
 import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 
 export function sweep(core: HostCalls): number {

@@ -388,42 +388,39 @@ test.each([true, false])(
     }
   },
 )
-test(
-  "a close that waits for the lock when the system ends is made, and frees the file",
-  async () => {
-    const scene = mountedPage()
-    const { w, rival, page } = scene
-    const blocks = blocksOfFiles(scene)
-    const repairs = scene.repairs()
-    const file = withDeleted(scene)
-    const { system, files } = await systemOn(scene)
-    rival.take()
-    let isRefused = false
-    const closing = files.patient(() => {
-      try {
-        return files.close(file.handle)
-      } catch (error) {
-        isRefused ||= error instanceof LockTaken
-        throw error
-      }
-    })
-    const close = watched(closing)
-    // The system asks for the same lock. So only the close itself can say that it waits, and the end begins after that.
-    const isWaiting = await happens(() => isRefused, close)
-    const answer = system.stop()
-    const seen = { isWaiting, isOver: close.isOver, dying: w[Head.DYING], isGone: file.isGone() }
-    rival.drop()
-    expect(seen).toEqual({ isWaiting: true, isOver: false, dying: 0, isGone: false })
-    expect(await closing).toBe(0)
-    expect(page.rust.close(file.handle)).toBeUndefined()
-    expect(w[Head.DYING]).toBe(0)
-    expect(file.isGone()).toBe(true)
-    await saveLast(scene, answer)
-    expect(await answer).toBe(true)
-    expect(scene.repairs()).toEqual(repairs)
-    expectCleanMount(scene, blocks, file, false)
-  },
-)
+test("a close that waits for the lock when the system ends is made, and frees the file", async () => {
+  const scene = mountedPage()
+  const { w, rival, page } = scene
+  const blocks = blocksOfFiles(scene)
+  const repairs = scene.repairs()
+  const file = withDeleted(scene)
+  const { system, files } = await systemOn(scene)
+  rival.take()
+  let isRefused = false
+  const closing = files.patient(() => {
+    try {
+      return files.close(file.handle)
+    } catch (error) {
+      isRefused ||= error instanceof LockTaken
+      throw error
+    }
+  })
+  const close = watched(closing)
+  // The system asks for the same lock. So only the close itself can say that it waits, and the end begins after that.
+  const isWaiting = await happens(() => isRefused, close)
+  const answer = system.stop()
+  const seen = { isWaiting, isOver: close.isOver, dying: w[Head.DYING], isGone: file.isGone() }
+  rival.drop()
+  expect(seen).toEqual({ isWaiting: true, isOver: false, dying: 0, isGone: false })
+  expect(await closing).toBe(0)
+  expect(page.rust.close(file.handle)).toBeUndefined()
+  expect(w[Head.DYING]).toBe(0)
+  expect(file.isGone()).toBe(true)
+  await saveLast(scene, answer)
+  expect(await answer).toBe(true)
+  expect(scene.repairs()).toEqual(repairs)
+  expectCleanMount(scene, blocks, file, false)
+})
 test("the first save of the next mount drops it when the lock never came back", async () => {
   const scene = mountedPage()
   const blocks = blocksOfFiles(scene)

@@ -284,7 +284,7 @@ export class CheckedCore extends TimedCore {
   override withoutLock<Name extends keyof WithoutLock>(
     name: Name,
     ...given: Parameters<WithoutLock[Name]>
-  ): number | undefined {
+  ): ReturnType<WithoutLock[Name]> {
     const before = this.isOurs
     this.isOurs = this.hasLock
     try {

@@ -358,8 +358,7 @@ export const notDone = (name: string): KernelError =>
 export const isOutOfStack = (error: unknown): boolean =>
   /call stack|too much recursion/.test(String(error))
 /** The disk Worker or the page has to bring something first. */
-const isAway = (answer: number): boolean =>
-  answer === Answer.NEEDS || answer === Answer.FROM_PAGE
+const isAway = (answer: number): boolean => answer === Answer.NEEDS || answer === Answer.FROM_PAGE
 /** `undefined` while something has to come first. Whoever asks waits for that in a way of its own. */
 const onceThere = (answer: number): number | undefined => (isAway(answer) ? undefined : answer)
 
@@ -925,13 +924,7 @@ export abstract class HostCalls {
     return this.call("close_with_exec", this.caller(slot), fd, Number(false))
   }
   /** The new descriptor or a negative errno. */
-  dup(
-    slot: number,
-    fd: number,
-    target: number,
-    exact: boolean,
-    closesWithExec: boolean,
-  ): number {
+  dup(slot: number, fd: number, target: number, exact: boolean, closesWithExec: boolean): number {
     const how = [Number(exact), Number(closesWithExec)] as const
     return this.freeing("dup", this.caller(slot), fd, target, ...how)
   }

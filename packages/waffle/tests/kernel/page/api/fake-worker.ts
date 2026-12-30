@@ -361,15 +361,10 @@ export function makeRuntime(
   const worker = FakeWorker.start(own, { ...programs, ...later })
   const sent: number[] = []
   const fill = fillOnPage(files)
-  const pending = new Pending(
-    page,
-    files,
-    supplies,
-    (ino, source, bytes) => {
-      sent.push(bytes.buffer.byteLength)
-      return fill(ino, source, bytes)
-    },
-  )
+  const pending = new Pending(page, files, supplies, (ino, source, bytes) => {
+    sent.push(bytes.buffer.byteLength)
+    return fill(ino, source, bytes)
+  })
   askThrough(own, (question) => queueMicrotask(() => pending.ask(question)))
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
   worker.bring = bring

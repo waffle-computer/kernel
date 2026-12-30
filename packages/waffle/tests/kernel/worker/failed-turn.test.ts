@@ -128,8 +128,7 @@ async function idleHost() {
   return { host, tellToStop }
 }
 /** Somebody wakes the Worker. */
-const call = ({ kernel }: SuspendHost): unknown =>
-  Atomics.add(kernel.words, kernel.workerWakeAt, 1)
+const call = ({ kernel }: SuspendHost): unknown => Atomics.add(kernel.words, kernel.workerWakeAt, 1)
 /** Somebody wakes the Worker, and then both of its looks come: one for the wake, and one after some time. */
 function wake(host: SuspendHost): void {
   for (const look of looks.splice(0)) {

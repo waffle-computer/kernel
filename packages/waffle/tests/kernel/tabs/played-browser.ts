@@ -207,10 +207,15 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
   }
 
   async open(options: Partial<TabOptions> = {}): Promise<Tab<PlayedSystem>> {
-    const tab = await Tab.openIn(this, "v", { ...chosenCore, ...options }, async (system, script) => ({
-      script,
-      started: this.systems.indexOf(system),
-    }))
+    const tab = await Tab.openIn(
+      this,
+      "v",
+      { ...chosenCore, ...options },
+      async (system, script) => ({
+        script,
+        started: this.systems.indexOf(system),
+      }),
+    )
     this.tabs.push(tab)
     return tab
   }

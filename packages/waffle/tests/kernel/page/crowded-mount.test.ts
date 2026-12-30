@@ -145,31 +145,28 @@ test.each([28, MOST])(
     expectRight()
   },
 )
-test(
-  "unsaved pages are written early only when no others can make the room, and a read after that still needs no save",
-  () => {
-    const { store, disk, handle, big, dirty, asked, loads, saves, saved, expectRight } = filled(
-      MOST + 1,
-    )
-    for (const { wanted, left, dirty, dirtyAfter } of asked) {
-      const others = USABLE - left - dirty
-      expect(dirtyAfter).toBe(left + others < wanted ? 0 : dirty)
-    }
-    expect(asked.filter(({ dirtyAfter }) => dirtyAfter === 0)).toHaveLength(1)
-    expect(asked.at(-1)).toEqual(LAST_ASKED)
-    expect(dirty()).toBe(AFTER_THAT)
-    // Their bytes are in the file, and no commit names them yet.
-    expect(disk.isGathering).toBe(true)
-    expect(saves()).toEqual(saved)
-    const { length } = asked
-    loads.length = 0
-    expectWhole(store, handle, big)
-    // The read had to bring pages, and has written none for that, not even without a save.
-    expect(loads.length).toBeGreaterThan(0)
-    expect(asked).toHaveLength(length)
-    expect(dirty()).toBe(AFTER_THAT)
-    expect(saves()).toEqual(saved)
-    expect(disk.isGathering).toBe(true)
-    expectRight()
-  },
-)
+test("unsaved pages are written early only when no others can make the room, and a read after that still needs no save", () => {
+  const { store, disk, handle, big, dirty, asked, loads, saves, saved, expectRight } = filled(
+    MOST + 1,
+  )
+  for (const { wanted, left, dirty, dirtyAfter } of asked) {
+    const others = USABLE - left - dirty
+    expect(dirtyAfter).toBe(left + others < wanted ? 0 : dirty)
+  }
+  expect(asked.filter(({ dirtyAfter }) => dirtyAfter === 0)).toHaveLength(1)
+  expect(asked.at(-1)).toEqual(LAST_ASKED)
+  expect(dirty()).toBe(AFTER_THAT)
+  // Their bytes are in the file, and no commit names them yet.
+  expect(disk.isGathering).toBe(true)
+  expect(saves()).toEqual(saved)
+  const { length } = asked
+  loads.length = 0
+  expectWhole(store, handle, big)
+  // The read had to bring pages, and has written none for that, not even without a save.
+  expect(loads.length).toBeGreaterThan(0)
+  expect(asked).toHaveLength(length)
+  expect(dirty()).toBe(AFTER_THAT)
+  expect(saves()).toEqual(saved)
+  expect(disk.isGathering).toBe(true)
+  expectRight()
+})

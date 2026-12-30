@@ -133,8 +133,7 @@ export function adapt(
   const { files } = pageFor(worker)
   const places = files.inRust.placesOf(files)
   const stat = newStat()
-  if (places.stat(path, true, stat) !== 0 || !adapted.add(stat, adapter))
-    throw new Error(path)
+  if (places.stat(path, true, stat) !== 0 || !adapted.add(stat, adapter)) throw new Error(path)
 }
 /** The same with these programs only. `fileOf` names the file of each, or is what would be in it. Its copies for `fork` are beside the file. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(

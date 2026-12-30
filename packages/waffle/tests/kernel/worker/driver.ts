@@ -3,7 +3,6 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { codeOf, startErrnoOf, valueOf } from "../../../kernel/abi/child-status.ts"
 import { ChildCode } from "../../../kernel/abi/wire.ts"
 import type { PipePair, RustCore } from "../../../kernel/core.ts"
-import { required } from "../../../kernel/core/host/worker-in-rust.ts"
 import { selectedCore } from "../host-reply.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
@@ -113,7 +112,7 @@ export class Driver {
   }
 
   async settle(): Promise<void> {
-    checked(required(selectedCore(this.runner).settleIn(this.slot)), "/")
+    checked(selectedCore(this.runner).settleIn(this.slot), "/")
   }
 
   start(
@@ -161,9 +160,8 @@ export class Driver {
   }
 
   private status(pid: number): ExitStatus | undefined {
-    const { answer, value, status } = required(
-      selectedCore(this.runner).wait(this.slot, WaitFor.Pid, pid, WAIT_FOR_EXIT),
-    )
+    const core = selectedCore(this.runner)
+    const { answer, value, status } = core.wait(this.slot, WaitFor.Pid, pid, WAIT_FOR_EXIT)
     if (answer === Answer.NOT_YET) return
     checked(answer, "wait")
     return exit(pid, value, status)
@@ -216,7 +214,7 @@ export class Driver {
 
   private writer(fd: number): (bytes: Uint8Array) => number {
     const { pipes } = this
-    return (bytes) => required(pipes.write(fd, bytes))
+    return (bytes) => pipes.write(fd, bytes)!
   }
 
   private feeder(fd: number, bytes: Uint8Array): () => boolean {
@@ -236,7 +234,7 @@ export class Driver {
 
   private stream(fd: number, sink: Sink): Stream {
     const { pipes } = this
-    return { open: true, sink, read: () => required(pipes.read(fd, CHUNK)) }
+    return { open: true, sink, read: () => pipes.read(fd, CHUNK)! }
   }
 
   private taker(streams: readonly Stream[]): () => void {

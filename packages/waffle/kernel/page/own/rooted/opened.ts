@@ -189,9 +189,7 @@ export class OpenedFile {
     if (typeof source === "number") return source
     // Nobody else has this open file, so its position moves only here.
     if (!source)
-      return place === undefined
-        ? files.readNext(handle, into)
-        : files.read(handle, into, place)
+      return place === undefined ? files.readNext(handle, into) : files.read(handle, into, place)
     const from = place ?? files.seek(handle, 0, Whence.CUR)
     if (from < 0) return from
     const bytes = this.parts.imageBytes(source).subarray(from, from + into.length)

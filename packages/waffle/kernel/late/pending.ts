@@ -42,10 +42,7 @@ export type Fill = (
 ) => Promise<number>
 
 /** What this needs of the page's files. */
-type LateFiles = Pick<
-  PageFiles,
-  "patient" | "hold" | "close" | "fstat" | "identityOf" | "inRust"
->
+type LateFiles = Pick<PageFiles, "patient" | "hold" | "close" | "fstat" | "identityOf" | "inRust">
 interface Download {
   readonly key: string
   /** The row of the file, or of the directory. */

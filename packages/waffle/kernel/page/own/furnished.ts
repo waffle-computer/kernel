@@ -38,8 +38,7 @@ export async function furnished(
     if (rootMode !== undefined)
       await unlessAborted(steps.made(files.inRust.system.giveMode(steps, ROOT, rootMode)), signal)
     let opened: PageWatches | undefined
-    const openWatches = (): PageWatches =>
-      (opened ??= new PageWatches(kernel, files, core.watches))
+    const openWatches = (): PageWatches => (opened ??= new PageWatches(kernel, files, core.watches))
     const tellWatchers = async (): Promise<void> => opened?.flush()
     return { ...machine, mounts, notices, process, steps, saving, openWatches, tellWatchers }
   } catch (error) {

@@ -220,9 +220,7 @@ export class Area {
   }
   /** Nothing happens when it is not here any more. */
   private async remove(name: string): Promise<void> {
-    const errno = await this.steps.call((rust, acts) =>
-      rust.unlink(name, { acts, from: this.row }),
-    )
+    const errno = await this.steps.call((rust, acts) => rust.unlink(name, { acts, from: this.row }))
     if (errno !== -StoreErrno.NOENT) must(errno, name)
   }
 

@@ -22,7 +22,8 @@ const file = join(site, "core-worker.js")
 /** The site of a run has the modules beside the page. */
 const modules = Bun.serve({
   port: 0,
-  fetch: async ({ url }) => new Response(await coreFile(new URL(url).pathname.replace("/core/", ""))),
+  fetch: async ({ url }) =>
+    new Response(await coreFile(new URL(url).pathname.replace("/core/", ""))),
 })
 afterAll(() => modules.stop(true))
 

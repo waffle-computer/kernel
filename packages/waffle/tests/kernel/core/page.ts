@@ -1014,9 +1014,7 @@ const EMPTIES = OpenFlag.WRITE | OpenFlag.TRUNC
 class Swapped {
   readonly h = new Hand(false)
   readonly page = pageOf(this.h.world, PAGE_ITSELF)
-  readonly steps = new Steps(
-    new PageFiles(this.page.files, new LastCalls(0)),
-  )
+  readonly steps = new Steps(new PageFiles(this.page.files, new LastCalls(0)))
   swaps = 0
   private readonly ofSystem = this.h.world.root.read(OF_SYSTEM)
   private readonly links: number
@@ -1172,9 +1170,7 @@ const cases: Readonly<Record<string, Case>> = {
       core.beforeTime = undefined
       all.swap()
     }
-    const errno = await all.steps.changeFile((rust, acts) =>
-      rust.open(NAME, EMPTIES, 0, { acts }),
-    )
+    const errno = await all.steps.changeFile((rust, acts) => rust.open(NAME, EMPTIES, 0, { acts }))
     f.equal("the page's open", errno, -Errno.ACCES)
     all.isUnharmed()
   },
@@ -1205,9 +1201,7 @@ const cases: Readonly<Record<string, Case>> = {
   async "a file that nobody swaps is empty after that"(f) {
     const all = new Swapped(f)
     const { page, steps } = all
-    const handle = await steps.changeFile((rust, acts) =>
-      rust.open(NAME, EMPTIES, 0, { acts }),
-    )
+    const handle = await steps.changeFile((rust, acts) => rust.open(NAME, EMPTIES, 0, { acts }))
     works(handle)
     f.equal("the end", page.files.close(handle), 0)
     f.equal("its size", all.sizeSeen, 0)
