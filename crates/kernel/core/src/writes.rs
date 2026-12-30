@@ -711,6 +711,9 @@ fn resize_open(
         }
         Ok(is_more_left)
     });
+    if step.is_later() {
+        access::goes_on(me.area());
+    }
     match resized {
         Ok(is_more_left) => Ok(is_more_left as u32),
         Err(halt) => Err(stop_of(halt, outside, me, fd, step)),
@@ -785,7 +788,9 @@ pub fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> R
             give_back(edit, page);
         }
     }
-    let is_more_left = left > wanted;
+    // A longer length is public now, and others may append. Another cut would take that away. Pages that an allocation has reserved
+    // behind it have only zeros, and stay charged until a truncate or the last release.
+    let is_more_left = left > wanted && size <= old;
     let size = if is_more_left && size < old {
         old.min(left as f64 * PAGE_BYTES as f64)
     } else {

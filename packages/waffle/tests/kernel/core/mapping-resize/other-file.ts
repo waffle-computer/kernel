@@ -2,11 +2,23 @@
  * for its own one. Nothing of that file may change, and what was charged for the first one is given back. */
 import { DupFlag } from "../../../../kernel/core-ts/combined/core/five.ts"
 import { Open } from "../../../../kernel/abi/wire.ts"
-import { Errno, InodeField, newStat, PAGE, ROOT_INO, STEP_PAGES } from "../../core.ts"
+import {
+  Errno,
+  InodeField,
+  newStat,
+  PAGE,
+  ROOT_INO,
+  STEP_PAGES,
+  type Task,
+  THREAD_OVER,
+} from "../../core.ts"
+import { endProcess } from "../../processes.ts"
 import { makeWorld } from "../../world.ts"
 import type { Findings } from "../findings.ts"
 import { keptBy, Owner } from "../kept-file.ts"
 import { close, dupTo, open, pipe, symlink, unlink } from "../programs.ts"
+import { secondThread } from "../relatives.ts"
+import { as } from "../stopped-sockets.ts"
 import { byDescriptor, byPath, callerOf, isDropped, stopsAfter } from "./abandoned.ts"
 import { PART, PIECE } from "./host.ts"
 import { jumpsOut, LONG, makeLong, OTHER_PATH, PLACE } from "./kept.ts"
@@ -25,9 +37,13 @@ import {
 
 const BOTH = 2 * PART
 const ONE = filled(1, NEW)
+/** More than two edits can free. */
+const MANY = 2 * STEP_PAGES + 88
 
 interface Change {
   readonly from: number
+  /** Pages of the tables. */
+  readonly room?: number
   readonly to: number
   readonly act: (s: Scene) => number
   readonly answer: number
@@ -35,6 +51,13 @@ interface Change {
 const changes: Readonly<Record<string, Change>> = {
   "a growth": { from: PIECE, to: BOTH, act: (s) => s.resize(BOTH), answer: 0 },
   "a shrink": { from: BOTH, to: PIECE, act: (s) => s.resize(PIECE), answer: 0 },
+  "a long shrink": {
+    from: MANY * PAGE,
+    room: 2 * MANY_PAGES,
+    to: PIECE,
+    act: (s) => s.resize(PIECE),
+    answer: 0,
+  },
   "a write behind a gap": {
     from: PIECE,
     to: BOTH,
@@ -62,6 +85,7 @@ interface Other {
   readonly look: () => string
   readonly close: () => void
 }
+const SAME = "a mapped file that looks the same"
 const READER = "/open/reader"
 const LINK = "/open/link"
 const TARGET = "a/file/that/nobody/has"
@@ -100,7 +124,7 @@ const others: Readonly<Record<string, (s: Scene, bytes: number) => Other>> = {
       close: () => f.equal("close the pipe", close(h, fd) || close(h, end), 0),
     }
   },
-  "a mapped file that looks the same"(s, bytes) {
+  [SAME](s, bytes) {
     const twin = new Scene(s.f, { bytes, world: s.h.world, path: OTHER_PATH, place: PLACE })
     leaveBehindEnd(twin, bytes)
     const [row, mine] = [rowOf(twin, OTHER_PATH), rowOf(s, PATH)]
@@ -117,7 +141,7 @@ const others: Readonly<Record<string, (s: Scene, bytes: number) => Other>> = {
   },
 }
 
-/** The file has its new length, and no old byte is behind it. */
+/** The file has this length, the one from before the call or a shorter one, and no old byte is behind it. */
 function isShort(s: Scene, what: string, to: number): void {
   const { f, h } = s
   f.equal(`${what}: length`, s.size, to)
@@ -126,9 +150,9 @@ function isShort(s: Scene, what: string, to: number): void {
     keptBy(h.world.kernel, h.task.slot).owner,
     Owner.Nothing,
   )
-  f.equal(`${what}: grow`, s.resize(BOTH), 0)
+  f.equal(`${what}: grow`, s.resize(to + BOTH), 0)
   s.shows(`${what}: the old bytes`, 0, to, OLD)
-  s.shows(`${what}: the rest`, to, BOTH, 0)
+  s.shows(`${what}: the rest`, to, to + BOTH, 0)
 }
 
 /** The handler puts each kind of file behind the descriptor, after each step. */
@@ -141,18 +165,18 @@ export function otherBehindDescriptor(f: Findings): void {
     }
 }
 function putsAfter(f: Findings, name: string, change: Change, kind: string, at: number): boolean {
-  const { from, to, act, answer } = change
-  const s = new Scene(f, { bytes: from })
+  const { from, to, act, answer, room } = change
+  const s = new Scene(f, { bytes: from, world: makeWorld(false, room) })
   leaveBehindEnd(s, from)
   const { h, host, fd } = s
   const other = others[kind]!(s, from)
   const mine = open(h, PATH, Open.CREAT)
   const { left } = s
   let before: string | undefined
-  let isPublished = false
+  let size = from
   host.between = (steps) => {
     if (steps !== at) return
-    isPublished = s.size === to
+    ;({ size } = s)
     f.equal("let go", host.calls.let_go(host.caller), 0)
     f.equal("the other one", dupTo(h, other.fd, fd, DupFlag.EXACT), fd)
     before = other.look()
@@ -163,13 +187,70 @@ function putsAfter(f: Findings, name: string, change: Change, kind: string, at: 
   if (before === undefined) {
     f.equal(what, got, answer)
   } else {
-    f.equal(what, got, isPublished ? 0 : -Errno.BADF)
+    f.equal(what, got, size === to ? 0 : -Errno.BADF)
     f.equal(`${what}: the other one`, other.look(), before)
     f.equal("let go again", host.calls.let_go(host.caller), 0)
     f.equal("the first one", dupTo(h, mine, fd, DupFlag.EXACT), fd)
-    if (isPublished) isShort(s, what, to)
+    if (size === from) f.equal(`${what}: pages that files can have`, s.left, left)
+    if (size < from || from > BOTH) isShort(s, what, size)
     else isDropped(s, what, from, left, h.task.slot)
   }
+  f.equal("close", close(h, mine), 0)
+  other.close()
+  s.finish()
+  return before !== undefined
+}
+
+/** What another thread does with the descriptor. The answer is the one of its call. */
+const byThread: Readonly<Record<string, (s: Scene, other: Other) => number>> = {
+  "closes it": ({ h, fd }) => close(h, fd),
+  "puts another file there": ({ h, fd }, other) => dupTo(h, other.fd, fd, DupFlag.EXACT) - fd,
+}
+/** The call goes on in the open file that its own thread keeps, before and after the new length is there. */
+export function anotherThread(f: Findings): void {
+  for (const [name, change] of Object.entries(changes))
+    for (const act of Object.keys(byThread)) {
+      let at = 1
+      while (leadsElsewhere(f, name, change, act, at)) at++
+      f.isTrue(`${name}, another thread ${act}: it took steps`, at > 3)
+    }
+}
+function leadsElsewhere(
+  f: Findings,
+  name: string,
+  change: Change,
+  act: string,
+  at: number,
+): boolean {
+  const { from, to, answer, room } = change
+  const s = new Scene(f, { bytes: from, world: makeWorld(false, room) })
+  leaveBehindEnd(s, from)
+  const { h, host, fd } = s
+  const other = others[SAME]!(s, from)
+  const mine = open(h, PATH, Open.CREAT)
+  const second: Task = secondThread(h)
+  let before: string | undefined
+  const what = `${name}, another thread ${act} after step ${at}`
+  host.between = (steps) => {
+    if (steps !== at) return
+    as(h, second, () => f.equal(what, byThread[act]!(s, other), 0))
+    before = other.look()
+  }
+  f.equal(what, change.act(s), answer)
+  host.between = undefined
+  f.equal("let go", host.calls.let_go(host.caller), 0)
+  if (before !== undefined) {
+    f.equal(`${what}: the other one`, other.look(), before)
+    f.equal("the first one", dupTo(h, mine, fd, DupFlag.EXACT), fd)
+  }
+  f.equal(`${what}: length`, s.size, to)
+  const kept = Math.min(from, to)
+  s.shows(`${what}: the old bytes`, 0, kept, OLD)
+  // The last byte can be the one that was written.
+  s.shows(`${what}: the rest`, kept, Math.max(kept, to - 1), 0)
+  f.equal(`${what}: grow`, s.resize(to + PART), 0)
+  s.shows(`${what}: behind that`, to, to + PART, 0)
+  endProcess(h.world.kernel, second.slot, THREAD_OVER)
   f.equal("close", close(h, mine), 0)
   other.close()
   s.finish()
@@ -185,8 +266,8 @@ export function otherInSameRow(f: Findings): void {
   }
 }
 function replacesAfter(f: Findings, name: string, change: Change, at: number): boolean {
-  const { from, to, act, answer } = change
-  const s = new Scene(f, { bytes: from })
+  const { from, to, act, answer, room } = change
+  const s = new Scene(f, { bytes: from, world: makeWorld(false, room) })
   const { h, host, fd } = s
   const row = rowOf(s, PATH)
   const what = `${name}, a new file after step ${at}`
@@ -237,6 +318,7 @@ export function otherByPath(f: Findings): void {
   for (const handler of handlers)
     for (const [from, to] of [
       [BOTH, 0],
+      [MANY * PAGE, 0],
       [PIECE, BOTH],
     ] as const) {
       let at = 1
@@ -251,19 +333,20 @@ function cutsAfter(
   to: number,
   at: number,
 ): boolean {
-  const s = new Scene(f, { bytes: from })
+  const s = new Scene(f, { bytes: from, world: makeWorld(false, MANY_PAGES) })
   leaveBehindEnd(s, from)
   makeLong(s)
   const { h, host } = s
   const { slot } = h.task
   const peer = s.peer()
   const what = `from ${from} to ${to} by its path, ${name} after step ${at}`
-  let [came, isPublished] = [false, false]
+  let [came, isPublished, size] = [false, false, from]
   let long = h.look(LONG).size
   host.between = (steps) => {
     if (steps !== at) return
     came = true
-    isPublished = s.size === to
+    ;({ size } = s)
+    isPublished = size === to
     f.equal("let go", host.calls.let_go(host.caller), 0)
     act(s)
     long = h.look(LONG).size
@@ -279,7 +362,7 @@ function cutsAfter(
   // Lets go of a file that the handler has left there, as the first step of every such call does.
   f.equal("the plain file", makesPlain(s), 0)
   if (got < 0) {
-    f.equal(`${what}: length before the call begins anew`, s.size, from)
+    f.equal(`${what}: length before the call begins anew`, s.size, size)
     f.equal(`${what}, anew`, byPath(s, host, slot, to), 0)
   }
   const end = isPublished ? to + APPENDED : to

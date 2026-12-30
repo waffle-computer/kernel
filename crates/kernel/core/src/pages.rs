@@ -678,9 +678,10 @@ pub fn cut_pages(edit: Edit, inode: InodeId, old: f64, size: f64) -> u32 {
     drop_maps(edit, inode, left);
     left
 }
-/// A stopped allocation can leave zero pages in a map beyond EOF. Look
-/// at most at the outer map and its last resident leaf. Do not spend a
-/// normal truncate's scan budget on the unused tail of the address space.
+/// A stopped allocation can leave zero pages beyond EOF. Look at most
+/// at the outer map and its last resident leaf, or at the pages that the
+/// row itself names. Do not spend a normal truncate's scan budget on the
+/// unused tail of the address space.
 #[inline(always)]
 fn allocated_end(row: &Inode, end: u32) -> u32 {
     let (mut map, mut first) = (row.indirect().get(), DIRECT);
@@ -694,8 +695,14 @@ fn allocated_end(row: &Inode, end: u32) -> u32 {
     }
     match map {
         Place::In(leaf) => leaf_end(leaf, first, end),
-        Place::Hole | Place::OnDisk => end,
+        Place::Hole | Place::OnDisk => direct_end(row, end),
     }
+}
+#[inline(always)]
+fn direct_end(row: &Inode, end: u32) -> u32 {
+    let is_used = |&at: &u32| !row.direct().at(at).is(Place::Hole);
+    let last = (end..DIRECT).rev().find(is_used);
+    last.map_or(end, |at| at + 1)
 }
 /// Even if the last leaf is now empty, earlier ones may still hold pages.
 #[inline(never)]

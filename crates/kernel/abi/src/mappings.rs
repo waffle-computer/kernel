@@ -71,6 +71,8 @@ crate::numbered! { Goal
     Gap = 3,
     // The size is published. What was behind it is cleared.
     Clear = 4,
+    // The file is shorter by this call, and not yet as short as it has to be.
+    Cut = 5,
 }
 crate::numbered! { Progress
     Done = 0,

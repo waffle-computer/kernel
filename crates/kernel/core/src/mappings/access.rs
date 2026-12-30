@@ -229,7 +229,7 @@ pub(crate) fn write(
         // With this edit the pages that were charged for it are in the file. A
         // write that has got shorter leaves some to the end of its call.
         if pages_of(end as f64) >= me.area().need_count().get() {
-            end_charged(*edit, me.thread);
+            end_charged(*edit, me.thread, inode);
         }
     }
     let Some(part) = home else {
@@ -307,7 +307,7 @@ pub(crate) fn empty(edit: Edit, me: Caller, inode: InodeId, ms: f64) -> Result<b
     Ok(more)
 }
 
-pub(crate) use resize::once_more;
+pub(crate) use resize::{goes_on, once_more};
 
 /// The host settles this need without the disk. It is no lack of space, and a
 /// loan of pages stays until the host has to wait.

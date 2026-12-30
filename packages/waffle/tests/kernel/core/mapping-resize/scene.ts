@@ -124,7 +124,7 @@ export function reserveBehind(s: Scene, pages: number): void {
   const { f, host, fd, left: before } = s
   const { calls, caller, core } = host
   const slots = new BigUint64Array(core.stage.buffer, core.stage.byteOffset, 6)
-  const length = BigInt(PART + pages * PAGE)
+  const length = BigInt(Math.max(PART, s.size) + pages * PAGE)
   let [needed, contents, , , losses, available] = new BigUint64Array(6)
   let [cursor, how]: number[] = [0, Step.MORE]
   while (s.left > before - pages) {

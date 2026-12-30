@@ -254,9 +254,9 @@ export class Host {
 
   /** One `pwrite` of what fits onto the stage: the count, or a negative errno. Below 0 it goes where the file's position is. */
   write(fd: number, from: number, bytes: Uint8Array): number {
-    return this.prepared(fd, () => {
+    return this.prepared(fd, (again) => {
       this.core.stage.set(bytes)
-      return this.calls.write(this.caller, fd, from, bytes.length, Step.WHOLE)
+      return this.calls.write(this.caller, fd, from, bytes.length, Step.WHOLE | again)
     })
   }
   /** A write whose gap is prepared for all of `bytes`, and which then has only the first `fewer` of them. */
@@ -280,14 +280,15 @@ export class Host {
     return written < 0 ? written : count
   }
   /** The write, once more when its gap is prepared, if it has one. */
-  private prepared(fd: number, write: () => bigint): number {
+  private prepared(fd: number, write: (again: number) => bigint): number {
     let state: Uint8Array | undefined
     let count = 0
     for (let tries = 0; tries < MOST; tries++) {
       const errno = this.made(() => {
         const ready = state ? this.action(fd, state, Resize.Ready) : 0
         if (ready < 0) return ready
-        const reply = write()
+        // It goes on in the open file that its thread keeps.
+        const reply = write(state ? Step.AGAIN : 0)
         count = valueOf(reply)
         return answerOf(reply)
       }, true)

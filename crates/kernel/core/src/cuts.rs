@@ -9,7 +9,7 @@ use crate::mappings::access;
 use crate::names::use_less;
 use crate::needs::Need;
 use crate::notices::{By, tell, tell_found};
-use crate::pages::{DIRECT, Halt, cut_pages, pages_of};
+use crate::pages::{Halt, cut_pages, pages_of};
 use crate::path::{Ending, charge_links};
 use crate::proc;
 use crate::stat::Head64;
@@ -22,7 +22,6 @@ use ground::host;
 use ground::ids::{InodeId, Node};
 use ground::lock::Locked;
 use ground::tables::processes::{Kept, Process};
-use ground::tables::store::PAGE_BYTES;
 
 /// Of a long file it takes only a part away, and answers 1. The same call goes on with `is_later`, until the answer is 0.
 #[unsafe(no_mangle)]
@@ -78,6 +77,9 @@ pub extern "C" fn truncate_at(
         Ok::<_, Refusal>(is_more_left)
     });
     charge_links(&outside, me.area());
+    if is_later {
+        access::goes_on(me.area());
+    }
     left.into()
 }
 
@@ -129,7 +131,7 @@ fn cut(edit: Edit, me: Caller, inode: InodeId, size: f64, ms: f64) -> Result<boo
 }
 /// A resize of this thread has charged pages behind the end. Whoever ends it before its time finds them by that. `by_path` says that the
 /// thread keeps the file for this same call. If it keeps one for another, that call goes on after this handler and needs it. Then nobody
-/// knows of the pages, and they stay until the file gets another length, like those of a stopped allocation.
+/// knows of the pages. A shrink of the file and its last release free all of them, like those of a stopped allocation.
 #[inline(always)]
 pub fn note_charged(edit: Edit, thread: &Process, inode: InodeId, by_path: bool) {
     match thread.cuts().get() {
@@ -174,19 +176,16 @@ fn drop_step(edit: Edit, thread: &Process) {
     let row = inode.row();
     let size = row.size().get();
     edit.open(inode);
-    // Without a page of the map in memory, a cut looks only at pages before the old end. A growth can have stopped among the first ones,
-    // which are in the row itself. An ordinary cut never finds any there, so only this looks.
-    let looked = size.max((DIRECT * PAGE_BYTES) as f64);
-    let left = cut_pages(edit, inode, looked, size);
+    let left = cut_pages(edit, inode, size, size);
     dirty_inode(edit, inode);
     if left <= pages_of(size) {
-        end_charged(*edit, thread);
+        end_charged(*edit, thread, inode);
     }
 }
-/// The pages are in the file, or gone.
+/// The pages are in the file, or gone. Between two edits of a long cut the page can have begun to resize another file. That note stays.
 #[inline(always)]
-pub fn end_charged(me: Locked, thread: &Process) {
-    if thread.cuts().get().charged().is_some() {
+pub fn end_charged(me: Locked, thread: &Process, inode: InodeId) {
+    if thread.cuts().get().charged() == Some(inode) {
         end_cut(me, thread);
     }
 }

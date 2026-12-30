@@ -16,9 +16,9 @@ import { namesNothing, namesVersion } from "./page-version.ts"
 import { filled, leaveBehindEnd, NEW, OLD, PATH, Scene } from "./scene.ts"
 
 const BOTH = 2 * PART
-type Resize = (s: Scene, host: Host, size: number) => number
-const FAR = "a far pwrite"
-const ways: Readonly<Record<string, Resize>> = {
+export type Resize = (s: Scene, host: Host, size: number) => number
+export const FAR = "a far pwrite"
+export const ways: Readonly<Record<string, Resize>> = {
   ftruncate: (s, host, size) => host.resize(s.fd, size),
   truncate: (s, host, size) => byPath(s, host, s.h.task.slot, size),
   [FAR]: (s, host, size) => host.write(s.fd, size - 1, filled(1, 0)) - 1,
@@ -75,7 +75,7 @@ function overtakes(f: Findings, name: string, resize: Resize): void {
   s.finish()
 }
 
-interface Between {
+export interface Between {
   readonly s: Scene
   readonly other: Scene
   readonly peer: Host
@@ -83,22 +83,24 @@ interface Between {
   readonly host: Host
   readonly beside: Host
 }
-interface Act {
+export interface Act {
   readonly act: (between: Between) => void
   /** How long the file is after all of it, when that isn't what the shrink wants. */
   readonly end?: number
   /** What comes behind the shorter length. */
   readonly value?: number
   readonly isStopped?: boolean
+  /** It is about the file of the shrink. */
+  readonly isSame?: boolean
 }
-const APPENDED = 100
+export const APPENDED = 100
 /** Its last step is never made, and it has charged pages. */
 const stops = (s: Scene, host: Host): void =>
   s.f.isTrue(
     "the second one stops",
     stopsAfter(3, s, { host, slot: s.h.task.slot, fd: s.fd }, byDescriptor),
   )
-const acts: Readonly<Record<string, Act>> = {
+export const acts: Readonly<Record<string, Act>> = {
   nothing: { act: () => {} },
   "an append": {
     act: ({ s, peer }) =>
@@ -130,14 +132,18 @@ const acts: Readonly<Record<string, Act>> = {
       s.f.equal("cut", s.resize(PIECE, host), 0)
     },
   },
-  "a growth of the same file that stops": { act: ({ s, host }) => stops(s, host), isStopped: true },
+  "a growth of the same file that stops": {
+    act: ({ s, host }) => stops(s, host),
+    isStopped: true,
+    isSame: true,
+  },
 }
 /** Who makes the call. The page has named the version that it has seen. */
-interface By {
+export interface By {
   readonly resize: Resize
   readonly isPage?: boolean
 }
-const callers: Readonly<Record<string, By>> = {
+export const callers: Readonly<Record<string, By>> = {
   ftruncate: { resize: ways.ftruncate! },
   "the page": { resize: ways.ftruncate!, isPage: true },
   truncate: { resize: ways.truncate! },
@@ -201,7 +207,7 @@ function comesBetween(
 }
 
 /** What has been told of files in this directory since the last look. */
-class Watcher {
+export class Watcher {
   private readonly program: WatchProgram
   private readonly inbox: number
   constructor(private readonly s: Scene) {

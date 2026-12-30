@@ -18,6 +18,16 @@ interface Change {
   readonly size: number
   readonly act: (s: Scene, host: Host) => number
   readonly answer: number
+  /** It takes several edits, and each one leaves a length in between. */
+  readonly isLong?: boolean
+}
+/** Of a file with more places than one edit can look at. */
+export const longCut: Change = {
+  name: "a long shrink",
+  size: PIECE,
+  act: (s, host) => host.resize(s.fd, PIECE),
+  answer: 0,
+  isLong: true,
 }
 const changes: readonly Change[] = [
   { name: "grow", size: BOTH, act: (s, host) => host.resize(s.fd, BOTH), answer: 0 },
@@ -52,15 +62,16 @@ function look(
   s: Scene,
   what: string,
   old: number,
-  { size }: Change,
+  { size, isLong }: Change,
   peer: Host,
   regrow: Regrow,
 ): void {
   const { f } = s
   const now = s.size
-  f.isTrue(`${what}: length ${now}`, now === old || now === size)
+  const isBetween = isLong === true && now < old && now > size
+  f.isTrue(`${what}: length ${now}`, now === old || now === size || isBetween)
   const kept = Math.min(old, now)
-  s.shows(`${what}: the bytes`, 0, kept, OLD)
+  s.shows(`${what}: the bytes`, 0, Math.min(kept, BOTH), OLD)
   s.shows(`${what}: the new bytes`, kept, now, 0)
   // Then all the rest is gone, and it is long again.
   f.equal(`${what}: cut`, peer.resize(s.fd, PIECE), 0)
@@ -73,8 +84,9 @@ export function everyStop(
   f: Findings,
   regrowths: Readonly<Record<string, Regrow>>,
   make: () => Scene,
+  which = changes,
 ): void {
-  for (const change of changes) stopsOf(f, change, Object.entries(regrowths), make())
+  for (const change of which) stopsOf(f, change, Object.entries(regrowths), make())
 }
 function stopsOf(
   f: Findings,
