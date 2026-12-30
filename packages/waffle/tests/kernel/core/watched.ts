@@ -2,6 +2,9 @@
  * What `inotify` watches and tells, and what ends its wait. The masks and the order of the events are those of Linux.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/watched.ts [CASE...]`.
  */
+import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
+import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
+import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
 import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
@@ -69,6 +72,23 @@ function programOf(): readonly [h: Hand, program: WatchProgram] {
   const h = new Hand(false)
   eventsOf(h.world)
   return [h, new WatchProgram(h)]
+}
+/** The page owns a separate descriptor. Its first wake starts a batch of records. */
+function watchReads(world: World) {
+  const { kernel, files: names } = world
+  if (kernel.core) {
+    const page = new WatchesInRust(coreOf(pageBeside(world)), pageProcess(world))
+    const inotify = page.open()
+    if (inotify < 0) throw new Error(`no page watcher: ${inotify}`)
+    const into = new Uint8Array(BYTES_AT_ONCE)
+    return { inotify, added: page.add("/open", Change.READ), take: () => page.take(into) }
+  }
+  const { files } = eventsOf(world)
+  const inotify = kernel.update(() => files.open(InotifyState.PAGE))
+  const add = () => watchPath(names, files, inotify, ROOT_INO, "/open", Change.READ)
+  const added = names.withNames(() => kernel.update(add))
+  const into = new Uint8Array(BYTES_AT_ONCE)
+  return { inotify, added, take: () => kernel.update(() => files.takeFor(inotify, into)) }
 }
 /** The tables hold together, and Rust has made these calls. */
 function isGood(f: Findings, h: Hand, ...names: readonly string[]): void {
@@ -668,15 +688,9 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "the page hears once that there is something for it"(f) {
     const [h, program] = programOf()
-    const { kernel, files: names } = h.world
-    const { files } = eventsOf(h.world)
-    const inotify = kernel.update(() => files.open(InotifyState.PAGE))
-    const add = (): number => watchPath(names, files, inotify, ROOT_INO, "/open", Change.READ)
-    f.equal(
-      "a watch",
-      names.withNames(() => kernel.update(add)),
-      1,
-    )
+    const { kernel } = h.world
+    const { inotify, added, take } = watchReads(h.world)
+    f.equal("a watch", added, 1)
     const wakes = (): number =>
       kernel.words[INOTIFY_BASE + inotify * Inotify.WORDS + Inotify.PageWake]!
     const before = wakes()
@@ -685,10 +699,9 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the first change wakes it", wakes(), before + 1)
     readsFile(f, program, file)
     f.equal("the next one doesn't", wakes(), before + 1)
-    const into = new Uint8Array(4096)
-    const bytes = (): number => kernel.update(() => files.takeFor(inotify, into))
-    f.isTrue("the records", bytes() > 0)
-    f.equal("then nothing is left", bytes(), 0)
+    const count = take()
+    f.isTrue("the records", count !== undefined && count > 0)
+    f.equal("then nothing is left", take(), 0)
     readsFile(f, program, file)
     f.equal("a change after that wakes it again", wakes(), before + 2)
     isGood(f, h, "fd_read")
