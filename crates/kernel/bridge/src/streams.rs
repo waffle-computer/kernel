@@ -9,7 +9,7 @@ use crate::program::{Lent, Pieces, Shown, Span};
 use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, begins_anew, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries, let_go_of_files};
-use crate::{Here, again, errno_of, homes, host, once_free, once_free_long};
+use crate::{Here, again, errno_of, homes, host, once_free, once_free_long, resizes};
 use abi::layout::{Errno, area, kernel as limits, moved, step, wire};
 use abi::{Answer, Reply, TO_SAVE};
 
@@ -612,11 +612,19 @@ fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> 
         }
     }
     write_pieces(tries, None, list, total, |done, wanted, how| {
-        let reply = homes::changing(how, || {
-            kernel::write(caller(), fd, from + done as f64, wanted, how)
-        });
+        let place = from + done as f64;
+        let reply = homes::changing(how, || kernel::write(caller(), fd, place, wanted, how));
+        if homes::has_gap(reply) {
+            return resizes::write(fd, place, wanted, how, behind(list, done));
+        }
         crate::onward::on_file(fd, reply)
     })
+}
+/// What is left of the pieces when so many bytes are done.
+#[inline(always)]
+fn behind(mut pieces: Pieces, done: u32) -> Pieces {
+    pieces.skip(done);
+    pieces
 }
 #[inline(always)]
 fn write_nothing(tries: &mut Tries, fd: i32, place: f64, count: u32) -> Moved {
@@ -636,10 +644,13 @@ fn write_at_position(tries: &mut Tries, fd: i32, pieces: Pieces, total: u32) -> 
         fd,
         is_socket: false,
     });
-    write_pieces(tries, stream, pieces, total, |_, wanted, how| {
+    write_pieces(tries, stream, pieces, total, |done, wanted, how| {
         let reply = homes::changing(how, || {
             kernel::write(caller(), fd, AT_POSITION, wanted, how)
         });
+        if homes::has_gap(reply) {
+            return resizes::write(fd, AT_POSITION, wanted, how, behind(pieces, done));
+        }
         crate::onward::on_file(fd, reply)
     })
 }
@@ -671,7 +682,7 @@ fn write_long(
         };
         let mut ahead = pieces;
         let poured = ahead.pour(room);
-        let gone = match put_into_file(tries, fd, at, wanted) {
+        let gone = match put_into_file(tries, fd, at, wanted, pieces) {
             Tried::Done(gone) => gone,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),
@@ -721,11 +732,16 @@ fn write_long(
 /// pages go back first, because others need them meanwhile. It is done with 0 bytes then, and the step begins anew. They go back too when
 /// it fails: the kernel hears nothing of an errno that JavaScript has for the part.
 #[inline(always)]
-fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32) -> Tried {
+fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32, pieces: Pieces) -> Tried {
     loop {
         // The first half has kept the open file.
         let how = tries.how() | step::AGAIN;
         let reply = homes::changing(how, || kernel::write_pages(caller(), fd, at, wanted, how));
+        let reply = if homes::has_gap(reply) {
+            resizes::write(fd, at, wanted, how, pieces)
+        } else {
+            reply
+        };
         let begins_anew = homes::waits_for_part(reply);
         if begins_anew {
             give_pages_back();
@@ -744,7 +760,7 @@ fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32) -> Tried {
 /// It may have none.
 #[cold]
 #[inline(never)]
-fn give_pages_back() {
+pub fn give_pages_back() {
     let _ = once_free(|| kernel::give_pages_back(caller()));
 }
 /// Where a write goes that may be to a pipe or a connection. `is_socket` when it may be nothing else.

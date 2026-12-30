@@ -38,7 +38,8 @@ unsafe extern "C" {
     /// So many bytes are moved. Look at the clock when the budget is used up, and let others run when it is their turn. It does
     /// not return to a program that has ended.
     pub safe fn pause(bytes: u32) -> i32;
-    /// The part of a file that the last call needs, or 0 when the disk has to bring something. See `homes`. This and the next three
+    /// The part of a file that the last call needs, or 0 when the disk has to bring something, or -1 when `mapping_resize` has to get
+    /// the length of the file ready, also after a call that was done with a part. See `homes`. This and the next three
     /// leave what is on the stage, but for the bytes that a read gets.
     pub safe fn file_need(caller: u32) -> u32;
     /// Takes that part if it can do so at once. 0 when this Worker has it now, -1 when the call has to wait, or an errno.

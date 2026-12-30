@@ -19,18 +19,20 @@ use core::cell::Cell;
 
 /// What JavaScript copies for the call: from the home onto the stage, or from there into the home.
 #[derive(Clone, Copy)]
-enum Way {
+pub enum Way {
     Out = 0,
     In = 1,
 }
 /// Parts have numbers from 1 on. `host::file_need` says this when the disk has to bring something.
 pub const NO_PART: u32 = 0;
+/// And this, when `mapping_resize` has to get the length of the file ready first. See `resizes`.
+pub const GAP: u32 = u32::MAX;
 /// Beside `Needs`, in the place of a part: the thread keeps the open file from now on, and the call is made again at once.
-const KEEPS_FILE: u32 = u32::MAX;
+const KEEPS_FILE: u32 = GAP - 1;
 /// What `host::file_take` says beside errnos.
-const HELD: i32 = 0;
-const IN_USE: i32 = -1;
-const NEEDS: Answer = Answer::from_number(answer::NEEDS);
+pub const HELD: i32 = 0;
+pub const IN_USE: i32 = -1;
+pub const NEEDS: Answer = Answer::from_number(answer::NEEDS);
 
 /// What a call that did not get its bytes has to do before it is made again.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,13 +58,19 @@ impl Lack {
 /// Whether the call is not over because it needs something. The first comparison is the one that every call makes afterwards, so one
 /// that is over pays nothing for this.
 #[inline(always)]
-fn needs(answer: Answer) -> bool {
+pub fn needs(answer: Answer) -> bool {
     answer.number() < answer::DONE && answer.number() == answer::NEEDS
 }
 /// Whether the call has to wait for a part.
 #[inline(always)]
 pub fn waits_for_part(reply: Reply) -> bool {
     needs(reply.words().0) && matches!(Lack::of(reply), Lack::Part(_))
+}
+
+/// Whether the write has a gap in front of it that [`resizes::write`](crate::resizes::write) has to get ready.
+#[inline(always)]
+pub fn has_gap(reply: Reply) -> bool {
+    needs(reply.words().0) && reply.words().1 == GAP
 }
 
 /// Makes a step that reads. `how` is what it says about itself, also when it is made again: the thread keeps the open file by then.
@@ -109,6 +117,9 @@ fn begin(how: u32, before: u32) -> Reply {
     }
     if how & (step::AGAIN | step::LATER) == 0 {
         return Reply::with(NEEDS, KEEPS_FILE);
+    }
+    if part == GAP {
+        return Reply::with(NEEDS, GAP);
     }
     match take(part, before) {
         HELD => Reply::with(Answer::DONE, part),
@@ -174,7 +185,7 @@ pub fn changing_at(
         }
     }
 }
-/// The part that the last call needs, or [`NO_PART`].
+/// The part that the last call needs, [`GAP`] or [`NO_PART`].
 #[inline(always)]
 pub fn needed() -> u32 {
     host::file_need(caller())
@@ -182,7 +193,7 @@ pub fn needed() -> u32 {
 /// Takes the part, if nobody has to wait for that. [`HELD`], [`IN_USE`] or an errno. `before` is the one that the last try had: a call
 /// that needs it once more waits for its home.
 #[inline(always)]
-fn take(part: u32, before: u32) -> i32 {
+pub fn take(part: u32, before: u32) -> i32 {
     if part == before {
         IN_USE
     } else {
@@ -196,6 +207,6 @@ pub fn errno_of_waiting(part: u32) -> i32 {
     host::file_wait(caller(), part)
 }
 #[inline(always)]
-fn end(part: u32, answer: Answer, way: Way) {
+pub fn end(part: u32, answer: Answer, way: Way) {
     host::file_finish(caller(), part, answer.number(), way as i32);
 }

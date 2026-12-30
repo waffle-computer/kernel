@@ -2,7 +2,7 @@
 use crate::program::{Span, take_long};
 use crate::turns::{Call, Done, caller, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
-use crate::{errno_of, homes, once_free};
+use crate::{errno_of, homes, once_free, resizes};
 use abi::allocation::{ADDED, AVAILABLE, CONTENTS, LOSSES, NEEDED, NEW_MAPS};
 use abi::layout::region;
 use abi::layout::{Errno, step};
@@ -131,7 +131,10 @@ fn allocate(fd: i32, offset: i64, length: i64) -> Result<(), Failure> {
     let mut maps = 0;
     let failure = loop {
         let how = tries.how();
-        let reply = homes::changing(how, || next.make(how));
+        let mut reply = homes::changing(how, || next.make(how));
+        if homes::has_gap(reply) {
+            reply = resizes::allocate(fd, || next.make(how));
+        }
         match tries.after(reply) {
             Tried::Done(0) => return Ok(()),
             Tried::Done(before) => {
