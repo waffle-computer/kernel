@@ -2,6 +2,7 @@
  * A signal comes before a thread runs another program, or while the threads of its process leave the old one, or after that. What
  * must come out is what Linux does.
  */
+import { HostSignals } from "../host-signals.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { condemn } from "./children.ts"
 import { endProcess } from "../processes.ts"
@@ -98,7 +99,7 @@ const SIGNALS: readonly SignalCase[] = [
     expected: ended(KILL),
     prepare: (_, caller, others) => {
       for (const { kernel, slot } of others.concat(caller))
-        kernel.changeMask(slot, MaskChange.Set, -1)
+        new HostSignals(kernel).changeMask(slot, MaskChange.Set, -1)
     },
   },
   {
@@ -147,7 +148,7 @@ test("a signal for one thread: what waits for the caller goes on with it, what w
     (scene: Scene): void => {
       const { slot, kernel } = scene.third
       const thread = kernel.proc(scene[who].slot, P.Thread)
-      expect(kernel.tell(slot, thread, USR1)).toBe(0)
+      expect(new HostSignals(kernel).tell(slot, thread, USR1)).toBe(0)
     }
   const before = [-1] as const
   expect(play(always(runs(bits(USR1), bits(USR1))), tell(Who.Second), all, before)).toEqual([])
@@ -158,7 +159,7 @@ test("a signal for one thread: what waits for the caller goes on with it, what w
 test("a signal that waited for a handler of the caller ends the next program", () => {
   const catches: Prepare = (all) => dispose(all, USR1, SignalMode.HANDLE)
   const tell = ({ second: { kernel, slot } }: Scene): void =>
-    void expect(kernel.tell(slot, kernel.proc(slot, P.Thread), USR1)).toBe(0)
+    void expect(new HostSignals(kernel).tell(slot, kernel.proc(slot, P.Thread), USR1)).toBe(0)
   expect(play(always(ended(USR1)), tell, catches, [-1])).toEqual([])
 })
 
@@ -188,7 +189,7 @@ const NO_TIME = new Uint8Array(16)
 const LAST_CALLS: Readonly<Record<string, (all: Scene, thread: Thread) => void>> = {
   "runs the handlers that are due": (_, { kernel, slot }) => {
     expect(deliverable({ kernel, slot })).toBe(false)
-    expect(kernel.claimSignal(slot)).toBe(0)
+    expect(new HostSignals(kernel).claimSignal(slot)).toBe(0)
   },
   "asks with sigtimedwait": (all, thread) => {
     const program = new Program(placeOf(all, thread), false)
@@ -216,7 +217,7 @@ test("a thread has taken a signal and has to leave before the handler begins: th
     const { first, second, third } = all
     if (isHeld) mask(second, TERM)
     sendFromPage(all, TERM)
-    expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
+    expect(new HostSignals(first.kernel).claimSignal(first.slot)).toBe(TERM)
     exec(second)
     for (const thread of [first, third, second]) leave(thread)
     expect(outcome(all)).toBe(isHeld ? runs(bits(TERM), bits(TERM)) : ended(TERM))
@@ -248,7 +249,7 @@ test("a signal that a thread has taken goes back for a next program only", () =>
   mask(all.second, TERM)
   mask(all.third, TERM)
   sendFromPage(all, TERM)
-  expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
+  expect(new HostSignals(first.kernel).claimSignal(first.slot)).toBe(TERM)
   endProcess(first.kernel, first.slot, THREAD_OVER)
   expect(pending(page, slot)).toBe(0)
 })

@@ -75,4 +75,38 @@ export class HostSignals {
       throw new Error("wrong critical section depth")
     return result
   }
+
+  tell(slot: number, thread: number, signal: number): number {
+    const { kernel } = this
+    const result = (kernel.core ?? kernel).tell(slot, thread, signal)
+    if (result !== 0) throw new Error(`could not signal thread ${thread}: ${result}`)
+    return result
+  }
+
+  /** Set up a wait without parking the test runner. */
+  suspend(slot: number, mask: number | undefined): void {
+    const { kernel } = this
+    const { core } = kernel
+    if (core) completed(core.suspend(slot, mask), "suspend the thread")
+    else kernel.suspend(slot, mask)
+    if (!kernel.proc(slot, P.Suspended)) throw new Error(`thread ${slot} did not suspend`)
+  }
+
+  endSuspend(slot: number): void {
+    const { kernel } = this
+    const { core } = kernel
+    if (core) completed(core.endSuspend(slot), "end the wait")
+    else kernel.endSuspend(slot)
+    if (kernel.proc(slot, P.Suspended)) throw new Error(`thread ${slot} is still suspended`)
+  }
+
+  setSuspended(slot: number, suspended: boolean, saved: number): void {
+    const { kernel } = this
+    const { core } = kernel
+    const state = Number(suspended)
+    if (core) completed(core.setSuspended(slot, state, saved), "restore the saved wait")
+    else kernel.setSuspended(slot, state, saved)
+    if (kernel.proc(slot, P.Suspended) !== state || kernel.proc(slot, P.SavedMask) !== saved)
+      throw new Error(`wrong saved wait for thread ${slot}`)
+  }
 }
