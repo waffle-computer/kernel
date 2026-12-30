@@ -19,7 +19,7 @@ export class Piped {
   constructor(readonly f: Findings) {
     this.h.addProc()
     this.program = new WatchProgram(this.h)
-    this.h.world.kernel.beFirst(0)
+    this.h.world.programs.beFirst(0)
     this.become(USER, GROUP)
     f.equal("pipe", this.program.pipe(), 0)
     this.reads = this.program.view.getInt32(OUT, true)

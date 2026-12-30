@@ -253,9 +253,8 @@ export function install({ memory, core }: TestMemory, image: SystemImage): Promi
 }
 /** The disk answers the page whenever that waits. Answers how to end it. */
 function attend(memory: SharedArrayBuffer, disk: SharedDisk): () => void {
-  const kernel = new Kernel(memory, AT, DISK_OWNER)
-  disk.onAnswered = () => kernel.wakeDiskWaiters()
-  const words = kernel.words.subarray(AT.base)
+  diskSide(memory, AT).wakes(disk)
+  const words = new Int32Array(memory, AT.base * Int32Array.BYTES_PER_ELEMENT)
   let isOver = false
   const turn = (): void => {
     if (isOver) return

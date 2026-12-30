@@ -18,16 +18,16 @@ const MORE = 5
 const PROGRAM = 0
 
 function twoWorkers(limits = GROWTH_LIMITS) {
-  const { kernel, at, tasks } = makeWorld()
-  const beside = newWorker(kernel.memory, at, OTHER, tasks).kernel
+  const { kernel, at, tasks, jobs } = makeWorld()
+  const { kernel: beside, jobs: receiving } = newWorker(kernel.memory, at, OTHER, tasks)
   const images = (own: Kernel) => new SharedImages(own, new MemoryBudget(own, () => {}, limits), {})
-  return { kernel, beside, tasks, mine: images(kernel), other: images(beside) }
+  return { kernel, tasks, jobs, receiving, mine: images(kernel), other: images(beside) }
 }
 
 test.each([Job.Resume, Job.ResumeWhole])(
   "a fork keeps running when the idle Worker has not received its memory (job %i)",
   (kind) => {
-    const { kernel, beside, tasks, mine, other } = twoWorkers()
+    const { kernel, jobs, receiving, tasks, mine, other } = twoWorkers()
     const [parent, child, ended] = tasks as [Task, Task, Task]
     const program = new Program("threads", PROGRAM)
     program.shared = true
@@ -39,18 +39,18 @@ test.each([Job.Resume, Job.ResumeWhole])(
     expect(mine.keep(parent.slot, wantedBy(program, FIRST))).toBeUndefined()
     memoryCalls(kernel).passKept(parent.slot, child.slot)
     expect(kernel.keptFor(child.slot)).toBe(number)
-    beside.begin()
-    beside.addModule(PROGRAM, kind)
+    receiving.begin()
+    receiving.addModule(PROGRAM, kind)
     const job = { kind, module: PROGRAM, block: 0, bytes: 0, value: 0, arena: 0, from: 0 }
     // The page may never deliver the message. The sender can still run the process here.
     for (const queue of [false, true]) {
-      expect(kernel.dispatchJob(child.slot, job, queue)).toBe(false)
-      expect(kernel.queued).toBe(0)
+      expect(jobs.dispatchJob(child.slot, job, queue)).toBe(false)
+      expect(jobs.queued).toBe(0)
       expect(mine.memoryFor(program, child.slot, FIRST).memory.number).toBe(number)
     }
     other.learn(known)
-    expect(kernel.dispatchJob(child.slot, job, true)).toBe(true)
-    expect(beside.nextJob()).toBe(child.slot)
+    expect(jobs.dispatchJob(child.slot, job, true)).toBe(true)
+    expect(receiving.nextJob()).toBe(child.slot)
     expect(other.memoryFor(program, child.slot, FIRST).memory.number).toBe(number)
   },
 )

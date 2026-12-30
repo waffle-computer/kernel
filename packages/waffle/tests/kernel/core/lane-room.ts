@@ -6,6 +6,7 @@
  * Then the limit is taken out of the module, and every call has to be caught. It builds the module for that, with
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/lane-room.ts [CASE...]`. Set `CARGO_TARGET_DIR` to share what it compiles.
  */
+import { endProcess } from "../processes.ts"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
@@ -738,7 +739,7 @@ class Room {
     const handles = exports[`${PROC}.signal`]!(Signal.INT, SignalMode.HANDLE)
     if (locked || blocked || handles) this.errors.push(`to prepare: ${[locked, blocked, handles]}`)
     // A second child, because locks go with their process.
-    h.world.kernel.end(childOf(h, h.task).slot, 0)
+    endProcess(h.world.kernel, childOf(h, h.task).slot, 0)
   }
   /**
    * The numbers that a call finds at an address: a second and no signal, limits that anybody may set again, the signal that is
