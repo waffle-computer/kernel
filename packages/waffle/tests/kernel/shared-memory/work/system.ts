@@ -246,7 +246,8 @@ interface Hooks {
   sleep?(): void
   /** Can answer in place of the buffer that this Worker has. */
   buffer?(part: number): SharedArrayBuffer | undefined
-  request?(part: number): Promise<number>
+  /** Can answer in place of the page. */
+  request?(part: number): Promise<number> | undefined
   /** Before the work looks at what it has to do. */
   load?(): void
   /** In place of a fill, with Busy held. */

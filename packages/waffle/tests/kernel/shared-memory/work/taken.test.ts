@@ -2,12 +2,12 @@
  * could before. The sibling makes no call after its store, so the call itself has to bring it. */
 import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { MemoryMap } from "../../../../kernel/core/regions.ts"
+import { MemoryMap, MemoryObject, MemoryPart } from "../../../../kernel/core/regions.ts"
 import { Busy, MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { Errno } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
 import { CREATE, Volume } from "../../core/disk-volume.ts"
-import { Operation, PAGE, READ } from "../../core/mapping-fixture.ts"
+import { Operation, PAGE, partAt, READ } from "../../core/mapping-fixture.ts"
 import { fillText, writeAt } from "../../core/programs.ts"
 import { chooseForFile } from "../../scene.ts"
 import { System, turn, until } from "./system.ts"
@@ -158,17 +158,27 @@ for (const [name, taking] of Object.entries(TAKING)) {
       return [Address, Twin, Count, Flags].map((field) => program.field(map, field))
     }
     const before = maps.map(rowOf)
+    const { words } = system.world
+    /** Counted for the file. The part leads there. */
+    const writersOf = (part: number): number =>
+      words[partAt(words[partAt(part) + MemoryPart.OfFile]!) + MemoryObject.Writers]!
     expect(before).toEqual([[BASE, TWIN, 1, Filled | Write | MayWrite | Last]])
     const parts = system.parts()
+    const writers = parts.map(writersOf)
+    let exchanges = 0
     program.before = function* () {
+      exchanges++
       for (;;) yield { part: parts[0]! }
     }
-    program.hooks.request = () => Promise.resolve(Errno.IO)
+    // The part that is mapped already. Those that the preparation asks for come as always.
+    program.hooks.request = (part) => (part === parts[0] ? Promise.resolve(Errno.IO) : undefined)
     store(threads, MARK)
     expect(await program.request(taking.request)).toBe(Errno.IO)
+    expect(exchanges).toBe(1)
     expect(program.maps).toEqual(maps)
     expect(maps.map(rowOf)).toEqual(before)
     expect(system.parts()).toEqual(parts)
+    expect(parts.map(writersOf)).toEqual(writers)
     expect(program.sweeps).toBe(1)
     delete program.hooks.request
     program.before = () => a.turns.before()
