@@ -32,6 +32,8 @@ const paused =
 const FREE = 0
 const HALF_MADE = 77
 const TURNS = 6
+/** The page waits once after it was refused, and once more when it has asked again in vain. */
+const ASKED_AGAIN = 2
 const TOOL = "/tool"
 const EXECUTABLE = 0o755
 
@@ -45,11 +47,15 @@ function processes({ page }: PageStore): Int32Array {
   return rows
 }
 
+/** What the lock said when somebody was woken who waits for it, and how many could be. */
+interface Wake {
+  readonly word: number
+  readonly count: number
+}
 /** The core of one owner, and what happens at the lock while it makes a call. */
 class Watched {
   readonly core: CheckedCore
-  /** What the lock said each time that somebody was woken who waits for it. */
-  readonly wakes: number[] = []
+  readonly wakes: Wake[] = []
   /** Everybody who had it. */
   readonly holders = new Set<number>()
   hasMet = false
@@ -71,7 +77,7 @@ class Watched {
         if (address === lock) this.look()
       },
       notify: (site, address, count) => {
-        if (address === lock) this.wakes.push(words[Head.LOCK]!)
+        if (address === lock) this.wakes.push({ word: words[Head.LOCK]!, count })
         return sim.notify(site, address, count)
       },
     })
@@ -95,6 +101,8 @@ class Rival {
   readonly owner: TableOwner
   /** What it is changing now, as it was before. */
   private before: number | undefined
+  /** How many calls of the page have asked again while this one had the lock. */
+  refused = 0
   constructor(
     private readonly store: PageStore,
     private readonly number = OTHER,
@@ -124,11 +132,19 @@ class Rival {
     this.before = undefined
     mutex.drop()
   }
-  /** The page asks again and again until this one has finished. */
-  async finishDuring<T>(asking: Promise<T>): Promise<T> {
-    for (let turn = 0; turn < TURNS; turn++) await Bun.sleep(0)
+  /** The page asks again while this one has the lock, and gets it only once this one has finished. */
+  async finishDuring<T>(ask: () => Promise<T>): Promise<T> {
+    const waits = spyOn(this.store.page.mutex, "nextLook")
+    let isOver = false
+    const asking = ask().finally(() => (isOver = true))
+    while (!isOver && waits.mock.calls.length < ASKED_AGAIN) await Bun.sleep(0)
+    // Whoever was refused and is over has given up.
+    expect(waits.mock.calls.length).not.toBe(1)
+    if (waits.mock.calls.length > 0) this.refused++
     this.finish()
-    return asking
+    const answer = await asking
+    waits.mockRestore()
+    return answer
   }
 }
 /** The page tells a Worker to stop, and that one wins the lock once more and is cut off with it. */
@@ -140,7 +156,7 @@ function stopWithTheLock({ page }: PageStore): void {
 inRust(
   "the page takes the lock of an ended Worker only once, and never from a new owner",
   async () => {
-    let [stolen, later] = [0, 0]
+    let [stolen, later, refused] = [0, 0, 0]
     await inEveryOrder(async (at) => {
       const store = pageStore()
       const { page } = store
@@ -155,10 +171,11 @@ inRust(
         else if (hasBegun) later++
       })
       const takeOver = spyOn(watched.core, "takeOver")
-      const recovered = await rival.finishDuring(page.recover(GONE))
+      const recovered = await rival.finishDuring(() => page.recover(GONE))
       expect(recovered).toEqual({ heldLock: !isStale, undone: 0 })
       expect(takeOver).toHaveBeenCalledTimes(1)
-      await rival.finishDuring(page.revive(GONE))
+      await rival.finishDuring(() => page.revive(GONE))
+      refused += rival.refused
       expect(holderOf(page)).toBe(FREE)
       expect(audit(store)).toEqual([])
       return watched.hasMet
@@ -166,6 +183,7 @@ inRust(
     // Before the look at the lock, and between that and the swap.
     expect(stolen).toBe(2)
     expect(later).toBeGreaterThan(0)
+    expect(refused).toBeGreaterThan(stolen)
   },
 )
 
@@ -187,7 +205,7 @@ inRust.each([
         if (noteWaiter(words) !== FREE) noted++
       })
       expect(watched.core.takeOver(number)).toBe(1)
-      expect(watched.wakes).toEqual([FREE])
+      expect(watched.wakes).toEqual([{ word: FREE, count: 1 }])
       expect([words[Head.LOCK]!, page.words[G.Blocks]!]).toEqual([FREE, before])
       page.core = core!.needed
       const undertaker = new Undertaker(page)
@@ -319,7 +337,11 @@ inRust(
     if (typeof file !== "object") throw new Error(`open failed: ${file}`)
     const rival = new Rival(store)
     expect(rival.begin()).toBe(true)
+    const again = spyOn(worker.mutex, "again")
     const waited = core.forgetAhead(file.handle, worker.mutex)
+    // It was refused, and waits for its next try. Without that the burial would close the file all the same.
+    expect(again).toHaveBeenCalledTimes(1)
+    expect(openFiles(beside.world)).toBe(before + 1)
     rival.finish()
     stopWithTheLock(store)
     expect(rival.begin()).toBe(true)
