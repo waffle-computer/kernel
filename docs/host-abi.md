@@ -118,6 +118,11 @@ flush. After `-EAGAIN`, release outputs or wait for replies, then send the same 
 there is room for it, the reply `CODEC_READY` (5118) with the codec's ID comes, also if the decoder
 gave no output. Encoders do the same.
 
+All programs of a page share 30 MiB for frames sent in parts and for encoded outputs that wait. When
+that is full, `BEGIN_FRAME_UPLOAD` returns `-EAGAIN`, and `CODEC_READY` comes once the smallest
+refused upload fits, also when another program made the room. Then begin every refused upload again:
+one that still doesn't fit gets `-EAGAIN` and a later notice.
+
 One decoder can have at most 48 outputs open. A program that stops at `-EAGAIN` doesn't get there.
 Past it that decoder fails with `CODEC_ERROR` and `-ENOSPC`, its outputs are released, and the other
 codecs go on.
