@@ -107,11 +107,12 @@ async function checkMixed(input: Project) {
   }
 }
 
+const includePaths = ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"]
+
 async function rejectInheritedSettings(input: Project) {
   const flags = ["CFLAGS", "CXXFLAGS", "TARGET_CFLAGS", "TARGET_CXXFLAGS"]
-  const includes = ["CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH"]
-  for (const key of flags.concat(includes)) {
-    const value = includes.includes(key) ? input.cwd : "-fpack-struct=1"
+  for (const key of flags.concat(includePaths)) {
+    const value = includePaths.includes(key) ? input.cwd : "-fpack-struct=1"
     const env = { ...input.env, [key]: value }
     await invoke({ ...input, env }, args, new RegExp(`Remove ${key}`))
     await invoke(
@@ -121,6 +122,26 @@ async function rejectInheritedSettings(input: Project) {
     )
   }
 }
+
+test(
+  "the SDK rejects an empty relative include path before Cargo resolves it",
+  async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "waffle-relative-includes-"))
+    try {
+      const signal = testDeadline()
+      const host = process.env.WAFFLE_TEST_HOST ?? (await install(join(cwd, "install"), signal))
+      const env = { ...process.env, PATH: dirname(host) + ":" + process.env.PATH }
+      await project(cwd, "includes")
+      for (const key of includePaths) {
+        await file(cwd, ".cargo/config.toml", `[env]\n${key} = { value = "", relative = true }`)
+        await invoke({ cwd, env, signal }, args, new RegExp(`Remove env\\.${key}`))
+      }
+    } finally {
+      await rm(cwd, { recursive: true, force: true })
+    }
+  },
+  TEST_CAP_MS,
+)
 
 test(
   "only the SDK selects the guest C++ runtime, including on cached transitive links",
