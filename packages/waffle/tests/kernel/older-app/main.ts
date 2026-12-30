@@ -34,6 +34,8 @@ const ops = {
     return [note, isRight, textOf(await files.readlink("link"))]
   },
   async lay(): Promise<readonly string[]> {
+    // This version makes no folder there by itself.
+    await runtime!.filesystem.mkdirp(FOLDER)
     const files = await root()
     await layTree(files)
     return describeTree(files)

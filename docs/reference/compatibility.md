@@ -85,6 +85,7 @@ version has to run at the same address, for example as a second page that you ke
    ```ts
    const runtime = createRuntime({ filesystem: { storage: "opfs", name: "project-2" } })
    await runtime.filesystem.ready()
+   await runtime.filesystem.mkdirp("/work")
    await restore(await runtime.filesystem.root("/work"), file)
    ```
 
