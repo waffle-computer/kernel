@@ -140,7 +140,7 @@ impl Word<i32> {
     }
     /// Wakes up to `count` of those who sleep on it.
     #[inline(always)]
-    pub(crate) fn notify(&self, count: u32) {
+    pub fn notify(&self, count: u32) {
         // SAFETY: the address is aligned and in the memory. It changes nothing there.
         unsafe { core::arch::wasm32::memory_atomic_notify(self.0.get(), count) };
     }
