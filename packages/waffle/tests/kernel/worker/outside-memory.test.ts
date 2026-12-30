@@ -320,7 +320,11 @@ testReleased("a program gets its memory only when the page has counted it", asyn
     },
     maximum,
   }
-  host.slots.makeRoom()
+  const { slots } = host
+  slots.makeRoom()
+  // The checked build makes another one, which nobody runs, for each comparison with a kept instance.
+  const before = slots.counts.checked
+  const madeToRun = (): number => made - (slots.counts.checked - before)
   // That can never be enough, so nobody is asked for room.
   memory.pages = initial - 1
   await isRefused()
@@ -334,7 +338,11 @@ testReleased("a program gets its memory only when the page has counted it", asyn
   expect(made).toBe(0)
   isRight(host)
   expect(await clear()).toEqual({ code: 0, signal: 0 })
-  expect(made).toBe(1)
+  expect(madeToRun()).toBe(1)
+  // A Worker does this once it has nothing else to do, which can be before or after the line above.
+  slots.tidy()
+  expect(slots.counts.checked).toBeGreaterThan(before)
+  expect(madeToRun()).toBe(1)
   isRight(host)
 })
 testReleased(
