@@ -146,9 +146,10 @@ export class Contents {
 
   /**
    * Creates a file with its directories, or gives the one that is there new contents. That one stays the same file with the
-   * same mode and owner, as with `O_TRUNC` on Linux, but it keeps what it has when there is no room for the new contents. Up
-   * to `STEP` bytes change at once. More, fewer than before, or a file that programs have mapped take several changes. Others can read or write in between, and
-   * a page that goes away there leaves a part.
+   * same mode and owner, as with `O_TRUNC` on Linux, but it keeps what it has when memory has no room for the new contents. Up
+   * to `STEP` bytes change at once. More, fewer than before, or a file that programs have mapped take several changes. Others can
+   * read or write in between, and a page that goes away there leaves a part. So does a disk that turns out to be full in between:
+   * the call fails, and the file has new bytes followed by old ones. No order of the changes could prevent that.
    */
   write(path: string, bytes: Uint8Array, how: HowToWrite = {}): Promise<void> {
     return this.whole(async () => {
@@ -246,7 +247,8 @@ export class Contents {
     const { size, aux, type } = seen ?? (await this.steps.statOpen(handle, name))
     if (type !== FileType.FILE) throw failure(StoreErrno.NOTSUP, name)
     const { length } = bytes
-    if (length === 0 || aux !== 0) await this.cut(handle, name, 0)
+    // An empty file that stays empty gets a new time.
+    if (aux !== 0 || size + length === 0) await this.cut(handle, name, 0)
     const old = aux === 0 ? size : 0
     const isMapped = this.files.mayBeMapped(handle)
     // Whoever has `seen` it has done that before.
@@ -254,14 +256,13 @@ export class Contents {
     if (isMapped && !seen && kept > 0) await this.reserve(handle, name, 0, kept)
     if (length <= old || (length <= STEP && !isMapped)) {
       await this.overwrite(handle, name, bytes, length, seen)
-      if (old > length) await this.cut(handle, name, length)
-      return
+      return this.shorten(handle, name, old, length)
     }
     // What the file grows by comes first: when that does not fit, the old contents are still there.
     try {
       await this.writeRange(handle, name, bytes, old, length, seen)
     } catch (error) {
-      if (!isErrno(error, Errno.EAGAIN)) await this.cut(handle, name, old).catch(() => {})
+      if (!isErrno(error, Errno.EAGAIN)) await this.takeBack(handle, name, old).catch(() => {})
       throw error
     }
     await this.overwrite(handle, name, bytes, old)
@@ -307,6 +308,18 @@ export class Contents {
       const write = (): number => files.write(handle, part, at)
       const inRust: InRust = (rust) => rust.write(handle, part, at, condition)
       at += await this.change(handle, name, write, inRust, condition)
+    }
+  }
+  private async takeBack(handle: number, name: string, length: number): Promise<void> {
+    const { size } = await this.steps.statOpen(handle, name)
+    await this.shorten(handle, name, size, length)
+  }
+  /** The kernel takes only so many pages of a mapped file away in one change, and none when there are more. */
+  private async shorten(handle: number, name: string, from: number, to: number): Promise<void> {
+    const most = this.files.mayBeMapped(handle) ? STEP : Infinity
+    for (let at = from; at > to;) {
+      at = Math.max(to, at - most)
+      await this.cut(handle, name, at)
     }
   }
   private cut(handle: number, name: string, length: number, seen?: StoreStat): Promise<number> {

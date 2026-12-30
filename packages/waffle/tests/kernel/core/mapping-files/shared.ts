@@ -37,6 +37,32 @@ export function longFile(h = new Hand(false)): { h: Hand; fd: number } {
   assert.equal(writeAt(h, fd, PART, fillText(h, REST)), 0)
   return { h, fd }
 }
+/** One page long. The program has stored in all of its part, also behind the end of the file. */
+export function short(): File {
+  const h = new Hand(false)
+  const fd = h.open(PATH, CREATE)
+  assert.equal(resize(h, fd, PAGE), 0)
+  const file = new File(h, fd)
+  file.run(Pages.Load)
+  file.home.fill(HOME)
+  return file
+}
+/** Mapped in two parts, the second one `from` there on. The program has stored in all of both. */
+export function inTwoParts(
+  size = 2 * PART,
+  from = PART,
+  h = new Hand(false),
+): { file: File; second: File } {
+  const fd = h.open(PATH, CREATE)
+  assert.equal(resize(h, fd, size), 0)
+  const file = new File(h, fd)
+  const second = new File(h, fd, PART, from, 3 * PART)
+  for (const one of [file, second]) {
+    one.run(Pages.Load)
+    one.home.fill(HOME)
+  }
+  return { file, second }
+}
 export function evict({ core, at }: Volume): void {
   for (let i = 0; i < 3; i++) core.letPagesGo(0, at.pages, at.pages)
 }
@@ -73,7 +99,7 @@ export class Shared {
   readonly buffers: LocalBuffers = {
     get: (part) => {
       this.beforeGet()
-      return part === this.file.part && this.isHere ? this.file.buffer : undefined
+      return this.isHere ? this.fileOf(part)?.buffer : undefined
     },
     request: (part) => {
       this.requests.push(part)
@@ -82,16 +108,22 @@ export class Shared {
   }
   /** What it throws comes out of the raise. */
   beforeRaise: () => void = () => {}
+  /** Other parts of the same file. */
+  readonly others: File[] = []
+  private fileOf(part: number): File | undefined {
+    return [this.file].concat(this.others).find((file) => file.part === part)
+  }
   readonly publish: Publish = (_caller, part, buffer, brings) => {
-    assert.equal(part, this.file.part)
-    assert.equal(brings, Atomics.load(this.file.brings, 0))
+    const file = this.fileOf(part)
+    assert.ok(file)
+    assert.equal(brings, Atomics.load(file.brings, 0))
     return {
       buffer,
       brings,
       raise: () => {
         this.beforeRaise()
         this.raised++
-        return Atomics.add(this.file.brings, 0, 1n) + 1n
+        return Atomics.add(file.brings, 0, 1n) + 1n
       },
     }
   }

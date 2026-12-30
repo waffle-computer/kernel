@@ -1,110 +1,27 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
-import { EAGAIN, EBADF, EINVAL, EIO } from "../../../../core/control/errno.ts"
+import { EBADF, EINVAL, EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
-import { Access, Open, Whence } from "../../../../kernel/abi/wire.ts"
+import { Access, Whence } from "../../../../kernel/abi/wire.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
-import { AS_ITSELF, AT_POSITION, type PageCore } from "../../../../kernel/core/page.ts"
+import { AS_ITSELF, AT_POSITION } from "../../../../kernel/core/page.ts"
 import { PageFilesInRust } from "../../../../kernel/core/page-files-in-rust.ts"
 import { ActsAs, Answer } from "../../../../kernel/core/shared-numbers.ts"
 import { ROOM_TRIES } from "../../../../kernel/core.ts"
-import { Unfinished } from "../../../../kernel/core-ts/combined/unfinished.ts"
 import { Busy, Pages, PartState } from "../../../../kernel/shared-memory/calls.ts"
-import { serveFiles } from "../../../../kernel/shared-memory/files/page.ts"
-import { FileVisits } from "../../../../kernel/shared-memory/files/visit.ts"
 import { Head, LockTaken, OpenFlag, PAGE_WORDS, STEP_LOOKS } from "../../core.ts"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Core } from "../builds.ts"
 import { CREATE, Volume } from "../disk-volume.ts"
 import { File, heldOff, PATH } from "../mapping-pages/file.ts"
-import { coreOf, pageBeside, pageProcess } from "../page-world.ts"
 import { bytesOf, fillText, readAt, resize, writeAt } from "../programs.ts"
-import {
-  coldFile,
-  coldPages,
-  evict,
-  HOME,
-  LATER,
-  PAGE,
-  PART,
-  REST,
-  Shared,
-  SIZE,
-  tick,
-} from "./shared.ts"
+import { coldFile, coldPages, evict, HOME, LATER, PAGE, PART, REST, SIZE, tick } from "./shared.ts"
+import { never, PageSide } from "./page-side.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 const text = (value: string): number[] => Array.from(new TextEncoder().encode(value))
-/** What the kernel notes for a change of size over several parts. */
-const RESIZE = -(2 ** 31) + 4
-const never = new AbortController().signal
-
-/** The page with a process and a descriptor of its own. A turn makes its step again as `PageTurns` does. */
-class PageSide extends Shared {
-  readonly page: PageCore
-  readonly slot: number
-  readonly fd: number
-  readonly visits: FileVisits
-  turns = 0
-  /** Runs before each step of a turn is made again. */
-  between: () => void = () => {}
-
-  constructor(file = Shared.full(), access: Access = Access.READ | Access.WRITE) {
-    super(file)
-    const world = pageBeside(file.h.world)
-    this.page = coreOf(world)
-    serveFiles(this.page, this.buffers, () => this.publish)
-    this.slot = pageProcess(world)
-    this.fd = this.opened(PATH, access)
-    this.visits = new FileVisits(this.page, (step) => this.turn(step))
-  }
-  opened(path: string, access: Access, fdFlags = 0): number {
-    const how = { flags: Open.CREAT, access, follow: true, fdFlags, mode: 0o600 }
-    const fd = this.page.needed.open(this.slot, path, how, new Unfinished(this.slot))
-    if (fd === undefined || fd < 0) throw new Error(`${path}: ${fd}`)
-    return fd
-  }
-  private row: Promise<unknown> = Promise.resolve()
-  turn(step: () => number): Promise<number> {
-    const mine = this.row.then(() => this.steps(step))
-    this.row = mine.catch(() => {})
-    return mine
-  }
-  private async steps(step: () => number): Promise<number> {
-    this.turns++
-    try {
-      for (let i = 0; i < 1000; i++) {
-        const answer = step()
-        if (answer !== BLOCK) return answer
-        await tick()
-        this.between()
-      }
-      throw new Error("the turn never ends")
-    } finally {
-      this.page.over()
-    }
-  }
-  get position(): number {
-    const seek = this.page.needed.kernel.seek as (...given: (number | bigint)[]) => bigint
-    return Number(seek(this.page.needed.caller(this.slot), this.fd, 0n, Whence.CUR))
-  }
-  async visit(offset: number, length: number, signal = never) {
-    const shown: number[][] = []
-    const size = await this.visits.visit(this, offset, length, signal, (bytes) => {
-      if (this.isMapped(bytes)) this.file.busy(Busy.Check, this.file.page)
-      shown.push(Array.from(bytes))
-    })
-    return { size, shown }
-  }
-  isMapped(bytes: Uint8Array): boolean {
-    return bytes.buffer === this.file.buffer
-  }
-  serveDisk(volume: Volume): void {
-    this.between = () => volume.disk.serveLoads()
-  }
-}
 
 inRust("the page reads all of a file across the part and its ordinary rest", () => {
   const p = new PageSide()
@@ -319,34 +236,6 @@ for (const isShared of [false, true]) {
     p.file.free()
   })
 }
-
-inRust(
-  "a change of the page over several parts is refused after one call, and asks no disk",
-  () => {
-    const p = new PageSide()
-    const core = p.page.needed
-    const { kernel } = core
-    const area = new DataView(core.stage.buffer, core.stage.byteOffset - AREA.STAGE, AREA.BYTES)
-    let calls = 0
-    const refuse = (answer: bigint) => (): bigint => {
-      // A loop that doesn't hear the answer would never end.
-      if (++calls > 3) throw new Error("another call")
-      area.setInt32(AREA.NEED_FIRST, RESIZE, true)
-      return answer
-    }
-    const needs = BigInt(Answer.NEEDS) << 32n
-    const { asked } = p.page
-    Object.assign(core, { kernel: { ...kernel, write: refuse(needs), truncate: refuse(needs) } })
-    expect(p.page.write(p.slot, p.fd, new Uint8Array(4), SIZE, AS_ITSELF)).toBe(-EAGAIN)
-    expect(p.page.truncate(p.slot, p.fd, 0, AS_ITSELF)).toBe(-EAGAIN)
-    Object.assign(core, { kernel: { ...kernel, truncate: refuse(1n) } })
-    expect(p.page.truncate(p.slot, p.fd, 0, AS_ITSELF)).toBe(-EAGAIN)
-    expect(calls).toBe(3)
-    expect(p.page.asked).toBe(asked)
-    Object.assign(core, { kernel })
-    p.file.free()
-  },
-)
 
 inRust("the page empties a long mapped file in several steps", () => {
   const h = new Hand(false)

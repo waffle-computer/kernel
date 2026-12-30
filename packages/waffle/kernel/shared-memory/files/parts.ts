@@ -6,8 +6,9 @@ import { Busy, MappingCalls, PartState, Turn } from "../calls.ts"
 import { StoreNotes } from "../exchange/contract.ts"
 import type { HeldPart } from "../exchange/exchange.ts"
 import { dataBytes } from "../home.ts"
-import { FileTransfer } from "../transfer.ts"
+import { FileTransfer, NEEDS_RESIZE } from "../transfer.ts"
 import type { FileCore, LocalBuffers, Patience, Publish } from "./contract.ts"
+import { SteppedResize } from "./resize.ts"
 import { PartWait } from "./wait.ts"
 
 /** What `mapping_part` writes at the start of the stage, where the input of the call can be. */
@@ -47,6 +48,12 @@ export class FileParts {
   /** Directly after a call that has answered `NEEDS`, or that has more to do. */
   need(): number {
     return this.transfer.need()
+  }
+
+  /** The same, when the call has changed nothing because the new length of the file takes several steps. */
+  resizeOf(caller: number, fd: number): SteppedResize | undefined {
+    if (this.need() !== NEEDS_RESIZE) return undefined
+    return new SteppedResize(this.core, caller, fd)
   }
 
   /** `Taken`, or a positive errno. It changes neither the stage nor what the kernel has noted that it needs. */

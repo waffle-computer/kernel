@@ -30,7 +30,8 @@ import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
 import type { Contents } from "./host-calls.ts"
 import type { FileImports } from "../shared-memory/files/imports.ts"
-import { answerOf } from "./reply.ts"
+import type { SteppedResize } from "../shared-memory/files/resize.ts"
+import { answerOf, replyOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
 import { areaOf, pagesIn, roomOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
@@ -330,6 +331,8 @@ export class PageCore {
 
   /** Who has pages for a long write that didn't use them. */
   private borrower: number | undefined
+  /** A change of size that ended before its last step. */
+  private halfDone: SteppedResize | undefined
 
   /** `onError` hears why there is no instance. Each caller handles that failure. `now` is the clock of the pauses. */
   constructor(
@@ -463,6 +466,8 @@ export class PageCore {
   /** The process that calls, once the instance is there and knows what the page says beside the call. */
   private prepared(slot: number, beside: Beside): number | undefined {
     if (!this.current()) return undefined
+    // Before the descriptor that it is about can become another one.
+    if (this.halfDone) this.undo()
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
     if (process !== undefined) this.say(beside)
     return process
@@ -710,18 +715,23 @@ export class PageCore {
       this.giveBack()
     }
   }
-  /** While somebody has the lock they stay here. The next long write gives them back, or the end of this turn. */
+  /** While somebody has the lock it stays here. The next call or the end of this turn tries it again. */
   private giveBack(): void {
-    const { borrower, instance } = this
-    if (borrower === undefined || !instance || this.kernel.broken.found()) return
-    // A change was cut off and could not be undone. Before that no other call can be made.
-    if (this.kernel.mutex.held()) return
     try {
-      instance.core.locked("give_pages_back", borrower)
-      this.borrower = undefined
+      this.undo()
     } catch (error) {
       if (!(error instanceof LockTaken)) throw error
     }
+  }
+  private undo(): void {
+    const { borrower, halfDone, instance } = this
+    if (!instance || this.kernel.broken.found()) return
+    // A change was cut off and could not be undone. Before that no other call can be made.
+    if (this.kernel.mutex.held()) return
+    if (borrower !== undefined) instance.core.locked("give_pages_back", borrower)
+    this.borrower = undefined
+    halfDone?.abandon()
+    this.halfDone = undefined
   }
   /**
    * The same for up to `BYTES_AT_ONCE`, which go over the stage. It is one step of the kernel: with a lock that is taken, or with
@@ -741,7 +751,53 @@ export class PageCore {
       this.instance!.core.stage.set(from)
       return calls.write(caller, fd, place, from.length, Step.WHOLE)
     }
-    return this.move(slot, beside, write, Moves.WRITES_ALONE)
+    const count = this.move(slot, beside, write, Moves.WRITES_ALONE)
+    const resize = count === Answer.NEEDS ? this.resizeOf(slot, fd) : undefined
+    if (!resize) return count
+    return this.wholly(resize, () => this.writeBehindGap(resize, slot, write, beside))
+  }
+  private writeBehindGap(
+    resize: SteppedResize,
+    slot: number,
+    write: (calls: ByteCalls, caller: number) => bigint,
+    beside: Beside,
+  ): number | undefined {
+    const attempt = (calls: ByteCalls, caller: number): bigint => {
+      const said = resize.ready()
+      return said < 0 ? replyOf(said) : write(calls, caller)
+    }
+    for (;;) {
+      const errno = this.makeSteps(resize, slot, beside)
+      if (errno !== 0) return errno
+      const count = this.move(slot, beside, attempt, Moves.WRITES_ALONE)
+      // After a whole write the page can still keep the file: somebody else may have filled the gap. So this never says that it is over.
+      if (count !== Answer.NEEDS) return count
+      // Somebody has changed the size meanwhile, so the gap is another one.
+      resize.beginAgain()
+    }
+  }
+  /** Directly after a call that may have asked for it. */
+  private resizeOf(slot: number, fd: number): SteppedResize | undefined {
+    const caller = this.instance!.core.caller(this.processOf(slot))
+    return this.parts?.parts.resizeOf(caller, fd)
+  }
+  /** Makes all steps of it. 0 after the last one, and otherwise as `make`. */
+  private makeSteps(resize: SteppedResize, slot: number, beside: Beside): number | undefined {
+    const step = (): bigint => replyOf(resize.step())
+    for (;;) {
+      const more = this.move(slot, beside, step, Moves.WRITES_ALONE)
+      if (more !== 1) return more
+    }
+  }
+  /** The page doesn't sleep between two steps. When it has to wait, it undoes them and begins with the first one again. */
+  private wholly<T>(resize: SteppedResize, work: () => T): T {
+    this.halfDone = undefined
+    try {
+      return work()
+    } finally {
+      this.halfDone = resize
+      this.giveBack()
+    }
   }
   /** Gives an open file another size. A long one gets shorter in steps. When one has to wait, the page begins with the first again. */
   truncate(slot: number, fd: number, bytes: number, beside: Beside): number | undefined {
@@ -751,10 +807,15 @@ export class PageCore {
         calls.truncate(caller, fd, BigInt(bytes), how)
       const more = this.move(slot, beside, cut, Moves.WRITES_ALONE)
       if (more === undefined || more <= 0) return more
-      // Nothing has changed yet when this is no step, but a change over several mapped parts.
-      if ((this.parts?.parts.need() ?? 0) < 0) return -Errno.AGAIN
+      const resize = this.resizeOf(slot, fd)
+      if (resize) return this.wholly(resize, () => this.finishResize(resize, slot, beside))
       how = Step.MORE | Step.LATER
     }
+  }
+  private finishResize(resize: SteppedResize, slot: number, beside: Beside): number | undefined {
+    const errno = this.makeSteps(resize, slot, beside)
+    if (errno === 0) resize.end()
+    return errno
   }
   /** When somebody has the lock, the page comes here again with the same write, which is done already. */
   private goBack({ fd, caller, bytes, count }: NonNullable<PageCore["owed"]>): number {
@@ -795,14 +856,14 @@ export class PageCore {
         this.waiting.add(process)
         return BLOCK
       }
-      if (answer === Answer.NEEDS && asks) {
-        // Bytes behind a gap across several mapped parts. The kernel has said so, and has changed nothing. The disk can't help.
-        const isResize = (parts?.parts.need() ?? 0) < 0
-        return isResize ? -Errno.AGAIN : this.askFor(process)
-      }
+      if (answer === Answer.NEEDS && asks) return this.bringNeed(process)
       if (answer === Answer.NOT_HERE || answer === Answer.NEEDS) return undefined
       return answer < 0 ? answer : Number(BigInt.asUintN(COUNT_BITS, reply))
     }
+  }
+  /** Asks the disk, unless the kernel wants the steps of a `SteppedResize`. `NEEDS` says so. */
+  private bringNeed(process: number): number {
+    return (this.parts?.parts.need() ?? 0) < 0 ? Answer.NEEDS : this.askFor(process)
   }
   /**
    * Keeps the file in this row, while it waits for what `source` stands for. Answers a descriptor and one, or 0 when it waits for

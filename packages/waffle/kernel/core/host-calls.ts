@@ -25,6 +25,7 @@ import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { byteString } from "../abi/wire.ts"
 import type { FileParts } from "../shared-memory/files/parts.ts"
+import type { SteppedResize } from "../shared-memory/files/resize.ts"
 import { AREA, PROGRAM } from "./area.ts"
 import { answerOf, valueOf } from "./reply.ts"
 import {
@@ -99,6 +100,12 @@ export interface Opens {
   /** The flags of the open file. */
   readonly fdFlags: number
   readonly mode: number
+}
+/** A long file that `open` has opened, and makes empty before it answers. */
+interface Emptying {
+  readonly fd: number
+  /** When programs have mapped several parts of it. */
+  resize: SteppedResize | undefined
 }
 /** Two descriptors: the one to read from, and the one to write to. */
 export type PipePair = readonly [read: number, write: number]
@@ -388,7 +395,7 @@ export abstract class HostCalls {
   }
 
   /** Makes the calls that can find bytes in a file that programs have mapped, once this Worker has the buffers of these. */
-  mapped: Pick<FileParts, "through" | "drop" | "need"> | undefined
+  mapped: Pick<FileParts, "through" | "drop" | "resizeOf"> | undefined
 
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
@@ -792,7 +799,7 @@ export abstract class HostCalls {
   ): number | undefined {
     const caller = this.caller(slot)
     const opened = this.emptying.get(by)
-    if (opened !== undefined) return this.empty(slot, opened, by)
+    if (opened) return this.empty(slot, opened, by)
     if (by.half !== undefined) return this.finishOpen(caller, by, by.half)
     const how = access | (follow ? OpenHow.FOLLOW : 0) | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
     const attempt = (): number =>
@@ -801,7 +808,9 @@ export abstract class HostCalls {
     if (answer === undefined || answer < OpenHas.HALF) return answer
     if (answer < OpenHas.TOO_LONG) return this.finishOpen(caller, by, answer - OpenHas.HALF)
     by.asked = 0
-    return this.empty(slot, answer - OpenHas.TOO_LONG, by)
+    const long: Emptying = { fd: answer - OpenHas.TOO_LONG, resize: undefined }
+    this.emptying.set(by, long)
+    return this.empty(slot, long, by)
   }
   /** The process has opened a FIFO, and gets a descriptor when somebody has opened the other end. */
   private finishOpen(caller: number, by: Unfinished, half: number): number {
@@ -935,37 +944,36 @@ export abstract class HostCalls {
     const bytes = this.call("getcwd", this.caller(slot))
     return bytes === undefined || bytes < 0 ? bytes : byteString(this.stage, 0, bytes)
   }
-  /** The descriptors of long files that `open` is still emptying, for the calls that have to wait meanwhile. */
-  private readonly emptying = new WeakMap<Unfinished, number>()
+  /** The files that `open` is still emptying, for the calls that have to wait meanwhile. */
+  private readonly emptying = new WeakMap<Unfinished, Emptying>()
   /** Whether this call has opened its file already, and `open` only goes on with that one. */
   isEmptying(by: Unfinished): boolean {
     return this.emptying.has(by)
   }
   /** Goes on with such a file. Answers the descriptor, `BLOCK`, or why it can't go on, and then nobody has the descriptor. */
-  private empty(slot: number, fd: number, by: Unfinished): number {
+  private empty(slot: number, long: Emptying, by: Unfinished): number {
     const caller = this.caller(slot)
-    let hasMore = false
+    const { fd } = long
+    // Above 0 there is more to do.
     const attempt = (): number => {
+      if (long.resize) return long.resize.step()
       const reply = this.steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER)
-      hasMore = valueOf(reply) !== 0
-      return answerOf(reply)
+      return answerOf(reply) || valueOf(reply)
     }
     for (;;) {
-      const answer = this.whenThere(by, () => this.lockedWithParts("truncate", by, attempt, true))
-      if (answer === BLOCK) {
-        this.emptying.set(by, fd)
-        return BLOCK
-      }
+      const answer =
+        this.whenThere(by, () => this.lockedWithParts("truncate", by, attempt, true)) ?? Answer.DONE
+      if (answer === BLOCK) return BLOCK
       by.asked = 0
-      const hasRest = answer === Answer.DONE && hasMore
-      // A cut across several mapped parts is not a series of these steps. The kernel has said so, and has changed nothing.
-      const isResize = hasRest && (this.mapped?.need() ?? 0) < 0
-      if (hasRest && !isResize) continue
+      if (answer > 0) {
+        long.resize ??= this.mapped?.resizeOf(caller, fd)
+        continue
+      }
+      if (answer < 0) long.resize?.abandon()
       this.emptying.delete(by)
-      const errno = isResize ? -Errno.AGAIN : (answer ?? Answer.DONE)
-      if (errno === Answer.DONE) return fd
+      if (answer === Answer.DONE) return fd
       this.close(slot, fd)
-      return errno
+      return answer
     }
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */

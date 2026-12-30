@@ -2,17 +2,16 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { serveFiles } from "../../../../kernel/shared-memory/files/page.ts"
-import { Pages } from "../../../../kernel/shared-memory/calls.ts"
 import { PageStore } from "../../../../kernel/page/own/store.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { chooseForFile } from "../../scene.ts"
+import { makeWorld } from "../../world.ts"
 import { Core } from "../builds.ts"
-import { CREATE } from "../disk-volume.ts"
-import { File, PATH } from "../mapping-pages/file.ts"
+import { type File, PATH } from "../mapping-pages/file.ts"
 import { OwnPage } from "../own-page.ts"
-import { bytesOf, readAt, resize } from "../programs.ts"
-import { Crowd, HOME, PAGE, PART, Shared, SIZE } from "./shared.ts"
+import { bytesOf, readAt } from "../programs.ts"
+import { Crowd, inTwoParts, PAGE, PART, Shared, short, SIZE } from "./shared.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
@@ -39,25 +38,24 @@ class Written extends Shared {
   }
   /** What programs see. */
   now(): Uint8Array<ArrayBuffer> {
-    const { h, fd, home } = this.file
-    const { size } = h.look(PATH)
+    const { size } = this.file.h.look(PATH)
     const all = new Uint8Array(size)
-    all.set(home.subarray(0, Math.min(size, PART)))
-    if (size <= PART) return all
-    expect(readAt(h, fd, PART, size - PART)).toBe(0)
-    all.set(bytesOf(h), PART)
+    for (let at = 0; at < size; at += PAGE) {
+      const count = Math.min(PAGE, size - at)
+      all.set(this.homeAt(at)?.subarray(0, count) ?? this.pageAt(at, count), at)
+    }
     return all
   }
-}
-/** Most of the part is behind the end of the file. */
-function short(): File {
-  const h = new Hand(false)
-  const fd = h.open(PATH, CREATE)
-  expect(resize(h, fd, PAGE)).toBe(0)
-  const file = new File(h, fd)
-  file.run(Pages.Load)
-  file.home.fill(HOME, 0, PAGE)
-  return file
+  private homeAt(at: number): Uint8Array | undefined {
+    const from = at - (at % PART)
+    const file = from === 0 ? this.file : this.others.find((other) => from === other.from)
+    return file?.home.subarray(at - from)
+  }
+  private pageAt(at: number, count: number): Uint8Array {
+    const { h, fd } = this.file
+    expect(readAt(h, fd, at, count)).toBe(0)
+    return bytesOf(h)
+  }
 }
 const some = (length: number): Uint8Array<ArrayBuffer> =>
   Uint8Array.from({ length }, (_, i) => 1 + (i % 250))
@@ -163,3 +161,62 @@ inRust("a file that somebody cuts while the page takes the room doesn't grow aga
   expect(w.now()).toEqual(some(PAGE))
   w.file.free()
 })
+
+/** The other part begins `from` there on. */
+function twice(size: number, from: number, h?: Hand): Written {
+  const { file, second } = inTwoParts(size, from, h)
+  const w = new Written(file)
+  w.others.push(second)
+  return w
+}
+inRust("shorter contents of a file with two mapped parts are all that is left", async () => {
+  for (const length of [LONG - 1, PART + 5, PART, PAGE + 1, 5, 0]) {
+    const w = twice(LONG, PART)
+    await w.contents.write(PATH, some(length))
+    expect(w.now()).toEqual(some(length))
+    // Whoever makes it longer again finds zeros there.
+    for (const { home, from } of [w.file].concat(w.others))
+      expect(home.subarray(Math.max(0, length - from)).every((byte) => byte === 0)).toBe(true)
+    w.file.free()
+
+    const seen = twice(LONG, PART)
+    await seen.contents.writeIf(PATH, seen.now(), some(length))
+    expect(seen.now()).toEqual(some(length))
+    seen.file.free()
+  }
+})
+
+inRust(
+  "a file with more pages between its mapped parts than one change takes away gets shorter",
+  async () => {
+    const from = PART + 1024 * 1024
+    for (const isExpected of [false, true]) {
+      const large = new Hand(false).with(makeWorld(false, 1024)).as(0)
+      const w = twice(from + PART, from, large)
+      await w.contents.write(PATH, some(from + PART))
+      const change = (bytes: Uint8Array): Promise<void> =>
+        isExpected
+          ? w.contents.writeIf(PATH, some(from + PART), bytes)
+          : w.contents.write(PATH, bytes)
+      await change(some(5))
+      expect(w.now()).toEqual(some(5))
+      w.file.free()
+    }
+  },
+)
+
+inRust(
+  "a file gets its old length back when longer contents have no room in a second mapped part",
+  async () => {
+    const w = twice(PAGE, PART)
+    const old = w.now()
+    w.beforeRaise = () => {
+      if (w.file.h.look(PATH).size <= PART) return
+      w.beforeRaise = () => {}
+      w.crowd.fill()
+    }
+    expect(await errnoOf(w.contents.write(PATH, some(LONG + 5 * PART)))).toBe(Errno.ENOSPC)
+    expect(w.now()).toEqual(old)
+    w.file.free()
+  },
+)
