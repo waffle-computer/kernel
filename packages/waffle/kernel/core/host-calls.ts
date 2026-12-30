@@ -177,7 +177,8 @@ export interface KernelExports {
   close(caller: number, fd: number): number
   close_with_exec(caller: number, fd: number, closes: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
-  pipes(caller: number, count: number): number
+  pipes(caller: number, count: number, deferred: number): number
+  input_demand(caller: number, fd: number): number
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
   chdir_staged(caller: number, bytes: number): number
   fchdir(caller: number, fd: number): number
@@ -918,13 +919,17 @@ export abstract class HostCalls {
   }
 
   /** So many pipes at once, or a negative errno and none. */
-  pipes(slot: number, count: number): readonly PipePair[] | number {
-    const at = this.ask("pipes", this.caller(slot), count)
+  pipes(slot: number, count: number, deferred = false): readonly PipePair[] | number {
+    const at = this.ask("pipes", this.caller(slot), count, Number(deferred))
     if (at < 0) return at
     return Array.from({ length: count }, (_, index): PipePair => {
       const ends = this.words[at / WORD_BYTES + index]!
       return [ends & PipeEnds.READS, ends >>> PipeEnds.WRITES_SHIFT]
     })
+  }
+
+  inputDemand(slot: number, fd: number): number {
+    return this.ask("input_demand", this.caller(slot), fd)
   }
 
   /** A call that is all in Rust. */
