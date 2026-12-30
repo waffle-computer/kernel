@@ -61,6 +61,22 @@ interface QueuedEncodedOutput {
   readonly releaseCredit: () => void
 }
 
+interface RefusedWork {
+  readonly input?: boolean
+  /** Size of the smallest upload. */
+  readonly uploadBytes?: number
+  /** Size of the smallest `READ_FRAME`. */
+  readonly readBytes?: number
+}
+
+/** Room for the work of a codec outside its own limits. */
+export interface SharedRoom {
+  readonly stagingBytes: number
+  hasDownloadRoom(bytes: number): boolean
+}
+
+const NOTHING_REFUSED: RefusedWork = {}
+
 export interface MediaCodecSlot {
   readonly id: number
   readonly connectionKey: string
@@ -70,10 +86,11 @@ export interface MediaCodecSlot {
   instanceEpoch: number
   instance: NativeCodecLike | undefined
   needsKeyFrame: boolean
-  /** The last input got `EAGAIN`, and the program doesn't know yet that there is room again. */
-  inputRefused: boolean
-  /** Size of the smallest upload that got `EAGAIN` since the last notice, or 0. */
-  refusedUploadBytes: number
+  /**
+   * What got `EAGAIN` since the last notice. Several threads may wait, and the service can't tell
+   * them apart, so only a notice or a reset clears these, never a command that is taken.
+   */
+  refused: RefusedWork
   readonly maxHeldOutputs: number
   readonly maxInFlight: number
   nextOutputId: number
@@ -248,8 +265,7 @@ export class MediaSlotTable {
       instanceEpoch: 0,
       instance: undefined,
       needsKeyFrame: kind === MediaCodecKind.VIDEO_DECODER,
-      inputRefused: false,
-      refusedUploadBytes: 0,
+      refused: NOTHING_REFUSED,
       maxHeldOutputs,
       maxInFlight,
       nextOutputId: 1,
@@ -319,8 +335,8 @@ export class MediaSlotTable {
         retryDisposition: RetryDisposition.NONE,
       }
     }
-    slot.inputRefused = !hasInputRoom(slot, availableStagingBytes)
-    if (slot.inputRefused) {
+    if (!hasInputRoom(slot, availableStagingBytes)) {
+      slot.refused = { ...slot.refused, input: true }
       return {
         ok: false,
         errno: MEDIA_ERRNO.again,
@@ -330,20 +346,35 @@ export class MediaSlotTable {
     return { ok: true }
   }
 
-  /** Remembers an upload that found the shared memory full, so that the program hears of room. */
+  /** Remembers an upload that found the shared memory full. */
   refuseUpload(slot: MediaCodecSlot, bytes: number): void {
-    slot.refusedUploadBytes = Math.min(slot.refusedUploadBytes || bytes, bytes)
+    const uploadBytes = Math.min(slot.refused.uploadBytes ?? bytes, bytes)
+    slot.refused = { ...slot.refused, uploadBytes }
   }
 
-  /** True once after refused inputs or uploads, as soon as the codec can take one of them. */
-  takeInputReady(slot: MediaCodecSlot, availableStagingBytes: number): boolean {
-    if (slot.state !== MediaCodecState.CONFIGURED) return false
-    const inputReady = slot.inputRefused && hasInputRoom(slot, availableStagingBytes)
-    const uploadReady =
-      slot.refusedUploadBytes > 0 && slot.refusedUploadBytes <= availableStagingBytes
-    if (inputReady) slot.inputRefused = false
-    if (uploadReady) slot.refusedUploadBytes = 0
-    return inputReady || uploadReady
+  /** Remembers a `READ_FRAME` that found the download arena full. */
+  refuseRead(slot: MediaCodecSlot, bytes: number): void {
+    const readBytes = Math.min(slot.refused.readBytes ?? bytes, bytes)
+    slot.refused = { ...slot.refused, readBytes }
+  }
+
+  /**
+   * True once after refused work, as soon as the codec can take some of it. The service asks this
+   * for every codec in every turn, so nothing that frees room has to report it.
+   */
+  takeReady(slot: MediaCodecSlot, room: SharedRoom): boolean {
+    const { input, uploadBytes, readBytes } = slot.refused
+    const configured = slot.state === MediaCodecState.CONFIGURED
+    const inputReady = configured && input && hasInputRoom(slot, room.stagingBytes)
+    const uploadReady = configured && uploadBytes !== undefined && uploadBytes <= room.stagingBytes
+    const readReady = readBytes !== undefined && room.hasDownloadRoom(readBytes)
+    if (!inputReady && !uploadReady && !readReady) return false
+    slot.refused = {
+      input: input && !inputReady,
+      uploadBytes: uploadReady ? undefined : uploadBytes,
+      readBytes: readReady ? undefined : readBytes,
+    }
+    return true
   }
 
   /** Whether the decoder may have one more output of this cost open. */
@@ -473,8 +504,7 @@ export class MediaSlotTable {
     this.closeNativeInstance(slot)
     slot.state = MediaCodecState.UNCONFIGURED
     slot.needsKeyFrame = slot.kind === MediaCodecKind.VIDEO_DECODER
-    slot.inputRefused = false
-    slot.refusedUploadBytes = 0
+    slot.refused = NOTHING_REFUSED
     this.closeAllUnpinnedOutputs(slot)
     this.dropQueuedEncoded(slot)
 

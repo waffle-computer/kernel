@@ -214,25 +214,36 @@ function encodeAudioBuffer(
   }
 }
 
+/**
+ * Answers a command that used a range of the upload arena. The answer is what wakes a thread that
+ * found the arena full, and that thread writes without asking the service. So the range has to be
+ * free before the answer can be read.
+ */
+function freeRangeAndReply(
+  ctx: UploadDispatchContext,
+  handle: MediaArenaHandle | undefined,
+  reply: EncodeMediaReplyInput,
+): void {
+  if (handle) ctx.uploadArena.serviceConsumeUpload(handle.slotId, handle.generation)
+  ctx.emit({
+    ...reply,
+    releasedArenaSlot: handle?.slotId ?? 0,
+    releasedArenaGen: handle?.generation ?? 0,
+  })
+}
+
 /** Handles `SUBMIT_FRAME` reading directly from `uploadArena` and always returning slot ownership. */
 export function handleSubmitFrame(ctx: UploadDispatchContext, cmd: DecodedMediaCommand): void {
   const handle = readArenaHandle(cmd.meta)
   const codecId = typeof cmd.meta.codecId === "number" ? cmd.meta.codecId : 0
-  const releasedSlot = handle?.slotId ?? 0
-  const releasedGen = handle?.generation ?? 0
   const reply = (status: number, retryDisposition: RetryDisposition = RetryDisposition.NONE) => {
-    ctx.emit({
+    freeRangeAndReply(ctx, handle, {
       opcode: MediaReplyOpcode.SUBMIT_ACK,
       requestId: cmd.requestId,
       status,
       retryDisposition,
-      releasedArenaSlot: releasedSlot,
-      releasedArenaGen: releasedGen,
       meta: { codecId },
     })
-  }
-  const consume = () => {
-    if (handle) ctx.uploadArena.serviceConsumeUpload(handle.slotId, handle.generation)
   }
   if (!handle) {
     reply(MEDIA_ERRNO.invalid, RetryDisposition.PERMANENT)
@@ -240,7 +251,6 @@ export function handleSubmitFrame(ctx: UploadDispatchContext, cmd: DecodedMediaC
   }
   const slot = ctx.slots.getSlot(ctx.connectionKey, codecId)
   if (!slot) {
-    consume()
     reply(MEDIA_ERRNO.badf, RetryDisposition.PERMANENT)
     return
   }
@@ -251,31 +261,25 @@ export function handleSubmitFrame(ctx: UploadDispatchContext, cmd: DecodedMediaC
     ctx.credit.availableStagingBytes,
   )
   if (!admission.ok) {
-    consume()
     reply(admission.errno, admission.retryDisposition)
     return
   }
   const view = ctx.uploadArena.serviceClaimUpload(handle)
   if (!view) {
-    consume()
     reply(MEDIA_ERRNO.badf, RetryDisposition.PERMANENT)
     return
   }
-  try {
-    const validated = validateDirectFrameMeta(slot, cmd.meta, view.byteLength)
-    if (!validated.ok) {
-      reply(validated.errno, RetryDisposition.PERMANENT)
-      return
-    }
-    const result = encodeRawBuffer(ctx, slot, view, validated.params)
-    if (!result.ok) {
-      reply(result.errno, result.retry)
-      return
-    }
-    reply(0, RetryDisposition.NONE)
-  } finally {
-    consume()
+  const validated = validateDirectFrameMeta(slot, cmd.meta, view.byteLength)
+  if (!validated.ok) {
+    reply(validated.errno, RetryDisposition.PERMANENT)
+    return
   }
+  const result = encodeRawBuffer(ctx, slot, view, validated.params)
+  if (!result.ok) {
+    reply(result.errno, result.retry)
+    return
+  }
+  reply(0, RetryDisposition.NONE)
 }
 
 function parseAudioMeta(meta: Record<string, unknown>):
@@ -559,48 +563,33 @@ export function handleUploadFrameStrip(ctx: UploadDispatchContext, cmd: DecodedM
   const dstOffset = typeof cmd.meta.dstOffset === "number" ? cmd.meta.dstOffset : -1
   const isFinal = Boolean(cmd.meta.final)
   const handle = readArenaHandle(cmd.meta)
-  const releasedSlot = handle?.slotId ?? 0
-  const releasedGen = handle?.generation ?? 0
 
   const reply = (status: number, retryDisposition: RetryDisposition = RetryDisposition.NONE) => {
-    ctx.emit({
+    freeRangeAndReply(ctx, handle, {
       opcode: MediaReplyOpcode.STRIP_ACK,
       requestId: cmd.requestId,
       status,
       retryDisposition,
-      releasedArenaSlot: releasedSlot,
-      releasedArenaGen: releasedGen,
       meta: { codecId, uploadId },
     })
-  }
-  const consume = () => {
-    if (handle) ctx.uploadArena.serviceConsumeUpload(handle.slotId, handle.generation)
   }
 
   const upload = ctx.uploads.get(uploadId)
   if (!handle || !upload || upload.codecId !== codecId) {
-    consume()
     reply(MEDIA_ERRNO.badf, RetryDisposition.PERMANENT)
     return
   }
   const view = ctx.uploadArena.serviceClaimUpload(handle)
   if (!view) {
-    consume()
     reply(MEDIA_ERRNO.badf, RetryDisposition.PERMANENT)
     return
   }
-  try {
-    if (
-      !addNonOverlappingInterval(upload.intervals, dstOffset, view.byteLength, upload.totalBytes)
-    ) {
-      reply(MEDIA_ERRNO.invalid, RetryDisposition.PERMANENT)
-      return
-    }
-    if (view.byteLength > 0) upload.bytes.set(view, dstOffset)
-    upload.receivedBytes += view.byteLength
-  } finally {
-    consume()
+  if (!addNonOverlappingInterval(upload.intervals, dstOffset, view.byteLength, upload.totalBytes)) {
+    reply(MEDIA_ERRNO.invalid, RetryDisposition.PERMANENT)
+    return
   }
+  if (view.byteLength > 0) upload.bytes.set(view, dstOffset)
+  upload.receivedBytes += view.byteLength
 
   if (!isFinal) {
     reply(0, RetryDisposition.NONE)
@@ -656,19 +645,16 @@ export function handleAbortFrameUpload(ctx: UploadDispatchContext, cmd: DecodedM
   const codecId = typeof cmd.meta.codecId === "number" ? cmd.meta.codecId : 0
   const uploadId = typeof cmd.meta.uploadId === "number" ? cmd.meta.uploadId : 0
   const handle = readArenaHandle(cmd.meta)
-  if (handle) ctx.uploadArena.serviceConsumeUpload(handle.slotId, handle.generation)
   const existing = ctx.uploads.get(uploadId)
   if (existing && (codecId === 0 || existing.codecId === codecId)) {
     ctx.uploads.delete(uploadId)
     existing.releaseCredit()
   }
-  ctx.emit({
+  freeRangeAndReply(ctx, handle, {
     opcode: MediaReplyOpcode.ABORT_ACK,
     requestId: cmd.requestId,
     status: 0,
     retryDisposition: RetryDisposition.NONE,
-    releasedArenaSlot: handle?.slotId ?? 0,
-    releasedArenaGen: handle?.generation ?? 0,
     meta: { codecId, uploadId },
   })
 }
