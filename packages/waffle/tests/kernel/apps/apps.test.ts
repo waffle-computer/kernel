@@ -340,7 +340,9 @@ test("a Worker that ends takes its processes out of their trees", async () => {
   processes.fork(slot)
   /** Nobody gets the row of a process while the Worker that ran it may still write there. */
   const held = (): number =>
-    tasks.filter((_, row) => page.proc(row, P.HeldBy) === RUNNER + 1).length
+    Array.from({ length: at.processes }, (_, row) => page.proc(row, P.HeldBy)).filter(
+      (holder) => holder === RUNNER + 1,
+    ).length
   const [before, deaths] = [wakes(), words[G.Deaths]!]
   page.condemn(RUNNER)
   expect([held(), words[G.Deaths]]).toEqual([2, deaths])
