@@ -7,7 +7,7 @@ use crate::memory_groups::group_of;
 use abi::layout::MemoryObjectKind;
 use abi::mappings::flags;
 use ground::free::Table;
-use ground::ids::{MemoryId, MemoryObjectId, Owner, WorkerId};
+use ground::ids::{MemoryId, MemoryObjectId, Owner, Slot, WorkerId};
 use ground::lock::{Locked, Quiet};
 use ground::tables::memory_groups::Loss;
 use ground::tables::processes::Process;
@@ -20,7 +20,7 @@ pub(crate) fn defer(locked: Locked, gone: WorkerId) -> bool {
     }
     // Keep running rows intact until burial, including a sibling's view of
     // Lost. The Worker might still write to a reserved memory too.
-    for slot in running_in(gone) {
+    for slot in lost_in(gone) {
         lose(locked, slot.row(), gone);
     }
     true
@@ -60,6 +60,12 @@ fn lose(locked: Locked, thread: &Process, gone: WorkerId) {
     }
 }
 
+/// Those that the Worker may have left with a copy half done, whether it was
+/// told to stop or not.
+fn lost_in(gone: WorkerId) -> impl Iterator<Item = Slot> {
+    running_in(gone).filter(|slot| !is_left_to_runner(slot.row()))
+}
+
 /// Its end was cut short here, whichever Worker it ran in before. An end comes
 /// after the last exchange, and a runner never writes a copy itself. So there
 /// is nothing to tear, and what the runner holds stays until that is gone.
@@ -78,7 +84,7 @@ fn tear(locked: Locked, memory: MemoryId) {
 /// Worker that died by itself is lost from here on, before anything else is
 /// committed: if the page has to begin anew, no first mapping came between.
 pub(crate) fn recover(locked: Locked, gone: WorkerId) {
-    for slot in running_in(gone).filter(|slot| !is_left_to_runner(slot.row())) {
+    for slot in lost_in(gone) {
         let row = slot.row();
         lose(locked, row, gone);
         // Its other threads can't go on without this one, mapped or not.

@@ -111,14 +111,21 @@ function bothProofs(): void {
   }
 }
 
-/** The Worker of the member is gone after the end, or in the middle of it. Only a program that still ran leaves its copies torn. */
-function buriedLater(): number {
-  const { workers, words, base, counts, end, runnerGone, isOver } = withRunner(true)
+/**
+ * The Worker of the member is gone after the end, or in the middle of it, and the page may tell it to stop before it knows. Only a
+ * program that still ran leaves its copies torn.
+ */
+const buriedLater = (isTold: boolean) => (): number => {
+  const { workers, words, base, counts, end, condemn, runnerGone, isOver } = withRunner(true)
   let [ran, wasOver] = [0, 0]
   const goOn = (step: number): void => {
     const torn = isOver() ? 0 : 1
     if (torn === 0) wasOver++
     else ran++
+    if (isTold) {
+      condemn()
+      same([words[base + M.Torn], ...counts()], [torn, 2, 0], `told at store ${step}`)
+    }
     workers.bury(SECOND)
     equal(isOver(), true)
     same([words[base + M.Torn], ...counts()], [torn, 2, 0], `at store ${step}`)
@@ -132,4 +139,11 @@ function buriedLater(): number {
   return steps
 }
 
-check({ mapped, runnerFirst, bothProofs, cutRunners, buriedLater })
+check({
+  mapped,
+  runnerFirst,
+  bothProofs,
+  cutRunners,
+  buriedLater: buriedLater(false),
+  toldAndBuriedLater: buriedLater(true),
+})
