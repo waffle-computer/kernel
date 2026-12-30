@@ -863,11 +863,16 @@ export class System {
     // is gone, or it never began and won't.
     this.kernel.allow(number, NO_BIRTH)
     if (!mark) worker.terminate()
-    const target = { worker, number, gone: whenReleased(this.locks, lockName) }
+    const gone = whenReleased(this.locks, lockName)
+    // Not with the burial: once the system is over, that one ends without this proof, and `endMemory` still has to wait for it.
+    void gone.then(
+      () => this.lockNames.delete(lockName),
+      () => {},
+    )
+    const target = { worker, number, gone }
     const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
     this.burying.delete(number)
-    this.lockNames.delete(lockName)
     this.startMissing()
     return burial
   }

@@ -49,7 +49,11 @@ export class Undertaker {
     const { number } = target
     const started = performance.now()
     let gone = false
-    void target.gone.then(() => (gone = true))
+    // The loop below hears of a failure, unless the system is over by then. After that `endMemory` asks once more.
+    void target.gone.then(
+      () => (gone = true),
+      () => {},
+    )
     const overMs = await kernel.whenFree(
       () => (kernel.condemn(number), performance.now() - started),
       LOCK_LIMIT_MS,
