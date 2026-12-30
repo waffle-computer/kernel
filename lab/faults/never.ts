@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** Import this first in the Worker that checks programs: it never comes back from one with a certain mark. */
-import type { ToAdmission } from "../combined/admission-worker.ts"
+import type { ToAdmission } from "../../packages/waffle/kernel/worker/messages.ts"
 import { isNever } from "./outsider.ts"
 
 addEventListener("message", (event) => {

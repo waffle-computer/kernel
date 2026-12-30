@@ -2,20 +2,30 @@
  * A long write, and others who wait for the lock between two of its steps. One of them ends, is told to stop or stands still at
  * each access of theirs that others can notice, and after that somebody else goes on at each such access of anybody.
  */
-import { Head } from "../../../kernel/core.ts"
-import { type Case, Op, Policy, type Switch, type ThreadRunner } from "../../engine.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
+import {
+  type Case,
+  Op,
+  Policy,
+  type Switch,
+  type ThreadRunner,
+  type ThreadSuite,
+} from "../../engine.ts"
+import { namePair } from "../pair.ts"
+import { LockOrders, type Script } from "../lock-orders.ts"
+import { FROM_STOPPED } from "../properties.ts"
 import { type Reaches, Scripted, type Search, searchOf } from "../scripted.ts"
 import { AT } from "../tables.ts"
 import { For, Seen } from "../watch.ts"
 import { Call, pageOf, type TurnsPlan } from "./plan.ts"
-import { Moment, NEW_MARK_TAKEN_BACK, OLD_TURN, TAKEN_BACK_EARLY } from "./properties.ts"
+import { Moment } from "./properties.ts"
 import { lockTurns } from "./suite.ts"
 
 const WRITER = 0
 /** What becomes of somebody at one of their steps: an end, or so many milliseconds in which it stands still. */
 const Fate = { ENDS: "ends", TOLD: "told to stop" } as const
 type Fate = (typeof Fate)[keyof typeof Fate] | number
-/** Shorter than a writer waits, longer than that, and longer than a sleeper sleeps before it looks again. */
+/** Pauses both shorter and longer than a sleep on the lock. */
 const HELD_MS = [0.5, 5, 60] as const
 const EVERY_FATE: readonly Fate[] = [Fate.ENDS, Fate.TOLD, ...HELD_MS]
 interface Asked {
@@ -46,39 +56,31 @@ const asks = (...calls: TurnsPlan["calls"]): Omit<Asked, "reaches"> => ({
   isPage: true,
 })
 const SOON = { what: Call.CHANGE, limitMs: 0.02 } as const
-const GAVE_UP = [Moment.GAVE_UP_BESIDE, Moment.GAVE_UP_MEANWHILE] as const
+const GAVE_UP = [Moment.GAVE_UP_BESIDE] as const
 const asked = {
   woken: {
     plan: planWith(1, 2),
     who: 1,
     fates: EVERY_FATE,
-    reaches: [Moment.WOKEN_AND_GONE, Moment.RECOVERED_MEANWHILE],
+    reaches: [Moment.WOKEN_AND_GONE],
   },
-  writer: { plan: planWith(1, 2), who: WRITER, fates: EVERY_FATE, reaches: [Moment.GONE_ASIDE] },
+  writer: { plan: planWith(1, 2), who: WRITER, fates: EVERY_FATE, reaches: [Moment.UNDONE] },
   "one-of-two": {
     plan: planWith(2, 1),
     who: WRITER,
     fates: EVERY_FATE,
-    reaches: [Moment.GONE_ASIDE],
+    reaches: [Moment.UNDONE],
   },
   heir: {
     plan: planWith(2, 1),
     who: 2,
     fates: [Fate.ENDS, Fate.TOLD],
-    reaches: [Moment.RECOVERED_MEANWHILE],
-  },
-  // The page stays away, and one writer takes its mark back while the other one has just given the lock back.
-  "mark-taken-back": {
-    plan: planWith(2, 1, { times: 2, calls: [{ what: Call.CHANGE }] }),
-    who: 1,
-    fates: Array.from({ length: 31 }, (_, i) => 9.96 + i * 0.0025),
-    isPage: true,
-    reaches: [TAKEN_BACK_EARLY],
+    reaches: [Moment.UNDONE],
   },
   "page-gives-up": { ...asks(SOON, { what: Call.CHANGE }), reaches: GAVE_UP },
   "page-gives-up-twice": {
     ...asks(SOON, { what: Call.POINTLESS }),
-    reaches: [...GAVE_UP, NEW_MARK_TAKEN_BACK, OLD_TURN],
+    reaches: GAVE_UP,
   },
   "page-throws": {
     ...asks({ what: Call.THROWS }, { what: Call.FILE }, { what: Call.CHANGE }),
@@ -93,13 +95,7 @@ interface Point {
   readonly own: number
 }
 const PLAIN: ReadonlySet<number> = new Set([Op.READ, Op.WRITE])
-const SHARED: ReadonlySet<number> = new Set([Head.LOCK, Head.TURNS])
-/** The memory with the two words that change together. */
-const PAIR = 1
 const isMark = (word: number): boolean => word >= Head.RETIRED && word < Head.DISK_HOLD
-/** After its first `drop`, the steps in which `who` looks whether somebody had a turn. The first look belongs to the `drop`. */
-const LOOKS = [2, 8, 14, 19] as const
-
 type Turns = Case<TurnsPlan>
 const scriptOf = ({ schedule }: Turns): readonly Switch[] =>
   schedule.policy === Policy.SCRIPT ? schedule.switches : []
@@ -117,9 +113,10 @@ class Orders extends Scripted<TurnsPlan> {
   private begins = 0
   constructor(
     runner: ThreadRunner<TurnsPlan>,
+    suite: ThreadSuite<TurnsPlan>,
     private readonly search: Asked,
   ) {
-    super(runner, lockTurns, search.plan, WRITER)
+    super(runner, suite, search.plan, WRITER)
     this.page = pageOf(search.plan)
     this.actors = Array.from({ length: this.page + 1 }, (_, actor) => actor)
   }
@@ -129,7 +126,10 @@ class Orders extends Scripted<TurnsPlan> {
     const last = new Map<number, string>()
     for (const { actor, op, memory, address, value, step, own } of this.accesses()) {
       const word = address - AT.base
-      const isSeen = memory === PAIR || isMark(word) || (SHARED.has(word) && !PLAIN.has(op))
+      const isSeen =
+        namePair(address) !== undefined ||
+        isMark(word) ||
+        (word === (Head.LOCK as number) && !PLAIN.has(op))
       if (!isSeen) continue
       const what = `${op} ${memory} ${address} ${value}`
       const isNew = last.get(actor) !== what
@@ -141,10 +141,10 @@ class Orders extends Scripted<TurnsPlan> {
   private pointsOf(whom: number): readonly Point[] {
     return this.points().filter(({ actor }) => actor === whom)
   }
-  /** The step of its own at which an actor first does this to the lock, or to another word. */
-  private firstAt(whom: number, what: Op, word: Head = Head.LOCK): number {
+  /** The step of its own at which an actor first does this to the lock. */
+  private firstAt(whom: number, what: Op): number {
     for (const { actor, op, address, own } of this.accesses())
-      if (actor === whom && op === (what as number) && address === AT.base + word) return own
+      if (actor === whom && op === (what as number) && address === AT.base + Head.LOCK) return own
     throw new Error(`${Op[what]}: actor ${whom} never does it`)
   }
   /** The writer takes the lock, all other Workers fall asleep for it one after the other, and the writer goes on. */
@@ -198,43 +198,10 @@ class Orders extends Scripted<TurnsPlan> {
       yield* this.andSomebodyElse(one)
     }
   }
-  /**
-   * The page asks at once and stands still for long. The first writer waits for it, and `who` keeps the lock until that is
-   * nearly over. While `who` looks for a turn, the first writer has waited long enough and goes on.
-   */
-  private *whenPageStaysAway(): Generator<Turns> {
-    const { who } = this.search
-    this.run(this.caseWith(this.start))
-    const asked = this.start.concat([[WRITER, this.pointsOf(WRITER)[0]!.own, this.page]])
-    this.run(this.caseWith(asked))
-    const marks = this.firstAt(this.page, Op.CHANGE, Head.TURNS)
-    for (const { own } of this.pointsOf(this.page).filter((point) => point.own > marks)) {
-      const away = [this.page, own, Math.max(...HELD_MS)] as const
-      this.run(this.caseWith(asked, { pauses: [away] }))
-      const looks = Array.from(this.accesses()).filter(
-        ({ actor, op, address }) =>
-          actor === who && op === (Op.LOAD as number) && address === AT.base + Head.TURNS,
-      )
-      const inside = this.pointsOf(who).filter((point) => point.own < looks[0]!.own)
-      const scripts = LOOKS.map((look) => asked.concat([[who, looks[look]!.own, WRITER]]))
-      for (const script of scripts) yield* this.heldInside(script, away, inside)
-    }
-  }
-  private *heldInside(
-    script: readonly Switch[],
-    away: Turns["pauses"][number],
-    inside: readonly Point[],
-  ): Generator<Turns> {
-    const { who, fates } = this.search
-    const times = fates.filter((fate) => typeof fate === "number")
-    for (const { own } of inside)
-      for (const ms of times) yield this.caseWith(script, { pauses: [away, [who, own, ms]] })
-  }
-
   *all(): Generator<Turns> {
     const { isPage = false, who, fates } = this.search
     this.open()
-    if (isPage) return yield* who === this.page ? this.whenPageAsks() : this.whenPageStaysAway()
+    if (isPage) return yield* this.whenPageAsks()
     this.run(this.caseWith(this.start))
     const steps = this.pointsOf(who)
     for (const fate of fates)
@@ -247,9 +214,35 @@ function* numbered(cases: Iterable<Turns>): Generator<Turns> {
   let seed = 0
   for (const one of cases) yield { ...one, seed: ++seed }
 }
-export const turnSearches: Readonly<Record<string, Search>> = Object.fromEntries(
-  Object.entries<Asked>(asked).map(([name, one]) => [
-    name,
-    searchOf(lockTurns, one.reaches, (runner) => numbered(new Orders(runner, one).all())),
-  ]),
-)
+/** After a writer drops the lock, let the page retire it. The writer wins again
+ * before the page terminates it. A waiter can take that lock before the writer
+ * learns of its retirement. Random runs rarely put all three at these accesses. */
+class LastTake extends LockOrders<TurnsPlan> {
+  *handoff(): Generator<Turns> {
+    const waiter = retire.writers
+    const page = pageOf(retire)
+    this.look([])
+    const mark: Script = [[WRITER, this.givesBack(WRITER)!.own + 1, page]]
+    this.look(mark)
+    const again = mark.concat([[page, this.givesBack(page)!.own + 1, WRITER]])
+    this.look(again)
+    const won = this.takes(WRITER, this.givesBack(page)!.step)!
+    for (const { own } of this.accessesOf(WRITER, won.step))
+      yield this.caseWith(again.concat([[WRITER, own, waiter]]))
+  }
+}
+const retire = planWith(1, 1, { end: { who: WRITER, isTold: true, afterMs: 0 } })
+const competing = (suite: ThreadSuite<TurnsPlan>) =>
+  Object.fromEntries(
+    Object.entries<Asked>(asked).map(([name, one]) => [
+      name,
+      searchOf(suite, one.reaches, (runner) => numbered(new Orders(runner, suite, one).all())),
+    ]),
+  ) as Readonly<Record<keyof typeof asked, Search>>
+export const turnSearchesOf = (suite: ThreadSuite<TurnsPlan>) => ({
+  ...competing(suite),
+  "retired-writer": searchOf(suite, [FROM_STOPPED], (runner) =>
+    new LastTake(runner, suite, retire, WRITER).handoff(),
+  ),
+})
+export const turnSearches = turnSearchesOf(lockTurns)

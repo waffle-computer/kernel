@@ -7,7 +7,8 @@ import {
   type ProcessSignal,
   Signal,
 } from "../../../proc/types.ts"
-import { Errno } from "../../core.ts"
+import { Errno } from "../../tables/layout.ts"
+import { unlessTold } from "../../core.ts"
 import { exitOf, startFailure } from "../own/exits.ts"
 import { KernelError } from "../own/kernel-error.ts"
 import type { PageProcess, Program } from "../own/process.ts"
@@ -24,20 +25,34 @@ import { refuse } from "./not-built.ts"
 import type { Page, Started } from "./page.ts"
 import type { OpenStreams, Outputs, Streams } from "./streams.ts"
 import { busyTerminal, streamsFor } from "./terminals/streams.ts"
+import type { GraphicsPrograms } from "./windows.ts"
 
 export type ProgramsApi = Pick<Runtime, "run" | "spawn">
 
 const StopRequest = { KILL: "kill", DEADLINE: "deadline" } as const
 type StopRequest = (typeof StopRequest)[keyof typeof StopRequest]
 
-export function programsOf(page: Page, open: OpenStreams, openGateway: OpenGateway): ProgramsApi {
+export function programsOf(
+  page: Page,
+  open: OpenStreams,
+  openGateway: OpenGateway,
+  graphics: GraphicsPrograms,
+): ProgramsApi {
   const spawn: ProgramsApi["spawn"] = (executable, args = [], options = {}) => {
     page.ending.mustGoOn()
     const input = snapshotCommand(executable, { ...options, args, filesystem: "runtime-root" })
-    refuse(input, ["graphics", "audio", "media"])
+    refuse(input, ["audio", "media"])
+    if (input.graphics) graphics.check(input.graphics)
     page.use.start()
     const wayOut = new WayOut(openGateway, input.networkEgress)
-    return new Command(page, streamsFor(page, input.terminal, open), wayOut, executable, input)
+    return new Command(
+      page,
+      streamsFor(page, input.terminal, open),
+      wayOut,
+      executable,
+      input,
+      graphics,
+    )
   }
   return { spawn, run: async (...given) => spawn(...given).result }
 }
@@ -59,6 +74,7 @@ class Command implements RunningCommand {
     private readonly wayOut: WayOut,
     private readonly executable: string,
     private readonly input: CommandOptions,
+    private readonly graphics: GraphicsPrograms,
   ) {
     const { deadlineMs } = input
     const deadline =
@@ -66,7 +82,8 @@ class Command implements RunningCommand {
         ? undefined
         : setTimeout(() => this.stop(StopRequest.DEADLINE), deadlineMs)
     const { promise: disposed, reject } = Promise.withResolvers<never>()
-    const giveUp = (): void => reject(new Error("Runtime was disposed while running a command"))
+    const giveUp = (): void =>
+      reject(page.ending.failure ?? new Error("Runtime was disposed while running a command"))
     const { signal } = page.ending
     signal.addEventListener("abort", giveUp)
     this.result = Promise.race([this.go(), disposed]).finally(() => {
@@ -78,6 +95,10 @@ class Command implements RunningCommand {
     })
     // Whoever never reads the result need not hear that the runtime has ended.
     this.result.catch(() => {})
+  }
+
+  get pid(): Promise<number | undefined> {
+    return this.begun.promise.then((program) => program?.pid)
   }
 
   /**
@@ -106,10 +127,11 @@ class Command implements RunningCommand {
     this.stopping.abort()
   }
 
-  /** The programs of the page's options have their files then. */
+  /** The programs of the page's options have their files then, and this one finds what the page has just written. */
   private async ready(): Promise<Started> {
-    await this.page.installed
-    return this.page.started
+    const { installed, afterFileCalls } = this.page
+    const [started] = await Promise.all([afterFileCalls(), installed])
+    return started
   }
   private async go(): Promise<CommandResult> {
     const { signal } = this.stopping
@@ -143,15 +165,16 @@ class Command implements RunningCommand {
     return program ? this.lead(program, streams) : null
   }
   private async start(process: PageProcess, streams: Streams): Promise<Program | undefined> {
-    const { args = [], cwd = "/", env = {} } = this.input
+    const { args = [], cwd = "/", env = {}, graphics } = this.input
     const path = this.executable
     const { given: descriptors, terminal } = streams
     const { signal } = this.stopping
     try {
       const gateway = await this.wayOut.open(signal)
       const plan = { path, argv: [path].concat(args), env, cwd, descriptors, terminal, gateway }
-      const program = await process.start(plan, signal, streams.mustGoOn)
-      this.begun.resolve(program)
+      const program = await process.start(plan, signal, streams.mustGoOn, this.begun.resolve)
+      // At once: its first question about the graphics card may be on its way.
+      if (program && graphics) this.graphics.allow(graphics, program)
       return program
     } finally {
       await streams.handedOver()
@@ -161,7 +184,7 @@ class Command implements RunningCommand {
   private async lead(program: Program, streams: Streams): Promise<ProcessExit> {
     const { promise: stopped, resolve } = Promise.withResolvers<void>()
     const kill = (): void => {
-      void program.endTree(Signal.SIGKILL)
+      program.endTree(Signal.SIGKILL).catch(unlessTold)
       resolve()
     }
     const { signal } = this.stopping

@@ -13,7 +13,7 @@
 A start gives up on what stays silent, and `ready()` then rejects. The limits don't count time in which the browser has stopped the page.
 
 - **The server.** If it sends nothing for 20 seconds, for none of the programs, the error is a `RuntimeFileError` with the `reason` `UNREACHABLE` and the `url` of a file that is missing. A large file on a slow line may take longer, as long as pieces of it come.
-- **The runtime's own scripts.** A build that splits files loads two of them only when a runtime starts: the one that starts the Workers, and the one with the page's side of the system. Each has 20 seconds in all, because the browser doesn't tell of its pieces. The second one's time begins when all else is there. The browser doesn't name them either, so the `url` of the error is that of the script that has asked for one. A page that tries again waits for the same request. Loading the page again makes a new one.
+- **The runtime's own script.** A build that splits files loads what starts the Workers only when a runtime starts. It has 20 seconds in all, because the browser doesn't tell of its pieces. The browser doesn't name it either, so the `url` of the error is that of the script that has asked for it. A page that tries again waits for the same request. Loading the page again makes a new one.
 - **A Worker.** A browser that is short of memory can end one without telling the page. So a Worker that says nothing for 20 seconds is ended, and another one gets 40 seconds. If that one is silent too, or the first one can't be ended in that time, the start fails.
 - **The disk.** It has 20 seconds to answer once the workspace is open. How long a start waits for a workspace that another page holds is up to `onBusy`, `reloadGraceMs` and `handoffTimeoutMs`.
 
@@ -27,7 +27,7 @@ The next Worker comes after a pause, because it could end the same way. The paus
 
 ## Files that fail to load later
 
-A build that splits files loads the code of two groups of calls after the start: the calls about files, such as `filesystem.readFile`, and everything that installs and loads programs. It is one piece. Its loading begins when a program has first printed something or has ended, because a first prompt needs none of it. A call that comes earlier begins it at once and waits. Programs in the option `programs` and those of `registerProgram` begin it too, and the first command waits for them. If it can't be loaded, the call rejects, for a registered program `onLoad` hears of the error, and the next call asks for it again. A server that stays silent for 20 seconds counts as `UNREACHABLE`. A page that has to use files without a network, or while it is hidden, can make one such call early.
+A build that splits files loads the code of two groups of calls after the start: the calls about files, such as `filesystem.readFile`, and everything that installs and loads programs. It is one piece. Its loading begins when a program has first printed something or has ended, because a first prompt needs none of it. A call that comes earlier begins it at once and waits. Programs in the option `programs` and those of `registerProgram` begin it too, and the first command waits for them. If it can't be loaded, the call rejects with a `RuntimeFileError`, for a registered program `onLoad` hears of the error, and the next call asks for it again. `filesystem.root()` and `directoryHandle()` have such pieces of their own, and fail in the same way. A server that stays silent for 20 seconds counts as `UNREACHABLE`. The browser doesn't say why a script didn't come, so the runtime asks the server for each script that the browser has requested. If one is gone, or something else is in its place, the `reason` is `OTHER_VERSION`: somebody has mostly put a newer version of the app there, and the page has to be loaded again. If the server has them all, the connection has failed for a moment, and the runtime asks once more before the call fails with `UNREACHABLE`. `url` is the script at fault, or the one that has asked for it. A page that has to use files without a network, or while it is hidden, can make one such call early.
 
 The runtime loads some of its files only when a program needs them. `boot()` and `processes()` have resolved by then, so no call can reject. The first `fork` of a [prepared program](host-abi.md#continuation-fork) downloads the [copies of its functions](contributor/program-builds.md#make-the-copies-for-fork-in-the-build), or `wafflify.wasm` when its build made none. An init that forks to start its first shell does this during startup.
 
@@ -45,6 +45,7 @@ The runtime loads some of its files only when a program needs them. `boot()` and
 | `UNREACHABLE` (`unreachable`) | The connection failed, or the whole file did not arrive within 45 seconds. On Node, it could not be read   | Retry                                                |
 | `REFUSED` (`refused`)         | The server answered with an error `status`                                                                 | Reload for 404 or 410. Retry later for a 5xx         |
 | `INVALID` (`invalid`)         | The server sent something else, such as another version of the file or the app page for an unknown address | Reload. If it happens again, the host lacks the file |
+| `OTHER_VERSION` (`other-version`) | A script that this page needs is gone from the server, or something else is in its place. Mostly the server has a newer version of the app by now | Reload. If it happens again, the host lacks the file |
 
 ```ts
 import { createRuntime, RuntimeFileError, RuntimeFileFailure } from "@waffle-os/runtime"
@@ -53,8 +54,12 @@ const runtime = createRuntime({
   onError(error) {
     console.error(error)
     if (!(error instanceof RuntimeFileError)) return
+    const { reason, status } = error
     const outdated =
-      error.reason === RuntimeFileFailure.INVALID || error.status === 404 || error.status === 410
+      reason === RuntimeFileFailure.OTHER_VERSION ||
+      reason === RuntimeFileFailure.INVALID ||
+      status === 404 ||
+      status === 410
     if (outdated) offerReload()
     else offerRetry()
   },
@@ -65,4 +70,4 @@ The runtime asks again once after a failed connection or a 5xx response, and rep
 
 The 45 seconds are a timer of the page. When the page is too busy to run it, or the computer or the tab sleeps, the `fork` waits for longer. A program that waits can be killed at any time.
 
-`onError` also receives start failures, cleanup errors, an error that nobody caught in a Worker, and the loss of a Worker, with whatever error the browser gave. The runtime goes on after the last two. It also goes on after the two that a page can tell by their type or name: a `RuntimeFileError`, and an error named `CompanionRefusedError`. The second one means that the browser refused the rewind code the runtime built for a program that forks. Its message includes the browser's, and a retry gives the same error, so please report it as a bug. A JavaScript module of the runtime that does not load after `boot()` arrives this way as the browser's import error, without a `RuntimeFileError`. The operation that needed the module fails, a `fork` with [`EIO`](host-abi.md#continuation-fork), and the next one loads the module again. What `onError` throws or rejects with is ignored. Without `onError`, all of these errors go to `console.error`.
+`onError` also receives start failures, cleanup errors, an error that nobody caught in a Worker, and the loss of a Worker, with whatever error the browser gave. The runtime goes on after the last two. It also goes on after the three that a page can tell by their type or name: a `RuntimeFileError`, an error named `ChangesLostError`, which says [what a closed page had not saved](storage.md#when-a-page-is-closed-before-everything-is-saved), and an error named `CompanionRefusedError`. The last one means that the browser refused the rewind code the runtime built for a program that forks. Its message includes the browser's, and a retry gives the same error, so please report it as a bug. A JavaScript module of the runtime that does not load after `boot()` arrives this way as the browser's import error, without a `RuntimeFileError`. The operation that needed the module fails, a `fork` with [`EIO`](host-abi.md#continuation-fork), and the next one loads the module again. What `onError` throws or rejects with is ignored. Without `onError`, all of these errors go to `console.error`.

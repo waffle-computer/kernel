@@ -41,6 +41,9 @@ const diagnostics = Bun.serve({
   port: 0,
   fetch: () => Response.json({ activeStreams: 0 }),
 })
+process.once("SIGTERM", () => {
+  void Promise.all([listen.stop(true), diagnostics.stop(true)]).then(() => process.exit(0))
+})
 const line = (value: object) => process.stdout.write(JSON.stringify(value) + "\n")
 line({
   event: "ready",
@@ -80,6 +83,3 @@ if (mode === "post-dial-denied") {
     line(close)
   }, LINE_DELAY_MS)
 }
-process.once("SIGTERM", () => {
-  void Promise.all([listen.stop(true), diagnostics.stop(true)]).then(() => process.exit(0))
-})

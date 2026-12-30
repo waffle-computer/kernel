@@ -1,5 +1,5 @@
 /** The option `preparedReceipts`: what it refuses, and which programs the Workers know because of it. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import {
   WAFFLIFY_REVISION,
   type PreparedReceipt,
@@ -7,8 +7,12 @@ import {
 import { receiptsOf, vouchForAll } from "../../../../../kernel/page/api/catalog/receipts.ts"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
-import { MAX_PROGRAMS, NONE } from "../../../core.ts"
-import { bytesOf, endWorlds, failureOf, receiptFor, World } from "./world.ts"
+import { FOREIGN } from "../../../../../kernel/late/vouched.ts"
+import { NONE } from "../../../../../kernel/tables/layout.ts"
+import { bytesOf, endWorlds, failureOf, one, receiptFor, wasmOf, World } from "./world.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const FIRST = bytesOf("first")
 const SECOND = bytesOf("second one")
@@ -45,6 +49,20 @@ test("a receipt that is no good fails the call, before anything starts", async (
     [[{ ...good, revision: WAFFLIFY_REVISION - 1 }], "Rebuild the program package"],
   ]
   for (const [receipts, message] of refused) expect(() => start(receipts)).toThrow(message)
+})
+test("later pages will know the programs of receipts, and no others", async () => {
+  const [bytes, others] = [wasmOf(100), wasmOf(200)] as const
+  const [first, second] = [await receiptFor(FIRST), await receiptFor(bytes)] as const
+  const { runtime, remembered } = start([first])
+  await runtime.programs.ready
+  expect(remembered).toEqual([first.output.sha256])
+  await runtime.programs.preload(one("strange", { source: async () => others }))
+  expect(remembered).toEqual([first.output.sha256])
+  await runtime.programs.preload(one("second", { source: async () => bytes, prepared: second }))
+  expect(remembered).toEqual([first, second].map(({ output }) => output.sha256))
+  // Whatever the page writes into a file by itself is not its word for that.
+  await runtime.filesystem.writeFile("/tmp/copy", bytesOf("copy"), { mode: 0o755 })
+  expect(remembered).toHaveLength(2)
 })
 test("two receipts for one program have to say the same", async () => {
   const one = await receiptFor(FIRST)
@@ -92,7 +110,7 @@ test("one of the system's own programs needs no number more", async () => {
     { ...(await receiptFor(FIRST)), copies: ["https://a.example/first.fork.wasm"] },
     { ...(await receiptFor(SECOND)), copies: ["https://a.example/second.fork.wasm"] },
   ]
-  vouchForAll({ image, placeCopies }, receiptsOf(receipts))
+  vouchForAll({ image, placeCopies, remember: () => {} }, receiptsOf(receipts))
   expect(await image.vouched.numberOf(FIRST)).toBe(NONE)
   expect(await image.vouched.numberOf(SECOND)).toBe(1)
   // Its files for `fork` are the ones that the page names, also when the system has the program too.
@@ -100,7 +118,7 @@ test("one of the system's own programs needs no number more", async () => {
 })
 test("more programs than the kernel can know fail the start", async () => {
   const receipt = await receiptFor(FIRST)
-  const receipts = Array.from({ length: MAX_PROGRAMS + 1 }, (_, index) => ({
+  const receipts = Array.from({ length: FOREIGN + 1 }, (_, index) => ({
     ...receipt,
     output: { ...receipt.output, sha256: index.toString(16).padStart(64, "0") },
   }))

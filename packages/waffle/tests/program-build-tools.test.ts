@@ -1,4 +1,4 @@
-import { expectTypeOf, setDefaultTimeout, test } from "bun:test"
+import { expectTypeOf, test } from "bun:test"
 import type { PreparedReceipt } from "#prepared-receipt"
 import type { PreparedReceipt as PublicReceipt } from "@waffle-os/runtime/programs"
 import type { WafflifyProcessOperation } from "../../../tools/program-preparation.ts"
@@ -25,9 +25,7 @@ import {
   programToolSources,
   waylandSdkSources,
 } from "../tooling/program-tools-package"
-import { SUBPROCESS_TEST_MS, testCap } from "./subprocess-caps.ts"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
+import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
 const repository = resolve(packageRoot, "../..")
@@ -57,17 +55,16 @@ import {
   createDeterministicTarGz, readDeterministicTarGz, readDeterministicTarGzEntries,
   readUpstreamTarGzFile, assertInternalRelativeSymlink, type TarEntry, type ParsedTarArchive,
   releaseDownload, type ReleaseDownloadOptions,
-  admittedMaximumPages, SHARED_MEMORY_MAX_PAGES, THREAD_DEFAULT_MEMORY_PAGES,
+  admittedMaximumPages, PROGRAM_MAX_MEMORY_BYTES, SHARED_MEMORY_MAX_PAGES, THREAD_DEFAULT_MEMORY_PAGES,
 } from "@waffle-os/runtime/tooling";
 const entry = import.meta.resolve("@waffle-os/runtime/tooling");
 assert.ok(entry.endsWith(process.env.EXPECTED_ENTRY_SUFFIX ?? "missing"), entry);
 const declaredPages: number = SHARED_MEMORY_MAX_PAGES + 1;
-assert.equal(admittedMaximumPages(1, declaredPages, true), THREAD_DEFAULT_MEMORY_PAGES);
-assert.equal(
-  admittedMaximumPages(THREAD_DEFAULT_MEMORY_PAGES + 1, declaredPages, true),
-  SHARED_MEMORY_MAX_PAGES,
-);
-assert.equal(admittedMaximumPages(declaredPages, declaredPages, true), undefined);
+const usualPages = PROGRAM_MAX_MEMORY_BYTES / 65_536;
+assert.equal(admittedMaximumPages(1, THREAD_DEFAULT_MEMORY_PAGES), THREAD_DEFAULT_MEMORY_PAGES);
+assert.equal(admittedMaximumPages(1, declaredPages), usualPages);
+assert.equal(admittedMaximumPages(usualPages + 1, declaredPages), SHARED_MEMORY_MAX_PAGES);
+assert.equal(admittedMaximumPages(declaredPages, declaredPages), undefined);
 const inputs = runtimeBuildInputs();
 assert.equal(inputs.root, resolve("node_modules/@waffle-os/runtime"));
 const manifestPath = resolve(inputs.root, "package.json");
@@ -365,8 +362,8 @@ function checkLazyCompiler(scratch: string, installed: string, runtime: string) 
   }
 }
 
-/** A guest that imports shared memory needs the kernel, so the installed runner refuses it by name. */
-function checkKernelRefusal(
+/** A shared-memory program runs through the installed package's own kernel. */
+function checkKernelRunner(
   compiler: Awaited<ReturnType<typeof wabt>>,
   scratch: string,
   runner: string,
@@ -377,8 +374,11 @@ function checkKernelRefusal(
     "shared.wat",
     `(module
     (import "env" "memory" (memory 1 1 shared))
+    (import "wasi" "thread-spawn" (func (param i32) (result i32)))
+    (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
     (export "memory" (memory 0))
-    (func (export "_start")))`,
+    (func (export "wasi_thread_start") (param i32 i32))
+    (func (export "_start") (call $exit (i32.const 7))))`,
     { threads: true },
   )
   try {
@@ -386,14 +386,16 @@ function checkKernelRefusal(
   } finally {
     module.destroy()
   }
-  const result = spawnSync(
-    "node",
-    [runner, "--dir", `${directory}=${directory}`, "--", join(directory, "shared.wasm")],
-    { cwd: scratch, encoding: "utf8", input: "" },
-  )
-  assert.notEqual(result.status, 0)
-  assert.match(result.stderr, /so only Waffle's kernel can run it/)
+  const run = () =>
+    spawnSync(
+      "node",
+      [runner, "--dir", `${directory}=${directory}`, "--", join(directory, "shared.wasm")],
+      { cwd: scratch, encoding: "utf8", input: "", timeout: CHILD_LIMIT_MS },
+    )
+  const result = run()
+  assert.equal(result.status, 7, result.stderr)
   assert.equal(result.stdout, "")
+  return run
 }
 
 async function checkRunner(scratch: string, installed: string) {
@@ -410,7 +412,7 @@ async function checkRunner(scratch: string, installed: string) {
   assert.equal(imported.status, 0, imported.stderr)
   assert.equal(imported.stdout, "imported\n")
   const compiler = await wabt()
-  checkKernelRefusal(compiler, scratch, runner)
+  const runThreaded = checkKernelRunner(compiler, scratch, runner)
   const module = compiler.parseWat(
     "clock.wat",
     `(module
@@ -424,6 +426,23 @@ async function checkRunner(scratch: string, installed: string) {
     writeFileSync(join(scratch, "clock.wasm"), module.toBinary({}).buffer)
   } finally {
     module.destroy()
+  }
+
+  // A private command must run even when the package's kernel entry cannot be loaded.
+  const entry = join(installed, "dist/index.js")
+  const held = entry + ".held"
+  renameSync(entry, held)
+  try {
+    const failed = runThreaded()
+    assert.equal(failed.status, 126, failed.stderr)
+    assert.match(failed.stderr, /shared.wasm: cannot start:/)
+    execFileSync(
+      "node",
+      [runner, "--clock-realtime-ns", "42", "--require-clock-read", "--", "clock.wasm"],
+      { cwd: scratch, timeout: CHILD_LIMIT_MS },
+    )
+  } finally {
+    renameSync(held, entry)
   }
 }
 

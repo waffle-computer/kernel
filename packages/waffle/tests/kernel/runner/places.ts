@@ -2,18 +2,20 @@
 import { existsSync } from "node:fs"
 import { mkdir, rename, rm } from "node:fs/promises"
 import { basename, join, resolve } from "node:path"
+import { programCopySuffixes } from "../../../../../tools/program-pack.ts"
 import {
   fetchPinnedCatalog,
   fetchVerifiedArtifact,
   SMOKE_RELEASE,
+  type SmokeCatalogProgram,
 } from "../../../../../tools/program-release.ts"
 import { MANIFEST, PYTHON, RECEIPTS } from "../hosts/programs.ts"
 
 export const PACKAGE = resolve(import.meta.dir, "../../..")
 export const REPOSITORY = resolve(PACKAGE, "../..")
 export const LAB = join(REPOSITORY, "lab")
-/** Which copies of its functions a program needs for most forks. */
-export const FORK_LISTS = join(PACKAGE, "tests/kernel/worker/fork-lists")
+/** In the folder of `bash` that `fork-copies.ts` makes: the `BashFunctions` of the released one. */
+export const BASH_FUNCTIONS = "functions.json"
 export const PROGRAM_CASES = join(PACKAGE, "tests/programs")
 /** Kept between runs, and never in the repository. */
 export const BUILT = join(REPOSITORY, ".build")
@@ -54,8 +56,12 @@ async function download(folder: string): Promise<void> {
   const python = families
     .flatMap((family) => family.payloads.map(({ name, filename }) => ({ family, name, filename })))
     .find(({ family, name }) => family.name === "python" && name === "stdlib")!
+  const filesOf = ({ id, wasm, copies }: SmokeCatalogProgram): [string, string][] =>
+    copies
+      .map((file, at): [string, string] => [id + programCopySuffixes[at]!, file.wasm])
+      .concat([[`${id}.wasm`, wasm]])
   const wanted = programs
-    .map(({ id, wasm }): [string, string] => [`${id}.wasm`, wasm])
+    .flatMap(filesOf)
     .concat([[PYTHON, python.filename]])
     .values()
   await Promise.all(
@@ -70,7 +76,12 @@ async function download(folder: string): Promise<void> {
     }),
   )
   const receipts = programs.map(({ prepared }) => prepared)
-  const rows = programs.map(({ id, path, aliases }) => ({ id, path, aliases }))
+  const rows = programs.map(({ id, path, aliases, copies }) => ({
+    id,
+    path,
+    aliases,
+    copies: copies.map((_, at) => id + programCopySuffixes[at]!),
+  }))
   await Bun.write(join(early, RECEIPTS), JSON.stringify(receipts))
   await Bun.write(join(early, MANIFEST), JSON.stringify({ programs: rows }))
   try {
@@ -87,25 +98,67 @@ export interface Remote {
   readonly url: string
   readonly sha256: string
 }
-/** Downloaded once for a checkout, and kept only if it is the right one. */
-export async function fetchedSource({ url, sha256 }: Remote): Promise<string> {
-  const path = join(BUILT, "test-sources", `${sha256.slice(0, 12)}-${basename(url)}`)
-  if (existsSync(path)) return path
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
-  const bytes = await response.bytes()
+const SOURCE_CACHE = join(BUILT, "test-sources")
+const SERVER_ERROR = 500
+const ATTEMPTS = 3
+const PAUSE_MS = 1000
+
+/** Only a failed transfer or a server error merits another request. A body can break after the headers arrive. */
+async function downloadSource(
+  url: string,
+  pause: (ms: number) => Promise<void>,
+): Promise<Uint8Array> {
+  for (let attempt = 1; ; attempt++) {
+    let status: number | undefined
+    try {
+      const response = await fetch(url)
+      if (response.ok) return await response.bytes()
+      status = response.status
+      await response.body?.cancel()
+    } catch (error) {
+      if (attempt === ATTEMPTS) throw error
+    }
+    if (status !== undefined && (status < SERVER_ERROR || attempt === ATTEMPTS))
+      throw new Error(`GET ${url}: ${status}`)
+    await pause(PAUSE_MS * attempt)
+  }
+}
+
+/** Verify the bytes on every hit. Only complete, verified downloads may appear under a cache name. */
+export async function fetchedSource(
+  { url, sha256 }: Remote,
+  {
+    cache = SOURCE_CACHE,
+    pause = Bun.sleep,
+  }: {
+    cache?: string
+    pause?: (ms: number) => Promise<void>
+  } = {},
+): Promise<string> {
+  const path = join(cache, `${sha256}-${basename(url)}`)
+  const cached = existsSync(path)
+  const bytes = cached ? await Bun.file(path).bytes() : await downloadSource(url, pause)
   const got = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-  if (got !== sha256) throw new Error(`${url} should have the sha256 ${sha256}, but it has ${got}`)
-  const early = `${path}.${process.pid}`
-  await Bun.write(early, bytes)
-  await rename(early, path)
+  if (got !== sha256) {
+    if (cached) await rm(path, { force: true })
+    throw new Error(`${url} should have the sha256 ${sha256}, but it has ${got}`)
+  }
+  if (cached) return path
+  const early = `${path}.${crypto.randomUUID()}`
+  try {
+    await Bun.write(early, bytes)
+    await rename(early, path)
+  } finally {
+    await rm(early, { force: true })
+  }
   return path
 }
 
 /** The files in an archive, without the one folder that they are all in. */
 export async function fetchedArchive(archive: Remote): Promise<string> {
   const packed = await fetchedSource(archive)
-  const folder = `${packed}.files`
+  // The CI cache contains only the archive. Always unpack from checked bytes in a fresh checkout.
+  const folder = join(BUILT, "test-source-trees", archive.sha256)
   if (existsSync(folder)) return folder
   const early = `${folder}.${process.pid}`
   await mkdir(early, { recursive: true })

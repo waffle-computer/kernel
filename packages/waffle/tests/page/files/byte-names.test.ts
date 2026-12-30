@@ -2,8 +2,11 @@
  * Names are bytes. A string of the page has a character of its own for each byte that is no text, `U+DC00` and the byte,
  * and every name has one spelling (`docs/vfs.md`).
  */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { codeOf, start, stopAll } from "./start.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+await chooseForFile(afterAll)
 
 const BYTE_FF = "\uDCFF"
 const NAMES = ["plain", "\uFEFFplain", "\uFFFD", BYTE_FF, `${BYTE_FF}\uDCFE-mixed`]

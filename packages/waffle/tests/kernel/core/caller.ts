@@ -27,6 +27,9 @@ const FUNCTION = 0x60
 const WORD_ALIGNED = 2
 const NO_OFFSET = 0
 const [IS_FUNCTION, IS_MEMORY] = [0, 2]
+/** How a module says which memory it takes: from no pages on, or a shared one, with the most pages that it may have. */
+const Takes = { ANY: 0, SHARED: 3 } as const
+const PAGE_BYTES = 65536
 const HEADER = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
 
 function unsigned(value: number): number[] {
@@ -95,6 +98,11 @@ const repeated = (local: number, body: readonly number[]): number[] =>
     [Op.BR_IF, 0, Op.END],
   )
 
+function limitsOf({ buffer }: { readonly buffer: ArrayBufferLike }): number[] {
+  if (!(buffer instanceof SharedArrayBuffer)) return [Takes.ANY, 0]
+  return [Takes.SHARED as number, 0].concat(unsigned(buffer.byteLength / PAGE_BYTES))
+}
+
 export interface Turns {
   readonly calls: readonly Made[]
   /** So many times at most, and then `after`, such as going back to the start of a file. */
@@ -125,7 +133,7 @@ export function callerOf(
         section(Section.TYPES, types.concat([[FUNCTION, 1, Type.I32, 1, Type.I32]])),
         section(
           Section.IMPORTS,
-          [named("of").concat(named("memory"), IS_MEMORY, 0, 0)].concat(imports),
+          [named("of").concat(named("memory"), IS_MEMORY, limitsOf(memory))].concat(imports),
         ),
         section(Section.FUNCTIONS, [unsigned(made.length)]),
         section(Section.EXPORTS, [named("run").concat(IS_FUNCTION, unsigned(made.length))]),

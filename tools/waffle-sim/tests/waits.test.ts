@@ -35,6 +35,19 @@ async function spawnWaiter(
   return waiter
 }
 
+test("notifications without waiters leave no buffers in the wait table", async () => {
+  await simulate(async (world) => {
+    const waker = world.spawn("waker", program)
+    await world.call(waker, "remount", (exports) => {
+      for (let i = 0; i < 32; i++) {
+        const words = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+        expect(exports.storeAndNotify(words, 0, i)).toBe(0)
+      }
+    })
+    expect(world.waiters.trackedBuffers).toBe(0)
+  })
+})
+
 test("shared memory keeps its identity, and aliased views meet at the same byte", async () => {
   await simulate(async (world) => {
     const { waker, waiter, buffer, whole } = await shareWords(world)

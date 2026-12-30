@@ -55,13 +55,15 @@ export interface Commit {
 /**
  * What the rescue of the commits after a gap leaves out. `groups` are those that can be read, by their numbers. Whatever one of
  * them wrote has to be there, or be an error, unless a later one wrote to the same file. A number can have been given twice,
- * when nothing was left of the first commit with it, so one of the two will do.
+ * when nothing was left of the first commit with it, so one of the two will do. `withoutFile` are the numbers of commits that
+ * wrote no file, which can also be the second with their number.
  */
 export function leftOutOfRescue(
   program: VolumeProgram,
   found: readonly FoundEntry[],
   groups: readonly number[],
   commits: readonly Commit[],
+  withoutFile: ReadonlySet<number>,
 ): string | undefined {
   const unread = found.filter(({ errno }) => errno !== 0).length
   const read = linesOf(
@@ -73,7 +75,7 @@ export function leftOutOfRescue(
   const gone = written.filter((ones, index) => {
     const later = written.slice(index + 1).flat()
     const isOver = ones.some(({ path }) => later.some((other) => other.path === path))
-    if (ones.length === 0 || isOver) return false
+    if (ones.length === 0 || isOver || withoutFile.has(groups[index]!)) return false
     return !ones.some(({ line }) => there.has(contentsOf(withoutCount(line))))
   })
   return gone.length > unread ? `is silent about ${gone[0]![0]!.line}` : undefined

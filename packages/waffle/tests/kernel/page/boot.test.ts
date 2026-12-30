@@ -1,24 +1,31 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import {
-  Head,
-  HOME,
-  Kernel,
-  kernelLayout,
-  newMemory,
-  PAGE,
-  ROOT_INO,
-  SharedStore,
-} from "../core.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
+import { diskLost } from "../audit/handles.ts"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { DISK_OWNER, HOME } from "../../../kernel/tables/layout.ts"
+import { Durable, Head, PAGE } from "../../../kernel/tables/store.ts"
+import { formatFiles, loseDisk } from "../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
+import { isInRust } from "../core/files.ts"
+import { makeBell } from "../../../kernel/lane/layout.ts"
+import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
+import { memoryFor as memoryOf } from "./api/memory.ts"
+import { BROKEN, noteBroken, uncaughtIn } from "./broken-note.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { besideOf, chosenCore, workerOf } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 /** Those that the page has started for programs. */
 const workers: PlayedWorker[] = []
@@ -47,17 +54,20 @@ const PAGES = 512
 const ENDED = "the disk Worker has ended"
 
 /** A start that waits for its first program Worker, which says nothing. */
-async function waitingStart(warm?: number) {
+async function waitingStart(options: SystemOptions = {}, durable = Durable.NO) {
   const locks = new PlayedLocks()
   const life = Promise.withResolvers<void>()
   let words: Int32Array = new Int32Array()
+  let at: KernelLayout = kernelLayout({})
   const booting = System.boot({
+    ...chosenCore,
     volume: "one",
-    warm,
+    ...options,
     locks,
     startDisk: async (setup) => {
-      SharedStore.format(setup.memory, setup.at, false)
-      words = new Int32Array(setup.memory, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
+      ;({ at } = setup)
+      formatFiles(setup.memory, at, durable)
+      words = new Int32Array(setup.memory, at.base * Int32Array.BYTES_PER_ELEMENT)
       void locks.request(lifeLock(setup.life), {}, () => life.promise)
       return new PlayedWorker() as unknown as Worker
     },
@@ -68,7 +78,7 @@ async function waitingStart(warm?: number) {
   )
   while (workers.length === 0) await Bun.sleep(1)
   expect(await Promise.race([answer, Bun.sleep(QUIET_MS)])).toBeUndefined()
-  return { answer, words, endDisk: life.resolve }
+  return { answer, words, at, endDisk: life.resolve }
 }
 
 test("a start whose first Worker never speaks ends with its disk Worker, and nothing of it is left", async () => {
@@ -79,7 +89,7 @@ test("a start whose first Worker never speaks ends with its disk Worker, and not
 })
 
 test("a system that was given up in its start starts no other Worker", async () => {
-  const { answer, endDisk } = await waitingStart(2)
+  const { answer, endDisk } = await waitingStart({ warm: 2 })
   endDisk()
   expect(await answer).toBe(ENDED)
   // Its word was on the way when it was ended.
@@ -100,13 +110,48 @@ test(
   PATIENT_MS,
 )
 
+/** Who waits for the disk Worker tells of its loss, and so does the start that fails. */
+const TELLERS = 2
+test.skipIf(!isInRust()).each([
+  { when: "right after that was told", isAtOnce: true, reason: BROKEN },
+  { when: "while its end waits for the lock", isAtOnce: false, reason: ENDED },
+])(
+  "a start has lost its disk Worker, and a broken table is found $when: the app hears that once, and nobody else does",
+  async ({ isAtOnce, reason }) => {
+    const told: string[] = []
+    let losses = 0
+    const note = (): void => noteBroken({ words: new Int32Array(words.buffer) })
+    const { answer, words, at, endDisk } = await waitingStart(
+      {
+        onError: (error) => told.push(String(error)),
+        onLost: () => void (++losses === TELLERS && isAtOnce && note()),
+      },
+      Durable.DISK,
+    )
+    Atomics.store(words, Head.LOCK, STUCK)
+    // Its last breath.
+    loseDisk(words, at, DISK_OWNER + 1)
+    const uncaught = await uncaughtIn(async () => {
+      endDisk()
+      await Bun.sleep(QUIET_MS)
+      if (!isAtOnce) note()
+      expect(await answer).toBe(reason)
+    })
+    expect({ uncaught, told, losses }).toEqual({
+      uncaught: [],
+      told: [`Error: ${BROKEN}`],
+      losses: TELLERS,
+    })
+  },
+)
+
 /** A page without a volume that needs its disk Worker, which has not answered yet. */
 async function needingWorker(options: SystemOptions = {}): Promise<System> {
-  const booting = System.boot({ locks: new PlayedLocks(), pages: PAGES, ...options })
+  const booting = System.boot({ ...chosenCore, locks: new PlayedLocks(), pages: PAGES, ...options })
   while (workers.length === 0) await Bun.sleep(1)
   workers[0]!.onmessage!({ data: { ready: true } })
   const system = await booting
-  system.files.putNow("/large", new Uint8Array((PAGES / 2) * PAGE))
+  besideOf(system).root.put("/large", new Uint8Array((PAGES / 2) * PAGE))
   while (workers.length === 1) await Bun.sleep(1)
   return system
 }
@@ -127,8 +172,8 @@ test("a page without a volume loses nothing when the script of its disk Worker d
   await until(() => workers.length === 3)
   expect(workers.map(({ isEnded }) => isEnded)).toEqual([false, true, false])
   expect(told.map(String).join()).toContain("disk Worker")
-  expect(system.files.isLost).toBe(false)
-  system.files.putNow("/small", new Uint8Array(1))
+  expect(diskLost(system.files)).toBe(false)
+  besideOf(system).root.put("/small", new Uint8Array(1))
   await system.stop()
   expect(told).toHaveLength(1)
 })
@@ -140,7 +185,8 @@ const until = async (isTrue: () => boolean): Promise<void> => {
 }
 /** Memory for the tables, and `more` bytes for the programs. */
 function memoryFor(more: number) {
-  const tables = newMemory(kernelLayout()).byteLength + makeVouched().byteLength
+  const shared = [memoryOf(kernelLayout()).memory, makeVouched(), makeAdapted(), makeBell()]
+  const tables = shared.reduce((sum, { byteLength }) => sum + byteLength, 0)
   const platform = declareSharedMemoryPlatform({
     kind: "bounded",
     budgetBytes: bytes(tables + more),
@@ -162,7 +208,9 @@ test("a start without memory for its programs gives back what it had for the tab
   )
   const { counted, reserved } = memoryFor(DASH_BYTES - 1)
   const starting = (): Promise<unknown> =>
-    System.boot({ locks: new PlayedLocks(), counted: counted() }).catch((error: unknown) => error)
+    System.boot({ ...chosenCore, locks: new PlayedLocks(), counted: counted() }).catch(
+      (error: unknown) => error,
+    )
   for (let start = 0; start < 2; start++) {
     expect(await starting()).toBeInstanceOf(SharedMemoryAdmissionError)
     // Not much later: what nobody knows any more is given back too, whenever the engine finds it.
@@ -171,12 +219,24 @@ test("a start without memory for its programs gives back what it had for the tab
   }
   fetches.mockRestore()
 })
+test("a start without room for what tells the Workers how much they may have gives all back", async () => {
+  const { counted, reserved } = memoryFor(-1)
+  const booting = System.boot({ ...chosenCore, locks: new PlayedLocks(), counted: counted() })
+  const refused = await booting.catch((error: unknown) => error)
+  expect(refused).toBeInstanceOf(SharedMemoryAdmissionError)
+  await until(() => reserved() === 0)
+})
 test("a start that ends before the browser gave the page its lock leaves none", async () => {
   const slowMs = 5
   const locks = new PlayedLocks(slowMs)
   const { counted, reserved } = memoryFor(0)
   const stop = new AbortController()
-  const booting = System.boot({ locks, counted: counted(), signal: stop.signal }).catch(String)
+  const booting = System.boot({
+    ...chosenCore,
+    locks,
+    counted: counted(),
+    signal: stop.signal,
+  }).catch(String)
   await until(() => reserved() > 0)
   stop.abort("not now")
   expect(await booting).toBe("not now")
@@ -191,7 +251,9 @@ test("a start whose locks the browser refuses says so once, and gives its memory
   const refused = new DOMException("this page may have no locks", "SecurityError")
   const locks: Locks = { request: () => Promise.reject(refused) }
   const { counted, reserved } = memoryFor(0)
-  const word = await System.boot({ locks, counted: counted() }).catch((error: unknown) => error)
+  const word = await System.boot({ ...chosenCore, locks, counted: counted() }).catch(
+    (error: unknown) => error,
+  )
   expect(word).toBe(refused)
   await Bun.sleep(QUIET_MS)
   process.off("unhandledRejection", hear)
@@ -200,11 +262,35 @@ test("a start whose locks the browser refuses says so once, and gives its memory
 
 /** One whose first Worker is there. */
 async function startedSystem(options: SystemOptions = {}): Promise<System> {
-  const booting = System.boot({ locks: new PlayedLocks(), ...options })
+  const booting = System.boot({ ...chosenCore, locks: new PlayedLocks(), ...options })
   await until(() => workers.length > 0)
   workers[0]!.onmessage!({ data: { ready: true } })
   return booting
 }
+test("the running page changes its allowance even inside a page change", async () => {
+  const counted = memoryFor(100 * PAGE_BYTES).counted()
+  const system = await startedSystem({ counted })
+  const { kernel, core } = system
+  const publish = core && spyOn(core.needed, "limitMemories")
+  try {
+    const initial = kernel.memoryLeft(0)
+    expect(Number.isFinite(initial)).toBe(true)
+    expect(initial).toBeGreaterThan(0)
+    kernel.mutex.take()
+    try {
+      const release = counted.add(PAGE_BYTES)
+      expect(kernel.memoryLeft(0)).toBe(initial - 1)
+      release()
+      expect(kernel.memoryLeft(0)).toBe(initial)
+    } finally {
+      kernel.mutex.drop()
+    }
+    if (publish) expect(publish).toHaveBeenCalledTimes(2)
+  } finally {
+    publish?.mockRestore()
+    await system.stop()
+  }
+})
 test("a Worker that asks for a file while the system ends starts no download", async () => {
   const wanted: string[] = []
   const name = async (path: string): Promise<void> => void wanted.push(path)
@@ -237,12 +323,13 @@ test("a Worker that can't be told what to do is ended, and its number is free ag
   const telling = spyOn(PlayedWorker.prototype, "postMessage").mockImplementation(() => {
     throw noMemory
   })
-  const asking = new Kernel(system.memory, system.at, HOME)
-  asking.needsSpare = true
-  asking.demandWorker()
+  const asking = workerOf(system, HOME)
+  const jobs = new WorkerJobs(asking)
+  jobs.setSpare(true)
+  jobs.demandWorker()
   await until(() => failures.length > 0)
   telling.mockRestore()
-  asking.needsSpare = false
+  jobs.setSpare(false)
   expect(failures).toEqual([noMemory])
   expect(workers.map(({ isEnded }) => isEnded)).toEqual([false, true])
   expect(Array.from(system.remotes.keys())).toEqual([HOME])

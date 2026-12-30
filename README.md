@@ -75,7 +75,7 @@ Install `@waffle-os/runtime`:
 bun add @waffle-os/runtime
 ```
 
-Enable the Vite plugin in `vite.config.ts`. In dev and preview it sends the `COOP`, `COEP`, and `CORP` headers that `SharedArrayBuffer` needs (including on `304 Not Modified`), excludes Waffle packages from `optimizeDeps`, and bundles workers into single files for WebKit.
+Enable the Vite plugin in `vite.config.ts`. In dev and preview it sends the `COOP`, `COEP`, and `CORP` headers that `SharedArrayBuffer` needs (including on `304 Not Modified`), excludes Waffle packages from `optimizeDeps`, and builds each Worker as one file. You copy no files: Vite finds the runtime's Workers in the package.
 
 ```ts
 // vite.config.ts
@@ -113,7 +113,7 @@ try {
 
 The program installs as a lightweight marker, and Waffle downloads and compiles it on first run. Keep the `prepared` receipt: without it, Waffle rejects the released file with `ENOEXEC`.
 
-- **Bundlers that do not rewrite internal worker URLs (`Bun.build`, `esbuild`) and production headers:** Pass explicit worker URLs or factories for `fs`, `processOwner`, `preview1`, `notification`, and optional `display`, and serve cross-origin isolation headers. For OPFS, an `fs` URL reuses that URL with `#opfs-io`, while an `fs` factory requires a separate `opfsIo: () => Worker` factory. See [Bundlers and production headers](docs/guides/bundlers.md).
+- **Without Vite:** `Bun.build` and `esbuild` don't make the runtime's Workers. Build them into a folder, name it with `createRuntime({ files: "./runtime/" })`, and send the isolation headers from your server. See [Bundlers and production headers](docs/guides/bundlers.md#without-vite).
 - **Persistent storage:** Pass `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS across reloads. See [Persist the filesystem](docs/guides/persist-the-filesystem.md).
 - **Node 26:** Pass `nodeWorkers()` with memory storage and optional Linux host directory mounts. See [Run Waffle on Node](docs/guides/node-host.md).
 

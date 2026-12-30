@@ -2,10 +2,12 @@
  * Do the shared tables say what the model says? This reads the words themselves and none of the calls, so that a mistake
  * in one of them cannot hide behind the same mistake in another.
  */
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PageField, PageState } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
-import { FileType, ROOT_INO, SOURCE_WORDS } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, isStored, MAX_FDS, P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
-import { FdFlag } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
+import { handlesOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
+import { countsOf } from "../../../packages/waffle/tests/kernel/audit/counts.ts"
+import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PageField, PageState } from "../../../packages/waffle/kernel/tables/store.ts"
+import { FileType, ROOT_INO, SOURCE_WORDS } from "../../../packages/waffle/kernel/tables/files.ts"
+import { F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, isStored, MAX_FDS, P } from "../../../packages/waffle/kernel/tables/layout.ts"
+import { FdFlag } from "../../../packages/waffle/kernel/abi/wire.ts"
 import { type Description, type Model, type Node, NS_PER_MS, type Process } from "./model.ts"
 import type { World } from "./world.ts"
 
@@ -44,10 +46,37 @@ export class Match {
     return said
   }
 
+  /**
+   * Takes over when the files were read, written and changed since `now`, as the tables say it. That is for what a list has made: how many
+   * changes that took is not the model's concern, and `tests/kernel/core/making.ts` tries it.
+   */
+  takeTimes({ files, store: w, at }: World, now: number): void {
+    const times = new BigInt64Array(w.buffer, w.byteOffset)
+    const take = (time: bigint, address: number): bigint => {
+      const said = times[address >> 1]!
+      if (said / NS_PER_MS < BigInt(now) && time / NS_PER_MS < BigInt(now)) return time
+      this.times.set(said, said)
+      return said
+    }
+    const visit = (node: Node, ino: number): void => {
+      const row = at.inode + ino * I.WORDS
+      node.atime = take(node.atime, row + I.ATIME)
+      node.mtime = take(node.mtime, row + I.MTIME)
+      node.ctime = take(node.ctime, row + I.CTIME)
+      if (node.type !== FileType.DIR) return
+      for (let entry = w[row + I.FIRST]!; entry !== 0; ) {
+        const name = at.dentry + entry * D.WORDS
+        const child = node.names.get(files.nameOf(entry))
+        if (child) visit(child, w[name + D.CHILD]!)
+        entry = w[name + D.NEXT]!
+      }
+    }
+    visit(this.model.root, ROOT_INO)
+  }
+
   /** What differs. `slots` are the processes' rows in the kernel. */
   differences(world: World, processes: readonly Process[], slots: readonly number[]): string[] {
-    const { files, kernel } = world
-    const { at, w } = files
+    const { files, kernel, at, store: w } = world
     const bad: string[] = []
     const equal = (what: string, got: unknown, want: unknown): void => void (got !== want && bad.length < MOST && bad.push(`${what}: ${String(got)} instead of ${String(want)}`))
     const found = new Map<Node, number>()
@@ -92,7 +121,7 @@ export class Match {
       equal(`${who}: group`, word(P.Gid), process.gid)
       equal(`${who}: umask`, word(P.Umask), process.umask)
       equal(`${who}: blocked`, word(P.Blocked), bitsOf(process.blocked))
-      equal(`${who}: pending`, word(P.Pending), bitsOf(process.pending))
+      equal(`${who}: pending`, kernel.waitingSignals(slot), bitsOf(process.pending))
       equal(`${who}: caught`, word(P.Caught), bitsOf(process.caught))
       equal(`${who}: ignored`, word(P.Ignored), bitsOf(process.ignored))
       equal(`${who}: ends`, word(P.Kill) !== 0, process.end !== 0)
@@ -117,8 +146,8 @@ export class Match {
       equal(`row ${row}: appends`, (flags & FILE_FLAGS & FdFlag.APPEND) !== 0, file.appends)
       equal(`row ${row}: position`, files.position(handleOf(`row ${row}`, row, file.node)), file.position)
     }
-    equal("rows in use", kernel.counts().files, rows.size + processes.length)
-    equal("handles in use", files.handles().length, rows.size + processes.length)
+    equal("rows in use", countsOf(kernel).files, rows.size + processes.length)
+    equal("handles in use", handlesOf(files).length, rows.size + processes.length)
     equal("files that share a row", found.size, new Set(found.values()).size)
 
     const f = new Float64Array(files.memory, at.base * Int32Array.BYTES_PER_ELEMENT)

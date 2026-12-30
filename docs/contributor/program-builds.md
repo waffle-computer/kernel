@@ -70,18 +70,21 @@ node "$waffle/tooling/program/wasi-command.mjs" [--dir GUEST=HOST]... [--cwd GUE
   [--env NAME=VALUE]... -- PROGRAM.wasm [ARG]...
 ```
 
-The runner picks its host from the program's imports:
+The runner picks its host by the program's memory:
 
-- A program that defines its memory runs on a stock Preview 1 host over `node:wasi`. It may take
-  several `--dir` grants, including `/`, plus `--argv0`, `--clock-realtime-ns` and
-  `--require-clock-read`. This host needs Node 26. Bun's `node:wasi` does not return the guest's
-  exit status, so under Bun the runner refuses these programs with `StockHostUnavailableError`
-  and status 126.
-- A program that imports its memory (`wasm32-wasip1-threads`, or a shared-memory `wasm32-wasip1`
+- A program with a memory of its own runs on a stock Preview 1 host over `node:wasi`. It defines that
+  memory, or it is packed and gets one from the runner. It may take several `--dir` grants, including
+  `/`, plus `--argv0`, `--clock-realtime-ns` and `--require-clock-read`. This host needs Node 26.
+  Bun's `node:wasi` does not return the guest's exit status, so under Bun the runner refuses these
+  programs with `StockHostUnavailableError` and status 126.
+- A program that imports a shared memory (`wasm32-wasip1-threads`, or a shared-memory `wasm32-wasip1`
   build) runs on Waffle's kernel through `createRuntime`, with threads. The kernel takes one Linux
-  host directory, so pass exactly one `--dir` below `/`, and that directory must contain
-  `PROGRAM.wasm`. Its guest path becomes argv[0]. The stock-only options above are refused.
+  host directory. Pass exactly one `--dir` with an absolute guest path below `/`. The runner
+  creates the guest mount point. The executable must be inside the host directory and have
+  execute permission. Its guest path becomes argv[0]. The stock-only options above are refused.
   This path also runs under Bun (`bun wasi-command.mjs …`).
+
+It refuses a program that isn't packed and imports a memory that nobody shares, as the kernel does.
 
 Both hosts share the rest of the contract:
 
@@ -90,8 +93,25 @@ Both hosts share the rest of the contract:
 - Without `--cwd`, the guest starts in the guest path of the host working directory when a `--dir`
   with an absolute guest path covers it, and at `/` otherwise. Relative arguments then resolve as they would natively.
 - The guest sees only the `--env` variables. Standard input, output and error are the runner's own.
-- The runner exits with the guest's status: its exit code, `128 + signal` after a fatal signal,
-  and 127 or 126 when the program cannot start on its host.
+- The runner returns the guest's exit code or `128 + signal` after a fatal signal.
+
+After the runner reads the executable and selects the kernel, a missing guest path returns 127.
+A kernel startup failure or refused execution returns 126. If a reader closes an output pipe
+early, the runner stops the command and returns 141, the shell status for SIGPIPE. Other
+output errors and failures reading host input return 1.
+
+Put generated files inside the granted directory. The kernel runner leaves out the usual
+writable mount at `/run`. It keeps `/dev/shm` for shared memory and named semaphores.
+Files on that temporary volume disappear when the command ends.
+
+The runner leaves the caller's input untouched until a command reads stdin or checks it for
+readable data. Three details differ from the private runner.
+
+- Standard input travels through a pipe. A command cannot seek on stdin, even when
+  the caller redirects a file into it.
+- The runner drains stdout and stderr separately. With `2>&1`, each stream keeps its own order,
+  but their writes can interleave differently.
+- New files use the guest's umask instead of the caller's umask.
 
 CMake runs a cross-compiled generator through the runner when the runner is the emulator. End the
 list with `--`, so arguments that start with a dash reach the guest:
@@ -159,7 +179,7 @@ of the last operation in `app-program.json`.
 A page finds the files through the receipt. `prepared` in `app-prepared.ts` has their addresses in `copies`, written as
 `new URL("./app.fork.wasm", import.meta.url).href`, so a bundler publishes the files with the program. `app-program.json`
 has no addresses. If you make your own catalog from it, add `copies` to each receipt: absolute addresses, the usual file
-first. The programs of `/programs/manifest.json` name their files in their rows, relative to the manifest:
+first. The programs of `programs/manifest.json` name their files in their rows, relative to the manifest:
 
 ```json
 {
@@ -195,11 +215,29 @@ revision, and refuses others with "was prepared for another version of this runt
 with that message. For a program of `/programs/` or one that only `preparedReceipts` names, `onError` gets it, and the
 program does not start (`ENOEXEC`). Build the program again with the tools of the runtime that you use.
 
+Somebody can have a copy of an older build in a saved workspace. It runs as long as its format and revision are those of
+the runtime, also when the page has no receipt for it any more. Otherwise it does not start, and `onError` hears that it has
+to be installed again.
+
 The end of a file shows both numbers, `version` and `tool`:
 
 ```sh
 tail -c 600 dist/app.wasm | strings
 ```
+
+A packed program doesn't define its memory. It imports it as `env.memory`, with the size and the maximum that the program
+had before, and the kernel makes one for each instance. `runWasiCommand` in the package's `wasi-command.mjs` does the same.
+If a test makes an instance of a packed file itself, it can get the memory from there:
+
+```js
+const memory = memoryForProgram(bytes)
+const instance = new WebAssembly.Instance(module, {
+  ...imports,
+  ...(memory && { env: { memory } }),
+})
+```
+
+The memory is `undefined` for a program that isn't packed and for one with threads.
 
 For a new list, stage the program with `WAFFLE_NAMED_PROGRAMS_DIR` set. Then run this in `packages/waffle`, which starts
 ordinary commands in a shell or in `git` and prints the names as JSON:

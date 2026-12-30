@@ -2,24 +2,32 @@
  * A process with three threads, of which one runs another program while all of them leave the old one. One thread plays the page and
  * all Workers, so each case has exactly one order.
  */
+import { ProgramStarts } from "../program-start.ts"
+import { makeTask } from "../../../kernel/worker/task/task.ts"
+import { signalFrom } from "./children.ts"
+import { createHost, endProcess, forkProcess } from "../processes.ts"
+import { giveMemory } from "../given-memory.ts"
 import { expect } from "bun:test"
 import {
-  type Disposition,
   Job,
-  type JobRequest,
-  Kernel,
   LEAVING,
-  MaskChange,
   P,
   PAGE_OWNER,
   ProcState,
-  SharedStore,
-  begin as beginSystem,
-  kernelLayout,
-  newMemory,
+  THREAD_OVER,
   signaled,
-  valueOf,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { type JobRequest, MaskChange } from "../../../kernel/tables/process.ts"
+import { type Kernel, formatFiles } from "../core.ts"
+import { begin as beginSystem, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { valueOf } from "../../../kernel/abi/child-status.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
+import { newWorker, tablesFor, type World } from "../world.ts"
+import "../../../kernel/core-install.ts"
+import { SLOW } from "../../../kernel/abi/gate.ts"
+import type { SignalMode } from "../../../kernel/abi/wire.ts"
+import { type Answer, type Given, Program } from "../compare/program.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 /** Numbers of Workers. The last one starts the next program. */
 export const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
@@ -38,64 +46,170 @@ export interface Thread {
 }
 
 const at = kernelLayout({ pages: 256, processes: 64 })
+interface System {
+  readonly memory: SharedArrayBuffer
+  readonly words: Int32Array
+  /** The tables as an ended Worker left them, see `endedAt`. */
+  readonly wordsThen: Int32Array
+}
 /**
  * Every scene of a file is in this memory, so a new one ends the one before it. It has 14 MB, and a test that ends a Worker at
  * each of its steps makes a scene for every step. A memory for each would be gigabytes of garbage.
  */
-const memory = newMemory(at)
-const allWords = new Int32Array(memory)
-/** The tables as an ended Worker left them, see `endedAt`. */
-const wordsThen = new Int32Array(allWords.length)
+let system: System | undefined
+/** Made with the first scene, because the file chooses its core before that. */
+function systemHere(): System {
+  if (system) return system
+  const memory = tablesFor(at)
+  const words = new Int32Array(memory)
+  system = { memory, words, wordsThen: new Int32Array(words.length) }
+  return system
+}
+/** What happens at each step of a Worker, by its number. */
+const steps = new Map<number, () => void>()
+const forWorker = (worker: number): World =>
+  newWorker(systemHere().memory, at, worker, [], () => steps.get(worker)?.())
 
 /** A process with three threads, each in a Worker of its own. The scene before it can't be used any more. */
 export function scene() {
-  allWords.fill(0)
+  const { memory, words } = systemHere()
+  words.fill(0)
   beginSystem(memory)
-  SharedStore.format(memory, at, false)
-  const page = new Kernel(memory, at, PAGE_OWNER)
+  formatFiles(memory, at, Durable.NO)
+  const { kernel: page } = forWorker(PAGE_OWNER)
   page.mutex.mayPark = false
-  const begin = (worker: number, kind: Job): Kernel => {
-    const kernel = new Kernel(memory, at, worker)
-    kernel.begin()
-    kernel.addModule(PROGRAM, kind)
-    return kernel
+  const begin = (worker: number, kind: Job): World => {
+    const world = forWorker(worker)
+    world.jobs.begin()
+    world.jobs.addModule(PROGRAM, kind)
+    return world
   }
-  const starter = begin(STARTER, Job.Exec)
-  starter.setIdle(false)
-  const parent = starter.createHost(STARTER)
-  const slot = starter.fork(parent)
-  const home = begin(FIRST, Job.Exec)
+  const { kernel: starter, jobs: starterJobs } = begin(STARTER, Job.Exec)
+  starterJobs.setIdle(false)
+  const parent = createHost(starter, STARTER)
+  const slot = forkProcess(starter, parent)
+  expect(slot).toBeGreaterThanOrEqual(0)
+  const { kernel: home, jobs: homeJobs, programs } = begin(FIRST, Job.Exec)
   // Else it gets the next program too.
-  home.setIdle(false)
-  starter.giveJob(slot, FIRST, start(Job.Exec))
-  const first: Thread = { slot: home.nextJob(), kernel: home }
-  home.finishJob(slot)
-  const shared = home.addMemory(slot, SOME_PAGES)
+  homeJobs.setIdle(false)
+  const job = start(Job.Exec)
+  starterJobs.giveJob(slot, FIRST, job)
+  const first: Thread = { slot: homeJobs.nextJob(), kernel: home }
+  expect(first.slot).toBe(slot)
+  homeJobs.finishJob(slot)
+  const shared = giveMemory(home, slot, SOME_PAGES)
   const addThread = (worker: number): Thread => {
-    const kernel = begin(worker, Job.Thread)
+    const { kernel, jobs } = begin(worker, Job.Thread)
     kernel.learnMemory(shared)
-    expect(home.spawnThread(slot, PROGRAM, 0)).toBeGreaterThan(0)
-    const thread = { slot: kernel.nextJob(), kernel }
-    kernel.finishJob(thread.slot)
+    const tid = programs.spawnThread(slot, PROGRAM, 0)
+    expect(tid).toBeGreaterThan(0)
+    const thread = { slot: jobs.nextJob(), kernel }
+    expect(thread.slot).toBeGreaterThanOrEqual(0)
+    expect(kernel.proc(thread.slot, P.Thread)).toBe(tid)
+    jobs.finishJob(thread.slot)
     return thread
   }
   const second = addThread(SECOND)
   const third = addThread(THIRD)
-  const next = begin(NEXT, Job.Exec)
+  const { kernel: next, jobs: nextJobs } = begin(NEXT, Job.Exec)
+  const self = createHost(page, PAGE_OWNER)
   const pid = page.proc(slot, P.Pid)
-  return { page, starter, parent, next, slot, pid, first, second, third }
+  expect(pid).toBeGreaterThan(0)
+  return { page, self, starter, parent, next, nextJobs, slot, pid, first, second, third }
 }
 export type Scene = ReturnType<typeof scene>
 
 function start(kind: Job): JobRequest {
   return { kind, module: PROGRAM, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 }
-export const exec = ({ slot, kernel }: Thread): void => kernel.replace(slot, start(Job.Exec))
+export const exec = ({ slot, kernel }: Thread): void =>
+  new ProgramStarts(kernel).replace(slot, start(Job.Exec), {
+    path: "/bin/next",
+    args: new Uint8Array(0),
+    name: "next",
+  })
+/** The Worker of a thread once more, where the thread makes calls as its program does. */
+export function placeOf({ page: { memory, at } }: Scene, { slot, kernel }: Thread): World {
+  const home = kernel.proc(slot, P.Home)
+  const caller = makeTask(slot, kernel.proc(home, P.Pid), home)
+  return newWorker(memory, at, kernel.worker, [caller], () => {})
+}
+/** What the program of a thread calls, by the name of the import. */
+export function callAs(
+  all: Scene,
+  thread: Thread,
+  name: string,
+  ...given: readonly Given[]
+): number {
+  const {
+    by,
+    tasks: [caller],
+  } = placeOf(all, thread)
+  return by.call(caller!, name, ...given)
+}
+/** The last call that the C library makes for a thread. Nobody finds the thread by its number then, and it gets no signals. */
+export const retire = (all: Scene, thread: Thread): Answer =>
+  new Program(placeOf(all, thread), true).leave()
+/** The process that started the program sends it a signal. */
+export const send = ({ starter, parent, pid }: Scene, signal: number): void =>
+  signalFrom(starter, parent, pid, signal)
+/** The same, from the process of the page. */
+export const sendFromPage = ({ page, self, pid }: Scene, signal: number): void =>
+  signalFrom(page, self, pid, signal)
+/** The C library puts the signals of a thread off for good, and then the thread ends. */
+export function endByItself({ slot, kernel }: Thread): void {
+  kernel.critical(slot, 1)
+  endProcess(kernel, slot, THREAD_OVER)
+}
 /** What its Worker does once it sees that the thread has to go. */
 export function leave({ slot, kernel }: Thread): void {
   const why = kernel.proc(slot, P.Kill)
   expect(why).not.toBe(0)
-  kernel.end(slot, why === LEAVING ? kernel.exitOf(slot) : signaled(why))
+  endProcess(kernel, slot, why === LEAVING ? kernel.exitOf(slot) : signaled(why))
+}
+
+/** Where the program has a mask. */
+const SET_AT = 8
+export interface Changed {
+  /** `SLOW` when it needs the lock for it. */
+  readonly result: number
+  /** False when the change has fewer steps. */
+  readonly isInside: boolean
+}
+/**
+ * A thread changes its mask as programs do: without the lock where that goes, and else `withLock`. `happens` comes at the given
+ * step of that at which nobody has the lock.
+ */
+export function changeMask(
+  { page: { memory, at, mutex }, slot: home, pid }: Scene,
+  { slot, kernel: { worker } }: Thread,
+  how: MaskChange,
+  signals: number,
+  { step, happens, withLock = false, waits }: Interruption,
+): Changed {
+  let left = step
+  const interrupt = (): void => {
+    if (mutex.holder === 0 && --left === 0) happens()
+  }
+  const caller = makeTask(slot, pid, home)
+  const { five, guest, kernel } = newWorker(memory, at, worker, [caller], interrupt)
+  const awaitLock = kernel.awaitLock.bind(kernel)
+  kernel.awaitLock = () => {
+    waits?.()
+    awaitLock()
+  }
+  // A program's masks begin with signal 1.
+  guest.view.setBigUint64(SET_AT, BigInt(signals >>> 1), true)
+  const result = five.quickMask(how, SET_AT, 0)
+  if (result === SLOW && withLock) five.mask(how, SET_AT, 0)
+  return { result, isInside: left <= 0 }
+}
+interface Interruption {
+  readonly step: number
+  readonly happens: () => void
+  readonly withLock?: boolean
+  /** Comes before the change waits for somebody who has the lock. Only Rust does that in the quick way. */
+  readonly waits?: () => void
 }
 
 const signalsIn = (mask: number): string =>
@@ -107,22 +221,35 @@ export const runs = (waiting = 0, blocked = 0, how = "runs"): string =>
   `the next program ${how}, waiting: ${signalsIn(waiting)}, blocked: ${signalsIn(blocked)}`
 
 /** What became of the process, once a Worker has begun with its next program if there is one. */
-export function outcome({ page, next, slot, parent }: Scene): string {
+export function outcome({ page, next, nextJobs, slot, parent }: Scene): string {
   if (page.proc(slot, P.State) !== ProcState.Zombie) {
-    expect(next.nextJob()).toBe(slot)
-    next.finishJob(slot)
+    expect(nextJobs.nextJob()).toBe(slot)
+    nextJobs.finishJob(slot)
     const kill = page.proc(slot, P.Kill)
-    if (kill !== 0) next.end(slot, signaled(kill))
+    if (kill !== 0) endProcess(next, slot, signaled(kill))
   }
-  expect(page.audit()).toEqual([])
+  expect(auditKernel(page)).toEqual([])
   if (page.proc(slot, P.State) === ProcState.Zombie) {
     expect(page.proc(parent, P.ChildStatus)).toBe(page.proc(slot, P.Status))
     return ended(page.proc(slot, P.Status))
   }
   const stopped = page.proc(slot, P.Stopped)
   if (stopped) expect(valueOf(page.proc(parent, P.ChildStatus))).toBe(stopped)
-  const waiting = page.waitingSignals(slot)
+  const waiting = pending(page, slot)
   return runs(waiting, page.proc(slot, P.Blocked), stopped ? `is stopped by ${stopped}` : "runs")
+}
+
+/** At these checkpoints the program is running. Inspect both queues, including signals that it blocks. */
+export function pending(kernel: Kernel, slot: number): number {
+  const home = kernel.homeOf(slot)
+  expect(kernel.proc(home, P.After)).toBe(Job.None)
+  return kernel.proc(slot, P.Pending) | kernel.proc(home, P.Shared)
+}
+
+/** A stopped process never runs a handler. A mask blocking everything would defer every due handler. */
+export function deliverable({ kernel, slot }: Thread): boolean {
+  if (!kernel.core) return kernel.deliverable(slot)
+  return !kernel.isStopped(slot) && kernel.core.holdsBack(slot, -1)
 }
 
 export const Who = { First: "first", Second: "second", Third: "third" } as const
@@ -191,26 +318,34 @@ export const maskAll = (threads: readonly Thread[], ...signals: readonly number[
 }
 export const mask = ({ slot, kernel }: Thread, ...signals: readonly number[]): void =>
   kernel.changeMask(slot, MaskChange.Set, bits(...signals))
-export const dispose = ({ slot, first }: Scene, signal: number, how: Disposition): void =>
-  void first.kernel.dispose(slot, signal, how, false)
+export type Disposed = SignalMode.DEFAULT | SignalMode.IGNORE | SignalMode.HANDLE
+export const dispose = (all: Scene, signal: number, how: Disposed): void =>
+  void expect(callAs(all, all.first, "signal", signal, how)).toBe(0)
 
-class Ended extends Error {}
 /** A Worker is ended at one step of what it does. False when it was through before. */
-export function endedAt({ words }: Kernel, worker: Kernel, step: number, act: () => void): boolean {
+export function endedAt(
+  { words }: Kernel,
+  { worker }: Kernel,
+  step: number,
+  act: () => void,
+): boolean {
+  const { wordsThen } = systemHere()
   let left = step
+  const interruption = new Error("its Worker ends here")
   let isEnded = false
-  worker.chaos = () => {
+  steps.set(worker, () => {
     if (--left !== 0) return
     isEnded = true
     wordsThen.set(words)
-    throw new Ended()
-  }
+    throw interruption
+  })
   try {
     act()
   } catch (error) {
-    if (!(error instanceof Ended)) throw error
+    if (error !== interruption) throw error
+  } finally {
+    steps.delete(worker)
   }
-  worker.chaos = undefined
   // It would tidy up after an error. One that is ended doesn't.
   if (isEnded) words.set(wordsThen)
   return isEnded

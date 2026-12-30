@@ -1,6 +1,6 @@
 /** Every call reads a program's memory once: another thread may change it between two reads, see `Guest`. */
 import "../../../kernel/core-install.ts"
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { ENDLESS, type Placement } from "../../../kernel/abi/placement.ts"
@@ -9,9 +9,18 @@ import { Access, EFAULT, PATH_MAX, writeByteString } from "../../../kernel/abi/w
 import { makeGuestImports } from "../../../kernel/calls/imports.ts"
 import { MORE } from "../../../kernel/calls/more-imports.ts"
 import { type Kind, type Shape, SHAPES } from "../../../kernel/lane/shapes.ts"
-import { brokenRules, LockTaken, OpenFlag, PAGE, ROOT_INO, type Task } from "../core.ts"
+import { brokenRules } from "../audit/rules.ts"
+import { LockTaken } from "../../../kernel/tables/lock.ts"
+import { OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { ChangingGuest } from "./changing.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const PAGES = 2
 const WASI = "wasi_snapshot_preview1"
@@ -33,6 +42,7 @@ const direct: Placement<Task> = {
   blocking: ({ broken }, { call, arity, signature = "i".repeat(arity) }) =>
     wrapped(signature, call as unknown as WebAssembly.ImportValue, broken),
   charge() {},
+  renew: () => 0,
   budget: new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
   pause: () => 0 as never,
 }
@@ -54,6 +64,7 @@ const OTHERS = [
     "timerfd_settime",
     "timerfd_gettime",
     "signalfd",
+    "pidfd_open",
     "epoll_create1",
     "epoll_ctl",
     "epoll_pwait",

@@ -2,7 +2,11 @@
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { type DiskSleep, type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
 import type { GiveBack } from "../../store/disk/web-locks.ts"
-import { DISK_OWNER, Doing, Head, type Kernel, type KernelLayout, sleep } from "../core.ts"
+import { DISK_OWNER, Doing } from "../tables/layout.ts"
+import { Head } from "../tables/store.ts"
+import type { Kernel } from "../core.ts"
+import type { KernelLayout } from "../tables/memory.ts"
+import { sleep } from "../tables/sleep.ts"
 
 /** Its number in the lock of the file store. */
 export const STORE_OWNER = DISK_OWNER + 1
@@ -24,7 +28,7 @@ export interface OpenVolume {
   readonly file: OpenFile
   /** Gives its lock back to other tabs, and gets it again. */
   readonly giveBack: GiveBack
-  readonly take: () => Promise<GiveBack>
+  readonly take: (signal: AbortSignal) => Promise<GiveBack>
 }
 /** Save what programs write until the page is gone, and let other tabs have the volume when nothing happens. */
 export async function keepSaving(open: OpenVolume): Promise<void> {
@@ -38,7 +42,7 @@ export async function keepSaving(open: OpenVolume): Promise<void> {
     disk,
     file,
     sleep: diskSleep(w, kernel),
-    takeLock: async () => void (giveBack = await take()),
+    takeLock: async (signal) => void (giveBack = await take(signal)),
     giveLockBack: () => giveBack(),
   })
 }

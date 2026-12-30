@@ -3,19 +3,19 @@
  * the first of them, see `later.ts`.
  */
 import { memoizeLoad } from "../../../../core/control/memoize-load.ts"
-import { unlessAborted } from "../../own/aborts.ts"
+import { unlessAborted } from "../../../late/aborts.ts"
 import type {
   InstallProgramsOptions,
   ProgramHandle,
   ProgramInstallation,
   ProgramPackage,
-  ProgramsOptions,
   RuntimePrograms,
 } from "../../types/programs.ts"
 import type { Page } from "../page.ts"
 import type { Collection } from "./collection.ts"
 import type { Installer } from "./installer.ts"
 import { Owners } from "./owners.ts"
+import { cancelled, failureOf, type InstallOrder, orderOf, pathsIn, release } from "./plan.ts"
 
 interface Parts {
   readonly installer: Installer
@@ -30,17 +30,19 @@ export class Catalog {
   /** Those who asked first go on first. One that failed is asked for again. */
   readonly parts: () => Promise<Parts>
   private loaded: Parts | undefined
+  /** Installations that wait for their code. */
+  private readonly coming = new Set<Promise<unknown>>()
 
-  constructor(page: Page, { onDemand = [], preload = [] }: ProgramsOptions) {
+  constructor(private readonly page: Page) {
     const { ending, later, started } = page
-    const given = { onDemand: onDemand.slice(), preload: preload.slice() }
+    const { programs } = page.life.plan
     this.parts = memoizeLoad(async () => {
       const { Installer, Collection } = await unlessAborted(later.code(), ending.signal)
       const installer = new Installer(page, this.owners)
-      return (this.loaded = { installer, collection: new Collection(page, installer, given) })
+      return (this.loaded = { installer, collection: new Collection(page, installer, programs) })
     })
     // The first command waits for these programs, so their code loads beside what starts the system.
-    const first = onDemand.length + preload.length > 0 ? this.parts() : undefined
+    const first = programs.onDemand.length + programs.preload.length > 0 ? this.parts() : undefined
     const all = first?.then(({ collection }) => collection.installed) ?? started
     this.installed = all.catch(() => {})
     const ready = (first?.then(({ collection }) => collection.ready) ?? started).then(() => {})
@@ -48,14 +50,35 @@ export class Catalog {
     ready.catch(() => {})
     this.view = this.makeView(page, ready)
   }
+  mustGoOn(): void {
+    this.page.ending.mustGoOn()
+  }
   async install(
     packages: readonly ProgramPackage[],
     options?: InstallProgramsOptions,
   ): Promise<ProgramInstallation> {
-    return (await this.parts()).installer.install(packages, options)
+    const order = orderOf(this.owners, packages, options)
+    const coming = this.installerFor(order)
+    this.coming.add(coming)
+    const forget = (): void => void this.coming.delete(coming)
+    coming.then(forget, forget)
+    return (await coming).carryOut(order)
+  }
+  /** When it can't be loaded, or nobody wants the programs any more, no file was made yet. The packages release what they have. */
+  private async installerFor({ plans, hooks, signal }: InstallOrder): Promise<Installer> {
+    try {
+      return (await unlessAborted(this.parts(), signal)).installer
+    } catch (error) {
+      const failure = signal?.aborted ? cancelled() : error
+      const more = await release(hooks)
+      this.owners.free(pathsIn(plans))
+      throw failureOf(failure, more)
+    }
   }
   /** The programs are over by then. What a package releases may be files, which are still there. */
   async close(): Promise<void> {
+    // Without their code they fail now, and their packages release what they have.
+    await Promise.allSettled(this.coming)
     if (!this.loaded) return
     const { installer, collection } = this.loaded
     await installer.endWaiting()

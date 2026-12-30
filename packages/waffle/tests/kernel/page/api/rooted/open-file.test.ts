@@ -1,10 +1,14 @@
 /** Open files of a folder: positions, duplicates, and what others do to the file meanwhile. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { OpenFile } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { isDirty, OpenFlag, ROOT_INO } from "../../../core.ts"
+import { isDirty } from "../../../../../kernel/tables/disk.ts"
+import { APPENDING } from "../../beside.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { bytesOf, endAll, read, start, textOf, visible, write } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -86,7 +90,9 @@ test("what a file is opened for is all that it can be used for", async () => {
   const place = await root.open("a", { access: "path" })
   expect(await errnoOf(place.read(new Uint8Array(1)))).toBe(Errno.EBADF)
   expect((await place.stat()).size).toBe(3n)
-  await Promise.all([reader.close(), writer.close(), place.close()])
+  const itself = await root.open("link", { access: "path", noFollow: true })
+  expect(await itself.stat()).toMatchObject({ kind: "symlink", size: 1n })
+  await Promise.all([reader, writer, place, itself].map((file) => file.close()))
 
   const refused = [
     [root.open("missing", { access: "read" }), Errno.ENOENT],
@@ -136,16 +142,17 @@ test("many writes at once come one after another, and none is lost", async () =>
   await Promise.all([one.close(), other.close()])
 })
 test("two who add to a file each add at its end", async () => {
-  const { filesystem, others } = await start()
+  const { filesystem, beside } = await start()
   await filesystem.writeFile("/work/log", "")
   const root = await filesystem.root("/work")
   const file = await root.open("log", { access: "write", append: true })
-  const handle = others.open(ROOT_INO, "/work/log", OpenFlag.WRITE | OpenFlag.APPEND, 0)
+  const { user } = beside
+  const log = user.open("/work/log", APPENDING)
   for (const line of ["1", "2", "3"]) {
     await file.write(bytesOf(line))
-    others.writeNext(handle, bytesOf("-"))
+    expect(user.writeTo(log, bytesOf("-"))).toBe(1)
   }
-  others.close(handle)
+  expect(user.close(log)).toBe(0)
   await file.close()
   expect(await read(root, "log")).toBe("1-2-3-")
 })
@@ -205,19 +212,28 @@ test("a file that is too large to be read at once says so", async () => {
   expect(await errnoOf(root.readFile("."))).toBe(Errno.EISDIR)
 })
 test("a whole file is read once more when it changes meanwhile, and not for ever", async () => {
-  const { filesystem, files } = await start()
+  const { filesystem, files, beside } = await start()
   const root = await filesystem.root("/")
   await write(root, "a", "0")
   const { read: readStore } = files
   let changes = 1
   files.read = (handle, into, from) => {
     const count = readStore.call(files, handle, into, from)
-    if (changes-- > 0) files.putNow("/a", bytesOf(`${changes}`))
-    files.actFor(0, 0)
+    if (changes-- > 0) beside.root.put("/a", bytesOf(`${changes}`))
     return count
   }
   expect(await read(root, "a")).toBe("0")
   changes = 10
   expect(await errnoOf(root.readFile("a"))).toBe(Errno.ESTALE)
   files.read = readStore
+})
+
+test("a short first step of a long write reserves only the bytes it writes", async () => {
+  const { filesystem } = await start({ disk: Disk.CALM, pages: 512 })
+  const root = await filesystem.root("/")
+  const file = await root.open("split", { access: "readwrite", create: true })
+  const data = new Uint8Array(256 * 1024).fill(1)
+  expect(await file.write(data)).toBe(data.length)
+  expect(await file.seek(0n, "current")).toBe(BigInt(data.length))
+  expect((await root.readFile("split")).bytes).toEqual(data)
 })

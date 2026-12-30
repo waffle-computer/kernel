@@ -1,9 +1,9 @@
 /** Installing packages, all or nothing, and what goes on around their loads and their removal. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../../kernel/page/api/catalog.ts"
 import { Places } from "../../../kernel/page/api/catalog/places.ts"
 import { ProgramConflictError, type ProgramPackage } from "../../../kernel/page/types/programs.ts"
-import { type Files, ROOT_INO } from "../../kernel/core.ts"
+import { Core } from "../../kernel/core/builds.ts"
 import {
   endWorlds,
   failureOf,
@@ -17,6 +17,10 @@ import {
   WASM,
   World,
 } from "../../kernel/page/api/catalog/world.ts"
+import { DEADLINE_MS, playDeadline } from "../../kernel/page/played.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+
+const core = await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 
@@ -149,9 +153,12 @@ test.each(["kill", "deadline"])(
     const cancels: unknown[] = []
     const stdin = new ReadableStream<Uint8Array>({ cancel: (why) => void cancels.push(why) })
     // Its time is over before the load, which waits for the test.
-    const deadline = how === "deadline" ? { deadlineMs: 50 } : {}
-    const command = runtime.spawn("/bin/tool", [], { terminal, stdin, ...deadline })
+    const deadline = how === "deadline" ? { deadlineMs: DEADLINE_MS } : {}
+    const { command, expire } = playDeadline(() =>
+      runtime.spawn("/bin/tool", [], { terminal, stdin, ...deadline }),
+    )
     await until(() => tool.loads > 0)
+    if (how === "deadline") expire()
     const { exit, stopRequested } = await (how === "kill" ? command.kill() : command.result)
     expect(exit).toEqual({ kind: "signaled", code: 9, status: 137 })
     expect([stopRequested, world.started]).toEqual([how, []])
@@ -164,41 +171,33 @@ test.each(["kill", "deadline"])(
     expect(tool.loads).toBe(1)
   },
 )
-/** The files, where another one is moved to `path` just before the call number `turn` that names this path. */
-function movedBefore(files: Files, path: string, turn: number) {
-  const seen = { calls: 0, isMoved: false }
-  const get = (_: Files, key: string | symbol): unknown => {
-    const value: unknown = Reflect.get(files, key)
-    if (typeof value !== "function") return value
-    return (...given: unknown[]): unknown => {
-      if (given.includes(path) && seen.calls++ === turn)
-        seen.isMoved = files.rename(ROOT_INO, "/tmp/mine", ROOT_INO, path) === 0
-      return Reflect.apply(value, files, given)
-    }
-  }
-  return { files: new Proxy(files, { get }), seen }
-}
 /** What is at a program's path after its removal, for each moment of it at which somebody can put a file there. */
 async function leftAfterRemovals(): Promise<unknown[]> {
-  const { files, image, runtime } = new World()
+  const world = new World()
+  const { beside, image, runtime } = world
   const left: unknown[] = []
   for (;;) {
     const name = `tool${left.length}`
     const path = `/bin/${name}`
     await installPrograms(runtime, [one(name)])
     await runtime.filesystem.writeFile("/tmp/mine", "mine")
-    const moved = movedBefore(files, path, left.length)
-    await new Places(moved.files, image).leave(path)
+    let calls = 0
+    let moved = false
+    const inspect = (): void => {
+      if (calls++ === left.length) moved = beside.root.rename("/tmp/mine", path) === 0
+    }
+    await new Places(world.placeFiles({ inspect }), image).leave(path)
     // The removal was over before that moment came.
-    if (!moved.seen.isMoved) return left
+    if (!moved) return left
     left.push(await runtime.filesystem.readText(path))
   }
 }
 test("a file that somebody puts in a program's place before its removal looks at it stays", async () => {
   expect((await leftAfterRemovals())[0]).toBe("mine")
 })
-// The page looks whose file it is and removes it in two steps, so it takes away what somebody puts there in between.
-test.failing(
+// Only the TypeScript store removes a replacement between the look and the unlink.
+const testRemoval = core === Core.TYPESCRIPT ? test.failing : test
+testRemoval(
   "a file that somebody puts in a program's place just as it is removed stays",
   async () => {
     const left = await leftAfterRemovals()

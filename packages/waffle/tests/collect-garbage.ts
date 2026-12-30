@@ -11,18 +11,29 @@
  * `settled` after collection so a `WeakRef.deref()` never runs right before `Bun.gc(true)` in
  * the same turn.
  *
- * Neither reaches the frames that call this function after each `await`, where a promise's reactions
- * run. What waited there before can leave a word that stays for good. A Wasm program that waited
- * always does: its saved stack is then alive in every pass, with the program's instance and its
- * memory. So every other pass collects from a timer's callback, which has other frames below it.
- * Without that, only a collection of Bun's own found such a program, which comes every second, or
- * every 30 seconds once the heap has stopped growing.
+ * Neither reaches the frames below the collector, which belong to the event loop. A word that an
+ * earlier turn left there can stay for good, and lead to a program that has ended, with its instance
+ * and its memory. What comes after an `await` has other frames below it than a callback. But a timer
+ * ends `Bun.sleep`, so both of these run while Bun goes through its timers, and may share such a
+ * word. So passes also collect from where the loop runs immediates and where it runs messages. An
+ * object that is really held stays, wherever the collection starts. With fewer places, only a
+ * collection of Bun's own found some programs, which comes every second, or every 30 seconds once
+ * the heap has stopped growing. Even so an object can stay that nobody holds: `holderAmong` in
+ * `precise-retainers.ts` tells it from a leak.
  *
  * JSC's optimizing compilers hold what they compile against: a plan keeps the values of the
  * frame it will enter, such as `this`, and the closures it inlined, from when it is queued until
  * the main thread installs it. Collection never drops a plan whose function is still loaded, and
  * a ready plan is installed only when some function reaches a tier-up check. In a process whose
  * code is already optimized nothing does, so each pass first installs every ready plan.
+ *
+ * Installed code holds things too. Code of a function that had only one closure has that closure's
+ * scope as a constant, and while a word on a stack keeps the closure, the engine marks the code as a
+ * root of its own. A snapshot then shows a precise root that leads to what the scope has, such as
+ * `this`, although nobody holds it. So when something stays after the first passes, `Bun.shrink()`
+ * asks the engine to drop all compiled code before each further pass, and it is asked at least once.
+ * The engine does so when no JavaScript and no collection runs, so never for a caller that Bun waits
+ * for within a synchronous call.
  */
 export async function collectGarbage(
   settled: () => boolean = () => true,
@@ -32,16 +43,27 @@ export async function collectGarbage(
   // Unwind the caller's synchronous frame before the first collection.
   await Bun.sleep(5)
   for (let pass = 0; ; pass++) {
+    if (pass >= FIRST_PASSES) await dropCompiledCode()
     installReadyJitPlans()
-    if (pass % 2 === 0) collectOnce(pass)
-    else await inTimer(() => collectOnce(pass))
+    // Each place goes through all depths.
+    const collect = (): void => collectOnce(Math.floor(pass / PLACES.length))
+    await PLACES[pass % PLACES.length]!(collect)
     await Bun.sleep(5)
-    if (pass < 4) continue
+    if (pass < FIRST_PASSES - 1) continue
     if (settled()) return true
-    if (performance.now() >= deadline) return false
+    if (pass >= FIRST_PASSES && performance.now() >= deadline) return false
     // End the turn after `settled()` (which may call `WeakRef.deref()`) before the next GC.
     await Bun.sleep(0)
   }
+}
+
+/** So many passes run before anybody asks whether it settled. */
+const FIRST_PASSES = 5
+
+/** The engine does it at the end of this turn, unless JavaScript or a collection still runs. */
+function dropCompiledCode(): Promise<void> {
+  Bun.shrink()
+  return Bun.sleep(0)
 }
 
 function collectOnce(pass: number): void {
@@ -49,8 +71,25 @@ function collectOnce(pass: number): void {
   collectFromDepth(pass % 16)
 }
 
+type Place = (work: () => void) => void | Promise<void>
+/** From where the passes collect, by turns. */
+const PLACES: readonly Place[] = [(work) => work(), inTimer, inImmediate, inMessage]
+
 function inTimer(work: () => void): Promise<void> {
   return new Promise((resolve) => void setTimeout(() => resolve(work())))
+}
+function inImmediate(work: () => void): Promise<void> {
+  return new Promise((resolve) => void setImmediate(() => resolve(work())))
+}
+function inMessage(work: () => void): Promise<void> {
+  const { port1, port2 } = new MessageChannel()
+  return new Promise((resolve) => {
+    port1.onmessage = () => {
+      port1.close()
+      resolve(work())
+    }
+    port2.postMessage(0)
+  })
 }
 
 /**

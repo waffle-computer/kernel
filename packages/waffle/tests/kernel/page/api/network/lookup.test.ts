@@ -2,7 +2,7 @@
  * `network().lookup` finds the addresses of a name as `getaddrinfo` does in a program: an address as it is, then
  * `/etc/hosts`, then whoever `egress.resolve` asks, in the order of musl.
  */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../../../../kernel/page/own/name-files.ts"
 import { LookupHint } from "../../../../../kernel/page/own/network/name-lookup.ts"
@@ -15,9 +15,13 @@ import {
   type RuntimeNetworkLookupResult,
 } from "../../../../../kernel/page/types/network.ts"
 import { Rcode, RrType } from "../../../../dns-lab.ts"
+import { isInRust } from "../../../core/files.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
 import { endAll, start } from "../rooted/product.ts"
 import { Names, type Zone } from "./names.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -258,16 +262,19 @@ test("of the addresses of this computer, those that a socket has itself come fir
     "::ffff:127.0.0.2 here.test\n127.0.0.2 here.test\n127.0.0.1 here.test\n::1 here.test\n"
   const { network } = await world(hosts)
   const found = await network.lookup("here.test")
-  // A program gets them like this too: its socket of IPv6 has the address ::1, also when it talks to the mapped one.
-  const right = [v6("::1"), v4("127.0.0.1"), v4("127.0.0.2"), v6("::ffff:127.0.0.2")]
-  expect(found).toEqual(right)
+  // A program gets them like this too: its socket of IPv6 has the address ::ffff:127.0.0.1 when it talks to the mapped one.
+  const right = [v6("::1"), v4("127.0.0.1"), v6("::ffff:127.0.0.2"), v4("127.0.0.2")]
+  // With the core in TypeScript it has ::1.
+  const older = [v6("::1"), v4("127.0.0.1"), v4("127.0.0.2"), v6("::ffff:127.0.0.2")]
+  expect(found).toEqual(isInRust() ? right : older)
 })
 test("the addresses that stand for every one of this computer lead here too, also in the form for IPv6", async () => {
   const { network } = await world(
     "::ffff:0.0.0.0 any.test\n2001:db8::1 any.test\n:: any.test\n0.0.0.0 any.test\n",
   )
-  const right = [v4("0.0.0.0"), v6("::"), v6("::ffff:0.0.0.0"), v6("2001:db8::1")]
-  expect(await network.lookup("any.test")).toEqual(right)
+  const right = [v6("::ffff:0.0.0.0"), v4("0.0.0.0"), v6("::"), v6("2001:db8::1")]
+  const older = [v4("0.0.0.0"), v6("::"), v6("::ffff:0.0.0.0"), v6("2001:db8::1")]
+  expect(await network.lookup("any.test")).toEqual(isInRust() ? right : older)
 })
 
 test(

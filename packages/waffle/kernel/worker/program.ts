@@ -3,21 +3,21 @@ import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placem
 import { wrapped } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
-import {
-  type Beside,
-  type CombinedCalls,
-  Doing,
-  type Limits,
-  NONE,
-  type RustCore,
-  type Task,
-  type ThreadEntry,
-  waitsOf,
-} from "../core.ts"
+import type { Beside, CombinedCalls, RustCore } from "../core.ts"
+import { Doing, NONE } from "../tables/layout.ts"
+import type { Task, ThreadEntry } from "./task/task.ts"
 import { makeGuestImports } from "../calls/imports.ts"
-import { Ask, type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
+import {
+  Ask,
+  type FirstMemory,
+  type OutsideMemory,
+  RESET,
+  SIZE_CALLS,
+  SizeCall,
+} from "./first-memory.ts"
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
-import { host } from "./host-calls.ts"
+import { host } from "./task/host-calls.ts"
+import { wantedBy } from "../abi/wanted.ts"
 
 const COMPANION = ContinuationAbi.companion
 export const Mode = ContinuationAbi.modes
@@ -36,6 +36,8 @@ export interface Exports {
   readonly __waffle_size_calls?: WebAssembly.Table
   readonly _start: () => void
   readonly wasi_thread_start?: (number: number, argument: number) => void
+  /** Instead of `wasi_thread_start`, when a program from outside has a start function. */
+  readonly __waffle_thread?: (number: number, argument: number) => void
   /** Instead of `_start`, when the program has a start function. */
   readonly __waffle_main?: () => void
   readonly __waffle_signal_dispatch?: () => number
@@ -69,7 +71,7 @@ export interface Place {
   readonly wake: (address: number, count: number, offset: number) => number
   /** Makes the function that asks whether this program's turn is over, see `long-work.ts`. */
   readonly pause: () => WebAssembly.ImportValue
-  /** With a core in Wasm: the memory of the program, and the part of the core beside it. */
+  /** The memory of the program, and with a core in Wasm the part of the core beside it. */
   readonly memory: WebAssembly.Memory | undefined
   readonly beside: Beside | undefined
 }
@@ -88,8 +90,8 @@ export class Program {
   looks = 0
   /** Processes that waited for more copies in vain, and why, as an errno. */
   readonly forkFailures = new WeakMap<Task, number>()
-  /** The memory that it wants from outside. */
-  outside: Limits | undefined
+  /** The memory that each instance gets. Undefined when it is shared. */
+  outside: OutsideMemory | undefined
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
   /** Whether an instance can run it more than once. */
   again = false
@@ -99,6 +101,8 @@ export class Program {
   shared = false
   /** Whether it has instructions that can take long, and so the table for `Place.pause`. A program could have an export of that name itself. */
   long = false
+  /** What its tables take in each instance, in pages. 0 for a program of ours. */
+  tables = 0
   /** Why it cannot run, as an errno, or 0. `ENOEXEC` is for good, and after any other one the next `exec` tries again. */
   failure = 0
   /** How many programs the page vouched for when this Worker last looked whether this is one of them. */
@@ -159,6 +163,8 @@ export interface RunSize {
 export interface SharedMemory {
   readonly number: number
   readonly memory: WebAssembly.Memory
+  /** How many pages a program may have in it. */
+  readonly most: number
   readonly size: RunSize
   readonly sizeAt: SharedSize
   /** Every instance on it is made in here, see `settled.ts`. */
@@ -185,14 +191,15 @@ export interface Image {
   lenders: Snapshot[]
   /** One for each of the program's `companions` that it has, which gives those copies their first state. */
   readonly resetCopies: (() => void)[]
-  /** Its program was cut off or broke down, so nobody else gets it. */
+  /** Nobody else gets it, because its program was cut off or broke down, or because the next one needs the room. */
   spoiled: boolean
   /** Its program has ended, and what it left is still there. */
   used: boolean
 }
 
+const idle = (): Doing => Doing.Other
 /** Notes which engine call this Worker is in, because WebKit does not always come back from them. */
-export const engine: { doing: (what: Doing) => Doing } = { doing: () => Doing.Other }
+export const engine: { doing: (what: Doing) => Doing } = { doing: idle }
 
 /** A compiled program as one Worker sends it to the others. */
 export interface Compiled {
@@ -202,8 +209,9 @@ export interface Compiled {
   readonly again: boolean
   readonly shared: boolean
   readonly long: boolean
+  readonly tables: number
   readonly fork: ForkParts | undefined
-  readonly outside?: Limits | undefined
+  readonly outside: OutsideMemory | undefined
   /** Only once a process of it has forked, and it may come again with more. */
   readonly companions?: readonly WebAssembly.Module[]
 }
@@ -212,12 +220,10 @@ export interface CompiledFile {
   readonly key: string
   readonly compiled: Compiled
 }
-export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
-  WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, fork, outside }: Compiled,
+  { module, first, again, shared, long, tables, fork, outside }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
@@ -225,6 +231,7 @@ export function adopt(
   program.again = again
   program.shared = shared
   program.long = long
+  program.tables = tables
   program.fork = fork
   program.outside = outside
   program.module = module
@@ -232,12 +239,25 @@ export function adopt(
 
 /** What `adopt` took, for another Worker. */
 export function compiledOf(program: Program): Compiled {
-  const { id, first, again, shared, long, fork, outside } = program
-  return { id, module: program.module!, first, again, shared, long, fork, outside }
+  const { id, first, again, shared, long, tables, fork, outside } = program
+  return { id, module: program.module!, first, again, shared, long, tables, fork, outside }
 }
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
 export const guests = { make: (): Guest => new Guest() }
+/**
+ * A long read or write of a file that Rust has begun goes on with the second one in TypeScript, also in a program that never asks
+ * for that.
+ */
+const GOES_ON = [
+  ["fd_read", "fd_pread"],
+  ["fd_write", "fd_pwrite"],
+] as const
+function withPlaces(wanted: readonly GuestImport[]): readonly GuestImport[] {
+  const has = (which: string): boolean => wanted.some(({ name }) => name === which)
+  const missing = GOES_ON.filter(([first, second]) => has(first) && !has(second))
+  return wanted.concat(missing.map(([, name]) => ({ module: "wasi_snapshot_preview1", name })))
+}
 /** `given` is the memory of a program with threads, or one that another program has left. Without `core` TypeScript answers all calls. */
 export function makePlace(
   program: Pick<Program, "wanted"> & Partial<Pick<Program, "outside">>,
@@ -251,11 +271,21 @@ export function makePlace(
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number =>
     host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
-  const imports = makeGuestImports(program.wanted, seat, guest, calls, placement)
+  const wanted = core ? withPlaces(program.wanted) : program.wanted
+  const imports = makeGuestImports(wanted, seat, guest, calls, placement)
   const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))
   const beside =
     memory &&
-    core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement), seat.broken)
+    core?.beside(
+      memory,
+      () => guest.pages(),
+      imports,
+      placement.budget,
+      core.waitsOf(seat, calls, placement, (fd, at, left, how, socket, until, before): number =>
+        beside!.resumeTransfer(fd, at, left, how, socket, until, before),
+      ),
+      seat.broken,
+    )
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
 }
 
@@ -279,8 +309,9 @@ export function instantiate(
   engine.doing(Doing.Other)
   const exports = instance.exports as unknown as Exports
   const memory = shared?.memory ?? exports.memory
-  place.guest.bind(memory, shared?.sizeAt)
-  if (shared) connect(exports, place, shared)
+  const own = shared ? undefined : exports.__waffle_pages!
+  place.guest.bind(memory, shared?.sizeAt, own)
+  if (shared) connect(program, exports, place, shared)
   if (program.fork)
     program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
   const entry = exports.__waffle_main ?? exports._start
@@ -290,7 +321,7 @@ export function instantiate(
     place,
     exports,
     memory,
-    size: shared?.size ?? exports.__waffle_pages!,
+    size: shared?.size ?? own!,
     number: shared?.number ?? NONE,
     makeOn: shared?.makeOn ?? atOnce,
     start: main,
@@ -313,7 +344,12 @@ export function instantiate(
   return image
 }
 /** Gives a program with a shared memory the functions that it calls through its table. */
-function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): void {
+function connect(
+  { long }: Program,
+  exports: Exports,
+  place: Place,
+  { size, grow }: SharedMemory,
+): void {
   const calls = exports.__waffle_size_calls!
   const { broken } = place.seat
   const more = (pages: number): number => grow(pages, exports.__waffle_clear)
@@ -322,10 +358,16 @@ function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): 
     wrapped("", () => size.value, broken),
   )
   calls.set(SizeCall.GROW, wrapped("i", more as WebAssembly.ImportValue, broken))
-  calls.set(SizeCall.WAKE, wrapped("iii", place.wake as WebAssembly.ImportValue, broken))
+  const own = wrapped("iii", place.wake as WebAssembly.ImportValue, broken)
+  calls.set(SizeCall.WAKE, place.beside?.wake ?? own)
+  if (long) calls.set(SizeCall.PAUSE, place.pause())
 }
-/** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
-export const fillMemory = ({ exports }: Image): void => direct(() => exports.__waffle_start?.())
+/** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. The process is about to run it. */
+export function fillMemory({ exports, place }: Image, { slot }: Task): void {
+  // The start function wakes whoever waits for it, and a kept instance still calls for the process that had it.
+  place.beside?.enter(slot)
+  direct(() => exports.__waffle_start?.())
+}
 
 /** Fork copies of a program's functions live in modules of their own. This adds those that `image` does not have yet. */
 export function makeForkable(image: Image): void {
@@ -362,7 +404,9 @@ function addCopies(image: Image, companion: WebAssembly.Module): void {
 }
 
 /** The size of its memory, in pages. */
-export const sizeOf = ({ place }: Image): number => place.guest.bytes.length / PAGE
+export const sizeOf = ({ place }: Image): number => place.guest.all.length / PAGE
+/** What counts for an instance with a memory of its own, in pages. */
+export const weightOf = (image: Image): number => sizeOf(image) + image.program.tables
 /** The numbers of the program's functions that the kernel calls when a process or a thread starts or goes on. */
 export const rootsOf = ({ exports }: Image): number[] =>
   [exports._start, exports.wasi_thread_start, exports.__wafflify_rewind_thread].flatMap((root) =>
@@ -380,8 +424,29 @@ const MOST_SPARE = 1 << 23
  * as long if each fork took new memory from the system.
  */
 let largeSpare: Uint8Array | undefined
+const uncounted = (_pages: number): void => {}
 /** Set by the host: this Worker keeps `pages` more, or fewer. */
-export const spareMemory = { counts: (_pages: number): void => {} }
+export const spareMemory = { counts: uncounted }
+
+/** One host per Worker. In tests a new host can take over before the previous one stops. */
+export function observePrograms(
+  doing: typeof engine.doing,
+  counts: typeof spareMemory.counts,
+): (retired: boolean) => void {
+  // Charge a leftover fork buffer to the host that kept it.
+  dropLarge()
+  engine.doing = doing
+  spareMemory.counts = counts
+  return (retired) => {
+    if (engine.doing === doing) engine.doing = idle
+    if (spareMemory.counts !== counts) return
+    // The page recovers a retired Worker's count. It must not write to its row again.
+    if (retired) largeSpare = undefined
+    else dropLarge()
+    spareMemory.counts = uncounted
+  }
+}
+
 function keepLarge(bytes: Uint8Array): void {
   dropLarge()
   largeSpare = bytes
@@ -399,14 +464,21 @@ function largeRoom(length: number): Uint8Array {
   const spare = largeSpare
   dropLarge()
   if (spare && spare.length >= length && spare.length <= length + (length >> 2)) return spare
-  return new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  return newRoom(length)
 }
+/** The engine has no room for a copy of a program. */
+class NoCopy extends RangeError {}
 function room(length: number): Uint8Array {
   if (length > MOST_SPARE) return largeRoom(length)
   const spare = spareBytes.pop()
-  return spare && spare.length >= length
-    ? spare
-    : new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  return spare && spare.length >= length ? spare : newRoom(length)
+}
+function newRoom(length: number): Uint8Array {
+  try {
+    return new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+  } catch (error) {
+    throw new NoCopy("no room for a copy of a program", { cause: error })
+  }
 }
 export function forget({ bytes }: Snapshot): void {
   if (bytes.length > MOST_SPARE + PAGE) return keepLarge(bytes)
@@ -452,18 +524,25 @@ export function rewind(
 export const copyMemory = (from: Image, image: Image, pages: number): void =>
   direct(() => {
     resize(image, pages)
-    image.place.guest.bytes.set(from.place.guest.bytes.subarray(0, pages * PAGE))
+    image.place.guest.bytes.set(from.place.guest.all.subarray(0, pages * PAGE))
   })
 
 /**
  * Save the memory of a captured program. A `vfork` child may change its parent's memory, so then only
  * the stack is saved: what was captured, which the child uses up, and the frames in linear memory, which
- * its calls overwrite.
+ * its calls overwrite. Undefined when the engine has no room for the copy.
  */
-export const save = (image: Image, proc: Task, stackOnly: boolean): Snapshot =>
-  direct(() => copyOut(image, proc, stackOnly && proc.entry === undefined))
+export function save(image: Image, proc: Task, stackOnly: boolean): Snapshot | undefined {
+  try {
+    return direct(() => copyOut(image, proc, stackOnly && proc.entry === undefined))
+  } catch (error) {
+    if (error instanceof NoCopy) return undefined
+    throw error
+  }
+}
 function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
   const { exports, place, program } = image
+  place.guest.follow()
   const memory = place.guest.bytes
   const pages = pagesOf(image)
   const arena = exports.__wafflify_arena!() >>> 0
@@ -497,7 +576,7 @@ function putBack(memory: Uint8Array, { bytes, ranges }: Snapshot, start = 0): vo
 }
 /** What a `vfork` parent is once its child has left `image`: the memory they shared, with the parent's stack put back. */
 export function whole(image: Image, snapshot: Snapshot): Snapshot {
-  const memory = image.place.guest.bytes
+  const memory = image.place.guest.all
   putBack(memory, snapshot)
   forget(snapshot)
   const { from } = snapshot.ranges[0]!
@@ -529,9 +608,11 @@ export function wholeFrom(child: Snapshot, parent: Snapshot): Snapshot {
  */
 function resize({ size, place: { guest }, number, exports }: Image, pages: number): void {
   const old = size.value
-  if (old > pages) guest.bytes.fill(0, pages * PAGE, old * PAGE)
-  if (number === NONE) exports.__waffle_clear(Math.max(old, pages) * PAGE, guest.bytes.length)
+  const { all } = guest
+  if (old > pages) all.fill(0, pages * PAGE, old * PAGE)
+  if (number === NONE) exports.__waffle_clear(Math.max(old, pages) * PAGE, all.length)
   size.value = pages
+  guest.follow()
 }
 /** Put a saved program into `image`. */
 export const restore = (image: Image, snapshot: Snapshot): void =>

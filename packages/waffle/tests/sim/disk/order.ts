@@ -2,6 +2,7 @@ import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
 import { linesOf, type AuditOptions } from "./audit.ts"
 import { OrderCheck, OrderWitness } from "./checks.ts"
 import { describeSurvivors } from "./device.ts"
+import { forgottenOf } from "./forgotten-numbers.ts"
 import { wrongAgainst } from "./harm.ts"
 import { Known } from "./known.ts"
 import { knownReasons, lackingIn, Lacks } from "./last-commit.ts"
@@ -10,17 +11,17 @@ import { hasOnlyTornRoot } from "./new-volume.ts"
 import { pagesOf, rootsOf, type Shown, whyNone } from "./order-report.ts"
 import { plainFile } from "./plain-file.ts"
 import { type Commit, leftOutOfRescue, wrongInRescue } from "./rescued.ts"
-import { isTimeOf, type Match, type State, States } from "./states.ts"
+import { isTimeBefore, isTimeOf, type Match, type State, States } from "./states.ts"
 import { type World } from "../engine.ts"
 import type { Volume, VolumeProgram } from "./tab.ts"
 import type { Facts, FoundEntry, MountOptions } from "./volume-program.ts"
+import { BLOCK } from "./whole-roots.ts"
 
 /**
  * A disk that says a flush is done and keeps no order: after a power cut each of the last flushes is there, or not, or in
  * part. The volume then has to open with one of its older states, whole but for contents that are gone, and say so.
  */
 
-const BLOCK = 4096
 /** So often the power is cut, each time on what the life before has left. */
 const LIVES = 3
 /** Commits in each life. The first one after a gap makes a new tree, and the others use blocks again that are free. */
@@ -41,10 +42,10 @@ const KINDS: readonly Survival[] = [
 const DEPTH = 6
 
 /** For a case that somebody writes: what happens to each flush, one after the other and then from the start again. All the rest goes the plain way. */
-export function fates(...flushes: readonly (readonly [Survival, number])[]): {
+export function fates(...flushes: readonly (readonly [Survival, number, lengthsLost?: number])[]): {
   readonly pick: Pick
 } {
-  const answers = flushes.flatMap(([kind, at]) => [KINDS.indexOf(kind), at, 0])
+  const answers = flushes.flatMap(([kind, at, lost = 0]) => [KINDS.indexOf(kind), at, lost])
   let asked = 0
   return { pick: (stream) => (stream === "fate" ? answers[asked++ % answers.length]! : 0) }
 }
@@ -89,12 +90,18 @@ class LooseVolume {
   private heardSince: number | undefined
   /** It has to hear that again. */
   private hasToHear = false
-  /** The commits after a gap that can be read, by their numbers. */
-  private later: readonly number[] = []
+  /** There are commits after a gap that can be read. */
+  private hasLater = false
   /** What was written here. Commits after a gap can have it. */
   private readonly written: Commit[] = []
+  /** The numbers of commits that only took names out of the old folder. */
+  private readonly withoutFile = new Set<number>()
   /** What programs before that have called the files of commits that are missing now. */
   private readonly taken = new Set<number>()
+  /** The numbers in the commits after a gap that can be read now. */
+  private laterFiles: ReadonlySet<number> = new Set()
+  /** Those of `taken` that nothing on the disk told of after a power cut, which is `Known.NUMBERS_FORGOTTEN`. */
+  private readonly forgotten = new Set<number>()
   /** Contents that could not be read once. */
   private readonly unreadable = new Set<unknown>()
   /** What each look found, for a message. */
@@ -110,6 +117,12 @@ class LooseVolume {
     private readonly pick: Pick,
   ) {
     this.states = new States(options.past, medium.certainFlushes)
+    // Of the contents that were on the disk for certain, only what the page has heard of before may be missing.
+    for (const { state } of options.past.upTo(options.past.latest))
+      for (const [path, told] of state.toldOf(medium)) {
+        this.unreadable.add(state.contents().get(path))
+        this.heardSince = told
+      }
   }
 
   /** False when something is wrong, or nothing more can be said. */
@@ -167,7 +180,7 @@ class LooseVolume {
         return undefined
       }
       const why = (): string =>
-        `${String(error)}\nstates ${states.all.length}, saved ${states.confirmed}\n${this.cut}\n${rootsOf(medium)}`
+        `states ${states.all.length}, saved ${states.confirmed}\n${this.cut}\n${rootsOf(medium)}\n${String(error)}`
       this.expect(OrderCheck.OPENS, false, "a volume does not open after flushes out of order", why)
       return undefined
     }
@@ -176,7 +189,9 @@ class LooseVolume {
     const shown = { lines: new Set(this.linesOf(found)), unread }
     const traces = program.traces(plainFile(medium.copy()))
     const isLike = ({ lines }: State): boolean =>
-      wrongAgainst(lines, shown.lines, unread) === undefined
+      wrongAgainst(lines, shown.lines, unread) === undefined &&
+      // A file that cannot be read has its name all the same.
+      unread.every((path) => lines.some((line) => line.startsWith(`${path} `)))
     return { volume, found, shown, traces, isLike }
   }
 
@@ -239,7 +254,7 @@ class LooseVolume {
     return `since ${volume.lostSince}, told before ${this.heardSince}, opened ${volume.group}, saw ${traces.highest}, saved ${traces.saved}\n${this.cut}`
   }
 
-  private lacks({ volume, found }: Look): ReadonlySet<Lacks> {
+  private lacks({ volume, found }: Look): ReadonlySet<Lacks> | undefined {
     return lackingIn(this.program, this.medium, volume.group, found)
   }
 
@@ -257,7 +272,7 @@ class LooseVolume {
     const isHurt =
       shown.unread.length > 0 &&
       traces.saved >= volume.group &&
-      this.lacks(look).has(Lacks.CONTENTS)
+      this.lacks(look)?.has(Lacks.CONTENTS)
     const isRight = (!hasToHear || match.isBack) && !(isLost && isKnown) && !isHurt
     const cause = "changes are missing, and nobody is told"
     const isExpected = this.expect(OrderCheck.TELLS, isRight, cause, () => this.whyTold(look))
@@ -282,9 +297,17 @@ class LooseVolume {
       match.index < states.confirmed
     // Only a flush that had returned makes a mount say so. A commit behind this one proves that too.
     const wasFlushed = traces.saved >= volume.group || traces.highest > volume.group
-    const known = !isMissing && wasFlushed ? knownReasons(this.lacks(look)) : []
+    const lacks = this.lacks(look)
+    const known = !isMissing && wasFlushed ? knownReasons(lacks) : []
     for (const reason of known) world.sometimes(reason)
-    const isTime = since === heardSince || isTimeOf(since, match, isLike)
+    const isHurt = lacks && lacks.size > 0
+    // A later gap alone can explain the warning if all missing pages belong to unnamed files
+    // or to files whose contents are still being brought.
+    const mayNameGap = hasTrace && knownReasons(lacks).length > 0
+    const isTime =
+      since === heardSince ||
+      (isHurt !== false && isTimeBefore(since, match.row.slice(0, match.index + 1), 0)) ||
+      ((!isHurt || mayNameGap) && isTimeOf(since, match.row, isLike))
     const isRight =
       this.expect(
         TELLS,
@@ -298,21 +321,26 @@ class LooseVolume {
     return isRight
   }
   /** The commits after a gap stay until somebody says that they know. */
-  private keepsLater({ volume: { later } }: Look, { row, index, isBack }: Match): boolean {
-    const { world, program, written, taken } = this
+  private keepsLater({ volume }: Look, { row, index, isBack }: Match): boolean {
+    const { later } = volume
+    const { world, program, medium, options, written, taken, forgotten } = this
     const { LATER } = OrderCheck
-    const areKept = later.length > 0 || this.later.length === 0 || isBack
-    this.later = later
+    const areKept = later.length > 0 || !this.hasLater || isBack
+    this.hasLater = later.length > 0
+    this.laterFiles = volume.laterFiles
     if (!this.expect(LATER, areKept, "commits after a gap are gone, and nobody has said so"))
       return false
     if (later.length === 0) return true
     world.sometimes(OrderWitness.RESCUED)
-    for (const number of row.slice(index + 1).flatMap((state) => state.numbers())) taken.add(number)
+    const missing = row.slice(index + 1).flatMap((state) => state.numbers())
+    for (const number of missing) taken.add(number)
+    for (const number of forgottenOf(program, medium, options, missing)) forgotten.add(number)
     const rescued = program.mount({ ...this.copy, isLater: true }).survey()
-    const lines = written.map(({ line }) => line)
+    const old = linesOf(program, program.oldEntries())
+    const lines = written.map(({ line }) => line).concat(old)
     const wrong =
       wrongInRescue(program, rescued, this.options, lines) ??
-      leftOutOfRescue(program, rescued, later, written)
+      leftOutOfRescue(program, rescued, later, written, this.withoutFile)
     const commits = written.map(({ group, path, number }) => `${group}: ${path} is ${number}`)
     const why = (): string =>
       `${wrong}\nshows ${rescued.map(({ path, errno, facts }) => `${path} is ${facts.number}, errno ${errno}`).join("; ")}\ncommits ${later.join(" ")} of ${commits.join("; ")}\n${this.trail.join("\n")}`
@@ -341,7 +369,7 @@ class LooseVolume {
   }
   /** What the commits after a gap show, or nothing when there are none. */
   private laterLines(): string {
-    if (this.later.length === 0) return ""
+    if (!this.hasLater) return ""
     const found = this.program.mount({ ...this.copy, isLater: true }).survey()
     const unread = found.filter(({ errno }) => errno !== 0).map(({ path }) => path)
     return this.linesOf(found).concat(unread).join("\n")
@@ -368,10 +396,11 @@ class LooseVolume {
     const before = states.latest
     const isNew = !before.lines.some((line) => line.startsWith(`${path} `))
     const why = (): string => `${path} has number ${number}\n${this.trail.join("\n")}`
-    const isFree = !isNew || !this.isTaken(number)
+    const isFree = !isNew || this.isFree(number)
     if (!this.expect(OrderCheck.GIVES, isFree, "a new file is called like a missing one", why))
       return false
     volume.rest()
+    for (let number = group + 1; number <= volume.group; number++) this.withoutFile.add(number)
     const file = { path, type: program.FileType.FILE, mode: FILE_MODE, links: 1, errno: 0 }
     const [line] = linesOf(program, [{ ...file, bytes, target: "", facts }])
     written.push({ group, path, line: line!, number })
@@ -384,11 +413,14 @@ class LooseVolume {
     states.add(state, flushes)
     return true
   }
-  /** Whether the volume has called another file that, in a commit that can still be read. */
-  private isTaken(number: number): boolean {
-    const { taken, written, later } = this
-    return (
-      taken.has(number) || written.some((one) => one.number === number && later.includes(one.group))
-    )
+
+  /** Whether a new file may have this number. */
+  private isFree(number: number): boolean {
+    const { world, laterFiles, taken, forgotten } = this
+    if (laterFiles.has(number)) return false
+    if (!taken.has(number)) return true
+    if (!forgotten.has(number)) return false
+    world.sometimes(Known.NUMBERS_FORGOTTEN)
+    return true
   }
 }

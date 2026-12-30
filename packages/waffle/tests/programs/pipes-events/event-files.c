@@ -1,5 +1,6 @@
 /* eventfd, signalfd and epoll: what they refuse, and what they are to other processes. */
 #include "common.h"
+#include "../../kernel/guests/terminals/inotify.h"
 #include <pty.h>
 #include <signal.h>
 #include <sys/epoll.h>
@@ -369,6 +370,17 @@ static void given(void) {
   printf(", and still tells it: %d\n", told(files[3]));
 }
 
+/* Nothing in them has a place, and still each says that it is at the start. */
+static void at_the_start(void) {
+  enum { KINDS = 5 };
+  static const char *const names[KINDS] = {"eventfd", "timerfd", "signalfd", "epoll", "inotify"};
+  int files[KINDS] = {eventfd(0, 0), timerfd_create(CLOCK_MONOTONIC, 0), new_file(SIGUSR1), epoll_create1(0), inotify_init1(0)};
+  for (int at = 0; at < KINDS; at++) {
+    off_t place = lseek(sure(files[at], names[at]), 7, SEEK_SET);
+    printf("%s: %s %d\n", names[at], refused(place), (int)place);
+  }
+}
+
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"counters", counters},
@@ -389,6 +401,7 @@ int main(int count, char **args) {
       {"by-child", by_child},
       {"room-again", room_again},
       {"given", given},
+      {"at-the-start", at_the_start},
   };
   begin();
   strcpy(self, path_of(args[0]));

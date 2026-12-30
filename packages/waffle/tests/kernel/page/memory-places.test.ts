@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { MemoryPlaces, PAGE } from "../core.ts"
+import { MemoryPlaces } from "../../../store/cache/memory-places.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 
 test("a stretch without a page gives its memory back at once", () => {
   const stretch = 256

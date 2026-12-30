@@ -8,11 +8,12 @@ import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { loadImage } from "../../../../../kernel/late/system-image.ts"
 import type { Programs } from "../../../../../kernel/page/system.ts"
-import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
+import { ENV, type Fails, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { bootCases } from "../boot/cases.ts"
 import { bootEndCases } from "../boot/end-cases.ts"
 import { commandCases } from "../commands/cases.ts"
 import { filesCases } from "../files/cases.ts"
+import { lateFileCases } from "../late-files/cases.ts"
 import { breaking, lostCases } from "../life/lost-cases.ts"
 import { nameCases } from "../life/names-cases.ts"
 import { here } from "../life/tools.ts"
@@ -20,12 +21,20 @@ import { mountCases } from "../mounts/cases.ts"
 import { networkCases } from "../network/cases.ts"
 import { outsideCases } from "../../../../page/network/cases.ts"
 import { observeCases } from "../observe/cases.ts"
+import { refusedCases } from "../observe/refused-cases.ts"
 import { rootedCases } from "../rooted/cases.ts"
 import { streamCases } from "../streams/cases.ts"
 import { terminalCases } from "../terminals/cases.ts"
 import { breakerInHost } from "./breaker.ts"
 import { copiesCases } from "./copies-cases.ts"
 import { hostCases, type Outside, outside, type Second, second } from "./cases.ts"
+import { endingCases } from "./folder/ending-cases.ts"
+import { mountedCases } from "./folder/mount-cases.ts"
+import { programCases } from "./folder/program-cases.ts"
+import { startCases } from "./folder/start-cases.ts"
+import { swapCases } from "./folder/swap-cases.ts"
+import { writeCases } from "./folder/write-cases.ts"
+import { walkCases } from "./folder/walk-cases.ts"
 import { largeCases } from "./large-cases.ts"
 import { running } from "./running.ts"
 import { threadCases } from "./thread-cases.ts"
@@ -39,8 +48,7 @@ export interface Question {
   readonly op: keyof typeof ops
   readonly name: string
 }
-/** JSON has no `undefined`, and makes `null` of it. */
-export type Named = readonly [name: string, fails: string | null | undefined]
+export type Named = Fails & { readonly name: string }
 export interface Answer {
   readonly id: number
   readonly value?: unknown
@@ -80,13 +88,22 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
   copies: copiesCases,
   files: filesCases,
+  folder: walkCases.concat(
+    swapCases,
+    programCases,
+    writeCases,
+    startCases,
+    mountedCases,
+    endingCases,
+  ),
   host: hostCases,
   large: largeCases(programs),
+  "late-files": lateFileCases,
   life: lostCases.concat(nameCases),
   mounts: mountCases,
   network: networkCases,
   outside: outsideCases,
-  observe: observeCases,
+  observe: observeCases.concat(refusedCases),
   rooted: rootedCases,
   streams: streamCases,
   terminals: terminalCases,
@@ -121,8 +138,9 @@ async function leftSince(before: string): Promise<string | undefined> {
 }
 
 const ops = {
-  /** The names, each with the reason why the kernel fails it. */
-  names: async (): Promise<Named[]> => Array.from(all, ([name, { fails }]) => [name, fails]),
+  /** The names, each with the reason why it is known to fail. */
+  names: async (): Promise<Named[]> =>
+    Array.from(all, ([name, { fails, failsInTypeScript }]) => ({ name, fails, failsInTypeScript })),
   /** Answers what is wrong, or nothing. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!
@@ -158,4 +176,4 @@ function listen(): void {
   tell({ id: -1 })
 }
 if (isMainThread) listen()
-else parentPort!.postMessage(await second())
+else parentPort!.postMessage(await second(workerData as Second))

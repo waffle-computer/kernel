@@ -2,10 +2,8 @@
 import { join } from "node:path"
 import type { Verdict } from "../../../../../lab/isolation/apart.ts"
 import { HOSTILE } from "../../../../../lab/isolation/hostile-cases.ts"
-import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
-import { Engine, Kernel, When } from "../runner/names.ts"
+import { Engine, When } from "../runner/names.ts"
 import { LAB, newLibrary, releasedPrograms } from "../runner/places.ts"
-import { planned } from "../runner/plan.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -16,8 +14,7 @@ const LIMIT_MS = 20_000
 async function hostile(run: TestRun): Promise<void> {
   const env = {
     ...process.env,
-    LAB_PROGRAMS: newLibrary()?.programs ?? (await releasedPrograms()),
-    LAB_GUESTS: planned.programs(run.plan.folder, Kernel.New),
+    WAFFLE_TEST_PROGRAMS: newLibrary()?.programs ?? (await releasedPrograms()),
     LAB_SCRATCH: run.lifecycle.scratch,
   }
   const all = HOSTILE.map(({ name, should }, at) => ({ name, should, at }))
@@ -54,7 +51,6 @@ const suite: Suite = {
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  guests: () => kernelGuests(...USUAL),
   run: hostile,
 }
 export default suite

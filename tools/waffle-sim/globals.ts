@@ -7,6 +7,7 @@ import {
   type GlobalName,
   type SimulatedName,
 } from "./allowlist.ts"
+import { decodeBase64 } from "./engine-errors.ts"
 import type { ActorHost } from "./host.ts"
 import { SimMessageEvent, SimMessagePort, structuredCloneFor, type Channels } from "./ports.ts"
 import type { ProgramGlobals } from "./program.ts"
@@ -15,7 +16,7 @@ import { dateFor, performanceFor, Timers } from "./time.ts"
 import type { WaiterTable } from "./waits.ts"
 
 const MAX_RANDOM_BYTES = 65_536
-const LOGICAL_CORES = 4
+export const LOGICAL_CORES = 4
 
 /** What the actors of one world share. */
 export interface SharedServices {
@@ -70,7 +71,7 @@ function consoleFor(actor: ActorHost): object {
 }
 
 /** Compiling off the thread would finish at a time the host picks. */
-function webAssembly(): object {
+export function webAssembly(): object {
   return withOverrides(WebAssembly, {
     compile: notSimulated("WebAssembly.compile"),
     compileStreaming: notSimulated("WebAssembly.compileStreaming"),
@@ -168,12 +169,18 @@ export function globalsFor(
     URL: urlConstructor(),
     WeakRef: StrongRef,
     WebAssembly: webAssembly(),
+    atob: decodeBase64,
     clearInterval: timers.clear,
     clearTimeout: timers.clear,
     console: consoleFor(actor),
     crypto: cryptoFor(actor),
     navigator: { hardwareConcurrency: LOGICAL_CORES, ...browser.navigator },
     performance: performanceFor(actor),
+    // Nobody listens for the event that it makes in a browser.
+    reportError: (error: unknown) => {
+      actor.enter("reportError")
+      actor.failed(error)
+    },
     setInterval: timers.setRepeating,
     setTimeout: timers.set,
     structuredClone: structuredCloneFor(actor),

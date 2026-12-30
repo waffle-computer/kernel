@@ -1,14 +1,16 @@
 /** A forked process whose next program is not compiled yet: its parent goes on in the instance that they share. */
+import { WorkerJobs } from "../worker-jobs.ts"
 import { expect } from "bun:test"
 import { compile } from "../../../kernel/worker/compile.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import type { Compiled } from "../../../kernel/worker/program.ts"
-import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import type { SystemImage } from "../../../kernel/late/system-image.ts"
 import { bootReleased, releasedPrograms } from "../check.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 type Instead = (signal: AbortSignal) => Promise<Compiled>
 
@@ -16,8 +18,16 @@ interface Given {
   /** Before the script begins. */
   readonly prepare?: (host: SuspendHost) => void
   readonly instead?: Instead
-  /** One more Worker may come once the kernel traces such a call. */
-  readonly roomFrom?: string
+  /** One more Worker may come once a process asks for its next program. */
+  readonly hasRoomThen?: boolean
+  /** The page's limit has room for no more shared memory. */
+  readonly isFull?: boolean
+}
+class RoomyHost extends SuspendHost {
+  override exec(...given: Parameters<SuspendHost["exec"]>): number {
+    new WorkerJobs(this.kernel).setRoom(1)
+    return super.exec(...given)
+  }
 }
 
 /** The next copy of a whole program of the image finds no memory. */
@@ -39,25 +49,24 @@ function failCopyOnce(image: SystemImage, name: string): void {
 }
 
 /** Runs a script on a new kernel where something else happens when `cat` is compiled. */
-async function run(script: string, { prepare, instead, roomFrom }: Given = {}) {
+async function run(script: string, { prepare, instead, hasRoomThen, isFull }: Given = {}) {
   const rows = await releasedPrograms(RELEASE)
   const admission = { admitter: () => Promise.reject(new Error("no program comes from outside")) }
-  const trace = (line: string): void => {
-    if (roomFrom && line.startsWith(roomFrom)) host.kernel.room = 1
-  }
   const host = await bootReleased({
     diagnostic: () => {},
     // The shell gets an instance of its own when a turn ends, and on a busy computer that can be before `cat` is compiled.
-    ...(roomFrom ? { spread: Spread.BUSY } : { spread: Spread.NONE, sliceMs: Infinity }),
-    trace,
+    ...(hasRoomThen
+      ? { Host: RoomyHost, spread: Spread.BUSY }
+      : { spread: Spread.NONE, sliceMs: Infinity }),
     compile: (id, source, checked, signal) =>
       instead && rows[id]?.id === "cat"
         ? instead(signal)
         : compile(id, source, admission, checked, signal),
   })
+  if (isFull) host.kernel.limitMemories(0)
   prepare?.(host)
   const { out, status } = await sh(host, script)
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
   return { host, out, status }
 }
 
@@ -71,6 +80,14 @@ testReleased("the shell goes on when that program can't be compiled", async () =
     instead: () => Promise.reject(new RangeError("no memory")),
   })
   expect({ out, status }).toEqual({ out: "137\n2\n", status: 0 })
+})
+testReleased("it stays when its program may need more than the page has", async () => {
+  const { out } = await run("cat </dev/null; echo $?", {
+    instead: () => Promise.reject(new RangeError("no memory")),
+    isFull: true,
+  })
+  // So the shell's child could still hear that there is none.
+  expect(out).toBe("126\n")
 })
 testReleased("the process can be killed while its program is compiled", async () => {
   let isGivenUp = false
@@ -93,7 +110,7 @@ testReleased("it goes to another Worker only once its program is compiled", asyn
   // Worker just before the second one becomes `cat`.
   const script =
     "echo a >x; (while :; do :; done) & job=$!; cat x & wait $!; kill $job; wait $job || :"
-  const { host, out } = await run(script, { roomFrom: "0/3 getcwd" })
+  const { host, out } = await run(script, { hasRoomThen: true })
   expect(out).toBe("a\n")
   expect(host.counters.sent).toBe(1)
 })

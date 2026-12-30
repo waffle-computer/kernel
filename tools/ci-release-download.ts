@@ -190,9 +190,16 @@ function handleResponse(handle: FileHandle): Response {
   )
 }
 
+/** Comes back only when it has closed the file, also after a failure. A file that opens later would empty what the next try has written. */
 export async function saveReleaseResponse(path: string, response: Response): Promise<void> {
   if (!response.body) throw new Error("Release download has no body")
-  await pipeline(response.body, createWriteStream(path))
+  const file = createWriteStream(path)
+  const closed = new Promise<void>((resolve) => file.once("close", resolve))
+  try {
+    await pipeline(response.body, file)
+  } finally {
+    await closed
+  }
 }
 
 async function handleSha256(handle: FileHandle): Promise<string> {

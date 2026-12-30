@@ -946,8 +946,9 @@ static int waits_handled(void) {
 }
 
 // Calls of several megabytes give way in the middle. If the descriptor means another file from then on, the rest still belongs to the first.
+// The core in Rust can do so after every 4 MiB. The first time may only begin the thread's turn, and the second one ends it.
 #define LEAST_MUCH (2 << 20)
-#define MOST_MUCH (8 << 20)
+#define MOST_MUCH (16 << 20)
 // On a busy computer many calls are over before this thread looks, so it tries again until one was interrupted, for so long at the most.
 #define CUT_MS 20000
 struct mover {

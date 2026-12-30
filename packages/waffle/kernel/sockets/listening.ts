@@ -1,6 +1,8 @@
 /** The servers in here that have a port, for a page that shows them. It never takes the lock, because a page may ask at any time. */
 import { IpFamily } from "../../browser/net/net-constants.ts"
-import { Domain, MAX_SOCKETS, Option, Socket, type Sockets, SocketState } from "../core.ts"
+import { Domain, Option, SocketState } from "../tables/sockets.ts"
+import { MAX_SOCKETS, Socket } from "../tables/rows.ts"
+import type { Sockets } from "../core.ts"
 
 export interface Listening {
   readonly port: number
@@ -32,8 +34,10 @@ function listeningAt(sockets: Sockets, socket: number): Listening | undefined {
   const port = sockets.get(socket, Socket.Port)
   // One of the family Unix has a file and no port, and neither has one for connections to other computers.
   if (domain === Domain.UNIX || port === 0) return undefined
-  const family = domain === Domain.INET6 ? IpFamily.V6 : IpFamily.V4
-  const isAny = (sockets.get(socket, Socket.Options) & Option.ANY) !== 0
+  const options = sockets.get(socket, Socket.Options)
+  // Of the family that reaches it. A socket for IPv6 at an address like `::ffff:127.0.0.1` hears only IPv4.
+  const family = (options & Option.HEARS_IPV6) !== 0 ? IpFamily.V6 : IpFamily.V4
+  const isAny = (options & Option.ANY) !== 0
   // Its row can have gone to another socket meanwhile.
   if (!isListening() || sockets.get(socket, Socket.Inode) !== number) return undefined
   return { port, number, family, address: (isAny ? ANY : OWN)[family] }

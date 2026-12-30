@@ -1,9 +1,9 @@
 /** What a tab does with its own runtime: when it starts, parks, comes back, loses its volume, fails and ends. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from "bun:test"
 import { Fate, type VolumeNews } from "../../../../../kernel/page/api/life/volume-news.ts"
 import type { PresenceState } from "../../../../../kernel/page/types/tabs.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
-import { LOCK, PlayedSite, quiet, until } from "./played-site.ts"
+import { IMPATIENT, LOCK, type PlayedRuntime, PlayedSite, quiet, until } from "./played-site.ts"
 
 const sites: PlayedSite[] = []
 function site(): PlayedSite {
@@ -53,7 +53,7 @@ test("a parked leader that is back before another tab has started leads again, a
   const a = all.open("a", { parks: true })
   await a.leads()
   a.hide()
-  const b = all.open("b")
+  const b = all.open("b", IMPATIENT)
   const { promise, resolve } = Promise.withResolvers<void>()
   b.before = () => promise
   await until(() => b.starts === 1, "the other tab's start")
@@ -67,12 +67,12 @@ test("a parked leader that is back before another tab has started leads again, a
 })
 test("a tab whose volume another one has written to starts anew when that one is gone", async () => {
   const all = site()
-  const a = all.open("a", { parks: true })
+  const a = all.open("a", { ...IMPATIENT, parks: true })
   await a.leads()
   const { promise, resolve } = Promise.withResolvers<void>()
   a.runtimes[0]!.slowEnd = promise
   a.hide()
-  const b = all.open("b")
+  const b = all.open("b", IMPATIENT)
   await b.leads()
   b.close()
   a.show()
@@ -87,7 +87,7 @@ test("a start that its page gives up because it is hidden is made again when it 
   const all = site()
   const holder = all.locks.as("someone", () => all.locks.request(LOCK, () => new Promise(() => {})))
   holder.catch(() => {})
-  const a = all.open("a", { parks: true, silenceMs: 1e6 })
+  const a = all.open("a", { ...IMPATIENT, parks: true, silenceMs: 1e6 })
   await until(() => a.runtimes.length === 1, "the start")
   a.hide()
   await until(() => a.runtimes[0]!.isGone, "it was given up")
@@ -99,7 +99,7 @@ test("a start that its page gives up because it is hidden is made again when it 
   expect(a.starts).toBe(2)
 })
 test("a start whose page was hidden before it had made its runtime is made again too", async () => {
-  const a = site().open("a", { parks: true })
+  const a = site().open("a", { ...IMPATIENT, parks: true })
   const { promise, resolve } = Promise.withResolvers<void>()
   a.before = () => promise
   await until(() => a.starts === 1, "the start")
@@ -117,7 +117,7 @@ test("a start that gets in line while its page is hidden leaves it until the pag
   const holder = all.open("holder")
   await holder.leads()
   holder.freeze()
-  const a = all.open("a")
+  const a = all.open("a", IMPATIENT)
   const { promise, resolve } = Promise.withResolvers<void>()
   a.before = () => promise
   await until(() => a.starts === 1, "the start")
@@ -295,7 +295,7 @@ test("a tab that loses its volume to another one while the app still starts join
   a.after = () => going.promise
   await a.leads()
   a.hide()
-  const b = all.open("b")
+  const b = all.open("b", IMPATIENT)
   await b.leads()
   a.show()
   await a.follows(b)
@@ -310,7 +310,7 @@ test("an app that ends its runtime itself ends the membership without an error",
   await a.runtimes[0]!.dispose()
   await a.ends()
   expect(a.presence.state).toEqual({ role: "ended" })
-  await all.open("b").leads()
+  await all.open("b", IMPATIENT).leads()
 })
 test("an app that tells no stages leads once its start has answered", async () => {
   const a = site().open("a")
@@ -372,22 +372,60 @@ test("leaving ends the runtime, and then the volume is free and nothing is left"
   await a.presence.leave()
   expect(a.story.at(-1)).toBe("ended")
 })
-test("a runtime that could not save at its end is reported to the page, and the tab has left all the same", async () => {
-  const report = spyOn(globalThis, "reportError").mockImplementation(() => {})
-  // Another file of the same process may have counted there before.
-  report.mockClear()
-  const a = site().open("a")
-  await a.leads()
+describe("a runtime that could not save at its end", () => {
   const lost = new Error("not saved")
-  const { promise, reject } = Promise.withResolvers<void>()
-  a.runtimes[0]!.slowEnd = promise
-  const leaving = a.presence.leave()
-  reject(lost)
-  await leaving
-  await until(() => report.mock.calls.length > 0, "the report")
-  expect([report.mock.calls, a.presence.state]).toEqual([[[lost]], { role: "ended" }])
-  report.mockRestore()
-  a.close()
+  /** What the page's error handler hears. */
+  let report: Mock<typeof reportError>
+  beforeEach(() => {
+    report = spyOn(globalThis, "reportError").mockImplementation(() => {})
+    // Another file of the same process may have counted there before.
+    report.mockClear()
+  })
+  afterEach(() => report.mockRestore())
+  const reports = (): unknown[] => report.mock.calls.flat()
+  function failsAtItsEnd(runtime: PlayedRuntime): void {
+    runtime.slowEnd = Promise.reject(lost)
+    // It counts once it is waited for.
+    runtime.slowEnd.catch(() => {})
+  }
+
+  test("is told to whoever leaves, each time, and the tab has left all the same", async () => {
+    const all = site()
+    const a = all.open("a")
+    await a.leads()
+    const { promise, reject } = Promise.withResolvers<void>()
+    a.runtimes[0]!.slowEnd = promise
+    const leaving = Promise.allSettled([a.presence.leave(), a.presence.leave()])
+    reject(lost)
+    const refused = { status: "rejected", reason: lost } as const
+    expect(await leaving).toEqual([refused, refused])
+    await expect(a.presence.leave()).rejects.toBe(lost)
+    await quiet()
+    expect([reports(), a.presence.state]).toEqual([[], { role: "ended" }])
+    expect(all.channels.openChannels(a)).toBe(0)
+    a.close()
+  })
+  test("is told so also when the app's start had not answered yet", async () => {
+    const a = site().open("a")
+    const { promise, resolve } = Promise.withResolvers<void>()
+    a.after = () => promise
+    await a.leads()
+    failsAtItsEnd(a.runtimes[0]!)
+    const leaving = a.presence.leave()
+    resolve()
+    await expect(leaving).rejects.toBe(lost)
+    a.close()
+  })
+  test("is reported to the page when the tab ends by itself, and told again to whoever leaves then", async () => {
+    const a = site().open("a")
+    await a.leads()
+    failsAtItsEnd(a.runtimes[0]!)
+    a.runtimes[0]!.lose(OwnerLossReason.StorageLost)
+    await until(() => reports().length > 0, "the report")
+    expect([reports(), a.role]).toEqual([[lost], "ended"])
+    await expect(a.presence.leave()).rejects.toBe(lost)
+    a.close()
+  })
 })
 test("leaving waits for a start that goes on, and tells it that nobody waits for it", async () => {
   const a = site().open("a")

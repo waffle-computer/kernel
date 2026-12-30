@@ -6,6 +6,8 @@ import type { OwnerLoss } from "../../../../vfs/runtime-error.ts"
 import { Listeners } from "../../own/callbacks.ts"
 
 export const Fate = Object.freeze({
+  /** A runtime with a volume starts. Others can know its disk Worker by the lock `lifeLock(life)`. */
+  Starting: "starting",
   /** The page was hidden before it had the volume, so that start is given up. */
   GivenUp: "given-up",
   /** Nobody looks at the page, and it lets go of the volume. Its programs live on. */
@@ -18,8 +20,9 @@ export const Fate = Object.freeze({
   Ended: "ended",
 } as const)
 export type VolumeNews =
+  | { readonly fate: typeof Fate.Starting; readonly life: string }
   | { readonly fate: typeof Fate.Lost; readonly loss: OwnerLoss }
-  | { readonly fate: Exclude<(typeof Fate)[keyof typeof Fate], typeof Fate.Lost> }
+  | { readonly fate: typeof Fate.GivenUp | typeof Fate.Away | typeof Fate.Back | typeof Fate.Ended }
 
 const KEY = Symbol.for("waffle.runtime.volume")
 const page = globalThis as typeof globalThis & { [KEY]?: Listeners<[VolumeNews]> }

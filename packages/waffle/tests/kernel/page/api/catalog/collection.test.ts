@@ -1,5 +1,5 @@
 /** `runtime.programs`, the option of the same name, and single programs. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
   ProgramConflictError,
@@ -9,9 +9,10 @@ import {
   type ProgramPackage,
 } from "../../../../../kernel/page/types/programs.ts"
 import {
-  endWorlds,
   bytesOf,
+  endWorlds,
   failureOf,
+  hearFiles,
   one,
   receiptFor,
   settle,
@@ -25,10 +26,15 @@ import {
   World,
 } from "./world.ts"
 import type { Behaviour } from "../fake-worker.ts"
-import { MAX_PROGRAMS, NONE, ROOT_INO, SOURCE_WORDS } from "../../../core.ts"
+import { MAX_PROGRAMS, NONE } from "../../../../../kernel/tables/layout.ts"
+import { SOURCE_WORDS } from "../../../../../kernel/tables/files.ts"
 import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
+import { isSameSource, sourceOf } from "../../../../../kernel/late/source.ts"
 import { withSection } from "../../../../../kernel/worker/pack.ts"
 import { PACK_VERSION, sectionOf } from "../../../../../kernel/worker/packed.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 
@@ -71,6 +77,17 @@ test("a file in the way takes back all programs of the call", async () => {
   expect(programs.status()).toEqual([])
   expect(await world.mode("/bin/first")).toBeUndefined()
   expect(tool.disposals).toBe(1)
+})
+test("a computed file conflicts with a program and rolls back the other files", async () => {
+  const world = new World()
+  const { programs, filesystem } = world.runtime
+  const path = "/proc/uptime"
+  await world.runtime.mounts.mount({ at: "/proc", type: "procfs", createMountPoint: true })
+  const install = programs.onDemand(one("first"), one("uptime", { path }))
+  expect(await failureOf(install)).toBeInstanceOf(ProgramConflictError)
+  expect(programs.status()).toEqual([])
+  expect(await world.mode("/bin/first")).toBeUndefined()
+  expect((await filesystem.readText(path))?.length).toBeGreaterThan(0)
 })
 test("a handle tells what is wanted and what is", async () => {
   const tool = new Tool()
@@ -310,11 +327,9 @@ test("a script is in use while its interpreter runs it", async () => {
 test("each path of a program keeps the mode that somebody gives it", async () => {
   const world = new World(toolBehaviours(tell))
   await installPrograms(world.runtime, [new Tool().pkg])
-  const { files } = world
-  const change = (path: string, mode: number): Promise<number> =>
-    files.patient(() => (files.actFor(0, 0), files.chmod(1, path, mode)))
-  await change("/usr/bin/tool", 0o711)
-  await change("/bin/tool", 0o644)
+  const { root } = world.beside
+  expect(root.chmod("/usr/bin/tool", 0o711)).toBe(0)
+  expect(root.chmod("/bin/tool", 0o644)).toBe(0)
   expect(await world.exit("/bin/tool")).toMatchObject({ error: "EACCES" })
   expect(await world.exit("/usr/bin/tool")).toMatchObject({ code: 0 })
   expect(await Promise.all(TOOL_PATHS.map((path) => world.mode(path)))).toEqual([0o711, 0o644])
@@ -532,10 +547,6 @@ test("a preload of the collection compiles the program too, and of a script what
   await world.runtime.programs.preload({ name: "both", programs })
   expect(new Set(world.compiled)).toEqual(new Set(["/bin/runs"]))
 })
-test("an adapter is refused by name", () => {
-  const world = new World()
-  expect(() => register(world, "/bin/tool", { source: WASM, adapter: "bun" })).toThrow("adapter")
-})
 
 // Receipts
 
@@ -631,16 +642,15 @@ test("a program with a receipt is refused when the kernel can know no more", asy
   expect(await world.exit("/bin/late")).toMatchObject({ error: "EIO" })
 })
 test("the page vouches for a program with a receipt before its file has the bytes, and for no other one", async () => {
-  const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })
   const [good, plain, wrong] = [wasmOf(100), wasmOf(200), wasmOf(300)] as const
+  const real = await sourceOf(good)
+  const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })
   const { files, image } = world
   const seen: Promise<number>[] = []
-  const { imageFile } = files
-  files.imageFile = (path, source, size) => {
-    // The first time it awaits bytes that nobody knows.
-    if (size === good.length) seen.push(image.vouched.numberOf(good))
-    return imageFile.call(files, path, source, size)
-  }
+  hearFiles(files, (source) => {
+    // Before, it awaits bytes that nobody knows, of the size that the receipt names.
+    if (isSameSource(source, real)) seen.push(image.vouched.numberOf(good))
+  })
   await installPrograms(world.runtime, [
     one("good", { source: async () => good, prepared: await receiptFor(good) }),
     one("plain", { source: async () => plain }),
@@ -654,7 +664,7 @@ test("the page vouches for a program with a receipt before its file has the byte
 })
 
 test("a preload says that a script's interpreter is missing, and works once it is there", async () => {
-  const { runtime, files } = new World()
+  const { runtime, beside } = new World()
   const { programs } = runtime
   const script = { interpreter: "/bin/late", source: async () => "text" }
   const pkg = { name: "script", programs: [{ path: "/bin/script", script }] }
@@ -676,7 +686,7 @@ test("a preload says that a script's interpreter is missing, and works once it i
   expect(await failureOf(programs.preload("script"))).toMatchObject(missing)
   expect(handle.state.kind).toBe("error")
   // An ordinary file will do, also behind a link, but the link alone is not enough.
-  expect(await files.patient(() => files.symlink("/bin/other", ROOT_INO, "/bin/late"))).toBe(0)
+  beside.root.symlink("/bin/other", "/bin/late")
   expect(await failureOf(programs.preload("script"))).toMatchObject(missing)
   await runtime.filesystem.writeFile("/bin/other", WASM, { mode: 0o755 })
   await programs.preload("script")

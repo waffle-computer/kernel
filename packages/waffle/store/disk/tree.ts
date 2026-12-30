@@ -1,4 +1,5 @@
 import { Damaged } from "./damage.ts"
+import { isMissing, Unreadable } from "./disk-file.ts"
 import { NODE_WORDS, SLOT_WORDS, TreeNode, VALUE_WORDS } from "./node.ts"
 
 /** Words of a child's value: its block, and the checksum of what was written there. */
@@ -8,7 +9,7 @@ const TOO_EMPTY = NODE_WORDS >> 2
 /** Two nodes that need at most this together become one. */
 const JOINED = (NODE_WORDS * 3) >> 2
 
-/** Reads the words of a node, or throws `Damaged`. */
+/** Reads the words of a node. Throws `Damaged` or `Unreadable`. */
 export type NodeReader = (block: number, sum: number) => Int32Array
 /** Gets each item of a scan. False ends it. The words are only good until the tree changes. */
 export type Visit = (
@@ -23,6 +24,30 @@ export type Visit = (
 /** Whether a key belongs before everything in a node, which may be empty. */
 const isBefore = (node: TreeNode, file: number, kind: number, arg: number): boolean =>
   node.count > 0 && node.compare(0, file, kind, arg) > 0
+
+/** A node, or nothing when the disk doesn't give it. Then `onMissing` hears why. */
+function ifThere(
+  get: () => TreeNode,
+  onMissing: (why: Damaged | Unreadable) => void = () => {},
+): TreeNode | undefined {
+  try {
+    return get()
+  } catch (error) {
+    if (!isMissing(error)) throw error
+    onMissing(error)
+    return undefined
+  }
+}
+
+/** The nodes that the disk doesn't give, by their blocks. */
+export interface Missing {
+  /** With all those below them. */
+  readonly count: number
+  /** These are gone. */
+  readonly damaged: readonly number[]
+  /** These may be there the next time, or damaged, and why nobody knows. */
+  readonly unread: ReadonlyMap<number, Unreadable>
+}
 
 /** The state at one moment, which later changes leave alone. */
 export interface Snapshot {
@@ -45,8 +70,7 @@ export class Tree {
   words: Int32Array = new Int32Array(0)
   at = 0
   length = 0
-  /** Set by `seek`: its key. */
-  file = 0
+  /** Set by `seek`: the rest of its key. */
   kind = 0
   arg = 0
 
@@ -91,12 +115,14 @@ export class Tree {
       known.wasUsed = true
       return known
     }
-    const at = node.valueAt(i)
-    const [block, sum] = [node.words[at]!, node.words[at + 1]!]
-    const kid = Tree.root(this.read, block, sum, node.level - 1)
+    const kid = this.readKid(node, i)
     node.kids![i] = kid
     this.loaded++
     return kid
+  }
+  private readKid(node: TreeNode, i: number): TreeNode {
+    const at = node.valueAt(i)
+    return Tree.root(this.read, node.words[at]!, node.words[at + 1]!, node.level - 1)
   }
 
   /** True when there is such an item. Then `words`, `at` and `length` say where its value is, until the tree changes. */
@@ -109,12 +135,11 @@ export class Tree {
     return true
   }
 
-  /** Stand at the first item from this key on. False when there is none. */
+  /** Stand at the first item of this file from this key on. False when it has none. */
   seek(file: number, kind: number, arg: number): boolean {
     let isFound = false
-    this.scan(file, kind, arg, (f, k, a, words, at, length) => {
+    this.scanFile(file, kind, arg, (_, k, a, words, at, length) => {
       this.found(words, at, length)
-      this.file = f
       this.kind = k
       this.arg = a
       isFound = true
@@ -127,25 +152,40 @@ export class Tree {
   scan(file: number, kind: number, arg: number, visit: Visit): void {
     this.scanIn(this.root, file, kind, arg, visit)
   }
-  private scanIn(node: TreeNode, file: number, kind: number, arg: number, visit: Visit): boolean {
+  /**
+   * The same for the items of this file. The nodes behind them are not read: the disk may not have those any more, and nothing of
+   * this file is there.
+   */
+  scanFile(file: number, kind: number, arg: number, visit: Visit): void {
+    this.scanIn(this.root, file, kind, arg, visit, file)
+  }
+  private scanIn(
+    node: TreeNode,
+    file: number,
+    kind: number,
+    arg: number,
+    visit: Visit,
+    only?: number,
+  ): boolean {
     if (node.level === 0) {
       for (let i = node.find(file, kind, arg); i < node.count; i++) {
-        if (
-          !visit(
-            node.fileAt(i),
-            node.kindAt(i),
-            node.argAt(i),
-            node.words,
-            node.valueAt(i),
-            node.lengthAt(i),
-          )
+        if (only !== undefined && node.fileAt(i) !== only) return false
+        const isMore = visit(
+          node.fileAt(i),
+          node.kindAt(i),
+          node.argAt(i),
+          node.words,
+          node.valueAt(i),
+          node.lengthAt(i),
         )
-          return false
+        if (!isMore) return false
       }
       return true
     }
-    for (let i = node.childFor(file, kind, arg); i < node.count; i++)
-      if (!this.scanIn(this.kid(node, i), file, kind, arg, visit)) return false
+    for (let i = node.childFor(file, kind, arg); i < node.count; i++) {
+      if (only !== undefined && node.fileAt(i) > only) return false
+      if (!this.scanIn(this.kid(node, i), file, kind, arg, visit, only)) return false
+    }
     return true
   }
 
@@ -284,6 +324,8 @@ export class Tree {
     const i = node.childFor(file, kind, arg)
     const kid = this.ownKid(node, i)
     this.removeIn(kid, file, kind, arg)
+    // Whoever looks for more of this file can see here that there is none.
+    if (kid.count > 0) node.setKey(i, kid.fileAt(0), kid.kindAt(0), kid.argAt(0))
     if (kid.used < TOO_EMPTY) this.join(node, i, kid)
   }
 
@@ -296,13 +338,58 @@ export class Tree {
     }
     const left = i > 0 ? i - 1 : i
     if (left + 1 >= node.count) return
-    const other = this.kid(node, left === i ? i + 1 : left)
-    if (other.used + kid.used > JOINED) return
+    const other = this.neighbour(node, left === i ? i + 1 : left)
+    if (!other || other.used + kid.used > JOINED) return
     const [a, b] = [this.ownKid(node, left), this.ownKid(node, left + 1)]
     b.moveTo(a, 0)
     a.loseOrder()
     node.delete(left + 1)
     this.forget(b)
+  }
+
+  /** Joining only saves room, so nothing fails for a neighbour that the disk does not give. */
+  private neighbour(node: TreeNode, i: number): TreeNode | undefined {
+    return ifThere(() => this.kid(node, i))
+  }
+
+  /**
+   * Whether the disk gives every node. Where `isSure` says that a block is still what it was, neither that node nor any below it
+   * is read. False says only that one isn't there now, see `missing`. Keeps none in memory.
+   */
+  isWhole(isSure: (block: number) => boolean): boolean {
+    const isWholeFrom = (node: TreeNode): boolean => {
+      for (let i = 0; node.level > 0 && i < node.count; i++) {
+        const known = node.kids![i]
+        const block = known ? known.block : node.words[node.valueAt(i)]!
+        if (block !== 0 && isSure(block)) continue
+        const kid = known ?? ifThere(() => this.readKid(node, i))
+        if (!kid || !isWholeFrom(kid)) return false
+      }
+      return true
+    }
+    return isWholeFrom(this.root)
+  }
+
+  /** This reads every node that is there, and keeps none in memory. */
+  missing(): Missing {
+    const damaged: number[] = []
+    const unread = new Map<number, Unreadable>()
+    const note = (block: number, why: Damaged | Unreadable): void => {
+      if (why instanceof Unreadable) unread.set(block, why)
+      else damaged.push(block)
+    }
+    const countIn = (node: TreeNode): number => {
+      let count = 1
+      for (let i = 0; node.level > 0 && i < node.count; i++) {
+        const kid = ifThere(
+          () => node.kids![i] ?? this.readKid(node, i),
+          (why) => note(node.words[node.valueAt(i)]!, why),
+        )
+        if (kid) count += countIn(kid)
+      }
+      return count
+    }
+    return { count: this.nodes - countIn(this.root), damaged, unread }
   }
 
   /** This node of the newest snapshot is not needed any more. It has no home on disk. */

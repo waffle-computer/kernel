@@ -1,9 +1,10 @@
 /** A page changes its whole system in one step, goes back, and starts with what it has chosen. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
-import { type Files, OpenFlag, ROOT_INO, USER } from "../../../core.ts"
+import { USER } from "../../../../../kernel/tables/layout.ts"
+import { patiently, type Someone } from "../../beside.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, names, read, start } from "../rooted/product.ts"
 import {
@@ -16,6 +17,9 @@ import {
   selected,
   wasDone,
 } from "./generations.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -49,16 +53,15 @@ async function again({ file }: System): Promise<System> {
   return { ...all, root: await all.filesystem.root("/"), file: left }
 }
 /** A program that has a file of its system open. */
-function reader(files: Files): { read(): string; close(): void } {
-  files.actFor(USER, USER)
-  const handle = files.open(ROOT_INO, `/${TOOL}`, OpenFlag.READ, 0)
-  expect(handle).toBeGreaterThan(0)
+async function reader(user: Someone): Promise<{ read(): string; close(): void }> {
+  const fd = await patiently(() => user.open(`/${TOOL}`))
+  expect(fd).toBeGreaterThanOrEqual(0)
   return {
     read() {
       const bytes = new Uint8Array(64)
-      return new TextDecoder().decode(bytes.subarray(0, files.read(handle, bytes, 0)))
+      return new TextDecoder().decode(bytes.subarray(0, user.readFrom(fd, bytes)))
     },
-    close: () => void files.close(handle),
+    close: () => void user.close(fd),
   }
 }
 
@@ -69,9 +72,9 @@ test("nothing is in the way of a system's own folders in a new volume", async ()
 })
 
 test("one step changes the whole system, and one more goes back, while a program goes on with what it has", async () => {
-  const { root, others } = await twoSystems()
+  const { root, beside } = await twoSystems()
   const before = [await census(root, placeOf("one")), await census(root, placeOf("two"))]
-  const program = reader(others)
+  const program = await reader(beside.user)
   await select(root, "two", "forward", (await selected(root)).version)
   expect([await read(root, TOOL), await read(root, "bin/sh")]).toEqual(["tool of two", "sh of two"])
   expect(program.read()).toBe("tool of one")
@@ -112,6 +115,23 @@ test("after a crash the choice is there, the page learns of it, and a start chan
   }
 })
 
+test("after rollback a repeat returns the forward version and a fresh request is stale", async () => {
+  const all = await twoSystems()
+  const original = await selected(all.root)
+  const forward = await select(all.root, "two", "forward", original.version)
+  const back = await select(all.root, "one", "back", forward)
+  const { root } = await again(all)
+  const rolledBack = { id: original.id, version: back }
+  expect(back).not.toEqual(original.version)
+  expect(await selected(root)).toEqual(rolledBack)
+  expect(await select(root, "two", "forward", original.version)).toEqual(forward)
+  expect(await selected(root)).toEqual(rolledBack)
+  expect(await errnoOf(select(root, "two", "later", original.version))).toBe(Errno.ESTALE)
+  expect(await wasDone(root, "later")).toBe("not-committed")
+  expect(await selected(root)).toEqual(rolledBack)
+  expect(await read(root, TOOL)).toBe("tool of one")
+})
+
 test("a volume whose links lead nowhere still starts, so that the page can choose another system", async () => {
   let all = await twoSystems()
   await all.root.unlink(placeOf("one"), { recursive: true })
@@ -125,10 +145,16 @@ test("a volume whose links lead nowhere still starts, so that the page can choos
 test("a reset gives the user an empty home, and leaves the system and its choice alone", async () => {
   let all = await twoSystems()
   await all.filesystem.writeFile("/home/user/mine", "gone")
+  await all.filesystem.writeFile("/home/marker", "kept")
+  await all.root.sync()
+  all = await again(all)
+  expect(await read(all.root, "home/user/mine")).toBe("gone")
+  expect(await read(all.root, "home/marker")).toBe("kept")
   const before = await census(all.root, "systems")
   await all.root.unlink("home/user", { recursive: true })
   await all.root.sync()
   all = await again(all)
+  expect(await read(all.root, "home/marker")).toBe("kept")
   expect(await names(all.root, "home/user")).toEqual([])
   expect(await all.root.stat("home/user")).toMatchObject({ uid: USER, gid: USER })
   expect(await census(all.root, "systems")).toEqual(before)

@@ -4,18 +4,20 @@
  *
  * The check also finds a number that Rust has by hand although the list has it, by its name and value.
  *
- * Both files also have a checksum of all these numbers. The page compares its own with that of the module when it starts it,
- * so a module from another build is refused.
+ * Both files also have a checksum of all these numbers, and of what lanes need. The page compares its own with that of the module
+ * and of each Worker when it starts them, so one from another build is refused.
  */
 import { join, relative } from "node:path"
 import { Glob } from "bun"
-import { NUMBERS, type Numbers, RustType } from "./kernel-numbers.ts"
+import { BEHIND_LANES, NUMBERS, type Numbers, PLACES, RustType } from "./kernel-numbers.ts"
 
 const REPOSITORY = join(import.meta.dir, "../../..")
 const CRATES = join(REPOSITORY, "crates/kernel")
 /** Where the Rust is. */
 export const RUST = join(CRATES, "abi/src/layout.rs")
 const TYPESCRIPT = join(REPOSITORY, "packages/waffle/kernel/tables-version.ts")
+/** Only the page says what is broken, so this is a file of its own. */
+const PLACE_NAMES = join(REPOSITORY, "packages/waffle/kernel/page/own/broken-places.ts")
 const MADE = "// Made by packages/waffle/tooling/kernel-tables.ts. Do not edit."
 const LIMITS: Readonly<Record<RustType, readonly [number, number]>> = {
   i32: [-(2 ** 31), 2 ** 31 - 1],
@@ -83,15 +85,29 @@ function moduleOf(numbers: Numbers): string {
   return [`pub mod ${name} {`, ...lines, "}"].join("\n")
 }
 
+/** `EntryWithoutChild` becomes "entry without child". */
+const wordsOf = (name: string): string =>
+  name.replace(/[A-Z]/g, (letter) => ` ${letter.toLowerCase()}`).trim()
+function placeNames(): string {
+  const lines = Object.entries(PLACES).map(([name, number]) => `  ${number}: "${wordsOf(name)}",`)
+  const about = "What the core has found to be broken, by the number of `ground::Place`."
+  const type = "Readonly<Record<number, string>>"
+  return `/** ${about} */\nexport const BROKEN_PLACES: ${type} = {\n${lines.join("\n")}\n}\n`
+}
+
 /** What each file says, by its path. */
-export function kernelTables(numbers: readonly Numbers[] = NUMBERS): ReadonlyMap<string, string> {
+export function kernelTables(
+  numbers: readonly Numbers[] = NUMBERS,
+  behindLanes: readonly unknown[] = BEHIND_LANES,
+): ReadonlyMap<string, string> {
   const modules = numbers.map(moduleOf).join("\n")
-  const checksum = Bun.hash.crc32(modules) | 0
+  const checksum = Bun.hash.crc32(modules + JSON.stringify(behindLanes)) | 0
   const about =
-    "Of all numbers that the core shares with TypeScript. The module has to say the same one."
+    "Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one."
   return new Map([
     [RUST, `${MADE}\n/// ${about}\npub const VERSION: i32 = ${checksum};\n${modules}\n`],
     [TYPESCRIPT, `${MADE}\n/** ${about} */\nexport const TABLES_VERSION = ${checksum}\n`],
+    [PLACE_NAMES, `${MADE}\n${placeNames()}`],
   ])
 }
 export async function writeKernelTables(): Promise<void> {

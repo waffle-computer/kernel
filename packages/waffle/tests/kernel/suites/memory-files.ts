@@ -158,7 +158,7 @@ const STORM = [
   ["f=l$$; seq 1 400000 | cat >$f; cat $f | cksum; rm $f", "2852415605 2688895\n"],
   ["d=c$$; cp -r /tree $d & wait; find $d -type f | wc -l; rm -r $d", "40\n"],
 ] as const
-/** The shared tables have 4,096 rows for files, and of the larger files each needs a page for the list of its pages. */
+/** The shared tables have 8,192 rows for files, and of the larger files each needs a page for the list of its pages. */
 const MANY = [
   [50_000, 700],
   [10_000, 32_768],
@@ -181,14 +181,14 @@ const CASES: readonly MemoryCase[] = [
   },
   {
     name: "files have what the page allows",
-    options: { memoryPlaces: SMALL_LIMIT },
+    options: { memoryPages: SMALL_LIMIT },
     work: fillsUp(SMALL_LIMIT),
   },
   { name: "512 MB when the page says nothing", work: fillsUp(USUAL_PAGES) },
   {
     name: "what files had is there for the next ones, and they keep their contents",
     // Two such files don't fit.
-    options: { memoryPlaces: REST_LIMIT },
+    options: { memoryPages: REST_LIMIT },
     work: (page) =>
       prints(
         page,

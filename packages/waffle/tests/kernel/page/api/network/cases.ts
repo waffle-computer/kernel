@@ -11,24 +11,41 @@ import { type Client, Service } from "./service.ts"
 const DIALS = "/usr/bin/dials"
 const ADDRESSES = "/usr/bin/addresses"
 const CREW = "/usr/bin/crew"
+const IMAGES = "/usr/bin/images"
 const HOSTS = "/etc/hosts"
-const LOCALHOST = ["::1", "127.0.0.1"]
 /** Those that a program can reach here come first. */
-const IN_ORDER = [
-  "::1",
-  "127.0.0.1",
-  "0.0.0.0",
-  "::",
-  "::ffff:0.0.0.0",
-  "fe80::5",
-  "2001:db8::1",
-  "192.0.2.5",
-]
+const HERE = ["::1", "127.0.0.1"]
+const AWAY = ["fe80::5", "2001:db8::1", "192.0.2.5"]
+const IN_ORDER = HERE.concat("::ffff:0.0.0.0", "0.0.0.0", "::", AWAY)
+/** With the core in TypeScript a socket of IPv6 has the address `::1` also when it talks to one of IPv4. */
+const OLDER_ORDER = HERE.concat("0.0.0.0", "::", "::ffff:0.0.0.0", AWAY)
 const FAR = "203.0.113.7"
 const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
 const EXITED = { kind: "exited", code: 0, status: 0 }
 const CONNECTIONS = 100
+/** Every connection that `images` makes: a letter for each process, which program of it that is, and what it says. */
+const OF_IMAGES = [
+  ["A", 1, "the first program, its child, and the one after it"],
+  ["B", "none", "a child before exec"],
+  ["B", 1, "the program of that child"],
+  ["C", 1, "a spawned program"],
+  ["A", 1, "another thread"],
+  ["A", 2, "the second program"],
+  ["A", 3, "the third program"],
+] as const
+interface FromImages {
+  readonly pid: number
+  readonly image: number | undefined
+  readonly text: string
+}
+/** The same of those that a service has met. It may hear of two that connect at once in another order. */
+function rowsOf(met: FromImages[]): unknown[] {
+  const place = (text: string): number => OF_IMAGES.findIndex(([, , one]) => one === text)
+  met.sort((one, two) => place(one.text) - place(two.text))
+  const processes = Array.from(new Set(met.map(({ pid }) => pid)))
+  return met.map(({ pid, image, text }) => ["ABC"[processes.indexOf(pid)], image ?? "none", text])
+}
 /** Several times what a connection holds. */
 const BYTES = 300_000
 /** One program with a slow page. */
@@ -170,9 +187,53 @@ export const networkCases: readonly PageCase[] = [
         const { stdout, exit } = await place.runtime.run(DIALS, ["ask", PATH, "x"], { env: ENV })
         return [textOf(stdout.bytes), exit]
       }
-      const answers = [await ask(), await ask()]
+      const first = await ask()
+      // That program ends with its connection, and the listener takes its file away only after that.
+      await listener.close()
+      const next = await ask()
       await end(listener)
-      return answers
+      return [first, next]
+    },
+  },
+  {
+    name: "a service hears which program of a process has connected, whoever uses the connection later",
+    right: OF_IMAGES,
+    async got(place) {
+      const listener = await listen(place)
+      const seen: Promise<FromImages>[] = []
+      const everyone = Promise.withResolvers<void>()
+      new Service(listener.port, (client, { pid }, image) => {
+        seen.push(client.text().then((text) => ({ pid, image, text })))
+        if (seen.length === OF_IMAGES.length) everyone.resolve()
+      })
+      try {
+        const { exit } = await place.runtime.run(IMAGES, [PATH], { env: ENV })
+        if (exit?.kind !== EXITED.kind || exit.code !== 0) return exit
+        // The last program may end before the service has met it.
+        await everyone.promise
+        return rowsOf(await Promise.all(seen))
+      } finally {
+        await end(listener)
+      }
+    },
+  },
+  {
+    name: "process number 1 connects as the program that boot names",
+    right: { pid: 1, isNamed: true, text: "init" },
+    async got(place) {
+      const listener = await listen(place)
+      const met = Promise.withResolvers<{ pid: number; image: number | undefined; text: string }>()
+      new Service(listener.port, async (client, { pid }, image) =>
+        met.resolve({ pid, image, text: await client.text() }),
+      )
+      try {
+        const system = await place.runtime.boot(IMAGES, { args: [PATH, "once", "init"], env: ENV })
+        await system.result
+        const { pid, image, text } = await met.promise
+        return { pid, isNamed: image === system.initImageGeneration, text }
+      } finally {
+        await end(listener)
+      }
     },
   },
   {
@@ -195,8 +256,9 @@ export const networkCases: readonly PageCase[] = [
   },
   {
     name: "a name has the same addresses in the same order for a program and for the page",
-    right: [LOCALHOST, LOCALHOST, IN_ORDER, IN_ORDER],
-    async got({ runtime }) {
+    right: { local: [HERE, HERE], wrong: [] },
+    async got(place) {
+      const { runtime } = place
       const { filesystem } = runtime
       const network = await runtime.network()
       const both = async (name: string): Promise<string[][]> => {
@@ -207,10 +269,13 @@ export const networkCases: readonly PageCase[] = [
       // With the file that every system has.
       const own = await filesystem.readText(HOSTS)
       const local = await both("localhost")
-      const lines = IN_ORDER.toReversed().map((address) => `${address} all.test\n`)
+      const wanted = String(place.isInRust ? IN_ORDER : OLDER_ORDER)
+      // `0.0.0.0` and its form for IPv6 are alike for Linux, so they stay in the order of the file.
+      const lines = OLDER_ORDER.toReversed().map((address) => `${address} all.test\n`)
       await filesystem.writeFile(HOSTS, lines.join(""))
       try {
-        return local.concat(await both("all.test"))
+        const all = await both("all.test")
+        return { local, wrong: all.filter((order) => String(order) !== wanted) }
       } finally {
         await filesystem.writeFile(HOSTS, own ?? "")
       }

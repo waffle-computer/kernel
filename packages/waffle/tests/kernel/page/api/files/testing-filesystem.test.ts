@@ -1,13 +1,14 @@
-/** The filesystem for unit tests of products: what works without `root`. */
-import { expect, test } from "bun:test"
-import { createTestFilesystem } from "../../../../../testing/filesystem.ts"
+/** The filesystem for unit tests of products: whole files, watches and disposal. */
+import { afterAll, expect, test } from "bun:test"
+import { createTestFilesystem, type TestFilesystem } from "../../../../../testing/filesystem.ts"
 import { memoryMachine } from "../../../../../testing/memory-machine.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { newStat, ROOT_INO, USER } from "../../../core.ts"
 import { collectGarbage } from "../../../../collect-garbage.ts"
-import { PageStore } from "../../../../../kernel/page/own/store.ts"
-import { NO_END } from "../start-later.ts"
+import { startLater } from "../start-later.ts"
 import { errnoOf } from "./file-runtime.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const MIB = 1024 * 1024
 
@@ -29,40 +30,87 @@ test("after its end every call says so, and the end is one", async () => {
   expect(await errnoOf(filesystem.root("/"))).toBe(Errno.EBADF)
   expect(await errnoOf(filesystem.reconcile("0", "x"))).toBe(Errno.EBADF)
 })
-test.each([true, false])("files come back whole, with a disk: %p", async (isOnDisk) => {
-  const { files, stop } = memoryMachine(isOnDisk, 8 * MIB, NO_END)
-  const { contents, tree, saving } = new PageStore(files)
-  const all = Array.from({ length: 6 }, (_, at) => new Uint8Array(MIB).fill(at + 1))
-  for (const [at, bytes] of all.entries()) await contents.write(`/dir/${at}`, bytes)
-  if (isOnDisk) await saving.sync()
-  for (const [at, bytes] of all.entries()) expect(await contents.read(`/dir/${at}`)).toEqual(bytes)
-  expect(await tree.paths("/")).toHaveLength(all.length)
-  const top = newStat()
-  files.stat(ROOT_INO, "/", true, top)
-  expect([top.uid, top.gid]).toEqual([USER, USER])
-  await stop()
+// Only the full page API exposes watch. Use it here on the fixture's own machine.
+test.each([true, false])("sync reports file changes to watches, disk: %p", async (isOnDisk) => {
+  const { runtime, lastCalls, resolve } = startLater({ mounts: [{ at: "/", type: "tmpfs" }] })
+  const { filesystem } = runtime
+  resolve(memoryMachine(isOnDisk, 8 * MIB, lastCalls))
+  const heard: (string | null)[] = []
+  try {
+    await filesystem.mkdirp("/dir")
+    filesystem.watch("/dir", {
+      onBatch: ({ events }) => void heard.push(...events.map(({ name }) => name)),
+      onClose: () => void heard.push("closed"),
+    })
+    const root = await filesystem.root("/")
+    expect(await root.stat(".")).toMatchObject({ uid: 1000, gid: 1000 })
+    const all = Array.from({ length: 6 }, (_, at) => new Uint8Array(MIB).fill(at + 1))
+    for (const [at, bytes] of all.entries()) await filesystem.writeFile(`/dir/${at}`, bytes)
+    await filesystem.sync()
+    for (const at of all.keys()) expect(heard).toContain(String(at))
+    for (const [at, bytes] of all.entries())
+      expect(await filesystem.readFile(`/dir/${at}`)).toEqual(bytes)
+    expect(await filesystem.listFiles("/")).toHaveLength(all.length)
+    expect(heard).not.toContain("closed")
+  } finally {
+    await runtime.dispose()
+  }
+  expect(heard.at(-1)).toBe("closed")
 })
-test("a budget is what files may take, about", async () => {
-  const { files, stop } = memoryMachine(false, 64 * 1024, NO_END)
-  const { contents } = new PageStore(files)
-  await contents.write("/fits", new Uint8Array(48 * 1024))
-  expect(await errnoOf(contents.write("/big", new Uint8Array(32 * 1024)))).toBe(Errno.ENOSPC)
-  await stop()
+
+test("a full memory filesystem gives space back after truncation", async () => {
+  const maxBytes = 4096
+  const filesystem = await createTestFilesystem({ maxBytes })
+  try {
+    const root = await filesystem.root("/")
+    const file = await root.open("one", { access: "write", create: true })
+    const other = await root.open("two", { access: "write", create: true })
+    const bytes = new Uint8Array(maxBytes).fill(1)
+    expect(await file.write(bytes)).toBe(maxBytes)
+    expect(await errnoOf(other.write(bytes))).toBe(Errno.ENOSPC)
+    expect((await root.readFile("one")).bytes).toEqual(bytes)
+    await file.truncate(0n)
+    expect(await other.write(bytes)).toBe(maxBytes)
+  } finally {
+    await filesystem.dispose()
+  }
 })
-test("one that has ended keeps no memory, although its owner has it still", async () => {
-  const before = SharedArrayBuffer
-  let table: WeakRef<SharedArrayBuffer> | undefined
-  globalThis.SharedArrayBuffer = new Proxy(before, {
+
+const FIXTURES = 100
+
+test("keeping a hundred disposed fixtures keeps none of their tables", async () => {
+  const buffers = SharedArrayBuffer
+  const memories = WebAssembly.Memory
+  const tables: WeakRef<ArrayBufferLike>[] = []
+  const kept: TestFilesystem[] = []
+  globalThis.SharedArrayBuffer = new Proxy(buffers, {
     construct(target, [length]: [number]) {
       const buffer = new target(length)
-      if (length > MIB) table = new WeakRef(buffer)
+      if (length > MIB) tables.push(new WeakRef(buffer))
       return buffer
     },
   })
-  const filesystem = await createTestFilesystem({ storage: "disk" }).finally(
-    () => (globalThis.SharedArrayBuffer = before),
-  )
-  await filesystem.dispose()
-  expect(await collectGarbage(() => table !== undefined && table.deref() === undefined)).toBe(true)
-  expect(await errnoOf(filesystem.sync())).toBe(Errno.EBADF)
-}, 20_000)
+  WebAssembly.Memory = new Proxy(memories, {
+    construct(target, [options]: [WebAssembly.MemoryDescriptor]) {
+      const memory = new target(options)
+      if (memory.buffer.byteLength > MIB) tables.push(new WeakRef(memory.buffer))
+      return memory
+    },
+  })
+  try {
+    for (let i = 0; i < FIXTURES; i++) {
+      const storage = i % 2 === 0 ? "memory" : "disk"
+      const fixture = await createTestFilesystem({ storage, maxBytes: MIB })
+      kept.push(fixture)
+      await fixture.dispose()
+    }
+  } finally {
+    globalThis.SharedArrayBuffer = buffers
+    WebAssembly.Memory = memories
+  }
+  expect(tables).toHaveLength(FIXTURES)
+  const left = (): number => tables.filter((table) => table.deref() !== undefined).length
+  await collectGarbage(() => left() === 0)
+  expect(left()).toBe(0)
+  for (const fixture of kept) expect(await errnoOf(fixture.sync())).toBe(Errno.EBADF)
+}, 30_000)

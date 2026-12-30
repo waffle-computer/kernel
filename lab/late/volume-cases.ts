@@ -1,7 +1,7 @@
 /** Several file systems in one tree: `/dev`, `/proc`, and one in memory that a case mounts itself. Run by `check.ts` and in browsers. */
 import type { Result } from "../combined/driver.ts"
-import { Errno } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import type { MountOptions } from "../../packages/waffle/kernel/core-ts/late/volumes.ts"
+import type { MountOptions } from "../../packages/waffle/kernel/tables/mounts.ts"
+import { Errno } from "../../packages/waffle/kernel/tables/files.ts"
 import { type Machine, pause } from "./cases.ts"
 
 /** The steps of a case. Each notes what is wrong and goes on. */
@@ -30,6 +30,9 @@ export type VolumeCase = readonly [name: string, run: (t: Steps) => Promise<void
 
 const M = "/work/m"
 const NAP_MS = 300
+const PAGE = 4096
+/** So few pages that a program does not fit into them. */
+const LITTLE = 8
 const FORBIDDEN = "Operation not permitted\n"
 const MISSING = "No such file or directory\n"
 const APART = "Cross-device link\n"
@@ -105,13 +108,16 @@ export const VOLUME_CASES: readonly VolumeCase[] = [
   }],
   ["a full one does not fill the others", async (t) => {
     await t.sh("mkdir m")
-    await t.mount(M, { pages: 8 })
+    await t.mount(M, { pages: LITTLE })
     await t.sh("cat /usr/bin/dash >m/big", "", "cat: write error: No space left on device\n")
-    await t.sh("late stat m/big; cat /usr/bin/dash >big; rm m/big; echo fits >m/a; cat m/a", "0 100644 1\nfits\n")
+    // A write may leave the part that fits.
+    await t.sh(`late stat m/big | { read size rest; [ $size -le ${LITTLE * PAGE} ] && echo "small $rest"; }`, "small 100644 1\n")
+    await t.sh("cat /usr/bin/dash >big; rm m/big; echo fits >m/a; cat m/a", "fits\n")
     await t.unmount()
     // It says that it may have more than there is.
     await t.mount(M, { pages: 1e9 })
-    await t.sh(`i=0; while cat /usr/bin/dash 2>/dev/null >m/$i; do i=$((i+1)); done; [ $i -gt 9 ] && echo full; cat /usr/bin/dash >big && cat big >other && echo room`, "full\nroom\n")
+    // What it leaves to the others is one step of a write, so they get a file of a fixed size and not a whole program.
+    await t.sh(`i=0; while cat /usr/bin/dash 2>/dev/null >m/$i; do i=$((i+1)); done; [ $i -gt 9 ] && echo full; head -c 170000 /usr/bin/dash >big && cat big >other && echo room`, "full\nroom\n")
     await t.unmount()
   }],
   ["a large one is freed", async (t) => {

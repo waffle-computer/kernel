@@ -20,15 +20,15 @@ import type {
   ForkFileReply,
   ForkFileRequest,
 } from "../worker/fork-files.ts"
-import { unlessAborted } from "./own/aborts.ts"
+import { unlessAborted } from "../late/aborts.ts"
 
 /** For the whole file, and also for a second request. A connection can die without a word. */
 const LIMIT_MS = 45_000
 const NO_FILE: ForkFileAnswer = { errno: EIO }
 
 export interface ForkFilesOptions {
-  /** Where the tool is. Read only when it is needed, because a test makes a system where there is no page. */
-  readonly tool: () => URL
+  /** Where the tool is. */
+  readonly tool: () => string
   /** The bytes of a program that the system image doesn't have. Undefined when its forks don't need them any more. */
   readonly programBytes: (program: number, signal: AbortSignal) => Promise<Uint8Array | undefined>
   /**
@@ -48,7 +48,7 @@ export class ForkFiles {
   private readonly bytes = new Map<number, SharedFile>()
   constructor(private readonly options: ForkFilesOptions) {
     this.tool = new SharedFile(options, async (signal, bypassCache) => {
-      const file = await compileFile(options.tool(), { signal, bypassCache })
+      const file = await compileFile(new URL(options.tool()), { signal, bypassCache })
       checkCompanionDriver(file)
       return moduleIn(file)
     })

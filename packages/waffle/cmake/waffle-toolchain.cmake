@@ -51,7 +51,8 @@ set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 
-set(_waffle_compile -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false)
+set(_waffle_compile -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false
+  -Xclang -disable-red-zone)
 set(_waffle_link "")
 if(WAFFLE_PROFILE)
   list(APPEND _waffle_link "\"${_waffle_lib}/waffle-process.o\"")

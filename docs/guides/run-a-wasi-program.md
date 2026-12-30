@@ -9,7 +9,13 @@ To run packaged commands from `@waffle-os/base` or another program package, see 
 Use a `wasm32-wasip1` command with an exported `_start`, memory and
 [supported imports](../host-abi.md#import-index). For larger programs,
 see the [C sysroot](../wasi-libc.md), [C++20 toolchain](../cpp.md) or
-[Rust SDK sources](../../tools/rust-sdk/). Save this example as `hello.wat` and compile it with [WABT](https://github.com/WebAssembly/wabt):
+[Rust SDK sources](../../tools/rust-sdk/).
+
+If you call the compiler yourself, pass `-Xclang -disable-red-zone` to clang or `-C no-redzone=yes` to
+rustc. Without it a signal handler can write over `alloca` and arrays of variable length in the function
+that it interrupts. The CMake toolchain and the Rust SDK already pass it.
+
+Save this example as `hello.wat` and compile it with [WABT](https://github.com/WebAssembly/wabt):
 
 ```wat
 (module
@@ -62,9 +68,8 @@ try {
 }
 ```
 
-Vite's `waffle()` plugin emits the worker entries. For manual builds, supply
-`fs`, `processOwner`, `preview1` and `notification` as shown in
-[Bundlers](bundlers.md). Use [Wafflify](../contributor/program-builds.md#prepare-a-program-for-distribution)
+Vite makes the runtime's Workers itself. With `Bun.build` or `esbuild`, build them into a folder and name it with
+`files`, as shown in [Bundlers](bundlers.md#without-vite). Use [Wafflify](../contributor/program-builds.md#prepare-a-program-for-distribution)
 to instrument ahead of time. Pass the receipt as `prepared` with the final bytes.
 
 ## Register a custom adapter or precompiled module

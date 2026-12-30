@@ -7,9 +7,13 @@
  * A Worker that was told to stop may win the lock once more, and anybody may take it from there. So before it gives the lock
  * back, it has to look whether that is still its own.
  */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { Condemned, G, Head, LOCK_OWNER, LockTaken, P, Task } from "../core.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
+import { G, P } from "../../../kernel/tables/layout.ts"
+import { Head, LOCK_OWNER } from "../../../kernel/tables/store.ts"
+import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
 import { pipe, read, wait, write } from "./programs.ts"
 
@@ -18,7 +22,7 @@ const nothing: Prepare = () => {}
 const child = (h: Hand): Task => {
   const { kernel } = h.world
   const slot = kernel.fork(h.task.slot)
-  return new Task(slot, kernel.proc(slot, P.Pid))
+  return makeTask(slot, kernel.proc(slot, P.Pid))
 }
 const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand) => unknown]>> = {
   open: [nothing, (h) => h.open("/etc")],
@@ -34,6 +38,7 @@ const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand)
     },
     (h) => read(h, 0, 100),
   ],
+  "write into a file": [(h) => void h.open("/open/a", { write: true }), (h) => write(h, 0, 5000)],
   "read at the end": [
     (h) => {
       pipe(h)
@@ -107,6 +112,8 @@ export function noted(): PartResult {
     }
     kernel.words[G.Notes] = 1
     call(h)
+    // Rust looks after most notes itself. It takes the lock for that, so it must have been free.
+    if (served.length === 0 && kernel.words[G.Notes] === 0) continue
     if (served.join() !== "free")
       bad.push(
         `${name}: the note was served ${served.length} times, and the lock was ${served.join() || "-"}`,

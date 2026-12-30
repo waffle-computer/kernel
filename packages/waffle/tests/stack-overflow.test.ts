@@ -6,7 +6,7 @@ import { isStackExhaustion } from "../proc/intrinsics/core.js"
 import { isFailedAllocation, isSharedArrayBuffer } from "../proc/intrinsics/host.js"
 import { TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { CallEnd, engineOverflow, inSmallSteps } from "./fixtures/stack-depths.js"
-import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
+import { CHILD_LIMIT_MS } from "./subprocess-caps.js"
 
 declare module "bun:jsc" {
   /** Keep the engine from compiling `func` into its callers. Bun has it, but does not declare it. */
@@ -53,18 +53,14 @@ test("a failed allocation's check lets out an overflow of the read inside it", (
   expect(thrownBy(() => isFailedAllocation(error))).toBe(overflow)
 })
 
-test(
-  "the buffer checks let out an overflow of the native call inside them",
-  () => {
-    const run = fileURLToPath(new URL("./fixtures/forced-overflow-run.ts", import.meta.url))
-    const output = execFileSync(process.execPath, [run], {
-      encoding: "utf8",
-      timeout: CHILD_LIMIT_MS,
-    })
-    expect(JSON.parse(output)).toEqual({ isSharedArrayBuffer: true })
-  },
-  SUBPROCESS_TEST_MS,
-)
+test("the buffer checks let out an overflow of the native call inside them", () => {
+  const run = fileURLToPath(new URL("./fixtures/forced-overflow-run.ts", import.meta.url))
+  const output = execFileSync(process.execPath, [run], {
+    encoding: "utf8",
+    timeout: CHILD_LIMIT_MS,
+  })
+  expect(JSON.parse(output)).toEqual({ isSharedArrayBuffer: true })
+})
 
 // Only the answers: the stack can also end before a check's own `try`, so this cannot tell whether
 // the check lets an overflow out. The two tests above do.

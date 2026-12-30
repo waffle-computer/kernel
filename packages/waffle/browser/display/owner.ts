@@ -1,25 +1,14 @@
 import { isObservablePlaceholder, observeClear } from "./visible-clear.js"
-import { readElementMetrics, SurfaceObservers } from "./surface-observers.js"
 import { OutputResult, type ShmOutput } from "./shm-output.js"
-export type {
-  ShmBatch,
-  ShmChange,
-  ShmImage,
-  ShmOutput,
-  ShmPlacement,
-  ShmTarget,
-} from "./shm-output.js"
 import { GpuBindings, type DisplayGpuClient, type DisplayGpuBinding } from "./gpu-bindings.js"
 import {
-  createGraphicsSession,
-  createLaunchPorts,
-  type LaunchPorts,
-  type PrimaryImage,
-} from "./graphics-session.js"
-import type { GraphicsSession } from "./eligibility.js"
+  graphicsSessionOwner,
+  registerSession,
+  sessionEnded,
+  type GraphicsSession,
+} from "./eligibility.js"
 export type { GraphicsSession } from "./eligibility.js"
-export type { DisplayGpuClient, DisplayGpuBinding } from "./gpu-bindings.js"
-import { graphicsLaunchRetention } from "./launch-retention.js"
+export type { DisplayGpuClient } from "./gpu-bindings.js"
 import {
   createServiceReaders,
   type ServiceReaderFence,
@@ -32,8 +21,7 @@ import {
   type ServiceShmUpdate,
   type ServiceSurface,
 } from "./service-protocol.js"
-import { settleGraphicsOpen, validGraphicsOpen } from "./open.js"
-import { GrantPortHub, grantPortHub, registerGrantPortHub } from "./threaded-grant.js"
+import { settleGraphicsOpen } from "./open.js"
 import { RevisionLatchController, type DisplayRevisionCommit } from "./revision-latch.js"
 import { allocateSharedControl } from "../../memory/control.js"
 import {
@@ -45,32 +33,15 @@ import {
   GPU_CONNECTION_LIMIT,
   GPU_ERRNO,
   GPU_TERMINAL,
-  GrantRevocation,
   OpenControl,
   OpenStatus,
-  GraphicsMessage,
-  SURFACE_INFO_VERSION_STEP,
-  SurfaceInfoCell,
   type DisplayShmFrame,
-  type GraphicsGrant,
   type GraphicsOpen,
 } from "./protocol.js"
-import {
-  createModuleWorker,
-  RuntimeService,
-  serviceWorkerSource,
-  type WorkerSource,
-} from "../worker/source.js"
+import { createModuleWorker, type WorkerSource } from "../worker/source.js"
 
 export type { DisplayRevisionCommit } from "./revision-latch.js"
-export {
-  DisplayPixelFormat,
-  DisplayShmError,
-  DisplayShmErrorCode,
-  type DisplayPackedRect,
-  type DisplayRect,
-  type DisplayShmFrame,
-} from "./protocol.js"
+export { DisplayPixelFormat, type DisplayShmFrame } from "./protocol.js"
 
 export interface DisplaySurfaceOptions {
   /** Optional image owner identifier for per-image software surface ceilings (32/image). */
@@ -100,13 +71,35 @@ export interface DisplaySurface {
   dispose(): void
 }
 
-export interface DisplayGraphicsGrant extends GraphicsGrant {
+/** The process image that a grant is for, as the page's client sees it. */
+export interface PrimaryImage {
+  readonly pid: number
+  readonly generation: number
+  /** False once its session has ended. */
+  active(): boolean
+  opened(client: DisplayGpuClient): void
+}
+export interface GrantOptions {
+  /** One with an image has one connection at a time, and its page hears of it. */
+  readonly image?: PrimaryImage
+  readonly surfaces?: readonly DisplaySurface[]
+  /** The service has let go of this connection's memory, or never had it. */
+  readonly closed?: (open: GraphicsOpen) => void
+}
+/** The right of one process image to the graphics card. */
+export interface GraphicsGrant {
+  /** The outcome is in `open.control`, and comes later when it is not there yet. */
+  open(open: GraphicsOpen): void
+  close(id: number): void
   /** Add a commit-aligned window to an open connection on this grant. */
   bind(
     connection: number,
     surface: DisplaySurface,
     resizeGeneration: number,
   ): Promise<DisplayGpuBinding>
+  /** Logical revocation is synchronous; retirement joins readers and healthy service cleanup. */
+  dispose(): void
+  retired(): Promise<void>
 }
 
 export interface RuntimeDisplay {
@@ -126,10 +119,6 @@ export interface RuntimeDisplay {
     updates: readonly DisplayGroupSurfaceUpdate[],
   ): Promise<DisplayRevisionCommit>
   createGraphicsSession(onOpen: (client: DisplayGpuClient) => void): GraphicsSession
-  grant(options: {
-    readonly surfaces: readonly DisplaySurface[]
-    readonly gpu: boolean
-  }): DisplayGraphicsGrant
 }
 
 type GrantId = number & { readonly __brand: "GraphicsGrantId" }
@@ -148,7 +137,6 @@ interface SurfaceOwner {
   readonly surface: DisplaySurface
   element: HTMLCanvasElement
   pendingSinks: HTMLCanvasElement[] | undefined
-  readonly info: SharedArrayBuffer
   readonly imageId: number | undefined
   holder: GrantId | undefined
   state: SurfaceState
@@ -158,11 +146,10 @@ interface SurfaceOwner {
 const GRANT_OPEN_RECORD_LIMIT = 2 * GPU_CONNECTION_LIMIT
 
 interface GrantOwner {
-  primary?: PrimaryImage
+  image: PrimaryImage | undefined
   binding: ServiceOwner | undefined
   readonly id: GrantId
-  readonly hub: GrantPortHub
-  readonly revocation: Int32Array
+  readonly closed: (open: GraphicsOpen) => void
   readonly surfaces: SurfaceOwner[]
   readonly opens: Map<number, GraphicsOpen>
   /** IDs in `opens` the guest has closed and the service has not reported closed yet. */
@@ -323,21 +310,21 @@ interface ServiceOwner {
   phase: "starting" | "live" | "closing" | "joined" | "retained"
 }
 
-// Reader join is not alias-release evidence. Keep original wrappers through page destruction.
+/** Until their Worker has ended. One that could not be ended stays here. */
 const retainedServices = new Set<ServiceOwner>()
-const retainedGrants = new Set<GrantOwner>()
 const ownedWorkers = new WeakSet<Worker>()
 
 export interface DisplayOwnerOptions {
-  readonly worker?: WorkerSource
-  readonly commandBytes?: number
-  readonly completionBytes?: number
+  readonly worker: WorkerSource
+  /** Makes shared memory that the page counts. */
+  readonly allocate?: (bytes: number) => SharedArrayBuffer
+  /** How long `dispose()` waits for a Worker that doesn't answer. Without it, for ever. */
+  readonly patienceMs?: number
 }
 
 /** Page-only owner. Constructing it, surfaces or grants never loads a GPU implementation. */
-export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerOptions = {}) {
-  const commandBytes = ringSize(options.commandBytes ?? 4 * 1024 * 1024)
-  const completionBytes = ringSize(options.completionBytes ?? 256 * 1024)
+export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerOptions) {
+  const allocate = options.allocate ?? allocateSharedControl
   const surfaces = new Map<number, SurfaceOwner>()
   const imageSurfaceCounts = new Map<number, number>()
   const retainedImageSurfaceCounts = new Map<number, number>()
@@ -418,17 +405,18 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     if (grant.state === "retired") return
     grant.state = "retired"
     revokeClients(grant)
-    Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
-    Atomics.notify(grant.revocation, GrantRevocation.flag)
     for (const surface of grant.surfaces) {
       if (surface.holder === grant.id) surface.holder = undefined
     }
-    grant.primary = undefined
-    grant.hub.revokeAll(GPU_TERMINAL.revoked)
+    grant.image = undefined
+    const opens = Array.from(grant.opens.values())
     grant.opens.clear()
     grant.closing.clear()
     grants.delete(grant.id)
+    // Nobody may keep the memory of its connections after this.
+    grant.binding?.exposed.delete(grant)
     grant.retire()
+    for (const open of opens) grant.closed(open)
   }
   const retireService = (owner: ServiceOwner) => {
     if (owner.retirement) return owner.retirement
@@ -444,7 +432,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       .then(async () => {
         const worker = await owner.constructed
         await worker?.terminate()
-        if (!worker) retainedServices.delete(owner)
+        retainedServices.delete(owner)
         if (service === owner) {
           service = undefined
           retainedSurfaceCount = 0
@@ -499,7 +487,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     if (
       grant.state !== "live" ||
       !open ||
-      (grant.primary && !grant.primary.active()) ||
+      (grant.image && !grant.image.active()) ||
       Atomics.load(new Int32Array(open.control), OpenControl.status) !== OpenStatus.open
     )
       throw new Error("GPU image is unavailable")
@@ -507,13 +495,13 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
   }
   const opened = (owner: ServiceOwner, grant: GrantOwner | undefined, connection: number) => {
     if (
-      !grant?.primary ||
+      !grant?.image ||
       grant.binding !== owner ||
       grant.state !== "live" ||
       !grant.opens.has(connection)
     )
       return
-    const image = grant.primary
+    const { image } = grant
     if (!image.active()) return revoke(grant)
     const lifetime = new AbortController()
     grant.clients.set(connection, lifetime)
@@ -594,9 +582,13 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
         else if (data.type === ServiceMessageType.retired && grant.state === "revoking")
           finish(grant)
         else if (data.type === ServiceMessageType.closed) {
+          const open = grant.opens.get(data.id)
           grant.opens.delete(data.id)
           grant.closing.delete(data.id)
           revokeClients(grant, data.id)
+          if (!open) return
+          owner.exposed.get(grant)?.delete(open)
+          grant.closed(open)
         }
         return
       }
@@ -619,7 +611,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
   const activate = (): ServiceOwner => {
     if (service) return liveService()
     assertLive()
-    const readers = createServiceReaders()
+    const readers = createServiceReaders(allocate)
     let constructed!: (worker: Worker | undefined) => void
     let beginRetirement!: (retirement: ServiceRetirement) => void
     const retirementStarted = new Promise<ServiceRetirement>((resolve) => {
@@ -644,7 +636,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     service = owner
     let worker: Worker
     try {
-      worker = createDisplayWorker(options)
+      worker = createModuleWorker(options.worker)
       if (ownedWorkers.has(worker)) throw new Error("Display Worker already owned")
       ownedWorkers.add(worker)
       owner.worker = worker
@@ -723,7 +715,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       const attached: ServiceSurface[] = grant.surfaces.map((surface) =>
         ensureTransferred(surface, transfer),
       )
-      if (grant.state !== "live" || (grant.primary && !grant.primary.active())) {
+      if (grant.state !== "live" || (grant.image && !grant.image.active())) {
         settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked)
         revoke(grant)
         return
@@ -734,7 +726,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           grant: grant.id,
           open,
           surfaces: attached,
-          ...(grant.primary ? { primary: true } : {}),
+          ...(grant.image ? { primary: true } : {}),
         },
         transfer,
       )
@@ -748,9 +740,6 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     if (grant.state !== "live") return
     grant.state = "revoking"
     revokeClients(grant)
-    Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
-    Atomics.notify(grant.revocation, GrantRevocation.flag)
-    grant.hub.settleShared(GPU_TERMINAL.revoked)
     for (const open of grant.opens.values())
       settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.revoked)
     for (const surface of grant.surfaces) {
@@ -767,31 +756,12 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       failService(grant.binding)
     }
   }
-  const refresh = (surface: SurfaceOwner, forceClosed = false) => {
-    if (surface.state === SurfaceState.disposed) return
-    const metrics = readElementMetrics(surface.element, forceClosed)
-    const cells = new Int32Array(surface.info)
-    Atomics.add(cells, SurfaceInfoCell.version, SURFACE_INFO_VERSION_STEP)
-    Atomics.store(cells, SurfaceInfoCell.width, metrics.width)
-    Atomics.store(cells, SurfaceInfoCell.height, metrics.height)
-    Atomics.store(cells, SurfaceInfoCell.scale, metrics.scale)
-    Atomics.store(cells, SurfaceInfoCell.flags, metrics.flags)
-    Atomics.add(cells, SurfaceInfoCell.version, SURFACE_INFO_VERSION_STEP)
-  }
   const releaseImageSurface = (imageId: number | undefined) => {
     if (imageId === undefined) return
     const remaining = (imageSurfaceCounts.get(imageId) ?? 1) - 1
     if (remaining <= 0) imageSurfaceCounts.delete(imageId)
     else imageSurfaceCounts.set(imageId, remaining)
   }
-  const observers = new SurfaceObservers({
-    onChange: (elements, forceClosed) => {
-      for (const surface of surfaces.values()) {
-        if (!elements.has(surface.element)) continue
-        refresh(surface, forceClosed)
-      }
-    },
-  })
   const handleSurfaceRebound = (
     owner: ServiceOwner,
     data: Extract<DisplayServiceReply, { type: typeof ServiceMessageType.surfaceRebound }>,
@@ -811,9 +781,6 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     }
     const previousElement = owned.element
     owned.element = canvas
-    observers.observe(canvas)
-    observers.unobserve(previousElement)
-    refresh(owned)
     trackDisposedCanvas(owner, previousElement)
     pending.resolve({ republished: data.republished, retainedLost: data.retainedLost })
   }
@@ -858,25 +825,47 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
     return promise
   }
 
-  const mint = (
-    { port, connection }: LaunchPorts,
-    selected: SurfaceOwner[],
-    primary?: PrimaryImage,
-    launch?: GraphicsGrant,
-  ) => {
-    const { gpu, revocation } = connection
-    const id = grantId(nextGrant++)
-    let retire!: () => void
-    const retired = new Promise<void>((resolve) => {
-      retire = resolve
+  /** Hand `request` to the service, or answer it here. The service retires a closed one before it admits the next. */
+  const open = (grant: GrantOwner, request: GraphicsOpen) => {
+    const isLive = grant.state === "live"
+    if (isLive && !grant.opens.has(request.id) && admitsOpen(grant)) return attach(grant, request)
+    if (isLive) settleGraphicsOpen(request, GPU_ERRNO.invalid, GPU_TERMINAL.protocol)
+    else settleGraphicsOpen(request, GPU_ERRNO.terminal, GPU_TERMINAL.revoked)
+    grant.closed(request)
+  }
+  const close = (grant: GrantOwner, id: number) => {
+    if (grant.state !== "live" || !service || !grant.opens.has(id)) return
+    grant.closing.add(id)
+    try {
+      post({ type: ServiceMessageType.close, grant: grant.id, id })
+    } catch {
+      failService(service)
+    }
+  }
+  /** No GPU implementation, service or connection slot is taken before the first `open`. */
+  const grant = ({ image, surfaces: given = [], closed = () => {} }: GrantOptions = {}) => {
+    assertLive()
+    if (given.length > DISPLAY_IMAGE_SURFACE_LIMIT)
+      throw new RangeError("Image display surface limit")
+    const selected = given.map((surface) => {
+      const owner = surfaces.get(surface.id)
+      if (
+        !owner ||
+        owner.surface !== surface ||
+        owner.state === SurfaceState.lost ||
+        bindings.holds(surface.id) ||
+        owner.holder !== undefined
+      )
+        throw new Error("Surface unavailable")
+      return owner
     })
-    const hub = (launch && grantPortHub(launch)) ?? new GrantPortHub(port, connection.port)
-    const grant: GrantOwner = {
-      id,
+    if (new Set(selected).size !== selected.length) throw new Error("Duplicate surface")
+    const { promise: retired, resolve: retire } = Promise.withResolvers<void>()
+    const owned: GrantOwner = {
+      id: grantId(nextGrant++),
       binding: undefined,
-      hub,
-      primary,
-      revocation: new Int32Array(revocation),
+      image,
+      closed,
       surfaces: selected,
       state: "live",
       opens: new Map(),
@@ -885,33 +874,38 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       retire,
       retired,
     }
-    for (const surface of selected) surface.holder = id
-    grants.set(id, grant)
-    retainedGrants.add(grant)
-    const publicGrant: DisplayGraphicsGrant = Object.freeze({
-      bind: (connectionId: number, surface: DisplaySurface, resizeGeneration: number) =>
-        bind(grant, connectionId, surface, resizeGeneration),
-      connection,
-      dispose: () => revoke(grant),
+    for (const surface of selected) surface.holder = owned.id
+    grants.set(owned.id, owned)
+    const made: GraphicsGrant = Object.freeze({
+      open: (request: GraphicsOpen) => open(owned, request),
+      close: (id: number) => close(owned, id),
+      bind: (connection: number, surface: DisplaySurface, resizeGeneration: number) =>
+        bind(owned, connection, surface, resizeGeneration),
+      dispose: () => revoke(owned),
       retired: () => retired,
     })
-    if (!launch) registerGrantPortHub(publicGrant, hub)
-    const open = (data: unknown) =>
-      handleGrantMessage(
-        data,
-        grant,
-        launch ?? publicGrant,
-        gpu,
-        commandBytes,
-        completionBytes,
-        attach,
-        revoke,
-        () => service,
-        post,
-        failService,
-      )
-    hub.setHandler(open)
-    return { grant: publicGrant, open }
+    return made
+  }
+  /** A grant for one image of a program that runs with `session`. It ends with the session. */
+  const grantIn = (
+    session: GraphicsSession,
+    image: Pick<PrimaryImage, "pid" | "generation">,
+    closed: GrantOptions["closed"],
+  ): GraphicsGrant => {
+    const policy = graphicsSessionOwner(session, display)
+    const made = grant({
+      image: {
+        ...image,
+        active: () => !sessionEnded(policy),
+        opened: (client) => policy.opened(client),
+      },
+      ...(closed ? { closed } : {}),
+    })
+    for (const end of policy.ends) end.addEventListener("abort", made.dispose)
+    void made.retired().then(() => {
+      for (const end of policy.ends) end.removeEventListener("abort", made.dispose)
+    })
+    return made
   }
 
   let softwareImages = 0
@@ -1007,11 +1001,7 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           if (isCanvasOwned(surfaces.values(), canvas)) throw new Error("Canvas already owned")
           assertLiveCanvasWindow(canvas)
           if (owned.state === SurfaceState.local) {
-            const previousElement = owned.element
             owned.element = canvas
-            observers.observe(canvas)
-            observers.unobserve(previousElement)
-            refresh(owned)
             return { republished: false, retainedLost: false }
           }
           return rebindTransferredSurface(owned, canvas)
@@ -1039,7 +1029,6 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
           }
           bindings.disposeSurface(id)
           owned.state = SurfaceState.disposed
-          observers.unobserve(owned.element)
           surfaces.delete(id)
           releaseImageSurface(imageId)
           const pendingSinks = owned.pendingSinks
@@ -1057,7 +1046,6 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
         surface,
         element,
         pendingSinks: undefined,
-        info: allocateSharedControl(64),
         imageId,
         holder: undefined,
         state: SurfaceState.local,
@@ -1065,8 +1053,6 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       surfaces.set(id, owned)
       if (imageId !== undefined)
         imageSurfaceCounts.set(imageId, (imageSurfaceCounts.get(imageId) ?? 0) + 1)
-      refresh(owned)
-      observers.observe(element)
       return surface
     },
     stageRevision(
@@ -1105,47 +1091,9 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       }
       return pending
     },
-    grant(configuration: Parameters<RuntimeDisplay["grant"]>[0]): DisplayGraphicsGrant {
-      assertLive()
-      const gpu = configuration.gpu
-      if (typeof gpu !== "boolean") throw new TypeError("GPU grant must be explicit")
-      if (configuration.surfaces.length > DISPLAY_IMAGE_SURFACE_LIMIT)
-        throw new RangeError("Image display surface limit")
-      const selected = configuration.surfaces.map((surface) => {
-        const owner = surfaces.get(surface.id)
-        if (
-          !owner ||
-          owner.surface !== surface ||
-          owner.state === SurfaceState.lost ||
-          bindings.holds(surface.id) ||
-          owner.holder !== undefined
-        )
-          throw new Error("Surface unavailable")
-        return owner
-      })
-      if (new Set(selected).size !== selected.length) throw new Error("Duplicate surface")
-      const ports = createLaunchPorts(
-        commandBytes,
-        completionBytes,
-        gpu,
-        selected.map((surface) => ({ id: surface.surface.id, info: surface.info })),
-      )
-      return mint(ports, selected).grant
-    },
     createGraphicsSession(onOpen: (client: DisplayGpuClient) => void) {
       assertLive()
-      return createGraphicsSession(
-        display,
-        lifetime.signal,
-        onOpen,
-        commandBytes,
-        completionBytes,
-        (ports, image, launch) => {
-          assertLive()
-          graphicsLaunchRetention(launch)
-          return mint(ports, [], image, launch)
-        },
-      )
+      return registerSession(display, lifetime.signal, onOpen)
     },
   })
   const requestServiceCleanup = (owner: ServiceOwner & { worker: Worker }): Promise<void> => {
@@ -1170,12 +1118,28 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
       return error
     }
   }
+  /** Its Worker hangs, or its file never came. The page can't clear the canvases of such a Worker. */
+  const giveUp = (owner: ServiceOwner): Error => {
+    failService(owner)
+    owner.worker?.terminate()
+    return new Error("The display Worker did not answer")
+  }
+  /** What `work` does, or an error once the Worker of `owner` has been silent for too long. */
+  const patiently = async (owner: ServiceOwner | undefined, work: Promise<void>): Promise<void> => {
+    if (!owner || options.patienceMs === undefined) return work
+    const silent = Promise.withResolvers<never>()
+    const timer = setTimeout(() => silent.reject(giveUp(owner)), options.patienceMs)
+    try {
+      await Promise.race([work, silent.promise])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   const suspend = () => {
     disposed = true
     lifetime.abort()
     if (frame !== undefined) cancelAnimationFrame(frame)
     frame = undefined
-    observers.dispose()
     revisions.failAll("Display disposed")
     rejectAllPresents("Display disposed")
     rejectAllRebinds("Display disposed")
@@ -1183,26 +1147,29 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
   }
   return {
     display,
+    grant,
+    grantIn,
     retained: () => retained || (service !== undefined && service.phase !== "joined"),
     suspend,
     dispose(): Promise<void> {
       if (disposal) return disposal
       const retiring = Promise.all(Array.from(grants.values(), (grant) => grant.retired))
       const owner = service
+      const cleanUp = async (): Promise<void> => {
+        // Healthy grant and display cleanup need the service reader gate until acknowledged.
+        await (owner
+          ? Promise.race([retiring, owner.retirementStarted.then((failure) => failure.settled)])
+          : retiring)
+        const cleanupError = await runHealthyCleanup(owner)
+        await (owner ? retireService(owner).settled : undefined)
+        surfaces.clear()
+        imageSurfaceCounts.clear()
+        retainedImageSurfaceCounts.clear()
+        retainedSurfaceCount = 0
+        if (cleanupError !== undefined) throw cleanupError
+      }
       disposal = Promise.resolve()
-        .then(async () => {
-          // Healthy grant and display cleanup need the service reader gate until acknowledged.
-          await (owner
-            ? Promise.race([retiring, owner.retirementStarted.then((failure) => failure.settled)])
-            : retiring)
-          const cleanupError = await runHealthyCleanup(owner)
-          await (owner ? retireService(owner).settled : undefined)
-          surfaces.clear()
-          imageSurfaceCounts.clear()
-          retainedImageSurfaceCounts.clear()
-          retainedSurfaceCount = 0
-          if (cleanupError !== undefined) throw cleanupError
-        })
+        .then(() => patiently(owner, cleanUp()))
         .catch((error: unknown) => {
           retained = true
           throw error
@@ -1214,59 +1181,6 @@ export function createDisplayOwner(checkLive: () => void, options: DisplayOwnerO
   }
 }
 
-function handleGrantMessage(
-  data: unknown,
-  grant: GrantOwner,
-  publicGrant: GraphicsGrant,
-  gpu: boolean,
-  commandBytes: number,
-  completionBytes: number,
-  attach: (grant: GrantOwner, open: GraphicsOpen) => void,
-  revoke: (grant: GrantOwner) => void,
-  currentService: () => ServiceOwner | undefined,
-  post: (message: DisplayServiceRequest, transfer?: Transferable[]) => void,
-  failService: (owner: ServiceOwner) => void,
-): void {
-  if (grant.state !== "live") return
-  if (validGraphicsOpen(data, commandBytes, completionBytes)) {
-    const resolved = grant.hub.resolveSharedOpen(data)
-    if (!gpu || !resolved || grant.opens.has(resolved.id) || !admitsOpen(grant)) {
-      settleGraphicsOpen(data, GPU_ERRNO.invalid, GPU_TERMINAL.protocol)
-      return
-    }
-    if (!grant.hub.claimSharedOpen()) {
-      settleGraphicsOpen(resolved, GPU_ERRNO.terminal, GPU_TERMINAL.closed)
-      return
-    }
-    try {
-      graphicsLaunchRetention(publicGrant)
-    } catch {
-      settleGraphicsOpen(resolved, GPU_ERRNO.terminal, GPU_TERMINAL.service)
-      revoke(grant)
-      return
-    }
-    attach(grant, resolved)
-    return
-  }
-  const active = currentService()
-  if (
-    !active ||
-    typeof data !== "object" ||
-    data === null ||
-    !("type" in data) ||
-    data.type !== GraphicsMessage.CLOSE ||
-    !("id" in data) ||
-    typeof data.id !== "number"
-  )
-    return
-  if (grant.opens.has(data.id)) grant.closing.add(data.id)
-  try {
-    post({ type: ServiceMessageType.close, grant: grant.id, id: data.id })
-  } catch {
-    failService(active)
-  }
-}
-
 /**
  * A closed connection stays on record until the service reports it, so that it is still announced
  * and ended, but it no longer takes the place of the next one. The service retires it before it
@@ -1274,7 +1188,7 @@ function handleGrantMessage(
  */
 function admitsOpen(grant: GrantOwner): boolean {
   if (grant.opens.size >= GRANT_OPEN_RECORD_LIMIT) return false
-  const limit = grant.primary || grant.hub.hasSharedOpen ? 1 : GPU_CONNECTION_LIMIT
+  const limit = grant.image ? 1 : GPU_CONNECTION_LIMIT
   return grant.opens.size - grant.closing.size < limit
 }
 
@@ -1318,11 +1232,7 @@ function boundService(owner: ServiceOwner): owner is ServiceOwner & { worker: Wo
 function revokeExposed(grant: GrantOwner, opens: ReadonlySet<GraphicsOpen>): void {
   if (grant.state === "retired") return
   grant.state = "revoking"
-  // Select service failure before revocation lets a guest select its generic reason.
-  grant.hub.settleShared(GPU_TERMINAL.service)
   for (const open of opens) settleGraphicsOpen(open, GPU_ERRNO.terminal, GPU_TERMINAL.service)
-  Atomics.store(grant.revocation, GrantRevocation.flag, GrantRevocation.revoked)
-  Atomics.notify(grant.revocation, GrantRevocation.flag)
 }
 
 async function joinServiceReaders(
@@ -1341,12 +1251,6 @@ async function joinServiceReaders(
   return proof
 }
 
-function ringSize(bytes: number): number {
-  if (!Number.isInteger(bytes) || bytes < 64 || bytes > 16 * 1024 * 1024 || bytes & (bytes - 1))
-    throw new RangeError("Invalid graphics ring size")
-  return bytes
-}
-
 function grantId(value: number): GrantId {
   if (!Number.isSafeInteger(value) || value < 1) throw new RangeError("Grant identities exhausted")
   return value as GrantId
@@ -1360,8 +1264,4 @@ function serviceIncarnation(value: number): ServiceIncarnation {
 
 function isDataCloneError(error: unknown): boolean {
   return error instanceof DOMException && error.name === "DataCloneError"
-}
-
-function createDisplayWorker(options: DisplayOwnerOptions): Worker {
-  return createModuleWorker(serviceWorkerSource(RuntimeService.Display, options.worker))
 }

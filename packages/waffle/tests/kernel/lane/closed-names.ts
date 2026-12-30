@@ -1,0 +1,46 @@
+/**
+ * What Chromium, Firefox and WebKit have in a Worker, and a program's scripts don't get. The kernel doesn't read this list: it
+ * closes all that isn't in `MAY_STAY`. This one tells the test which names somebody has already looked at. `addEventListener`,
+ * `dispatchEvent`, `removeEventListener` and `when` are here too, but every `EventTarget` has them, so scripts can still reach them.
+ */
+export const CLOSED: readonly string[] = `
+  AudioData AudioDecoder AudioEncoder AudioTrackConfiguration BackgroundFetchManager BackgroundFetchRecord
+  BackgroundFetchRegistration BroadcastChannel CSSImageValue CSSKeywordValue CSSMathClamp CSSMathInvert CSSMathMax CSSMathMin
+  CSSMathNegate CSSMathProduct CSSMathSum CSSMathValue CSSMatrixComponent CSSNumericArray CSSNumericValue CSSPerspective
+  CSSRotate CSSScale CSSSkew CSSSkewX CSSSkewY CSSStyleValue CSSTransformComponent CSSTransformValue CSSTranslate CSSUnitValue
+  CSSUnparsedValue CSSVariableReferenceValue Cache CacheStorage CanvasGradient CanvasPattern CloseEvent CreateMonitor CropTarget
+  DOMMatrix DOMMatrixReadOnly DOMPoint DOMPointReadOnly DOMQuad DOMRect DOMRectReadOnly DOMStringList DedicatedWorkerGlobalScope
+  Directory ElementImage EncodedAudioChunk EncodedVideoChunk EventSource FileList FileReader FileReaderSync
+  FileSystemDirectoryHandle FileSystemFileHandle FileSystemHandle FileSystemObserver FileSystemSyncAccessHandle
+  FileSystemWritableFileStream FontFace FontFaceSet FontFaceSetLoadEvent GPU GPUAdapter GPUAdapterInfo GPUBindGroup
+  GPUBindGroupLayout GPUBuffer GPUBufferUsage GPUCanvasContext GPUColorWrite GPUCommandBuffer GPUCommandEncoder
+  GPUCompilationInfo GPUCompilationMessage GPUComputePassEncoder GPUComputePipeline GPUDevice GPUDeviceLostInfo GPUError
+  GPUExternalTexture GPUInternalError GPUMapMode GPUOutOfMemoryError GPUPipelineError GPUPipelineLayout GPUQuerySet GPUQueue
+  GPURenderBundle GPURenderBundleEncoder GPURenderPassEncoder GPURenderPipeline GPUSampler GPUShaderModule GPUShaderStage
+  GPUSupportedFeatures GPUSupportedLimits GPUTexture GPUTextureUsage GPUTextureView GPUUncapturedErrorEvent GPUValidationError
+  HID HIDConnectionEvent HIDDevice HIDInputReportEvent IDBCursor IDBCursorWithValue IDBDatabase IDBFactory IDBIndex IDBKeyRange
+  IDBObjectStore IDBOpenDBRequest IDBRecord IDBRequest IDBTransaction IDBVersionChangeEvent IdleDetector ImageBitmap
+  ImageBitmapRenderingContext ImageData ImageDecoder ImageTrack ImageTrackList Lock LockManager MediaCapabilities MediaSource
+  MediaSourceHandle MediaStreamTrack NavigationPreloadManager NavigatorUAData NetworkInformation Notification Observable
+  OffscreenCanvas OffscreenCanvasRenderingContext2D Origin Path2D PeriodicSyncManager PermissionStatus Permissions
+  PressureObserver PressureRecord ProgressEvent PushManager PushSubscription PushSubscriptionOptions QuotaExceededError
+  RTCDataChannel RTCEncodedAudioFrame RTCEncodedVideoFrame RTCError RTCErrorEvent RTCRtpScriptTransformer RTCTransformEvent
+  Report ReportBody ReportingObserver RestrictionTarget Scheduler SecurityPolicyViolationEvent Serial SerialPort ServiceWorker
+  ServiceWorkerContainer ServiceWorkerRegistration SourceBuffer SourceBufferList StorageBucket StorageBucketManager
+  StorageManager StylePropertyMapReadOnly Subscriber SyncManager TaskController TaskPriorityChangeEvent TaskSignal TextMetrics
+  TrustedHTML TrustedScript TrustedScriptURL TrustedTypePolicy TrustedTypePolicyFactory USB USBAlternateInterface
+  USBConfiguration USBConnectionEvent USBDevice USBEndpoint USBInTransferResult USBInterface USBIsochronousInTransferPacket
+  USBIsochronousInTransferResult USBIsochronousOutTransferPacket USBIsochronousOutTransferResult USBOutTransferResult
+  UserActivation VideoColorSpace VideoDecoder VideoEncoder VideoFrame VideoTrackConfiguration WGSLLanguageFeatures
+  WebGL2RenderingContext WebGLActiveInfo WebGLBuffer WebGLContextEvent WebGLFramebuffer WebGLObject WebGLProgram WebGLQuery
+  WebGLRenderbuffer WebGLRenderingContext WebGLSampler WebGLShader WebGLShaderPrecisionFormat WebGLSync WebGLTexture
+  WebGLTransformFeedback WebGLUniformLocation WebGLVertexArrayObject WebSocket WebSocketError WebSocketStream WebTransport
+  WebTransportBidirectionalStream WebTransportDatagramDuplexStream WebTransportDatagramsWritable WebTransportError
+  WebTransportReceiveStream WebTransportSendGroup WebTransportSendStream Worker WorkerGlobalScope WorkerLocation WorkerNavigator
+  XMLHttpRequest XMLHttpRequestEventTarget XMLHttpRequestUpload addEventListener caches cancelAnimationFrame close constructor
+  createImageBitmap crossOriginIsolated dispatchEvent dump fetch fonts importScripts indexedDB isSecureContext location name
+  navigator onerror onlanguagechange onmessage onmessageerror onoffline ononline onrejectionhandled onrtctransform
+  onunhandledrejection origin postMessage removeEventListener reportError requestAnimationFrame scheduler trustedTypes
+  webkitRequestFileSystem webkitRequestFileSystemSync webkitResolveLocalFileSystemSyncURL webkitResolveLocalFileSystemURL when`
+  .trim()
+  .split(/\s+/)

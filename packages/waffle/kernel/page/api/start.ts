@@ -1,9 +1,10 @@
 /** A runtime on the new kernel, from its start to its end. It is put together from the groups' calls here, and nowhere else. */
 import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
+import { fetchModule } from "../first-core.ts"
 import { FirstWorkers } from "../first-workers.ts"
-import { loading } from "../runtime-files.ts"
-import { sourcesOf } from "../sources.ts"
+import { fetchJson, FirstFiles, loadScript } from "../runtime-files.ts"
+import { makeSiteEntry } from "../site-entry.ts"
 import type { StartLimit } from "../start-limit.ts"
 import { bootOf } from "./boot.ts"
 import { CATALOG_OPTIONS, catalogOf } from "./catalog.ts"
@@ -31,13 +32,12 @@ import { pixelsOf, windowsOf } from "./windows.ts"
 
 export { runtimeAvailability } from "./life/page-owner.ts"
 
-/** Workers for windows and sound, which those groups will start. */
-const WORKER_OPTIONS = ["display", "media", "audioWorklet"] as const
+/** Workers for sound, which that group will start. */
+const WORKER_OPTIONS = ["media", "audioWorklet"] as const
 
 /**
  * What starts the Workers is loaded only when a runtime starts, and the first Workers load beside it. A server that doesn't answer
  * holds neither the start nor the end up.
- * The browser doesn't say which file it waits for, so the error names this one, which has asked. It doesn't tell of pieces either.
  */
 export const startWith =
   (
@@ -46,27 +46,34 @@ export const startWith =
   ): StartMachine =>
   async (options, onError, life, supplies) => {
     const { plan, signal, lockWaiting } = life
-    const { program, disk } = sourcesOf(options.workers)
+    const { program, disk, core, manifest } = plan.sources
     const first = new FirstWorkers()
+    const files = new FirstFiles()
     // That may take for as long as a person looks at the other tab.
     void lockWaiting.then(first.end)
     // The browser may stop a page that is left before the start has ended everything else.
     signal.addEventListener("abort", first.end, { once: true })
+    signal.addEventListener("abort", files.end, { once: true })
     try {
+      // All program downloads wait for this small list. Ask before the Worker scripts and the core compete with it.
+      const getManifest = manifest === undefined ? undefined : files.begin(fetchJson, manifest)
       if (plan.volume !== undefined) first.begin(disk)
       first.begin(program)
-      const { startMachine } = await loading((load) => load(get, import.meta.url), {
-        signal,
-        startLimit,
-      })
-      return await startMachine(options, onError, { ...life, makeWorker: first.make }, supplies)
+      const getModule = core && files.begin(fetchModule, core())
+      const { startMachine } = await loadScript(get, import.meta.url, { signal, startLimit })
+      const begun = { ...life, makeWorker: first.make, getModule, getManifest }
+      return await startMachine(options, onError, begun, supplies)
     } finally {
       first.end()
+      files.end()
     }
   }
 const startInPage = startWith(() => import("../own/machine.ts"))
-const startLater: StartMachine = (...given) =>
-  "document" in globalThis ? startInPage(...given) : startOnHost(...given)
+const startLater: StartMachine = (...given) => {
+  if (!("document" in globalThis)) return startOnHost(...given)
+  void makeSiteEntry()
+  return startInPage(...given)
+}
 
 /**
  * The runtime can be used at once. Its calls wait for the start, and reject when that fails. A page has one at a time. A wrong
@@ -94,10 +101,13 @@ function runtimeOf(
   view: PageView | undefined,
   leavePage: () => void,
 ): Runtime {
-  refuse(options.workers ?? {}, WORKER_OPTIONS)
+  const { workers, files, sharedMemory } = options
+  refuse(workers ?? {}, WORKER_OPTIONS)
   refuse(options, CATALOG_OPTIONS)
   const around = { start, view, leavePage, onError: errorsOf(options) }
-  const { page, api } = live(options, readLife(options), around)
+  const machine = { workers, files, sharedMemory }
+  const { page, api } = live(machine, readLife(options, machine), around)
+  const windows = windowsOf(page)
   const startNetwork = networkFor(page)
   const openGateway: OpenGateway = async (egress) => {
     // A command may come so far only when the network has ended already.
@@ -106,14 +116,14 @@ function runtimeOf(
   }
   return joined(
     api,
-    programsOf(page, openStreams, openGateway),
-    catalogOf(page),
+    programsOf(page, openStreams, openGateway, windows.programs),
+    catalogOf(page, view !== undefined),
     terminalsOf(page),
-    bootOf(page),
+    bootOf(page, windows.programs),
     mountsOf(page),
     networkOf(page, startNetwork),
     observeOf(page),
-    windowsOf(page),
+    windows.api,
     soundOf(page),
     { filesystem: filesystemOf(page) },
   )

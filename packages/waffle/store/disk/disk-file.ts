@@ -1,3 +1,6 @@
+import { Damaged } from "./damage.ts"
+import { SITE_CLEARED, type SiteSign } from "./site-sign.ts"
+
 /**
  * The only way to a volume's bytes. A `FileSystemSyncAccessHandle` fits as it is, and a test can put its own in place.
  *
@@ -30,6 +33,28 @@ export class HandleLost extends Error {
     super(`the open file has ended: ${String(cause)}`)
   }
 }
+/**
+ * The device did not give what is there. That can pass, so it says nothing about the volume. Whoever cannot do without it
+ * fails with this, and never says that the volume is damaged: a page may offer to erase one that is.
+ */
+export class Unreadable extends Error {
+  constructor(at: number, cause: unknown) {
+    super(`the volume's file cannot be read at byte ${at}: ${String(cause)}`, { cause })
+  }
+}
+/** A device can hesitate and give a block a moment later. So it is asked so often before anybody goes on without that block. */
+export const LOOKS_MOST = 3
+/** The disk does not have what was written there, or does not give it. Whoever can do without that goes on. */
+export const isMissing = (error: unknown): error is Damaged | Unreadable =>
+  error instanceof Damaged || error instanceof Unreadable
+/** Read, and throw `Unreadable` when the device fails. */
+export function readAt(file: DiskFile, into: Uint8Array, at: number): number {
+  try {
+    return file.read(into, { at })
+  } catch (error) {
+    throw error instanceof HandleLost ? error : new Unreadable(at, error)
+  }
+}
 const nameOf = (error: unknown): unknown => (error as { name?: unknown } | undefined)?.name
 const ENDED = "InvalidStateError"
 const NOT_THERE = "NotFoundError"
@@ -47,30 +72,56 @@ export interface SiteStorage {
 }
 interface Openable {
   createSyncAccessHandle(): Promise<DiskFile>
+  /** Also while somebody has the file open. */
+  getFile(): Promise<{ readonly size: number }>
 }
 const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStorage
 
 const LIMIT_MS = 8000
 const LOOK_AGAIN_MS = 5
-const pause = (): Promise<void> => new Promise((again) => setTimeout(again, LOOK_AGAIN_MS))
+/** Until the time is over, or the signal comes. */
+export function pause(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const end = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", end)
+      resolve()
+    }
+    const timer = setTimeout(end, ms)
+    signal?.addEventListener("abort", end)
+  })
+}
+/** What ends the tries early. */
+interface Insisting {
+  readonly sign?: SiteSign | undefined
+  readonly signal?: AbortSignal | undefined
+}
+/** Nobody has to ask again: the file is not there, or somebody has found out that the site was cleared. */
+const isAnswer = (error: unknown): boolean =>
+  error instanceof SiteCleared || nameOf(error) === NOT_THERE
 /**
  * Try until it works, for a while. A Worker that was just stopped may hold the file a moment longer, and the browser's
- * process for storage may be starting again. Only a file that is not there is an answer.
+ * process for storage may be starting again. Only a file that is not there is an answer, and a clear of the site's data, after which
+ * WebKit has the same error for ever. The signal ends it, but not in a try.
  */
-async function insist<T>(work: () => Promise<T>): Promise<T> {
+async function insist<T>(work: () => Promise<T>, { sign, signal }: Insisting = {}): Promise<T> {
   const end = performance.now() + LIMIT_MS
   for (;;) {
+    signal?.throwIfAborted()
     try {
       return await work()
     } catch (error) {
-      if (performance.now() > end || nameOf(error) === NOT_THERE) throw error
-      await pause()
+      if (performance.now() > end || isAnswer(error)) throw error
     }
+    await pause(LOOK_AGAIN_MS, signal)
+    // Not before the pause: in Chromium 159, 37 of 100 clears broke the site's files then, and 10 of 100 like this.
+    await stopIfCleared(sign)
   }
 }
 const bytesLeft = (file: DiskFile, at: number): number => Math.max(0, file.getSize() - at)
-const openHandle = (entry: unknown): Promise<DiskFile> =>
-  insist(() => (entry as Openable).createSyncAccessHandle())
+const openHandle = (entry: unknown, how?: Insisting): Promise<DiskFile> =>
+  insist(() => (entry as Openable).createSyncAccessHandle(), how)
 
 /**
  * The root as the browser gives it now, if it is still the same one. Only a `false` that comes twice counts: WebKit also gives
@@ -88,7 +139,55 @@ const isSameRoot = async (storage: SiteStorage, root: Directory): Promise<boolea
 /** The site's files were deleted while this was waiting or at work. Only a new page can start again. */
 export class SiteCleared extends Error {
   constructor() {
-    super("the site's data was cleared, so this page has to be loaded again")
+    super(SITE_CLEARED)
+  }
+}
+/**
+ * For whoever goes on with the site's files, right before that. Some versions of Chromium (159 is one) do harm when somebody lists the
+ * folder from before a clear, or looks up, makes or opens a file in it. That can delete what a new tab has saved, or make the browser
+ * refuse the site's files to everybody until it is started again. The latter also happens when somebody asks for the site's folder
+ * while a file from before is still open. The answer takes about 1 ms. A clear between it and the next step isn't noticed, and can
+ * still do that harm: in Chromium 159 it did in 3 of 140 clears while a Worker tried every 20 ms, and in 39 of 40 when the Worker
+ * didn't ask. When the sign can't tell, this goes on as if nothing was cleared.
+ */
+export async function stopIfCleared(sign: SiteSign | undefined): Promise<void> {
+  if (sign && !(await sign.isKept())) throw new SiteCleared()
+}
+/** What tells later whether the site's data was cleared. Whoever opens a volume looks for it before the file. */
+export interface FirstLook {
+  readonly root: Promise<Directory>
+  readonly sign: Promise<SiteSign | undefined>
+}
+/**
+ * A clear can come between any two steps while a volume is being opened, and each browser has other errors for that. So whoever opens
+ * it asks the sign what an error meant. One that is still young can have been made after the clear, and then the root tells.
+ */
+export async function openUnlessCleared<T>(
+  open: () => Promise<T>,
+  look: Partial<FirstLook>,
+  storage = siteStorage(),
+): Promise<T> {
+  try {
+    return await open()
+  } catch (error) {
+    // The sign may give no answer the next time, and then the folder would be asked for.
+    if (error instanceof SiteCleared) throw error
+    const sign = await look.sign
+    await stopIfCleared(sign)
+    if (sign?.isOld || (await isKnownRoot(storage, look.root))) throw error
+    throw new SiteCleared()
+  }
+}
+/** Where none was found, and where the browser doesn't answer, nothing speaks for a clear. */
+async function isKnownRoot(
+  storage: SiteStorage,
+  looking: Promise<Directory> | undefined,
+): Promise<boolean> {
+  try {
+    const root = await looking
+    return root === undefined || (await isSameRoot(storage, root))
+  } catch {
+    return true
   }
 }
 
@@ -100,11 +199,24 @@ export class SiteCleared extends Error {
 export class VolumeFile implements DiskFile {
   /** Its handle has ended, and `reopen` has to come before the next call. */
   isLost = false
+  /** See `OpenFile.wasStopped`. */
+  wasStopped = false
+  /**
+   * Whether the page is stopped. Then the file closes instead of being changed. It is asked right before each change, with no other call
+   * between: Chromium stops a Worker's script only where a function or the next round of a loop begins. If the page ends then, the
+   * script still goes on for a while. Up to version 160 its next write ends the whole process, after it has reached a file that another
+   * tab may have by then.
+   */
+  isStopped: () => boolean = () => false
+  private readonly openedAt = Date.now()
+  /** The folder was the same once the sign was old. Then the sign goes with this file, as one does that was old when it was opened. */
+  private isCompared = false
   private constructor(
     private readonly storage: SiteStorage,
     private root: Directory,
     private readonly path: string,
     private handle: DiskFile,
+    private readonly sign?: SiteSign,
   ) {}
 
   /** The root of the site's storage. Look it up before asking for the volume's lock, and hand it to `open` after that. */
@@ -112,22 +224,42 @@ export class VolumeFile implements DiskFile {
     return storage.getDirectory()
   }
 
-  /** Open the volume, or make its file. Only with the volume's lock. */
-  static async open(volume: string, root: Directory, storage = siteStorage()): Promise<VolumeFile> {
-    const path = (await pathIn(volume, root, storage)) ?? `${volume}.${crypto.randomUUID()}`
+  /** Open the volume, or make its file. Only with the volume's lock. Without a `sign` only the site's folder tells of a clear. */
+  static async open(
+    volume: string,
+    root: Directory,
+    storage = siteStorage(),
+    sign?: SiteSign,
+  ): Promise<VolumeFile> {
+    const known = await pathIn(volume, root, storage, sign)
+    const path = known ?? `${volume}.${crypto.randomUUID()}`
+    // Also when it is known: in Chromium 159 a look for a file that a clear has taken breaks the site's files at another moment.
     const entry = await root.getFileHandle(path, { create: true })
-    return new VolumeFile(storage, root, path, await openHandle(entry))
+    const file = new VolumeFile(storage, root, path, await openHandle(entry, { sign }), sign)
+    try {
+      // Chromium 161 also makes a file for a folder from before a clear, beside the one of a new tab. Nobody removes it, because the new
+      // tab may have found it and saved its files there. While it is empty, `findPath` passes over it.
+      if (file.getSize() === 0) await stopIfMoved(storage, root, sign)
+      return file
+    } catch (error) {
+      // The mount retries a lost handle by opening the same file again.
+      if (error instanceof HandleLost) return file
+      // After a clear Chromium can hang in close(). The Worker ends then, but it can retry other errors.
+      if (!(error instanceof SiteCleared)) file.close()
+      throw error
+    }
   }
   /** The same for a volume that is there. Never makes a file. */
   static async find(
     volume: string,
     root: Directory,
     storage = siteStorage(),
+    sign?: SiteSign,
   ): Promise<VolumeFile | undefined> {
-    const path = await pathIn(volume, root, storage)
+    const path = await pathIn(volume, root, storage, sign)
     if (path === undefined) return undefined
     const entry = await root.getFileHandle(path)
-    return new VolumeFile(storage, root, path, await openHandle(entry))
+    return new VolumeFile(storage, root, path, await openHandle(entry, { sign }), sign)
   }
 
   private call<T>(work: () => T): T {
@@ -158,7 +290,10 @@ export class VolumeFile implements DiskFile {
     })
   }
   write(from: Uint8Array, options: { at: number }): number {
-    return this.call(() => this.handle.write(from, options))
+    return this.call(() => {
+      if (this.isStopped()) this.closeStopped()
+      return this.handle.write(from, options)
+    })
   }
   flush(): void {
     this.call(() => this.handle.flush())
@@ -167,15 +302,38 @@ export class VolumeFile implements DiskFile {
     return this.call(() => this.handle.getSize())
   }
   truncate(size: number): void {
-    this.call(() => this.handle.truncate(size))
+    this.call(() => {
+      if (this.isStopped()) this.closeStopped()
+      this.handle.truncate(size)
+    })
   }
+  private closeStopped(): never {
+    this.close()
+    this.isLost = this.wasStopped = true
+    throw new HandleLost("the browser stops the page")
+  }
+  /** Nothing is left to close of one whose handle has ended. */
   close(): void {
-    this.handle.close()
+    if (!this.isLost) this.handle.close()
+  }
+
+  /** See `OpenFile.looking`. */
+  get looking(): Promise<void> | undefined {
+    return this.sign?.looking
+  }
+  /** See `OpenFile.signComing`. */
+  get signComing(): Promise<void> | undefined {
+    return this.sign?.coming
+  }
+  /** False when the site's sign says that its data was cleared, as of some moment after the call. Asks for no file and no folder. */
+  async isSiteKept(): Promise<boolean> {
+    return this.sign?.isKept() ?? true
   }
 
   /**
    * True when what is written here is still the site's, as of some moment after the call. After a clear in Chromium
-   * and WebKit, writes and flushes go on without an error, into a file that is deleted. The root has to be compared, not
+   * and WebKit, writes and flushes go on without an error, into a file that is deleted. The site's sign says whether that can
+   * have happened. If something has, but no clear, or if there is no sign, the root has to be compared, not
    * the file looked up by its name: in Chromium that would delete the next tab's files. Firefox waits for this file to be
    * closed before it finishes the clear.
    *
@@ -183,7 +341,11 @@ export class VolumeFile implements DiskFile {
    * just said that the file is still there, and what the answer says is only about the handle from before.
    */
   async isCurrent(): Promise<boolean> {
-    const { handle } = this
+    const { handle, sign } = this
+    const isSure = this.isCompared || sign?.wasOldAt(this.openedAt)
+    if (isSure && (await sign?.isUnbroken())) return true
+    const isOld = sign?.isOld ?? false
+    if (!(await this.isSiteKept())) return false
     let isSame: boolean
     try {
       isSame = await isSameRoot(this.storage, this.root)
@@ -199,6 +361,7 @@ export class VolumeFile implements DiskFile {
       if (!(error instanceof HandleLost)) throw error
       return false
     }
+    if (isSame) this.isCompared = isOld
     return isSame
   }
 
@@ -234,12 +397,14 @@ export class VolumeFile implements DiskFile {
   }
 
   /**
-   * Delete the file, once it is closed. The root is compared before each try, because in Chromium a step in one from before a
-   * clear can delete the files of the next tab. So the file is looked up in the root that was compared, never in the old one.
+   * Delete the file, once it is closed. The root is compared before each try and the sign asked, because in Chromium a step in one from
+   * before a clear can delete the files of the next tab. So the file is looked up in the root that was compared, never in the old one.
    */
   async remove(): Promise<void> {
     const isRemoved = await insist(async () => {
       const root = await sameRoot(this.storage, this.root)
+      // A clear can come after that answer.
+      await stopIfCleared(this.sign)
       await root?.removeEntry(this.path)
       return root !== undefined
     }).catch((error: unknown) => {
@@ -249,39 +414,74 @@ export class VolumeFile implements DiskFile {
     if (!isRemoved) throw new SiteCleared()
   }
 
-  /** Open the same file again. False when it is not there any more. Never makes one. */
-  async reopen(): Promise<boolean> {
+  /**
+   * Open the same file again. False when it is not there any more. Never makes one. After the signal it is open, or this rejects as
+   * soon as the browser has answered.
+   */
+  async reopen(signal?: AbortSignal): Promise<boolean> {
+    if (!(await this.isSiteKept())) return false
+    const how = { sign: this.sign, signal }
     try {
-      await insist(() => this.openSame())
+      await insist(() => this.openSame(how), how)
       return true
     } catch (error) {
-      if (nameOf(error) === NOT_THERE) return false
+      if (isAnswer(error)) return false
       throw error
     }
   }
-  private async openSame(): Promise<void> {
+  private async openSame(how: Insisting): Promise<void> {
     const root = await this.storage.getDirectory()
-    this.handle = await openHandle(await root.getFileHandle(this.path))
+    this.handle = await openHandle(await root.getFileHandle(this.path), how)
     this.root = root
-    this.isLost = false
+    this.isLost = this.wasStopped = false
   }
 }
 
 /** Whether the site has a file for this volume now. Nobody else may be making one, so ask only with the volume's lock. */
 export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
-  (await findPath(volume, await storage.getDirectory())) !== undefined
+  (await namesOf(volume, await storage.getDirectory())).length > 0
 
+/** Before an empty file counts. No start waits here for a sign that is late. The folder tells then, and beside a sign that is young. */
+async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSign): Promise<void> {
+  const found = sign?.isFound ? sign : undefined
+  await stopIfCleared(found)
+  if (!found?.isOld && !(await isSameRoot(storage, root))) throw new SiteCleared()
+}
 /** Whoever waited for the lock through a clear may hold another lock than a new tab does. */
 async function pathIn(
   volume: string,
   root: Directory,
   storage: SiteStorage,
+  sign?: SiteSign,
 ): Promise<string | undefined> {
   if (!(await isSameRoot(storage, root))) throw new SiteCleared()
-  return findPath(volume, root)
+  // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
+  const found = sign?.isFound ? sign : undefined
+  await stopIfCleared(found)
+  const path = await findPath(volume, root)
+  await stopIfCleared(found)
+  return path
 }
-async function findPath(volume: string, root: Directory): Promise<string | undefined> {
+async function namesOf(volume: string, root: Directory): Promise<string[]> {
   const mine = `${volume}.`
-  for await (const name of root.keys()) if (name.startsWith(mine)) return name
-  return undefined
+  const names: string[] = []
+  for await (const name of root.keys()) if (name.startsWith(mine)) names.push(name)
+  return names
+}
+async function sizeOf(name: string, root: Directory): Promise<number> {
+  const entry = (await root.getFileHandle(name)) as Openable
+  return (await entry.getFile()).size
+}
+/**
+ * A start that went on after a clear can have left an empty file beside the volume's own. Two that have something in them can both be
+ * somebody's work, so this says so and chooses none.
+ */
+async function findPath(volume: string, root: Directory): Promise<string | undefined> {
+  const names = await namesOf(volume, root)
+  if (names.length < 2) return names[0]
+  const sizes = await Promise.all(names.map((name) => sizeOf(name, root)))
+  const filled = names.filter((_, i) => sizes[i]! > 0)
+  if (filled.length > 1)
+    throw new Error(`this volume has more than one file with data: ${filled.join(", ")}`)
+  return filled[0] ?? names[0]
 }

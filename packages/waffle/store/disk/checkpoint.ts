@@ -1,4 +1,5 @@
-import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
+import { checksum } from "../log/checksum.ts"
+import { PAGE, PAGE_WORDS } from "../../kernel/tables/store.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"
 import type { Space } from "./space.ts"
 import { type MapPlace, mapBlocksFor, NextMap, writeMap } from "./space-map.ts"
@@ -108,7 +109,7 @@ export class Checkpoint {
       this.mapBlocks.push(block)
       this.map.add(block)
     }
-    this.mapPlace = writeMap(this.space.file, this.map.bits, this.mapBlocks)
+    this.mapPlace = writeMap(this.space, this.map.bits, this.mapBlocks)
     this.space.endTree()
   }
 }

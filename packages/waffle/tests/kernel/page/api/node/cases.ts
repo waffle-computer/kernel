@@ -9,6 +9,7 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 import { endBusy } from "../terminals/cases.ts"
+import { leftOver } from "./left-over.ts"
 import { running } from "./running.ts"
 
 /** Compiled programs beside those of the system. */
@@ -35,7 +36,7 @@ function enlarged(program: Uint8Array): Uint8Array {
   large.set(header, program.length)
   return large
 }
-const fileOf = (name: string): string => outside.all!.files[name]!
+export const fileOf = (name: string): string => outside.all!.files[name]!
 /** The program and the receipt of its build. */
 async function prepared(name: string): Promise<{ wasm: URL; prepared: PreparedReceipt }> {
   const file = fileOf(name)
@@ -68,30 +69,6 @@ async function refusal(place: Place, options: RuntimeOptions): Promise<string> {
 /** Node tells of the first thread long before the start is over. In Bun these are all in vain, and the runtime ends after its start. */
 const LOOKS = 500
 
-const RUNTIMES = 60
-/** So many come before the first that are counted, and so many are compared with as many of the last. */
-const WARM = 15
-const MIB = 1 << 20
-const FILE_BYTES = 8 * MIB
-/**
- * An engine frees memory when it finds time, so without any leak this was up to 62 MiB in ten measurements. It would be 240 if only
- * the file of each runtime stayed.
- */
-const MOST_MIB = 150
-/** How much memory this process has more, in MiB, at its least after thirty more runtimes. */
-async function growth(): Promise<number> {
-  const used: number[] = []
-  const file = new Uint8Array(FILE_BYTES).fill(1)
-  for (let i = 0; i < RUNTIMES; i++) {
-    const { runtime } = new Place()
-    await runtime.filesystem.writeFile("/work/file", file)
-    await runtime.run(DASH, ["-c", "cat /work/file | wc -c"], { env: ENV })
-    await runtime.dispose()
-    used.push(process.memoryUsage.rss() / MIB)
-  }
-  return Math.min(...used.slice(-WARM)) - Math.min(...used.slice(WARM, 2 * WARM))
-}
-
 /** The clock of this process, which its runtime hands to all threads. */
 const now = (): number => performance.timeOrigin + performance.now()
 /** Two of them may be apart by the steps in which an engine counts. */
@@ -113,15 +90,40 @@ async function shortestWay({ runtime }: Place): Promise<number> {
 export interface Second {
   /** The suite's file, as the first thread has it. */
   readonly setup: string
+  /** A folder of this computer that the first runtime has too. */
+  readonly folder?: string
 }
-/** Reads and writes the same file as the case below, in a runtime of its own. `host.ts` calls it in a second thread. */
-export async function second(): Promise<unknown> {
+/**
+ * What `host.ts` does in a second thread, with a runtime of its own: it reads and writes the same file as the case below, or it
+ * reads a file in that folder.
+ */
+export async function second({ folder: hostPath }: Second): Promise<unknown> {
   const { runtime } = new Place()
+  if (hostPath !== undefined) {
+    const mount = { type: "host", at: "/host", hostPath, readOnly: true } as const
+    await runtime.mounts.mount({ ...mount, createMountPoint: true })
+    const said = await runs({ runtime }, DASH, "-c", "cat /host/a/file")
+    await runtime.dispose()
+    return said
+  }
   const before = await runtime.filesystem.readText("/tmp/whose")
   await runtime.filesystem.writeFile("/tmp/whose", "second")
   const [said] = (await runs({ runtime }, DASH, "-c", "cat /tmp/whose")) as [string]
   await runtime.dispose()
   return [before ?? "nothing", said]
+}
+export async function inSecondThread(asked: Omit<Second, "setup"> = {}): Promise<unknown> {
+  const thread = new Thread(process.argv[1]!, {
+    workerData: { setup: process.argv[2]!, ...asked } satisfies Second,
+  })
+  const answer = Promise.withResolvers<unknown>()
+  thread.once("message", answer.resolve)
+  thread.once("error", answer.reject)
+  try {
+    return await answer.promise
+  } finally {
+    await thread.terminate()
+  }
 }
 
 export const hostCases: readonly PageCase[] = [
@@ -174,11 +176,33 @@ export const hostCases: readonly PageCase[] = [
     right: [
       'StorageUnavailableError: Only a page can keep files with storage: "opfs"',
       "TypeError: The option workers is for pages. Node and Bun start their own threads",
+      "TypeError: The option files is for pages. Node and Bun take them from the package",
     ],
     got: async (place) => [
       await refusal(place, { filesystem: { storage: "opfs" } }),
       await refusal(place, { workers: { program: "/worker.js" } }),
+      await refusal(place, { files: "./runtime/" }),
     ],
+  },
+  {
+    name: "there is no display, and a program finds no graphics card",
+    right: ["TypeError: Only a page has a display", ["open -43\n", 0]],
+    got: async (place) => [
+      await place.runtime.display().then(() => "a display", String),
+      await runs(place, "/usr/bin/card", "open"),
+    ],
+  },
+  {
+    name: "an adapter is refused at once, because its programs need a page",
+    right: "Error: Programs with JavaScript of their own need a page. Node and Bun can't run them",
+    async got({ runtime }) {
+      try {
+        runtime.registerAdapter("scripts", "https://example.com/scripts.js")
+      } catch (error) {
+        return String(error)
+      }
+      return "registered"
+    },
   },
   {
     name: "a runtime ends while its programs compute, and while they wait",
@@ -234,24 +258,18 @@ export const hostCases: readonly PageCase[] = [
     right: { second: ["nothing", "second"], first: ["first", 0] },
     async got(place) {
       await place.runtime.filesystem.writeFile("/tmp/whose", "first")
-      const thread = new Thread(process.argv[1]!, {
-        workerData: { setup: process.argv[2]! } satisfies Second,
-      })
-      const answer = Promise.withResolvers<unknown>()
-      thread.once("message", answer.resolve)
-      thread.once("error", answer.reject)
-      const got = await answer.promise
-      await thread.terminate()
-      return { second: got, first: await runs(place, DASH, "-c", "cat /tmp/whose") }
+      return {
+        second: await inSecondThread(),
+        first: await runs(place, DASH, "-c", "cat /tmp/whose"),
+      }
     },
   },
   {
-    name: "memory doesn't grow with the runtimes that have ended",
-    right: "it doesn't",
+    name: "after a collection nothing is left of the runtimes that have ended",
+    right: "nothing",
     async got(place) {
       await place.runtime.dispose()
-      const more = await growth()
-      return more < MOST_MIB ? "it doesn't" : `${more.toFixed()} MiB more`
+      return leftOver()
     },
   },
 ]

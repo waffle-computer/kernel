@@ -30,6 +30,7 @@ import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.ts"
 import { ESRCH, ProcessHandle } from "../testing/pidfd.ts"
 import { exitingAmong, inExit, type ProcReader } from "../testing/process-exit.ts"
 import { EXITED_STATES } from "./support/exited-states.ts"
+import { holdOpen } from "./support/held-pipe.ts"
 import { ThreadHold } from "./support/thread-hold.ts"
 import { testCap } from "./subprocess-caps.ts"
 
@@ -179,6 +180,7 @@ class FakeBrowser {
     then = "",
     /** The helper's code. */
     helperCode = idle,
+    engine: "firefox" | "webkit" = "webkit",
   ) {
     this.helperFile = join(root, "helper")
     const script = `const env = { ...process.env };
@@ -188,7 +190,7 @@ await Bun.write(${JSON.stringify(this.helperFile)}, String(helper.pid));
 ${idle};
 ${then}`
     this.leader = Bun.spawn([process.execPath, "-e", script], {
-      env: tree.options("webkit", {}).env,
+      env: tree.options(engine, {}).env,
       detached: true,
       stdout: "ignore",
       stderr: "inherit",
@@ -246,6 +248,27 @@ ${then}`
     if (errors.length) throw errors[0]
   }
 }
+
+/** The heading of a list of threads. */
+const THREADS = /^ *PID +LWP +STAT +WCHAN +COMMAND$/m
+/**
+ * Its process, the thread, a state, what it waits for, and a name, which the kernel cuts at 15
+ * characters.
+ */
+const THREAD = /^ *(\d+) +(\d+) +[A-Z]\S* +\S+ +(\S.{0,14})$/
+/** Each list of threads that was printed. A line of another shape is there as a whole. */
+function threadLists(calls: readonly (readonly unknown[])[]): (string | string[])[][] {
+  const lists = calls.flatMap(([text]) => String(text).split(THREADS).slice(1))
+  const read = (line: string): string | string[] => THREAD.exec(line)?.slice(1) ?? line
+  return lists.map((list) => list.trim().split("\n").map(read))
+}
+function mainThread(pid: number): string[] {
+  return [String(pid), String(pid), readFileSync(`/proc/${pid}/comm`, "utf8").trim()]
+}
+const haveMoreThreads = (pids: readonly number[]) => (): boolean =>
+  pids.every((pid) => readdirSync(`/proc/${pid}/task`).length > 1)
+const ofOthers = (pids: readonly number[], threads: (string | string[])[]) =>
+  threads.filter(([pid]) => !pids.includes(Number(pid)))
 
 /** A tagged, detached stand-in for a launched browser. */
 async function standInBrowser(
@@ -369,7 +392,30 @@ describe("browser close escalation", () => {
         const output = printed()
         expect(output).toContain("did not settle during teardown; its processes:")
         expect(output).toMatch(/PID +PPID +PGID +STAT +WCHAN/)
+        expect(output).not.toMatch(THREADS)
         expect(output).toContain("SIGKILL stopped ")
+      }, fake.cleanups())
+    },
+    KILLED_BROWSER_TEST_MS,
+  )
+
+  linuxTest(
+    "a Firefox whose close never settles also has its threads listed, once and without command lines",
+    async () => {
+      const tree = new LaunchedBrowserProcesses()
+      const fake = new FakeBrowser(root, tree, "", idle, "firefox")
+      await guarded(async () => {
+        const pids = [fake.leader.pid, await fake.ready()]
+        await eventually(haveMoreThreads(pids), "the stand-in browser has no second thread")
+        const main = pids.map(mainThread)
+        const owner = hungOwner(tree)
+        expect(await closeBrowserResources(noContexts(), new Set([owner]), 200)).toEqual([])
+        const lists = threadLists(errors.mock.calls)
+        expect(lists).toHaveLength(1)
+        const [threads = []] = lists
+        expect(threads).toEqual(expect.arrayContaining(main))
+        expect(threads.length).toBeGreaterThan(main.length)
+        expect(ofOthers(pids, threads)).toEqual([])
       }, fake.cleanups())
     },
     KILLED_BROWSER_TEST_MS,
@@ -388,6 +434,42 @@ describe("browser close escalation", () => {
         expect([context.stopped, browser.stopped]).toEqual([true, true])
         expect(printed()).toContain("its processes had already exited, so none was signalled")
       }, fake.cleanups())
+    },
+    KILLED_BROWSER_TEST_MS,
+  )
+
+  linuxTest(
+    "a killed browser waits for a thread held in the kernel with SIGKILL pending",
+    async () => {
+      const pipe = join(root, "held")
+      const openPipe = `import { open } from "node:fs/promises";
+while (true) {
+  const file = await open(${JSON.stringify(pipe)}, "r+");
+  await file.close();
+  await Bun.sleep(10);
+}`
+      const release = holdOpen(pipe)
+      let fake: FakeBrowser | undefined
+      try {
+        fake = new FakeBrowser(root, new LaunchedBrowserProcesses(), "", openPipe)
+        const helper = await fake.ready()
+        const blocked = () => threadStats(helper).some((line) => line?.includes(") D "))
+        await eventually(blocked, "no thread blocked opening the pipe")
+        const owner = hungOwner(fake.tree)
+        const stopping = stopBrowserResource(new Set([owner]), owner, 50, { killMs: 100 })
+        const extended = () => printed().includes("are already exiting")
+        await Promise.race([stopping, eventually(extended, "the wait was not extended")])
+        await eventually(() => stat(helper)?.state === "Z", "the main thread did not exit")
+        expect(blocked()).toBe(true)
+        expect(owner.stopped).toBe(false)
+        await release()
+        await stopping
+        expect(owner.stopped).toBe(true)
+        expect(fake.helperRunning()).toBe(false)
+      } finally {
+        await release()
+        await fake?.stop()
+      }
     },
     KILLED_BROWSER_TEST_MS,
   )
@@ -918,7 +1000,17 @@ dlopen("libc.so.6", { pthread_exit: { args: [FFIType.ptr], returns: FFIType.void
     await stopBrowserResource(new Set([owner]), owner, 50, { graceMs: 100, exitingMs: 10_000 })
     expect([owner.stopped, overlapped(), polls()]).toEqual([true, false, 3])
   })
-  test("in exit means a core dump, or every thread inside do_exit or gone", () => {
+  test("a pending SIGKILL must cover every thread still outside do_exit", () => {
+    // Field 31 is the thread's pending mask, in decimal. Use a name with spaces and a closing parenthesis.
+    const held = (pending: number) => `7 (Bun) Pool) D ${"0 ".repeat(27)}${pending} 0 0`
+    const killed = held(256)
+    const otherSignal = held(512)
+    expect(inExit("", [killed, undefined])).toBe(true)
+    expect(inExit("SigPnd:\t0000000000000100\n", [killed, otherSignal])).toBe(false)
+    expect(inExit("ShdPnd:\t8000000000000100\n", [otherSignal])).toBe(true)
+    expect(inExit("ShdPnd:\t8000000000000200\n", [otherSignal])).toBe(false)
+  })
+  test("a core dump, exited threads and vanished threads count as leaving", () => {
     const task = (state: string, flags: number) =>
       `4242 (WPEWebProcess) ${state} 1 4200 4200 0 -1 ${flags} 0 0 0 0 0 0 0 0 20 0 3 0 12345`
     const PF_EXITING = 0x4

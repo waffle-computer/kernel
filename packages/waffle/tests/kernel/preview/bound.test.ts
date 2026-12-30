@@ -1,8 +1,8 @@
 /** How much of what a server has not read stays in the page, over the whole way from the host's messages to the socket. */
 import { heapStats } from "bun:jsc"
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
+import { arraysOf } from "../../precise-retainers.ts"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import { PreviewRouter } from "../../../preview/preview.ts"
 import type {
@@ -11,10 +11,16 @@ import type {
   PreviewHostOutput,
   PreviewHostRelay,
 } from "../../../preview/preview-host.ts"
-import { Errno, Kernel, MAX_SOCKETS, NetErrno, P, Socket, SocketState } from "../core.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { MAX_SOCKETS } from "../../../kernel/tables/rows.ts"
+import { NetErrno } from "../../../kernel/tables/sockets.ts"
 import { endAll, start } from "../page/api/rooted/product.ts"
+import { socketsInUse } from "../page/sockets.ts"
 import { type Peer, Place, Process, until } from "./place.ts"
 import { serverOf } from "./product.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 3000
 const ORIGIN = "https://preview.example.test"
@@ -31,8 +37,10 @@ const RESET = -NetErrno.CONNRESET
 /** So many wait at most until the server accepts them. The rest have no connection yet. */
 const BACKLOG = 8
 const LINES = BACKLOG + 4
+/** No other array has one of these lengths, so what the page holds of such messages can be counted. */
+const LARGE = CHUNK + 1
+const SMALL = 4099
 /** Of small messages one connection holds so many that they can't be strays. */
-const SMALL = 1 << 12
 const MESSAGES = 64
 const running: Place[] = []
 afterEach(async () => {
@@ -76,7 +84,8 @@ function upgrade(relay: PreviewHostRelay): Wire {
   void relay.dispatch({ ...asked(relay), type: "socket", method: "GET" }, wire)
   return wire
 }
-function held(): number {
+/** All arrays of the process. It has some from before that go at any time. */
+function arrays(): number {
   Bun.gc(true)
   return heapStats().objectTypeCounts.Uint8Array ?? 0
 }
@@ -102,13 +111,16 @@ test("an upload of 200 MB to a slow server keeps a few pieces in the page", asyn
   const wire = upgrade(relay)
   const peer = await server.accept()
   await peer.start("\r\n\r\n")
-  const before = held()
+  let fewest = arrays()
   const reading = readSlowly(peer)
   let most = 0
   for (let sent = 0; sent < UPLOAD; sent++) {
     await until(() => sent - wire.pulls < WINDOW, "a pull")
     wire.send(sent)
-    if (sent % LOOK_EVERY === 0) most = Math.max(most, held() - before)
+    if (sent % LOOK_EVERY > 0) continue
+    const now = arrays()
+    fewest = Math.min(fewest, now)
+    most = Math.max(most, now - fewest)
   }
   expect(await reading).toBe(true)
   await until(() => wire.pulls === UPLOAD, "all pulls")
@@ -118,16 +130,15 @@ test("an upload of 200 MB to a slow server keeps a few pieces in the page", asyn
 
 test("a server that never reads loses a connection whose host goes on without the pulls", async () => {
   const { server, relay } = await begun()
-  const before = held()
   const wire = upgrade(relay)
   const peer = await server.accept()
   await settle()
   let sent = 0
-  while (wire.said.length < 2 && sent < 1000) wire.send(sent++)
+  while (wire.said.length < 2 && sent < 1000) wire.send(sent++, LARGE)
   // One mebibyte. What the connection itself holds had no time to leave.
   expect([wire.said, sent]).toEqual([["accepted", UNREAD], 17])
   expect(await peer.rest()).toMatchObject({ end: RESET })
-  await until(() => held() - before <= STRAY, "nothing held")
+  await until(() => arraysOf(LARGE) <= STRAY, "nothing held")
 })
 
 for (const [size, most] of [
@@ -162,7 +173,6 @@ for (const lines of [1, LINES])
   )
 async function closed(lines: number): Promise<void> {
   const { server, relay } = await begun()
-  const before = held()
   const wires = Array.from({ length: lines }, () => upgrade(relay))
   for (const [at, wire] of wires.entries()) {
     for (let sent = 0; sent < MESSAGES; sent++) wire.send(sent, SMALL)
@@ -175,10 +185,10 @@ async function closed(lines: number): Promise<void> {
     void relay.dispatch({ ...asked(relay), type: "http", method: "POST", body }, new Wire())
   }
   await settle()
-  expect(held() - before).toBeGreaterThan((lines * MESSAGES) / 2)
+  expect(arraysOf(SMALL)).toBeGreaterThan((lines * MESSAGES) / 2)
   relay.close()
   // Nobody else does anything meanwhile that would wake the page.
-  await until(() => held() - before <= STRAY, "nothing held")
+  await until(() => arraysOf(SMALL) <= STRAY, "nothing held")
   for (let count = 0; count < Math.min(lines, BACKLOG); count++) {
     const peer = await server.accept()
     expect(await peer.rest()).toMatchObject({ end: RESET })
@@ -186,11 +196,8 @@ async function closed(lines: number): Promise<void> {
 }
 
 test("over the runtime's network the end of a relay also drops what closed connections still send", async () => {
-  const { memory, at, runtime } = await start()
-  const worker = new Kernel(memory, at, 0)
-  const slot = worker.createHost(0)
-  worker.setProc(slot, P.IsPage, 0)
-  const server = new Process(worker, slot).listen(PORT)
+  const { beside, runtime } = await start()
+  const server = new Process(beside).listen(PORT)
   const network = await runtime.network()
   const [listener] = network.getListenerSnapshot()
   const relay = await relayTo(network.resolveListener(listener!.route)!)
@@ -217,7 +224,7 @@ test("many closed connections to a server that doesn't read leave sockets for ot
     // The page gets the lock between two of them.
     if (count % 50 === 0) await Bun.sleep(1)
   }
-  await until(() => used(place) < USED, "a few sockets")
+  await until(() => socketsInUse(place.page) < USED, "a few sockets")
   const sink = {
     data() {},
     end: () => void heard.push("end"),
@@ -231,11 +238,8 @@ test("many closed connections to a server that doesn't read leave sockets for ot
 }, 60_000)
 
 test("they count together, whoever asks for the way to the server again", async () => {
-  const { memory, at, runtime } = await start()
-  const worker = new Kernel(memory, at, 0)
-  const slot = worker.createHost(0)
-  worker.setProc(slot, P.IsPage, 0)
-  const program = new Process(worker, slot)
+  const { beside, runtime } = await start()
+  const program = new Process(beside)
   program.listen(PORT)
   const network = await runtime.network()
   const [listener] = network.getListenerSnapshot()
@@ -257,10 +261,3 @@ test("they count together, whoever asks for the way to the server again", async 
 const MOST_CLOSING = 64
 /** Both ends of those that are closed and still send, and what the servers have. */
 const USED = 200
-function used(place: Place): number {
-  const { sockets } = addedTo(place.page)
-  let count = 0
-  for (let at = 0; at < MAX_SOCKETS; at++)
-    if (sockets.get(at, Socket.State) !== SocketState.FREE) count++
-  return count
-}

@@ -1,12 +1,11 @@
 import { afterEach, expect, test } from "bun:test"
-import { graphicsSessionOwner } from "../browser/display/eligibility.js"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.js"
 import {
   createDisplayOwner,
   DisplayPixelFormat,
   type DisplayGpuClient,
 } from "../browser/display/owner.js"
-import { GraphicsMessage, type GraphicsOpen } from "../browser/display/protocol.js"
+import type { GraphicsOpen } from "../browser/display/protocol.js"
 import {
   ServiceMessageType as Message,
   type DisplayServiceRequest,
@@ -21,7 +20,6 @@ import {
   createVisibleOffscreen,
   replaceGlobal,
 } from "./fixtures/display/mock-display.js"
-import { enrollGraphics } from "./fixtures/gpu/service-access.js"
 
 const cleanup: (() => unknown)[] = []
 afterEach(async () => {
@@ -148,8 +146,6 @@ async function fixture(options: FixtureOptions = {}) {
     },
   }
   const owner = createDisplayOwner(() => {}, {
-    commandBytes: 64,
-    completionBytes: 64,
     worker: () => worker as unknown as Worker,
   })
   cleanup.push(() => owner.dispose())
@@ -164,23 +160,15 @@ async function fixture(options: FixtureOptions = {}) {
   const openClient = async (): Promise<DisplayGpuClient> => {
     const { promise, resolve } = Promise.withResolvers<DisplayGpuClient>()
     const session = owner.display.createGraphicsSession(resolve)
-    const launch = graphicsSessionOwner(session, owner.display).launch({
-      pid: 1,
-      generation: 1,
-      signal: new AbortController().signal,
-      active: () => true,
-    })
-    enrollGraphics(launch)
-    cleanup.push(() => launch.connection.port.close())
+    const grant = owner.grantIn(session, { pid: 1, generation: 1 }, () => {})
     const open: GraphicsOpen = {
-      type: GraphicsMessage.OPEN,
       id: 1,
       control: new SharedArrayBuffer(64),
       commands: new SharedArrayBuffer(128),
       replies: new SharedArrayBuffer(128),
       arena: new SharedArrayBuffer(gpuPayloadLayout.byteLength),
     }
-    launch.connection.port.postMessage(open)
+    grant.open(open)
     return promise
   }
   return {

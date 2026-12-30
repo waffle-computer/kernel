@@ -125,6 +125,20 @@ static void peers(void) {
   }
 }
 
+/* The name goes with the master, whether somebody still has the other end open or not, and also from one that is locked. */
+static void gone(void) {
+  open_pair();
+  int yes = 1;
+  ioctl(master, TIOCSPTLCK, &yes);
+  printf("locked again: open %s", opened(slave_name, O_RDWR));
+  close(master);
+  master = -1;
+  printf(", without its master %s", opened(slave_name, O_RDWR));
+  close(slave);
+  slave = -1;
+  printf(", with nobody at all %s\n", opened(slave_name, O_RDWR));
+}
+
 /* A name is in the folder as long as its terminal is there. */
 static int is_listed(void) {
   int found = 0;
@@ -148,7 +162,7 @@ static void listed(void) {
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
-      {"no-terminal", no_terminal}, {"dev-tty", dev_tty}, {"dev-tty-number", number_of_tty}, {"locked", locked}, {"names", names}, {"ttyname", own_name}, {"directions", directions}, {"peers", peers}, {"listed", listed}, {0},
+      {"no-terminal", no_terminal}, {"dev-tty", dev_tty}, {"dev-tty-number", number_of_tty}, {"locked", locked}, {"names", names}, {"ttyname", own_name}, {"directions", directions}, {"peers", peers}, {"gone", gone}, {"listed", listed}, {0},
   };
   return play(count, args, scenes);
 }

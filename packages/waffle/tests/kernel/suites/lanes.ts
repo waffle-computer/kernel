@@ -2,30 +2,41 @@
 import { EXEC_CASES } from "../cases/exec-cases.ts"
 import { FILE_CASES } from "../cases/file-cases.ts"
 import { PROC_CASES } from "../cases/proc-cases.ts"
+import { STARTER_CASES } from "../cases/starter-cases.ts"
 import { VFORK_CASES } from "../cases/vfork-cases.ts"
 import { CASES } from "../cases/shell-cases.ts"
 import {
   ATTACK_SCRIPT,
   attacks,
   CALL_CASES,
+  HARM_CASES,
   LANE_CASES,
+  RINGER,
 } from "../../../../../lab/threads/lane/cases.ts"
 import type { ScriptCase } from "../../programs/case.ts"
 import { RANG } from "../../programs/lane/cases.ts"
 import { programsOf } from "../hosts/machine.ts"
-import { measureCosts } from "../lane/costs.ts"
+import { costSides, measureCosts } from "../lane/costs.ts"
 import { openFirst } from "../lane/first-open.ts"
+import { checkRealm } from "../lane/realm.ts"
 import { startStrangers } from "../lane/strangers.ts"
 import { endWorkers, KILLED_FROM_OUTSIDE } from "../lane/worker-ends.ts"
 import { cPrograms, findCases } from "../runner/areas.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
-import { planned } from "../runner/plan.ts"
-import { buildSite, Site } from "../runner/sites.ts"
+import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
-import { type Groups, named, runInPage, type Script, withNewLibrary } from "./script-cases.ts"
+import { joins, JOINED } from "../worker/threaded.ts"
+import {
+  type Groups,
+  named,
+  print,
+  runInPage,
+  type Script,
+  withNewLibrary,
+} from "./script-cases.ts"
 
 /** Programs that never fork, so all of them can run behind a lane. */
 const PLAIN =
@@ -33,8 +44,6 @@ const PLAIN =
 const ATTACKS = 20
 /** The folder in `tests/programs` with programs that wait for another process in every way. */
 const AREA = "lane"
-/** Files with the same bytes are one program for the kernel, and `costs` has no lane. */
-const OTHER_BYTES = ["-Wl,-z,stack-size=1114112"]
 /** This part runs only when somebody asks for it. */
 const COSTS = "costs"
 /** The Worker that answers is ended by the page. */
@@ -43,8 +52,15 @@ const ENDS = "ends"
 const FIRST = "first"
 /** Nobody has compiled what a program starts. */
 const STRANGERS = "strangers"
+/** What a browser gives to the Worker of a program. */
+const REALM = "realm"
 /** After each attack the kernel must still work. */
 const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "still here\n"]
+/** The image has no `chmod`, but a copy may run like what it was copied from. */
+const brought = (bytes: Uint8Array): string => `cp /usr/bin/clear x; ${print(bytes)} >x`
+/** What `env` goes on as, and `starts` starts, has threads and comes from outside, so it has no lane. */
+const GOES_ON: Script = [`${brought(joins)}; env ./x; echo $?; rm x`, `${JOINED}\n`]
+const STARTS: Script = [`${brought(joins)}; starts ./x; rm x`, `exit ${JOINED}\n`]
 interface Part {
   /** The programs that run behind a lane. */
   readonly lanes: readonly string[]
@@ -59,8 +75,10 @@ const PARTS: Readonly<Record<string, Part>> = {
       shell: CASES,
       files: FILE_CASES,
       proc: PROC_CASES,
+      "with threads": [GOES_ON],
     },
-    needNewLibrary: { exec: EXEC_CASES, vfork: VFORK_CASES },
+    // In `starter`, `env` has a lane and goes on as a shell that has none, and the other way round.
+    needNewLibrary: { exec: EXEC_CASES, vfork: VFORK_CASES, starter: STARTER_CASES },
   },
   scripts: { lanes: ["jsguest"], groups: { scripts: LANE_CASES } },
   calls: { lanes: ["jsguest", "costs-lane"], groups: { calls: CALL_CASES } },
@@ -68,6 +86,7 @@ const PARTS: Readonly<Record<string, Part>> = {
     lanes: ["jsguest"],
     groups: {
       attacks: attacks(ATTACKS).flatMap((script): Script[] => [[script, ""], ALIVE]),
+      harm: HARM_CASES,
       afterwards: LANE_CASES,
     },
   },
@@ -94,7 +113,7 @@ const RUNG = QUIET.flatMap((command): Script[] => [
   [`${COMPILED}; rings wait ${command}`, RANG.waits],
   [`${COMPILED}; rings read ${command}`, RANG.reads],
 ])
-/** The cases of `AREA`, where every program has a lane, and so has whatever it starts. */
+/** The cases of `AREA`, whose programs all have a lane. */
 async function programsPart(): Promise<Part> {
   const cases = await findCases([`${AREA}/`])
   const withPath = ([script, out, status]: Script): Script => [
@@ -115,6 +134,7 @@ async function programsPart(): Promise<Part> {
       killed: [withPath(KILLED_FROM_OUTSIDE)],
       held: [HELD, HELD_BESIDE, KEPT].map(withPath),
       rung: RUNG.map(withPath),
+      "with threads": [withPath(STARTS)],
     },
   }
 }
@@ -130,24 +150,25 @@ const suite: Suite = {
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: Object.keys(PARTS).concat("programs", FIRST, STRANGERS, ENDS, COSTS),
+  parts: Object.keys(PARTS).concat("programs", FIRST, STRANGERS, REALM, ENDS, COSTS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
-  site: () => Site.New,
-  // For `FIRST` and `STRANGERS`, whose page is asked for files and vouches for programs.
-  build: (folder) => buildSite(Site.Late, planned.site(folder, Site.Late), { isChecked: true }),
+  // These two parts ask the page for files and let it vouch for programs.
+  site: (_kernel, part) => (part === FIRST || part === STRANGERS ? Site.Late : Site.New),
+  compares: (wanted) => (wanted.includes(COSTS) ? costSides(wanted) : []),
   guests: async () =>
-    kernelGuests(...USUAL, "jsguest", "costs", "late").concat(
-      kernelGuests("costs-lane").map((guest) => ({ ...guest, flags: OTHER_BYTES })),
+    kernelGuests(...USUAL, "jsguest", "jsnamed", "costs", "costs-lane", "late").concat(
       cPrograms(await findCases([`${AREA}/`])),
     ),
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
     if (part === STRANGERS) return startStrangers(run)
+    if (part === REALM) return checkRealm(run)
     const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
     if (part === FIRST) return openFirst(run, lanes, programsOf(AREA), await lateCases())
-    if (part === ENDS) return endWorkers(run, lanes, programsOf(AREA), groups[AREA]!)
+    if (part === ENDS)
+      return endWorkers(run, lanes, programsOf(AREA), { scripts: groups[AREA]!, ringer: RINGER })
     const chosen = withNewLibrary(run, groups, needNewLibrary)
     await runInPage(run, named(part, chosen), async () => {
       const page = await KernelPage.open(run)

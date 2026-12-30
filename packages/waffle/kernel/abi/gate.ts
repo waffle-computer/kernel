@@ -1,21 +1,22 @@
+import { guarded } from "./module-shape.ts"
 import { BLOCK } from "./calls.ts"
 
 /** What the plain part of an import answers when the part that may wait has to go on. */
 export const SLOW = -0x10002
 
-const I32 = 0x7f
-const EXTERNREF = 0x6f
-const LOCAL_GET = 0x20
-const LOCAL_TEE = 0x22
-const CALL = 0x10
-const END = 0x0b
-const RETURN = 0x0f
+export const I32 = 0x7f
+export const EXTERNREF = 0x6f
+export const LOCAL_GET = 0x20
+export const LOCAL_TEE = 0x22
+export const CALL = 0x10
+export const END = 0x0b
+export const RETURN = 0x0f
 const PLAIN = 0
 const SUSPENDING = 1
 const KEEP = 2
-type Bytes = readonly number[]
+export type Bytes = readonly number[]
 
-function signed(value: number): number[] {
+export function signed(value: number): number[] {
   const bytes: number[] = []
   for (;;) {
     const byte = value & 0x7f
@@ -25,14 +26,16 @@ function signed(value: number): number[] {
     if (done) return bytes
   }
 }
-function unsigned(value: number): number[] {
+export function unsigned(value: number): number[] {
   const bytes: number[] = []
   for (; value >= 0x80; value >>>= 7) bytes.push((value & 0x7f) | 0x80)
   return bytes.concat(value)
 }
-const section = (id: number, body: Bytes): number[] => [id].concat(unsigned(body.length), body)
-const listed = (items: readonly Bytes[]): number[] => unsigned(items.length).concat(items.flat())
-const typeOf = (params: Bytes, ...results: Bytes): number[] =>
+export const section = (id: number, body: Bytes): number[] =>
+  [id].concat(unsigned(body.length), body)
+export const listed = (items: readonly Bytes[]): number[] =>
+  unsigned(items.length).concat(items.flat())
+export const typeOf = (params: Bytes, ...results: Bytes): number[] =>
   [0x60, params.length].concat(params, results.length, results)
 
 const FUNCTION = 0
@@ -51,18 +54,6 @@ export const newBroken = (): Broken => new WebAssembly.Global({ value: "externre
 /** The tag that every exception of JavaScript has in Wasm. All browsers that can put a program's stack aside have it. */
 export const JS_TAG = (WebAssembly as unknown as { readonly JSTag: WebAssembly.ImportValue }).JSTag
 
-/**
- * What goes wrong inside a call, such as a full stack, is an exception of JavaScript, and a program could catch that and go on
- * although the call is only half done. So it ends here. The function that the program has called notes it in `broken` and
- * traps, which no program can catch, and the host cleans up when the program has left, see `Host.outcome`. The program's own
- * exceptions pass, such as a `longjmp` out of a signal handler. So does a trap. To enter a `try_table` costs nothing: engines
- * look up who catches only when something is thrown.
- *
- * `code` is the function's without its last `end`, and `caught` what becomes of the exception, which is on the stack. The tag is
- * the module's first.
- */
-export const guarded = (code: Bytes, result: number, caught: Bytes): number[] =>
-  [0x02, EXTERNREF, 0x1f, result, 1, 0, 0, 0].concat(code, [END, RETURN, END], caught)
 interface Border {
   /** The first is that of the function that the program calls. */
   readonly types: readonly Bytes[]
@@ -123,21 +114,22 @@ interface Argument {
 }
 /**
  * One letter for each argument of a program's import. JavaScript gets an `I` as a BigInt, of an `n` only the low half, as
- * a number, an `f` as the nearest number, and an `x` not at all.
+ * a number, an `f` as the nearest number, and an `x` not at all. A `d` is a number with a fraction.
  */
 const ARGUMENTS: Readonly<Record<string, Argument>> = {
   i: { type: I32, inner: [I32], change: [] },
+  d: { type: F64, inner: [F64], change: [] },
   I: { type: I64, inner: [I64], change: [] },
   n: { type: I64, inner: [I32], change: [WRAP] },
   f: { type: I64, inner: [F64], change: [TO_F64] },
   x: { type: I64, inner: [], change: [] },
 }
-const typesOf = (signature: string): number[] =>
+export const typesOf = (signature: string): number[] =>
   Array.from(signature, (letter) => ARGUMENTS[letter]!.type)
-const innerOf = (signature: string): number[] =>
+export const innerOf = (signature: string): number[] =>
   Array.from(signature).flatMap((letter) => ARGUMENTS[letter]!.inner)
 /** Push the arguments as the import behind wants them. */
-const argumentsOf = (signature: string): number[] =>
+export const argumentsOf = (signature: string): number[] =>
   Array.from(signature).flatMap((letter, i) =>
     ARGUMENTS[letter]!.inner.length === 0 ? [] : [LOCAL_GET, i].concat(ARGUMENTS[letter]!.change),
   )
@@ -344,6 +336,49 @@ export function follow(
   let module = followers.get(signature)
   if (!module) followers.set(signature, (module = followModule(signature)))
   return enter(module, broken, { p: first, s: second })
+}
+
+const returners = new Map<string, WebAssembly.Module>()
+function returnerModule(signature: string): WebAssembly.Module {
+  const params = typesOf(signature)
+  const result = params.length
+  const [first, wait, back] = [0, 1, 2]
+  const code = [1, 1, I32].concat(
+    params.flatMap((_, i) => [LOCAL_GET, i]),
+    [CALL, first, LOCAL_TEE, result, 0x41],
+    signed(SLOW),
+    [0x47, 0x04, 0x40, LOCAL_GET, result, RETURN, END, CALL, wait, CALL, back, END],
+  )
+  const types = [typeOf(params, I32), typeOf([], EXTERNREF), typeOf([EXTERNREF], I32)]
+  const calls = ["f", "w", "b"].map((name, type) => imported(name, FUNCTION, type))
+  return new WebAssembly.Module(
+    new Uint8Array(
+      [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+        section(1, listed(types)),
+        section(2, listed(calls)),
+        section(3, [1, 0]),
+        section(7, [1, 1, 0x66, 0, calls.length]),
+        section(10, [1].concat(unsigned(code.length), code)),
+      ),
+    ),
+  )
+}
+/**
+ * In front of a wait, for whoever has to put things in order when the program goes on. `first` gets all the arguments and answers
+ * `SLOW` when there is something to wait for. Then the suspending function `wait` answers an object, and `back` gets that before
+ * anything else runs on the program's stack: between the end of a wait and the program, others can run. The result is that of `back`.
+ */
+export function returning<T>(
+  signature: string,
+  first: WebAssembly.ImportValue,
+  wait: WebAssembly.ImportValue,
+  back: (waited: T) => number,
+): WebAssembly.ImportValue {
+  let module = returners.get(signature)
+  if (!module) returners.set(signature, (module = returnerModule(signature)))
+  return new WebAssembly.Instance(module, {
+    g: { f: first, w: wait, b: back as unknown as WebAssembly.ImportValue },
+  }).exports.f as WebAssembly.ImportValue
 }
 
 const FUNCREF = 0x70

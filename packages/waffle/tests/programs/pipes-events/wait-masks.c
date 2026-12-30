@@ -87,15 +87,21 @@ static void ready_first(void) {
   }
 }
 
-/* A wait without any time lets the signal in too. */
+/* Without any time, ppoll lets the signal in too, and epoll_pwait doesn't look for one. */
 static void no_time(void) {
   open_ends();
   handle(SIGUSR1, count, 0);
   const sigset_t mask = set_of(0);
-  block_only(SIGUSR1);
-  raise(SIGUSR1);
-  printf("ppoll: %s", found(wait_with(PPOLL, &mask, 0)));
-  printf(", handled %d, blocked %d\n", runs, is_blocked(SIGUSR1));
+  for (enum way way = 0; way < SIGSUSPEND; way++) {
+    runs = 0;
+    block_only(SIGUSR1);
+    raise(SIGUSR1);
+    printf("%s: %s", names[way], found(wait_with(way, &mask, 0)));
+    printf(", handled %d, it waits %d, blocked %d\n", runs, is_pending(SIGUSR1), is_blocked(SIGUSR1));
+    /* With the least time, both do. */
+    printf("  a moment later: %s", found(wait_with(way, &mask, 1)));
+    printf(", handled %d\n", runs);
+  }
 }
 
 /* Without a mask, both happen: the wait tells what is ready, and the handler has run. */

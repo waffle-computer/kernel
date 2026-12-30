@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <signal.h>
 #include <sys/epoll.h>
+#include <sys/uio.h>
 
 #define CHANGES (IN_CREATE | IN_DELETE | IN_MODIFY | IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_DELETE_SELF | IN_MOVE_SELF)
 static char buffer[1 << 16] __attribute__((aligned(8)));
@@ -76,6 +77,24 @@ static void names_of_one(void) {
   unlink("in/c");
   unlink("out/b");
   heard("without a name, the file", file);
+}
+
+/* A file with two names that was open before anybody watched. What a descriptor does has the name that it was opened by. */
+static void opened_before(void) {
+  mkdir("in", 0755);
+  mkdir("out", 0755);
+  append("in/a", "x");
+  link("in/a", "out/b");
+  int first = sure(open("in/a", O_WRONLY), "open"), second = sure(open("out/b", O_WRONLY), "open");
+  int directory = new_watcher(), other = new_watcher();
+  watch(directory, "in", CHANGES);
+  watch(other, "out", CHANGES);
+  put(first, "1");
+  heard("by the first name, its directory", directory);
+  heard("  the other one", other);
+  put(second, "2");
+  heard("by the second name, the first directory", directory);
+  heard("  the other one", other);
 }
 
 /* A write before a move has the old name, and one after it the new one, also when nobody reads in between. */
@@ -269,6 +288,74 @@ static void refused(void) {
   heard("the watch", fd);
 }
 
+/* A watch may name no change at all, but not nothing, and no bit that nobody knows. */
+static void masks(void) {
+  enum { UNKNOWN = 0x1000 };
+  mkdir("in", 0755);
+  int fd = new_watcher();
+  refuse("only once", inotify_add_watch(fd, "in", IN_ONESHOT));
+  refuse("only of directories", inotify_add_watch(fd, "in", IN_ISDIR));
+  refuse("only that nothing is mounted any more", inotify_add_watch(fd, "in", IN_UNMOUNT));
+  refuse("only a directory", inotify_add_watch(fd, "in", IN_ONLYDIR));
+  refuse("a bit that nobody knows", inotify_add_watch(fd, "in", UNKNOWN));
+  refuse("the same with a change", inotify_add_watch(fd, "in", UNKNOWN | IN_CREATE));
+  refuse("nothing, with no descriptor", inotify_add_watch(77, "in", 0));
+  refuse("add and create, with no descriptor", inotify_add_watch(77, "in", CHANGES | IN_MASK_ADD | IN_MASK_CREATE));
+  append("in/file", "x");
+  unlink("in/file");
+  heard("changes that nobody asked for", fd);
+  rmdir("in");
+  heard("the directory goes", fd);
+}
+
+/* `read` for no bytes says whether there is something to tell. `readv` for nothing asks nobody. */
+static void for_nothing(void) {
+  struct iovec empty[2] = {{buffer, 0}, {buffer, 0}};
+  mkdir("in", 0755);
+  int fd = new_watcher();
+  watch(fd, "in", IN_CREATE);
+  refuse("nothing is there", read(fd, buffer, 0));
+  append("in/file", "x");
+  refuse("something is there", read(fd, buffer, 0));
+  refuse("two empty pieces", readv(fd, empty, 2));
+  heard("it is still there", fd);
+}
+
+/* A file that has lost its name goes on telling the directory where it was, unless a watch is only for files that are there. */
+static void without_name(int is_written) {
+  enum { ALL = CHANGES | IN_CLOSE_WRITE };
+  mkdir("in", 0755);
+  append("in/a", "x");
+  append("in/b", "x");
+  append("new", "x");
+  int all = new_watcher(), there = new_watcher(), itself = new_watcher();
+  int a = sure(open("in/a", O_WRONLY), "open"), b = sure(open("in/b", O_WRONLY), "open");
+  watch(all, "in", ALL);
+  watch(there, "in", ALL | IN_EXCL_UNLINK);
+  watch(itself, "in/a", ALL | IN_EXCL_UNLINK);
+#define ALL_HEARD(when) heard(when, all), heard("  only of files that are there", there), heard("  the file", itself)
+  unlink("in/a");
+  rename("new", "in/b");
+  ALL_HEARD("one goes and another one is replaced");
+  if (is_written) {
+    put(a, "1");
+    put(b, "2");
+    put(a, "3");
+    ALL_HEARD("written");
+    return;
+  }
+  fchmod(a, 0600);
+  ALL_HEARD("changed");
+  ftruncate(b, 0);
+  ALL_HEARD("cut");
+  close(a);
+  close(b);
+  ALL_HEARD("closed");
+#undef ALL_HEARD
+}
+static void still_written(void) { without_name(1); }
+static void still_open(void) { without_name(0); }
+
 /* A change reaches each watch that it is about, once, and no other one. */
 static void who_hears(void) {
   enum { DIRECTORIES = 3 };
@@ -441,6 +528,7 @@ static void moved_tree(void) { whole_tree(); }
 int main(int count_, char **args) {
   static const struct scene scenes[] = {
       {"names-of-one", names_of_one},
+      {"opened-before", opened_before},
       {"name-at-the-time", name_at_the_time},
       {"without-a-name", without_a_name},
       {"two-processes", two_processes},
@@ -457,6 +545,10 @@ int main(int count_, char **args) {
       {"whole-tree", whole_tree},
       {"moved-tree", moved_tree},
       {"refused", refused},
+      {"masks", masks},
+      {"for-nothing", for_nothing},
+      {"still-written", still_written},
+      {"still-open", still_open},
   };
   begin();
   return PLAY(scenes, args[1]);

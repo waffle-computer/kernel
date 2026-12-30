@@ -1,9 +1,17 @@
 /** Which program has a port. */
-import { afterEach, expect, test } from "bun:test"
-import { addedTo } from "../../../kernel/core-install.ts"
+import { setProcessWord } from "../processes.ts"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { ownersOf } from "../../../kernel/preview/owner.ts"
-import { APP_BASE, App, Domain, newAddress, P, SocketType, WaitFor } from "../core.ts"
+import { APP_BASE, App, Socket } from "../../../kernel/tables/rows.ts"
+import { Domain } from "../../../kernel/tables/sockets.ts"
+import { F, P } from "../../../kernel/tables/layout.ts"
+import { SOCKET_BASE } from "../core.ts"
+import { WaitFor } from "../../../kernel/tables/process.ts"
+import { unix } from "../core/socket-steps.ts"
 import { Place, type Process } from "./place.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 3000
 const JOB = 77
@@ -31,15 +39,13 @@ test("each listener belongs to the program that holds it", async () => {
 
 test("a server that forks keeps its port, and a child has it once the server has ended", async () => {
   const place = await open()
-  const shell = place.process()
-  // The rows are not in the order of the family.
-  const child = place.process()
+  const [shell, gone] = [place.process(), place.process()]
   const parent = place.process(shell)
-  const second = place.process(parent)
-  place.worker.setProc(child.slot, P.Parent, parent.slot)
   const server = parent.listen(PORT)
-  child.share(server)
-  second.share(server)
+  // The rows are not in the order of the family.
+  gone.end()
+  const [child, second] = [parent.fork(), parent.fork()]
+  expect(child.slot).toBeLessThan(parent.slot)
   const owner = () => ownersOf(place.page).get(server.listener.number)!
   expect([owner()]).toEqual(programs(parent))
   parent.end()
@@ -81,8 +87,8 @@ test("a row that gets another process during the look never mixes the two", asyn
     if (slot !== old.slot || word !== P.Pid || ++looks !== 2) return value
     old.end()
     expect(place.process().slot).toBe(slot)
-    worker.setProc(slot, P.App, 1)
-    worker.update(() => worker.set(APP_BASE + App.First, JOB))
+    setProcessWord(worker, slot, P.App, 1)
+    worker.words[APP_BASE + App.First] = JOB
     return value
   }
   expect(ownersOf(page).get(listener.number)).toEqual(before)
@@ -95,8 +101,8 @@ test("a program says which command it belongs to", async () => {
   const { listener } = program.listen(PORT)
   const { worker } = place
   const app = 5
-  worker.setProc(program.slot, P.App, app + 1)
-  worker.update(() => worker.set(APP_BASE + app * App.WORDS + App.First, JOB))
+  setProcessWord(worker, program.slot, P.App, app + 1)
+  worker.words[APP_BASE + app * App.WORDS + App.First] = JOB
   const owner = ownersOf(place.page).get(listener.number)
   expect(owner).toEqual({ kind: "process", pid: program.pid, job: JOB })
 })
@@ -105,10 +111,12 @@ test("a socket with a name in a folder has no port, whatever the number of its f
   const place = await open()
   const [other, program] = [place.process(), place.process()]
   const { listener } = program.listen(PORT)
-  const { sockets } = addedTo(place.worker)
-  const fd = sockets.open(other.slot, Domain.UNIX, SocketType.STREAM, true, true)
-  const address = { ...newAddress(), domain: Domain.UNIX, inode: listener.number }
-  expect(sockets.bind(place.worker.file(other.slot, fd), address)).toBe(0)
+  const { sockets } = other
+  const fd = sockets.open(Domain.UNIX)
+  expect(sockets.bind(fd, unix("/socket"))).toBe(0)
+  const { worker } = place
+  const file = worker.fileWord(worker.file(other.slot, fd), F.Target)
+  worker.words[SOCKET_BASE + file * Socket.WORDS + Socket.Inode] = listener.number
   expect(Array.from(ownersOf(place.page).values())).toEqual(programs(program))
 })
 

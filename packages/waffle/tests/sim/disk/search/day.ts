@@ -1,11 +1,7 @@
-import {
-  DiskHold,
-  Head,
-  type PageLoader,
-  type SharedStore,
-  StoreErrno as Errno,
-  type StoreSizes,
-} from "../../../kernel/core.ts"
+import { Head, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
+import type { PageLoader, SharedStore } from "../../../kernel/core.ts"
+import { Errno } from "../../../../kernel/tables/files.ts"
+import { isLetGo } from "../../../../store/disk/disk-hold.ts"
 import { type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
 import { FixedCheck } from "./checks.ts"
 import { DISK, type Mounted, mounted } from "./mounted.ts"
@@ -46,10 +42,9 @@ function run(clock: Clock, file: OpenFile, tab: Mounted, programs: Programs): Pr
   const { w, at } = tab.store
   let goesOnAt = clock.ms
   let isAsleep = false
-  const isLetGo = (): boolean => Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO
   // While the disk Worker is at work, or has to give its file away, others wait for it. Here such a call ends instead.
   const ask = (work: () => number): number =>
-    isAsleep && !file.isLost && !isLetGo() ? work() : -Errno.AGAIN
+    isAsleep && !file.isLost && !isLetGo(w) ? work() : -Errno.AGAIN
   const { load, names, room } = tab.disk.loader as Required<PageLoader>
   tab.store.onSync = () => ask(() => tab.disk.commit())
   tab.store.loader = {

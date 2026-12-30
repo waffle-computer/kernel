@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { Phase, readMessage, Say } from "../../../../../kernel/page/api/tabs/messages.ts"
 
 const MINE = 4
-const HERE = { kind: Say.Here, rev: MINE, leaderId: "a", phase: Phase.Ready }
+const HERE = { kind: Say.Here, rev: MINE, leaderId: "a", life: "page-1", phase: Phase.Ready }
 const SHOW = { kind: Say.Show, rev: MINE, leaderId: "a", viewer: "b-1" }
 
 test("a question and an answer of the same version", () => {
@@ -26,6 +26,9 @@ test.each([
   ["another kind", { kind: "ending", rev: MINE, leaderId: "a" }],
   ["a leader without a name", { ...HERE, leaderId: undefined }],
   ["a leader with an empty name", { ...HERE, leaderId: "" }],
+  ["a leader that does not name its runtime", { ...HERE, life: undefined }],
+  ["a leader whose runtime has an empty name", { ...HERE, life: "" }],
+  ["one of another version that does not name its runtime", { ...HERE, rev: 2, life: undefined }],
   ["another phase", { ...HERE, phase: "ending" }],
   ["no phase", { ...HERE, phase: undefined }],
   ["a view of another version", { ...SHOW, rev: 3 }],
@@ -36,7 +39,12 @@ test.each([
 })
 test("of another version it understands only who leads", () => {
   const other = { ...HERE, rev: 2, phase: "ending", published: { count: 1, state: 1 } }
-  expect(readMessage(other, MINE)).toEqual({ kind: Say.Here, rev: 2, leaderId: "a" })
+  expect(readMessage(other, MINE)).toEqual({
+    kind: Say.Here,
+    rev: 2,
+    leaderId: "a",
+    life: "page-1",
+  })
 })
 test("a state without a number is none", () => {
   expect(readMessage({ ...HERE, published: { state: 1 } }, MINE)).toEqual({

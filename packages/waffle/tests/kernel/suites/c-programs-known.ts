@@ -1,4 +1,5 @@
 /** Why some of the C programs fail. The list only gets shorter: a run fails when one of these passes. */
+import { isInRust } from "../core/files.ts"
 import { Engine, Kernel } from "../runner/names.ts"
 import type { Plan } from "../runner/plan.ts"
 
@@ -47,21 +48,26 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
     "linux/libc-linux-events": MEMFD,
     "linux/libc-memfd-seals": MEMFD,
     "linux/libc-mmap-shared": "shared memory of files is not there yet",
-    "linux/libc-opath-parity": "`ioctl` on a path-only descriptor says ENOTTY instead of EBADF",
-    "linux/libc-pipe-fstat": "a FIFO as the input ends before its bytes came",
-    "linux/libc-proc-threads": "threads have no names of their own in `/proc`",
-    "linux/libc-process": "a descriptor of `F_DUPFD_CLOEXEC` stays open after `exec`",
-    "linux/libc-pty-parity": "`ttyname` finds no name",
-    "linux/libc-resource-limits": "a limit for a negative process has another error",
+    "linux/libc-process":
+      "it hands on every descriptor by its number, and wants those left out that close with `exec`",
+    "linux/libc-resource-limits":
+      "at the limit, `F_DUPFD` from 0 and the file of a new program say EMFILE",
     "linux/libc-signals-parity": "`sigqueue` is not there yet",
     "linux/libc-socket-poll": "the test calls an import that only today's kernel has",
-    "linux/libc-statfs-parity": "`statfs` knows no `/proc` and no `/dev/pts`",
+    "linux/libc-statfs-parity": "`statfs` knows no `/dev/pts`",
     "linux/pipe-short-reads":
       "the test wants 64 KiB of a pipe for each process, as today's kernel has them",
     "linux/s3-timers-sleep": "timers of processes are not there yet",
-    "linux/thread-kill-signals": "a signal from `pthread_kill` does not say so",
-    "linux/tty-edge-events": "a terminal is ready where Linux waits for another event",
+    "linux/tty-edge-events": "the other side of a terminal hears of new settings too",
   },
+}
+/** What only the core in TypeScript fails. */
+const IN_TYPESCRIPT: Reasons = {
+  "linux/libc-opath-parity": "`ioctl` on a path-only descriptor says ENOTTY instead of EBADF",
+  "linux/libc-pipe-fstat": "a FIFO as the input ends before its bytes came",
+  "linux/libc-proc-threads": "threads have no names of their own in `/proc`",
+  "linux/libc-pty-parity": "`ttyname` finds no name",
+  "linux/thread-kill-signals": "a signal from `pthread_kill` does not say so",
 }
 /** In Bun the files are only in memory, and there is less of it. */
 const IN_BUN: Reasons = {
@@ -70,5 +76,7 @@ const IN_BUN: Reasons = {
 
 export function knownFor({ engine, kernel }: Plan, name: string): string | undefined {
   const known = KNOWN[kernel][name]
-  return known ?? (engine === Engine.Bun && kernel === Kernel.New ? IN_BUN[name] : undefined)
+  if (known !== undefined || kernel === Kernel.Today) return known
+  const inTypeScript = isInRust() ? undefined : IN_TYPESCRIPT[name]
+  return inTypeScript ?? (engine === Engine.Bun ? IN_BUN[name] : undefined)
 }

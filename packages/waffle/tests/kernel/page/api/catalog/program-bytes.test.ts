@@ -1,12 +1,13 @@
 /** Where the bytes of an installed program come from when it forks, and its copies for that have to be made. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import {
   CONTINUATION_PROFILE,
   type PreparedReceipt,
 } from "../../../../../core/wasi/prepared-receipt.ts"
-import { SOURCE_WORDS } from "../../../core.ts"
+import { SOURCE_WORDS } from "../../../../../kernel/tables/files.ts"
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
+import { chooseForFile } from "../../../scene.ts"
 import {
   endWorlds,
   receiptFor,
@@ -17,6 +18,8 @@ import {
   wasmOf,
   World,
 } from "./world.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endWorlds)
 
@@ -29,14 +32,15 @@ const receiptOfTool = async (): Promise<PreparedReceipt> => ({
   fork: CONTINUATION_PROFILE,
 })
 /** The tool has begun, a Worker has told of it, and the page can be asked for its bytes. */
-async function started() {
+async function started(more: { readonly adapter?: string } = {}) {
   const world = new World(toolBehaviours(tell))
+  if (more.adapter) world.runtime.registerAdapter(more.adapter, "https://site.example/tool.js")
   const { runtime, image, programBytes } = world
   const server = { answer: async () => RIGHT, loads: 0 }
   const prepared = await receiptOfTool()
   const [path, ...aliases] = TOOL_PATHS
   const source = async (): Promise<Uint8Array> => (server.loads++, server.answer())
-  const pkg = { name: "tool", programs: [{ path, aliases, source, prepared }] }
+  const pkg = { name: "tool", programs: [{ path, aliases, source, prepared, ...more }] }
   const installed = await installPrograms(runtime, [pkg])
   await world.exit(path)
   const number = image.vouched.add(await sourceOf(RIGHT), SIZE)
@@ -55,6 +59,14 @@ test("they come from any of its files that still has them, and nobody asks the p
   await world.replace(TOOL_PATHS[0], "something else")
   expect(await get()).toEqual(RIGHT)
   expect(server.loads).toBe(1)
+})
+test("the same for a program with an adapter, whose files await something else than its hash", async () => {
+  const { server, removeAll, get } = await started({ adapter: "tool" })
+  expect(await get()).toEqual(RIGHT)
+  expect(server.loads).toBe(1)
+  await removeAll()
+  expect(await get()).toEqual(RIGHT)
+  expect(server.loads).toBe(2)
 })
 test("they come from the package when its files are gone or changed, and those stay as they are", async () => {
   const { world, server, removeAll, get } = await started()
@@ -105,9 +117,10 @@ test("a package that goes while its program loads is asked for nothing afterward
   // The moment that matters lies somewhere between the answer of the package and the end of the load.
   for (let turns = 0; turns < 20; turns++) {
     const world = new World(toolBehaviours(tell))
-    const { runtime, files, image, programBytes } = world
+    const { runtime, image, programBytes } = world
     await runtime.programs.ready
     // An earlier page has left its files in the saved volume, so they stay.
+    const files = world.placeFiles()
     for (const each of TOOL_PATHS)
       await files.patient(() => {
         files.actFor(0, 0)

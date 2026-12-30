@@ -1,0 +1,871 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+spawn a child that is as its parent
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, blocked INT TERM, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.kernel.dispose`
+
+spawn a child from a part that no signal cuts short
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.kernel.critical`
+
+spawn a child without some handlers
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, blocked INT TERM, caught CHLD, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught CHLD, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.kernel.dispose`
+
+spawn a child that hears of its own children
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, blocked INT TERM, caught INT, ignored PIPE, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught INT, ignored PIPE, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.kernel.dispose`
+
+spawn a child with another mask
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, blocked PIPE, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked PIPE, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.kernel.dispose`
+
+spawn a child that holds nothing back
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.kernel.dispose`
+
+spawn a child with a session
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 6, worker 2, umask 022, thread 1, session 6, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: a start without a program
+
+spawn a child with a session, without the terminal of its parent
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 6, worker 2, umask 022, thread 1, session 6, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: word Terminal of a process
+
+spawn a child that has the name of its parent
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, runs ["next","/bin/next","\u0000\u0000\u0000"], works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, runs ["next","/bin/next","\u0000\u0000\u0000"], works in /open
+  no Linux has checked this: `world.programs`
+
+spawn a child with a group
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 6, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: a start without a program
+
+spawn a child in the group of another one
+  answers 5 with number 7
+  the system: next pid 7 → 8
+  process 7 is new: state runs, pid 7, group 6, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 7 → 8; process 7 is new: state runs, pid 7, group 6, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: a start without a program
+
+spawn a child of a thread
+  answers 5 with number 7
+  the system: next pid 7 → 8
+  process 7 is new: state runs, pid 7, group 7, worker 2, blocked TERM, umask 022, thread 1, last thread 2, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 7 → 8; process 7 is new: state runs, pid 7, group 7, worker 1, blocked TERM, umask 022, thread 1, last thread 2, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.jobs`
+
+spawn a child when all numbers have rows
+  answers -6
+  no Linux has checked this: more processes than the sandbox has
+
+make a pipe
+  pipe2 → 0, [0 1]
+  root fd 0 is new: pipe 0, for reading
+  root fd 1 is new: pipe 0, for writing
+  pipe 0 is new: readers 1, writers 1, holds nothing, room 4096
+
+make a pipe that closes at exec
+  pipe2 → 0, [1 2]
+  root fd 1 is new: pipe 0, for reading, closes at exec
+  root fd 2 is new: pipe 0, for writing, closes at exec
+  pipe 0 is new: readers 1, writers 1, holds nothing, room 4096
+
+write a little
+  fd_write → 0, 101
+  pipe 0: holds nothing → 101 bytes #7f532caf
+
+write several pieces
+  fd_write → 0, 3101
+  pipe 0: holds nothing → 3101 bytes #61a1c573
+
+write more than the small ring holds
+  fd_write → 0, 3000
+  the system: blocks none → 1
+  pipe 0: holds 3000 bytes #c907c045 → 6000 bytes #5c8b8dc5, room 4096 → 65536
+
+write much
+  fd_write → 0, 5000
+  the system: blocks none → 1
+  pipe 0: holds nothing → 5000 bytes #bd81d685, room 4096 → 65536
+
+write into a full pipe
+  fd_write → waits
+  pipe 0: a writer needs none → 100, waits to write none → root
+
+write into a full pipe without waiting
+  fd_write → 0, 536
+  pipe 0: holds 65000 bytes #448840fd → 65536 bytes #fe8a42e5
+  otherwise on Linux: a pipe is full there when all of its pages are in use
+    here:  fd_write → 0, 536
+    Linux: fd_write → EAGAIN
+
+write what nobody reads
+  fd_write → EPIPE
+
+write what somebody waits for
+  fd_write → 0, 100
+  wakes child 1 and Worker 2
+  pipe 0: holds nothing → 100 bytes #a4de8911, waits to read child 1 → none
+
+read a part
+  fd_read → 0, 100, 100 bytes #a4de8911
+  pipe 0: holds 3000 bytes #c907c045 → 2900 bytes #f66ce6e9
+
+read everything into several pieces
+  fd_read → 0, 3000, 3000 bytes #c907c045
+  pipe 0: holds 3000 bytes #c907c045 → nothing
+
+read over the end of the ring
+  fd_read → 0, 4000, 4000 bytes #a8870875
+  pipe 0: holds 4000 bytes #a8870875 → nothing
+
+read what is not there yet
+  fd_read → waits
+  pipe 0: waits to read none → root
+
+read at the end
+  fd_read → 0, 0, nothing
+
+block a signal
+  signal_mask → 0, 0
+  root: blocked none → INT
+
+block another signal
+  signal_mask → 0, 2
+  root: blocked INT → INT TERM
+
+let one signal in and block another
+  signal_mask → 0, 2
+  root: blocked INT → TERM
+
+change the mask in no way that there is
+  signal_mask → EINVAL
+
+uncover a signal that is handled
+  signal_mask → 0, 2
+  root: blocked INT → none
+
+uncover a signal that is ignored
+  signal_mask → 0, 2
+  root: blocked INT → none, shared INT → none
+
+uncover a signal that is deadly
+  signal_mask → left, 2
+  root: state runs → is killed by INT, blocked INT → none, shared INT → none
+
+send a signal
+  kill → 0
+  wakes child 1 and Worker 2
+  child 1: state runs → is killed by TERM
+
+ask whether a child is there
+  kill → 0
+
+send a signal that there is not
+  kill → EINVAL
+  otherwise on Linux: there are signals from 32 on too
+    here:  kill → EINVAL
+    Linux: kill → 0
+    Linux: child 1: state runs → over with signal 32
+
+send a signal below 0
+  kill → EINVAL
+
+send a signal to nobody
+  kill → ESRCH
+
+send a signal to a number below 0
+  kill → ESRCH
+
+send a signal to number 1, which is not there
+  kill → EPERM
+  otherwise on Linux: there always is a number 1
+    here:  kill → EPERM
+    Linux: kill → 0
+
+ask for number 1, which is not there
+  kill → 0
+
+send oneself a signal
+  kill → left
+  wakes root
+  root: state runs → is killed by TERM
+
+send oneself a signal that is held back
+  kill → 0
+  wakes root
+  root: shared none → TERM
+
+send a signal that is handled
+  kill → 0
+  wakes child 1 and Worker 2
+  child 1: shared none → TERM
+
+send a signal that is ignored
+  kill → 0
+
+send SIGCHLD
+  kill → 0
+  wakes child 1 and Worker 2
+  child 1: shared none → CHLD, last child none → 2 has sent the signal
+
+send a signal to one that has ended
+  kill → 0
+
+stop a child
+  kill → 0
+  wakes root and child 1 and Worker 2
+  root: last child none → 6 was stopped by STOP
+  child 1: stopped none → STOP, news none → stopped, news signal none → STOP, stops none → 1
+  the system: stopped none → 1
+
+stop a child that runs
+  kill → 0
+  wakes child 1 and Worker 2
+  child 1: stopped none → STOP, news none → stopping, stops none → 1
+  the system: stopped none → 1
+  no Linux has checked this: `world.programs`
+
+let a child go on
+  kill → 0
+  wakes root and child 1 and Worker 2
+  root: last child 6 was stopped by STOP → 6 goes on
+  child 1: stopped STOP → none, news stopped → continued, news signal STOP → CONT
+  the system: stopped 1 → none
+
+end a child that is stopped
+  kill → 0
+  wakes child 1 and Worker 2
+  child 1: state runs → is killed by KILL
+
+send a signal to a program with threads
+  kill → 0
+  wakes child 1 and child 1's thread and Worker 2
+  child 1: state runs → is killed by TERM, threads 2 → 1, its threads 3 and 2 → 2, exit none → signal TERM
+  thread 2 of child 1: state runs → is killed by TERM
+  thread 3 of child 1 is gone
+  the system: queued 1 → none
+  no Linux has checked this: `world.jobs`
+
+end a program whose last thread has not begun
+  kill → 0
+  wakes root and child 1 and child 1's thread (gone)
+  root: last child none → 6 with signal TERM
+  child 1: state runs → over with signal TERM, threads 1 → none, no longer first left, works in /open → none, its threads 2 → none, exit none → signal TERM
+  thread 2 of child 1 is gone
+  child 1 fd 0 is gone
+  the system: queued 1 → none
+  no Linux has checked this: `world.jobs`
+
+end a program whose last thread has not begun, with a file of /proc
+  kill → 0
+  wakes root and child 1 and child 1's thread (gone)
+  root: last child none → 6 with signal TERM
+  child 1: state runs → over with signal TERM, threads 1 → none, no longer first left, works in /open → none, its threads 2 → none, exit none → signal TERM
+  thread 2 of child 1 is gone
+  child 1 fd 0 is gone
+  the system: queued 1 → none
+  no Linux has checked this: `world.root.mkdir`
+
+stop a program before its next one
+  kill → 0
+  child 1: shared none → STOP
+  no Linux has checked this: `world.jobs`
+
+end a program before its next one
+  kill → 0
+  wakes child 1 and Worker 2
+  child 1: exit status 0 → signal TERM, after exec → none
+  no Linux has checked this: `world.jobs`
+
+send a signal to somebody else's program
+  kill → EPERM
+
+send a signal to one's own
+  kill → 0
+  wakes owner
+  owner: state runs → is killed by TERM
+
+let one of the same session go on
+  kill → 0
+
+end one of the same session
+  kill → EPERM
+
+send everybody a signal without a number 1
+  kill → ENOSYS
+  otherwise on Linux: Waffle has this call only in a system with a number 1
+    here:  kill → ENOSYS
+    Linux: kill → 0
+    Linux: owner: state runs → over with signal TERM
+    Linux: group: state runs → over with signal TERM
+    Linux: stranger: state runs → over with signal TERM
+
+send everybody a signal
+  kill → 0
+  wakes owner and group
+  owner: state runs → is killed by TERM
+  group: state runs → is killed by TERM
+  may stop with: owner: state runs → is killed by TERM
+  no Linux has checked this: `world.programs`
+
+send everybody that one may a signal
+  kill → 0
+  wakes owner and child 2 and Worker 2
+  owner: state runs → is killed by TERM
+  child 2: state runs → is killed by TERM
+  may stop with: owner: state runs → is killed by TERM
+  no Linux has checked this: `world.programs`
+
+send a group a signal
+  kill_group → 0
+  wakes child 1 and child 2 and child 3 and Worker 2
+  child 1: state runs → is killed by TERM
+  child 2: state runs → is killed by TERM
+  child 3: state runs → is killed by TERM
+
+stop a group
+  kill_group → 0
+  wakes root and child 1 and child 2 and child 3 and Worker 2
+  root: last child none → 8 was stopped by STOP
+  child 1: stopped none → STOP, news none → stopped, news signal none → STOP, stops none → 1
+  child 2: stopped none → STOP, news none → stopped, news signal none → STOP, stops none → 1
+  child 3: stopped none → STOP, news none → stopped, news signal none → STOP, stops none → 1
+  the system: stopped none → 3
+
+ask whether a group is there
+  kill_group → 0
+
+send a group a signal that there is not
+  kill_group → EINVAL
+  otherwise on Linux: there are signals from 32 on too
+    here:  kill_group → EINVAL
+    Linux: kill_group → 0
+    Linux: child 1: state runs → over with signal 32
+    Linux: child 2: state runs → over with signal 32
+    Linux: child 3: state runs → over with signal 32
+
+send the own group a signal
+  kill_group → left
+  wakes root
+  root: state runs → is killed by TERM
+
+send a signal to a group without members
+  kill_group → ESRCH
+
+send a group a signal, and one may only some
+  kill_group → left
+  wakes child 1 and child 2 and Worker 2
+  child 1: state runs → is killed by TERM
+  child 2: state runs → is killed by TERM
+
+send a group a signal, and one may none
+  kill_group → EPERM
+
+ask for a process
+  probe_process → 0
+
+ask for nobody
+  probe_process → ESRCH
+
+handle a signal
+  signal → 0
+  signal → 2
+  signal → 0 (2 times)
+  answers 0: 2,0,0
+  root: caught none → INT
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+ignore a signal
+  signal → 0
+  signal → 1
+  signal → 0 (2 times)
+  answers 0: 1,0,0
+  root: ignored none → INT
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+handle a signal no more
+  signal → 0 (4 times)
+  answers 0: 0,0,0
+  root: caught INT → none
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+ignore a signal that was handled
+  signal → 0
+  signal → 1
+  signal → 0 (2 times)
+  answers 0: 1,0,0
+  root: caught INT → none, ignored none → INT
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+handle the end of a thread
+  signal → 0 (3 times)
+  signal → 2
+  answers 0: 0,0,2
+  root: caught none → CANCEL
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+handle SIGCHLD, but not when a child stops
+  signal → 0 (2 times)
+  signal → 2
+  signal → 0
+  answers 0: 0,2,0
+  root: caught none → CHLD, now no child stop
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+leave no ended children
+  signal → 0 (4 times)
+  answers 0: 0,0,0
+  root: now no child wait
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+handle SIGKILL
+  signal → EINVAL
+  signal → 0 (3 times)
+  answers -28: 0,0,0
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+handle a signal of real time
+  signal → 0
+
+do something with a signal that there is not
+  signal → EINVAL
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+take the handler from a signal that waits
+  signal → 0 (4 times)
+  answers 0: 0,0,0
+  root: caught INT → none
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+raise a signal
+  signal → left
+  wakes root
+  root: state runs → is killed by TERM
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+raise a signal that is held back
+  signal → 0
+  wakes root
+  root: pending none → TERM
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+raise a signal that is ignored
+  signal → 0
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+raise a stop
+  signal → 0
+  wakes root
+  root: stopped none → STOP, news none → stopped, news signal none → STOP, stops none → 1
+  the system: stopped none → 1
+  no Linux has checked this: a mode of `signal` that only Waffle has
+
+raise a signal in a thread
+  signal → 0
+  wakes root
+  root: pending none → TERM
+  no Linux has checked this: `world.jobs`
+
+the numbers of threads
+  thread_id → 2
+  thread_id_of → 2
+  thread_id_of → 6
+  thread_id_of → 7
+  thread_id_of → ESRCH
+  answers 2,2,6,7,-71
+  no Linux has checked this: `world.jobs`
+
+the number of a thread below 1
+  thread_id_of → EINVAL
+  no Linux has checked this: `thread_id_of`
+
+send a thread a signal
+  thread_kill → left
+  wakes root and root's thread
+  root: state runs → is killed by TERM, exit none → signal TERM
+  thread 2 of root: state runs → is killed by TERM
+  no Linux has checked this: `world.jobs`
+
+send a thread a signal that all hold back
+  thread_kill → 0
+  wakes root's thread
+  thread 2 of root: pending none → TERM
+  no Linux has checked this: `world.jobs`
+
+ask whether a thread is there
+  thread_kill → 0
+  thread_kill → ESRCH
+  answers 0,-71
+  no Linux has checked this: `world.jobs`
+
+send a thread a signal that there is not
+  thread_kill → EINVAL
+  no Linux has checked this: `world.jobs`
+
+the last call of a thread
+  thread_exit → 0
+  thread_id → 2
+  thread_id_of → 2
+  thread_id_of → ESRCH (3 times)
+  answers 0: 2,2,-71,-71,-71
+  root: its threads 2 → 0
+  thread 2 of root is gone
+  thread 0 of root is new: state runs, pid 6, group 6, worker 1, blocked all but none, umask 022, session 6, began then
+  no Linux has checked this: `world.jobs`
+
+the last call of a thread that has to end
+  thread_exit → left
+  no Linux has checked this: `world.programs`
+
+the last call of a thread, made by the first
+  thread_exit → -71
+  no Linux has checked this: `thread_exit`
+
+wait for a word
+  __waffle_wait32 → waits
+  root: futex none → waiting, futex at none → 64, waiters none → 1, turns none → 1, waits since turn none → 1
+  no Linux has checked this: threads
+
+wait for a word for no time
+  __waffle_wait32 → 2
+  root: futex at none → 64, turns none → 1
+  no Linux has checked this: threads
+
+wait for a word where there is none
+  __waffle_wait32 → -1 (2 times)
+  answers -1,-1
+  no Linux has checked this: threads
+
+wake nobody
+  answers 0
+  no Linux has checked this: threads
+
+wake none of several
+  answers 0
+  no Linux has checked this: threads
+
+wake the one that has waited longest
+  answers 1
+  wakes root's thread
+  root: waiters 3 → 2
+  thread 4 of root: futex waiting → woken, waits since turn 1 → none
+  no Linux has checked this: threads
+
+wake all
+  answers 3
+  wakes root's thread and root's thread and root's thread
+  root: waiters 3 → none
+  thread 2 of root: futex waiting → woken, waits since turn 3 → none
+  thread 3 of root: futex waiting → woken, waits since turn 2 → none
+  thread 4 of root: futex waiting → woken, waits since turn 1 → none
+  no Linux has checked this: threads
+
+wake those who wait for another word
+  answers 0
+  no Linux has checked this: threads
+
+wake somebody in another process
+  answers 0
+  no Linux has checked this: threads
+
+the own number
+  getpid → 2
+  process_id → 2
+  answers 2,2
+
+the number of the parent
+  parent_process_id → 2
+
+the number of a parent that has ended
+  parent_process_id → 1
+
+the number of the parent of number 1
+  parent_process_id → 0
+  no Linux has checked this: `world.programs`
+
+the own group and session
+  getpgid → 2
+  getsid → 2
+  answers 2,2
+
+the group and session of a child
+  getpgid → 6
+  getsid → 2
+  answers 6,2
+
+the group and session of nobody
+  getpgid → ESRCH
+  getsid → ESRCH
+  answers -71,-71
+
+a session of its own
+  setsid → 6
+  child 1: group 2 → 6, session 2 → 6
+
+a session of its own, which it has
+  setsid → EPERM
+
+a session while others are in the group
+  setsid → EPERM
+
+a group of its own
+  setpgid → 0
+  child 1: group 2 → 6
+
+a child in a group of its own
+  setpgid → 0
+  child 1: group 2 → 6
+
+a child in the group of another
+  setpgid → 0
+  child 4: group 2 → 6
+
+a child in a group that is not there
+  setpgid → EPERM
+
+a child in a group of another session
+  setpgid → EPERM
+
+a child of another session
+  setpgid → EPERM
+
+a child that runs a program of its own
+  setpgid → EACCES
+  no Linux has checked this: word Executed of a process
+
+the leader of a session in another group
+  setpgid → EPERM
+
+somebody else in a group
+  setpgid → ESRCH
+
+nobody in a group
+  setpgid → ESRCH
+
+a group below 0
+  setpgid → EINVAL
+
+fork
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+
+fork in a process that has begun a program
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.programs`
+
+fork with open files
+  answers 4 with number 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  process 6 fd 0 is new: same as root fd 0
+  process 6 fd 1 is new: same as root fd 1
+  process 6 fd 2 is new: same as root fd 2
+  process 6 fd 3 is new: same as root fd 3
+  process 6 fd 20 is new: same as root fd 0
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open; process 6 fd 0 is new: same as root fd 0; process 6 fd 1 is new: same as root fd 1; process 6 fd 2 is new: same as root fd 2; process 6 fd 3 is new: same as root fd 3; process 6 fd 20 is new: same as root fd 0
+
+fork into a row that was used
+  answers 4 with number 7
+  the system: next pid 7 → 8
+  process 7 is new: state runs, pid 7, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 7 → 8; process 7 is new: state runs, pid 7, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+
+fork with the last number
+  answers 4 with number 32767
+  the system: next pid 32767 → 32768
+  process 32767 is new: state runs, pid 32767, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  may stop with: the system: next pid 32767 → 32768; process 32767 is new: state runs, pid 32767, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
+  no Linux has checked this: `world.words`
+
+fork when all numbers have rows
+  answers -6
+  no Linux has checked this: more processes than the sandbox has
+
+fork of one that has to end
+  answers -6
+  no Linux has checked this: a call of a program that is over
+
+wait for one that has ended
+  waitid → 0, [6 1 5 0 17] (20 of 32 bytes)
+  child 1 is gone
+
+wait for one of two by its number
+  waitid → 0, [7 1 5 0 17] (20 of 32 bytes)
+  child 2 is gone
+
+wait, and let it be
+  waitid → 0, [6 1 5 0 17] (20 of 32 bytes)
+
+wait for one that has stopped
+  waitid → 0, [6 5 19 0 17] (20 of 32 bytes)
+  child 1: news stopped → none
+
+wait for one that still runs after its second stop
+  waitid → 0, [0 0 0 0 0] (20 of 32 bytes)
+  no Linux has checked this: `world.programs`
+
+wait for one that goes on
+  waitid → 0, [0 0 0 0 0] (20 of 32 bytes)
+
+wait until one ends
+  waitid → waits
+
+wait without children
+  waitid → ECHILD
+
+exit
+  wakes root and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  no Linux has checked this: a Worker that ends
+
+exit with open files
+  wakes root and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  the caller fd 0 is gone
+  the caller fd 1 is gone
+  the caller fd 2 is gone
+  the caller fd 9 is gone
+  the system: last change none → now
+  with a disk:
+    + to save: what has no name itself, cut at page 0, and pages 0 → itself, pages that no file has any more none → 1
+  no Linux has checked this: a Worker that ends
+
+exit with pipes
+  wakes root and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  child 1: parent the caller → root
+  the caller fd 1 is gone
+  the caller fd 2 is gone
+  child 1 fd 1: same as the caller fd 1 → none, pipe none → 0, for none → writing
+  child 1 fd 2: same as the caller fd 2 → none, pipe none → 1, for none → reading
+  no Linux has checked this: a Worker that ends
+
+exit with both ends of a pipe
+  wakes root and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  the caller fd 0 is gone
+  the caller fd 1 is gone
+  pipe 0 is gone
+  no Linux has checked this: a Worker that ends
+
+exit with children
+  wakes root and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  child 1: parent the caller → root
+  child 2: parent the caller → root
+  child 3: parent the caller → root
+  no Linux has checked this: a Worker that ends
+
+exit of the last that holds a group
+  wakes root and the caller and child 1 and child 2 and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, last child 8 was stopped by STOP → 8 goes on, exit none → status 5
+  child 1: state runs → is killed by HUP, parent the caller → root
+  child 2: state runs → is killed by HUP, stopped STOP → none, news stopped → continued, news signal STOP → CONT, parent the caller → root
+  the system: stopped 1 → none
+  no Linux has checked this: a Worker that ends
+
+exit that ends a stopped one with an unlinked file
+  wakes root and the caller and child 1 and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, last child 7 was stopped by STOP → 7 goes on, exit none → status 5
+  child 1: state runs → is killed by HUP, stopped STOP → none, news stopped → continued, news signal STOP → CONT, parent the caller → root
+  the system: stopped 1 → none
+  no Linux has checked this: a Worker that ends
+
+exit whose parent does not ask
+  wakes root and Worker 2
+  root: last child none → 6 with status 5
+  the caller is gone
+  no Linux has checked this: a Worker that ends
+
+exit whose parent is told
+  wakes root and Worker 2
+  root: shared none → CHLD, last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  no Linux has checked this: a Worker that ends
+
+exit whose parent waits
+  wakes root and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  no Linux has checked this: a Worker that ends
+
+exit whose parent goes on with another program
+  wakes root and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  no Linux has checked this: a Worker that ends
+
+exit whose parent goes on with a program that is told later
+  wakes root and Worker 2
+  root: shared none → CHLD, last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, exit none → status 5
+  no Linux has checked this: a Worker that ends
+
+exit that ends a stopped one before its next program
+  wakes root and the caller and child 1 and Worker 2
+  root: last child none → 6 with status 5
+  the caller: state runs → over with status 5, worker 1 → -1, works in /open → none, last child 7 was stopped by STOP → 7 goes on, exit none → status 5
+  child 1: exit status 0 → signal HUP, after exec → none, stopped STOP → none, news stopped → continued, news signal STOP → CONT, parent the caller → root
+  the system: stopped 1 → none
+  no Linux has checked this: a Worker that ends
+
+exit with threads
+  wakes the caller and the caller's thread
+  the caller: state runs → has to leave, worker 1 → -1, threads 2 → 1, its threads 3 and 2 → 2, exit none → status 5, now first left
+  thread 2 of the caller: state runs → has to leave
+  thread 3 of the caller is gone
+  the system: queued 1 → none
+  no Linux has checked this: a Worker that ends
+
+end of the thread that a stop waits for
+  wakes root and Worker 2
+  root: last child none → 6 was stopped by STOP
+  the caller: worker 1 → -1, thread 1 → none, active 1 → none, news stopping → stopped, blocked none → all but none, now first left, news signal none → STOP
+  no Linux has checked this: a Worker that ends
+
+end of the first thread
+  the caller: worker 1 → -1, thread 1 → none, blocked none → all but none, now first left
+  no Linux has checked this: a Worker that ends

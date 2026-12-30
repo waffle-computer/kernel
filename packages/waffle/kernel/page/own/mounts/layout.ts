@@ -2,7 +2,12 @@
  * The file systems that a runtime starts with: those that the page asks for, or those that programs expect on every Linux.
  * The kernel has mounted `/proc` and `/dev` by then.
  */
-import { MountKind, type MountPlan, type SystemKind } from "../../api/mounts/options.ts"
+import {
+  MountKind,
+  type MountOrder,
+  type MountPlan,
+  type SystemKind,
+} from "../../api/mounts/options.ts"
 import type { Steps } from "../files/steps.ts"
 import type { Mounts } from "./mounts.ts"
 
@@ -28,10 +33,13 @@ export async function layOut(
   for (const type of SYSTEM_KINDS)
     if (!isWanted(type) && (await mounts.adopt(type))) await mounts.removeAdopted(type)
   for (const order of given) {
-    const isThere = order.type !== MountKind.Memory && (await mounts.adopt(order.type))
+    const kind = systemKindOf(order)
+    const isThere = kind !== undefined && (await mounts.adopt(kind))
     if (!isThere) await mounts.mount(order)
   }
 }
+const systemKindOf = ({ type }: MountOrder): SystemKind | undefined =>
+  SYSTEM_KINDS.find((kind) => kind === type)
 /** Files in saved volumes can have these names. Then the runtime has one file system less, and starts all the same. */
 async function layOutUsual(all: Place, onError: (error: unknown) => void): Promise<void> {
   const { mounts } = all
@@ -49,7 +57,9 @@ async function layOutUsual(all: Place, onError: (error: unknown) => void): Promi
 /** Programs may write in it, so its directory is theirs. */
 async function mountGiven({ steps, mounts }: Place, place: string, mode: number): Promise<void> {
   const { files } = steps
-  await steps.step(place, () => files.withoutRoom(() => files.giveDir(place)))
+  const { inRust } = files
+  if (inRust) await steps.made(inRust.system.openDirectory(steps, place))
+  else await steps.step(place, () => files.withoutRoom(() => files.giveDir(place)))
   const type = MountKind.Memory
   await mounts.mount({ type, place, isMade: false, mode, maxBytes: undefined })
 }

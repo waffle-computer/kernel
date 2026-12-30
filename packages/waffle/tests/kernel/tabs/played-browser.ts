@@ -2,22 +2,23 @@
 import { setFileState } from "../../../store/disk/disk-hold.ts"
 import type { StoreWords } from "../../../store/disk/unsaved.ts"
 import {
+  Durable,
   END,
   FileState,
   Head,
   InodeField,
   layoutOf,
-  ROOT_INO,
-  SharedStore,
-  type StoreSizes,
-} from "../core.ts"
-import type { DiskSetup } from "../../../kernel/page/disk-worker.ts"
+  type Sizes as StoreSizes,
+} from "../../../kernel/tables/store.ts"
+import { formatFiles } from "../core.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
+import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import type { SystemOptions } from "../../../kernel/page/system.ts"
-import { DiskNews, type FromDisk, type ToDisk } from "../../../kernel/tabs/news.ts"
+import { DiskNews, type FromDisk, type Lost, type ToDisk } from "../../../kernel/tabs/news.ts"
 import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"
 import { Tab, type TabBrowser, type TabOptions, type TabSystem } from "../../../kernel/tabs/tab.ts"
 
-const RECORD: VolumeRecord = { file: "volume-1" }
+const RECORD: VolumeRecord = { file: "volume-1", madeAt: 0 }
 /** Of the store, only its first words and what was changed last are looked at here. */
 const SIZES: StoreSizes = { inodes: 8, dentries: 8, handles: 8, pages: 8 }
 /** The played system looks at none of it. */
@@ -33,9 +34,11 @@ export class PlayedDisk {
   /** The mount is answered at once, unless a test wants to do it. */
   mountsItself = true
   readonly heard: ToDisk[] = []
+  /** `lost`: what its next mount doesn't find. */
+  constructor(public lost?: Lost) {}
   postMessage(message: ToDisk): void {
     this.heard.push(message)
-    if ("mount" in message && this.mountsItself) this.says(DiskNews.MOUNTED)
+    if ("mount" in message && this.mountsItself) this.says(DiskNews.MOUNTED, { lost: this.lost })
   }
   terminate(): void {
     this.isEnded = true
@@ -52,7 +55,7 @@ export class PlayedDisk {
   get life(): string {
     return this.heard.flatMap((message) => ("lineUp" in message ? [message.lineUp.life] : []))[0]!
   }
-  count(kind: "mount" | "withdraw" | "back"): number {
+  count(kind: "mount"): number {
     return this.heard.filter((message) => kind in message).length
   }
 }
@@ -61,7 +64,7 @@ export class PlayedDisk {
 function emptyStore(): StoreWords {
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
-  SharedStore.format(memory, at, true)
+  formatFiles(memory, at, Durable.DISK)
   return { w: new Int32Array(memory), at }
 }
 
@@ -77,9 +80,6 @@ export class PlayedSystem implements TabSystem {
   }
   get w(): Int32Array {
     return this.files.w
-  }
-  async call<T>(_: string, args: readonly unknown[]): Promise<T> {
-    return args as T
   }
   stop(): Promise<void> {
     this.isStopped = true
@@ -112,6 +112,8 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
   startLimitMs: number | undefined
   /** Those that the starts were given. */
   readonly limits: SystemOptions["startLimit"][] = []
+  /** What the next disk Workers don't find in the volume any more. */
+  lost: Lost | undefined
   /** A real store for the next system. */
   store: StoreWords | undefined
   /** A start waits for this before it asks for its disk Worker, as a real one waits for the programs. */
@@ -164,19 +166,24 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
     }
     return {
       find: async () => {
+        if (!isOpen) throw new DOMException("the connection has ended", "InvalidStateError")
         if (this.findFailures-- > 0) throw new DOMException("not now", "UnknownError")
         return this.record
       },
-      findOrMake: async () => RECORD,
+      findOrMake: async () => this.record ?? RECORD,
       forget: async () => {},
       close: end,
     }
+  }
+  async hasRecords(): Promise<boolean> {
+    if (this.failures-- > 0) throw new DOMException("the storage is gone", "UnknownError")
+    return this.record !== undefined
   }
   async root(): Promise<FileSystemDirectoryHandle> {
     return {} as FileSystemDirectoryHandle
   }
   startDisk(): Worker {
-    this.disks.push(new PlayedDisk())
+    this.disks.push(new PlayedDisk(this.lost))
     return this.disk as unknown as Worker
   }
   whenGone(life: string): Promise<void> {
@@ -199,7 +206,10 @@ export class PlayedBrowser implements TabBrowser<PlayedSystem> {
   }
 
   async open(options: TabOptions = {}): Promise<Tab<PlayedSystem>> {
-    const tab = await Tab.openIn(this, "v", options)
+    const tab = await Tab.openIn(this, "v", options, async (system, script) => ({
+      script,
+      started: this.systems.indexOf(system),
+    }))
     this.tabs.push(tab)
     return tab
   }

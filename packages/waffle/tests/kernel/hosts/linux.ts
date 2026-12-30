@@ -84,7 +84,7 @@ export class LinuxMachine implements Machine {
     )
   }
   private env(more: Readonly<Record<string, string>> = {}): Record<string, string> {
-    return { ...ENV, PYTHONPATH: "", ...more, PATH: `${more.PATH ?? ENV.PATH}:${MADE}/${STAND_IN}` }
+    return { ...ENV, ...more, PATH: `${more.PATH ?? ENV.PATH}:${MADE}/${STAND_IN}` }
   }
   async run({ argv, env, input, cwd, limitMs }: Run): Promise<Ran> {
     const child = Bun.spawn(this.command(argv, cwd), {

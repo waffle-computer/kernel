@@ -1,14 +1,15 @@
 /** Erasing a volume: only one that no start can open, and never because of a device that fails. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, setDefaultTimeout, test } from "bun:test"
 import { eraseVolume } from "../../../../kernel/page/disk-erase.ts"
 import { openThere } from "../../../../kernel/page/disk-open.ts"
 import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
 import { SiteCleared } from "../../../../store/disk/disk-file.ts"
+import { SiteSign } from "../../../../store/disk/site-sign.ts"
 import { Errno } from "../../../../vfs/errno.ts"
+import { PlayedDatabases } from "../../../store/disk/played-databases.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import {
   blocksInUse,
-  contentsOf,
   CORRUPT,
   damagedAt,
   DONE,
@@ -16,18 +17,26 @@ import {
   imageOf,
   PAGE,
   programsOf,
+  put,
   said,
   Site,
   start,
   usedVolume,
 } from "./used-volume.ts"
+import { chooseForFile } from "../../scene.ts"
+
+await chooseForFile(afterAll)
+
+/** Only for a start that never ends. These tests start a volume a few hundred times, which takes seconds on a busy computer. */
+const HANG_MS = 120_000
+setDefaultTimeout(HANG_MS)
 
 /** So many that their names and those of the files take several blocks. */
 const PROGRAMS = 150
 const FILES = 300
 const IMAGE = imageOf(Array.from({ length: PROGRAMS }, (_, i) => `/usr/bin/program${i}`))
-const USED = usedVolume(IMAGE, (files) => {
-  for (let i = 0; i < FILES; i++) files.putNow(`/work/file${i}`, contentsOf(`file${i}`))
+const USED = await usedVolume(IMAGE, (programs) => {
+  for (let i = 0; i < FILES; i++) put(programs, `/work/file${i}`)
 })
 const inUse = blocksInUse(USED)
 
@@ -81,18 +90,27 @@ const failuresOf = (reads: readonly number[]): Failure[] =>
       ),
     )
 
+/** So many volumes at a time. A start looks again after a pause, so most of the time nobody here computes. */
+const AT_ONCE = 16
+async function eachOf<T>(all: readonly T[], work: (one: T) => Promise<void>): Promise<void> {
+  const left = all.values()
+  const next = async (): Promise<void> => {
+    for (const one of left) await work(one)
+  }
+  await Promise.all(Array.from({ length: AT_ONCE }, next))
+}
 test("after a read that failed no volume is damaged for a start, and none is erased", async () => {
   const [starts, erasures] = [new Set<string>(), new Set<string>()]
   for (const from of [USED].concat(VITAL.map((at) => damagedAt(USED, at)))) {
     const whole = new FailingFile(from, () => false)
     await said(start(whole, IMAGE))
     expect(whole.reads.length).toBeLessThan(MOST_READS)
-    for (const fails of failuresOf(whole.reads)) {
+    await eachOf(failuresOf(whole.reads), async (fails) => {
       starts.add(await said(start(new FailingFile(from, fails), IMAGE)))
       const site = new Site(new FailingFile(from, fails))
       erasures.add(await site.erase(IMAGE))
       expect(site.files.size).toBe(1)
-    }
+    })
   }
   expect(starts).not.toContain(CORRUPT)
   expect(Array.from(erasures).toSorted()).toEqual(["EINVAL", "EIO"])
@@ -136,6 +154,24 @@ test("when the site is cleared before the volume is deleted, what the next tab h
   expect(troubleOf(new SiteCleared())).toMatchObject({ code: "OWNER_LOST" })
 })
 
+test("when the site is cleared while a damaged volume is read, its file is neither closed nor deleted", async () => {
+  const databases = new PlayedDatabases()
+  const site = new Site(damagedAt(USED, VITAL[0]!))
+  const handle = site.handle.bind(site)
+  let closes = 0
+  site.handle = (name) => {
+    const file = handle(name)
+    const read = (...given: Parameters<typeof file.read>): number => {
+      databases.clears()
+      return file.read(...given)
+    }
+    return { ...file, read, close: () => void closes++ }
+  }
+  expect(await site.erase(IMAGE, { sign: SiteSign.find(databases) })).toBe("OWNER_LOST")
+  expect([closes, site.files.size]).toEqual([0, 1])
+  expect(site.calls).not.toContain("remove")
+})
+
 test("a volume that somebody has is busy, and is not opened", async () => {
   const lock = {
     take: (signal: AbortSignal) =>
@@ -147,7 +183,7 @@ test("a volume that somebody has is busy, and is not opened", async () => {
   }
   const site = new Site(damagedAt(USED, VITAL[0]!))
   const erasing = eraseVolume("one", programsOf(IMAGE), HANDOFF_MS, (name, patience, tellStage) =>
-    openThere(name, patience, tellStage, lock, site),
+    openThere()(name, patience, tellStage, lock, site),
   )
   const error = await erasing.catch((reason: unknown) => reason)
   expect(error).toBeInstanceOf(DiskRefusal)

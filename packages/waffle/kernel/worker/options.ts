@@ -1,10 +1,12 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
-import type { Around, CoreModules, Question, RustCore } from "../core.ts"
+import type { Around, CombinedCalls, CoreModules, RustCore } from "../core.ts"
+import type { Question } from "./task/questions.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission/admitted.ts"
-import type { MemoryLimits } from "./memory-budget.ts"
+import type { MemoryLimits } from "./instances/memory-budget.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
-import type { SlotLimits } from "./slots.ts"
+import type { ProgramsElsewhere } from "./program-file.ts"
+import type { SlotLimits } from "./instances/slots.ts"
 
 /** When a program goes to another Worker instead of the one its parent is in. */
 export enum Spread {
@@ -31,10 +33,11 @@ export interface Copies {
   readonly hasAll: boolean
 }
 export interface HostOptions {
-  /** The calls that programs make most in Rust. Without it they are in TypeScript. */
-  readonly core?: CoreModules | undefined
-  /** Makes this Worker's core from them. A test puts one here that counts the calls and can be stopped in the middle. */
-  readonly coreOf?: (modules: CoreModules, around: Around) => RustCore
+  /**
+   * Makes this Worker's core in Rust, for the calls that programs make most. Without it they are in TypeScript. A test puts one
+   * here that counts the calls and can be stopped in the middle.
+   */
+  readonly core?: ((around: Around) => RustCore) | undefined
   readonly sliceMs?: number
   /** The same for a program that has used up one already, while one that has not could go on. */
   readonly sharedSliceMs?: number
@@ -48,6 +51,8 @@ export interface HostOptions {
   /** Which instances of ended programs a Worker keeps. */
   readonly kept?: SlotLimits
   readonly memory?: MemoryLimits
+  /** After so long without a refusal, an engine that gives a memory has some again. */
+  readonly calmMs?: number
   /** Compare every kept instance with one that never ran. For tests. */
   readonly checked?: boolean
   /** Let a test stop this Worker at any store of the calls in `core/`. */
@@ -58,19 +63,14 @@ export interface HostOptions {
   readonly diagnostic?: (text: string) => void
   /** Tell the page's owner of something that only they can put right. */
   readonly complain?: (problem: string) => void
-  /** Programs that run JavaScript in their Worker, see `kernel/lane`. */
-  readonly lanes?: readonly string[]
-  /** For those with JavaScript of their own: a module with a `MakeAdapter` as its default export, by the program's name. */
-  readonly adapters?: Readonly<Record<string, string>>
   /** Print every call that comes over a lane. */
   readonly traceLanes?: boolean
   /** Tell the other Workers about a program that this one compiled. `bytes` are for the page: see `page/program-bytes.ts`. */
   readonly share?: (compiled: Compiled, bytes?: Uint8Array) => void
-  /** The same for a file that was compiled before anybody started it. */
+  /** The same for a program in a file, which has no number: one that was compiled before anybody started it, or that has threads. */
   readonly shareFile?: (file: CompiledFile) => void
-  /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
+  /** Tell them about a shared memory that this one made. */
   readonly shareMemory?: (known: KnownMemory) => void
-  readonly mostPages?: number
   /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
   readonly askTurn?: (turn: () => void) => void
   /**
@@ -83,12 +83,18 @@ export interface HostOptions {
     checked: boolean | undefined,
     signal: AbortSignal,
   ) => Promise<Compiled>
+  /** Finds programs whose files are not in the store. Without it there are none. */
+  readonly elsewhere?: (calls: CombinedCalls) => ProgramsElsewhere
   /** Makes programs from files ready in a Worker that cannot wait for it. */
   readonly admit?: Admit
   /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
   readonly companion: (program: Forking, file: number, signal: AbortSignal) => Promise<Copies>
   /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
   readonly foresees?: boolean
+}
+/** What the page tells a Worker of them. That makes its core of the modules. */
+export interface SentOptions extends Partial<Omit<HostOptions, "core">> {
+  readonly core?: CoreModules | undefined
 }
 export interface Counters {
   forks: number

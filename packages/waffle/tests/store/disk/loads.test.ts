@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { askLoad } from "../../../store/disk/disk-loop.ts"
-import { Head, LoadField, LoadState, MOST_STORE_OWNERS as MAX_WORKERS } from "../../kernel/core.ts"
+import { Head, LoadField, LoadState, MAX_WORKERS } from "../../../kernel/tables/store.ts"
 
 /** Answers what is asked, at the moment the asking Worker looks: there is no second Worker in this test. */
 function served(w: Int32Array, owner: number, ino: number): number {

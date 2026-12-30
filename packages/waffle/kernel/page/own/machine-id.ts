@@ -1,5 +1,5 @@
 /** `/etc/machine-id`: a name for this computer, as `machine-id(5)` says. */
-import { OpenFlag, ROOT_INO, StoreErrno as Errno } from "../../core.ts"
+import { OpenFlag, ROOT_INO, Errno } from "../../tables/files.ts"
 import type { AsRoot } from "./as-root.ts"
 import { KernelError } from "./kernel-error.ts"
 
@@ -11,6 +11,11 @@ const MODE = 0o644
 export async function nameMachine(root: AsRoot, id: string): Promise<void> {
   const { files } = root
   const bytes = new TextEncoder().encode(`${id}\n`)
+  const { inRust } = files
+  if (inRust) {
+    const file = { path: MACHINE_ID, bytes, mode: MODE }
+    return root.made(inRust.system.texts(files, [file], true))
+  }
   if (await hasName(root, bytes)) return
   await root.act(FOLDER, () => files.makeDirs(FOLDER))
   const flags = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC

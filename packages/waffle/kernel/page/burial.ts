@@ -50,7 +50,7 @@ export class Undertaker {
     const started = performance.now()
     let gone = false
     void target.gone.then(() => (gone = true))
-    const overMs = await kernel.whenTaken(
+    const overMs = await kernel.whenFree(
       () => (kernel.condemn(number), performance.now() - started),
       LOCK_LIMIT_MS,
       () => gone || this.isOver,
@@ -63,7 +63,9 @@ export class Undertaker {
     target.worker.terminate()
     while (!gone) {
       if (this.isOver) return unburied(overMs)
-      kernel.mutex.releaseFor(number + 1)
+      const { core } = kernel
+      if (core) core.releaseFor(number)
+      else kernel.mutex.releaseFor(number + 1)
       const pauseMs = pauseAfter(performance.now() - started)
       await Promise.race([target.gone, new Promise((resolve) => setTimeout(resolve, pauseMs))])
     }
@@ -77,26 +79,30 @@ export class Undertaker {
   }
 
   private async bury(number: number, started: number, overMs: number | undefined): Promise<Burial> {
-    const { kernel, files } = this
+    const { kernel } = this
     const { heldLock, undone } = await kernel.recover(number, this.isPointless)
     if (this.isOver) return unburied(overMs)
-    for (const handle of files.orphansOf(number)) {
-      const errno = await kernel.whenTaken(() => files.close(handle), LOCK_LIMIT_MS)
-      if (errno === undefined) throw new Error("the lock stays taken")
-    }
     const over = overMs ?? performance.now() - started
     await kernel.revive(number, this.isPointless)
     return { held: heldLock, undone, overMs: over, goneMs: performance.now() - started }
   }
 
+  /** Whether this Worker has the lock. Only a hint as long as it lives. */
+  hasLock(owner: number): boolean {
+    return this.kernel.mutex.holder === owner + 1
+  }
   /** Wakes whoever waits for the disk Worker. */
   wakeDiskWaiters(): Promise<void> {
     return this.kernel.endDiskWaits(this.isPointless)
   }
   /** The disk Worker is gone. Nothing is saved any more, and whoever waits for it is told so. */
   async loseDisk(owner: number): Promise<void> {
-    const { files } = this
+    const { files, kernel, isPointless } = this
+    const { core } = kernel
+    core?.takeOver(owner)
     loseDisk(files.w, files.at, owner + 1)
+    // What it was bringing or taking away. Until this is done, whoever needs it hears that the disk is gone.
+    if (core) await kernel.whenFree(() => core.loseDisk(), Infinity, isPointless)
     await this.wakeDiskWaiters()
   }
 }

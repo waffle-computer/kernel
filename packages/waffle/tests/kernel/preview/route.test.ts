@@ -1,15 +1,22 @@
 /** What the page and a server hear of each other, over the way that `routeTo` gives. */
+import { countsOf } from "../audit/counts.ts"
+import { setProcessWord } from "../processes.ts"
 import { heapStats } from "bun:jsc"
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
+import { listenersOf } from "../audit/sockets.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
 import type { PreviewConnection } from "../../../preview/connection.ts"
 import type { PreviewServer } from "../../../preview/preview.ts"
-import { Domain, Errno, NetErrno, newAddress, P, Shut, SocketType } from "../core.ts"
+import { Domain, NetErrno } from "../../../kernel/tables/sockets.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
+import { inet6 } from "../core/socket-steps.ts"
 import { bytesOf, Place, type Server, textOf, until } from "./place.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PORT = 3000
 /** More than a connection holds. */
@@ -228,30 +235,41 @@ test("one that is replaced between the look and the connection is an error", asy
   expect([heard.said, next.hasNobody()]).toEqual([[GONE], true])
 })
 
-test("of two listeners on one port, the route of the one that nobody can reach leads nowhere", async () => {
+test("of two listeners on one port, the route of one never leads to the other", async () => {
   const { place, program, server } = await begun()
   server.close()
   // It has the port, connects to another computer in vain, and listens when somebody else does so already.
   const other = place.process()
-  const { sockets } = addedTo(place.worker)
+  const { sockets } = other
   const way = { connect: () => Promise.reject(new Error("no way")) }
-  place.worker.setProc(other.slot, P.Gateway, await place.outside.gateway(way))
-  const fd = sockets.open(other.slot, Domain.INET4, SocketType.STREAM, true, true)
-  const file = place.worker.file(other.slot, fd)
-  sockets.bind(file, { ...newAddress(), port: PORT })
-  const far = { ...newAddress(), port: 80, isLocal: false, host: new Uint8Array([9, 9, 9, 9]) }
-  sockets.connect(other.slot, file, far, true)
+  setProcessWord(place.worker, other.slot, P.Gateway, await place.outside.gateway(way))
+  const fd = sockets.open(Domain.INET6)
+  sockets.reuse(fd)
+  expect(sockets.bind(fd, inet6(PORT))).toBe(0)
+  const far = inet6(
+    80,
+    Array.from({ length: 16 }, () => 9),
+  )
+  sockets.connect(fd, far)
   const wanted = program.listen(PORT)
   await settle()
-  sockets.connect(other.slot, file, far, true)
-  expect([sockets.listen(file, 1), sockets.listeners().length]).toEqual([0, 2])
+  sockets.connect(fd, far)
+  expect(sockets.listen(fd, 1)).toBe(0)
+  expect(listenersOf(place.worker).length).toBe(2)
 
   const heard = new Heard()
   const route = routeTo(place.outside, wanted.listener)
-  expect([route.request(GET, heard), route.connect(heard, {})]).toEqual([false, null])
+  // The core in TypeScript knows only the port, and can't tell the two apart.
+  const isReached = place.core !== undefined
+  expect(route.request(GET, heard)).toBe(isReached)
+  const line = route.connect(heard, {})
+  expect(line !== null).toBe(isReached)
   await settle()
-  expect(sockets.accept(other.slot, file, false, true, true)).toBe(-Errno.AGAIN)
-  expect([wanted.hasNobody(), heard.said]).toEqual([true, []])
+  expect(sockets.accept(fd)).toBe(-Errno.AGAIN)
+  const met = [wanted.hasNobody(), wanted.hasNobody(), wanted.hasNobody()]
+  expect(met).toEqual([!isReached, !isReached, true])
+  expect(heard.said).toEqual([])
+  line?.close()
 })
 
 test("a port of this computer is out of reach", async () => {
@@ -344,14 +362,14 @@ test("a server that goes before it has read all is an error, also after the clos
 })
 
 test("so is one that has ended its side before", async () => {
-  const { place, server, route } = await begun()
+  const { server, route } = await begun()
   const heard = new Heard()
   const line = route.connect(heard, {})!
   void line.write(large())
   line.close()
   const peer = await server.accept()
   await settle()
-  addedTo(place.worker).sockets.shutdown(peer.file, Shut.WRITE)
+  peer.finish()
   peer.close()
   await until(heard.isOver)
   await settle()
@@ -633,7 +651,7 @@ test("whoever still waits hears that the runtime has ended, once", async () => {
 
 test("nothing of 200 connections stays, however they end", async () => {
   const { place, server, route } = await begun()
-  const before = place.worker.counts()
+  const before = countsOf(place.worker)
   for (let count = 0; count < 200; count++) {
     const heard = new Heard()
     const abort = new AbortController()
@@ -649,9 +667,9 @@ test("nothing of 200 connections stays, however they end", async () => {
   await until(() => {
     // Some were given up only after they were connected.
     while (!server.hasNobody());
-    return Object.is(JSON.stringify(place.worker.counts()), JSON.stringify(before))
+    return Object.is(JSON.stringify(countsOf(place.worker)), JSON.stringify(before))
   }, "all given back").catch((error: unknown) => {
-    expect(place.worker.counts()).toEqual(before)
+    expect(countsOf(place.worker)).toEqual(before)
     throw error
   })
 })

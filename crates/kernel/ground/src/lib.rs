@@ -18,7 +18,9 @@
 mod at;
 pub mod bytes;
 pub mod change;
+pub mod edit;
 pub mod free;
+pub mod held_pages;
 pub mod host;
 pub mod ids;
 pub mod lock;
@@ -29,9 +31,20 @@ pub mod text;
 pub mod undo;
 pub mod word;
 
+pub use layout::Place;
 pub use rows::Cut;
 pub use waffle_kernel_abi as abi;
 pub use waffle_kernel_abi::layout;
+
+/// The tables contradict each other here. That ends the system, and the page names the first place that was noted. `row` is 0 when it
+/// is no row's fault. The note is not part of the change, so taking the change back leaves it.
+#[cold]
+#[inline(never)]
+pub fn broken(place: Place, row: u32) -> ! {
+    use layout::broken::{NONE, PLACE_BITS};
+    tables::global::broken().exchange(NONE, (row << PLACE_BITS) | place as u32);
+    trap()
+}
 
 /// Ends the call in the middle, for what cannot happen. The next call of this Worker takes its change back.
 #[cold]

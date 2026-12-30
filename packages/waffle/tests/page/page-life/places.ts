@@ -1,4 +1,4 @@
-/** A page that isn't at the root of its site, one that the browser gives no shared memory, and the cases of `known-cases.ts`. */
+/** A page that isn't at the root of its site, and one that the browser gives no shared memory. */
 import { join } from "node:path"
 import type { PreparedReceipt } from "../../../core/wasi/prepared-receipt.ts"
 import type { LifeOfPage } from "../../kernel/page/api/life/in-page.ts"
@@ -9,7 +9,6 @@ import { planned } from "../../kernel/runner/plan.ts"
 import { programFile } from "../../kernel/runner/programs.ts"
 import { Site } from "../../kernel/runner/sites.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../../kernel/runner/suite.ts"
-import type { KnownCases } from "./known-cases.ts"
 import type { TestRun } from "../../kernel/runner/test-run.ts"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import { waitForPageCondition } from "../../../testing/page-wait.ts"
@@ -33,7 +32,6 @@ const LARGE_BYTES = 1024 * 1024
 
 interface InPage {
   readonly life?: LifeOfPage
-  readonly knownCases: KnownCases
 }
 
 /** One more server for the files of the run's site. It keeps what was asked for. */
@@ -71,7 +69,7 @@ async function answerFor({ plan }: TestRun, path: string): Promise<Response> {
   return new Response("", { status: 404 })
 }
 
-/** Runs in the page. An app that names every Worker that it can name, and uses each file of the package. */
+/** Runs in the page. An app that names the folder of the runtime's files, and uses each of them. */
 async function useAll(bytes: number): Promise<readonly unknown[]> {
   const { life } = globalThis as unknown as InPage
   const at = (name: string): URL => new URL(name, document.baseURI)
@@ -93,12 +91,7 @@ async function useAll(bytes: number): Promise<readonly unknown[]> {
   const preparedReceipts = receipts.filter(({ output }) => output.sha256 === sha256)
   if (preparedReceipts.length === 0) throw new Error("nobody has prepared forks.c")
   const runtime = life!.createRuntime({
-    workers: {
-      program: at("worker.js"),
-      disk: at("disk-worker.js"),
-      lanes: at("lane-worker.js"),
-      runner: at("runner.js"),
-    },
+    files: "./",
     filesystem: { storage: "opfs", name: "app" },
     preparedReceipts,
   })
@@ -160,43 +153,20 @@ const PLACES = [
   {
     name: "an app below a path asks for nothing outside of it",
     work: belowPath,
-    known:
-      "the list of programs, the programs, wafflify.wasm and the Worker that checks large programs always come from the site's root",
   },
   {
     name: "a page without cross-origin isolation is told so, and stays free",
     work: withoutIsolation,
   },
 ]
-const namesInPage = (): ReturnType<KnownCases["names"]> =>
-  (globalThis as unknown as InPage).knownCases.names()
-const runInPage = (name: string): Promise<string | undefined> =>
-  (globalThis as unknown as InPage).knownCases.run(name)
 
-interface PlaceCase {
-  readonly name: string
-  /** What is wrong in the kernel, if the case is known to fail. */
-  readonly known?: string | undefined
-  readonly work: () => Promise<string | undefined>
-}
 async function pagePlaces(run: TestRun): Promise<void> {
   const tab = await TestPage.open(run, Site.Calls, { ready: READY })
-  const inPage = (await tab.evaluate(namesInPage, undefined)).map(({ name, known }): PlaceCase => ({
-    name,
-    known,
-    work: () => tab.evaluate(runInPage, name),
-  }))
-  // The others leave this page.
-  const elsewhere = PLACES.map(({ name, known, work }) => ({
-    name,
-    known,
-    work: () => work(run, tab),
-  }))
-  for (const { name, work, known } of run.choose(inPage.concat(elsewhere)))
-    await run.test(name, work, { limitMs: LIMIT_MS, known })
+  for (const { name, work } of run.choose(PLACES))
+    await run.test(name, () => work(run, tab), { limitMs: LIMIT_MS })
 }
 const suite: Suite = {
-  about: "A page below its site's root or without isolation, and an end whose save fails",
+  about: "A page below its site's root or without isolation",
   engines: BROWSERS,
   kernels: ONLY_NEW,
   parts: ["all"],

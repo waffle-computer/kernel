@@ -2,11 +2,13 @@
 import { afterAll, beforeAll, expect, spyOn } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
+import { sceneOf } from "../scene.ts"
 import { computedMs } from "../computed.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
-import { ProcState, P } from "../core.ts"
+import { ProcState, P, Signal } from "../../../kernel/tables/layout.ts"
 import { NAP_MS, putNap } from "./nap.ts"
+import { computes } from "./threaded.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
 const HANG_MS = 60_000
@@ -15,6 +17,9 @@ const SLICE_MS = 200
 /** The job first runs in the shell's place. When that takes longer than a turn, the shell and the job are both due in the next one. */
 const LENT_SLICE_MS = SLICE_MS * 1.25
 const ENDLESS = "(while :; do :; done) &"
+const KILLED = 137
+/** Of the time that a process has run. */
+const UNITS_PER_MS = 100
 
 const clock = spyOn(performance, "now")
 beforeAll(() => void clock.mockImplementation(computedMs))
@@ -25,18 +30,22 @@ async function jobTimes(
   host: SuspendHost,
   script: string,
   onWrite: () => void = () => {},
+  ends = 0,
 ): Promise<number[]> {
   const { kernel } = host
   const times: number[] = []
   const stdout = (): void => {
     onWrite()
     for (let slot = 0; slot < kernel.at.processes; slot++) {
-      if (kernel.proc(slot, P.State) === ProcState.Running && kernel.isBackground(slot))
-        times.push(kernel.proc(slot, P.Cpu))
+      if (kernel.proc(slot, P.State) !== ProcState.Running) continue
+      // These shells have no terminal. A background job inherits ignored SIGINT, including its threads.
+      const home = kernel.proc(slot, P.Home)
+      if (kernel.proc(home, P.Terminal)) throw new Error("unexpected controlling terminal")
+      if (kernel.proc(home, P.Ignored) & (1 << Signal.INT)) times.push(kernel.proc(slot, P.Cpu))
     }
   }
   const { status } = await sh(host, script, { stdout, atOnce: true })
-  expect(status).toBe(0)
+  expect(status).toBe(ends)
   return times
 }
 
@@ -54,12 +63,12 @@ for (const [what, command] of [
         sliceMs: SLICE_MS,
         lentSliceMs: LENT_SLICE_MS,
       })
-      const [before, after, ...more] = await jobTimes(
+      const times = await jobTimes(
         host,
         `${command}; ${ENDLESS} echo; ${command}; echo; kill $!; wait $! || :`,
       )
-      expect(more).toEqual([])
-      expect(after).toBe(before!)
+      expect(times).toHaveLength(2)
+      expect(times[1]).toBe(times[0]!)
     },
   )
 }
@@ -71,12 +80,103 @@ testReleased("a job that computes has its turns although others never stop", asy
   )
   expect(after).toBeGreaterThan(before!)
 })
+/** Many more than one turn of the Worker has room for. */
+const CROWD = 30
+const [FEW, THREADED] = [4, 10]
+for (const [what, jobs, count] of [
+  ["", ENDLESS.repeat(CROWD), CROWD],
+  [
+    ", also those with threads",
+    `${"/work/threads & ".repeat(THREADED)}${ENDLESS.repeat(FEW)}`,
+    2 * THREADED + FEW,
+  ],
+] as const) {
+  testReleased(
+    `many programs compute in one Worker, and all of them get on${what}`,
+    async () => {
+      const turns: number[] = []
+      const askTurn = (turn: () => void): void =>
+        void setImmediate(() => {
+          turns.push(performance.now())
+          turn()
+        })
+      const host = await bootReleased({ spread: Spread.NONE, sliceMs: 1, askTurn })
+      const { root } = await sceneOf(host)
+      root.mkdir("/work")
+      root.put("/work/threads", computes(), 0o755)
+      const times = await jobTimes(
+        host,
+        `${jobs} i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo; kill -9 0`,
+        () => {},
+        KILLED,
+      )
+      expect(times).toHaveLength(count)
+      expect(Math.min(...times)).toBeGreaterThan(Math.max(...times) / 4)
+      // Messages come between two turns. They need not wait until everybody has had a slice.
+      const long = turns.slice(1).filter((at, i) => at - turns[i]! > CROWD / 2)
+      expect(long.length).toBeLessThan(turns.length / 4)
+    },
+    HANG_MS,
+  )
+}
+/** Commands that each of the loops starts, and how long all others together may compute for each. */
+const [COMMANDS_EACH, MOST_MS] = [100, 25]
+/**
+ * Five times as long as usual. On a slow computer a command takes longer, and with short slices it would need more of them.
+ * Then the others would compute more for each, although nothing is wrong.
+ */
+const LONG_SLICES = { sliceMs: 20, sharedSliceMs: 5, lentSliceMs: 5, wakeSliceMs: 2.5 }
+for (const [what, loops] of [
+  ["one loop", 1],
+  ["six loops", 6],
+] as const) {
+  testReleased(
+    `${what} of short commands need not wait for a crowd that computes`,
+    async () => {
+      const host = await bootReleased({ spread: Spread.NONE, ...LONG_SLICES })
+      const loop = (rounds: number, command: string): string =>
+        `i=0; while [ $i -lt ${rounds} ]; do ${command}i=$((i+1)); done`
+      const each = `(${loop(COMMANDS_EACH, "/usr/bin/echo >o; ")}) & all="$all $!";`
+      // The first loop lasts until everybody in the crowd has used up a slice.
+      const times = await jobTimes(
+        host,
+        `/usr/bin/echo >o; ${ENDLESS.repeat(CROWD)} ${loop(20_000, "")}; echo; ${each.repeat(loops)} wait $all; echo; kill -9 0`,
+        () => {},
+        KILLED,
+      )
+      expect(times).toHaveLength(2 * CROWD)
+      const sum = (all: readonly number[]): number => all.reduce((before, time) => before + time)
+      const passed = sum(times.slice(CROWD)) - sum(times.slice(0, CROWD))
+      expect(passed / UNITS_PER_MS / COMMANDS_EACH).toBeLessThan(MOST_MS)
+    },
+    HANG_MS,
+  )
+}
+testReleased(
+  "programs that compute side by side have not run for longer than their Worker",
+  async () => {
+    const host = await bootReleased({ spread: Spread.NONE, sliceMs: 1 })
+    const { kernel } = host
+    const from = performance.now()
+    let ran = 0
+    const stdout = (): void => {
+      for (let slot = 0; slot < kernel.at.processes; slot++)
+        if (kernel.proc(slot, P.State) === ProcState.Running)
+          ran += kernel.proc(slot, P.Cpu) + kernel.proc(slot, P.CpuChildren)
+    }
+    const count = "(i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done) &"
+    await sh(host, `${count} ${count} ${count} wait; echo`, { stdout, atOnce: true })
+    const passed = performance.now() - from
+    expect(ran / UNITS_PER_MS).toBeLessThan(passed)
+    // Nor is most of their time lost.
+    expect(ran / UNITS_PER_MS).toBeGreaterThan(passed / 2)
+  },
+  HANG_MS,
+)
 
 /** Its first turn is a whole one, so that it computes from then on. */
 const COMPUTING = `${ENDLESS} nap;`
 const PAUSES = 5
-/** Of the time that a process has run. */
-const UNITS_PER_MS = 100
 testReleased(
   "a job that computes gives way when a program has slept long enough",
   async () => {

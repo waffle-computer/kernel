@@ -1,23 +1,14 @@
 /** The released programs: one read-only buffer that every Worker maps. The file store has only their names and sizes. */
-import {
-  StoreErrno as Errno,
-  FileType,
-  newStat,
-  ROOT_INO,
-  SOURCE_WORDS,
-  type MountOptions,
-  Volumes,
-  Device,
-  MAX_PROGRAMS,
-  MAX_TERMINALS,
-  NONE,
-  PTMX,
-  PTY_MAJOR,
-  type Files,
-} from "../core.ts"
+import { Errno, FileType, newStat, ROOT_INO, SOURCE_WORDS } from "../tables/files.ts"
+import type { MountOptions } from "../tables/mounts.ts"
+import { Volumes, type Files, type PageFilesInRust } from "../core.ts"
+import { Device } from "../abi/file-calls.ts"
+import { MAX_TERMINALS, NONE } from "../tables/layout.ts"
+import { PTMX, PTY_MAJOR } from "../tables/terminal.ts"
+import { Adapted, makeAdapted } from "./adapted.ts"
 import { isSameSource, sourceOf } from "./source.ts"
-import { directoryOf, OPEN_DIRS, pathsOf, type ProgramRow } from "./start-names.ts"
-import { makeVouched, Vouched } from "./vouched.ts"
+import { directoryOf, OPEN_DIRS, pathsOf, type ProgramRow, TEMPORARY } from "./start-names.ts"
+import { FOREIGN, makeVouched, Vouched } from "./vouched.ts"
 
 export interface ImageEntry {
   readonly name: string
@@ -32,6 +23,8 @@ export interface ImageData {
   readonly bytes: SharedArrayBuffer
   /** Without it nobody hears of a program that the page vouches for. */
   readonly vouched?: SharedArrayBuffer
+  /** Nor, without this one, of a file with an adapter. */
+  readonly adapted?: SharedArrayBuffer
 }
 
 export class SystemImage {
@@ -40,13 +33,15 @@ export class SystemImage {
   /** What stands for the bytes of each, one after another. */
   private readonly sources: Int32Array
   readonly vouched: Vouched
-  constructor({ entries, bytes, vouched = makeVouched() }: ImageData) {
-    if (entries.length > MAX_PROGRAMS)
+  readonly adapted: Adapted
+  constructor({ entries, bytes, vouched = makeVouched(), adapted = makeAdapted() }: ImageData) {
+    if (entries.length > FOREIGN)
       throw new RangeError(
-        `the system has ${entries.length} programs, and at most ${MAX_PROGRAMS} are possible`,
+        `the system has ${entries.length} programs, and at most ${FOREIGN} are possible`,
       )
     this.entries = entries
     this.vouched = new Vouched(vouched, entries.length)
+    this.adapted = new Adapted(adapted)
     this.bytes = new Uint8Array(bytes)
     this.sources = new Int32Array(entries.length * SOURCE_WORDS)
     for (const [i, { source }] of entries.entries()) this.sources.set(source, i * SOURCE_WORDS)
@@ -73,17 +68,18 @@ export class SystemImage {
     const { at, size } = this.entries[index]!
     return this.bytes.subarray(at, at + size)
   }
-  /** The program that has exactly these bytes, or -1. */
-  indexOf(bytes: Uint8Array): number {
-    return this.entries.findIndex(
-      ({ size }, index) => size === bytes.length && same(this.bytesOf(index), bytes),
-    )
+  /** What stands for the bytes of this one. */
+  sourceOf(index: number): Int32Array {
+    return this.entries[index]!.source
   }
-}
-
-function same(one: Uint8Array, other: Uint8Array): boolean {
-  for (let i = 0; i < one.length; i++) if (one[i] !== other[i]) return false
-  return true
+  /**
+   * The program that has exactly these bytes, or `NONE`. Their hash says so, since the bytes of the program itself may not
+   * be here. A file of another size than all programs has is not looked at.
+   */
+  async copiedIn(bytes: Uint8Array): Promise<number> {
+    if (!this.entries.some(({ size }) => size === bytes.length)) return NONE
+    return this.find(await sourceOf(bytes))
+  }
 }
 
 /** A page would take the hashes from its build. Here the programs are often others than the build says. */
@@ -92,26 +88,31 @@ export async function loadImage(
   bytesOf: (id: string) => Promise<Uint8Array>,
 ): Promise<ImageData> {
   const all = await Promise.all(rows.map(({ id }) => bytesOf(id)))
-  const sources = await Promise.all(all.map(sourceOf))
   const bytes = new SharedArrayBuffer(all.reduce((sum, { length }) => sum + length, 0))
   const view = new Uint8Array(bytes)
   let at = 0
-  const entries = rows.map((row, i) => {
-    const entry = {
-      name: row.id,
-      source: sources[i]!,
-      paths: pathsOf(row),
-      at,
-      size: all[i]!.length,
-    }
-    view.set(all[i]!, at)
-    at += entry.size
-    return entry
-  })
-  return { entries, bytes, vouched: makeVouched() }
+  // The browser can hash one file while the page copies it and the following files into the image.
+  const entries = await Promise.all(
+    rows.map(async (row, i) => {
+      const data = all[i]!
+      const source = sourceOf(data)
+      const offset = at
+      const size = data.length
+      view.set(data, offset)
+      at += size
+      return {
+        name: row.id,
+        source: await source,
+        paths: pathsOf(row),
+        at: offset,
+        size,
+      }
+    }),
+  )
+  return { entries, bytes, vouched: makeVouched(), adapted: makeAdapted() }
 }
 
-const DEVICES = {
+export const DEVICES = {
   null: Device.NULL,
   zero: Device.ZERO,
   full: Device.FULL,
@@ -120,8 +121,8 @@ const DEVICES = {
 }
 /** Every program may open them, and they belong to the group of the terminals. */
 const TERMINAL_DEVICES = { ptmx: PTMX, tty: Device.TTY }
-const TTY_GROUP = 5
-const TERMINALS = "/dev/pts"
+export const TTY_GROUP = 5
+export const TERMINALS = "/dev/pts"
 
 /** What the names of the usual descriptors lead to. A link takes a page. */
 export const DEVICE_LINKS = {
@@ -141,10 +142,14 @@ export type Step = readonly [what: string, work: () => number]
  * good, and keep the tables.
  */
 export async function installImage(
-  files: Files,
+  files: Files & { readonly inRust?: PageFilesInRust | undefined },
   image: SystemImage,
   over?: AbortSignal,
 ): Promise<void> {
+  if (files.inRust) {
+    const refused = await files.inRust.image.install(files, image, over)
+    return judge(refused?.path ?? "", refused?.errno ?? 0)
+  }
   const step = (work: () => number) => (): number => {
     over?.throwIfAborted()
     return files.withoutRoom(work)
@@ -170,7 +175,10 @@ const orThere = (errno: number, there: number): number => (errno === there ? 0 :
 
 function directories(files: Files): Step[] {
   const system = ["/dev", "/proc"].map((dir): Step => [dir, () => files.makeDirs(dir)])
-  return system.concat(OPEN_DIRS.map((dir): Step => [dir, () => files.giveDir(dir)]))
+  return system.concat(
+    OPEN_DIRS.map((dir): Step => [dir, () => files.giveDir(dir)]),
+    [[`mode of ${TEMPORARY.path}`, () => files.giveMode(TEMPORARY.path, TEMPORARY.mode)]],
+  )
 }
 /** Volumes that no disk has, and that are made anew each time. */
 function volumes(files: Files): Step[] {
@@ -224,7 +232,8 @@ function nameTerminals(files: Files): number {
 function programs(files: Files, image: SystemImage): Step[] {
   const known = newStat()
   const install = (path: string, { source, size }: ImageEntry): number => {
-    const errno = files.makeDirs(directoryOf(path)) || files.stat(ROOT_INO, path, false, known)
+    const errno =
+      files.makeDirs(directoryOf(path), true) || files.stat(ROOT_INO, path, false, known)
     if (
       errno === 0 &&
       known.type === FileType.FILE &&

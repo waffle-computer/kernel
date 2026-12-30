@@ -98,11 +98,9 @@ test("browser fixtures use the shared navigation admission helper", () => {
   const direct = []
   for (const directory of [import.meta.dir, join(import.meta.dir, "../testing")]) {
     for (const path of new Bun.Glob("**/*.ts").scanSync(directory)) {
-      // The original diagnostic must keep reproducing the unmodified upstream bug.
-      if (path === "browser-navigation.ts" || path === "process-root-navigation-diagnostic.ts")
-        continue
+      if (path === "browser-navigation.ts") continue
       if (/[.]goto\s*[(]/.test(readFileSync(join(directory, path), "utf8"))) direct.push(path)
     }
   }
   expect(direct).toEqual([])
-}, 30_000)
+})

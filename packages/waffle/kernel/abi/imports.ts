@@ -1,4 +1,4 @@
-import { processors } from "../core.ts"
+import { processors } from "./processors.ts"
 import {
   BLOCK,
   type Calls,
@@ -24,7 +24,16 @@ import {
   type SeldomWaits,
   type SystemCall,
 } from "./placement.ts"
-import { accessErrno, areEmpty, MOST_AT_ONCE, resultOf, writeStat } from "./results.ts"
+import { HANGUP, PollBit, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "./poll-wire.ts"
+import {
+  accessErrno,
+  areEmpty,
+  FILESTAT_BYTES,
+  FILESTAT_EXT_BYTES,
+  MOST_AT_ONCE,
+  resultOf,
+  writeStat,
+} from "./results.ts"
 import { releasedImports } from "./today/released.ts"
 import { LEAVE } from "./trap.ts"
 import {
@@ -32,6 +41,7 @@ import {
   accessOfRights,
   Clock,
   clockErrno,
+  EBADF,
   EFAULT,
   EINTR,
   EINVAL,
@@ -54,6 +64,7 @@ import {
   SetTime,
   SignalMode,
   Signal,
+  TIMER_ABSTIME,
   WaitOption,
   WANT_END,
   writeByteString,
@@ -63,8 +74,6 @@ import {
 
 const FOLLOW = 1
 const FDSTAT_BYTES = 24
-const FILESTAT_BYTES = 64
-const FILESTAT_EXT_BYTES = 96
 const DIRENT_BYTES = 24
 const WAIT_BYTES = 20
 const SIGINFO_BYTES = 24
@@ -81,30 +90,7 @@ const NO_DISPATCH = 0x100
  * began within the change, each signal of many would run its handler within the one before, on one more stack.
  */
 export const isQuietMask = (how: number): boolean => (how & NO_DISPATCH) !== 0
-const TIMER_ABSTIME = 1
 const nothing = (): void => undefined
-/** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
-enum Sub {
-  CLOCK = 0,
-  FD_READ = 1,
-  FD_WRITE = 2,
-  FD_STATE = 3,
-  FD_RDHUP = 4,
-  BYTES = 48,
-  EVENT_BYTES = 32,
-}
-const REVENTS_MARK = 0x8000
-const REVENTS_SHIFT = 8
-const RDHUP_MARK = 0x4000
-const HANGUP = 1
-export enum PollBit {
-  IN = 0x1,
-  OUT = 0x4,
-  ERR = 0x8,
-  HUP = 0x10,
-  NVAL = 0x20,
-  RDHUP = 0x2000,
-}
 /** The bits that a mark has at their place in `poll`, moved up. */
 const MOVED = PollBit.IN | PollBit.OUT | PollBit.ERR | PollBit.HUP | PollBit.NVAL
 /**
@@ -188,8 +174,15 @@ const SELDOM_WAIT = new Set([
   "path_access",
   "chdir",
 ])
-/** Handlers run at once, and the call goes on after them. */
+/** Handlers run at once, and the call goes on after them. Only a wait for the page can end, see `ruleNow`. */
 export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
+/** It asks whether a file may run, and ends as `exec` would while that file is on its way. */
+const EXEC_ACCESS = "exec_access"
+const LIKE_EXEC: SeldomWaits = { restart: Restart.DOWNLOAD, interrupted: () => -EINTR }
+const waitsOf = (name: string): SeldomWaits | undefined => {
+  if (name === EXEC_ACCESS) return LIKE_EXEC
+  return SELDOM_WAIT.has(name) ? GOES_ON : undefined
+}
 /** Stubs with fewer arguments than the guest passes. */
 const UNMETERED = new Set(["fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
@@ -269,9 +262,9 @@ export function makeImports<P>(
       if (n === GONE || n === AWAY) return n === AWAY ? BLOCK : GONE
       if (n === BLOCK && seat.progress === 0) return BLOCK
       if (n < 0) return endMove(out, -n)
-      if (n === ENDED) break
+      if (n === ENDED) return endMove(out, 0)
     }
-    return endMove(out, 0)
+    return endAll(out, fd, Access.READ)
   }
   /** It never waits, but it still says when a longer one would be refused. As on Linux, `readv` doesn't ask what the file is. */
   function readNothing(fd: number, count: number, out: number): number {
@@ -315,7 +308,15 @@ export function makeImports<P>(
       if (n === BLOCK || n === GONE) return n
       if (n < 0) return endMove(out, -n)
     }
-    return endMove(out, 0)
+    return endAll(out, fd, Access.WRITE)
+  }
+  /** All pieces were moved. Where all are empty, nobody has asked yet whether the descriptor is one for this, and Linux does. */
+  function endAll(out: number, fd: number, access: Access): number {
+    if (seat.progress > 0) return endMove(out, 0)
+    const result = calls.fdstat(seat.proc, fd, fdstat)
+    if (result < 0) return endMove(out, -result)
+    if ((fdstat.access & access) === 0) return endMove(out, EBADF)
+    return endMove(out, fdstat.type === FT_DIR ? EISDIR : 0)
   }
   function writePiece(fd: number, ptr: number, len: number): number {
     for (let since = 0; ;) {
@@ -570,7 +571,13 @@ export function makeImports<P>(
     return 0
   }
 
-  seat.notes.push({ putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing, forget: nothing })
+  seat.notes.push({
+    putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing,
+    // Whoever waits with a mask puts the old one back, also after the wait of a call that then goes on.
+    forget: nothing,
+    // After a jump out of a handler nobody does, and the program has the mask that it has set itself.
+    leave: () => void calls.putMaskAside?.(seat.proc),
+  })
   /** `poll` with another signal mask while it waits. Its errors are negative. */
   function maskedPoll(
     inPtr: number,
@@ -723,7 +730,7 @@ export function makeImports<P>(
       ...waits(
         2,
         starting(readAnyExec, (proc, request) => calls.exec(proc, request)),
-        Restart.NOINTR,
+        Restart.DOWNLOAD,
       ),
       holdsBack: isHeld,
     },
@@ -734,6 +741,10 @@ export function makeImports<P>(
         (proc, request) => calls.spawn(proc, request),
       ),
       Restart.NOINTR,
+      () => {
+        calls.leaveSpawn?.(seat.proc)
+        return -EINTR
+      },
     ),
     "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
     "runtime_proc.kill": waits(
@@ -1000,8 +1011,10 @@ export function makeImports<P>(
       return 0
     },
     "runtime_proc.prlimit": prlimit,
-    "runtime_proc.tty_ioctl": (fd: number, request: number, arg: number) =>
-      calls.ioctl(seat.proc, fd, request >>> 0, arg >>> 0, guest.view),
+    "runtime_proc.tty_ioctl": (fd: number, request: number, arg: number) => {
+      guest.follow()
+      return calls.ioctl(seat.proc, fd, request >>> 0, arg >>> 0, guest.view)
+    },
   }
 
   function sizes(block: StringBlock, count: number, size: number): number {
@@ -1011,7 +1024,7 @@ export function makeImports<P>(
   const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {
     if (UNMETERED.has(name)) return call
     const signature = WIDE[name] ?? "i".repeat((call as (...args: never[]) => unknown).length)
-    return placement.plain(seat, call, signature, SELDOM_WAIT.has(name) ? GOES_ON : undefined)
+    return placement.plain(seat, call, signature, waitsOf(name))
   }
   /** Made only for a program that still has them. */
   let old: ReturnType<typeof releasedImports> | undefined

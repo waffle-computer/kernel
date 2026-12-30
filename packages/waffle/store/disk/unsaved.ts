@@ -1,6 +1,11 @@
 /** Whether anything would be lost if a store's memory went now. */
-import { END, Head, InodeField, type Layout } from "../../kernel/core.ts"
-import { Flag, NO_ERROR } from "./head-values.ts"
+import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/tables/store.ts"
+import { settledNsAt } from "../time.ts"
+import { Failed, Flag, NO_ERROR } from "./head-values.ts"
+import { onlyBelow } from "./only-below.ts"
+
+/** In `InodeField.DIRTY`: the list of changed inodes doesn't have this one. */
+const NOT_LISTED = 0
 
 /** The memory of a store, and where its tables are. */
 export interface StoreWords {
@@ -24,10 +29,61 @@ export function hasUnsaved({ w, at }: StoreWords): boolean {
     if (left === 0 || w[inode + InodeField.NLINK] !== 0) return true
     ino = Atomics.load(w, inode + InodeField.DIRTY)
   }
-  // Last, because a save says that it goes on before it empties the list.
-  return Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
+  // Last, because a save says that it goes on before it empties the list. One that was refused still says so when the mount is over.
+  return isOnItsWay(w) || isCommitInDoubt(w)
 }
+/** A save goes on, or the disk has refused it. */
+const isOnItsWay = (w: Int32Array): boolean => Atomics.load(w, Head.COMMITTING) !== Flag.DOWN
+/** Asked after `isOnItsWay`: a save whose flush fails says this before it says that it is over. */
+const isCommitInDoubt = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.FAILED) === (Failed.IN_DOUBT as number)
 
 /** Nothing is unsaved, and the disk has refused nothing. A name that the last save could not write is in no list any more. */
 export const isAllKept = (store: StoreWords): boolean =>
   Atomics.load(store.w, Head.SYNC_ERRNO) === NO_ERROR && !hasUnsaved(store)
+
+export interface LastChange {
+  /** In nanoseconds since 1970, and 0 when there is none. No two changes have the same. */
+  readonly time: bigint
+  /** The time of the latest change that the disk is known to have. */
+  readonly saved: bigint
+  /**
+   * The time that the volume would have if a save took everything now that isn't `saved`. `emptied` counts too, and so does a file that is
+   * open without a name. Whoever else writes to the volume gives it another one.
+   */
+  readonly onceSaved: bigint
+  /** A commit has it, but a flush has failed for good. Whoever opens the volume next sees whether the disk has that commit. */
+  readonly mayBeThere: boolean
+}
+/**
+ * The latest change of a file or directory that has a name in the saved volume. Each one is later than all before it, whatever the
+ * computer's clock says, and a name that goes away changes its directory. A save takes all changes that there are. So the volume
+ * has all of them exactly when its own latest one is not earlier than this, see `Index.latest`.
+ *
+ * What is only below the folder `emptied` of the top directory doesn't count, because the next start throws it away.
+ *
+ * It takes no lock, as `hasUnsaved`. A change that goes on meanwhile may count or not, and so may a save.
+ */
+export function lastChange(store: StoreWords, emptied: string): LastChange {
+  const { w, at } = store
+  const isThrownAway = onlyBelow(store, emptied)
+  let time = 0n
+  let onceSaved = 0n
+  let isDirty = false
+  for (let ino = 0; ino < at.inodes; ino++) {
+    const inode = at.inode + ino * InodeField.WORDS
+    if (w[inode + InodeField.MODE] === 0 || w[inode + InodeField.VOLUME] !== FIRST_VOLUME) continue
+    const changed = settledNsAt(w, inode + InodeField.CTIME)
+    if (changed > onceSaved) onceSaved = changed
+    if (changed <= time || w[inode + InodeField.NLINK] === 0 || isThrownAway(ino)) continue
+    time = changed
+    isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== NOT_LISTED
+  }
+  return {
+    time,
+    // Asked last, so that a save which ends meanwhile counts.
+    saved: settledNsAt(w, Head.LATEST_SAVED),
+    onceSaved,
+    mayBeThere: !isDirty && isCommitInDoubt(w),
+  }
+}

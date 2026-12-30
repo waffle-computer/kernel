@@ -3,7 +3,7 @@ import type { Engine } from "../../kernel/runner/names.ts"
 import type { Tabs } from "../../kernel/runner/tabs.ts"
 import type { StoreOps } from "./page.ts"
 
-export const FILE = "/tmp/kept"
+export const FILE = "/work/kept"
 /** So long the lock of a Worker that was ended may stay, and how often a case looks. */
 const FREE_MS = 10_000
 const LOOK_MS = 20
@@ -38,9 +38,13 @@ export async function openPage(t: Tabs): Promise<StorePage> {
   return { call: call as Call, close: () => page.close() }
 }
 /** A volume with one file in it, and nobody who has it open. */
-export async function withVolume(t: Tabs, volume: string): Promise<StorePage> {
+export async function withVolume(
+  t: Tabs,
+  volume: string,
+  shutdownTimeoutMs?: number,
+): Promise<StorePage> {
   const page = await openPage(t)
-  const failed = await page.call("start", volume)
+  const failed = await page.call("start", volume, undefined, false, shutdownTimeoutMs)
   if (failed) throw new Error(`a healthy start failed: ${failed.message}`)
   await page.call("write", FILE, "kept")
   await stopped(page)

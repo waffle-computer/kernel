@@ -786,13 +786,17 @@ export interface DisplayServiceWorkerScope {
 }
 
 /** Installs the display service message loop on a Worker global scope. */
-export function installDisplayServiceWorker(host: DisplayServiceWorkerScope): void {
+export function installDisplayServiceWorker(
+  host: DisplayServiceWorkerScope,
+  options: Pick<DisplayServiceOptions, "root"> = {},
+): void {
   let service: DisplayService | undefined
   host.onmessage = ({ data }) => {
     if (data.type === ServiceMessageType.bootstrap) {
       if (service) throw new Error("Duplicate display service bootstrap")
       const access = attachServiceAccess(data.readers)
       service = new DisplayService((message, transfer) => host.postMessage(message, transfer), {
+        ...options,
         access,
       })
       return

@@ -1,6 +1,8 @@
 /** Programs of the system, and copies of them, which nobody has compiled yet. */
+import { endApp } from "../trees.ts"
 import { expect, test } from "bun:test"
-import { endApp, NONE, Signal, signaled } from "../../core.ts"
+import { NONE, Signal, signaled } from "../../../../kernel/tables/layout.ts"
+import { sceneOf } from "../../scene.ts"
 import { pageOn } from "../page.ts"
 import { moves, put, RUNNABLE } from "./changes.ts"
 import { ending, LOOKED_AT, OTHER, SYSTEM } from "./programs.ts"
@@ -11,18 +13,19 @@ test(
   async () => {
     const { promise: isAsked, resolve } = Promise.withResolvers<void>()
     const host = await boot({ compile: () => (resolve(), new Promise(() => {})) })
-    const { start, ended, kernel } = pageOn(host)
-    host.files.makeDirs("/work")
-    host.files.putNow("/work/copy", ending(SYSTEM), RUNNABLE)
+    const { start, ended, kernel } = await pageOn(host)
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.put("/work/copy", ending(SYSTEM), RUNNABLE)
     const { image } = host
     let compared = 0
-    const indexOf = image.indexOf.bind(image)
-    image.indexOf = (bytes) => (compared++, indexOf(bytes))
+    const copiedIn = image.copiedIn.bind(image)
+    image.copiedIn = (bytes) => (compared++, copiedIn(bytes))
 
     const pid = start("/work/copy")
     await isAsked
-    endApp(kernel, pid, Signal.KILL)
-    expect(await ended()).toEqual([pid, Signal.KILL])
+    expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
+    expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
     expect(compared).toBe(1)
 
     start("/work/copy")
@@ -38,8 +41,8 @@ test(
     const ends = new Set<number>()
     const dir = "/work/first"
     for (let step = 0; !ends.has(NONE); step++) {
-      const { host, other, run, isClean } = await world()
-      await put(host.files, dir)
+      const { other, run, isClean } = await world()
+      await put(other, dir)
       ends.add(await run(dir, "l", () => moves("to-system", "l")(other, dir), step))
       await isClean()
     }
@@ -52,18 +55,22 @@ async function withKilledCopy(dir: string): Promise<World> {
   const { promise: isAsked, resolve } = Promise.withResolvers<void>()
   let isSlow = true
   const made = await world({
-    compile: (id, ...rest) => {
-      if (!isSlow || id === NONE) return compileChecked(id, ...rest)
+    compile: (id, source, checked, signal) => {
+      if (!isSlow || id === NONE) return compileChecked(id, source, checked, signal)
+      const compiling = Promise.withResolvers<never>()
+      // Its bytes count until it ends.
+      signal.addEventListener("abort", () => compiling.reject(signal.reason))
       resolve()
-      return new Promise(() => {})
+      return compiling.promise
     },
   })
-  const { host, kernel, start, ended } = made
-  await put(host.files, dir)
-  await host.files.put(`${dir}/one`, ending(SYSTEM), RUNNABLE)
+  const { host, other, kernel, start, ended } = made
+  await put(other, dir)
+  const { root } = await sceneOf(host)
+  root.put(`${dir}/one`, ending(SYSTEM), RUNNABLE)
   const pid = start("l", { cwd: dir })
   await isAsked
-  endApp(kernel, pid, Signal.KILL)
+  expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
   expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
   isSlow = false
   return made

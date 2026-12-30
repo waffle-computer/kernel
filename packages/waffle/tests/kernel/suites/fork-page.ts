@@ -1,4 +1,4 @@
-/** A page of the new kernel that gets the copies of `dash` and `bash` for `fork` in the way that a case wants. */
+/** A page of the new kernel that gets the copies of `bash` for `fork` in the way that a case wants. */
 import { join } from "node:path"
 import { FORK_SCRIPTS } from "../../../../../lab/programs/fork-scripts.ts"
 import { programCopySuffixes } from "../../../../../tools/program-pack.ts"
@@ -31,7 +31,7 @@ const TOOL = "/wafflify.wasm"
 const TOOL_FILE = join(import.meta.dir, "../../../interrupt/wafflify.wasm")
 const WAYS = [TWO_WAYS, TWO_WAYS_THREADS]
 /** The programs that have files of copies here. */
-const PACKED: readonly string[] = Object.values<string>(Program).concat(WAYS)
+const PACKED: readonly string[] = [Program.Bash as string].concat(WAYS)
 
 /** Firefox gives old pages back late, and has room for the compiled programs of about 80. */
 const PAGES_BEFORE_COLLECTING = 10
@@ -51,7 +51,7 @@ export class ForkPage {
   asked: Record<Needed, number> = noneAsked()
   private isNamed = true
   private readonly serving = new Map<string, string>()
-  private readonly expected = new Map<Program, Promise<readonly string[]>>()
+  private expected: Promise<readonly string[]> | undefined
   private pages = 0
   private constructor(
     private readonly run: TestRun,
@@ -129,13 +129,12 @@ export class ForkPage {
       seen.push(`${script}\t${plain(await this.sh(script, program))}`)
     return seen
   }
-  /** The same with all copies in one file. It leaves the page with that. */
-  usually(program: Program): Promise<readonly string[]> {
-    const known = this.expected.get(program)
-    if (known) return known
-    const asked = this.begin({ [program]: Files.Whole }).then(() => this.outputs(program))
-    this.expected.set(program, asked)
-    return asked
+  /** The same in `bash` with all copies in one file. It leaves the page with that. */
+  usually(): Promise<readonly string[]> {
+    this.expected ??= this.begin({ [Program.Bash]: Files.Whole }).then(() =>
+      this.outputs(Program.Bash),
+    )
+    return this.expected
   }
 }
 function allGiven(): Record<Needed, Answer> {

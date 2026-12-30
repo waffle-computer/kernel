@@ -4,7 +4,7 @@
  * package brings them again. Those of any other program from outside are kept here, because its file can change or go while
  * it runs.
  */
-import { unlessAborted } from "./own/aborts.ts"
+import { unlessAborted } from "../late/aborts.ts"
 
 export interface ProgramSource {
   /** What one of its files still has, if these are the same bytes. */

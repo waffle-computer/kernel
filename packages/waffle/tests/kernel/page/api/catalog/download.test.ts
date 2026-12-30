@@ -1,9 +1,12 @@
 /** Programs that come from a URL, from a server that answers as badly as servers do. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { downloadOf } from "../../../../../kernel/page/api/catalog/download.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import { endWorlds, failureOf, one, settle, tell, until, WASM, World } from "./world.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const URL_OF_TOOL = new URL("http://programs.test/tool.wasm")
 const MIB = 1024 * 1024
@@ -224,12 +227,18 @@ test.each([
   expect(bytes).toEqual(all)
   expect(bytes.buffer.byteLength).toBe(all.length)
 })
-test("a program that an app has among other bytes goes to the Worker without those", async () => {
-  const around = new Uint8Array(MIB)
-  around.set(WASM, 8)
-  const source = async (): Promise<Uint8Array> => around.subarray(8, 8 + WASM.length)
-  const world = make()
-  await world.runtime.programs.preload(one("tool", { source }))
-  expect(world.sent).toEqual([WASM.length])
-  expect(await world.exit("/bin/tool")).toMatchObject({ code: 0 })
-})
+test.each([
+  ["Uint8Array", new Uint8Array(MIB)],
+  // Its `slice` makes no copy.
+  ["Buffer", Buffer.alloc(MIB)],
+])(
+  "a program that an app has among other bytes in a %s goes to the Worker without those",
+  async (_, around) => {
+    around.set(WASM, 8)
+    const source = async (): Promise<Uint8Array> => around.subarray(8, 8 + WASM.length)
+    const world = make()
+    await world.runtime.programs.preload(one("tool", { source }))
+    expect(world.sent).toEqual([WASM.length])
+    expect(await world.exit("/bin/tool")).toMatchObject({ code: 0 })
+  },
+)

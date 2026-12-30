@@ -1,8 +1,8 @@
 /**
  * What a page does when its disk Worker doesn't give the volume back by itself. The browser takes the Worker's Web Locks away when it
- * has ended it, and that can take a while: Chromium lets a Worker that is busy with its disk go on for two seconds. It can also never
- * come. Chromium before 161 doesn't finish closing a file when a page from before a clear of the site's data still makes one: it then
- * deletes what others have written since the clear. Such a Worker keeps its Web Locks for as long as its page is there.
+ * has ended it, and that can take a while: Chromium lets a Worker that is busy with its disk go on for two seconds. A Worker that nobody
+ * ends can keep them for good: Chromium (159 and 161 at least) may never come back from the call that closes a file from before a clear
+ * of the site's data.
  */
 import { isVolumeThere } from "../../store/disk/disk-file.ts"
 import { freeVolume, lifeLock } from "../../store/disk/disk-watch.ts"
@@ -22,8 +22,12 @@ export const stuckVolume = (
   isThere: () => isVolumeThere(name),
   async free() {
     const late = new AbortController()
-    await answerOr(whenReleased(locks, lifeLock(life), late.signal), undefined)
+    const ending = whenReleased(locks, lifeLock(life), late.signal).then(() => true)
+    const isGone = await answerOr(ending, false)
     late.abort()
+    // All its locks went with it, so nobody has to ask who has which. At that question Chromium ends every page of the site that it
+    // keeps for going back and that has a lock.
+    if (isGone) return
     // One that is still there has the only open file, so whoever gets the lock now waits for that file.
     await answerOr(freeVolume(name, life, locks), undefined)
   },

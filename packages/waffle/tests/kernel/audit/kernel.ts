@@ -1,0 +1,158 @@
+import { BLOCK_BASE, type Kernel, KernelRows } from "../core.ts"
+import {
+  BLOCK_BYTES,
+  F,
+  FILE_BASE,
+  FileKind,
+  G,
+  I,
+  MOST_PROCS,
+  NONE,
+  P,
+  PIPE_BASE,
+  ProcState,
+  SMALL_PIPE_BYTES,
+  W,
+  WORKER_BASE,
+  WorkerState,
+} from "../../../kernel/tables/layout.ts"
+import { Head, LOCK_NUMBER } from "../../../kernel/tables/store.ts"
+import { MODULE_TAG } from "../../../kernel/tables/process.ts"
+import { auditFiles, auditOpenFiles, type PipeEnds } from "./files.ts"
+import {
+  auditApps,
+  auditThreads,
+  fileReferences,
+  type KernelTables,
+  processRow,
+} from "./processes.ts"
+import type { Tables } from "./tables.ts"
+
+// Blocks are tagged by their process, then by pipe, Worker or module.
+const PIPE_TAG = MOST_PROCS + 1
+const QUARANTINE_TAG = PIPE_TAG + KernelRows.MOST_PIPES
+
+function auditPipes(
+  { words, at }: KernelTables,
+  { readers, writers }: PipeEnds,
+  wrong: string[],
+): Int32Array {
+  const owned = new Int32Array(at.blocks)
+  for (let pipe = 0; pipe < at.pipes; pipe++) {
+    const row = PIPE_BASE + pipe * I.WORDS
+    if (!words[row + I.State]) {
+      if (readers[pipe]! + writers[pipe]! > 0) wrong.push(`pipe ${pipe} is free but has open ends`)
+      continue
+    }
+    const block = words[row + I.Block]!
+    if (block !== NONE) owned[block] = PIPE_TAG + pipe
+    if (words[row + I.Bytes] !== (block === NONE ? SMALL_PIPE_BYTES : BLOCK_BYTES))
+      wrong.push(`pipe ${pipe} has ${words[row + I.Bytes]} bytes`)
+    if (words[row + I.Readers] !== readers[pipe] || words[row + I.Writers] !== writers[pipe])
+      wrong.push(
+        `pipe ${pipe}: ${words[row + I.Readers]}/${words[row + I.Writers]} noted, ${readers[pipe]}/${writers[pipe]} held`,
+      )
+  }
+  return owned
+}
+
+function auditBlocks(words: Int32Array, owned: Int32Array, wrong: string[]): void {
+  let taken = 0
+  for (let block = 0; block < owned.length; block++) if (words[BLOCK_BASE + block]) taken++
+  if (taken !== words[G.Blocks]) wrong.push(`${words[G.Blocks]} blocks noted, ${taken} taken`)
+  for (let block = 0; block < owned.length; block++) {
+    const tag = words[BLOCK_BASE + block]!
+    if (tag >= KernelRows.TEXT_TAG) {
+      const row = FILE_BASE + (tag - KernelRows.TEXT_TAG) * F.WORDS
+      if (words[row + F.Kind] !== FileKind.Computed || words[row + F.Aux] !== block + 1)
+        wrong.push(`block ${block} has the text of a file that is closed`)
+      continue
+    }
+    // Worker loans and the blocks of modules have their own checks.
+    if (tag >= QUARANTINE_TAG) continue
+    if (tag > 0 && tag <= MOST_PROCS) {
+      if (words[processRow(tag - 1) + P.State] === ProcState.Free)
+        wrong.push(`block ${block} belongs to a process that is gone`)
+      continue
+    }
+    if (tag !== owned[block]) wrong.push(`block ${block}: tag ${tag}, expected ${owned[block]}`)
+  }
+}
+
+/** A stopped Worker keeps its blocks until recovery. A live one can borrow one during a copy outside the lock. */
+function auditLent({ words, at }: KernelTables, locked: boolean, wrong: string[]): void {
+  const borrowers = new Set<number>()
+  for (let block = 0; block < at.blocks; block++) {
+    const tag = words[BLOCK_BASE + block]!
+    if (tag < QUARANTINE_TAG || tag >= MODULE_TAG) continue
+    const worker = tag - QUARANTINE_TAG
+    const row = WORKER_BASE + worker * W.WORDS
+    const state = Atomics.load(words, row + W.State)
+    if (state === WorkerState.Dead) continue
+    const rests =
+      state === WorkerState.Idle && words[row + W.Load] === 0 && words[row + W.Used] !== NONE
+    if (!locked || state === WorkerState.Off || rests)
+      wrong.push(`block ${block} kept for a live Worker`)
+    else if (borrowers.has(worker))
+      wrong.push(`block ${block} is one more lent to Worker ${worker}`)
+    borrowers.add(worker)
+  }
+}
+
+/** On a quiet system, or under the lock while other Workers run. */
+export function auditKernel(
+  tables: KernelTables,
+  {
+    locked = false,
+    afterKind,
+  }: {
+    readonly locked?: boolean
+    /** A test can release a closed folder row just after its kind was read. */
+    readonly afterKind?: (file: number) => void
+  } = {},
+): string[] {
+  const { words, at } = tables
+  const wrong: string[] = []
+  const refs = fileReferences(tables, wrong)
+  auditThreads(tables, wrong)
+  auditApps(tables, wrong)
+  const ends = auditOpenFiles(tables, refs, wrong, afterKind)
+  const owned = auditPipes(tables, ends, wrong)
+  auditBlocks(words, owned, wrong)
+  auditLent(tables, locked, wrong)
+  let queued = 0
+  for (let slot = 0; slot < at.processes; slot++)
+    if (words[processRow(slot) + P.State] === ProcState.Ready) queued++
+  if (queued !== words[G.Queued])
+    wrong.push(`${words[G.Queued]} processes in the queue noted, ${queued} there`)
+  const undo = words[at.base + Head.UNDO]
+  if (undo) wrong.push(`${undo} words left in the undo log`)
+  const holder = Atomics.load(words, at.base + Head.LOCK) & LOCK_NUMBER
+  if (holder && !locked) wrong.push(`lock held: ${holder}`)
+  return wrong
+}
+
+/** The page must wait asynchronously for the lock. */
+export function auditLive(kernel: Kernel): Promise<string[]> {
+  return kernel.whenTaken(() => auditKernel(kernel, { locked: true }))
+}
+
+export async function auditSystem({
+  kernel,
+  files,
+}: {
+  kernel: Kernel
+  files: Tables
+}): Promise<string[]> {
+  return (await auditLive(kernel)).concat(auditFiles(kernel, files))
+}
+
+/** A Worker may sleep. Settle a previous interrupted update without committing a new one. */
+export function auditNow(kernel: Kernel): string[] {
+  kernel.take()
+  try {
+    return auditKernel(kernel, { locked: true })
+  } finally {
+    kernel.mutex.drop()
+  }
+}

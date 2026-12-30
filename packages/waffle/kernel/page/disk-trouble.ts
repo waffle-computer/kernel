@@ -1,10 +1,13 @@
 /** What went wrong with a volume: the disk Worker says it with a code, and the page throws an error with that code. */
 import { SiteCleared } from "../../store/disk/disk-file.ts"
 import { Trouble, VolumeError } from "../../store/disk/damage.ts"
+import { MountOver } from "../../store/disk/disk-loop.ts"
 import { Errno } from "../../vfs/errno.ts"
 import type { StorageErrorDetail } from "../../vfs/runtime-error.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
+import { FileState } from "../tables/store.ts"
 import type { DiskTrouble } from "./disk-messages.ts"
+import { siteCleared } from "./site-cleared.ts"
 
 /** This Worker knows what is wrong, and says so in the page's words. */
 export class DiskRefusal extends Error {
@@ -20,10 +23,13 @@ const CODES: Readonly<Record<Trouble, Code>> = {
   [Trouble.UNKNOWN_VERSION]: Code.UnsupportedFormat,
   [Trouble.DAMAGED]: Code.CorruptDisk,
 }
+/** Before the volume was open, or after that. */
+const isCleared = (error: unknown): boolean =>
+  error instanceof SiteCleared || (error instanceof MountOver && error.state === FileState.CLEARED)
 /** `volume`: which one it was, when that is not clear from the page's call. */
 export function troubleOf(error: unknown, volume?: string): DiskTrouble {
   if (error instanceof DiskRefusal) return error.trouble
-  if (error instanceof SiteCleared) return { code: Code.OwnerLost, message: error.message }
+  if (isCleared(error)) return siteCleared()
   if (error instanceof VolumeError) return { code: CODES[error.trouble], message: error.message }
   const name = nameOf(error)
   if (DENIED.includes(name)) return notAllowed(error, volume)

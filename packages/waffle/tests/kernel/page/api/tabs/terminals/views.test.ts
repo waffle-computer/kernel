@@ -2,7 +2,10 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { shareTerminal } from "../../../../../../kernel/page/api/tabs.ts"
 import { Say, viewName } from "../../../../../../kernel/page/api/tabs/messages.ts"
-import { ViewerSays } from "../../../../../../kernel/page/api/tabs/terminals/messages.ts"
+import {
+  type FromViewer,
+  ViewerSays,
+} from "../../../../../../kernel/page/api/tabs/terminals/messages.ts"
 import type { SharedTerminal } from "../../../../../../kernel/page/types/tabs.ts"
 import { Errno } from "../../../../../../vfs/errno.ts"
 import { PlayedSite, type PlayedTab, quiet, until } from "../played-site.ts"
@@ -17,7 +20,6 @@ import {
   paste,
   PlayedTerminal,
   Reader,
-  RESET,
   twoTabs,
 } from "./played-terminal.ts"
 
@@ -34,6 +36,9 @@ const make = (): SharedTerminal => shareTerminal(new PlayedTerminal())
 const namesOf = (tab: PlayedTab): string[] =>
   tab.presence.view!.terminals.map(({ id, readOnly }) => (readOnly ? `${id} read-only` : id))
 const [VIEWS] = viewName(":", "").split(":")
+/** Of the whole buffer that goes with the keys. */
+const sizeOfTyped = (message: FromViewer): readonly number[] =>
+  message.kind === ViewerSays.Type ? [message.bytes.buffer.byteLength] : []
 /** What the tabs have said on the channels of views, and to ask for one. */
 const said = (all: PlayedSite): number =>
   all.channels.traffic.filter(
@@ -104,7 +109,7 @@ test("a terminal that is granted no longer ends at once for that tab, and goes o
   await output.isOver()
   terminal.print("still here\n")
   await local.sees("still here\n")
-  expect(output.text).toBe(RESET)
+  expect(output.text).toBe("")
 })
 test("a tab that closes a terminal leaves it to the others, and gets it anew with the next grant", async () => {
   const { a, b, terminal, shared } = await twoTabs(site())
@@ -115,6 +120,7 @@ test("a tab that closes a terminal leaves it to the others, and gets it anew wit
   first.close()
   terminal.print("on\n")
   await local.sees("on\n")
+  await until(() => a.heard.includes(ViewerSays.Leave), "the leader knows it")
   grant(a, true, shared)
   await has(b, 1)
   expect(only(b)).not.toBe(first)
@@ -170,7 +176,7 @@ test("a tab that is hidden for a while goes on where it was, and its size doesn'
   terminal.print("while it was hidden\n")
   await local.sees("hidden\n")
   await quiet()
-  expect([output.text, remote.write(bytesOf("y")), said(all) > 0]).toEqual([RESET, 0, true])
+  expect([output.text, remote.write(bytesOf("y")), said(all) > 0]).toEqual(["", 0, true])
   let hasRoom = false
   const room = remote.writable().then(() => (hasRoom = true))
   await quiet()
@@ -195,6 +201,16 @@ test("what a tab has typed arrives whole when it is hidden at once, and then it 
   terminal.open()
   await until(() => all.channels.openChannels(b) === 1, "b lets go")
   expect(terminal.typed).toBe("abc")
+})
+test("what a tab has typed goes to the leader without the bytes around it", async () => {
+  const all = site()
+  const { b } = await twoTabs(all)
+  // Its `slice` makes no copy.
+  const around = Buffer.alloc(1000)
+  around.set(bytesOf("abc"), 8)
+  only(b).write(around.subarray(8, 11))
+  const sizes = all.channels.traffic.flatMap(({ message }) => sizeOfTyped(message as FromViewer))
+  expect(sizes).toEqual([3])
 })
 test("a tab without keys on their way lets go of its channel as soon as it is hidden", async () => {
   const all = site()
@@ -232,6 +248,9 @@ test("a hidden tab whose keys still wait types no more, asks for no output and g
   only(b).resize(80, 24)
   only(b).write(bytesOf("abc"))
   await until(() => terminal.waiting === 1, "the rest waits")
+  // The initial screen and the resize each answered a read. The third waits for text.
+  const wants = () => a.heard.filter((kind) => kind === ViewerSays.Want).length
+  await until(() => wants() === 3, "the view asks again after applying its size")
   b.hide()
   only(b).resize(90, 20)
   expect(only(b).write(bytesOf("x"))).toBe(0)
@@ -245,12 +264,11 @@ test("a hidden tab whose keys still wait types no more, asks for no output and g
   await has(b, 2)
   const late = b.presence.view!.terminals[1]!
   const other = new Reader(late.output)
-  for (const text of ["one\n", "two\n"]) {
-    terminal.print(text)
-    await local.sees(text)
-    await quiet()
-  }
-  // It had asked for the first before.
+  terminal.print("one\n")
+  await output.sees("one\n")
+  terminal.print("two\n")
+  await local.sees("two\n")
+  expect(wants()).toBe(3)
   expect([output.screen, other.text, late.write(bytesOf("y"))]).toEqual(["one\n", "", 0])
   expect([terminal.sizes, hasRoom]).toEqual([["80x24"], false])
   b.show()

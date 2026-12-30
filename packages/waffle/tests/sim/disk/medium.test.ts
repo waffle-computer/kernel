@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
+import { Aim } from "./aims.ts"
 import { AfterFailure, Medium, SECTOR, Survival, type Survivors } from "./medium.ts"
-import { ROOT_BYTES } from "./whole-roots.ts"
+import { BLOCK, ROOT_BYTES } from "./whole-roots.ts"
 
-const BLOCK = 4096
 const plain = (): number => 0
 const survive = (kind: Survival, at = 0, lengthsLost = 0): Survivors => ({ kind, at, lengthsLost })
 
@@ -30,6 +30,22 @@ test("a power cut takes what no flush has saved, and a length with it", () => {
   medium.cutPower(survive(Survival.NONE), plain)
   expect(byteAt(medium, 0)).toBe(1)
   expect(medium.size).toBe(BLOCK)
+})
+
+test("a power cut finds the write it is to take, or to leave, by what that is about", () => {
+  const cut = (survivors: Survivors): number[] => {
+    const medium = savedMedium(4)
+    medium.write(filled(2), 0, [Aim.CONTENTS])
+    medium.write(filled(3), BLOCK, [Aim.LOG])
+    medium.write(filled(4), 2 * BLOCK, [Aim.CONTENTS])
+    expect(medium.has(survivors)).toBe(true)
+    medium.cutPower(survivors, plain)
+    return [0, 1, 2].map((block) => byteAt(medium, block * BLOCK))
+  }
+  expect(cut({ ...survive(Survival.EXCEPT), what: Aim.LOG })).toEqual([2, 1, 4])
+  expect(cut({ ...survive(Survival.EXCEPT), what: Aim.CONTENTS })).toEqual([2, 3, 1])
+  expect(cut({ ...survive(Survival.ONLY, 1), what: Aim.CONTENTS })).toEqual([2, 1, 1])
+  expect(savedMedium(4).has({ ...survive(Survival.ONLY), what: Aim.LOG })).toBe(false)
 })
 
 test("the disk knows whether it has a whole root record, or has had one for certain", () => {
@@ -143,6 +159,40 @@ test("where a failed flush leaves its writes waiting, a later one saves them", (
   expect(byteAt(medium, 0)).toBe(2)
 })
 
+test("zeros where nothing ever was make the file longer, and others take away what was there", () => {
+  const medium = savedMedium(1)
+  const zeros = new Uint8Array(BLOCK)
+  medium.resize(3 * BLOCK)
+  medium.write(zeros, BLOCK)
+  const longer = medium.copy()
+  longer.cutPower(survive(Survival.ALL, 0, 1), plain)
+  expect(longer.size).toBe(2 * BLOCK)
+
+  medium.write(filled(2), 2 * BLOCK)
+  medium.write(zeros, 2 * BLOCK)
+  medium.write(zeros, 0)
+  const older = medium.copy()
+  older.cutPower(survive(Survival.FIRST, 2), plain)
+  expect([byteAt(older, 0), byteAt(older, 2 * BLOCK)]).toEqual([1, 2])
+  medium.cutPower(survive(Survival.ALL), plain)
+  expect([byteAt(medium, 0), byteAt(medium, 2 * BLOCK)]).toEqual([0, 0])
+})
+
+test("only new zeros leave nothing for a power cut to try", () => {
+  const medium = savedMedium(1)
+  const zeros = new Uint8Array(BLOCK)
+  medium.resize(3 * BLOCK)
+  medium.write(zeros, BLOCK)
+  // The file could lose its new length.
+  expect(medium.isIdle).toBe(false)
+  medium.flush()
+  expect(medium.isIdle).toBe(false)
+  medium.write(zeros, 2 * BLOCK)
+  expect(medium.isIdle).toBe(true)
+  medium.write(zeros, 0)
+  expect(medium.isIdle).toBe(false)
+})
+
 test("a copy goes its own way", () => {
   const medium = savedMedium(1)
   medium.write(filled(2), 0)
@@ -150,15 +200,16 @@ test("a copy goes its own way", () => {
   expect(byteAt(medium, 0)).toBe(2)
 })
 
-test("a disk without an order never shows a length that the file did not have", () => {
+test("a disk without an order shows only lengths that the file had, unless many of them are lost", () => {
   const medium = new Medium(2)
   medium.resize(8 * SECTOR)
   medium.write(filled(1), 0)
   medium.flush()
   medium.resize(16 * SECTOR)
   medium.write(filled(2), 9 * SECTOR)
-  const [lengthLost, allLost] = [medium.copy(), medium.copy()]
+  const [lengthLost, manyLost, allLost] = [medium.copy(), medium.copy(), medium.copy()]
   lengthLost.cutLoosely([survive(Survival.ALL), survive(Survival.ALL, 0, 1)], () => 0)
+  manyLost.cutLoosely([survive(Survival.ALL), survive(Survival.ALL, 0, 2)], () => 0)
   allLost.cutLoosely([survive(Survival.ALL), survive(Survival.NONE)], () => 0)
-  expect([lengthLost.size, allLost.size]).toEqual([16 * SECTOR, 8 * SECTOR])
+  expect([lengthLost, manyLost, allLost].map(({ size }) => size / SECTOR)).toEqual([16, 10, 8])
 })

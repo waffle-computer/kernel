@@ -80,8 +80,15 @@ export function rewriteAccesses(text: string): string {
     for (const child of childrenOf(pattern))
       if (elementOf(child) || isElementKey(child)) cannot(pattern)
   }
+  /** `delete a?.[i]` and `(a?.[i])(x)` mean the element itself and not its value. */
+  const checkTarget = (target: Any): void => {
+    if (target.type === "ChainExpression" && elementOf(target.expression)) cannot(target)
+  }
   const prepare = (node: Any): void => {
     if (node.type === "ChainExpression") prepareChain(node)
+    if (node.type === "CallExpression") checkTarget(node.callee as Any)
+    if (node.type === "UnaryExpression" && node.operator === "delete")
+      checkTarget(node.argument as Any)
     if (node.type === "CallExpression") kept.add(node.callee as Any)
     if (node.type === "TaggedTemplateExpression") kept.add(node.tag as Any)
     if (node.type === "UnaryExpression" && node.operator === "delete")

@@ -1,16 +1,13 @@
 /** The alarm belongs to the process: every thread can set, read and stop it, and it outlives the thread that has set it. As on Linux. */
-import { expect, test } from "bun:test"
-import {
-  type AlarmSetting,
-  P,
-  ProcState,
-  Signal,
-  THREAD_OVER,
-  alarmOf,
-  readAlarm,
-  ringAlarm,
-  setAlarm,
-} from "../core.ts"
+import { ProgramStarts } from "../program-start.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
+import { endProcess, forkProcess } from "../processes.ts"
+import { afterAll, expect, test } from "bun:test"
+import { type AlarmSetting, alarmOf } from "../../../kernel/tables/alarms.ts"
+import { P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { readAlarm, ringAlarm, setAlarm } from "../core.ts"
+import { chooseForFile } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 import {
   ORDERS,
   PROGRAM,
@@ -22,9 +19,12 @@ import {
   leave,
   mask,
   outcome,
+  pending,
   runs,
   scene,
 } from "./exec-scene.ts"
+
+await chooseForFile(afterAll)
 
 const { ALRM } = Signal
 const [LONG_MS, SOON_MS] = [60_000, 0.01] as const
@@ -34,15 +34,23 @@ const EVERYBODY = Object.values(Who)
 const nothing = (): AlarmSetting => ({ left: 0, every: 0 })
 function set({ kernel, slot }: Thread, left: number, every = 0): AlarmSetting {
   const old = nothing()
-  setAlarm(kernel, slot, { left, every }, old)
+  const next = { left, every }
+  if (kernel.core) expect(kernel.core.exchangeAlarm(slot, old, next)).toBe(true)
+  else setAlarm(kernel, slot, next, old)
   return old
 }
 function read({ kernel, slot }: Thread): AlarmSetting {
   const now = nothing()
-  readAlarm(kernel, slot, now)
+  if (kernel.core) expect(kernel.core.exchangeAlarm(slot, now)).toBe(true)
+  else readAlarm(kernel, slot, now)
   return now
 }
 const at = ({ kernel, slot }: Thread): number => alarmOf(kernel, slot)
+function ring({ kernel, slot }: Thread): number {
+  if (!kernel.core) return ringAlarm(kernel, slot)
+  expect(kernel.core.ringAlarm(slot)).toBe(true)
+  return alarmOf(kernel, slot)
+}
 const keepers = (all: Scene): readonly Who[] => EVERYBODY.filter((who) => at(all[who]) !== Infinity)
 /** What is left of an alarm that is due and hasn't rung yet. */
 const DUE_MS = 1e-3
@@ -50,7 +58,7 @@ const DUE_MS = 1e-3
 function ringOnceDue(thread: Thread): number {
   const end = performance.now() + HANG_MS
   while (read(thread).left > DUE_MS) expect(performance.now()).toBeLessThan(end)
-  return ringAlarm(thread.kernel, thread.slot)
+  return ring(thread)
 }
 
 test("another thread reads the alarm, sets it anew and stops it", () => {
@@ -67,7 +75,7 @@ test("another thread reads the alarm, sets it anew and stops it", () => {
     expect(read(thread)).toEqual(nothing())
     expect(at(thread)).toBe(Infinity)
   }
-  expect(page.audit()).toEqual([])
+  expect(auditKernel(page)).toEqual([])
 })
 
 test("only the thread that has set it last rings it", () => {
@@ -80,17 +88,17 @@ test("only the thread that has set it last rings it", () => {
   set(second, SOON_MS)
   expect(keepers(all)).toEqual([Who.Second])
   expect(ringOnceDue(first)).toBe(Infinity)
-  expect(page.waitingSignals(slot)).toBe(0)
+  expect(pending(page, slot)).toBe(0)
   expect(ringOnceDue(second)).toBe(Infinity)
-  expect(page.waitingSignals(slot)).toBe(1 << ALRM)
+  expect(pending(page, slot)).toBe(1 << ALRM)
   expect(read(first)).toEqual(nothing())
 })
 test("one that isn't due doesn't ring", () => {
   const { first, page, slot } = scene()
   set(first, LONG_MS)
-  expect(ringAlarm(first.kernel, first.slot)).toBe(at(first))
+  expect(ring(first)).toBe(at(first))
   expect(read(first).left).toBeGreaterThan(0)
-  expect(page.waitingSignals(slot)).toBe(0)
+  expect(pending(page, slot)).toBe(0)
   expect(page.proc(slot, P.Kill)).toBe(0)
 })
 test("one that rings again and again stays set", () => {
@@ -113,7 +121,7 @@ test("one that rings late keeps its beat, and what it has missed doesn't follow"
     const due = at(first)
     while (performance.now() < due + LATE_MS);
     const rung = performance.now()
-    const beats = (ringAlarm(first.kernel, first.slot) - due) / every
+    const beats = (ring(first) - due) / every
     expect(beats).toBeCloseTo(Math.round(beats), ROUNDING_DIGITS)
     expect(due + beats * every).toBeGreaterThan(rung)
     expect(beats).toBeLessThanOrEqual((performance.now() - due) / every + 1)
@@ -131,7 +139,7 @@ function endsAlone(all: Scene, who: Who, left: readonly Who[]): void {
   const wakeOf = (one: Who): number => all.page.proc(all[one].slot, P.Wake)
   const wakes = new Map(left.map((one) => [one, wakeOf(one)]))
   const before = left.find((one) => at(all[one]) !== Infinity)
-  all[who].kernel.end(all[who].slot, THREAD_OVER)
+  endProcess(all[who].kernel, all[who].slot, THREAD_OVER)
   const after = left.filter((one) => at(all[one]) !== Infinity)
   expect(after).toHaveLength(1)
   const [keeper] = after as [Who]
@@ -144,15 +152,18 @@ test("when threads end by themselves, one of those that go on sees to it, and wa
     set(all[setter], LONG_MS)
     endsAlone(all, order[0]!, order.slice(1))
     endsAlone(all, order[1]!, order.slice(2))
-    expect(all.page.audit()).toEqual([])
+    expect(auditKernel(all.page)).toEqual([])
   }
 })
 
 /** A new thread, which one Worker takes or which waits for one. */
 function spawn({ first, second, page }: Scene, state: ProcState): number {
-  second.kernel.setIdle(state === ProcState.Running)
-  expect(first.kernel.spawnThread(first.slot, PROGRAM, 0)).toBeGreaterThan(0)
+  new WorkerJobs(second.kernel).setIdle(state === ProcState.Running)
+  const tid = new ProgramStarts(first.kernel).spawnThread(first.slot, PROGRAM, 0)
+  expect(tid).toBeGreaterThan(0)
   const slot = first.kernel.nextThread(first.slot)
+  expect(slot).toBeGreaterThanOrEqual(0)
+  expect(page.proc(slot, P.Thread)).toBe(tid)
   expect(page.proc(slot, P.State)).toBe(state)
   return slot
 }
@@ -165,12 +176,12 @@ test("one that still waits for a Worker doesn't get it while another one runs", 
   ]) {
     const all = scene()
     const { first, second, third, page, slot } = all
-    third.kernel.setIdle(false)
+    new WorkerJobs(third.kernel).setIdle(false)
     const threads = states.map((state) => spawn(all, state))
-    for (const thread of [second, third]) thread.kernel.end(thread.slot, THREAD_OVER)
+    for (const thread of [second, third]) endProcess(thread.kernel, thread.slot, THREAD_OVER)
     expect(threads.map((thread) => page.proc(thread, P.State))).toEqual(states)
     set(first, LONG_MS)
-    first.kernel.end(first.slot, THREAD_OVER)
+    endProcess(first.kernel, first.slot, THREAD_OVER)
     expect(page.proc(slot, P.AlarmBy) - 1).toBe(threads[states.indexOf(Running)]!)
   }
 })
@@ -185,6 +196,7 @@ test("it goes on with the next program, whoever has set it, calls exec and leave
     for (const who of order) leave(all[who])
     expect(outcome(all)).toBe(runs())
     const program = { slot: all.slot, kernel: all.next }
+    expect(at(program)).toBeLessThan(Infinity)
     expect(at(program)).toBeGreaterThan(performance.now())
     expect(read(program).every).toBe(250)
   }
@@ -195,16 +207,20 @@ test("one that is due while the threads leave ends the next program, which has n
   set(third, SOON_MS)
   exec(second)
   for (const thread of [third, first, second]) leave(thread)
-  expect(all.next.nextJob()).toBe(all.slot)
-  all.next.finishJob(all.slot)
+  const jobs = new WorkerJobs(all.next)
+  expect(jobs.nextJob()).toBe(all.slot)
+  jobs.finishJob(all.slot)
   ringOnceDue({ slot: all.slot, kernel: all.next })
   expect(all.page.proc(all.slot, P.Kill)).toBe(ALRM)
-  all.next.end(all.slot, ALRM)
+  endProcess(all.next, all.slot, ALRM)
   expect(ended(all.page.proc(all.slot, P.Status))).toBe(ended(ALRM))
 })
 test("a child doesn't get it", () => {
   const { first } = scene()
   set(first, LONG_MS)
-  const child = first.kernel.fork(first.slot)
+  expect(read(first).left).toBeGreaterThan(0)
+  const child = forkProcess(first.kernel, first.slot)
+  expect(child).toBeGreaterThanOrEqual(0)
+  expect(first.kernel.proc(child, P.Parent)).toBe(first.slot)
   expect(read({ slot: child, kernel: first.kernel })).toEqual(nothing())
 })
