@@ -291,7 +291,7 @@ pub fn finish_or_go_on(me: Locked, home: Slot, now: Moment) {
 /// Such a row says [`Left::AllThreads`] from the change that takes the last thread until the one that ends it, and all of these are made
 /// without giving the lock back. So who has just got the lock, or still has it from a call that was cut off, finds only rows that
 /// nobody is at, and nobody else can come to them meanwhile. This can be cut off too, and then the next one goes on.
-pub fn finish_left_behind(me: Locked, now: Moment) {
+pub fn go_on_after_cut(me: Locked, now: Moment) {
     for slot in rows_in_use(me.quiet()) {
         if slot.row().first_left().is(Left::AllThreads) {
             follow(me, slot, now);

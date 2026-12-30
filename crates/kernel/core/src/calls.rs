@@ -1,6 +1,6 @@
 //! What the part beside each program calls. Numbers become types here, and nowhere behind this: `caller` is the row of a thread,
 //! and its Worker's number above that. Each call answers as [`Answer`] says.
-use crate::ends::finish_left_behind;
+use crate::ends::go_on_after_cut;
 use crate::files::{self, Wanted};
 use crate::outside::{self, Onward};
 use crate::path::{SLASH, Who, charge_links};
@@ -45,7 +45,7 @@ pub extern "C" fn abandon(caller: u32, now: Moment) {
     lock::abandon(&mut outside, me.worker, |locked| {
         // After a broken table nobody knows what else is wrong, and nothing goes on.
         if global::broken().is(broken::NONE) {
-            finish_left_behind(locked, now);
+            go_on_after_cut(locked, now);
         }
     });
     if !global::queued().is(0) {

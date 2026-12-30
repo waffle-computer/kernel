@@ -111,7 +111,7 @@ pub extern "C" fn replace(
     .into()
 }
 /// All threads have left for the program that is in the row of the process, and the row says so. Whoever is cut off here leaves it to
-/// `finish_left_behind`.
+/// `go_on_after_cut`.
 pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     let row = home.row();
     me.savepoint();
