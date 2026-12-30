@@ -4,7 +4,7 @@
  * steps of a long read. In a process of its own:
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/unsettled.ts [CASE...]`.
  */
-import { openedProgram } from "../program-files.ts"
+import { expectProgramClosed, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, RIGHT_READ } from "../../../kernel/abi/wire.ts"
@@ -133,6 +133,7 @@ const cases: Cases = {
         if (!Number.isInteger(count) || count < 0 || count > into.length)
           throw new Error(`program read: ${count}`)
         programs.close(slot, handle, by)
+        expectProgramClosed(h.world.calls, handle)
         return into.slice(0, count)
       }
     }),
