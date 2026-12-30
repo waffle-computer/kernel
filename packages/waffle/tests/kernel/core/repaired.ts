@@ -9,6 +9,7 @@ import { expectProgramClosed, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { setProcessWord, endProcess, forkProcess } from "../processes.ts"
+import { childrenTime, processTime } from "../run-times.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/abi/process.ts"
@@ -388,8 +389,8 @@ const cases: Cases = {
     // What follows until it has left is no longer its program's.
     kernel.ran(second, 101)
     for (const slot of [task.slot, second]) endProcess(kernel, slot, kernel.exitOf(slot))
-    f.equal("the time of the next program's thread", kernel.timeOf(task.slot, false), 100)
-    f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
+    f.equal("the time of the next program's thread", kernel.timeOf(task.slot), 100)
+    f.equal("the time of the process", processTime(kernel, task.slot), 701)
     f.isWhole(h)
   },
   "a program that has computed for days leaves all of its time to its parent"(f) {
@@ -401,20 +402,20 @@ const cases: Cases = {
     kernel.ran(below.slot, 50 * HOUR + 1)
     endProcess(kernel, below.slot, 0)
     f.equal("its own child", h.world.processes.collect(child.slot, below.pid), 0)
-    f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
+    f.equal("the time of that one", childrenTime(kernel, child.slot), 50 * HOUR + 1)
     const second = thread(h, child, true)
     kernel.ran(child.slot, 20 * HOUR + 2)
     kernel.ran(second, 30 * HOUR + 3)
     new ProgramStarts(kernel).replace(second, START, NEXT)
     for (const slot of [child.slot, second]) endProcess(kernel, slot, kernel.exitOf(slot))
-    f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
-    f.equal("the process", kernel.timeOf(child.slot, true), 50 * HOUR + 5)
+    f.equal("the thread that goes on", kernel.timeOf(child.slot), 30 * HOUR + 3)
+    f.equal("the process", processTime(kernel, child.slot), 50 * HOUR + 5)
     kill(h, child.pid, Signal.KILL)
     endProcess(kernel, child.slot, kernel.exitOf(child.slot))
     f.equal("the wait", program.waitid(WaitId.PID, child.pid, ENDED), 0)
     const nanoseconds = program.view.getBigUint64(OUT + TIME_IN_INFO, true)
     f.equal("what it tells", Number(nanoseconds / NS_PER_UNIT), 100 * HOUR + 6)
-    f.equal("what the parent has", kernel.childrenTime(h.task.slot), 100 * HOUR + 6)
+    f.equal("what the parent has", childrenTime(kernel, h.task.slot), 100 * HOUR + 6)
     f.isWhole(h)
   },
   "a wait takes a thread's own signal before one of the process, and tells who sent it"(f) {

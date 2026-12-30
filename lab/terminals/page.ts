@@ -26,13 +26,8 @@ export function screens(): Screens {
   const system = current()
   let known = screensOf.get(system)
   if (known) return known
-  pageWatches = new PageWatches(
-    system.kernel,
-    system.files,
-    system.watches,
-    system.core?.watches,
-  )
-  known = new Screens(system.core!.terminals)
+  pageWatches = new PageWatches(system.kernel, system.files, system.core.watches)
+  known = new Screens(system.core.terminals)
   named.set(known, addNameFiles(new AsRoot(system.files)))
   screensOf.set(system, known)
   return known

@@ -64,11 +64,11 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
 
 /** A page holds the file while its bytes arrive and answers through the same core as its Workers. */
 export function loading(
-  { host, kernel, files, pageCore }: Page,
+  { host, kernel, files }: Page,
   contents: NonNullable<Supplier["contents"]>,
 ) {
   const fill = fillOnPage(files)
-  const pending = new Pending(kernel, files, { contents }, fill, pageCore?.questions)
+  const pending = new Pending(kernel, files, { contents }, fill)
   host.files.questions.tell = (question) => pending.ask(question)
   return fill
 }

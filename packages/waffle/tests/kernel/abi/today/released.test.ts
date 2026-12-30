@@ -1,5 +1,4 @@
 /** The jobs of released commands, through the host bindings used before a lane installs its bridge. */
-import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { parkPlacement } from "../../../../kernel/abi/placement.ts"
 import {

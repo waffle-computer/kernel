@@ -154,7 +154,6 @@ const startMachine: StartMachine = async (_options, onError, life) => {
     files,
     core,
     image: new SystemImage(system.image),
-    watches: () => system.watches,
     bring: (...file) => system.pending.bringContents(...file),
     placeCopies: (...given) => system.forkFiles.place(...given),
     serveGraphics: () => {},

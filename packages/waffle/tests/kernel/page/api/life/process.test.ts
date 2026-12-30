@@ -14,9 +14,9 @@ const OVER = "the page's process is over"
 
 /** Somebody has the lock before the process is ready. */
 async function openWithLock() {
-  const { core, kernel, files, image } = machineOf()
+  const { core, kernel } = machineOf()
   const holder = new LockKeeper(kernel, HOLDER)
-  const host: Pick<HostCalls, "createHost"> = core!.needed
+  const host: Pick<HostCalls, "createHost"> = core.needed
   const create = host.createHost.bind(host)
   const creating = spyOn(host, "createHost").mockImplementation((...given) => {
     // As soon as the page has given it back.
@@ -26,7 +26,7 @@ async function openWithLock() {
   const start = new AbortController()
   const life = { signal: start.signal, ending: start.signal }
   const notices = new Notices(kernel.words)
-  const opening = PageProcess.open(kernel, files, image, notices, life, core).catch(String)
+  const opening = PageProcess.open(core, notices, life).catch(String)
   await Bun.sleep(1)
   expect(creating).toHaveBeenCalled()
   return { kernel, notices, opening, giveUp: () => start.abort() }

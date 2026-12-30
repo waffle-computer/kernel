@@ -1,6 +1,5 @@
 /** Calls about the folder with what hardly any C library passes on: wrong addresses, many pieces, long paths, and too much at once. */
 import { act as applyAction, LibcOpen } from "../../../../../../kernel/worker/task/spawn.ts"
-import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import * as fs from "node:fs"
 import { type FileAction, FileActionKind } from "../../../../../../kernel/abi/calls.ts"

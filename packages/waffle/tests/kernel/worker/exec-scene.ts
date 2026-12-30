@@ -28,7 +28,6 @@ import { begin as beginSystem, kernelLayout } from "../../../kernel/tables/memor
 import { valueOf } from "../../../kernel/abi/child-status.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { newWorker, tablesFor, type World } from "../world.ts"
-import "../../../kernel/core-install.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
 import type { SignalMode } from "../../../kernel/abi/wire.ts"
 import { type Answer, type Given, Program } from "../compare/program.ts"

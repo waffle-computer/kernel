@@ -30,7 +30,7 @@ import { type HostOptions, Spread } from "../../kernel/worker/options.ts"
 import { ADDED_GUESTS, GUESTS, PROGRAMS, RELEASE, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./cases/proc-cases.ts"
 import { STARTER_CASES } from "./cases/starter-cases.ts"
-import { ProgramHost } from "../../kernel/worker/suspend-host.ts"
+import { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { installImage, loadImage, SystemImage } from "../../kernel/late/system-image.ts"
 import type { ProgramRow } from "../../kernel/late/start-names.ts"
 import { VFORK_CASES } from "./cases/vfork-cases.ts"
@@ -54,7 +54,7 @@ type Options = Partial<
       /** Its number. The first Worker has 0. */
       readonly worker: number
       /** A Worker that differs from the real one. */
-      readonly Host: typeof ProgramHost<WorkerCalls>
+      readonly Host: typeof SuspendHost
       /** A core that differs from the real one. */
       readonly coreOf: (modules: CoreModules, around: Around) => RustCore
       /** A file of copies for `fork` of a program that the build has packed. */
@@ -66,7 +66,7 @@ export async function boot(
   trace?: (line: string) => void,
   more: Options = {},
   added: readonly string[] = [],
-): Promise<ProgramHost<WorkerCalls>> {
+): Promise<SuspendHost> {
   const guests = Array.from(new Set(GUEST_NAMES.concat(ADDED_GUESTS, added)))
   const rows = (await releasedPrograms()).concat(
     guests.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })),
@@ -79,7 +79,7 @@ export async function boot(
   )
 }
 /** The same with the programs of the pinned release, and no others. */
-export const bootReleased = async (more?: Options): Promise<ProgramHost<WorkerCalls>> =>
+export const bootReleased = async (more?: Options): Promise<SuspendHost> =>
   bootWith(await releasedPrograms(RELEASE), (id) => `${RELEASE}/${id}.wasm`, undefined, more)
 export async function releasedPrograms(folder = PROGRAMS): Promise<ProgramRow[]> {
   if (!folder)
@@ -142,7 +142,7 @@ export async function bootWith(
   fileOf: (id: string) => string | Uint8Array,
   trace?: (line: string) => void,
   more: Options = {},
-): Promise<ProgramHost<WorkerCalls>> {
+): Promise<SuspendHost> {
   const load = async (id: string): Promise<Uint8Array> => {
     const file = fileOf(id)
     return typeof file === "string" ? new Uint8Array(await readFile(file)) : file
@@ -172,12 +172,12 @@ export async function bootImage(
     lanes = [],
     disk = Boolean(process.env.LAB_DISK),
     worker = 0,
-    Host = ProgramHost<WorkerCalls>,
+    Host = SuspendHost,
     copiesOf = noCopies,
     coreOf = usualCore,
     ...more
   }: Options = {},
-): Promise<ProgramHost<WorkerCalls>> {
+): Promise<SuspendHost> {
   const openStore = disk ? openNear : openInMemory
   const at = kernelLayout({
     pages: chosen("LAB_PAGES") ?? pages,
@@ -214,7 +214,7 @@ export async function bootImage(
 export type Cases = readonly (readonly [script: string, out: string | undefined, status?: number])[]
 /** Run them one after the other in one kernel. Answers how many were wrong. */
 export async function runCases(
-  host: ProgramHost<WorkerCalls>,
+  host: SuspendHost,
   cases: Cases,
   lines: string[] = [],
   hangMs = HANG_MS,
@@ -272,7 +272,7 @@ if (import.meta.main) {
 }
 
 /** Milliseconds per command in a shell loop, with the empty loop taken off. */
-async function time(host: ProgramHost<WorkerCalls>, command: string): Promise<void> {
+async function time(host: SuspendHost, command: string): Promise<void> {
   const count = 200
   const script = (body: string): string =>
     `i=0; while [ $i -lt ${count} ]; do ${body}; i=$((i+1)); done; echo $i`

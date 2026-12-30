@@ -18,7 +18,7 @@ export class TableOwner extends Tables {
   parkedAt = 0
   /** A process of this Worker may go on. */
   onWake: ((slot: number) => void) | undefined
-  /** The core in Rust: it makes these changes, or answers `undefined` when TypeScript has to. The page has it only from call to call. */
+  /** Makes the changes. The page has it only from call to call, and none while it has the lock itself. */
   get core(): HostCalls | undefined {
     return this.ownCore ?? this.pageCore?.ready
   }
@@ -28,10 +28,6 @@ export class TableOwner extends Tables {
   private ownCore: HostCalls | undefined
   /** In the page: what makes its core with the first call, and has none while the page has the lock. */
   pageCore: { readonly ready: HostCalls | undefined; afterDrop?(): void } | undefined
-  /** Whether Rust makes changes here too. It takes a signal that waits for a thread for one that another thread has sent. */
-  protected get isBesideRust(): boolean {
-    return (this.ownCore ?? this.pageCore) !== undefined
-  }
 
   constructor(
     memory: SharedArrayBuffer,
@@ -96,7 +92,7 @@ export class TableOwner extends Tables {
     return settle(this.words, this.at)
   }
 
-  /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. Rust makes it, if it can. */
+  /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. */
   whenFree<T>(change: UnderLock<T>): Promise<T>
   whenFree<T>(
     change: UnderLock<T>,

@@ -117,13 +117,13 @@ export class TaskCalls {
   }
 
   /**
-   * A call in Rust still keeps its file while it waits when the other threads have ended since it began. A handler that runs
+   * A call still keeps its file while it waits when the other threads have ended since it began. A handler that runs
    * meanwhile needs the room for its own calls, and it may jump away.
    */
   letGoOfKept(slot: number): void {
     if (this.kernel.proc(slot, P.Uses) !== 0) this.kernel.releaseFiles(slot)
   }
-  /** A call that has begun in Rust goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
+  /** A call that has begun goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
   goOnWith(p: Task, fd: number): void {
     const file = this.kernel.proc(p.slot, P.Uses) - 1
     if (file >= 0) p.uses.push({ fd, file })

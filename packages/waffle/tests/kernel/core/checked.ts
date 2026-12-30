@@ -3,9 +3,9 @@ import { type Around, type CoreModules, type Imports, RustCore } from "../../../
 import type { KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Question } from "../../../kernel/worker/task/questions.ts"
-import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
+import { stepped } from "./when-stepped.ts"
 
 /** The calls of a program, by the numbers that `bridge` tells. */
 export const CALLS = [

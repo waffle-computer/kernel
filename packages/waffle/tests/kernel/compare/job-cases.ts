@@ -662,7 +662,7 @@ const PAGES: Cases = {
     call: ({ kernel, task }) => {
       const times = [250, 251, 7 * HOUR, 40 * HOUR, 41 * HOUR].map((units, index) => {
         kernel.ran(task.slot, units, 0.4, index === 1 ? undefined : index + 1)
-        return `${kernel.timeOf(task.slot, false)} ${kernel.ranIn(kernel.worker)}`
+        return `${kernel.timeOf(task.slot)} ${kernel.ranIn(kernel.worker)}`
       })
       return times.join()
     },

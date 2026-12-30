@@ -71,7 +71,7 @@ import {
 } from "../../../kernel/worker/task/questions.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { pageFiles } from "../../../kernel/page/page-files.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { LockErrno, LockKind, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
 import {
   Errno as StoreErrno,
@@ -1019,7 +1019,7 @@ class Swapped {
   readonly h = new Hand(false)
   readonly page = pageOf(this.h.world, PAGE_ITSELF)
   readonly steps = new Steps(
-    pageFiles(this.h.world.kernel.memory, this.h.world.at, new LastCalls(0), this.page.files),
+    new PageFiles(this.page.files, new LastCalls(0)),
   )
   swaps = 0
   private readonly ofSystem = this.h.world.root.read(OF_SYSTEM)
@@ -2168,7 +2168,7 @@ const cases: Readonly<Record<string, Case>> = {
     const cold = new ColdPage()
     const { files: rust, core } = cold.page
     const { kernel, at } = cold.h.world
-    const files = pageFiles(kernel.memory, at, new LastCalls(0), rust)
+    const files = new PageFiles(rust, new LastCalls(0))
     // Nobody has anything in these directories in use, so their names can leave.
     const [FIRST, DIRECTORY] = ["/home/u/pub/deep", "/home/u/pub/more"]
     const SECOND = `${DIRECTORY}/file`

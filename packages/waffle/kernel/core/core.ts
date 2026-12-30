@@ -323,7 +323,10 @@ export class RustCore extends HostCalls {
   readFrom(programs: Programs): void {
     this.contents = programs
   }
-  /** As `Files.hold`, with a descriptor of this process and one more in the place of the handle. */
+  /**
+   * Keeps a pending file while its contents are on the way. Answers a descriptor of this process and one more, or 0 when the row has
+   * something else by now or the file has its contents.
+   */
   keepWaiting(slot: number, row: number, source: Int32Array): number {
     // What an earlier call has found out was about other contents.
     this.wanted[WANTED_NAME.PROGRAM] = NO_PROGRAM

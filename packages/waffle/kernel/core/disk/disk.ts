@@ -1,5 +1,5 @@
 /**
- * What the disk Worker does in the tables, with the core in Rust. TypeScript says when and what, reads and writes the file, and has
+ * What the disk Worker does in the tables, with the core. TypeScript says when and what, reads and writes the file, and has
  * the tree and the log. Each call of the module here is one stretch for which it needs the lock.
  */
 import type { Changes, MakeHelpers } from "../../../store/disk/helpers.ts"

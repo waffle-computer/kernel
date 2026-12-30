@@ -4,7 +4,6 @@
  */
 // Without it the calls for named pipes would not be there, unless another test had loaded it.
 import { WorkerJobs } from "../worker-jobs.ts"
-import "../../../kernel/core-install.ts"
 import { expect } from "bun:test"
 import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"

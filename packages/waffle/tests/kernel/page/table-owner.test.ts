@@ -1,6 +1,5 @@
 /** Page and disk use the same lock even when no TypeScript process or store is installed. */
 import { afterAll, expect, test } from "bun:test"
-import "../../../kernel/core-install.ts"
 import { formatFiles } from "../../../kernel/core/new-files.ts"
 import { DISK_OWNER, G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"

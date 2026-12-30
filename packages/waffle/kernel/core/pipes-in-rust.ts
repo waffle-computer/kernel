@@ -1,6 +1,6 @@
 /**
  * The bytes of the page's pipes and connections. Each call answers as those of a program do: a number from 0 on, `BLOCK` when it
- * would have to wait, or a negative errno. And `undefined` when TypeScript has to make it, with nothing changed.
+ * would have to wait, or a negative errno. And `undefined` while the page has no core, with nothing changed.
  *
  * The page makes these calls without the module that is beside every program, which would copy the bytes once more. All steps of a
  * call come without a pause. So its descriptor stays the same meanwhile, and nobody has to keep the open file.

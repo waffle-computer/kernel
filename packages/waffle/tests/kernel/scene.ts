@@ -4,7 +4,7 @@
  */
 import { endProcess, programTask } from "./processes.ts"
 import { type afterAll, test } from "bun:test"
-import type { ProgramHost } from "../../kernel/worker/suspend-host.ts"
+import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { nsAt } from "../../store/time.ts"
 import { Access } from "../../kernel/tables/layout.ts"
 import { FileSystem } from "../../kernel/abi/file-calls.ts"
@@ -17,7 +17,7 @@ import { coreFile } from "./core/files.ts"
 import { besideCore, chooseCore, forgetCore } from "./core/version.ts"
 import { AT_CWD, newWorker, type World } from "./world.ts"
 
-type Hosted = Pick<ProgramHost<WorkerCalls>, "kernel" | "core">
+type Hosted = Pick<SuspendHost, "kernel" | "core">
 /** None of the tests gives it to a host. */
 const WORKER = 6
 const scenes = new WeakMap<WorkerKernel, Promise<World>>()

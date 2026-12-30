@@ -66,7 +66,7 @@ export class PendingQuestions {
   }
 
   /**
-   * For a call in Rust: whether it has to wait before it is made again. It notes the wake word itself, and finds an errno
+   * For a call of the core: whether it has to wait before it is made again. It notes the wake word itself, and finds an errno
    * in the row.
    */
   request(

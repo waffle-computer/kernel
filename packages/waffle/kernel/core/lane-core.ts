@@ -186,7 +186,7 @@ export class LaneCore {
       kernel: core.kernel,
       stage: this.stage(),
       host: this.host(),
-      // TypeScript makes such a call when the module is through with it.
+      // The host answers such a call when the module is through with it.
       slow: Object.fromEntries(offered.map(({ whole }) => [whole, as(() => Answer.NOT_HERE)])),
     })
     const { current, apart } = exports

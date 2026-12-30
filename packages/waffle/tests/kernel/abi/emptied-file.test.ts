@@ -4,7 +4,6 @@
  */
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { handlesOf, orphansOf } from "../audit/handles.ts"
-import "../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, Guest, Open, rightsOfAccess } from "../../../kernel/abi/wire.ts"

@@ -5,7 +5,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { AS_ITSELF } from "../../../kernel/core/page.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { pageFiles } from "../../../kernel/page/page-files.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
@@ -289,7 +289,7 @@ test("without a disk its pages and its row are free as soon as somebody goes on 
 async function systemOn({ page, owner }: Scene) {
   const ended = new AbortController()
   const { memory, at } = owner
-  const files = pageFiles(memory, at, new LastCalls(LIMIT_MS, ended.signal), page.rust)
+  const files = new PageFiles(page.rust, new LastCalls(LIMIT_MS, ended.signal))
   const over = (): AbortController => new AbortController()
   const system = Object.assign(Object.create(System.prototype) as object, {
     kernel: owner,

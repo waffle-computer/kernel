@@ -23,7 +23,6 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
-import { MORE } from "../../../kernel/calls/more-imports.ts"
 import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { Kind, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
@@ -588,11 +587,26 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
 const WITHOUT_SHAPE = ["random_get", "args_sizes_get", "environ_sizes_get", "clock_time_get"].map(
   (name) => `${WASI}.${name}`,
 )
+/** Calls that hardly any program makes. */
+const SELDOM = [
+  `${WASI}.fd_renumber`,
+  `${WASI}.fd_advise`,
+  `${WASI}.path_filestat_set_times`,
+  `${WASI}.clock_res_get`,
+  `${FS}.fchdir`,
+  `${FS}.fd_filestat_set_mode`,
+  `${FS}.path_truncate`,
+  `${FS}.uname_release`,
+  `${FS}.sysinfo`,
+  `${PROC}.itimer_get`,
+  `${PROC}.itimer_set`,
+  `${PROC}.signal_pending`,
+]
 /** Only programs with threads have these, and none of them is behind a lane. */
 const FOR_WAITS = [`${PROC}.__waffle_wait32`, `${PROC}.__waffle_wait64`]
 const FOR_THREADS = [`${PROC}.thread_exit`, "wasi.thread-spawn"]
 const NAMES = Array.from(
-  new Set(Array.from(SHAPES.keys()).concat(Array.from(MORE), WITHOUT_SHAPE, FOR_WAITS)),
+  new Set(Array.from(SHAPES.keys()).concat(SELDOM, WITHOUT_SHAPE, FOR_WAITS)),
 )
 
 interface Row {

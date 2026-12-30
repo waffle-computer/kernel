@@ -2,7 +2,7 @@
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { codeOf, startErrnoOf, valueOf } from "../../../kernel/abi/child-status.ts"
 import { ChildCode } from "../../../kernel/abi/wire.ts"
-import { type PipePair, type RustCore, type Terminals } from "../../../kernel/core.ts"
+import type { PipePair, RustCore } from "../../../kernel/core.ts"
 import { required } from "../../../kernel/core/host/worker-in-rust.ts"
 import { selectedCore } from "../host-reply.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
@@ -10,7 +10,7 @@ import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
-import { Access, Errno, FD_CLOEXEC, FILE_ACCESS, P, USER } from "../../../kernel/tables/layout.ts"
+import { Errno, P, USER } from "../../../kernel/tables/layout.ts"
 import { WaitEvent, WaitFor, WaitHow } from "../../../kernel/tables/process.ts"
 import { type Screen, Screens } from "../../../kernel/terminals/screen.ts"
 import { Typed } from "../../../kernel/terminals/typed.ts"
@@ -70,7 +70,6 @@ export const ENV = {
 export const DASH = "/usr/bin/dash"
 const SIGNALLED = 128
 const CHUNK = 65536
-const READ_AND_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const WAIT_FOR_EXIT = WaitEvent.Ended << WaitHow.EVENTS_SHIFT
 const READ_ONLY = { flags: 0, access: Access.Read, follow: true, fdFlags: 0, mode: 0 }
 
@@ -143,9 +142,9 @@ export class Driver {
   terminal(rows: number, columns: number) {
     const { kernel, slot } = this
     const tables = new TerminalsInRust({ kernel, forNotes: selectedCore(this.runner) })
-    const terminal = checked(makeTerminal(tables, rows, columns), "no terminal")
+    const terminal = checked(tables.make(rows, columns, 0, false), "no terminal")
     try {
-      const fd = checked(openSide(tables, slot, terminal), "no terminal descriptor")
+      const fd = checked(tables.open(slot, terminal), "no terminal descriptor")
       return { tables, terminal, fd }
     } catch (error) {
       tables.askEnd(terminal)
@@ -282,16 +281,6 @@ function exit(wanted: number, pid: number, status: number): ExitStatus {
   return codeOf(status) === ChildCode.KILLED
     ? { code: 0, signal: value }
     : { code: value, signal: 0 }
-}
-
-type TerminalTables = Terminals | TerminalsInRust
-function makeTerminal(tables: TerminalTables, rows: number, columns: number): number {
-  if (tables instanceof TerminalsInRust) return tables.make(rows, columns, 0, false)
-  return tables.kernel.update(() => tables.createForPage(rows, columns, 0, false))
-}
-function openSide(tables: TerminalTables, slot: number, terminal: number): number {
-  if (tables instanceof TerminalsInRust) return tables.open(slot, terminal)
-  return tables.kernel.update(() => tables.open(slot, terminal, READ_AND_WRITE, FD_CLOEXEC, false))
 }
 
 export class Terminal {

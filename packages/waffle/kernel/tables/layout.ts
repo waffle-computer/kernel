@@ -276,13 +276,13 @@ export enum P {
   LongTimes = 85,
   /** For a thread that is about to start: which contents of the file `Program` its process runs, as their `Time.CONTENTS`, in two words. */
   Version = 86,
-  /** For a process: how often it was stopped. Both cores count that, but only calls of the core in Rust look at it, see `CombinedCalls.stops`. */
+  /** For a process: how often it was stopped. A call that waits looks at it, for a stop may have cut its wait short. */
   Stops = 89,
   /** For a process: the shared memory in which it goes on or begins its next program, as a row number plus one, see `MemoryState.Kept`. */
   KeptMemory = 90,
-  /** The inode that a `truncate` by name of this thread cuts in several steps, or 0. It counts as open meanwhile. Only the core in Rust does that. */
+  /** The inode that a `truncate` by name of this thread cuts in several steps, or 0. It counts as open meanwhile. */
   Cuts = 91,
-  /** The wait list of this thread's blocking file call in Rust, or zero between calls. */
+  /** The wait list of this thread's blocking file call, or zero between calls. */
   WaitList = 92,
   /**
    * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
@@ -399,7 +399,6 @@ export enum I {
   Need = 7,
   /**
    * Who is copying bytes from here without the lock, one more than its number, or 0. Whoever takes bytes out meanwhile makes it 0.
-   * Only the core in Rust reads that way.
    */
   Shown = 8,
   /** One plus the slot that opens a deferred source on the first request, or zero. */

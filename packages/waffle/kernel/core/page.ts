@@ -314,7 +314,7 @@ export class PageCore {
     const area = areaOf(modules, kernel.at, PAGE_OWNER)
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
     this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
-    // The TypeScript terminal and folder handlers already forward to the current page core.
+    // The handlers of terminals and folders already forward to the current page core.
     kernel.mutex.onDropped ??= () => kernel.pageCore?.afterDrop?.()
   }
   private begin(): Instance {
@@ -400,8 +400,8 @@ export class PageCore {
 
   /**
    * Makes a call of a program for process `slot` of the page, or for `PAGE_ITSELF`, and answers what that returns. `BLOCK` when it
-   * would have to wait, and `undefined` when TypeScript has to make it. It throws `LockTaken` when somebody else has the lock. The
-   * call has done nothing then. So it belongs into `Files.patient` or `SharedLock.again`.
+   * would have to wait, and `undefined` while the page has no core. It throws `LockTaken` when somebody else has the lock. The
+   * call has done nothing then. So it belongs into `patient` or `SharedLock.again`.
    */
   make(slot: number, call: PageCall, beside: Beside = AS_ITSELF): number | undefined {
     const process = this.prepared(slot, beside)
@@ -453,7 +453,7 @@ export class PageCore {
   get hasMade(): boolean {
     return this.said[Said.HAS_MADE] !== 0
   }
-  /** The open file of the store behind a descriptor of the process, for what TypeScript still does with it. */
+  /** The open file of the store behind a descriptor of the process. The page calls it by that. */
   handleOf(slot: number, fd: number): number {
     const { kernel } = this
     const file = kernel.file(this.processOf(slot), fd)

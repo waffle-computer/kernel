@@ -26,7 +26,7 @@ import { FIRST_PROCESS_LOAD, kernelLayout } from "../../../kernel/tables/memory.
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { Durable, Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import { makePlace } from "../../../kernel/worker/program.ts"
-import { ProgramHost } from "../../../kernel/worker/suspend-host.ts"
+import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { I32, Kind } from "../../../kernel/worker/wasm-code.ts"
 import { WasmWaitImport } from "../../../memory/wasm-format.ts"
@@ -122,7 +122,7 @@ function program() {
   const unused = (): never => {
     throw new Error("unexpected compile")
   }
-  const host = new ProgramHost(binding, image, { compile: unused, companion: unused })
+  const host = new SuspendHost(binding, image, { compile: unused, companion: unused })
   const { calls } = host
   const { core } = calls
   const slot = core.createHost()

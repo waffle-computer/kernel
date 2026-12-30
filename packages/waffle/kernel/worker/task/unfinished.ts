@@ -33,6 +33,6 @@ export class Unfinished {
 export const Waiter = {
   /** Nobody can wait here. Whoever needs the disk then has forgotten to say for whom. */
   NOBODY: -1,
-  /** Work of the Worker or the page itself, in `Files.patient`. */
+  /** Work of the Worker or the page itself, in `patient`. */
   OWN: -2,
 } as const

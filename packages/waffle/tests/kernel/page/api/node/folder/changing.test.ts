@@ -1,6 +1,5 @@
 /** What a program's change of the folder does when the computer refuses it, or when somebody else changes the same thing meanwhile. */
 import { setProcessWord } from "../../../../processes.ts"
-import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import * as fs from "node:fs"
 import { EAGAIN, EFBIG, EOVERFLOW } from "../../../../../../core/control/errno.ts"

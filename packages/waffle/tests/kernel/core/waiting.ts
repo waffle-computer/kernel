@@ -743,7 +743,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { slot } = h.task
     const looks: boolean[] = []
     const look = (): void => {
-      const ranMs = kernel.timeOf(slot, true) / TIME_UNITS
+      const ranMs = kernel.timeOf(slot) / TIME_UNITS
       looks.push(ranMs <= kernel.ranIn(kernel.worker))
     }
     steps.before = look
@@ -767,7 +767,7 @@ const cases: Readonly<Record<string, Case>> = {
       kernel.ran(slot, LONG_RUN)
       steps.before = () => {}
       const others = kernel.words[row + P.LongTimes]! & OTHER_TIMES
-      f.equal(`the time, step ${at}`, kernel.timeOf(slot, false), LONG_RUN)
+      f.equal(`the time, step ${at}`, kernel.timeOf(slot), LONG_RUN)
       f.equal(`beside it, step ${at}`, others, at < count ? OTHER_TIMES : 0)
       return count
     }

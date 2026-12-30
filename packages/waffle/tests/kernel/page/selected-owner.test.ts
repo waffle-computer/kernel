@@ -24,6 +24,7 @@ import { Condemned } from "../../../kernel/tables/process.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { BrokenTable, type CoreModules, PageInRust, RustCore } from "../core.ts"
+import { PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { Core, buildOf, coreNamed } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
@@ -93,8 +94,7 @@ test("the page and lane have distinct owners and only the selected kernel receiv
     expect(kernel.mutex.mayPark).toBe(false)
     expect(bell.worker).toBe(LANES)
     expect(bell.worker).not.toBe(kernel.worker)
-    expect(kernel).toBeInstanceOf(PageInRust.Owner)
-    expect(system.watches).toBeUndefined()
+    expect(kernel).toBeInstanceOf(PageOwner)
     expect(files.inRust).toBe(core!.files)
     expect(kernel.pageCore).toBe(core)
     expect(core!.kernel).toBe(kernel)

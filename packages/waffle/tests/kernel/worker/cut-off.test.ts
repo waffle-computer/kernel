@@ -3,7 +3,7 @@ import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
 import { DASH, ENV, run, sh, type Terminal } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
-import { whenStepped } from "../../../kernel/worker/stepped.ts"
+import { whenStepped } from "../core/when-stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
 import { afterSteps, Mishap } from "../core.ts"
@@ -41,7 +41,6 @@ testSteps(
     /** Who had the lock when the Worker said that a program had failed. */
     const holders: number[] = []
     const host = await bootReleased({
-      stepped: true,
       diagnostic: () => void holders.push(host.kernel.mutex.holder),
     })
     const { kernel } = host
@@ -133,7 +132,6 @@ async function cutOff(round: Round, { before, after }: Around = {}): Promise<voi
   /** Who had the lock when a program had just failed. Later the end of its process gives it back in any case. */
   const holders = new Set<number>()
   const host = await bootReleased({
-    stepped: true,
     diagnostic: () => void holders.add(host.kernel.mutex.holder),
   })
   const { files, kernel } = host
@@ -191,7 +189,7 @@ const WAKING = 96
 testInRust(
   "a program that waits goes on, also when the one that wakes it ends by an error in the middle of that",
   async () => {
-    const host = await bootReleased({ stepped: true, diagnostic: () => {} })
+    const host = await bootReleased({ diagnostic: () => {} })
     const { kernel } = host
     await put(host, WRITES)
     const count = processes(host)
@@ -219,7 +217,7 @@ const known = ({ kernel: { words, worker } }: SuspendHost): number =>
 testInRust(
   "a program that ends by an error before its child has begun takes that along",
   async () => {
-    const host = await bootReleased({ stepped: true, diagnostic: () => {} })
+    const host = await bootReleased({ diagnostic: () => {} })
     const { calls, kernel } = host
     await put(host, STARTS)
     const count = processes(host)

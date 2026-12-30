@@ -13,7 +13,6 @@ import { Access, F, FD_CLOEXEC, FILE_ACCESS, P } from "../../../kernel/tables/la
 import { HandleField, type RustCore } from "../core.ts"
 import type { WorkerCalls, WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
-import { modules } from "../../../kernel/modules.ts"
 import { MountField } from "../../../kernel/tables/store.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
 import type { Root } from "../callers.ts"
@@ -97,9 +96,8 @@ export function addKind(
     return 0
   }
 }
-/** For every kernel that is made from now on. */
+/** For every kernel of a Worker that is made from now on. */
 export function withKind(): void {
-  modules.kernel.push((kernel) => addKind(kernel))
   inWorkers.push((kernel) => addKind(kernel))
 }
 /** Its links lead to what a process has open there. */

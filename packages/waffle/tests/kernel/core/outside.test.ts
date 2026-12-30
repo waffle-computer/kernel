@@ -1,7 +1,6 @@
 /** A directory whose files are not in the tables: where a path leaves them, and what the kernel does by itself with a file that is open there. */
 import { selectedCore } from "../host-reply.ts"
 import { requiredVolumes, volumesFor } from "./volume-calls.ts"
-import "../../../kernel/core-install.ts"
 import { afterAll, beforeEach, expect, test } from "bun:test"
 import {
   EAGAIN,

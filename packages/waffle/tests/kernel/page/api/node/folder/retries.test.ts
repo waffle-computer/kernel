@@ -1,7 +1,6 @@
 /** A mounted descriptor changes while the bridge is asking which file to use. */
 import { setProcessWord } from "../../../../processes.ts"
 import { diskSide } from "../../../../disk-side.ts"
-import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import { EAGAIN } from "../../../../../../core/control/errno.ts"

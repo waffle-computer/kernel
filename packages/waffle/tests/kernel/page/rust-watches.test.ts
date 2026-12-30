@@ -47,7 +47,7 @@ function unavailable() {
 
 test("a missing instance cannot open a watch in the other core", async () => {
   const { page, files, core } = unavailable()
-  const watches = new PageWatches(page, files, undefined, core.watches)
+  const watches = new PageWatches(page, files, core.watches)
   try {
     await expect(watches.watch("/", listener)).rejects.toMatchObject({ errno: Vfs.ENOMEM })
   } finally {

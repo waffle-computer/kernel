@@ -30,7 +30,7 @@ export class WatchesInRust {
     return this.fd
   }
 
-  /** As `FileWatches.open` for the page. Answers the number of its watcher, or a negative errno. */
+  /** Begins to watch for the page. Answers the number of its watcher, or a negative errno. */
   open(): number {
     return this.call("open a watch", ({ runtime_fs }, core, slot) => {
       // Somebody may have taken the lock between the two calls, and then this is made again.

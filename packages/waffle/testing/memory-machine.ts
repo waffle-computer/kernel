@@ -2,7 +2,7 @@
 import { diskStart } from "../kernel/core/disk/parts.ts"
 import { ListsInRust } from "../kernel/core/lists-in-rust.ts"
 import { Making } from "../kernel/core/making.ts"
-import { PageInRust } from "../kernel/core/page-in-rust.ts"
+import { PageInRust, PageOwner } from "../kernel/core/page-in-rust.ts"
 import { newTables, tableBytes, type Tables } from "../kernel/core/tables.ts"
 import { type CoreModules, formatFiles, wordsOf } from "../kernel/core.ts"
 import { SystemImage } from "../kernel/late/system-image.ts"
@@ -11,7 +11,7 @@ import { Undertaker } from "../kernel/page/burial.ts"
 import { brokenTable } from "../kernel/page/own/broken-table.ts"
 import { failure } from "../kernel/page/own/files/steps.ts"
 import { fillOnPage } from "../kernel/page/own/fill-on-page.ts"
-import { pageFiles, type PageFiles } from "../kernel/page/page-files.ts"
+import { PageFiles } from "../kernel/page/page-files.ts"
 import { Errno as StoreErrno } from "../kernel/tables/files.ts"
 import { DISK_OWNER, USER } from "../kernel/tables/layout.ts"
 import { type KernelLayout, kernelLayout } from "../kernel/tables/memory.ts"
@@ -122,7 +122,7 @@ export async function memoryMachine(
     const volume = isOnDisk ? diskIn(modules, at) : undefined
     if (!volume) formatFor(kernel.memory, at, most)
     const { page: core } = kernel
-    const files = pageFiles(kernel.memory, at, lastCalls, core.files)
+    const files = new PageFiles(core.files, lastCalls)
     if (volume) disk = new DiskTurns(files.w, volume, new Undertaker(kernel))
     await giveRoot(core, files)
     const fill = fillOnPage(files)
@@ -131,7 +131,6 @@ export async function memoryMachine(
       files,
       core,
       image: new SystemImage({ entries: [], bytes: counted.make(0) }),
-      watches: () => undefined,
       serveGraphics: () => {},
       dropGraphics: () => {},
       // The folder holds the file through this call. There is no supplier for a file without staged bytes.
@@ -152,7 +151,7 @@ export async function memoryMachine(
 
 /** Throws a `LinkError` when the module is from another build. Any other reason comes with the first call that needs the core. */
 function pageOn(modules: CoreModules, at: KernelLayout) {
-  const kernel = new PageInRust.Owner(
+  const kernel = new PageOwner(
     wordsOf(modules),
     at,
     undefined,

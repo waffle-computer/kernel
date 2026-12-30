@@ -11,7 +11,7 @@ import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { PageProcess, type StartPlan } from "../../../kernel/page/own/process.ts"
 import { Errno, G, NONE, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
-import { PageInRust } from "../core.ts"
+import { PageInRust, PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { Start } from "../../../kernel/tables/apps.ts"
 import { chooseForFile } from "../scene.ts"
 import { machineOf } from "./api/life/machine.ts"
@@ -29,7 +29,7 @@ const plan: StartPlan = {
 }
 
 test("a missing module cannot leave the page a TypeScript process", async () => {
-  const { kernel, files, image, core } = machineOf()
+  const { kernel, core } = machineOf()
   const notices = new Notices(kernel.words)
   const missing = new PageInRust(
     kernel,
@@ -42,14 +42,7 @@ test("a missing module cannot leave the page a TypeScript process", async () => 
   kernel.pageCore = missing
   const before = countsOf(kernel)
   try {
-    const opening = PageProcess.open(
-      kernel,
-      files,
-      image,
-      notices,
-      { signal, ending: signal },
-      missing,
-    )
+    const opening = PageProcess.open(missing, notices, { signal, ending: signal })
     await expect(opening).rejects.toBeInstanceOf(KernelError)
     await expect(opening).rejects.toMatchObject({
       errno: Errno.NOMEM,
@@ -62,19 +55,12 @@ test("a missing module cannot leave the page a TypeScript process", async () => 
 })
 
 test("a refused root setup ends the page's process", async () => {
-  const { kernel, files, image, core } = machineOf()
+  const { kernel, core } = machineOf()
   const notices = new Notices(kernel.words)
   const settled = spyOn(core!.ready!, "settleIn").mockReturnValueOnce(Answer.NOT_HERE)
   const before = countsOf(kernel)
   try {
-    const opening = PageProcess.open(
-      kernel,
-      files,
-      image,
-      notices,
-      { signal, ending: signal },
-      core,
-    )
+    const opening = PageProcess.open(core, notices, { signal, ending: signal })
     await expect(opening).rejects.toBeInstanceOf(KernelError)
     await expect(opening).rejects.toMatchObject({ errno: Errno.IO })
     expect(countsOf(kernel)).toEqual(before)
@@ -293,7 +279,7 @@ withPage("an unanswered count cannot report that a program tree has ended", asyn
 withPage(
   "a deferred input waits and opens without a TypeScript update",
   async ({ process, kernel, core }) => {
-    expect(kernel).toBeInstanceOf(PageInRust.Owner)
+    expect(kernel).toBeInstanceOf(PageOwner)
     const demand = spyOn(core!.ready!, "inputDemand")
     const bytes = Uint8Array.of(7)
     const stdin = () =>

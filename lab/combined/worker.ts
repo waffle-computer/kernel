@@ -180,7 +180,7 @@ Object.assign(ops, {
   },
   resetCost: (name: string, batches: number) => resetCost(running().host, name, batches),
   ...delayOps(() => running().host),
-  /** A mishap within the next `steps` stores of the calls in `core/`, with the option `stepped`. */
+  /** A mishap within the next `steps` steps of calls, with the build for tests. */
   arm: async (steps: number, mishap: Mishap) => arm(running().kernel.words, running().kernel.worker, steps, mishap),
   disarm: async () => disarm(),
 })

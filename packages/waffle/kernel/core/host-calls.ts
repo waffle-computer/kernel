@@ -1045,7 +1045,7 @@ export abstract class HostCalls {
   createHost(uid = 0, gid = 0, mask = FIRST_UMASK): number {
     return this.ask("create_host", this.caller(0), uid, gid, mask, sharedNow())
   }
-  /** Collects a child, see `Kernel.wait`. `undefined` when TypeScript has to do it. */
+  /** Collects a child. `undefined` when TypeScript has to do it. */
   wait(slot: number, which: number, id: number, how: number): Waited | undefined {
     return this.whole(() => {
       for (;;) {
@@ -1085,7 +1085,10 @@ export abstract class HostCalls {
   stoodStill(slot: number): true {
     return this.do("stood_still", this.caller(slot))
   }
-  /** Answers false when the thread has to leave, see `Kernel.critical`. */
+  /**
+   * Signals are deferred while the depth is above zero. The end of such a part is where the handler of a signal begins that the
+   * thread has taken. Answers false when the thread has to leave, and then no handler begins.
+   */
   critical(slot: number, begins: boolean): boolean {
     return this.ask("critical", this.caller(slot), Number(begins)) !== 0
   }
@@ -1292,7 +1295,10 @@ export abstract class HostCalls {
     this.withoutLock("set_running", this.caller(slot), Number(runs))
     return true
   }
-  /** See `Kernel.ran`. The Worker has run for `workerMs` in all. */
+  /**
+   * A thread has run for `units` of 0.01 ms in all, and the Worker for `workerMs`. Its process has so many `pages` of memory, unless
+   * it has none here. No lock: only the thread's own Worker says this, and not after it has handed the process over.
+   */
   ran(slot: number, workerMs: number, units: number, pages: number): true {
     this.withoutLock("ran", this.caller(slot), workerMs, units, pages)
     return true

@@ -1,5 +1,5 @@
 /**
- * What the page learns about a file in one look: the core in Rust has to tell what `own/rooted/walk.ts` and the file rows
+ * What the page learns about a file in one look: the core has to tell what `expected-walk.ts` and the file rows
  * tell one name at a time, for paths by chance in trees by chance. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/facts.ts [CASE...]`, with `SEED` for other trees.
  */
@@ -23,8 +23,7 @@ import {
 import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { devices } from "../../../kernel/core/install/image-in-rust.ts"
-import { Rights } from "../../../kernel/page/own/files/rights.ts"
-import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/walk.ts"
+import { End, Links, type Start } from "../../../kernel/page/own/rooted/walk.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { Errno, P, USER } from "../../../kernel/tables/layout.ts"
@@ -43,6 +42,8 @@ import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { bare } from "../../../kernel/page/own/files/paths.ts"
 import { hasVolumes } from "../../../kernel/page/own/files/volumes.ts"
+import { Rights } from "./expected-rights.ts"
+import { Walk } from "./expected-walk.ts"
 import { grow, type Growth, pathBy, TOP } from "./grown-tree.ts"
 import { PathRows } from "./path-rows.ts"
 import { OwnPage } from "./own-page.ts"
@@ -136,7 +137,7 @@ class Looks extends OwnPage {
     const found = this.world.root.stat(bare(path), end === End.FILE)
     return typeof found === "number" ? found : 0
   }
-  /** For whom `rights.ts` acts there: at the name, and for the file. */
+  /** For whom `expected-rights.ts` acts there: at the name, and for the file. */
   usersAt(path: string, end: End): readonly [user: number, owner: number] {
     const { rights } = this
     const own = this.world.root.stat(bare(path), false)

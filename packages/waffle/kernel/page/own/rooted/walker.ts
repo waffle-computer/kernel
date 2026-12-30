@@ -8,7 +8,6 @@ export interface Walker {
   readonly found: StoreStat
   readonly isThere: boolean
   /** The directory that has it, and its name in there. The name is empty when the path ends in the folder itself or in dots. */
-  readonly directory: number
   readonly directoryIno: number
   readonly name: string
   /** The path itself has this name. Otherwise a link on the way says it. */
@@ -19,8 +18,6 @@ export interface Walker {
   readonly user: number
   /** Whether the path goes up again after the name that is missing. */
   readonly goesUp: boolean
-  /** The name for calls that need one: the directory itself is `.`. */
-  readonly step: string
   /**
    * Follows `path` from the start of `from` on. Links on the way are followed in any case. Answers for whom the page acts
    * there, also when only the last name is missing. When there is no such name earlier, that is `ENOENT`, and `name` says

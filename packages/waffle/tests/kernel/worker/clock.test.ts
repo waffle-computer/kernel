@@ -92,7 +92,7 @@ test("a time of days is told right, and also while its thread goes on counting",
   const told: number[] = []
   const wanted: number[] = []
   const tell = (hours: number): void => {
-    told.push(kernel.timeOf(slot, true) / UNITS_PER_HOUR)
+    told.push(kernel.timeOf(slot) / UNITS_PER_HOUR)
     wanted.push(hours)
   }
   for (let hours = 0; hours <= HOURS; hours++) {

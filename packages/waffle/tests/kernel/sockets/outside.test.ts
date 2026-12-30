@@ -19,7 +19,7 @@ import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Socket } from "../../../kernel/tables/rows.ts"
 import { DNS_PORT, IpFamily } from "../../../browser/net/net-constants.ts"
 import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
-import { PageInRust, type PageOwner } from "../../../kernel/core/page-in-rust.ts"
+import { PageInRust, PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { listeningIn, socketRows } from "../../../kernel/sockets/listening.ts"
@@ -93,7 +93,7 @@ test("whoever waits all the time is woken by what comes after the news it was gi
 
 test("a page holds every kind of connection", async () => {
   const { page, beside, core } = newPage(at)
-  expect(page).toBeInstanceOf(PageInRust.Owner)
+  expect(page).toBeInstanceOf(PageOwner)
   const outside = await Outside.start(page, { core })
   const program = new Client(beside)
 

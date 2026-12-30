@@ -1,10 +1,11 @@
 /** A store without a disk, what a page has of it, programs beside it, and somebody who can keep the lock. */
-import { formatFiles, PageInRust } from "../core.ts"
+import { formatFiles } from "../core.ts"
+import { PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import type { BellOf } from "../../../kernel/tables/process.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
-import { pageFiles } from "../../../kernel/page/page-files.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { memoryFor, pageCore, type TestMemory } from "./api/memory.ts"
@@ -28,10 +29,10 @@ export function pageTables(
   bell?: BellOf,
 ) {
   const { memory } = tables
-  const page = new PageInRust.Owner(memory, at, bell, (owner) => pageCore(owner, tables.core))
+  const page = new PageOwner(memory, at, bell, (owner) => pageCore(owner, tables.core))
   page.broken.errorOf = brokenTable
   const core = page.page
-  const files = pageFiles(memory, at, lastCalls, core.files)
+  const files = new PageFiles(core.files, lastCalls)
   const beside = new Beside(memory, at)
   return { page, files, beside, core }
 }
@@ -42,7 +43,7 @@ export function pageStore(lastCalls = NO_END) {
   const words = page.words.subarray(page.at.base)
   const lock = new LockKeeper(page, KEEPER)
   const inRust = core.watches
-  const watches = new PageWatches(page, files, undefined, inRust)
+  const watches = new PageWatches(page, files, inRust)
   return { ...store, words, lock, inRust, watches }
 }
 export type PageStore = ReturnType<typeof pageStore>

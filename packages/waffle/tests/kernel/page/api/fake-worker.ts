@@ -369,7 +369,6 @@ export function makeRuntime(
       sent.push(bytes.buffer.byteLength)
       return fill(ino, source, bytes)
     },
-    core?.questions,
   )
   askThrough(own, (question) => queueMicrotask(() => pending.ask(question)))
   const bring: Machine["bring"] = (...file) => pending.bringContents(...file)
