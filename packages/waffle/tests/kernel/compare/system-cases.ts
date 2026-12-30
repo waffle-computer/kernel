@@ -19,6 +19,8 @@ import {
   WorkerState,
 } from "../../../kernel/tables/layout.ts"
 import { hasBegun } from "../core.ts"
+import { isBeginning } from "../../../kernel/tables/apps.ts"
+import { comparisonKernel, completed } from "../host-reply.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
 import { makeTerminal } from "../core/page-terminals.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
@@ -216,6 +218,13 @@ function app(p: Program): number {
 }
 const APP = { pid: 0 }
 const withApp = (p: Program): void => void (APP.pid = app(p))
+/** The program that the page has started runs from now on. */
+function begins({ kernel }: Program, slot: number): void {
+  const { core } = kernel
+  if (!core) return hasBegun(comparisonKernel(kernel), slot)
+  completed(core.hasBegun(slot), "say that the app has begun")
+  if (isBeginning(kernel, slot)) throw new Error(`the app in slot ${slot} has not begun`)
+}
 const APPS: Cases = {
   // Rust puts the request into blocks of the page's process first. Those are free again when that process ends.
   "start a program": { isInPieces: true, prepare: page, call: (p) => start(p) },
@@ -326,7 +335,7 @@ const APPS: Cases = {
   },
   "the program of an app has begun": {
     prepare: withApp,
-    call: (p) => hasBegun(p.kernel, p.kernel.find(APP.pid)),
+    call: (p) => begins(p, p.kernel.find(APP.pid)),
   },
   "start a program with a terminal": {
     isInPieces: true,
