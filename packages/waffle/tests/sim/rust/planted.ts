@@ -68,6 +68,13 @@ const lives = [
     "        head().lock().notify(1);\n",
     "",
   ),
+  fault(
+    "freed-for-a-stopped-one-and-nobody-woken",
+    WOKEN,
+    LOCK,
+    "        head().lock().notify(1);\n",
+    "        head().lock().notify(0);\n",
+  ),
   takesTheLockWithItsMark,
   fault(
     "told-to-stop-and-tidies-up-under-the-lock",
