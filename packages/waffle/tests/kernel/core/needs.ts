@@ -17,7 +17,7 @@ import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file.ts"
 import { ending } from "../apps/one-file/programs.ts"
 import { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import { ActsAs, Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD, type Sizes } from "../../../kernel/tables/memory.ts"
 import {
   DiskState,
@@ -47,6 +47,9 @@ import {
 import { failForGood, HandleField, leftInMemory, loseDisk } from "../core.ts"
 import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
+import { queueClose } from "./queued-close.ts"
+import { OwnPage } from "./own-page.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { AT_CWD, newWorker, stopClock, WORKER, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -1564,6 +1567,34 @@ const cases: Cases = {
     f.equal("no new ticket", words[Head.SYNC_WANT], asked)
     f.isWhole(cold.h)
   },
+  "a full disk sees the last close after it saved the unlink"(f) {
+    const cold = new Cold(f)
+    const { h, words } = cold
+    const page = new OwnPage(h.world)
+    const { rust } = page
+    const beside = { acts: ActsAs.Itself } as const
+    const path = "/open/removed"
+    const handle = rust.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644, beside)!
+    f.isTrue("open", handle > 0)
+    f.equal("write", rust.write(handle, new Uint8Array(PAGE_BYTES), 0), PAGE_BYTES)
+    cold.near.disk.commit()
+    f.equal("unlink while open", rust.unlink(path, beside), 0)
+    cold.fillUp(false)
+    const create = (h: Hand) => mkdir(h, "/open/after-close")
+    cold.gives("still held", create, Errno.NOSPC)
+    f.equal("no save yet", cold.parks, 0)
+    queueClose(page, handle)
+    f.equal("the close alone made no cut", words[Head.FULL_AT], words[Head.CHANGES])
+    cold.gives("a new directory", create, 0)
+    f.isTrue("the disk saw a new change", cold.parks > 0)
+    f.equal("the file was freed", words[Head.DYING], 0)
+    f.equal(
+      "the directory exists",
+      cold.try((h) => stat(h, "/open/after-close")),
+      0,
+    )
+    f.isWhole(h)
+  },
   "a full disk is asked again only when something has changed"(f) {
     const cold = new Cold(f)
     const { h, words } = cold
@@ -1884,6 +1915,7 @@ const cases: Cases = {
 }
 /** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
 const ONLY_IN_RUST: ReadonlySet<string> = new Set([
+  "a full disk sees the last close after it saved the unlink",
   // TypeScript still requests a save after a permanent failure if the volume has changed.
   "a hidden page gets EIO without another save after the store has failed",
   // Only the timed Rust core can pause between the steps of a truncate.

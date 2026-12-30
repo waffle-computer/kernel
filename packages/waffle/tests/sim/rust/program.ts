@@ -169,7 +169,13 @@ export class ProgramInRust {
   }
 
   /** A long one takes several steps, and only the first of them waits. */
-  read(fd: number, into: Uint8Array): number {
+  read(fd: number, into: Uint8Array, report?: (count: number) => void): number {
+    const count = this.readInto(fd, into)
+    // Releasing files may take the lock again, but cannot change the answer.
+    report?.(count)
+    return this.over(count)
+  }
+  private readInto(fd: number, into: Uint8Array): number {
     const { core, calls, caller } = this
     let length: number = into.length > core.stage.length ? Step.MORE | Step.IN_PLACE : Step.WHOLE
     let done = 0
@@ -180,7 +186,7 @@ export class ProgramInRust {
         how = now
         return calls.read(caller, fd, wanted, now)
       })
-      if (came < 0) return this.over(done > 0 ? done : came)
+      if (came < 0) return done > 0 ? done : came
       const isShown = came > core.stage.length
       if (isShown && !this.takeShown(fd, into.subarray(done), came, how)) {
         length = Step.MORE
@@ -190,8 +196,7 @@ export class ProgramInRust {
       const isLong = came === core.stage.length && wanted > came
       if (done === 0 && isLong) isNoFile(Number(calls.rest(caller)))
       done += came
-      if (isShown || came < Math.min(wanted, core.stage.length) || done === into.length)
-        return this.over(done)
+      if (isShown || came < Math.min(wanted, core.stage.length) || done === into.length) return done
     }
   }
   /** Copies what a step has shown without the lock, and takes it out. False when somebody else has read there meanwhile. */

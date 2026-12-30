@@ -38,6 +38,14 @@ test("every changed number changes the version of the tables", () => {
   const changed = { ...first, values: { ...first.values, [name]: value + 1_000 } }
   expect(versionOf([changed as Numbers].concat(rest))).not.toBe(versionOf(NUMBERS))
 })
+test("swapping the two owner words in stat invalidates the tables version", () => {
+  const swapped = NUMBERS.map((row) => {
+    if (row.name !== "found") return row
+    const { UID, GID } = row.values
+    return { ...row, values: { ...row.values, UID: GID, GID: UID } }
+  })
+  expect(versionOf(swapped)).not.toBe(versionOf(NUMBERS))
+})
 test("a changed word of a lane, or an import with another shape, changes it too", () => {
   const [words, always, shapes] = BEHIND_LANES as [typeof lane, unknown, [string, Shape][]]
   const [[name, shape], ...others] = shapes as [[string, Shape], ...[string, Shape][]]
