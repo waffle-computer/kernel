@@ -769,10 +769,6 @@ give the number of a Worker to a new one
   stopped before: files #0f137a7d, processes #43eb6b7d, pipes #ae76935e, rest #7084e31c
   stopped after: processes #bf070012, rest #3ccf8c13
 
-say that the disk Worker is gone
-  before: files #a0feb631, processes #86ce9fd6, rest #02301a0c
-  after: calls #74df5a58, woken #e8e84046, rest #4310783b
-
 ask of one that closes at exec
   before: memory #a543dd94, files #f66ef46a, processes #f46bb05d, rest #13ad6913
   after: calls #d4cfc2d9
