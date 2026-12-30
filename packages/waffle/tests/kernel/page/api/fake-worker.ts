@@ -125,7 +125,9 @@ class FakeWorker {
     const { kernel } = this
     const { core } = kernel
     if (!core) return hasBegun(comparisonKernel(kernel), slot)
-    if (isBeginning(kernel, slot)) completed(core.hasBegun(slot), "say that the app has begun")
+    if (!isBeginning(kernel, slot)) return
+    completed(core.hasBegun(slot), "say that the app has begun")
+    if (isBeginning(kernel, slot)) throw new Error(`the app in slot ${slot} has not begun`)
   }
   private taskOf(slot: number): Task {
     return makeTask(slot, this.kernel.proc(slot, P.Pid))
