@@ -11,6 +11,7 @@ import type { Bound, SocketLook, SocketName } from "../../../kernel/core/host-ca
 import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
+import { socketRows } from "../../../kernel/sockets/listening.ts"
 import type { Arrived } from "../../../kernel/sockets/tables.ts"
 import { Errno, NONE, P, USER } from "../../../kernel/tables/layout.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
@@ -21,8 +22,8 @@ import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
 import { BUFFER } from "./program.ts"
 import { net, netWith } from "./programs.ts"
 import { inet, putAddress, RESULT, unix, VALUE } from "./socket-steps.ts"
-import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker } from "./talker.ts"
+import type { World } from "../world.ts"
 import { secondThread } from "./relatives.ts"
 
 const PORT = 5000
@@ -51,7 +52,7 @@ const LONG = 40_000
 const MANY = 5
 
 export function here<T>(answer: T | undefined): T {
-  if (answer === undefined) throw new Error("not in Rust")
+  if (answer === undefined) throw new Error("no answer")
   return answer
 }
 /** Bytes that are different at each place of a step. */
@@ -66,6 +67,18 @@ const serverOf = (h: Hand, fd: number): { readonly number: number } => ({
 export const isSame = (one: unknown, other: Uint8Array): boolean =>
   one instanceof Uint8Array && Buffer.compare(one, other) === 0
 
+/** The processes that `act` wakes. */
+export function wokenBy({ kernel, at }: World, act: () => void): readonly number[] {
+  const wakes = (): readonly number[] =>
+    Array.from({ length: at.processes }, (_, slot) => kernel.proc(slot, P.Wake))
+  const before = wakes()
+  act()
+  return wakes().flatMap((count, slot) => (count === before[slot] ? [] : slot))
+}
+/** The signals that wait for a process without other threads. */
+export const signalsOf = ({ kernel }: World, slot: number): number =>
+  kernel.proc(slot, P.Pending) | kernel.proc(slot, P.Shared)
+
 export class Meeting {
   readonly h = new Hand(false)
   readonly slot = pageProcess(this.h.world)
@@ -77,7 +90,7 @@ export class Meeting {
     Page = SocketsInRust,
   ) {
     this.program = new Talker(f, this.h)
-    this.page = new Page(this.core, this.slot, socketsOf(this.h.world.kernel))
+    this.page = new Page(this.core, this.slot, socketRows(this.h.world.kernel.words))
   }
   /** A socket of the page. */
   open(kind: { domain: Domain; type: SocketType }, isListener: boolean): number {
@@ -139,12 +152,9 @@ export class Meeting {
     const { h, f } = this
     f.equal("the program's close", h.world.processes.close(h.task.slot, fd), 0)
   }
-  /** That `act` wakes the page. */
+  /** That `act` wakes the page, and nobody else. */
   wakes(what: string, act: () => void): void {
-    const { kernel } = this.h.world
-    const before = kernel.proc(this.slot, P.Wake)
-    act()
-    this.f.isTrue(`${what} woke nobody`, kernel.proc(this.slot, P.Wake) !== before)
+    this.f.equal(`woken by ${what}`, wokenBy(this.h.world, act).join(), String(this.slot))
   }
 }
 
