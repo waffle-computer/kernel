@@ -3,7 +3,7 @@ import { EINVAL, SignalMode } from "./wire.ts"
 import { handles } from "./handling.ts"
 import { P, Signal as Sig } from "../tables/layout.ts"
 import type { Task } from "../worker/task/task.ts"
-import type { CombinedCalls } from "../core.ts"
+import type { WorkerCalls } from "../worker/binding.ts"
 /** What `kill` calls all processes but the caller and number 1. */
 export const EVERYBODY = -1
 
@@ -34,7 +34,7 @@ export const fromTables = (signal: number): number =>
  * gate around this call runs the handlers that are due. It answers 1 when a call was cut short meanwhile and may be
  * made again, unless one of those handlers says no.
  */
-export function signalZero(calls: CombinedCalls, p: Task, mode: number): number {
+export function signalZero(calls: WorkerCalls, p: Task, mode: number): number {
   const { kernel } = calls
   p.borrowed = mode === ENTER_VFORK
   switch (p.borrowed ? SignalMode.CRITICAL_ENTER : mode) {
@@ -53,7 +53,7 @@ export function signalZero(calls: CombinedCalls, p: Task, mode: number): number 
   }
 }
 
-function endCritical(calls: CombinedCalls, p: Task): number {
+function endCritical(calls: WorkerCalls, p: Task): number {
   const { kernel } = calls
   kernel.critical(p.slot, -1)
   if (calls.gone(p)) return GONE
@@ -62,7 +62,7 @@ function endCritical(calls: CombinedCalls, p: Task): number {
   return 1
 }
 
-export function take(calls: CombinedCalls, p: Task): number {
+export function take(calls: WorkerCalls, p: Task): number {
   const signal = calls.kernel.claimSignal(p.slot)
   handles(p, signal)
   return signal

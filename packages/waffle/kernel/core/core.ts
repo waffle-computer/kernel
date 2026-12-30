@@ -272,6 +272,9 @@ export class RustCore extends HostCalls {
   }
   /** What the processes of this Worker want from the page. */
   private questions: Questions
+  get pending(): Questions {
+    return this.questions
+  }
   /** The host has one that also tells the page. This uses it from now on. */
   askThrough(questions: Questions): void {
     this.questions = questions

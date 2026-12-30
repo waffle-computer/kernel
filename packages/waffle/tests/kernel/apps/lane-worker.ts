@@ -1,6 +1,7 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
+import { comparison } from "../../../kernel/worker/comparison.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
 import type {
   FromLaneWorker,
@@ -75,14 +76,16 @@ function start(given: LaneStart): void {
   const kernel = new Kernel(memory, at, LANES, bell)
   const { coreOf } = ownCore(isStuck ? stuck(kernel) : (Usual) => Usual)
   host = new LaneHost(
-    kernel,
-    isStuck && !core ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
+    comparison(
+      kernel,
+      isStuck && !core ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
+      core && coreOf && ((around) => coreOf(core, around)),
+    ),
     new SystemImage(image),
     {
       spare: 1,
       awaitsFirst: adapters.length === 0,
       spins,
-      core: core && coreOf && ((around) => coreOf(core, around)),
       LaneCore,
       module,
       askTurn: (turn) => void setImmediate(turn),

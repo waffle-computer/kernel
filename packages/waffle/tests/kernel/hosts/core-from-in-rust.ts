@@ -7,6 +7,7 @@ import type {
 } from "../../../kernel/core/core-from.ts"
 import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
 
+export { bindWorker as workerInRust } from "../../../kernel/core/host/bind.ts"
 export { LaneCore } from "../../../kernel/core/lane-core.ts"
 export const coreFrom: typeof shipped = (modules) =>
   modules && ((around) => new RustCore(modules, around))
