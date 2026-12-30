@@ -34,6 +34,7 @@ bun tools/rust-sdk/install-nightly.ts
 CARGO_TARGET_DIR=.build/cargo-waffle cargo install --offline --locked --path tools/rust-sdk/cargo-waffle
 ```
 
+The installer adds rust-src and Clippy to the pinned nightly.
 The host tool has no registry dependencies. It remembers the checkout path
 so it can start the SDK with Bun. If you move the checkout, reinstall with
 `--force` or set `WAFFLE_SDK_ROOT` to the new absolute path.
@@ -143,6 +144,23 @@ Have `build.rs` point Cargo at the archive in `out/`. The
 The SDK checks each link before Cargo caches it. Verification needs the
 Wasm `name` section, so `strip = true` and `strip = "symbols"` strip only
 debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
+
+## Inspect dependencies and lint the guest
+
+Use the same target, package and feature selection as the build. For a
+project with a lockfile, run these commands from its workspace.
+
+```sh
+cargo waffle tree --locked -e normal,build
+cargo waffle clippy --locked -- -D warnings
+```
+
+`tree` resolves dependencies for the Waffle target without installing a C
+sysroot. Omit `-e normal,build` to include development dependencies.
+`clippy` uses the SDK's Rust library and guest compiler settings. Pass
+`--cpp` when the guest needs C++ headers. Run `cargo clippy` separately to
+lint code selected only on the host. Only `cargo waffle build` verifies
+executable output.
 
 ## Troubleshooting
 

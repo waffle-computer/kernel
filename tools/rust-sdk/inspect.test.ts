@@ -46,6 +46,7 @@ compile_error!("build script compiled for the guest");
 fn main() {
     if std::env::var("TARGET").unwrap() == "${privateTarget}" {
         assert!(std::env::var_os("WAFFLE_C_SYSROOT").is_some());
+        assert_eq!(std::env::var("WAFFLE_CPP").unwrap(), "true");
     } else {
         assert!(std::env::var_os("WAFFLE_C_SYSROOT").is_none());
     }
@@ -93,7 +94,13 @@ async function inspect(input: Project) {
   const native = await run(input, host.concat("tree", frozen))
   assert.match(native.stdout, /native v/)
   assert.doesNotMatch(native.stdout, /libc v/)
-  const clippy = guest.concat("clippy", selection)
+  const clippy = guest.concat(
+    "clippy",
+    selection,
+    "--cpp",
+    "--stack-size=8388608",
+    "--max-memory=1073741824",
+  )
   const inherited = {
     ...input,
     env: { ...input.env, SYSROOT: input.cwd, RUSTC_WORKSPACE_WRAPPER: "missing" },
