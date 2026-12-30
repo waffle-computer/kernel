@@ -280,7 +280,7 @@ function waitsForAll(h: Hand, other: Task): void {
 function dropRanges({ task, world: { kernel } }: Hand, inode: number): void {
   requireRanges(kernel, task.slot, inode, 2)
   if (kernel.core) {
-    if (kernel.core.unlockRanges(task.slot, inode) !== true) throw new Error("no unlock reply")
+    if (!kernel.core.unlockRanges(task.slot, inode)) throw new Error("no unlock reply")
   } else kernel.update(() => addedTo(kernel).locks.descriptorClosed(task.slot, NONE, inode))
   requireRanges(kernel, task.slot, inode, 0)
 }
