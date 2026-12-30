@@ -340,7 +340,7 @@ export interface WithoutLock {
 /** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
 type Cut = [caller: number, fd: number, size: bigint, how: number]
 /** What the module offers with an answer of two numbers, see `answerOf`. */
-interface InSteps {
+export interface InSteps {
   /** The second number says whether there is more to do. */
   truncate(...given: Cut): bigint
   /** One number: for what to wait with `is_brought`, or an errno below zero. */
@@ -587,8 +587,13 @@ export abstract class HostCalls {
   private withParts(by: Unfinished, attempt: () => number, write: boolean): number {
     return this.mapped ? this.mapped.through(by, attempt, write) : attempt()
   }
-  /** The same until it has got the lock. For that it waits with nothing in its hands. */
-  private lockedWithParts(by: Unfinished, attempt: () => number, write: boolean): number {
+  /** The same for `name` until it has got the lock. For that it waits with nothing in its hands. */
+  protected lockedWithParts(
+    _name: keyof KernelExports | keyof InSteps,
+    by: Unfinished,
+    attempt: () => number,
+    write: boolean,
+  ): number {
     return this.whole(() => {
       for (;;) {
         const answer = this.withParts(by, attempt, write)
@@ -792,7 +797,7 @@ export abstract class HostCalls {
     const how = access | (follow ? OpenHow.FOLLOW : 0) | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
     const attempt = (): number =>
       this.calls.open_staged(caller, flags, how, mode, this.stagePath(path))
-    const answer = this.whenThere(by, () => this.lockedWithParts(by, attempt, true))
+    const answer = this.whenThere(by, () => this.lockedWithParts("open_staged", by, attempt, true))
     if (answer === undefined || answer < OpenHas.HALF) return answer
     if (answer < OpenHas.TOO_LONG) return this.finishOpen(caller, by, answer - OpenHas.HALF)
     by.asked = 0
@@ -886,7 +891,7 @@ export abstract class HostCalls {
     const attempt = (): number => this.calls.read_program(caller, handle, at, into.length)
     const count = this.whenThere(by, () => {
       if (ahead) return this.ahead(() => this.withParts(by, attempt, false))
-      return this.lockedWithParts(by, attempt, false)
+      return this.lockedWithParts("read_program", by, attempt, false)
     })
     if (count === undefined) return -Errno.IO
     if (count < 0) return count
@@ -946,7 +951,7 @@ export abstract class HostCalls {
       return answerOf(reply)
     }
     for (;;) {
-      const answer = this.whenThere(by, () => this.lockedWithParts(by, attempt, true))
+      const answer = this.whenThere(by, () => this.lockedWithParts("truncate", by, attempt, true))
       if (answer === BLOCK) {
         this.emptying.set(by, fd)
         return BLOCK
