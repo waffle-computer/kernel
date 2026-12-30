@@ -240,7 +240,7 @@ const inTime = <T>(asked: Promise<T>): Promise<T | undefined> =>
   Promise.race([asked, Bun.sleep(MOST_WAIT_MS).then(() => undefined)])
 /** In which Worker the only program is. Those who start one have no parent. */
 async function workerOfShell(page: KernelPage): Promise<number | undefined> {
-  for (const end = performance.now() + MOST_WAIT_MS; performance.now() < end; ) {
+  for (const end = performance.now() + MOST_WAIT_MS; performance.now() < end;) {
     const where = await page.call<string>("whereabouts")
     const worker = /Parent \d+,.*? Worker (\d+)/.exec(where)?.[1]
     if (worker !== undefined) return Number(worker)
