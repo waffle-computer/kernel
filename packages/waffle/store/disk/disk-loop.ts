@@ -14,11 +14,12 @@ import {
   LoadState,
   LossState,
 } from "../../kernel/tables/store.ts"
-import { sleep } from "../../kernel/tables/sleep.ts"
+import { nextTurn, sleep } from "../../kernel/tables/sleep.ts"
 import { Outdated } from "./damage.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import {
+  fileState,
   type Heard,
   hearLetGo,
   isClosed,
@@ -31,6 +32,7 @@ import {
 } from "./disk-hold.ts"
 import { Flag } from "./head-values.ts"
 import { hasUnsaved, isAllKept } from "./unsaved.ts"
+import { within } from "../patience.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -570,11 +572,17 @@ class DiskLoop {
     if (isInTime === undefined) setFileState(this.job.w, FileState.CLOSED)
     return isInTime
   }
-  /** Like a sleep, but the browser's answers and the page's messages reach this Worker. */
+  /**
+   * Like a sleep, but the browser's answers and the page's messages reach this Worker. While the file is away, they do so also when there
+   * is nothing to wait for: a program that syncs again right after each error could keep them out for as long as it runs. With an open
+   * file whoever has just woken this Worker would wait for that turn, and the next question to the browser brings one anyway.
+   */
   private async wokenOrLate(wake: number, mostMs = LOOK_FOR_CHANGES_MS): Promise<false> {
     const { w } = this.job
     const limitMs = Math.min(mostMs, LOOK_FOR_CHANGES_MS)
-    await Promise.race([Atomics.waitAsync(w, Head.DISK_WAKE, wake, limitMs).value, after(limitMs)])
+    const woken = Atomics.waitAsync(w, Head.DISK_WAKE, wake, limitMs)
+    if (woken.async) await within(limitMs, woken.value)
+    else if (fileState(w) !== FileState.OPEN) await nextTurn()
     return false
   }
 
