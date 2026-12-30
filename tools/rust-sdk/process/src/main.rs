@@ -2,6 +2,7 @@
 
 mod descriptors;
 mod search;
+mod spawn;
 
 use std::env;
 use std::fs::{self, Permissions};
@@ -20,6 +21,7 @@ const PAYLOAD: usize = 128 * 1024;
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("search") => search::check()?,
+        Some("spawn-child") => spawn::child(),
         Some("check-path") => search::child()?,
         Some("return") => process::exit(STATUS),
         Some("streams") => write_streams()?,
@@ -33,6 +35,7 @@ fn main() -> io::Result<()> {
         Some("exec-target") => exec_target()?,
         Some(mode) => panic!("unexpected child mode {mode}"),
         None => {
+            spawn::check()?;
             spawn_failures()?;
             unsupported();
             streams()?;

@@ -6,6 +6,7 @@ unsafe extern "C" {
 }
 
 pub fn round_trip() {
+    lookup();
     let mut pair = [-1; 2];
     unsafe {
         assert_eq!(
@@ -32,6 +33,39 @@ pub fn round_trip() {
         scm_rights(writer, reader);
         assert_eq!(close(writer), 0);
         assert_eq!(close(reader), 0);
+    }
+}
+
+fn lookup() {
+    let mut hints: addrinfo = unsafe { core::mem::zeroed() };
+    hints.ai_socktype = SOCK_STREAM;
+    let mut result = core::ptr::null_mut();
+    let host = c"127.0.0.1".as_ptr();
+    let service = core::ptr::null();
+    unsafe {
+        hints.ai_family = AF_UNIX;
+        assert_eq!(getaddrinfo(host, service, &hints, &mut result), EAI_FAMILY);
+        hints.ai_family = AF_INET6;
+        hints.ai_flags = -1;
+        assert_eq!(
+            getaddrinfo(host, service, &hints, &mut result),
+            EAI_BADFLAGS
+        );
+        hints.ai_flags = AI_V4MAPPED | AI_ALL | AI_ADDRCONFIG;
+        assert_eq!(getaddrinfo(host, service, &hints, &mut result), 0);
+        assert!(!result.is_null());
+        let entry = &*result;
+        assert_eq!(entry.ai_family, AF_INET6);
+        assert_eq!(entry.ai_addrlen as usize, size_of::<sockaddr_in6>());
+        assert!(entry.ai_next.is_null());
+        assert!(!entry.ai_addr.is_null());
+        let address = &*entry.ai_addr.cast::<sockaddr_in6>();
+        assert_eq!(address.sin6_family as c_int, AF_INET6);
+        assert_eq!(
+            address.sin6_addr.s6_addr,
+            core::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped().octets()
+        );
+        freeaddrinfo(result);
     }
 }
 
