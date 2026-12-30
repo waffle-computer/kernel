@@ -4,6 +4,7 @@ import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { socketWord } from "../audit/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
+import { auditEpolls, epollsIn } from "../audit/epolls.ts"
 import {
   comparisonKernel,
   createHost,
@@ -397,15 +398,22 @@ test("a connection that nobody would hear of is closed, and the listener goes on
   await until(() => taken === 1)
   await outside.stop()
 })
-test("a start that finds no room for its epoll set leaves no process behind", async () => {
+test("a start that finds no room for its epoll set leaves nothing behind, and neither does a stop", async () => {
   const { page, core } = newPage(at)
+  const before = countsOf(page)
   const full = isInRust()
     ? spyOn(EventsInRust.prototype, "epoll").mockReturnValue(-Errno.NFILE)
     : spyOn(addedTo(comparisonKernel(page)).epolls, "create").mockReturnValue(-Errno.NFILE)
   await expect(Outside.start(page, { core })).rejects.toThrow(`errno ${Errno.NFILE}`)
-  expect(countsOf(page).processes).toBe(0)
   full.mockRestore()
-  await (await Outside.start(page, { core })).stop()
+  expect(countsOf(page)).toEqual(before)
+  const outside = await Outside.start(page, { core })
+  expect(countsOf(page)).toEqual({ ...before, processes: 1, files: before.files + 1 })
+  expect(epollsIn(page)).toBe(1)
+  await outside.stop()
+  expect(countsOf(page)).toEqual(before)
+  expect(epollsIn(page)).toBe(0)
+  expect(auditEpolls(page)).toEqual([])
 })
 test("a write whose bytes the page sends away while it waits for room is over", async () => {
   const { outside, listener, dial } = await serving()
