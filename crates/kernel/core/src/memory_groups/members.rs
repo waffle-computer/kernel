@@ -237,6 +237,7 @@ fn forget(me: Locked, slot: Slot, memory: MemoryId) {
     me.set(process.memory(), None);
     me.set(process.lost_at(), Loss::NONE);
     if !Slot::first(Slot::count()).any(|other| other.row().memory().is(Some(memory))) {
+        crate::mappings::lifecycle::detach_memory(me, memory);
         me.set(memory.row().state(), MemoryState::Free);
     }
 }

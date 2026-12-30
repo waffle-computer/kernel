@@ -5,6 +5,9 @@
  * can name those that no test has come to.
  */
 import {
+  MAX_MEMORY_MAPS,
+  MEMORY_MAP_BASE,
+  MemoryMap,
   MAX_MEMORY_OBJECTS,
   MEMORY_OBJECT_BASE,
   MemoryObject,
@@ -202,6 +205,7 @@ interface Rows {
 }
 /** The tables for `Fresh::of`. Whoever gives a new one `HasState` adds it here. */
 const ROWS: readonly Rows[] = [
+  { first: MEMORY_MAP_BASE, words: MemoryMap.WORDS, count: MAX_MEMORY_MAPS, state: MemoryMap.Part },
   {
     first: MEMORY_OBJECT_BASE,
     words: MemoryObject.WORDS,

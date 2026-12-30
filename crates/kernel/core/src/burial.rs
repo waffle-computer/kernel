@@ -1,4 +1,4 @@
-//! A Worker that the page gives up, or that is gone. `condemn` tells it to stop and ends its programs for everybody. But until it
+//! A Worker that the page gives up, or that is gone. `condemn` tells it to stop. With mappings even exit waits for `bury`. Until it
 //! has stopped, it may still store what takes no lock: into its blocks, into the memories and rows of its processes, and the
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
@@ -6,6 +6,7 @@ use crate::calls::begin;
 use crate::ends::{close_orphan, give_up_blocks, hand_over, leave, let_go, release_handle};
 use crate::jobs::running_in;
 use crate::long_writes::free_held;
+use crate::mappings::recovery;
 use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
 use crate::waits::wake_waiters;
@@ -21,15 +22,17 @@ use ground::tables::global;
 use ground::tables::processes::{Programs, Signal, Status};
 use ground::tables::store::HandleOwner;
 
-/// Nobody has to wait for the browser to stop the Worker `gone`. It is not in the middle of a change now, because this has the
-/// lock, and it looks whether it was told to stop each time that it gets the lock.
+/// Retirement blocks new locked operations. A Worker may still be in the
+/// middle of an exchange, so keep all its programs until it stops in that case.
 #[unsafe(no_mangle)]
 pub extern "C" fn condemn(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
     for_everybody(caller, |locked| {
         locked.retire(gone);
         locked.set(gone.row().state(), WorkerState::Dead);
-        end_programs(locked, gone, true, now);
+        if !recovery::defer(locked, gone) {
+            end_programs(locked, gone, true, now);
+        }
         Ok(())
     })
 }
@@ -60,6 +63,7 @@ pub unsafe extern "C" fn take_over(caller: u32, gone: u32) -> i32 {
 pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
     for_everybody(caller, |locked| {
+        recovery::recover(locked, gone);
         close_orphans(locked, gone);
         terminals::recover_page(locked);
         locked.set(gone.row().state(), WorkerState::Dead);

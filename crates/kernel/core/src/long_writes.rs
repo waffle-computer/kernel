@@ -13,6 +13,7 @@ use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_file};
 use crate::lent::give_block_back;
 use crate::loads::{ends_before, stop_of};
+use crate::mappings::access::{self, Source};
 use crate::notices::tell_open;
 use crate::pages::{
     Halt, MAPS_OF_A_STEP, Spared, after_a_save, count_pages, is_memory_spent, kept_pages,
@@ -183,6 +184,7 @@ pub fn pages_to_leave(edit: Edit, volume: i32, count: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn write_pages(caller: u32, fd: i32, place: f64, wanted: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
+    access::begin_step(me.area());
     write(&mut outside, me, fd, Spot(place), wanted, Step(how)).into()
 }
 #[inline(always)]
@@ -226,6 +228,13 @@ fn write(
             Err(Stopped::Room(bytes)) => most = bytes,
             // The next try finds the pages where they are.
             Err(Stopped::Halt(Halt::Refused(Refusal::Busy))) => return Err(Refusal::Busy.into()),
+            // Keep the loan for a synchronous Busy retry. A host that has
+            // to yield returns the loan first and restarts from take_pages.
+            Err(Stopped::Halt(Halt::Refused(Refusal::Needs)))
+                if me.area().need_first().is(crate::needs::MAPPING) =>
+            {
+                return Err(Refusal::Needs.into());
+            }
             Err(Stopped::Halt(halt)) => break halt,
         }
     };
@@ -299,6 +308,21 @@ impl Write {
         if count == 0 {
             return Err(Errno::ENOSPC.into());
         }
+        let route = access::write(edit, me, inode, start, count)?;
+        let count = match route {
+            Source::Pages(count) => count,
+            Source::Home(count) => {
+                stage_prefix(first, area, count)?;
+                edit.open(inode);
+                if start > size
+                    && let Some(page) = clear_past_end(edit, inode, size, start, Spared::NONE)?
+                {
+                    crate::pages::give_back(edit, page);
+                }
+                free_all(*edit, me.worker, Some(first), unused);
+                return Ok(self.finish(edit, me, opened, inode, start, count));
+            }
+        };
         if page_part(area.held_from().get()) != from {
             if bytes > MOVED_WITH_LOCK && !self.has_moved {
                 return Ok(Written::Elsewhere(from));
@@ -339,6 +363,20 @@ impl Write {
         }
         hung?;
         hanging.end(edit, volume, first, spare);
+        Ok(self.finish(edit, me, opened, inode, start, count))
+    }
+    #[inline(always)]
+    fn finish(
+        self,
+        edit: Edit,
+        me: Caller,
+        opened: HandleId,
+        inode: InodeId,
+        start: f64,
+        count: u32,
+    ) -> Written {
+        let handle = opened.row();
+        let size = inode.row().size().get();
         let end = start + count as f64;
         if self.spot.is_position() {
             let left = self.leave(me, is_appending(handle), end, count);
@@ -348,7 +386,7 @@ impl Write {
         let times = Times::take(edit.quiet(), self.ms);
         touch_file(edit, inode, size, times, Some(me.process));
         tell_open(*edit, told::WRITTEN, inode, opened);
-        Ok(Written::All(count))
+        Written::All(count)
     }
     /// How many bytes the later steps have, which go to the places behind this one. The position is behind all of them at once, so
     /// that nobody else gets into the middle. With `O_APPEND` each step looks for the end.
@@ -364,6 +402,29 @@ impl Write {
         area.rest().put(left);
         left
     }
+}
+
+/// The pages still belong to the caller, even after the destination changed
+/// during the copy. Move only the prefix that the stage can deliver.
+#[inline(never)]
+fn stage_prefix(first: HeldPage, area: &Area, count: u32) -> Result<(), Refusal> {
+    let held = area.held_from().get();
+    let mut page = after(first, held / PAGE_BYTES)?;
+    let mut offset = page_part(held);
+    let mut done = 0;
+    while done < count {
+        let bytes = (count - done).min(PAGE_BYTES - offset);
+        area.stage()
+            .part(done, bytes)
+            .take(page.bytes().part(offset, bytes));
+        done += bytes;
+        if done == count {
+            break;
+        }
+        page = page.next().ok_or(Errno::EIO)?;
+        offset = 0;
+    }
+    Ok(())
 }
 
 /// The same as [`move_to`] without the lock. Nobody else looks at these pages, or gives them to anybody, as long as this Worker

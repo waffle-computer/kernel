@@ -1,10 +1,19 @@
 //! A file owns disjoint parts. An allocation is a consecutive run of rows
 //! on one memory's list, one copy of each whole part that the request hits.
+pub(crate) mod access;
 mod admission;
+mod buffers;
+pub(crate) mod disk;
+pub(crate) mod fork;
+pub(crate) mod futex;
+pub(crate) mod lifecycle;
 mod lifetime;
 mod parts;
 mod protection;
 mod ranges;
+pub(crate) mod recovery;
+pub(crate) mod turns;
+mod visits;
 
 use abi::layout::Errno;
 use abi::mappings::flags;

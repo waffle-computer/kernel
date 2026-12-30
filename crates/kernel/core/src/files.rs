@@ -7,6 +7,7 @@ use crate::ends::put_descriptor;
 use crate::fifos;
 use crate::held::{hold, make_way};
 use crate::leaf::{Last, Leaf, entry_of};
+use crate::mappings::access as mapped;
 use crate::names::is_any_dying;
 use crate::notices::{is_told_of_end, tell_opened};
 use crate::path::*;
@@ -14,7 +15,6 @@ use crate::proc;
 use crate::reopen::reopen;
 use crate::stat::Question;
 use crate::terminals::{self, TerminalName};
-use crate::writes::empty;
 use abi::layout::{
     Device, Errno, FileKind, FileType, Wants, access, fd_flag, kept_rows, may, open,
     open_flag as flag, store,
@@ -110,6 +110,7 @@ pub fn open(
     given: Given,
     wanted: Wanted,
 ) -> Result<Opened, Refusal> {
+    mapped::begin_step(me.area());
     let wanted = wanted.sane()?;
     let ms = if wanted.has(flag::CREAT | flag::TRUNC) {
         host::now(outside)
@@ -238,8 +239,7 @@ impl Opening {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     is_emptied = true;
-                    crate::memory_files::seals::allow_size(edit.quiet(), inode, 0.0)?;
-                    left = empty(edit, inode, ms, Some(me.process));
+                    left = u32::from(mapped::empty(edit, me, inode, ms)?);
                 }
                 (inode, name)
             }

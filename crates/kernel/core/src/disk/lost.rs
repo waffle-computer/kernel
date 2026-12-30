@@ -27,6 +27,7 @@ pub extern "C" fn lose_disk(caller: u32) -> Answer {
         stay(edit);
         free_held(*edit, Owner::DISK);
         end_save(edit);
+        crate::mappings::disk::lost(edit);
         Ok::<_, Refusal>(())
     })
     .into()

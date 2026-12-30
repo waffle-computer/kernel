@@ -115,6 +115,7 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     // Closing its files can send it a signal, and that must not end it once more in the middle of this.
     me.set(row.first_left(), false);
     me.savepoint();
+    crate::mappings::lifecycle::detach(me, row);
     begin_program(me, row);
     // Such a signal has ended it, so nothing follows.
     if row.after().is(Job::None) {
