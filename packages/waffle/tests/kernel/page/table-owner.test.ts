@@ -194,30 +194,33 @@ test.skipIf(!isInRust())("the disk leaves pending keys alone after finding broke
   expect(disk.words[G.ScreenWake]).toBe(before)
 })
 
-test.skipIf(!isInRust())("a broken Worker unlock leaves the installed terminal callback idle", () => {
-  const { page, rust, terminal } = openTerminal()
-  const { kernel, files } = newWorker(page.memory, page.at, WORKER, [])
-  expect(kernel.core).toBeDefined()
-  expect(kernel.mutex.onDropped).toBeFunction()
-  expect(files.lock.onDropped).toBe(kernel.mutex.onDropped)
-  kernel.take()
-  expect(rust.terminals.type(terminal, Uint8Array.of(65))).toBe(1)
-  expect(kernel.words[G.Notes]).not.toBe(0)
-  kernel.awaitLock()
-  expect(kernel.words[G.Notes]).toBe(0)
-  const echo = new Uint8Array(1)
-  expect(rust.terminals.look(terminal, echo)).toBe(1)
-  expect(echo).toEqual(Uint8Array.of(65))
-  kernel.take()
-  expect(rust.terminals.type(terminal, Uint8Array.of(13))).toBe(1)
-  const pending = kernel.words[G.Notes]
-  const wake = kernel.words[G.ScreenWake]
-  expect(pending).not.toBe(0)
-  noteBroken(kernel)
-  expect(() => kernel.awaitLock()).toThrow(Condemned)
-  expect(kernel.mutex.holder).toBe(0)
-  expect([kernel.words[G.Notes], kernel.words[G.ScreenWake]]).toEqual([pending, wake])
-})
+test.skipIf(!isInRust())(
+  "a broken Worker unlock leaves the installed terminal callback idle",
+  () => {
+    const { page, rust, terminal } = openTerminal()
+    const { kernel, files } = newWorker(page.memory, page.at, WORKER, [])
+    expect(kernel.core).toBeDefined()
+    expect(kernel.mutex.onDropped).toBeFunction()
+    expect(files.lock.onDropped).toBe(kernel.mutex.onDropped)
+    kernel.take()
+    expect(rust.terminals.type(terminal, Uint8Array.of(65))).toBe(1)
+    expect(kernel.words[G.Notes]).not.toBe(0)
+    kernel.awaitLock()
+    expect(kernel.words[G.Notes]).toBe(0)
+    const echo = new Uint8Array(1)
+    expect(rust.terminals.look(terminal, echo)).toBe(1)
+    expect(echo).toEqual(Uint8Array.of(65))
+    kernel.take()
+    expect(rust.terminals.type(terminal, Uint8Array.of(13))).toBe(1)
+    const pending = kernel.words[G.Notes]
+    const wake = kernel.words[G.ScreenWake]
+    expect(pending).not.toBe(0)
+    noteBroken(kernel)
+    expect(() => kernel.awaitLock()).toThrow(Condemned)
+    expect(kernel.mutex.holder).toBe(0)
+    expect([kernel.words[G.Notes], kernel.words[G.ScreenWake]]).toEqual([pending, wake])
+  },
+)
 
 /** Use the disk's actual Wasm unlock, including the one in abandon after a failed save. */
 function saveWithKeys(broken: boolean) {
