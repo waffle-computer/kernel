@@ -4,17 +4,18 @@ import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type Around, type CoreModules, RustCore } from "../../../kernel/core/core.ts"
 import { bindOn } from "../../../kernel/core/host/bind.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
-import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
+import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { wordsOf, type BytesOf } from "../../../kernel/core/source.ts"
 import type { Binding, WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { inTypeScript, type MakeHelpers } from "../../../store/disk/helpers.ts"
-import { type CombinedCalls, fiveCalls, Kernel, newMemory } from "../core.ts"
+import type { MakeHelpers } from "../../../store/disk/helpers.ts"
+import { type CombinedCalls, fiveCalls, newMemory } from "../core.ts"
 import type { FiveCalls } from "../../../kernel/abi/file-calls.ts"
-import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import { G } from "../../../kernel/tables/layout.ts"
 import { makerInTypeScript, takeOverInTypeScript, workerInTypeScript } from "../in-typescript.ts"
 import { fiveInRust, type Stops, type WorkerSeat } from "../selected-world.ts"
 import type { World } from "../world.ts"
+import { diskStart } from "../../../kernel/core/disk/parts.ts"
 import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
 import type { FreeRows } from "../../../kernel/core/disk/names.ts"
 import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
@@ -76,7 +77,7 @@ const unchosen: Answering = {
   isStepped: true,
   isRepaired: false,
   isChosen: false,
-  disk: sideForDisk,
+  disk: ({ memory, at }) => diskWorker(memory, at).side,
   takeOver: recover,
 }
 export const answering = { ...unchosen }
@@ -223,35 +224,50 @@ export function workerFor(setup: WorkerSeat, selected: Answering): Binding {
   })
 }
 
-/** The disk has its own area and mutex, even on the same thread. */
-export function diskWorker(memory: SharedArrayBuffer, at: KernelLayout) {
-  const selected = choiceFor(memory)
-  const Owner = selected.modules ? TableOwner : Kernel
-  const kernel = new Owner(memory, at, DISK_OWNER)
-  return { kernel, side: selected.disk(kernel) }
+interface BoundDisk {
+  readonly kernel: TableOwner
+  readonly side: DiskSide
 }
-function sideForDisk(kernel: TableOwner): DiskSide {
-  if (choiceFor(kernel.memory).modules) return rustDisk(kernel)
-  if (!(kernel instanceof Kernel)) throw new Error("missing comparison disk")
-  return {
-    make: inTypeScript,
-    answered: () => kernel.wakeDiskWaiters(),
-    letGo: (disk, page) => disk.locked(() => cacheOf<Evicting>(disk).evict(page)),
-    namesGo: (disk) =>
-      void (disk.names as unknown as MakesRoom).makeRoom(MOST_ROWS, MOST_ROWS, NO_ROW),
+const disks = new WeakMap<SharedArrayBuffer, BoundDisk>()
+
+/** A second Worker must not relink the disk and clear the first one's pending reply. */
+export function diskWorker(
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  makeDisk?: (kernel: TableOwner) => DiskCore,
+): BoundDisk {
+  const known = disks.get(memory)
+  if (known) {
+    if (makeDisk) throw new Error("the disk is already bound")
+    return known
   }
+  const selected = choiceFor(memory)
+  const core = selected.modules && onTables(memory, selected)
+  const start = diskStart({ memory, at, core }, (_, kernel) => () => {
+    const disk = makeDisk ? makeDisk(kernel) : new DiskCore(diskCore(kernel))
+    return { make: inRust(disk), answered: () => disk.answered() }
+  })
+  const { kernel } = start
+  const side = { ...start.begin(), ...eviction(at, core !== undefined) }
+  const bound = { kernel, side }
+  disks.set(memory, bound)
+  return bound
 }
+
 interface RustNames {
   makeRoom(wanted: FreeRows, keep?: number): boolean
 }
-function rustDisk(kernel: TableOwner): DiskSide {
-  const core = new DiskCore(diskCore(kernel))
-  return {
-    make: inRust(core),
-    answered: () => core.answered(),
-    letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, kernel.at.pages),
+/** A test may ask one page or every possible name to leave. */
+function eviction(at: KernelLayout, inRust: boolean): Pick<DiskSide, "letGo" | "namesGo"> {
+  if (inRust) return {
+    letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, at.pages),
     namesGo: (disk) =>
       void (disk.names as unknown as RustNames).makeRoom({ inodes: MOST_ROWS, entries: MOST_ROWS }),
+  }
+  return {
+    letGo: (disk, page) => disk.locked(() => cacheOf<Evicting>(disk).evict(page)),
+    namesGo: (disk) =>
+      void (disk.names as unknown as MakesRoom).makeRoom(MOST_ROWS, MOST_ROWS, NO_ROW),
   }
 }
 /** The core of a disk Worker, where the core is in Rust. A test may look at its stores too. The checked build calls `step` at each. */

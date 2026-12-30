@@ -3,11 +3,11 @@ import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { wordsOf } from "../../../kernel/core/source.ts"
 import { DISK_OWNER, Errno, P, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
-import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
+import { DiskCore } from "../../../kernel/core/disk/disk.ts"
 import { Core } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
-import { chooseCore, diskCore, forgetCore, prepareCore } from "../core/version.ts"
+import { chooseCore, diskCore, diskWorker, forgetCore, prepareCore } from "../core/version.ts"
 import { countPages } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { AT_CWD, makeWorld, newProgramMemory, newWorkerWith, OTHER, type World } from "../world.ts"
@@ -90,9 +90,21 @@ function checkBuild(world: World, isChecked: boolean): void {
   expect(next.kernel.core instanceof CheckedCore).toBe(isChecked)
   expect(next.files.lock).toBe(next.kernel.mutex)
   expect(stat(next, "/open/a")).toBe(4096)
-  const disk = diskCore(new TableOwner(kernel.memory, at, DISK_OWNER))
-  expect(disk instanceof CheckedCore).toBe(isChecked)
-  expect(wordsOf(disk.modules)).toBe(kernel.memory)
+  const owner = diskWorker(kernel.memory, at, (table) => {
+    const disk = diskCore(table)
+    expect(disk instanceof CheckedCore).toBe(isChecked)
+    expect(wordsOf(disk.modules)).toBe(kernel.memory)
+    return new DiskCore(disk)
+  })
+  expect(owner.kernel.worker).toBe(DISK_OWNER)
+  const replies = spyOn(owner.side, "answered")
+  try {
+    next.wakes.diskAnswered()
+    world.wakes.diskAnswered()
+    expect(replies).toHaveBeenCalledTimes(2)
+  } finally {
+    replies.mockRestore()
+  }
 }
 
 inRust(
