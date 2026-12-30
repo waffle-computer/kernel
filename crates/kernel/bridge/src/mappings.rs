@@ -1,0 +1,162 @@
+//! Only the bridge sees guest pointers. Capture every answer from the
+//! worker's stage before another suspended caller can borrow it.
+use crate::program::{Span, take_long};
+use crate::turns::{Call, Done, caller, finish, turns};
+use crate::{errno_of, once_free};
+use abi::layout::Errno;
+use abi::mappings::{self, Operation, Work, result};
+use abi::{Answer, Failure, Numbered};
+
+const _: mappings::Begin = mapping_begin;
+const _: mappings::Finish = mapping_finish;
+const _: mappings::MappingWork = mapping_work;
+
+// SAFETY: the core exports these signatures. All arguments are numbers.
+#[link(wasm_import_module = "kernel")]
+unsafe extern "C" {
+    safe fn mapping_begin(
+        caller: u32,
+        op: i32,
+        fd: i32,
+        offset: i64,
+        length: u32,
+        prot: u32,
+        old: u32,
+        old_length: u32,
+        copy: u32,
+        twin: u32,
+        capacity: u32,
+    ) -> Answer;
+    safe fn mapping_finish(
+        caller: u32,
+        first: u32,
+        previous: u32,
+        op: i32,
+        prot: u32,
+        commit: bool,
+    ) -> Answer;
+}
+
+// SAFETY: the host takes only kernel references and counts. It verifies
+// ownership before accessing any copy and returns a WASI errno.
+#[link(wasm_import_module = "host")]
+unsafe extern "C" {
+    safe fn mapping_work(caller: u32, work: Work, first: u32, bytes: u32, prot: u32) -> i32;
+}
+
+#[derive(Clone, Copy)]
+struct Change {
+    op: Operation,
+    first: u32,
+    previous: u32,
+    prot: u32,
+}
+
+impl Change {
+    #[inline(always)]
+    fn finish(self, commit: bool) -> Result<u32, Failure> {
+        loop {
+            let result = once_free(|| {
+                mapping_finish(
+                    caller(),
+                    self.first,
+                    self.previous,
+                    self.op.number(),
+                    self.prot,
+                    commit,
+                )
+            })
+            .ok_or(Errno::EIO)?;
+            if !result.is_err_and(|error| error.is(Errno::EAGAIN)) {
+                return result;
+            }
+            let part = take_long(result::BYTES) as u32;
+            mapping_work(caller(), Work::Wait, part, 0, 0);
+        }
+    }
+
+    #[inline(always)]
+    fn run(self, bytes: u32) -> Result<u32, Failure> {
+        let work = match self.op {
+            Operation::Map | Operation::Remap | Operation::Protect => Work::Prepare,
+            Operation::Sync => Work::Sync,
+            Operation::Unmap => Work::Exchange,
+        };
+        let status = mapping_work(caller(), work, self.first, bytes, self.prot);
+        let answer = Failure::from_wait(status).and_then(|()| self.finish(true));
+        if answer.is_err() {
+            self.finish(false)?;
+        }
+        if answer.is_err() || matches!(self.op, Operation::Unmap | Operation::Remap) {
+            // Retirement owns any deferred save. The guest must never retry
+            // an unmap that has already released its last reference.
+            mapping_work(caller(), Work::Sweep, 0, 0, 0);
+        }
+        answer
+    }
+}
+
+#[unsafe(export_name = "runtime_fs.mmap_shared")]
+pub extern "C" fn mmap_shared(
+    op: i32,
+    fd: i32,
+    offset: i64,
+    length: u32,
+    prot: u32,
+    old: u32,
+    old_length: u32,
+    copy: u32,
+    twin: u32,
+    capacity: u32,
+    out: u32,
+) -> Done {
+    turns(0);
+    let answer = (|| -> Result<(), Failure> {
+        let operation = Operation::from_number(op).ok_or(Errno::EINVAL)?;
+        let output = Span::of(out, result::OUT_BYTES).ok_or(Errno::EFAULT)?;
+        if capacity != 0 {
+            Span::of(copy, capacity).ok_or(Errno::EFAULT)?;
+        }
+        if twin != 0 {
+            Span::of(twin, capacity).ok_or(Errno::EFAULT)?;
+        }
+        let first = once_free(|| {
+            mapping_begin(
+                caller(),
+                op,
+                fd,
+                offset,
+                length,
+                prot,
+                old,
+                old_length,
+                copy,
+                twin,
+                capacity,
+            )
+        })
+        .ok_or(Errno::EIO)??;
+        let bytes = take_long(result::BYTES) as u32;
+        let bias = take_long(result::BIAS) as u32;
+        let base = take_long(result::BASE) as u32;
+        let shadow = take_long(result::SHADOW) as u32;
+        let mut released = take_long(result::RELEASED) as u32;
+        if first != 0 {
+            let previous = take_long(result::PREVIOUS) as u32;
+            released = Change {
+                op: operation,
+                first,
+                previous,
+                prot,
+            }
+            .run(bytes)?;
+        }
+        output.put_word::<0>(bytes);
+        output.put_word::<4>(bias);
+        output.put_word::<8>(base);
+        output.put_word::<12>(shadow);
+        output.put_word::<16>(released);
+        Ok(())
+    })();
+    finish(Call::MapShared, 0, errno_of(answer))
+}
