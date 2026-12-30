@@ -823,7 +823,7 @@ const cases: Cases = {
     const waiting = first.call(PROC, "waitid", WaitId.ALL, 0, WaitOption.EXITED, OUT)
     disturb()
     await lanes.settle()
-    lanes.h.world.kernel.end(second.seat.proc.slot, 0)
+    lanes.h.world.processes.end(second.seat.proc.slot, 0)
     f.equal("waitid", await lanes.through(waiting), 0)
     const words = Array.from({ length: 8 }, (_, i) => first.view.getInt32(OUT + i * 4, true))
     f.isTrue(`the child ${second.pid} in ${words.join()}`, words.includes(second.pid))

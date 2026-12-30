@@ -1,4 +1,5 @@
 /** A page that brings names and contents of files when a program first wants them, as the test tells it to. */
+import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -119,7 +120,7 @@ export class Page {
         return
       }
       this.goTo(ELSEWHERE)
-      if (way === Way.ENDS) kernel.end(other, THREAD_OVER)
+      if (way === Way.ENDS) endProcess(kernel, other, THREAD_OVER)
     }
   }
   /** Another Worker has the lock until the program waits for that. Answers how often it has waited. */

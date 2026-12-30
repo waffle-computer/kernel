@@ -425,7 +425,7 @@ function anotherThread(f: Findings, h: Hand): (fd: number, ends?: boolean) => vo
       0,
     )
     calls.letGo(other, 0)
-    if (ends) h.world.kernel.end(other.slot, THREAD_OVER)
+    if (ends) h.world.processes.end(other.slot, THREAD_OVER)
   }
 }
 /** Makes two directories in the one at `path`, which the program has open as 0 and 1 then. It works in the first. */

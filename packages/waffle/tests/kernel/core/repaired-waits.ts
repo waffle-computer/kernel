@@ -220,7 +220,7 @@ export const waitCases: Cases = {
       // The test's own end of a wait that nobody ends.
     }
     f.isTrue("the call notes its list", list() !== 0)
-    h.world.kernel.end(child.slot, 0)
+    h.world.processes.end(child.slot, 0)
     f.equal("the list after the end", list(), 0)
   },
 }

@@ -4,6 +4,7 @@
  * step is there at once or nothing of it. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/long-sends.ts [CASE...]`.
  */
+import { endProcess } from "../processes.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
 import { Disposition } from "../../../kernel/tables/process.ts"
@@ -191,7 +192,7 @@ function waitsBesideThread(f: Findings, kind: Kind, hasBegun: boolean, isOvertak
     f.equal(`${what}: a dup`, other.dup(theirs[1], to, DupFlag.EXACT), to)
     f.equal(`${what}: the end of the other thread`, other.endThread(), 0)
     // Its Worker is through with it, so it doesn't count any more.
-    h.world.kernel.end(other.by!.slot, THREAD_OVER)
+    h.world.processes.end(other.by!.slot, THREAD_OVER)
     comes(stream(0, ROOM))
   })
   const last = hasBegun ? 2 : 1
@@ -496,7 +497,7 @@ const cases: Cases = {
       const pair = new Pair(f, kind)
       losesIn(pair, () => {})
       f.equal(`${kind}: the blocks`, blocksOf(pair), 1)
-      pair.there.kernel.end(pair.two.by!.slot, 0)
+      endProcess(pair.there.kernel, pair.two.by!.slot, 0)
       f.equal(`${kind}: the blocks after its end`, blocksOf(pair), 0)
       pair.f.isWhole(pair.h)
     }
@@ -554,7 +555,7 @@ const cases: Cases = {
       // Its number is given out again, and nobody has buried it.
       coreOf(pair).revive(OTHER)
       saysLive(pair, "before the next one has begun", kept)
-      kernel.end(pair.two.by!.slot, 0)
+      endProcess(kernel, pair.two.by!.slot, 0)
       saysLive(pair, "after the end of its program", "")
     }
   },

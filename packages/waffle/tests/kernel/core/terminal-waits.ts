@@ -2,6 +2,7 @@
  * How the calls on terminals wait: what ends a wait, time limits, handlers in the middle of a call, and who may print.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/terminal-waits.ts [CASE...]`.
  */
+import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Cc,
@@ -137,7 +138,7 @@ function endsAtOnce(f: Findings, h: Hand): void {
   f.equal("open", program.open("/open/a", Rights.READ), 0)
   h.unlink("/open/a")
   thread(h, task, true)
-  kernel.end(task.slot, THREAD_OVER)
+  endProcess(kernel, task.slot, THREAD_OVER)
 }
 type Four = [Program, Program, Program, Program]
 /** What a new terminal has. */
@@ -865,10 +866,10 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.setpgid(child.slot, grandchild.slot, grandchild.pid)
     // It has the terminal too, but not the master.
     h.world.by.close(grandchild, 0)
-    kernel.end(child.slot, 0)
+    endProcess(kernel, child.slot, 0)
     f.isWhole(h)
     f.equal("the terminals that are left", isOpen(kernel, FIRST), true)
-    kernel.end(grandchild.slot, 0)
+    endProcess(kernel, grandchild.slot, 0)
     f.equal("the terminals that are left at last", isOpen(kernel, FIRST), false)
     f.isWhole(h)
   },
@@ -888,7 +889,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const { slot, pid } of [parent, job]) kernel.setpgid(slot, slot, pid)
     f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
     kill(h, job.pid, Signal.STOP)
-    kernel.end(leader.slot, 0)
+    endProcess(kernel, leader.slot, 0)
     f.isTrue("the job goes on", kernel.isStopped(job.slot))
     f.equal("what ends it while it is stopped", kernel.proc(job.slot, P.Kill), 0)
     kill(h, job.pid, Signal.CONT)
@@ -912,7 +913,7 @@ const cases: Readonly<Record<string, Case>> = {
     h.unlink("/open/a")
     // Its first thread has left and nobody begins the other one, so a signal ends it at once.
     thread(h, leader, false)
-    kernel.end(leader.slot, THREAD_OVER)
+    endProcess(kernel, leader.slot, THREAD_OVER)
     f.equal("close", program.close(master), 0)
     f.equal("the leader", kernel.proc(leader.slot, P.State), ProcState.Zombie)
     f.isWhole(h)

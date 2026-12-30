@@ -260,7 +260,7 @@ function run(seed: number, steps: number, every: number, from: number): RandomRe
     const task = tasks[who]!
     // A process that a signal ended makes no more calls. Another one takes its place.
     if (world.calls.gone(task)) {
-      world.kernel.end(task.slot, 0)
+      world.processes.end(task.slot, 0)
       tasks[who] = newTask(world, USERS[who]!)
       processes[who] = model.newProcess(USERS[who]!)
     }

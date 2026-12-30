@@ -353,7 +353,7 @@ export const eventStops: Readonly<Record<string, Stop>> = {
   },
   "collect a child that descriptors stand for": {
     prepare: (h) => {
-      h.world.kernel.end(followed(h), 0)
+      h.world.processes.end(followed(h), 0)
       const program = programOf(h)
       works(program.wait(THIRD, 0))
       sleeps(programOf(h, true).wait(THIRD, -1))

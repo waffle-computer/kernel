@@ -1,7 +1,7 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
-import { createHost, startFor, setProcessWord } from "../processes.ts"
+import { createHost, startFor, setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
@@ -414,7 +414,7 @@ async function connecting(more: (program: ConnectedProgram) => void = () => {}) 
   // Its children leave no zombies.
   setProcessWord(kernel, host, P.NoChildWait, 1)
   /** A process goes on until somebody ends it. Which Worker has its program is all the same here. */
-  const spawn = (parent = host): number => kernel.proc(kernel.fork(parent), P.Pid)
+  const spawn = (parent = host): number => kernel.proc(forkChild(kernel, parent), P.Pid)
   const pid = spawn()
   const slot = kernel.find(pid)
 
@@ -525,7 +525,7 @@ test("the port of a program that has ended by itself stays open until the page c
 })
 test("a page that ends process number 1, which no signal ends, ends the system with it", async () => {
   const { programs, kernel, host, slot, spawn, begin } = await connecting()
-  const first = kernel.fork(host)
+  const first = forkChild(kernel, host)
   new ProgramStarts(kernel).beFirst(first)
   const pid = kernel.proc(first, P.Pid)
   const { die } = await begin(0, pid)
@@ -618,7 +618,7 @@ test("a later process with the same number is another one, for `kill` and for wh
     await begin(1, child)
     await spend(0)
     await die()
-    kernel.end(slot, 0)
+    endProcess(kernel, slot, 0)
     expect(kernel.proc(slot, P.State)).toBe(ProcState.Free)
     await pass(system, clock, LOOK_MS)
     kernel.words[G.NextPid] = pid

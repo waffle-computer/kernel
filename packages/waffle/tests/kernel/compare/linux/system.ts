@@ -71,6 +71,7 @@ class LinuxProgram extends Program {
   constructor(
     private readonly sandbox: Sandbox,
     world: World,
+    override readonly end: Program["end"],
     override readonly setProcessWord: Program["setProcessWord"],
   ) {
     super(world, false)
@@ -203,6 +204,7 @@ export class LinuxSystem {
     const program: LinuxProgram = new LinuxProgram(
       sandbox,
       worldOf(tasks, observer, kernel),
+      kernel.end,
       kernel.setProcessWord,
     )
     for (const task of tasks)

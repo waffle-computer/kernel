@@ -7,7 +7,7 @@ import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
 import { requiredVolumes } from "./volume-calls.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import {
@@ -201,7 +201,7 @@ const NAMES_COME = "/open/names"
 /** A child of the calling process, in the Worker that is not lost. */
 function child(h: Hand, worker: number = OTHER): Task {
   const { kernel } = h.world
-  const slot = kernel.fork(h.task.slot)
+  const slot = forkChild(kernel, h.task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
   const task = makeTask(slot, kernel.proc(slot, P.Pid))
   setProcessWord(kernel, slot, P.Worker, worker)
@@ -440,7 +440,7 @@ const single: Readonly<Record<string, Stop>> = {
   ...LAST_CLOSES,
   ...TOLD_STOPS,
   ...OUTSIDE_STOPS,
-  fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
+  fork: { call: (h) => h.world.processes.fork(h.task.slot) },
   "fork with open files": {
     prepare: (h) => {
       pipe(h)
@@ -448,7 +448,7 @@ const single: Readonly<Record<string, Stop>> = {
       h.open("/open/a")
       h.world.five.dup(0, 20, 0)
     },
-    call: (h) => h.world.kernel.fork(h.task.slot),
+    call: (h) => h.world.processes.fork(h.task.slot),
   },
   "fork into a row that was used": {
     prepare: (h) => {
@@ -460,30 +460,30 @@ const single: Readonly<Record<string, Stop>> = {
         },
         one,
       )
-      h.world.kernel.end(one.slot, 0)
+      h.world.processes.end(one.slot, 0)
       wait(h)
     },
-    call: (h) => h.world.kernel.fork(h.task.slot),
+    call: (h) => h.world.processes.fork(h.task.slot),
   },
   "fork with limits": {
     prepare: (h) => {
       setLimits(h, CORE, [1n, 2n])
       setLimits(h, Resource.DESCRIPTORS, [3n, 4n])
     },
-    call: (h) => h.world.kernel.fork(h.task.slot),
+    call: (h) => h.world.processes.fork(h.task.slot),
   },
-  "fork in an app": { prepare: (h) => joinApp(h), call: (h) => h.world.kernel.fork(h.task.slot) },
+  "fork in an app": { prepare: (h) => joinApp(h), call: (h) => h.world.processes.fork(h.task.slot) },
   "fork with the last number": {
     prepare: (h) => {
       h.world.words[G.NextPid] = LAST_PID
     },
-    call: (h) => h.world.kernel.fork(h.task.slot),
+    call: (h) => h.world.processes.fork(h.task.slot),
   },
   "fork in a thread": {
     prepare: (h) => {
       LAST.at = thread(h, true)
     },
-    call: (h) => h.world.kernel.fork(LAST.at),
+    call: (h) => h.world.processes.fork(LAST.at),
   },
   pipe: { call: (h) => pipe(h) },
   "pipe that closes at exec": { prepare: (h) => void h.open("/etc"), call: (h) => pipe(h, 1) },
@@ -715,7 +715,7 @@ const single: Readonly<Record<string, Stop>> = {
       const second = makeTask(LAST.at, pid, home, h.world.kernel.proc(LAST.at, P.Thread))
       going(h, () => waits(() => lock(h, 0, Command.SET_WAIT, LockMode.WRITE, [0, 1])), second)
     },
-    call: (h) => h.world.kernel.end(LAST.at, THREAD_OVER),
+    call: (h) => h.world.processes.end(LAST.at, THREAD_OVER),
   },
   "close the last of a FIFO": {
     prepare: (h) => {
@@ -1440,11 +1440,11 @@ const single: Readonly<Record<string, Stop>> = {
   },
   readlink: { call: (h) => readlink(h, "/l1"), quiet: true },
   "wait for one that has ended": {
-    prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),
+    prepare: (h) => h.world.processes.end(child(h).slot, 3 << 8),
     call: (h) => wait(h),
   },
   "wait, and let it be": {
-    prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),
+    prepare: (h) => h.world.processes.end(child(h).slot, 3 << 8),
     call: (h) => wait(h, WaitOption.EXITED, WaitOption.NOWAIT),
     quiet: true,
   },
@@ -1843,7 +1843,7 @@ function goesOn(h: Hand, task: Task): void {
   let left: number = NONE
   going(h, () => (left = thread(h, true)), task)
   h.world.programs.replace(left, START, NEXT)
-  kernel.end(left, 0)
+  endProcess(kernel, left, 0)
 }
 /**
  * It has a program with two threads, a memory and the last use of a deleted file. The caller waits for its bytes. The Worker is about
@@ -2067,7 +2067,7 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       const [one, two] = [child(h), child(h)]
       child(h)
-      h.world.kernel.end(one.slot, 0)
+      h.world.processes.end(one.slot, 0)
       h.world.kernel.kill(two.pid, Signal.STOP)
     },
   },
@@ -2154,7 +2154,7 @@ const ends: Readonly<Record<string, End>> = {
     },
     slot: () => 0,
   },
-  "exit after the first process": { prepare: (h) => void h.world.kernel.end(0, 0) },
+  "exit after the first process": { prepare: (h) => void h.world.processes.end(0, 0) },
   "end of a thread that waits": {
     prepare: (h) => {
       LAST.at = thread(h, true)
@@ -2172,7 +2172,7 @@ const ends: Readonly<Record<string, End>> = {
   "end of the last thread": {
     prepare: (h) => {
       const at = thread(h, true)
-      h.world.kernel.end(h.task.slot, THREAD_OVER)
+      h.world.processes.end(h.task.slot, THREAD_OVER)
       LAST.at = at
     },
     slot: () => LAST.at,
@@ -2320,7 +2320,7 @@ async function tryEnd(
     left = steps
     try {
       if (call) await call(as(hand.with(doomed), me))
-      else doomed.kernel.end(leaving, status)
+      else endProcess(doomed.kernel, leaving, status)
       return false
     } catch (error) {
       if (!(error instanceof Stopped) || !isLeft) throw error

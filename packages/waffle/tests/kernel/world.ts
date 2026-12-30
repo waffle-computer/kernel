@@ -3,7 +3,7 @@ import { openedProgram } from "./program-files.ts"
 import { programsFor } from "../../kernel/worker/starting.ts"
 import { ProgramStarts } from "./program-start.ts"
 import { WorkerJobs } from "./worker-jobs.ts"
-import { endProcess, programTask, setProcessWord } from "./processes.ts"
+import { endProcess, ProcessCalls, programTask, setProcessWord } from "./processes.ts"
 import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
@@ -120,6 +120,7 @@ export class World implements Parts {
   readonly store: Int32Array
   /** What any process does, by the name of the call. */
   readonly by = new Callers(this)
+  readonly processes: ProcessCalls
   readonly jobs: WorkerJobs
   readonly programs: ProgramStarts
   /** What root does, and what was there before a test begins. */
@@ -141,6 +142,7 @@ export class World implements Parts {
     this.guest = guest
     this.calls = calls
     this.kernel = kernel
+    this.processes = new ProcessCalls(kernel)
     this.jobs = new WorkerJobs(kernel)
     this.programs = new ProgramStarts(kernel)
     this.files = files

@@ -31,7 +31,7 @@ import {
   as,
   type Cases,
   joined,
-  childOf,
+  childOf, fillProcessRows,
   isOwn,
   mask,
   neverWaits,
@@ -301,7 +301,7 @@ const THREADS: Cases = {
       p.kernel.ran(second(p).slot, 30 * HOUR + 3)
       const third = thread(p)
       p.kernel.ran(third, 4 * HOUR + 4)
-      p.kernel.end(third, THREAD_OVER)
+      p.end(third, THREAD_OVER)
     },
     call: (p) =>
       [p.task.slot, p.kernel.threadOf(p.task.slot, 2)]
@@ -349,9 +349,7 @@ const THREADS: Cases = {
     call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "a thread when all rows are used": {
-    prepare: (p) => {
-      while (typeof p.fork() !== "number");
-    },
+    prepare: fillProcessRows,
     call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "hold the other threads": {
@@ -386,9 +384,9 @@ function replaced(p: Program, more: () => void = () => {}, only = NONE): void {
   files(p)
   more()
   p.world.programs.replace(slot, START, NEXT, only)
-  p.kernel.end(slot, p.kernel.exitOf(slot))
+  p.end(slot, p.kernel.exitOf(slot))
 }
-const goesOn = (p: Program): void => p.kernel.end(p.task.slot, p.kernel.exitOf(p.task.slot))
+const goesOn = (p: Program): void => p.end(p.task.slot, p.kernel.exitOf(p.task.slot))
 const EXEC: Cases = {
   "begin a program": {
     isInPieces: true,
@@ -510,10 +508,10 @@ const EXEC: Cases = {
     prepare: (p) => {
       const { slot } = second(p)
       p.world.programs.replace(p.task.slot, START, NEXT)
-      p.kernel.end(p.task.slot, 0)
+      p.end(p.task.slot, 0)
       p.setProcessWord(slot, P.Cpu, 11)
     },
-    call: (p) => p.kernel.end(p.kernel.nextThread(p.task.slot), 0),
+    call: (p) => p.end(p.kernel.nextThread(p.task.slot), 0),
   },
   "close the program that was read": {
     prepare: (p) => runsFile(p.world, p.task.slot),
@@ -525,7 +523,7 @@ const EXEC: Cases = {
       second(p)
       p.world.programs.replace(slot, START, NEXT)
     },
-    call: (p) => p.kernel.end(p.kernel.nextThread(p.task.slot), THREAD_OVER),
+    call: (p) => p.end(p.kernel.nextThread(p.task.slot), THREAD_OVER),
   },
 }
 
@@ -855,7 +853,7 @@ const MEMORIES: Cases = {
     prepare: (p) =>
       memoryCalls(p.kernel).expectKept(childOf(p).slot, needs({ pages: 7 }), ALL_ROOM),
     call: (p) => {
-      p.kernel.end(p.children[0]!.slot, 0)
+      p.end(p.children[0]!.slot, 0)
       return rowOf(p, 0)
     },
   },

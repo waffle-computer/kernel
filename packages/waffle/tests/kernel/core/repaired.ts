@@ -9,7 +9,7 @@ import "./still-clock.ts"
 import { openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { ProgramStarts } from "../program-start.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess, forkProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/abi/process.ts"
@@ -277,7 +277,7 @@ const cases: Cases = {
     for (const one of [Signal.INT, Signal.PIPE]) signal(h, one, SignalMode.HANDLE)
     const second = thread(h, task, true)
     as(h, makeTask(second, task.pid, task.slot), () => threadKill(h, FIRST_THREAD, Signal.INT))
-    kernel.end(second, THREAD_OVER)
+    endProcess(kernel, second, THREAD_OVER)
     takes("the signal of the other thread", Signal.INT, FROM_THREAD, task.pid, 0)
     signal(h, Signal.INT, SignalMode.RAISE)
     takes("its own signal", Signal.INT, FROM_THREAD, task.pid, 0)
@@ -299,7 +299,7 @@ const cases: Cases = {
     const second = thread(h, task, true)
     kill(h, task.pid, Signal.TERM)
     new ProgramStarts(kernel).replace(second, START, NEXT)
-    for (const slot of [second, task.slot]) kernel.end(slot, kernel.exitOf(slot))
+    for (const slot of [second, task.slot]) endProcess(kernel, slot, kernel.exitOf(slot))
     f.equal("what waits for the next program", waitsFor(h, task), maskOf(Signal.TERM))
     f.isWhole(h)
   },
@@ -365,7 +365,7 @@ const cases: Cases = {
     kill(h, child.pid, Signal.STOP)
     tells("one that stands still", WaitOption.STOPPED)
     kill(h, child.pid, Signal.KILL)
-    for (const slot of [second, child.slot]) kernel.end(slot, kernel.exitOf(slot))
+    for (const slot of [second, child.slot]) endProcess(kernel, slot, kernel.exitOf(slot))
     tells("one that is over", WaitOption.EXITED)
     f.equal("what the parent gets", kernel.proc(h.task.slot, P.CpuChildren), 321)
     f.isWhole(h)
@@ -380,7 +380,7 @@ const cases: Cases = {
     new ProgramStarts(kernel).replace(second, START, NEXT)
     // What follows until it has left is no longer its program's.
     kernel.ran(second, 101)
-    for (const slot of [task.slot, second]) kernel.end(slot, kernel.exitOf(slot))
+    for (const slot of [task.slot, second]) endProcess(kernel, slot, kernel.exitOf(slot))
     f.equal("the time of the next program's thread", kernel.timeOf(task.slot, false), 100)
     f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
     f.isWhole(h)
@@ -392,18 +392,18 @@ const cases: Cases = {
     const child = childOf(h, h.task)
     const below = childOf(h, child)
     kernel.ran(below.slot, 50 * HOUR + 1)
-    kernel.end(below.slot, 0)
+    endProcess(kernel, below.slot, 0)
     f.equal("its own child", kernel.wait(child.slot, WaitFor.Any, 0, false, new Int32Array(2)), 0)
     f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
     const second = thread(h, child, true)
     kernel.ran(child.slot, 20 * HOUR + 2)
     kernel.ran(second, 30 * HOUR + 3)
     new ProgramStarts(kernel).replace(second, START, NEXT)
-    for (const slot of [child.slot, second]) kernel.end(slot, kernel.exitOf(slot))
+    for (const slot of [child.slot, second]) endProcess(kernel, slot, kernel.exitOf(slot))
     f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
     f.equal("the process", kernel.timeOf(child.slot, true), 50 * HOUR + 5)
     kill(h, child.pid, Signal.KILL)
-    kernel.end(child.slot, kernel.exitOf(child.slot))
+    endProcess(kernel, child.slot, kernel.exitOf(child.slot))
     f.equal("the wait", program.waitid(WaitId.PID, child.pid, ENDED), 0)
     const nanoseconds = program.view.getBigUint64(OUT + TIME_IN_INFO, true)
     f.equal("what it tells", Number(nanoseconds / NS_PER_UNIT), 100 * HOUR + 6)
@@ -571,7 +571,7 @@ const cases: Cases = {
       f.equal(`the limit ${what}`, String(limitsOf(h, resource)), limits.join())
     isLimit("before anybody sets one", CORE, [INFINITE, INFINITE])
     const endsOne = (child: Task): void => {
-      kernel.end(child.slot, 0)
+      endProcess(kernel, child.slot, 0)
       f.equal("the parent asks", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
     }
     const first = childOf(h, task)
@@ -609,7 +609,7 @@ const cases: Cases = {
     const limits = (soft: bigint, hard: bigint): number =>
       setLimits(h, Resource.PROCESSES, [soft, hard])
     const refused = (what: string): void => {
-      f.equal(`a child ${what}`, kernel.fork(task.slot), -Errno.AGAIN)
+      f.equal(`a child ${what}`, forkProcess(kernel, task.slot), -Errno.AGAIN)
       f.equal(
         `a thread ${what}`,
         new ProgramStarts(kernel).spawnThread(task.slot, 0, 0),
@@ -625,21 +625,21 @@ const cases: Cases = {
     const other = childOf(h, task)
     refused("above the higher limit")
     f.equal("a limit above the highest", limits(4n, 5n), -Errno.PERM)
-    kernel.end(other.slot, 0)
+    endProcess(kernel, other.slot, 0)
     refused("while one that has ended is still there")
     f.equal("the parent asks", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
-    f.isTrue("another child", kernel.fork(task.slot) > 0)
+    f.isTrue("another child", forkProcess(kernel, task.slot) > 0)
     as(h, makeTask(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
-    f.isTrue("a child in place of a thread", kernel.fork(task.slot) > 0)
+    f.isTrue("a child in place of a thread", forkProcess(kernel, task.slot) > 0)
     h.as(STRANGER)
-    f.isTrue("a child of another user", kernel.fork(h.task.slot) > 0)
+    f.isTrue("a child of another user", forkProcess(kernel, h.task.slot) > 0)
     f.isWhole(h)
   },
   "no limit of processes holds for root, which may raise all others"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
     f.equal("a limit", setLimits(h, Resource.PROCESSES, [1n, 1n]), 0)
-    f.isTrue("a child", kernel.fork(h.task.slot) > 0)
+    f.isTrue("a child", forkProcess(kernel, h.task.slot) > 0)
     f.equal("a higher one", setLimits(h, Resource.PROCESSES, [2n, 3n]), 0)
     f.equal("no limit", setLimits(h, Resource.PROCESSES, [INFINITE, INFINITE]), 0)
     f.equal("then", String(limitsOf(h, Resource.PROCESSES)), `${INFINITE},${INFINITE}`)
@@ -745,10 +745,10 @@ const cases: Cases = {
     f.equal("to others, none of which it may signal", sent(), 0)
     for (const { slot } of others) {
       f.equal(`a signal of ${slot}`, kernel.proc(slot, P.Kill), 0)
-      kernel.end(slot, 0)
+      endProcess(kernel, slot, 0)
     }
     f.equal("to nobody", sent(), -Errno.SRCH)
-    kernel.end(childOf(h, h.task).slot, 0)
+    endProcess(kernel, childOf(h, h.task).slot, 0)
     f.equal("to a child that has ended", sent(), 0)
     f.isWhole(h)
   },

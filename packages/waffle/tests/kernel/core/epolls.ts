@@ -2,6 +2,7 @@
  * What `epoll` watches and tells, and what ends its wait.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/epolls.ts [CASE...]`.
  */
+import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
@@ -753,7 +754,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("broadcast again", kernel.kill(everybody, Signal.INT, sender), 0)
     tells(f, program, epoll, "the same signal is still pending", "")
     const child = childOf(h, h.task)
-    kernel.end(child.slot, 0)
+    endProcess(kernel, child.slot, 0)
     tells(f, program, epoll, "a different signal while still readable", "1 in")
     tells(f, program, epoll, "no repeat", "")
     f.equal(
@@ -913,7 +914,7 @@ const cases: Readonly<Record<string, Case>> = {
     program.watch(second, program.eventfd(3)!)
     program.watch(second, program.signalfd(-1, 1n)!)
     if (kernel.core) f.isTrue("it ends in Rust", kernel.core.end(child.slot, 0) !== undefined)
-    else kernel.end(child.slot, 0)
+    else endProcess(kernel, child.slot, 0)
     const used = (first: number, words: number, count: number): number =>
       Array.from({ length: count }, (_, i) => h.world.words[first + i * words]!).filter(Boolean)
         .length

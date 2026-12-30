@@ -2,7 +2,7 @@
  * What `eventfd`, `timerfd`, `signalfd` and `sigtimedwait` answer, and what ends their waits.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/events.ts [CASE...]`.
  */
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { ChildCode, Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/abi/process.ts"
@@ -597,7 +597,7 @@ const cases: Readonly<Record<string, Case>> = {
     block(h, Signal.CHLD)
     const leaves = (status: number): string => {
       const child = childOf(h, h.task)
-      kernel.end(child.slot, status)
+      endProcess(kernel, child.slot, status)
       return `${child.pid}`
     }
     const pid = leaves(3 << 8)
@@ -622,7 +622,7 @@ const cases: Readonly<Record<string, Case>> = {
       ["a program", slot, pid],
     ] as const) {
       const child = childOf(h, h.task)
-      kernel.end(child.slot, 3 << 8)
+      endProcess(kernel, child.slot, 3 << 8)
       f.equal("the child", program.takeSignals(fd), `17 ${ChildCode.EXITED} ${child.pid} 3`)
       const told = `17 ${ChildCode.SENT} ${sender} 0`
       f.equal(`${who} sends`, kernel.kill(pid, Signal.CHLD, from), 0)

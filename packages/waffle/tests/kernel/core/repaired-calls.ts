@@ -9,7 +9,7 @@ import { Errno, P, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import type { Cases } from "./findings.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { still } from "./still-clock.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess } from "../processes.ts"
 
 const NO_ADVICE = 6
 const A_MINUTE_MS = 60_000
@@ -162,7 +162,7 @@ export const smallCases: Cases = {
     const options = WaitOption.EXITED | WaitOption.NOHANG | 0x40
     f.equal("no children", program.call("waitid", WaitId.ALL, 0, options), -Errno.INVAL)
     const child = childOf(h, h.task)
-    h.world.kernel.end(child.slot, 0)
+    h.world.processes.end(child.slot, 0)
     f.equal("ready child", program.call("waitid", WaitId.ALL, 0, options), -Errno.INVAL)
     f.equal("still ready", program.call("waitid", WaitId.ALL, 0, WaitOption.EXITED), 0)
     f.equal("child", program.word(), child.pid)
@@ -179,7 +179,7 @@ export const smallCases: Cases = {
       f.equal("si_uid at byte 12", program.word(3), expected)
     }
     check(WaitOption.EXITED | WaitOption.NOHANG, 0)
-    h.world.kernel.end(child.slot, 0)
+    h.world.processes.end(child.slot, 0)
     check(WaitOption.EXITED | WaitOption.NOWAIT, uid)
     check(WaitOption.EXITED | WaitOption.WUSAGE, uid)
     f.isWhole(h)
@@ -200,14 +200,14 @@ export const smallCases: Cases = {
     const child = childOf(h, parent)
     const below = childOf(h, child)
     kernel.ran(below.slot, 50 * HOUR + 1)
-    kernel.end(below.slot, 0)
+    endProcess(kernel, below.slot, 0)
     program.as(child)
     waits(below.pid, WaitOption.EXITED)
     says("a child that has one of its own", 50 * HOUR + 1)
     program.as(parent)
     kernel.ran(child.slot, 20 * HOUR + 2)
     says("while it runs", 0)
-    kernel.end(child.slot, 0)
+    endProcess(kernel, child.slot, 0)
     waits(child.pid, WaitOption.EXITED | WaitOption.NOWAIT)
     says("while it only has ended", 0)
     waits(child.pid, WaitOption.EXITED)

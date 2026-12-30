@@ -28,7 +28,7 @@ function programOf(): readonly [h: Hand, program: EventProgram] {
   eventsOf(h.world)
   return [h, new EventProgram(h)]
 }
-const ends = (h: Hand, { slot }: Task, status = STATUS): void => h.world.kernel.end(slot, status)
+const ends = (h: Hand, { slot }: Task, status = STATUS): void => h.world.processes.end(slot, status)
 const collect = (program: EventProgram, pid: number): number | undefined =>
   program.waitid(WaitId.PID, pid, WaitOption.EXITED | WaitOption.NOHANG)
 /** What `poll` hears of a descriptor now. */

@@ -1,7 +1,8 @@
 /** Process setup on the same tables and with the same host as the program under test. */
 import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
 import { type Kernel, startLocked } from "../../kernel/core.ts"
-import { P, PROC_BASE, ROOT_UID } from "../../kernel/tables/layout.ts"
+import { P, PROC_BASE, ProcState, ROOT_UID } from "../../kernel/tables/layout.ts"
+import { completed } from "./host-reply.ts"
 import { StartingInRust } from "../../kernel/core/starting-in-rust.ts"
 import { startFirst } from "../../kernel/page/own/first.ts"
 
@@ -57,10 +58,25 @@ export function programTask(kernel: Kernel, worker = kernel.worker): Task {
 
 /** Keep an errno for cases that fill the tables. Rust must answer the whole call itself. */
 export function forkProcess(kernel: Kernel, parent: number): number {
-  const { core } = kernel
-  if (!core) return kernel.fork(parent)
-  const slot = core.fork(parent)
+  const slot = (kernel.core ?? kernel).fork(parent)
   if (slot === undefined) throw new Error("the core left a fork unfinished")
+  return childSlot(kernel, parent, slot)
+}
+
+/** A test that goes on to use a child needs a live row belonging to the caller. */
+export function forkChild(kernel: Kernel, caller: number): number {
+  const slot = forkProcess(kernel, caller)
+  if (slot < 0) throw new Error(`no child: ${slot}`)
+  return slot
+}
+
+export function childSlot(kernel: Kernel, caller: number, slot: number): number {
+  if (!Number.isInteger(slot) || slot >= kernel.at.processes)
+    throw new Error(`no child: ${slot}`)
+  if (slot < 0) return slot
+  const parent = kernel.proc(caller, P.Home)
+  if (slot === parent || kernel.proc(slot, P.Parent) !== parent || kernel.proc(slot, P.State) !== ProcState.Running)
+    throw new Error(`no child of ${parent} at slot ${slot}`)
   return slot
 }
 
@@ -69,6 +85,23 @@ export function endProcess(kernel: Kernel, slot: number, status: number): void {
   const { core } = kernel
   if (!core) return kernel.end(slot, status)
   const unplaced = core.end(slot, status)
-  if (unplaced === undefined) throw new Error("the core left an exit unfinished")
-  if (unplaced) core.demandWorker()
+  if (typeof unplaced !== "boolean") throw new Error("the core left an exit unfinished")
+  if (unplaced) completed(core.demandWorker(), "request a Worker after exit")
+}
+
+/** Only setup that needs a live child takes fork(). A caller testing an errno takes tryFork(). */
+export class ProcessCalls {
+  constructor(private readonly kernel: Kernel) {}
+
+  fork(parent: number): number {
+    return forkChild(this.kernel, parent)
+  }
+
+  tryFork(parent: number): number {
+    return forkProcess(this.kernel, parent)
+  }
+
+  end(slot: number, status: number): void {
+    endProcess(this.kernel, slot, status)
+  }
 }

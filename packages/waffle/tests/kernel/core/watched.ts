@@ -2,6 +2,7 @@
  * What `inotify` watches and tells, and what ends its wait. The masks and the order of the events are those of Linux.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/watched.ts [CASE...]`.
  */
+import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { F, FD_CLOEXEC, G, Access, Errno, P } from "../../../kernel/tables/layout.ts"
@@ -295,7 +296,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("dup2", program.dup(other, copy, DupFlag.EXACT), copy)
     tells(f, program, fd, "another takes its place", "1:10 a")
     program.by = undefined
-    kernel.end(child.slot, 0)
+    endProcess(kernel, child.slot, 0)
     tells(f, program, fd, "the child ends", "1:8 b")
     isGood(f, h, "fd_close", "fd_dup", "end")
   },
@@ -737,7 +738,7 @@ const cases: Readonly<Record<string, Case>> = {
     const fd = program.inotify()!
     for (const path of ["/open", "/open/a", "/etc"]) program.observe(fd, path, ALL_CHANGES)
     h.open("/open/a")
-    kernel.end(child.slot, 0)
+    endProcess(kernel, child.slot, 0)
     f.equal("nobody wants to hear", wantedOf(h), 0)
     f.equal("all blocks are free", words[G.Blocks], blocks)
     f.isWhole(h)

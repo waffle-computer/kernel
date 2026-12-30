@@ -658,7 +658,7 @@ const cases: Cases = {
       f.equal(`${what}: copies`, copies, killedAt)
       if (!isDisturbed) model.put(PLACE, write.bytes.subarray(0, STEP - PLACE))
       f.equal(`${what}: pages still held`, heldBy(h, WORKER), 0)
-      h.world.kernel.end(victim.slot, 0)
+      h.world.processes.end(victim.slot, 0)
       one.by = undefined
       f.isTrue(`${what}: what is in the file`, isSame(team.contents(), model.bytes))
       f.isWhole(h)
@@ -831,7 +831,7 @@ const cases: Cases = {
     f.equal("pages after the next write", heldBy(h, WORKER), 0)
     team.compare("after the next write")
     cut()
-    h.world.kernel.end(h.task.slot, 0)
+    h.world.processes.end(h.task.slot, 0)
     f.equal("pages after the end of the program", heldBy(h, WORKER), 0)
     f.isWhole(h)
   },

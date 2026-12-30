@@ -156,6 +156,20 @@ export function childOf(p: Program): Task {
   if (typeof child === "number") throw new Error(`no child: ${child}`)
   return child
 }
+/** Keep the Linux comparison until its sandbox says that it has no more processes. */
+export function fillProcessRows(p: Program): void {
+  const children = new Set<number>()
+  for (;;) {
+    const child = p.fork()
+    if (typeof child === "number") {
+      if (child !== -EAGAIN || p.kernel.procHigh !== p.kernel.at.processes)
+        throw new Error(`fork stopped before the table was full: ${child}`)
+      return
+    }
+    if (children.has(child.slot)) throw new Error(`repeated child slot ${child.slot}`)
+    children.add(child.slot)
+  }
+}
 /** What `call` does as somebody else. */
 export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () => unknown): void {
   const { task } = p

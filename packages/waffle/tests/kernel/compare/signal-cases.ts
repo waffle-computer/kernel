@@ -160,7 +160,7 @@ const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 
 function goesOn(p: Program): void {
   const slot = thread(p)
   p.world.programs.replace(slot, START, NEXT)
-  p.kernel.end(slot, 0)
+  p.end(slot, 0)
 }
 /** It has taken a signal that was sent to its process, and its handler has not begun. */
 function taken(p: Program, signal: number = Signal.INT): void {
@@ -217,7 +217,7 @@ const CLAIMS: Cases = {
       taken(p)
       goesOn(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, 0),
+    call: (p) => p.end(p.task.slot, 0),
   },
   "the same when the next program holds that signal back": {
     prepare: (p) => {
@@ -225,21 +225,21 @@ const CLAIMS: Cases = {
       change(p, MaskChange.Block, Signal.INT)
       goesOn(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, 0),
+    call: (p) => p.end(p.task.slot, 0),
   },
   "the same with the end of a thread that was to be handled": {
     prepare: (p) => {
       taken(p, KernelSignal.CANCEL)
       goesOn(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, 0),
+    call: (p) => p.end(p.task.slot, 0),
   },
   "the same when no program comes": {
     prepare: (p) => {
       taken(p)
       thread(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, THREAD_OVER),
+    call: (p) => p.end(p.task.slot, THREAD_OVER),
   },
   "a handler begins": {
     prepare: (p) => {
@@ -334,7 +334,7 @@ const THREADS: Cases = {
   },
   "the end of a thread that no signal may cut short": {
     prepare: (p) => p.kernel.critical(thread(p), 1),
-    call: (p) => p.kernel.end(second(p), THREAD_OVER),
+    call: (p) => p.end(second(p), THREAD_OVER),
   },
 }
 
@@ -465,28 +465,28 @@ const ALARMS: Cases = {
   "the alarm rings in a thread when the first one has left": {
     prepare: (p) => {
       overdue(p, { slot: thread(p) })
-      p.kernel.end(p.task.slot, THREAD_OVER)
+      p.end(p.task.slot, THREAD_OVER)
     },
     call: (p) => ringAlarm(p.kernel, second(p)),
   },
   "an alarm that isn't due doesn't ring": { prepare: (p) => alarm(p), call: ring },
   "the thread leaves that sees to the alarm": {
     prepare: (p) => alarm(p, { slot: thread(p) }),
-    call: (p) => p.kernel.end(second(p), THREAD_OVER),
+    call: (p) => p.end(second(p), THREAD_OVER),
   },
   "the first thread leaves, and sees to the alarm": {
     prepare: (p) => {
       thread(p)
       alarm(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, THREAD_OVER),
+    call: (p) => p.end(p.task.slot, THREAD_OVER),
   },
   "the alarm goes to the next program": {
     prepare: (p) => {
       alarm(p)
       goesOn(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, 0),
+    call: (p) => p.end(p.task.slot, 0),
   },
 }
 

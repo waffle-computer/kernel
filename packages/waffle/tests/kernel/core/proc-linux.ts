@@ -4,7 +4,7 @@
  */
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { still } from "./still-clock.ts"
-import { createHost, setProcessWord } from "../processes.ts"
+import { createHost, setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, WaitId, WaitOption, Whence, ENAMETOOLONG } from "../../../kernel/abi/wire.ts"
 import {
@@ -154,7 +154,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.isTrue("whom it is about", look.text(`${under}/${far}/stat`).startsWith(`${far} (`))
     }
     const fd = look.open(`${under}/${other}`)
-    kernel.end(rows[0]!, THREAD_OVER)
+    endProcess(kernel, rows[0]!, THREAD_OVER)
     f.equal(
       "the path when the other thread is gone",
       look.program.readlink(`/proc/self/fd/${fd}`),
@@ -588,7 +588,7 @@ const cases: Readonly<Record<string, Case>> = {
     isCalled(`${other}`, "leader")
     isCalled("self", "changed")
     f.equal("name a stranger", name(`${stranger.pid}`, "mine"), Errno.INVAL)
-    const child = kernel.fork(rows[0]!)
+    const child = forkChild(kernel, rows[0]!)
     isCalled(`${kernel.proc(child, P.Pid)}`, "again")
     f.isWhole(h)
   },
@@ -713,9 +713,9 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a process", ran(`${child.pid}/stat`), `${63 * HOUR_OF_TICKS},0`)
     const task = `${child.pid}/task/${kernel.proc(row, P.Pid)}/stat`
     f.equal("a thread", ran(task), `${30 * HOUR_OF_TICKS},0`)
-    kernel.end(other, THREAD_OVER)
+    endProcess(kernel, other, THREAD_OVER)
     f.equal("after a thread has ended", ran(`${child.pid}/stat`), `${63 * HOUR_OF_TICKS},0`)
-    kernel.end(row, THREAD_OVER)
+    endProcess(kernel, row, THREAD_OVER)
     look.end(child)
     look.collect(child)
     f.equal("a child that is over", ran("self/stat"), `0,${63 * HOUR_OF_TICKS}`)

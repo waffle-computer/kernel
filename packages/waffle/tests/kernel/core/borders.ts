@@ -4,7 +4,7 @@
  */
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { Worker } from "node:worker_threads"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
@@ -154,7 +154,7 @@ async function endLost(files: number, stop: number): Promise<{ isLost: boolean; 
   })
   left = stop
   try {
-    doomed.kernel.end(child.slot, 7)
+    endProcess(doomed.kernel, child.slot, 7)
   } catch (error) {
     if (!relic) throw error
     copyInto(live, relic)
@@ -224,10 +224,10 @@ function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
     [older, newer].filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
   const what = isOlderWaiting ? "the older one waits" : "the newer one waits"
   setLater(h, setter)
-  kernel.end(process.slot, THREAD_OVER)
-  kernel.end(setter, THREAD_OVER)
+  endProcess(kernel, process.slot, THREAD_OVER)
+  endProcess(kernel, setter, THREAD_OVER)
   f.equal(`${what}: who sees to it`, keepers(), String(running))
-  kernel.end(running, THREAD_OVER)
+  endProcess(kernel, running, THREAD_OVER)
   f.equal(`${what}: who sees to it when no other runs`, keepers(), String(waiting))
   f.isWhole(h)
 }
@@ -255,7 +255,7 @@ function leaveWithAlarm(f: Findings, order: readonly number[], setter: number): 
   for (const slot of order.slice(0, -1).map((at) => threads[at]!)) {
     const wakes = new Map(threads.map((one) => [one, kernel.proc(one, P.Wake)]))
     going.delete(slot)
-    kernel.end(slot, THREAD_OVER)
+    endProcess(kernel, slot, THREAD_OVER)
     const isPassedOn = slot === keeper
     if (isPassedOn) keeper = going.has(first) ? first : kernel.nextThread(first)
     const course = `${order.join(" ")}, set by ${setter}, after ${threads.indexOf(slot)}`
@@ -264,7 +264,7 @@ function leaveWithAlarm(f: Findings, order: readonly number[], setter: number): 
     if (isPassedOn)
       f.isTrue(`${course}: it was not woken`, kernel.proc(keeper, P.Wake) !== wakes.get(keeper))
   }
-  kernel.end(threads[order.at(-1)!]!, 0)
+  endProcess(kernel, threads[order.at(-1)!]!, 0)
   f.equal("how it ends", kernel.proc(first, P.State), ProcState.Zombie)
   f.isWhole(h)
 }
@@ -527,7 +527,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.isWhole(h)
       // Another Worker can go on.
       h.other.kernel.mutex.mayPark = false
-      f.isTrue("another Worker forks", h.other.kernel.fork(h.world.tasks[1]!.slot) >= 0)
+      f.isTrue("another Worker forks", h.other.processes.tryFork(h.world.tasks[1]!.slot) >= 0)
     }
   },
   "the page gives everything up: every Worker is told to stop, and whoever sleeps is woken"(f) {
@@ -740,7 +740,7 @@ const cases: Readonly<Record<string, Case>> = {
     const second = thread(h, process, true)
     setProcessWord(kernel, second, P.Worker, OTHER)
     h.world.programs.replace(second, START, NEXT)
-    kernel.end(process.slot, 0)
+    endProcess(kernel, process.slot, 0)
     f.equal("while the other thread runs", kernel.proc(process.slot, P.State), ProcState.Running)
     const demand = words[G.Demand]!
     kernel.condemn(OTHER)
@@ -771,7 +771,7 @@ const cases: Readonly<Record<string, Case>> = {
     look("before the first sibling", false)
     const sibling = thread(h, h.task, true)
     look("with a sibling", true)
-    kernel.end(sibling, THREAD_OVER)
+    endProcess(kernel, sibling, THREAD_OVER)
     look("after its exit", true)
     const child = childOf(h, h.task)
     program.by = child
@@ -803,7 +803,7 @@ const cases: Readonly<Record<string, Case>> = {
         name: "next",
       })
       kernel.kill(parent.pid, signal)
-      kernel.end(child.slot, 0)
+      endProcess(kernel, child.slot, 0)
       f.isWhole(h)
     }
   },
@@ -819,10 +819,10 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a group of its own", kernel.setpgid(me.slot, one.slot, one.pid), 0)
     f.equal("the other one in it", kernel.setpgid(me.slot, two.slot, one.pid), 0)
     thread(h, one, false)
-    kernel.end(one.slot, THREAD_OVER)
+    endProcess(kernel, one.slot, THREAD_OVER)
     kernel.kill(two.pid, Signal.STOP)
     f.isWhole(h)
-    kernel.end(me.slot, 0)
+    endProcess(kernel, me.slot, 0)
     f.isWhole(h)
   },
   "a process that ends after its first thread is not left by that any more"(f) {
@@ -830,9 +830,9 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const process = childOf(h, h.task)
     const last = thread(h, process, true)
-    kernel.end(process.slot, THREAD_OVER)
+    endProcess(kernel, process.slot, THREAD_OVER)
     f.equal("while the other runs", kernel.proc(process.slot, P.FirstLeft), 1)
-    kernel.end(last, 0)
+    endProcess(kernel, last, 0)
     f.equal("how it ends", kernel.proc(process.slot, P.State), ProcState.Zombie)
     f.equal("at its end", kernel.proc(process.slot, P.FirstLeft), 0)
     f.isWhole(h)
@@ -903,7 +903,7 @@ const cases: Readonly<Record<string, Case>> = {
     const child = childOf(h, h.task)
     f.equal("in a new row", alarm(h, child.slot).left, 0)
     setLater(h, child.slot)
-    kernel.end(child.slot, 0)
+    endProcess(kernel, child.slot, 0)
     f.equal("wait", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
     const next = childOf(h, h.task)
     f.equal("the row", next.slot, child.slot)
@@ -961,7 +961,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     setProcessWord(kernel, h.task.slot, P.Kill, Signal.KILL)
     const before = processes(h)
-    f.equal("fork", kernel.fork(h.task.slot), -Errno.AGAIN)
+    f.equal("fork", h.world.processes.tryFork(h.task.slot), -Errno.AGAIN)
     f.equal("processes", processes(h), before)
     f.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
   },
@@ -969,7 +969,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const program = new Program(h)
     const child = childOf(h, h.task)
-    h.world.kernel.end(child.slot, 0)
+    h.world.processes.end(child.slot, 0)
     f.equal("only a zombie", program.waitid(WaitId.ALL, 0, WaitOption.STOPPED), -Errno.CHILD)
     childOf(h, h.task)
     f.equal("a living one too", program.waitid(WaitId.ALL, 0, WaitOption.STOPPED), undefined)
@@ -992,7 +992,7 @@ const cases: Readonly<Record<string, Case>> = {
     h.world.programs.setRunning(child.slot, false)
     kernel.stoodStill(child.slot)
     f.equal("while one runs", heardOf(), 0)
-    kernel.end(second, THREAD_OVER)
+    endProcess(kernel, second, THREAD_OVER)
     f.equal("when that has ended", heardOf(), child.pid)
     f.equal("once more", heardOf(), 0)
     f.isWhole(h)
@@ -1014,7 +1014,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.isTrue(`${what}: the first thread wakes`, kernel.proc(child.slot, P.Wake) !== before)
       f.equal(`${what}: and has to leave`, kernel.proc(child.slot, P.Kill), LEAVING)
       f.equal(`${what}: how all end`, kernel.exitOf(child.slot), signaled(Signal.KILL))
-      kernel.end(child.slot, kernel.exitOf(child.slot))
+      endProcess(kernel, child.slot, kernel.exitOf(child.slot))
       f.equal(`${what}: waitid`, parent.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
       f.equal(`${what}: who has ended`, parent.moved, child.pid)
       f.isWhole(h)
@@ -1031,7 +1031,7 @@ const cases: Readonly<Record<string, Case>> = {
     setProcessWord(kernel, child.slot, P.NextThread, 0)
     let threw = false
     try {
-      kernel.end(second, THREAD_OVER)
+      endProcess(kernel, second, THREAD_OVER)
     } catch {
       threw = true
     }
@@ -1044,7 +1044,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("CPU time of threads that are over", kernel.proc(child.slot, P.CpuPast), 0)
     f.equal("threads that are left", kernel.proc(child.slot, P.Threads), 1)
     setProcessWord(kernel, child.slot, P.NextThread, second + 1)
-    kernel.end(second, THREAD_OVER)
+    endProcess(kernel, second, THREAD_OVER)
     f.equal("CPU time after its end", kernel.proc(child.slot, P.CpuPast), CPU)
     f.equal("threads after its end", kernel.proc(child.slot, P.Threads), 0)
     f.isWhole(h)
@@ -1066,7 +1066,7 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.kill(parent.pid, Signal.TSTP)
     setProcessWord(kernel, parent.slot, P.Blocked, 0)
     h.world.programs.setRunning(parent.slot, true)
-    kernel.end(child.slot, 0)
+    endProcess(kernel, child.slot, 0)
     f.equal("what stops it", kernel.proc(parent.slot, P.Stopped), Signal.TSTP)
     f.equal("while it runs", heardOf(), 0)
     h.world.programs.setRunning(parent.slot, false)
@@ -1139,7 +1139,7 @@ const cases: Readonly<Record<string, Case>> = {
     const program = new Program(h)
     const fd = h.open("/home/u/file")
     // The position is shared from now on, so each read takes the lock.
-    kernel.fork(h.task.slot)
+    forkChild(kernel, h.task.slot)
     program.list([BUFFER, 100], [BUFFER + 100, 100])
     const lock = at.base + Head.LOCK
     words[lock] = OTHER + 1
@@ -1374,7 +1374,7 @@ const cases: Readonly<Record<string, Case>> = {
       "nobody takes its name": (h: Hand) => makeOutside(h, "/open/other", LONG),
       "another file takes its name": (h: Hand) => makeOutside(h, own, LONG),
       "its program ends": ({ world, task }: Hand) => {
-        world.kernel.end(task.slot, 0)
+        world.processes.end(task.slot, 0)
         f.equal("the thread released the file at exit", world.kernel.proc(task.slot, P.Cuts), 0)
       },
     }
@@ -1790,7 +1790,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("rings when bytes come", ringsOf(write), 1)
     f.equal(
       "rings when its child ends",
-      ringsOf(() => h.world.kernel.end(child.slot, 0)),
+      ringsOf(() => h.world.processes.end(child.slot, 0)),
       1,
     )
     program.list([BUFFER, PIPE_BYTES])
@@ -1817,7 +1817,7 @@ const cases: Readonly<Record<string, Case>> = {
       const [taker = slot, ...more] = woken(() => void kernel.kill(pid, Signal.INT))
       f.equal("others that hear of the signal at once", more.length, 0)
       f.equal("the first one takes it", taker === slot, isFirst)
-      const heard = woken(() => kernel.end(taker, THREAD_OVER))
+      const heard = woken(() => endProcess(kernel, taker, THREAD_OVER))
       const others = threads.slice(isFirst ? 0 : 1).filter((at) => at !== taker)
       for (const at of others) {
         f.isTrue(`thread ${threads.indexOf(at)} doesn't hear of it`, heard.includes(at))
@@ -1885,9 +1885,9 @@ const cases: Readonly<Record<string, Case>> = {
     const last = childOf(h, first)
     const before = kernel.proc(owner.slot, P.Wake)
     const heard = (): boolean => kernel.proc(owner.slot, P.Wake) !== before
-    kernel.end(first.slot, 0)
+    endProcess(kernel, first.slot, 0)
     f.equal("heard of the first", heard(), false)
-    kernel.end(last.slot, 0)
+    endProcess(kernel, last.slot, 0)
     f.equal("heard of the last", heard(), true)
     f.isWhole(h)
   },

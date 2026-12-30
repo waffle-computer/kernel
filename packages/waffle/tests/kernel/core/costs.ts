@@ -6,7 +6,7 @@
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess, forkChild } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { Jspi, newSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import {
@@ -265,11 +265,8 @@ function costsOf(calls: CombinedCalls): readonly Costs[] {
   const mask = program.room(8)
   new DataView(program.memory.buffer).setBigUint64(mask, 1n << BigInt(Signal.URG - 1), true)
   const noTime = program.room(16)
-  const core = kernel.core as RustCore | undefined
   const forkAndEnd = (): number => {
-    if (!core) kernel.end(kernel.fork(task.slot), 0)
-    else if (core.end(core.fork(task.slot)!, 0) === undefined)
-      throw new Error("the end is not made in Rust")
+    endProcess(kernel, forkChild(kernel, task.slot), 0)
     return 0
   }
   const made = program.text("/open/made")
@@ -524,14 +521,11 @@ function wordsOfThreads(calls: CombinedCalls, first: Task, second: Task): Costs 
 function threadAndEnd(kernel: Kernel, home: number): () => number {
   const programs = new ProgramStarts(kernel)
   const jobs = new WorkerJobs(kernel)
-  const core = kernel.core as RustCore | undefined
   return () => {
     if (programs.spawnThread(home, 0, 0) < 0) throw new Error("no thread")
     const slot = jobs.nextJob()
     jobs.finishJob(slot)
-    if (!core) kernel.end(slot, THREAD_OVER)
-    else if (core.end(slot, THREAD_OVER) === undefined)
-      throw new Error("the end is not made in Rust")
+    endProcess(kernel, slot, THREAD_OVER)
     return 0
   }
 }
@@ -570,7 +564,7 @@ function throughOwnPipe(program: Program, bytes: number, before = 0): Turns {
   return { calls: thereAndBack(bytes) }
 }
 function childOf({ kernel }: CombinedCalls, parent: Task): Task {
-  const slot = kernel.fork(parent.slot)
+  const slot = forkChild(kernel, parent.slot)
   setProcessWord(kernel, slot, P.Worker, WORKER)
   return makeTask(slot, kernel.proc(slot, P.Pid))
 }

@@ -44,7 +44,7 @@ export class Scene {
     const parents = this.tasks
     parents.push(...tasks)
     for (let count = dice.below(8); count > 0; count--) {
-      const slot = kernel.fork(dice.of(parents).slot)
+      const slot = this.h.world.processes.fork(dice.of(parents).slot)
       const child = makeTask(slot, kernel.proc(slot, P.Pid))
       setProcessWord(kernel, slot, P.Worker, OTHER)
       parents.push(child)
@@ -55,7 +55,7 @@ export class Scene {
           throw new Error("no thread for the process")
     for (const { pid } of parents.slice(tasks.length))
       if (dice.rarely(4)) kernel.kill(pid, Signal.STOP)
-    for (const { slot } of parents.slice(tasks.length)) if (dice.rarely(4)) kernel.end(slot, 0)
+    for (const { slot } of parents.slice(tasks.length)) if (dice.rarely(4)) this.h.world.processes.end(slot, 0)
   }
   /** What is only told, and not looked at by anybody else here. */
   private numbers(): void {

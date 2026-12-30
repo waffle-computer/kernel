@@ -82,7 +82,7 @@ class Side {
       if (error !== LEAVE) throw error
       this.hasLeft = true
       this.asleep = undefined
-      this.world.kernel.end(this.task.slot, 0)
+      this.world.processes.end(this.task.slot, 0)
       this.answer = undefined
     }
     return this.answer
@@ -91,7 +91,7 @@ class Side {
     if (this.hasLeft) return
     this.hasLeft = true
     this.asleep = undefined
-    this.world.kernel.end(this.task.slot, 0)
+    this.world.processes.end(this.task.slot, 0)
   }
   /** Whether the `open` that sleeps has met somebody by now. Its thread keeps the open file. */
   get hasMet(): boolean {

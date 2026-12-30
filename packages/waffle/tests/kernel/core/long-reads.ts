@@ -591,7 +591,7 @@ const cases: Cases = {
           pairs.fillMine(other)
           f.equal(`${kind}: the end of the other thread`, other.endThread(), 0)
           // Its Worker is through with it, so it doesn't count any more.
-          h.world.kernel.end(other.by!.slot, THREAD_OVER)
+          h.world.processes.end(other.by!.slot, THREAD_OVER)
         }
         const fillsAgain = (): void => pairs.fillMine(child)
         const acts = isOvertaken ? [leavesAnotherFile, fillsAgain] : [leavesAnotherFile]
