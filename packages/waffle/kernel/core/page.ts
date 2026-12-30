@@ -577,7 +577,7 @@ export class PageCore {
   /** Every call that takes the lock comes through here, and none is made with broken tables. */
   private current(): Instance | undefined {
     this.kernel.broken.mustBeWhole()
-    if (this.kernel.mutex.held() && !this.kernel.goOnAfterCut()) return undefined
+    if (this.kernel.mutex.held()) return undefined
     return this.instance ?? this.start()
   }
   private run(instance: Instance, slot: number, call: PageCall): number | undefined {

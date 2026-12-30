@@ -36,7 +36,7 @@ import {
   rowsOf,
   slots,
 } from "./table.ts"
-import { BOTH, halvesOf, isDone, MEMBERS, NOW, workerOf, type Workers } from "./workers.ts"
+import { BOTH, FIRST, halvesOf, isDone, MEMBERS, NOW, workerOf, type Workers } from "./workers.ts"
 
 const Kind = GroupRowKind
 /** So large is each memory: three strides and a half. */
@@ -281,13 +281,16 @@ export class Play {
     books.begins(slot, this.placed(slot, next))
     this.takeJob(slot)
   }
-  /** Where the next program is: in the Worker that it was for, or in any other one when that is gone. If none is idle, it gets one here. */
+  /**
+   * Where the next program is: in the Worker that it was for, or in any other one when that is gone. Then `next` is `NONE` as soon as
+   * another Worker has its number. If none is idle, the program gets one here.
+   */
   private placed(slot: number, next: number): number {
     const { workers } = this
-    const isGone = this.burying === next || workers.isDead(next)
+    const isGone = next === NONE || this.burying === next || workers.isDead(next)
     if (workers.of(slot, P.State) === ProcState.Ready) {
       this.equal(`${slot} waits for a Worker`, isGone, true)
-      workers.take(slot, BOTH.find((worker) => !workers.isDead(worker)) ?? next)
+      workers.take(slot, BOTH.find((worker) => !workers.isDead(worker)) ?? FIRST)
       return workers.of(slot, P.Worker)
     }
     const worker = workers.of(slot, P.Worker)
@@ -366,6 +369,8 @@ export class Play {
       this.settleRow(slot)
     }
     this.burying = undefined
+    for (const [slot, { next }] of books.lives)
+      if (next === worker) books.change(slot, { next: NONE })
     this.look(`Worker ${worker} is gone`, answer, 0)
   }
   /** Everybody ends, and then nothing may be left. */

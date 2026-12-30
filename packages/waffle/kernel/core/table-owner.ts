@@ -118,7 +118,7 @@ export class TableOwner extends Tables {
    * can go on with that. Then this gives the lock back and answers true. A page that has taken the lock ahead for several changes keeps
    * it: no process is half ended between two of them.
    */
-  goOnAfterCut(): boolean {
+  private goOnAfterCut(): boolean {
     const rust = this.isHalfEnded() ? this.rust : undefined
     rust?.abandon()
     return rust !== undefined
