@@ -269,6 +269,22 @@ const ofInput = [
     "    go_on(locked, terminal);\n    if row.asked_end().load() && !row.master().is(Master::Nobody) {\n        hang_up(locked, terminal);\n    }\n",
     "    if !is_through(locked, terminal) {\n        terminal.note(locked);\n    }\n    show(locked, terminal);\n    if row.asked_end().load() && !row.master().is(Master::Nobody) {\n        hang_up(locked, terminal);\n    }\n",
   ),
+  // As in TypeScript. The first line is one that finds no other.
+  fault(
+    "reader-told-only-of-the-second-line",
+    GOES_ON,
+    NOTES,
+    "    if !row.ends().taken().is(taken) {\n        show_page(locked, terminal);\n    }\n",
+    "    if !row.ends().taken().is(taken) {\n        show_page(locked, terminal);\n    }\n    if super::line::finished_lines(row.line()) == 0 && !row.asked_end().load() {\n        if !is_through(locked, terminal) {\n            terminal.note(locked);\n        }\n        show(locked, terminal);\n        return;\n    }\n",
+  ),
+  // It wakes whoever may have been on the list.
+  fault(
+    "reader-told-with-the-next-change",
+    GOES_ON,
+    NOTES,
+    "            serve(locked, terminal);\n",
+    "            let row = terminal.row();\n            if super::line::finished_lines(row.line()) == 0 {\n                locked.set(&row.read_wait().waiting[0], 0);\n            } else {\n                for slot in 2..6 {\n                    locked.wake(ground::ids::Slot::at(slot));\n                }\n            }\n            serve(locked, terminal);\n",
+  ),
   fault(
     "reader-off-its-list-and-not-told",
     GOES_ON,

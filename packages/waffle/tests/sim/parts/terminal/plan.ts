@@ -207,4 +207,6 @@ export enum Saw {
   MASTER = FIRST_OF_PART + 13,
   /** Who hears of new keys, a bit for each process: a reader that waits, and whoever polls the terminal for anything, such as room. */
   WAITING = FIRST_OF_PART + 14,
+  /** This actor has woken whoever sleeps for the word `a`. */
+  WOKEN = FIRST_OF_PART + 15,
 }

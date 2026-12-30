@@ -1,11 +1,20 @@
-/** Whether a `read` that waits hears of more keys. When it has some already, it goes on without that once its time is over. */
+/**
+ * Whether a `read` that waits hears of more keys. When it has some already, it goes on without that once its time is over.
+ *
+ * It may look only `SOON` after there was something for it. These may take longer, each for its own time and no more:
+ * - the reader, while the simulator holds it up;
+ * - the reader, while it waits for the lock, whose own rules say whether it gets it;
+ * - whoever has to wake it, while the simulator holds that one up;
+ * - the page, from the end of that one until it is buried.
+ */
 import { MICROSECONDS, Seen } from "../../lock/watch.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import { Called } from "../calls.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
+import { wakeWordOf } from "../tables.ts"
 import type { Changed } from "./changed.ts"
 import { idleAt, SOON } from "./idle.ts"
-import { actorFor, N, Saw } from "./plan.ts"
+import { actorFor, FIRST_PROGRAM, N, Saw } from "./plan.ts"
 import {
   ANOTHER_BURIED,
   BEING_TOLD,
@@ -15,35 +24,48 @@ import {
 } from "./properties.ts"
 import { slotOf } from "./tables.ts"
 
-/** There are keys, and it can't know until the page has buried somebody. */
-const AFTER_THE_BURIAL = Infinity
+/** Time that does not count, as `idleAt` counts it. */
+interface Span {
+  readonly from: number
+  until: number
+}
+/** How much of the time between these two is in one of the spans or more. */
+function sharedWith(spans: readonly Span[], from: number, until: number): number {
+  let sum = 0
+  let end = from
+  for (const span of spans.toSorted((one, other) => one.from - other.from)) {
+    const start = Math.max(span.from, end)
+    end = Math.max(end, Math.min(span.until, until))
+    sum += Math.max(0, end - start)
+  }
+  return sum
+}
 
 export class News {
   private readonly reader: number
   /** The reader's place on the list. Others who poll the terminal stand there too. */
   private readonly bit: number
+  /** For this one it sleeps. */
+  private readonly word: number
   /** It has given the lock back, and only what others tell it brings it back before its time is over. */
   private isWaiting = false
   /**
    * Who has to tell it. That is whoever has taken it off the list of those who wait, for whatever reason: others who have keys for it
-   * after that don't find it there. Before that it is the first one who has keys, but only until that one gives the lock back.
+   * after that don't find it there. Before that it is the one who has keys, but only until that one gives the lock back.
    */
   private teller = NOBODY
+  /** It has not done so yet, and is still in the same call. It may take the lock once more before that, for work that others have left. */
+  private isTelling = false
   /** It is on that list. */
   private isListed = false
-  /**
-   * Since when it sleeps for its own word, as `idleAt` counts. Only there can a missing wake keep it. Before that it may still wait
-   * for the lock, and whoever has that wakes it.
-   */
-  private asleepSince: number | undefined
-  /** Whoever has to tell it has ended, and may have told it nothing. The page wakes everybody when it buries a Worker. */
-  private hasEnded = false
-  /** Whose burial it waits for. The teller may be forgotten by then, because what it did was undone. */
-  private awaited = NOBODY
-  /** Since when it has to know, as `idleAt` counts. */
+  /** Since when there has been something for it, as `idleAt` counts. Nothing that happens later changes that while it is there. */
   private since: number | undefined
-  /** Until then the reader or the teller stands still, counted in the same way. */
-  private heldUntil = 0
+  /** What doesn't count since the reader has looked. */
+  private spans: Span[] = []
+  /** Since when it waits for the lock. */
+  private lockWait: Span | undefined
+  /** Those who had to tell it and have ended, and may have told it nothing. The page wakes everybody when it buries them. */
+  private readonly unburied = new Map<number, Span>()
 
   constructor(
     private readonly rules: Rules,
@@ -51,50 +73,71 @@ export class News {
   ) {
     this.reader = actorFor(program)
     this.bit = 1 << slotOf(program)
+    this.word = wakeWordOf({ worker: this.reader - FIRST_PROGRAM })
   }
   add(note: Note): void {
     const { actor, kind, a, b } = note
-    if (actor === this.reader && (kind === N.GOT || kind === N.READ_ENDS || kind === N.FAILED))
-      return this.endsWait()
-    if (actor === this.reader && kind === Called.SLEEPS) this.asleepSince ??= idleAt(note)
-    if (actor === this.reader && kind === Seen.SLEEPS) this.asleepSince = undefined
+    if (actor === this.reader) this.reads(note)
     // When that is undone, it is on the list again.
     if (kind === Saw.WAITING && ((a ^ b) & this.bit) !== 0) {
       this.isListed = (b & this.bit) !== 0
       this.tells(this.isListed ? NOBODY : actor)
+      this.settles()
     }
-    if (kind === N.BURIED && this.isToldByNow(actorFor(a))) return this.buried(note)
-    const isTeller = actor === this.teller
-    if (kind === Happened.HELD && (isTeller || actor === this.reader)) this.holds(idleAt(note) + a)
-    if (!isTeller || (kind !== Happened.DIED && kind !== N.TOLD)) return
-    this.hasEnded = true
-    if (this.since !== undefined) this.waitsForTheBurial()
+    if (kind === N.BURIED) return this.buried(actorFor(a), note)
+    if (actor === this.teller) this.goesOn(note)
   }
-  private waitsForTheBurial(): void {
-    this.awaited = this.teller
-    this.since = AFTER_THE_BURIAL
-    this.rules.sometimes(WAKER_ENDED)
+  private reads(note: Note): void {
+    const { kind } = note
+    if (this.lockWait) this.lockWait.until = idleAt(note)
+    this.lockWait = undefined
+    if (kind === N.GOT || kind === N.READ_ENDS || kind === N.FAILED) return this.endsWait()
+    if (kind === Happened.HELD) this.holds(note)
+    if (kind !== Seen.SLEEPS) return
+    this.lockWait = { from: idleAt(note), until: Infinity }
+    this.spans.push(this.lockWait)
+  }
+  /** The teller does something. */
+  private goesOn(note: Note): void {
+    const { kind, a } = note
+    if (!this.isTelling) return
+    if (kind === Happened.HELD) return this.holds(note)
+    if (kind === Happened.DIED || kind === N.TOLD) return this.ends(note)
+    const hasTold = kind === Saw.WOKEN && a === this.word
+    const isElsewhere = kind === Called.SLEEPS || N[kind] !== undefined
+    if (hasTold || isElsewhere) this.isTelling = false
+  }
+  private holds(note: Note): void {
+    const from = idleAt(note)
+    this.spans.push({ from, until: from + note.a })
+  }
+  private ends(note: Note): void {
+    if (this.unburied.has(note.actor)) return
+    this.unburied.set(note.actor, { from: idleAt(note), until: Infinity })
+    this.settles()
+    this.awaits()
+  }
+  private awaits(): void {
+    if (this.since !== undefined && this.unburied.size > 0) this.rules.sometimes(WAKER_ENDED)
+  }
+  /** Whoever comes with the next keys finds it on the list, so nobody who has ended keeps them from it. */
+  private settles(): void {
+    if (this.isListed && this.since === undefined) this.unburied.clear()
   }
   private tells(teller: number): void {
     this.teller = teller
-    this.hasEnded = false
+    this.isTelling = teller !== NOBODY
   }
   /** When the page buries `ended` it wakes everybody. That may be long before it is through with that burial. */
-  private isToldByNow(ended: number): boolean {
-    if (this.hasEnded && ended === this.teller) return true
-    if (this.since !== AFTER_THE_BURIAL) return false
-    if (ended === this.awaited) return true
+  private buried(ended: number, note: Note): void {
+    const span = this.unburied.get(ended)
+    if (span) {
+      this.spans.push({ from: span.from, until: idleAt(note) })
+      this.unburied.delete(ended)
+      return
+    }
     // Somebody else, and the reader may have been woken for that before there were keys for it.
-    this.rules.sometimes(ANOTHER_BURIED)
-    return false
-  }
-  private buried(note: Note): void {
-    this.tells(NOBODY)
-    if (this.since !== undefined) this.since = Math.max(idleAt(note), this.heldUntil)
-  }
-  private holds(until: number): void {
-    this.heldUntil = Math.max(this.heldUntil, until)
-    if (this.since !== undefined) this.since = Math.max(this.since, until)
+    if (this.since !== undefined && this.unburied.size > 0) this.rules.sometimes(ANOTHER_BURIED)
   }
   waits(): void {
     this.isWaiting = true
@@ -106,14 +149,15 @@ export class News {
   /** There are keys that it could take. */
   comes(change: Changed): void {
     if (!this.isWaiting) return
-    if (this.teller === NOBODY) this.tells(change.actor)
+    if (this.isListed) this.tells(change.actor)
     if (this.teller !== change.actor) this.rules.sometimes(BEING_TOLD)
-    if (this.hasEnded) return this.waitsForTheBurial()
-    this.since ??= Math.max(idleAt(change), this.heldUntil)
+    this.since ??= idleAt(change)
+    this.awaits()
   }
   /** The keys are gone. */
   forgets(): void {
     this.since = undefined
+    this.settles()
   }
   /** The read returned or the process stopped. Neither needs a wake until another try blocks. */
   endsWait(): void {
@@ -122,14 +166,16 @@ export class News {
   }
   /** It looks now. `hasSome` when it would have done that later by itself. */
   tries(note: Note, hasSome: boolean): void {
-    const { since, asleepSince } = this
+    const { since } = this
+    const spans = this.spans.concat(Array.from(this.unburied.values()))
     this.isWaiting = false
-    this.asleepSince = undefined
+    this.since = undefined
+    this.spans = []
+    this.unburied.clear()
     this.tells(NOBODY)
-    this.heldUntil = 0
-    this.forgets()
-    if (since === undefined || since === AFTER_THE_BURIAL) return
-    const late = asleepSince === undefined ? 0 : idleAt(note) - Math.max(since, asleepSince)
+    if (since === undefined) return
+    const now = idleAt(note)
+    const late = now - since - sharedWith(spans, since, now)
     this.rules.always(
       TerminalProperty.GOES_ON,
       late <= SOON,

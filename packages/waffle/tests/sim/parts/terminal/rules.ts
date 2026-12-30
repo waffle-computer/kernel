@@ -10,6 +10,7 @@ import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"
 import { joined, type Run, textOf } from "../runs.ts"
+import { wakeWordOf } from "../tables.ts"
 import { Changed, type Move } from "./changed.ts"
 import { CALLS, Ends } from "./ends.ts"
 import { Input } from "./input.ts"
@@ -199,6 +200,7 @@ class Story {
       case N.GIVES_UP:
         return this.givesUp()
       case Called.SLEEPS:
+        this.sleepsFor(note)
         return this.sleeps(actor - FIRST_PROGRAM)
       case Saw.STOPPED:
         return void this.stops.push(note)
@@ -211,6 +213,15 @@ class Story {
       case Saw.WHOLE:
         return this.whole(note)
     }
+  }
+  private sleepsFor({ actor, a: word, step }: Note): void {
+    if (actor === PAGE) return
+    this.rules.always(
+      TerminalProperty.OWN_WORD,
+      word === wakeWordOf({ worker: actor - FIRST_PROGRAM }),
+      "a program sleeps for a word with which nobody calls it",
+      `${actor} for ${word} at step ${step}`,
+    )
   }
   private sets({ kind, a: mode, b: what }: Note): void {
     if (kind === N.HAS && dropsInput(what, mode) && this.reader.wantsMore)

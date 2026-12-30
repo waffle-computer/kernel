@@ -79,9 +79,9 @@ class LineDroppedAndNext extends LockOrders<TerminalPlan> {
 }
 
 /** The fault that leaves out the wake for new keys, in either core. */
-const NOT_TOLD = "reader-not-told-of-new-keys"
+export const NOT_TOLD = "reader-not-told-of-new-keys"
 
-async function violationOf(
+export async function violationOf(
   suite: ThreadSuite<TerminalPlan>,
   mutant: string | undefined,
   make: (runner: ThreadRunner<TerminalPlan>) => Case<TerminalPlan>,

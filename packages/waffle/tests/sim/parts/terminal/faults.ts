@@ -3,7 +3,7 @@ import { Source } from "../changes.ts"
 import { PartProperty } from "../rules.ts"
 import { TerminalProperty } from "./properties.ts"
 
-const { JOBS, KERNEL, LINE, PAGE_SCREEN, TTY } = Source
+const { JOBS, KERNEL, LINE, PAGE_SCREEN, TABLES, TTY } = Source
 const {
   ANSWERS,
   ECHO,
@@ -13,6 +13,7 @@ const {
   INPUT,
   LEFT,
   LINES,
+  OWN_WORD,
   ROW,
   SCREEN,
   SETTINGS,
@@ -262,6 +263,30 @@ const ofInput = [
     "    if (line.arrived !== arrived || line.hasInput) this.kernel",
     "    if (line.arrived !== arrived && false) this.kernel",
   ),
+  // The wake for the second line comes in time, and the reader has waited for that of the first one since that was typed.
+  fault(
+    "reader-told-only-of-the-second-line",
+    GOES_ON,
+    TTY,
+    "    if (line.arrived !== arrived || line.hasInput) this.kernel",
+    "    if (line.finishedLines > 1) this.kernel",
+  ),
+  // Whoever has the keys takes it off the list at once.
+  fault(
+    "reader-told-with-the-next-change",
+    GOES_ON,
+    TTY,
+    "    if (line.arrived !== arrived || line.hasInput) this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)\n",
+    `    if (line.arrived !== arrived || line.hasInput) {
+      const { wakes } = this.kernel
+      const before = wakes.length
+      this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
+      const late = wakes.splice(before)
+      wakes.push(...(this.late ?? []))
+      this.late = late
+    }
+`,
+  ),
   // Whoever comes with keys after that finds nobody whom it could tell.
   fault(
     "reader-off-its-list-and-not-told",
@@ -309,6 +334,28 @@ const ofInput = [
     TTY,
     "    this.line(terminal).setTermios(next)\n    this.goOn(terminal)\n",
     "    this.line(terminal).setTermios(next)\n",
+  ),
+]
+const SLEEPS = "  sleep(kernel.words, wakeWordOf(kernel), seen, limitMs)\n"
+const sleepsElsewhere = (when: string): string => `  const isWrong = ${when}
+  const word = wakeWordOf(kernel) + (isWrong ? KernelRows.W.Used - KernelRows.W.Wake : 0)
+  sleep(kernel.words, word, isWrong ? Atomics.load(kernel.words, word) : seen, limitMs)
+`
+/** Where programs sleep. Both cores leave that to the same function. */
+const ofSleep = [
+  fault(
+    "sleeps-for-another-word-until-its-time-is-over",
+    OWN_WORD,
+    TABLES,
+    SLEEPS,
+    sleepsElsewhere("limitMs < Infinity"),
+  ),
+  fault(
+    "sleeps-for-another-word-without-an-end",
+    OWN_WORD,
+    TABLES,
+    SLEEPS,
+    sleepsElsewhere("limitMs === Infinity"),
   ),
 ]
 /** Whom the terminal stops and ends. */
@@ -423,4 +470,4 @@ const ofTheRow = [
   ),
 ]
 
-export const faults = ofOutput.concat(ofInput, ofPrograms, ofTheRow)
+export const faults = ofOutput.concat(ofInput, ofSleep, ofPrograms, ofTheRow)
