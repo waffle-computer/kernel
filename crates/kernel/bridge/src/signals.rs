@@ -3,17 +3,16 @@
 use crate::program::{Span, bad_address};
 use crate::sleeps::{TIMESPEC_BYTES, milliseconds};
 use crate::turns::{
-    Call, Done, caller, elsewhere, finish, mask_turns, missed, returns, returns_quietly, taken,
-    turns,
+    Call, Done, caller, elsewhere, finish, mask_turns, returns, returns_quietly, taken, turns,
 };
 use crate::waits::{Handled, Tries, deadline};
-use crate::{Here, again, host, once_free, or_negative, registers};
+use crate::{Here, again, host, no_answer, once_free, or_negative, registers};
 use abi::Numbered;
 use abi::child::became;
 use abi::layout::{
     Disposition, Errno, MaskChange, claimed, kernel::MAX_SIGNAL, signal, signal_mode, step, wire,
 };
-use abi::{RefusalOf, Reply, StopOf};
+use abi::{Failure, RefusalOf, Reply, StopOf};
 
 mod kernel {
     use abi::{Answer, Reply};
@@ -32,17 +31,11 @@ mod kernel {
         pub safe fn thread_kill(caller: u32, thread: i32, signal: i32) -> Answer;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
+/// For what is about no signal in particular, see [`signal`].
 mod slow {
-    // SAFETY: the program was made for these types. The host looks at every address.
+    // SAFETY: the program was made for this type. It takes numbers.
     #[link(wasm_import_module = "slow")]
     unsafe extern "C" {
-        #[link_name = "runtime_proc.signal_mask"]
-        pub safe fn signal_mask(how: i32, set: u32, old: u32) -> i32;
-        #[link_name = "runtime_proc.sigsuspend"]
-        pub safe fn sigsuspend(mask: u32, bytes: u32) -> i32;
-        #[link_name = "runtime_proc.sigtimedwait"]
-        pub safe fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> i32;
         #[link_name = "runtime_proc.signal"]
         pub safe fn signal(signal: i32, mode: i32) -> i32;
     }
@@ -87,16 +80,8 @@ pub fn mask_at(address: u32) -> Option<u32> {
 
 #[unsafe(export_name = "runtime_proc.signal_mask")]
 pub extern "C" fn signal_mask(how: i32, set: u32, old: u32) -> Done {
-    let result = match change(how, set, old) {
-        Some(changed) => {
-            taken(Call::Mask);
-            or_negative(changed)
-        }
-        None => {
-            missed(Call::Mask, 0, 0);
-            slow::signal_mask(how, set, old)
-        }
-    };
+    let result = or_negative(change(how, set, old));
+    taken(Call::Mask);
     if how & wire::NO_DISPATCH == 0 {
         returns(result)
     } else {
@@ -133,7 +118,7 @@ fn before_mask(purpose: MaskUse) -> Result<(), Errno> {
 
 /// `set` and `old` are 0 when the program has none.
 #[inline(always)]
-fn change(how: i32, set: u32, old: u32) -> Here<u32> {
+fn change(how: i32, set: u32, old: u32) -> Result<u32, Failure> {
     mask_turns();
     let (Some(bits), Some(out)) = (mask_at(set), Span::of(old, MASK_BYTES)) else {
         return bad_address();
@@ -143,7 +128,7 @@ fn change(how: i32, set: u32, old: u32) -> Here<u32> {
     } else {
         match MaskChange::from_number(how & !wire::NO_DISPATCH) {
             Some(change) => change.number(),
-            None => return Some(Err(Errno::EINVAL.into())),
+            None => return Err(Errno::EINVAL.into()),
         }
     };
     let mut changed = kernel::mask(caller(), change, bits).result();
@@ -152,13 +137,13 @@ fn change(how: i32, set: u32, old: u32) -> Here<u32> {
     }
     let before = match changed {
         Ok(before) => before,
-        Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Some(Err(failure)),
-        Err(_) => return None,
+        Err(StopOf::Refused(RefusalOf::Errno(failure))) => return Err(failure),
+        Err(_) => return Err(no_answer()),
     };
     if old != 0 {
         out.put_long::<0>(for_program(before));
     }
-    Some(Ok(0))
+    Ok(0)
 }
 /// The same with the lock, because something waits. A signal that this thread let through before is not held back now, so its handler
 /// runs first, unless the C library asks for none. It may change the mask, or what is at `set`. What the new mask lets in is handled
@@ -173,15 +158,11 @@ fn change_locked(may_handle: bool, change: i32, set: u32) -> Reply {
         left -= 1;
     }
     let Some(bits) = mask_at(set) else {
-        return not_here();
+        return Err::<u32, Errno>(Errno::EFAULT).into();
     };
     let before = kernel::mask(caller(), READ_ONLY, 0);
     let changed = once_free(|| kernel::set_mask(caller(), change, bits));
-    crate::replied(changed.map(|result| result.map(|_| before)))
-}
-#[inline(always)]
-fn not_here() -> Reply {
-    Reply::with(RefusalOf::NotHere.into(), 0)
+    crate::replied(changed.map(|_| before))
 }
 
 /// A thread has another mask until this goes. A call keeps one of these and needs no closure, which would lie on a stack in memory.
@@ -200,26 +181,24 @@ impl Masked {
     /// With the mask at this address of the program. When it would hold back a signal that has come already, the handler of that runs
     /// before the call, and may change the mask. This looks again after a stop too.
     #[inline(always)]
-    fn read_from(address: u32) -> Here<Masked> {
+    fn read_from(address: u32) -> Result<Masked, Failure> {
         let mut left = LOOKS;
         loop {
             let Some(mask) = mask_at(address) else {
                 return bad_address();
             };
             if left == 0 || !kernel::holds_back(caller(), mask) {
-                return Some(Ok(Masked::with(Some(mask))));
+                return Ok(Masked::with(Some(mask)));
             }
-            if let Err(errno) = before_mask(MaskUse::Wait) {
-                return Some(Err(errno.into()));
-            }
+            before_mask(MaskUse::Wait)?;
             left -= 1;
         }
     }
     /// The same, but at 0 there is no mask, and this does nothing.
     #[inline(always)]
-    pub fn at(address: u32) -> Here<Masked> {
+    pub fn at(address: u32) -> Result<Masked, Failure> {
         if address == 0 {
-            return Some(Ok(Masked { has_mask: false }));
+            return Ok(Masked { has_mask: false });
         }
         Masked::read_from(address)
     }
@@ -240,25 +219,20 @@ pub fn has_come() -> bool {
 /// Without `bytes` the program has no mask, and waits with its own one.
 #[unsafe(export_name = "runtime_proc.sigsuspend")]
 pub extern "C" fn sigsuspend(mask: u32, bytes: u32) -> Done {
-    match suspend(mask, bytes) {
-        Some(ended) => finish(Call::Suspend, 0, or_negative(ended)),
-        None => elsewhere(Call::Suspend, 0, 0, || slow::sigsuspend(mask, bytes)),
-    }
+    let ended = suspend(mask, bytes);
+    finish(Call::Suspend, 0, or_negative(ended))
 }
 /// Only a handler ends this.
 #[inline(always)]
-fn suspend(mask: u32, bytes: u32) -> Here<u32> {
+fn suspend(mask: u32, bytes: u32) -> Result<u32, Failure> {
     turns(0);
     if !matches!(bytes, 0 | MASK_BYTES) {
-        return Some(Err(Errno::EINVAL.into()));
+        return Err(Errno::EINVAL.into());
     }
     let _masked = if bytes == 0 {
         Masked::with(None)
     } else {
-        match Masked::read_from(mask)? {
-            Ok(masked) => masked,
-            Err(failure) => return Some(Err(failure)),
-        }
+        Masked::read_from(mask)?
     };
     Tries::new(Handled::Ends).until_over(|how| kernel::pause(caller(), how))
 }
@@ -266,16 +240,12 @@ fn suspend(mask: u32, bytes: u32) -> Here<u32> {
 /// Without `info` the program doesn't ask who sent the signal, and without `time` it waits as long as it takes.
 #[unsafe(export_name = "runtime_proc.sigtimedwait")]
 pub extern "C" fn sigtimedwait(set: u32, signal: u32, info: u32, time: u32) -> Done {
-    match take(set, signal, info, time) {
-        Some(taken) => finish(Call::TakeSignal, 0, or_negative(taken)),
-        None => elsewhere(Call::TakeSignal, 0, 0, || {
-            slow::sigtimedwait(set, signal, info, time)
-        }),
-    }
+    let taken = take(set, signal, info, time);
+    finish(Call::TakeSignal, 0, or_negative(taken))
 }
 /// A signal of the set ends this, and so does a handler for any other.
 #[inline(always)]
-fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
+fn take(set: u32, signal: u32, info: u32, time: u32) -> Result<u32, Failure> {
     const NUMBER_BYTES: u32 = 4;
     turns(0);
     let (Some(signals), Some(signal)) = (
@@ -291,7 +261,7 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
     let mut tries = Tries::new(Handled::Ends);
     if let Some(time) = time.unless_at_zero() {
         let Some(time) = milliseconds(time) else {
-            return Some(Err(Errno::EINVAL.into()));
+            return Err(Errno::EINVAL.into());
         };
         tries = tries.until(deadline(host::now() + time, time));
     }
@@ -300,17 +270,12 @@ fn take(set: u32, signal: u32, info: u32, time: u32) -> Here<u32> {
         let (reply, pid, status) = registers::take_signal(signals, how);
         sender = (pid, status);
         reply
-    })?;
-    // A closure would keep both places on a stack in memory.
-    let taken = match taken {
-        Ok(taken) => taken - 1,
-        Err(failure) => return Some(Err(failure)),
-    };
+    })? - 1;
     signal.put_word::<0>(taken & claimed::SIGNAL);
     if let Some(info) = info.unless_at_zero() {
         tell(info, taken, sender);
     }
-    Some(Ok(0))
+    Ok(0)
 }
 /// The next signal whose handler is due, or 0, and who sent it. The program asks this to call the handler itself, so none runs
 /// before it returns.
@@ -394,10 +359,10 @@ fn handle(signal: i32, mode: i32) -> Here<u32> {
     };
     match asked {
         signal_mode::DEFAULT | signal_mode::IGNORE | signal_mode::HANDLE => {
-            once_free(|| kernel::dispose(caller(), signal, mode))
+            Some(once_free(|| kernel::dispose(caller(), signal, mode)))
         }
-        signal_mode::RAISE => once_free(|| kernel::thread_kill(caller(), CALLER, signal)),
-        signal_mode::QUERY => once_free(|| kernel::disposition(caller(), signal)),
+        signal_mode::RAISE => Some(once_free(|| kernel::thread_kill(caller(), CALLER, signal))),
+        signal_mode::QUERY => Some(once_free(|| kernel::disposition(caller(), signal))),
         _ => Some(Err(Errno::EINVAL.into())),
     }
 }

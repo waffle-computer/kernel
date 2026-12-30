@@ -276,7 +276,7 @@ both("what becomes of the pieces while the disk is asked makes no difference", (
     }
 })
 
-/** The core in TypeScript wrote what comes before such a piece. As on Linux, nothing of this list is written or saved. */
+/** As on Linux, nothing of this list is written or saved, not even what comes before such a piece. */
 both("a list with a piece outside the memory asks the disk for nothing", (make) => {
   for (const [name, write] of Object.entries(WRITES)) {
     const s = make()

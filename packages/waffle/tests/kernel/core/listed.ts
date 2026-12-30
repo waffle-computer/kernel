@@ -546,7 +546,6 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   set_room: "one word of the page's own",
   allow: "one word of the page's own",
   outside_who: "words of the Worker's own",
-  outside_over: "words of the Worker's own",
   outside_open: "it only looks, and notes that in words of the Worker's own",
   outside_row: "it only looks, as `outside_open`",
   outside_cwd: "it only looks, as `outside_open`",

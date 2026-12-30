@@ -23,7 +23,6 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import {
-  DentryField as D,
   HandleField,
   LOAD_ROOM,
   Head,
@@ -152,7 +151,6 @@ const COPIED: ReadonlySet<Kind> = new Set([
   Kind.Partial,
   Kind.Sized,
 ])
-const OPEN = `${FS}.path_open_mode`
 const bit = (signal: Signal): bigint => 1n << BigInt(signal - 1)
 const isNumber = (kind: Kind): boolean => kind === Kind.I32 || kind === Kind.I64
 /** Arguments for a call: `first` when it begins with a number, places in the window, and `length` where it wants one. */
@@ -228,7 +226,7 @@ function forgetNames(h: Hand, path: string): () => void {
   tell(1)
   return () => tell(0)
 }
-/** The file behind `fd` is of no kind, as in tables that are wrong. TypeScript says what it finds. Answers what gives that back. */
+/** The file behind `fd` is of no kind, as in tables that are wrong. Answers what gives that back. */
 function takeKind({ task, world: { files, kernel } }: Hand, fd: number): () => void {
   const { w, at } = files
   const handle = kernel.fileWord(kernel.file(task.home, fd), F.Target)
@@ -237,16 +235,6 @@ function takeKind({ task, world: { files, kernel } }: Hand, fd: number): () => v
   const before = w[mode]!
   w[mode] = 0
   return () => void (w[mode] = before)
-}
-/** There is a file with this name that nobody finds, as in tables that are wrong. TypeScript opens it. Answers what puts it back. */
-function putLost(h: Hand, path: string): () => void {
-  const { root, store: w, at } = h.world
-  root.put(path, counted(1), 0o666)
-  const { ino } = h.look(path)
-  let child = at.dentry + D.CHILD
-  while (w[child] !== ino) child += D.WORDS
-  w[child] = 0
-  return () => void (w[child] = ino)
 }
 /** A program with a handler for HUP that makes calls itself, while a `read` waits. */
 async function readWithHandler(
@@ -1126,41 +1114,26 @@ const cases: Cases = {
     giveBack()
     f.isWhole(lanes.h)
   },
-  // Another thread goes to another directory meanwhile. When TypeScript goes on with the call, it has to begin there too.
+  // Another thread goes to another directory meanwhile.
   async "a path starts in the directory where the program was when the call began"(f) {
-    for (const goesOn of [false, true]) {
-      const what = goesOn ? "in TypeScript" : "in Rust"
-      const { lanes, first } = two(new Lanes(true))
-      const { h } = lanes
-      const { task, world } = h
-      const other = secondThread(h)
-      f.equal(`${what}: mkdir`, first.makeDirectory("/open/cold"), 0)
-      const isThere = forgetNames(h, "/open/cold")
-      f.equal(`${what}: chdir`, world.by.chdir(task, "/open"), 0)
-      const opening = first.open("cold/new", RIGHT_READ, Open.CREAT)
-      f.isTrue(`${what}: it waits for the names`, typeof opening !== "number")
-      await lanes.settle()
-      f.equal(`${what}: chdir of the other thread`, world.by.chdir(other, "/"), 0)
-      isThere()
-      const putBack = goesOn ? putLost(h, "/open/cold/new") : undefined
-      answerAll(h)
-      f.equal(`${what}: what it answers`, await lanes.through(opening), goesOn ? ENOSYS : 0)
-      putBack?.()
-      f.equal(`${what}: calls there`, lanes.missed.join(), goesOn ? OPEN : "")
-      if (goesOn) {
-        // What the call has kept, as the host hears of it.
-        const [start] = task.uses
-        if (!start) throw new Error("the call has kept no directory")
-        const { store: w, at } = world
-        const handle = world.kernel.fileWord(start.file, F.Target)
-        const place = at.handle + handle * HandleField.WORDS + HandleField.INODE
-        f.equal("where TypeScript begins", w[place], world.rowOf("/open"))
-      }
-      world.calls.letGo(task, 0)
-      f.equal(`${what}: a kept file`, world.kernel.proc(task.slot, P.Uses), 0)
-      f.equal(`${what}: the file`, h.stat("/open/cold/new"), 0)
-      f.isWhole(h)
-    }
+    const { lanes, first } = two(new Lanes(true))
+    const { h } = lanes
+    const { task, world } = h
+    const other = secondThread(h)
+    f.equal("mkdir", first.makeDirectory("/open/cold"), 0)
+    const isThere = forgetNames(h, "/open/cold")
+    f.equal("chdir", world.by.chdir(task, "/open"), 0)
+    const opening = first.open("cold/new", RIGHT_READ, Open.CREAT)
+    f.isTrue("it waits for the names", typeof opening !== "number")
+    await lanes.settle()
+    f.equal("chdir of the other thread", world.by.chdir(other, "/"), 0)
+    isThere()
+    answerAll(h)
+    f.equal("what it answers", await lanes.through(opening), 0)
+    f.equal("calls in TypeScript", lanes.missed.join(), "")
+    f.equal("a kept file", world.kernel.proc(task.slot, P.Uses), 0)
+    f.equal("the file", h.stat("/open/cold/new"), 0)
+    f.isWhole(h)
   },
   // As the Worker of the lanes ends it. The error has to come back as it is, or the program would end with it.
   async "a handler that jumps away ends the call that waits, and only that"(f) {

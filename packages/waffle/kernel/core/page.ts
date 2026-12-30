@@ -291,8 +291,6 @@ export class PageCore {
   private pauseMs = FIRST_PAUSE_MS
   /** Whose call it is now. */
   private slot = 0
-  /** What a `read` or `write` has moved before it came to a part that is for TypeScript. */
-  private moved = 0
   /** Processes with a call that would have waited, in a step of the page that is not over. */
   private readonly waiting = new Set<number>()
 
@@ -386,22 +384,18 @@ export class PageCore {
         core.around.awaitLock()
       }) as WebAssembly.ImportValue,
       broken_pipe: (() => Errno.PIPE) as WebAssembly.ImportValue,
-      // Only a process with threads keeps a file.
-      let_go: never,
-      go_on_from() {},
       // `alarm` is for programs.
       alarm_is_set: never,
       handles: never,
       // `enter` gives each call more than it can use up.
       pause: never,
-      progress: ((bytes: number) => void (this.moved = bytes)) as WebAssembly.ImportValue,
     }
   }
 
   /**
    * Makes a call of a program for process `slot` of the page, or for `PAGE_ITSELF`, and answers what that returns. `BLOCK` when it
-   * would have to wait, and `undefined` while the page has no core. It throws `LockTaken` when somebody else has the lock. The
-   * call has done nothing then. So it belongs into `patient` or `SharedLock.again`.
+   * would have to wait, and `undefined` while the page has no core, or for a file in a folder of the computer. It throws `LockTaken`
+   * when somebody else has the lock. The call has done nothing then. So it belongs into `patient` or `SharedLock.again`.
    */
   make(slot: number, call: PageCall, beside: Beside = AS_ITSELF): number | undefined {
     const process = this.prepared(slot, beside)
@@ -588,11 +582,10 @@ export class PageCore {
   private run(instance: Instance, slot: number, call: PageCall): number | undefined {
     const { core, calls } = instance
     this.slot = slot
-    this.moved = 0
     instance.enter(slot)
     try {
       const result = call(calls, core, slot)
-      return result === Answer.NOT_HERE ? this.elsewhere() : result
+      return result === Answer.NOT_HERE ? undefined : result
     } catch (error) {
       // The part beside a program lets no exception out, but notes it and traps.
       const cause = causeOf(instance, error)
@@ -684,11 +677,6 @@ export class PageCore {
     const process = this.prepared(slot, AS_ITSELF)
     if (process === undefined) return undefined
     return this.asDisk(process, this.instance!.core.bringStep(process, filling, contents))
-  }
-  private elsewhere(): number | undefined {
-    if (this.moved === 0) return undefined
-    this.view.setUint32(this.answer, this.moved, true)
-    return 0
   }
   /**
    * Puts a path where a call can name it, and answers how long it is. As everywhere in the store, each character is one byte. Of

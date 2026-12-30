@@ -250,19 +250,6 @@ export function compiledOf(program: Program): Compiled {
 
 /** The memories of programs. A test may give them one that changes while a call reads it. */
 export const guests = { make: (): Guest => new Guest() }
-/**
- * A long read or write of a file that Rust has begun goes on with the second one in TypeScript, also in a program that never asks
- * for that.
- */
-const GOES_ON = [
-  ["fd_read", "fd_pread"],
-  ["fd_write", "fd_pwrite"],
-] as const
-function withPlaces(wanted: readonly GuestImport[]): readonly GuestImport[] {
-  const has = (which: string): boolean => wanted.some(({ name }) => name === which)
-  const missing = GOES_ON.filter(([first, second]) => has(first) && !has(second))
-  return wanted.concat(missing.map(([, name]) => ({ module: "wasi_snapshot_preview1", name })))
-}
 /** What the host answers of `wanted`, for one program at a time. */
 export function answeredHere(
   wanted: readonly GuestImport[],
@@ -281,7 +268,7 @@ export function makePlace(
   core: RustCore,
   given?: WebAssembly.Memory,
 ): Place {
-  const { seat, guest, imports } = answeredHere(withPlaces(program.wanted), calls, placement)
+  const { seat, guest, imports } = answeredHere(program.wanted, calls, placement)
   const memory = given ?? new WebAssembly.Memory(program.outside!)
   const beside = core.beside(
     memory,

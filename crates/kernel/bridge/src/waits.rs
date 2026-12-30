@@ -8,7 +8,7 @@
 //! ```
 use crate::names::reap;
 use crate::turns::{self, caller};
-use crate::{Here, again, disk, host, once_free};
+use crate::{Here, again, disk, host, no_answer, once_free};
 use abi::layout::{Errno, answer, step};
 pub use abi::times::Handled;
 use abi::{Failure, RefusalOf, Reply, Seen, StopOf};
@@ -44,7 +44,7 @@ pub enum Tried {
     /// Nothing yet, and what kept it is over by now. The same try has to be made again.
     Again,
     Failed(Failure),
-    /// The import that was there before has to make this call.
+    /// This way can't make the call. It is about a folder of the computer, or a long write is to something that is no file.
     NotHere,
 }
 
@@ -198,6 +198,16 @@ impl Tries {
         self.state = next.state();
         next.tried()
     }
+    /// The same for a call that has no other way: how it ended, or nothing when the same try has to be made again.
+    #[inline(always)]
+    pub fn ended_by(&mut self, reply: Reply) -> Option<Result<u32, Failure>> {
+        match self.after(reply) {
+            Tried::Done(value) => Some(Ok(value)),
+            Tried::Again => None,
+            Tried::Failed(failure) => Some(Err(failure)),
+            Tried::NotHere => Some(Err(no_answer())),
+        }
+    }
     /// Continue a partially completed stream call in one promise. The held file and the original
     /// deadline belong to the outer call, even if a later step sees a different socket timeout.
     #[cfg(not(feature = "lane"))]
@@ -227,23 +237,18 @@ impl Tries {
         self.paid += bytes;
         (bytes, interrupted)
     }
-    /// Makes a call of one step until it is over. When it is not for here after all, the import that was there before begins anew.
+    /// Makes a call of one step until it is over.
     #[inline(always)]
-    pub fn until_over(mut self, make: impl FnMut(u32) -> Reply) -> Here<u32> {
-        self.over(make)
-    }
-    /// The same for a call on the open file of `fd`. Once it has waited, `fd` may mean another file, so the import that was there
-    /// before gets the one that this call has kept.
-    #[inline(always)]
-    pub fn until_over_on(mut self, fd: i32, make: impl FnMut(u32) -> Reply) -> Here<u32> {
-        let over = self.over(make);
-        if over.is_none() {
-            self.hand_over(0, fd);
+    pub fn until_over(mut self, mut make: impl FnMut(u32) -> Reply) -> Result<u32, Failure> {
+        loop {
+            if let Some(ended) = self.ended_by(make(self.how())) {
+                return ended;
+            }
         }
-        over
     }
+    /// The same for a call that can have another way.
     #[inline(always)]
-    fn over(&mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
+    pub fn until_over_here(mut self, mut make: impl FnMut(u32) -> Reply) -> Here<u32> {
         loop {
             match self.after(make(self.how())) {
                 Tried::Done(value) => return Some(Ok(value)),
@@ -267,19 +272,6 @@ impl Tries {
         self.state &= !state::LEFT;
         if left != 0 {
             clear_up(left);
-        }
-    }
-    /// The import that was there before goes on with a call that has moved so many bytes, in the open file of `fd` that this one
-    /// has kept. A call that has not begun leaves nothing to it.
-    #[inline(always)]
-    pub fn hand_over(mut self, bytes: u32, fd: i32) {
-        let has_begun = self.has_begun();
-        if has_begun {
-            self.state &= !state::FILE;
-        }
-        self.let_go();
-        if has_begun {
-            host::progress(bytes, fd);
         }
     }
 }
@@ -426,8 +418,7 @@ fn clear_up(what: u32) {
 /// The thread keeps no open file for its call any more. Another thread may have closed it meanwhile, and then this was its last use.
 #[inline(never)]
 pub fn let_go_of_files() {
-    if once_free(|| kernel::let_go(caller())).is_none() {
-        host::let_go();
-    }
+    // It has no errno.
+    let _ = once_free(|| kernel::let_go(caller()));
     reap();
 }

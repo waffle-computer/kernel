@@ -1,7 +1,7 @@
 //! `inotify_init1`, `inotify_add_watch` and `inotify_rm_watch`.
 use crate::events::make;
 use crate::program::{Path, bad_address};
-use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
+use crate::turns::{Call, Done, caller, finish, turns};
 use crate::{once_free, or_negative, registers};
 use abi::layout::FileKind;
 
@@ -13,24 +13,10 @@ mod kernel {
         pub safe fn stop_watching_file(caller: u32, fd: i32, number: i32) -> Answer;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
-mod slow {
-    // SAFETY: the program was made for these types. The host looks at every address.
-    #[link(wasm_import_module = "slow")]
-    unsafe extern "C" {
-        #[link_name = "runtime_fs.inotify_init1"]
-        pub safe fn inotify_init1(flags: i32) -> i32;
-        #[link_name = "runtime_fs.inotify_add_watch"]
-        pub safe fn inotify_add_watch(fd: i32, path: u32, bytes: u32, mask: i32) -> i32;
-        #[link_name = "runtime_fs.inotify_rm_watch"]
-        pub safe fn inotify_rm_watch(fd: i32, number: i32) -> i32;
-    }
-}
 
 #[unsafe(export_name = "runtime_fs.inotify_init1")]
 pub extern "C" fn inotify_init1(flags: i32) -> Done {
-    let slow = || slow::inotify_init1(flags);
-    make(Call::InotifyInit, FileKind::Inotify, 0, flags, slow)
+    make(Call::InotifyInit, FileKind::Inotify, 0, flags)
 }
 #[unsafe(export_name = "runtime_fs.inotify_add_watch")]
 pub extern "C" fn inotify_add_watch(fd: i32, path: u32, bytes: u32, mask: i32) -> Done {
@@ -41,20 +27,11 @@ pub extern "C" fn inotify_add_watch(fd: i32, path: u32, bytes: u32, mask: i32) -
             registers::watch_file(fd, mask, path)
         })
     });
-    match added {
-        Some(added) => finish(Call::InotifyAddWatch, bytes, or_negative(added)),
-        None => elsewhere(Call::InotifyAddWatch, path, bytes, || {
-            slow::inotify_add_watch(fd, path, bytes, mask)
-        }),
-    }
+    finish(Call::InotifyAddWatch, bytes, or_negative(added))
 }
 #[unsafe(export_name = "runtime_fs.inotify_rm_watch")]
 pub extern "C" fn inotify_rm_watch(fd: i32, number: i32) -> Done {
     turns(0);
-    match once_free(|| kernel::stop_watching_file(caller(), fd, number)) {
-        Some(removed) => finish(Call::InotifyRmWatch, 0, or_negative(removed)),
-        None => elsewhere(Call::InotifyRmWatch, 0, 0, || {
-            slow::inotify_rm_watch(fd, number)
-        }),
-    }
+    let removed = once_free(|| kernel::stop_watching_file(caller(), fd, number));
+    finish(Call::InotifyRmWatch, 0, or_negative(removed))
 }

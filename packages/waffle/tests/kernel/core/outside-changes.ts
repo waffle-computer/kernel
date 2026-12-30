@@ -5,7 +5,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { FdFlag, FT_FILE } from "../../../kernel/abi/wire.ts"
 import type { Where } from "../../../kernel/node/folder/core.ts"
-import { CoreInRust, SINGLE } from "../../../kernel/node/folder/in-rust/core.ts"
+import { CoreInRust } from "../../../kernel/node/folder/in-rust/core.ts"
 import { Access, FILE_ACCESS } from "../../../kernel/tables/layout.ts"
 import type { Case } from "./findings.ts"
 import { FOLDER, mountOutside, openInFolder } from "./outside.ts"
@@ -44,22 +44,6 @@ export const OUTSIDE_CASES: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     hasFolder(h)
     f.equal("its path", coreOf(h).pathOf(place(h)), FOLDER)
-    f.isWhole(h)
-  },
-  "a path that has led into a folder of the computer is forgotten when TypeScript makes the call"(
-    f,
-  ) {
-    const h = new Hand(false)
-    hasFolder(h)
-    const { core: rust } = h.world.calls
-    const { slot } = h.task
-    const leads = (): boolean => coreOf(h).arrivedAt(slot, SINGLE) !== undefined
-    h.stat(`${FOLDER}/a`)
-    f.isTrue("the path leads there", leads())
-    const { outside_over: over } = rust.kernel
-    if (typeof over !== "function") throw new Error("missing outside_over")
-    over(rust.caller(slot))
-    f.isTrue("nobody takes the next call for one there", !leads())
     f.isWhole(h)
   },
 }

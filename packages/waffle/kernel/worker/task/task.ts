@@ -158,12 +158,6 @@ export interface Task {
   /** Others can look at its memory during a call, see `Guest.isShared`. So nothing is copied there that may turn out to be wrong. */
   isWatched: boolean
 
-  /**
-   * The descriptors that its call has looked up, and the open files that they were then. Those stay open until the call is
-   * over. The tables know them too, as `P.Uses`. Empty when the process has one thread.
-   */
-  readonly uses: { readonly fd: number; readonly file: number }[]
-
   /** The program that it waited for last. */
   awaited: Program | undefined
 
@@ -226,7 +220,6 @@ export function makeTask(slot: number, pid: number, home = slot, thread = MAIN_T
     saves: false,
     threaded: false,
     isWatched: false,
-    uses: [],
     awaited: undefined,
     entry: undefined,
     ran: 0,

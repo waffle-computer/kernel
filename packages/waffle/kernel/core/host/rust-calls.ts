@@ -17,11 +17,8 @@ const ALL_SIGNALS = -1
 export class RustCalls extends TaskCalls {
   hostImports(seat: Seat<Task>, guest: Guest): Readonly<Record<string, AddedImport>> {
     seat.notes.push({
-      putAside: () => {
-        this.letGo(seat.proc, 0)
-        return () => {}
-      },
-      forget: () => void this.letGo(seat.proc, 0),
+      putAside: () => () => {},
+      forget() {},
       leave: () => this.letGoOfKept(seat.proc.slot),
     })
     return {

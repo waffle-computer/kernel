@@ -3,8 +3,8 @@ use crate::program::{Span, put, take};
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tries};
 use crate::{Here, once_free, or_negative};
-use abi::Answer;
 use abi::layout::{Errno, ioctl as request, termios};
+use abi::{Answer, Failure};
 
 mod kernel {
     use abi::{Answer, Reply};
@@ -16,17 +16,13 @@ mod kernel {
         pub safe fn open_peer(caller: u32, fd: i32, flags: i32) -> Answer;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
+/// For a file in a folder of the computer.
 mod slow {
-    // SAFETY: the program was made for these types. The host looks at every address.
+    // SAFETY: the program was made for this type. The host looks at every address.
     #[link(wasm_import_module = "slow")]
     unsafe extern "C" {
         #[link_name = "runtime_proc.tty_ioctl"]
         pub safe fn tty_ioctl(fd: i32, asked: u32, arg: i32) -> i32;
-        #[link_name = "runtime_proc.tty_openpt"]
-        pub safe fn tty_openpt(flags: i32, out: u32) -> i32;
-        #[link_name = "runtime_proc.tty_open_peer"]
-        pub safe fn tty_open_peer(master: i32, flags: i32, out: u32) -> i32;
     }
 }
 
@@ -60,7 +56,7 @@ fn control(fd: i32, asked: u32, arg: i32) -> Here<u32> {
     };
     // The kernel says what is wrong with a call in the order in which it looks, and the address is not the first of that.
     let known = if told > 0 { from.is_some() as i32 } else { arg };
-    let answered = Tries::new(Handled::Restarts).until_over_on(fd, |how| {
+    let answered = Tries::new(Handled::Restarts).until_over_here(|how| {
         // Others use the stage while this one waits, so the bytes go there each time.
         if let Some(from) = from {
             put(0, from);
@@ -81,37 +77,24 @@ fn control(fd: i32, asked: u32, arg: i32) -> Here<u32> {
 /// A new terminal. The program gets its master.
 #[unsafe(export_name = "runtime_proc.tty_openpt")]
 pub extern "C" fn tty_openpt(flags: i32, out: u32) -> Done {
-    open(
-        out,
-        || kernel::open_master(caller(), flags),
-        || slow::tty_openpt(flags, out),
-    )
+    open(out, || kernel::open_master(caller(), flags))
 }
 #[unsafe(export_name = "runtime_proc.tty_open_peer")]
 pub extern "C" fn tty_open_peer(master: i32, flags: i32, out: u32) -> Done {
-    open(
-        out,
-        || kernel::open_peer(caller(), master, flags),
-        || slow::tty_open_peer(master, flags, out),
-    )
+    open(out, || kernel::open_peer(caller(), master, flags))
 }
 #[inline(always)]
-fn open(out: u32, make: impl FnMut() -> Answer, slow: impl FnOnce() -> i32) -> Done {
+fn open(out: u32, make: impl FnMut() -> Answer) -> Done {
     turns(0);
-    match open_at(out, make) {
-        Some(result) => finish(Call::OpenTerminal, 0, or_negative(result)),
-        None => elsewhere(Call::OpenTerminal, 0, 0, slow),
-    }
+    let opened = open_at(out, make);
+    finish(Call::OpenTerminal, 0, or_negative(opened))
 }
 /// A program that names no place for its descriptor gets none.
 #[inline(always)]
-fn open_at(out: u32, make: impl FnMut() -> Answer) -> Here<u32> {
+fn open_at(out: u32, make: impl FnMut() -> Answer) -> Result<u32, Failure> {
     let Some(out) = Span::of(out, size_of::<u32>() as u32) else {
-        return Some(Err(Errno::EFAULT.into()));
+        return Err(Errno::EFAULT.into());
     };
-    let opened = once_free(make)?;
-    Some(opened.map(|fd| {
-        out.put_word::<0>(fd);
-        0
-    }))
+    out.put_word::<0>(once_free(make)?);
+    Ok(0)
 }

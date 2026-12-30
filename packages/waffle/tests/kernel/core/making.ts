@@ -84,7 +84,7 @@ function separately(world: World, orders: readonly Order[]): Made {
 const sourceOf = (first: number): Int32Array => new Int32Array(SOURCE_WORDS).fill(first)
 const KINDS = Object.entries(Making)
 const nameOf = (order: Order): string => KINDS.find(([, kind]) => kind === order.kind)![0]
-/** Orders made as one change by both cores also have a written digest of their table changes. */
+/** Orders made as one change also have a written digest of their table changes. */
 function isOneChange(order: Order): boolean {
   switch (order.kind) {
     case Making.DIRECTORY:
