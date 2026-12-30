@@ -54,6 +54,10 @@ const fixed =
 const counted =
   (at: number, count: number, bytes = 1): Writes =>
   (args) => [{ from: args[at]!, bytes: args[count]! * bytes }]
+const together =
+  (all: readonly Writes[]): Writes =>
+  (args, guest) =>
+    all.flatMap((each) => each(args, guest))
 
 type Added = readonly [signature: string, writes?: Writes]
 const WASI: Readonly<Record<string, Added>> = {
@@ -144,6 +148,14 @@ const MEDIA: Readonly<Record<string, Added>> = {
   arena_read: ["iiii"],
   close: ["i"],
 }
+/** The lane's shapes copy nothing for these, because no program behind a lane has the graphics card. */
+const GPU: Readonly<Record<string, Added>> = {
+  open: ["ii", fixed(1, POINTER_BYTES)],
+  append: ["iii", NO_WRITES],
+  completions: ["iiiIi", together([counted(1, 2), fixed(3, POINTER_BYTES)])],
+  payload: ["iiii", counted(2, 3)],
+  close: ["i", NO_WRITES],
+}
 const THREADS: Readonly<Record<string, Added>> = { "thread-spawn": ["i", NO_WRITES] }
 
 function added(key: string, [signature, writes]: Added): Crossing {
@@ -157,6 +169,7 @@ const ADDED: ReadonlyMap<string, Crossing> = new Map(
     runtime_shm: SHM,
     runtime_audio: AUDIO,
     runtime_media: MEDIA,
+    runtime_gpu: GPU,
     wasi: THREADS,
   }).flatMap(([module, calls]) =>
     Object.entries(calls).map(([name, call]): [string, Crossing] => {
@@ -204,12 +217,11 @@ const listed: Writes = (args, guest) => {
 function fromShape(key: string, { parts, wide }: Shape): Crossing {
   const place = (at: number): number => wide.slice(0, at).filter((isWide) => !isWide).length
   const all = parts.map((part) => writesOf(part, place)).concat(LISTS.has(key) ? listed : [])
-  const writes: Writes = (args, guest) => all.flatMap((each) => each(args, guest))
   return {
     signature: wide.map((isWide) => (isWide ? "I" : "i")).join(""),
     hasResult: !NO_RESULT.has(key),
     isQuiet: QUIET.has(key),
-    writes: DEEP.has(key) ? undefined : writes,
+    writes: DEEP.has(key) ? undefined : together(all),
   }
 }
 
@@ -219,7 +231,7 @@ export function crossingOf({ module, name }: GuestImport): Crossing | undefined 
   const key = `${module}.${name}`
   if (known.has(key)) return known.get(key)
   const shape = SHAPES.get(key)
-  const crossing = shape ? fromShape(key, shape) : ADDED.get(key)
+  const crossing = ADDED.get(key) ?? (shape && fromShape(key, shape))
   known.set(key, crossing)
   return crossing
 }

@@ -19,8 +19,15 @@ import { ATOMIC, type Crossing, crossingOf, MMAP_SHARED, type Range } from "./cr
 import { LazyExchange } from "./lazy.ts"
 import { NO_ROOM, NoteHeader } from "./notes.ts"
 import { OwnRoom } from "./own-room.ts"
-import { NoBuffer, Running } from "./running.ts"
-import { atomicShim, bounded, type Bounded, MOST_ARGUMENTS, type Ports } from "./shims.ts"
+import { Missing, Running } from "./running.ts"
+import {
+  atomicShim,
+  bounded,
+  type Bounded,
+  MOST_ARGUMENTS,
+  type Ports,
+  whenMapped,
+} from "./shims.ts"
 import { finished, finishedAsleep, type Pending, pendingImport } from "./waiting.ts"
 
 /** Those of crates/kernel/abi/src/mappings.rs that may change no mapping. A map without a place only asks how much it takes. */
@@ -28,12 +35,12 @@ enum Operation {
   Map = 1,
   Sync = 5,
 }
-/** Among the i32 arguments of a wait. */
-const WAITS_AT = 0
 /** The i32 arguments of `mmap_shared`. */
 const [OPERATION, COPY, CAPACITY] = [0, 6, 8]
 const WAIT32 = "__waffle_wait32"
 const WAIT64 = "__waffle_wait64"
+/** `(address, expected, timeout, offset)`. */
+const [WAIT32_TYPE, WAIT64_TYPE] = ["iiIi", "iIIi"]
 
 /** Calls of a program that are no imports. */
 enum Special {
@@ -51,6 +58,15 @@ const special = (index: Special, signature: string, call: WebAssembly.ImportValu
   hasAfter: true,
   call,
 })
+
+/** Among the i32 arguments of the two waits. */
+const [ADDRESS, OFFSET32, OFFSET64] = [0, 2, 1]
+/** The byte that a wait looks at. Undefined for any other call. */
+function waitedFor(index: number, args: readonly number[]): number | undefined {
+  if (index === Special.Wait32) return args[ADDRESS]! + args[OFFSET32]!
+  if (index === Special.Wait64) return args[ADDRESS]! + args[OFFSET64]!
+  return undefined
+}
 
 /** What the instance of a program offers for this. */
 export interface EntryImage {
@@ -87,6 +103,8 @@ export class ProgramEntry {
   private written: readonly Range[] = []
   private value = 0n
   private readonly crossings: (Crossing | undefined)[] = []
+  /** For the waits that ask by themselves whether anything is mapped. */
+  private readonly mapsAt = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
   private readonly wait: WebAssembly.ImportValue
   private readonly ports: Ports
 
@@ -160,8 +178,27 @@ export class ProgramEntry {
     const made = bounded(calls, this.ports)
     for (const [i, { module, name }] of calls.entries()) imports[module]![name] = made[i]!
     const own = imports.runtime_proc
+    if (!own) return
+    const [wait32, wait64] = [own[WAIT32], own[WAIT64]]
+    // Its waits in a mapping come through that one, and only those in private memory by themselves.
     if (wanted.some(({ module, name }) => `${module}.${name}` === ATOMIC))
-      own!.__waffle_atomic = this.atomics(own![WAIT32]!, own![WAIT64]!, wake)
+      own.__waffle_atomic = this.atomics(wait32!, wait64!, wake)
+    else if (wait32 && wait64) this.surroundWaits(own, wait32, wait64)
+  }
+  /** Of a program whose instructions nobody has prepared for mappings, so that each of its waits can be in one. */
+  private surroundWaits(
+    own: Record<string, WebAssembly.ImportValue>,
+    one: WebAssembly.ImportValue,
+    two: WebAssembly.ImportValue,
+  ): void {
+    const waits = [
+      special(Special.Wait32, WAIT32_TYPE, one),
+      special(Special.Wait64, WAIT64_TYPE, two),
+    ]
+    const { tables } = this.host.maps
+    const made = whenMapped(waits, bounded(waits, this.ports), { tables, mapsAt: this.mapsAt })
+    own[WAIT32] = made[0]!
+    own[WAIT64] = made[1]!
   }
   private atomics(
     one: WebAssembly.ImportValue,
@@ -170,8 +207,8 @@ export class ProgramEntry {
   ): WebAssembly.ImportValue {
     const [wait32, wait64, wake] = bounded(
       [
-        special(Special.Wait32, "iiIi", one),
-        special(Special.Wait64, "iIIi", two),
+        special(Special.Wait32, WAIT32_TYPE, one),
+        special(Special.Wait64, WAIT64_TYPE, two),
         special(Special.Wake, "iii", three),
       ],
       this.ports,
@@ -214,7 +251,8 @@ export class ProgramEntry {
     const { store_notes, note_turn } = this.image.exports
     const program = store_notes && note_turn && { store_notes, note_turn }
     const caller = host.caller(proc.slot)
-    const exchange = new LazyExchange(host, guest, program, () => this.roomFor(running, proc))
+    const roomOf = (): Workspace => this.roomFor(running, proc)
+    const exchange = new LazyExchange(host, guest, { memory, program, roomOf })
     const turns = host.turns({
       caller,
       guest,
@@ -226,6 +264,7 @@ export class ProgramEntry {
     const running = new Running(turns, exchange, caller, memory, host.buffers)
     this.forget()
     this.running = running
+    this.mapsAt.value = host.maps.at(memory)
     return this.entered(running)
   }
   private entered(running: Running): EnteredThread {
@@ -306,11 +345,12 @@ export class ProgramEntry {
     const errno = isMapping ? this.maps(args) : 0
     if (errno !== 0) return errno
     this.written = []
-    this.waitsAt = isWait(index) ? args[WAITS_AT] : undefined
+    this.waitsAt = waitedFor(index, args)
     running.publishes(!crossing?.isQuiet)
     if (!this.hasMaps(running)) return 0
     if (crossing) this.written = this.writtenBy(crossing, args)
-    if (!crossing?.isQuiet) return this.run(this.publishes(running))
+    // Nobody can see a quiet one, but its first note has to wait for the exchange.
+    if (!crossing?.isQuiet || this.lacksExchange(running)) return this.run(this.publishes(running))
     this.noteWritten()
     return 0
   }
@@ -327,9 +367,17 @@ export class ProgramEntry {
     return 0
   }
   private *publishes(running: Running, waitsAt = this.waitsAt): Steps<void, Pause> {
+    if (this.lacksExchange(running)) {
+      const failure = yield* running.loaded()
+      if (failure !== undefined) throw new Missing("exchange", failure)
+    }
     yield* running.waiting(running.turns.before())
     yield* running.waiting(this.canWaitAt(running, waitsAt))
     this.noteWritten()
+  }
+  /** The call writes where something can be mapped, and this thread has nothing yet that could note it. */
+  private lacksExchange({ exchange }: Running): boolean {
+    return !exchange.isReady && this.header !== undefined && this.written.length > 0
   }
   /** The kernel compares a word of a file in its buffer, once the thread counts as a waiter. It can't wait for that one then. */
   private *canWaitAt({ caller }: Running, address: number | undefined): Steps<void> {
@@ -399,13 +447,9 @@ export class ProgramEntry {
   /** For `mapping_work`, which stays in the turn in which it began. */
   *working(): Steps<WorkingThread | number> {
     const running = this.now()
-    const { exchange, turns } = running
-    if (!exchange.isReady) {
-      let failure: unknown
-      const ready = exchange.ready().catch((error: unknown) => void (failure = error))
-      while (!exchange.isReady && failure === undefined) yield { settles: ready }
-      if (failure !== undefined) return failure instanceof RangeError ? ENOMEM : EIO
-    }
+    const { turns } = running
+    const failure = yield* running.loaded()
+    if (failure !== undefined) return failure instanceof RangeError ? ENOMEM : EIO
     return {
       before: () => turns.before(),
       fill: (range, file) => turns.fill(range, file),
@@ -444,7 +488,8 @@ export class ProgramEntry {
       if (!(await this.ends(finishedAsleep(this.host, p, steps, asleep)))) return
       bringBack()
     }
-    running.leave()
+    // Another thread can have torn the memory since the call began.
+    this.ending(() => running.leave())
     await sleep(p)
     if (isOver(p)) return this.drop(running)
     const steps = this.comesIn(running)
@@ -493,7 +538,7 @@ export class ProgramEntry {
   }
   /** Nothing that a program catches may let it go on with half an exchange. */
   private end(error: unknown): never {
-    const signal = error instanceof NoBuffer ? Signal.KILL : this.host.signalOf(error)
+    const signal = error instanceof Missing ? Signal.KILL : this.host.signalOf(error)
     if (signal === undefined) throw error
     this.seat.proc.over ??= signaled(signal)
     throw LEAVE
@@ -505,7 +550,6 @@ function attempt(work: () => void): void {
     work()
   } catch {}
 }
-const isWait = (index: number): boolean => index === Special.Wait32 || index === Special.Wait64
 function heldOnlyToRead(buffer: SharedArrayBuffer) {
   return {
     buffer,

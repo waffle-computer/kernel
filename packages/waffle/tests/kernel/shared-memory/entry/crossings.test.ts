@@ -1,42 +1,88 @@
 import { expect, test } from "bun:test"
-import {
-  RUNTIME_FS_SIGNATURES,
-  RUNTIME_NET_SIGNATURES,
-  RUNTIME_PROC_SIGNATURES,
-  WASI_PREVIEW1_SIGNATURES,
-} from "../../../../core/preview1-abi.ts"
+import { DEFAULT_NAMESPACES } from "../../../../core/preview1-abi.ts"
 import { Guest } from "../../../../kernel/abi/guest.ts"
-import { crossingOf } from "../../../../kernel/shared-memory/entry/crossings.ts"
+import { crossingOf, type Range } from "../../../../kernel/shared-memory/entry/crossings.ts"
 
 const I64 = 0x7e
-const TABLES = {
-  wasi_snapshot_preview1: WASI_PREVIEW1_SIGNATURES,
-  runtime_fs: RUNTIME_FS_SIGNATURES,
-  runtime_net: RUNTIME_NET_SIGNATURES,
-  runtime_proc: RUNTIME_PROC_SIGNATURES,
-}
 /** Around these the host itself starts and stops the program. */
 const OF_FORKS = [
-  "fork_begin",
-  "fork_exit",
-  "fork_restore",
-  "fork_reserve",
-  "fork_resume",
-  "sleep_reserve",
-  "sleep_resume",
+  "runtime_proc.fork_begin",
+  "runtime_proc.fork_exit",
+  "runtime_proc.fork_restore",
+  "runtime_proc.fork_reserve",
+  "runtime_proc.fork_resume",
+  "runtime_proc.sleep_reserve",
+  "runtime_proc.sleep_resume",
 ]
+/** Somebody has looked at each of these: it writes nothing into the program. A new import that says so has to come here too. */
+const WRITE_NOTHING: Readonly<Record<string, string>> = {
+  wasi_snapshot_preview1: `
+    fd_advise fd_allocate fd_close fd_datasync fd_fdstat_set_flags fd_fdstat_set_rights fd_filestat_set_size
+    fd_filestat_set_times fd_renumber fd_sync path_create_directory path_filestat_set_times path_link
+    path_remove_directory path_rename path_symlink path_unlink_file proc_exit proc_raise sched_yield sock_shutdown`,
+  runtime_fs: `
+    chdir cwd_route fchdir fd_add_seals fd_filestat_set_mode fd_flock inotify_add_watch inotify_init1 inotify_rm_watch
+    path_access path_create_directory_mode path_filestat_set_mode path_mkfifo path_truncate sync watch_close`,
+  runtime_net: "bind connect listen setsockopt shutdown",
+  runtime_proc: `
+    default_signal dup epoll_create1 eventfd exec_access fd_cloexec fd_dup fd_kind getpgid getpid getsid inherited_fd
+    interrupted job_of kill kill_group kill_job parent_process_id pidfd_open probe_process process_id reboot
+    release_start_status setpgid setsid signal sigqueue sigsuspend start_status thread_exit thread_id thread_id_of
+    thread_kill timer_delete timer_getoverrun timerfd_create write`,
+  runtime_gpu: "append close",
+  wasi: "thread-spawn",
+}
+const ALL = Array.from(DEFAULT_NAMESPACES).flatMap(([module, table]) =>
+  Array.from(table, ([name, type]) => ({ module, name, key: `${module}.${name}`, ...type })),
+)
+const named = Object.entries(WRITE_NOTHING).flatMap(([module, names]) =>
+  names
+    .trim()
+    .split(/\s+/)
+    .map((name) => `${module}.${name}`),
+)
 
 test("every import has its exchange, with the type that programs import it with", () => {
   const missing: string[] = []
-  for (const [module, table] of Object.entries(TABLES))
-    for (const [name, { params, results }] of table) {
-      const crossing = crossingOf({ module, name })
-      if (!crossing) missing.push(name)
-      const signature = params.map((type) => (type === I64 ? "I" : "i")).join("")
-      if (crossing) expect({ name, signature: crossing.signature }).toEqual({ name, signature })
-      if (crossing) expect(crossing.hasResult).toBe(results.length > 0)
+  for (const { module, name, key, params, results } of ALL) {
+    const crossing = crossingOf({ module, name })
+    if (!crossing) {
+      missing.push(key)
+      continue
     }
+    const signature = params.map((type) => (type === I64 ? "I" : "i")).join("")
+    expect({ key, signature: crossing.signature }).toEqual({ key, signature })
+    expect(crossing.hasResult).toBe(results.length > 0)
+  }
   expect(missing.toSorted()).toEqual(OF_FORKS.toSorted())
+})
+
+test("every import says where it writes, or is named as one that writes nothing", () => {
+  const guest = new Guest()
+  guest.bind(new WebAssembly.Memory({ initial: 1, maximum: 1 }))
+  // Every argument is an address with a length behind it, and a length that isn't 0.
+  const args = Array.from({ length: 11 }, (_, i) => 64 * (i + 1))
+  for (const at of args) guest.view.setUint32(at, 16, true)
+  const silent = ALL.filter(({ module, name }) => {
+    const crossing = crossingOf({ module, name })
+    // Without `writes` everything that is mapped counts as written.
+    return crossing?.writes?.(args, guest).every(({ bytes }) => bytes === 0) ?? false
+  })
+  expect(silent.map(({ key }) => key).toSorted()).toEqual(named.toSorted())
+})
+
+test("the graphics card's calls write just what they answer with", () => {
+  const guest = new Guest()
+  const writes = (name: string, ...args: number[]): readonly Range[] =>
+    crossingOf({ module: "runtime_gpu", name })!.writes!(args, guest)
+  expect(writes("open", 0, 512)).toEqual([{ from: 512, bytes: 4 }])
+  expect(writes("completions", 1, 4096, 100, 512)).toEqual([
+    { from: 4096, bytes: 100 },
+    { from: 512, bytes: 4 },
+  ])
+  expect(writes("payload", 1, 64, 8192, 3000)).toEqual([{ from: 8192, bytes: 3000 }])
+  expect(writes("append", 1, 4096, 100)).toEqual([])
+  expect(writes("close", 1)).toEqual([])
 })
 
 test("the places that a call writes come from its arguments", () => {

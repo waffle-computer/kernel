@@ -63,6 +63,8 @@ export interface EntryHost {
   partAt(caller: number, address: number): number
   /** Whether anything is mapped in this memory, by its number from 0. Asked around every call. */
   hasMaps(memory: number): boolean
+  /** The same for Wasm: the kernel's tables, and the byte in them where the word of this memory is, 0 while nothing is mapped. */
+  readonly maps: { readonly tables: WebAssembly.Memory; at(memory: number): number }
   /** Nobody calls it before a program has mapped a file. */
   load(): Promise<Binder>
   turns(options: TurnsOf): ThreadTurns

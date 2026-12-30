@@ -44,6 +44,7 @@ const PART = 1
 const NONE_MAPPED = 0
 /** By then a program that waits for a wake never gets one. */
 const HANG_MS = 10_000
+const ATOMIC = "__waffle_atomic"
 const MAP: GuestImport = { module: FS, name: "mmap_shared" }
 const CALLS: readonly GuestImport[] = [
   { module: WASI, name: "fd_read" },
@@ -55,7 +56,7 @@ const CALLS: readonly GuestImport[] = [
   { module: PROC, name: "interrupted" },
   { module: PROC, name: "__waffle_wait32" },
   { module: PROC, name: "__waffle_wait64" },
-  { module: PROC, name: "__waffle_atomic" },
+  { module: PROC, name: ATOMIC },
   { module: "wasi", name: "thread-spawn" },
 ]
 /** The types of the two imports that the entry takes no part in. */
@@ -66,6 +67,8 @@ interface More {
   readonly hasNotes?: boolean
   /** Without it the program can't map anything. */
   readonly canMap?: boolean
+  /** Whether its instructions are prepared for mappings. */
+  readonly isPrepared?: boolean
 }
 
 export class Rig {
@@ -82,6 +85,8 @@ export class Rig {
   isCaptured = false
   /** The program sleeps until something wakes it, and not only for a moment. */
   isPatient = false
+  /** What happens once a call has to sleep, while the program is still in. */
+  onBlock: (() => void) | undefined
   /** What happens while the program sleeps. */
   onSleep: (() => void) | undefined
   /** What an exchange has to wait for before it can begin. */
@@ -94,14 +99,17 @@ export class Rig {
   hasBuffer = true
   /** The buffer never comes, and nobody says so. */
   isLost = false
+  /** Each turn that the exchange has heard of. */
+  readonly turns: number[] = []
   /** What an instruction reads. */
   value = 0n
   errno = 0
+  hasMaps = (at: number): boolean => Atomics.load(this.world.words, at) !== NONE_MAPPED
   private turn = 1
   private readonly buffer = new SharedArrayBuffer(8)
   private readonly memoryAt: number
 
-  constructor({ isMapped = true, hasNotes = true, canMap = true }: More = {}) {
+  constructor({ isMapped = true, hasNotes = true, canMap = true, isPrepared = true }: More = {}) {
     const { world, task, memory } = this
     const { calls, kernel } = world
     const { core } = kernel
@@ -111,17 +119,18 @@ export class Rig {
     this.memoryAt = MEMORY_BASE + id * M.WORDS
     const isOver = (p: Task): boolean => calls.gone(p)
     const asleep = (): Promise<void> => this.asleep()
-    this.placement = jspiPlacement<Task>(
-      calls,
-      (p) => this.place.entry?.sleep(p, asleep, isOver) ?? asleep(),
-    )
-    const wanted = canMap ? CALLS.concat(MAP) : CALLS
+    this.placement = jspiPlacement<Task>(calls, (p) => {
+      this.onBlock?.()
+      return this.place.entry?.sleep(p, asleep, isOver) ?? asleep()
+    })
+    const own = CALLS.filter(({ name }) => isPrepared || name !== ATOMIC)
+    const wanted = canMap ? own.concat(MAP) : own
     this.place = makePlace({ wanted }, calls, this.placement, core, memory, this.mapped(core))
     this.place.guest.bind(memory)
     this.place.seat.proc = task
     this.place.beside!.enter(task.slot)
     this.place.entry?.connect({
-      exports: { ...(hasNotes && this.program), __waffle_grow: () => PAGES },
+      exports: { ...(hasNotes && this.program), __waffle_grow: () => PAGES - 1 },
       isCaptured: () => this.isCaptured,
     })
     if (isMapped) this.map()
@@ -130,6 +139,8 @@ export class Rig {
   static async started(more?: More): Promise<Rig> {
     const rig = new Rig(more)
     rig.thread = rig.place.entry!.begin(rig.task)
+    // As a host does.
+    await rig.place.entry!.readyToFill()
     await rig.thread.start()
     rig.take()
     return rig
@@ -138,6 +149,14 @@ export class Rig {
   private mapped(core: RustCore): MappedPrograms {
     const { kernel } = this.world
     const nothing = (() => 0) as WebAssembly.ImportValue
+    const bind = (() => ({
+      setTurn: (turn: number) => {
+        this.turns.push(turn)
+        this.program.note_turn.value = turn
+      },
+      note: () => {},
+    })) as unknown as Binder
+    const mapsOf = (id: number): number => MEMORY_BASE + id * M.WORDS + M.Maps
     const host: EntryHost = {
       kernel,
       buffers: {
@@ -146,13 +165,16 @@ export class Rig {
       },
       partAt: (_caller, address) => (address >= MAPPED && address < MAPPED + PAGE ? PART : 0),
       caller: (slot) => core.caller(slot),
-      hasMaps: (id) =>
-        Atomics.load(kernel.words, MEMORY_BASE + id * M.WORDS + M.Maps) !== NONE_MAPPED,
+      hasMaps: (id) => this.hasMaps(mapsOf(id)),
+      maps: {
+        tables: core.modules.tables,
+        at: (id) => mapsOf(id) * Int32Array.BYTES_PER_ELEMENT,
+      },
       load: () => {
         this.loads++
-        return Promise.resolve((() => ({})) as unknown as Binder)
+        return Promise.resolve(bind)
       },
-      turns: (options) => this.turns(options),
+      turns: (options) => this.turnsOf(options),
       signalOf: (error) => (error === this.fault && error ? 9 : undefined),
       beforeMapping: () => {
         this.events.push("mapping")
@@ -186,7 +208,7 @@ export class Rig {
     return Promise.resolve(errno)
   }
 
-  private turns({ run }: TurnsOf): ThreadTurns {
+  private turnsOf({ run }: TurnsOf): ThreadTurns {
     const { events } = this
     const says = (what: string) => this.steps(what)
     const enters = (): void => run.setTurn(++this.turn)
@@ -199,14 +221,20 @@ export class Rig {
         enters()
         yield* says("enter")
       },
-      leave: () => void events.push("leave"),
+      leave: () => {
+        events.push("leave")
+        if (this.fault) throw this.fault
+      },
       *before() {
         enters()
         yield* says("before")
       },
       after: () => says("after"),
       atomic: (opcode, address, first, second) => this.atomic(opcode, address, first, second),
-      note: (address, bytes) => void events.push(`note ${address}+${bytes}`),
+      note: (address, bytes) => {
+        run.note(address, bytes)
+        events.push(`note ${address}+${bytes}`)
+      },
       fill: () => {},
     }
   }

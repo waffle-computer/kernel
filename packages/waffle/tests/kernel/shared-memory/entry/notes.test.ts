@@ -7,6 +7,7 @@ import { OwnRoom } from "../../../../kernel/shared-memory/entry/own-room.ts"
 import { busyOver } from "../../../../kernel/shared-memory/entry/waiting.ts"
 import { bind, copy, fileOf, first, page, programAt, scene } from "../fixture.ts"
 
+const MEMORY = 3
 const memory = (): WebAssembly.Memory =>
   new WebAssembly.Memory({ initial: copy / page, maximum: copy / page, shared: true })
 
@@ -49,10 +50,19 @@ test("the exchange comes with the first mapping, and a thread has no buffer befo
     loads++
     return loads === 1 ? Promise.reject(new Error("refused")) : Promise.resolve(bind)
   }
-  const lazy = new LazyExchange({ load, buffers }, guest, program, () => ({ program, thread: 0 }))
+  let isMapped = false
+  const hasMaps = (memory: number): boolean => memory === MEMORY && isMapped
+  const lazy = new LazyExchange({ load, buffers, hasMaps }, guest, {
+    memory: MEMORY,
+    program,
+    roomOf: () => ({ program, thread: 0 }),
+  })
   lazy.run.setTurn(9)
   expect(program.note_turn.value).toBe(9)
   lazy.run.note(copy, 1)
+  // From now on that would be lost, and nobody would know.
+  isMapped = true
+  expect(() => lazy.run.note(copy, 1)).toThrow("before the exchange")
   expect(lazy.run.hasStores(map)).toBe(true)
   expect(lazy.homes.get(1)).toBeUndefined()
   expect(() => lazy.run.exchange(map, fileOf())).toThrow("not here yet")
@@ -66,6 +76,35 @@ test("the exchange comes with the first mapping, and a thread has no buffer befo
   lazy.run.note(copy, 1)
   expect(lazy.run.exchange(map, file)).toBe(1n)
   expect(file.data[0]).toBe(5)
+})
+
+test("an exchange gets the turn from before it came, and each one after that", async () => {
+  const { guest } = scene()
+  const program = programAt(first)
+  const turns: number[] = []
+  const noting: typeof bind = (...given) => {
+    const bound = bind(...given)
+    return { ...bound, setTurn: (turn) => void (turns.push(turn), bound.setTurn(turn)) }
+  }
+  const host = {
+    load: () => Promise.resolve(noting),
+    buffers: { get: () => undefined, request: () => Promise.resolve(0) },
+    hasMaps: () => true,
+  }
+  const owner = { memory: MEMORY, program, roomOf: () => ({ program, thread: 0 }) }
+  const lazy = new LazyExchange(host, guest, owner)
+  lazy.run.setTurn(8)
+  lazy.run.setTurn(9)
+  expect(turns).toEqual([])
+  await lazy.ready()
+  expect(turns).toEqual([9])
+  lazy.run.setTurn(10)
+  expect(turns).toEqual([9, 10])
+  expect(program.note_turn.value).toBe(10)
+  // One that comes before the thread is in has no turn yet.
+  turns.length = 0
+  await new LazyExchange(host, guest, owner).ready()
+  expect(turns).toEqual([])
 })
 
 test("a program without notes grows by one page for all of its exchanges, and by another when that page is somebody else's now", () => {

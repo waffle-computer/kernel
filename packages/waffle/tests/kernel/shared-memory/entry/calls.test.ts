@@ -112,6 +112,25 @@ inRust("a call that nobody can see needs no exchange, but its answer is noted", 
 })
 
 inRust(
+  "a thread notes what a quiet call writes, also when a sibling has mapped something since",
+  async () => {
+    const rig = await Rig.started({ isMapped: false })
+    rig.map()
+    expect(rig.loads).toBe(0)
+    expect(await rig.call("clock_time_get", Clock.MONOTONIC, 0n, MAPPED)).toBe(0)
+    expect(rig.loads).toBe(1)
+    const events = new Set(rig.take().filter((event) => event !== "sleep"))
+    expect(Array.from(events)).toEqual(["before", `note ${MAPPED}+8`])
+    // It has the last turn of before, and those that came later.
+    const turn = rig.program.note_turn.value
+    expect(rig.turns).toEqual([turn - 1, turn])
+    // Only once. After that it is as quiet as before.
+    expect(await rig.call("clock_time_get", Clock.MONOTONIC, 0n, MAPPED)).toBe(0)
+    expect(rig.take()).toEqual([`note ${MAPPED}+8`])
+  },
+)
+
+inRust(
   "a call that sleeps is out meanwhile, and takes the news before the kernel writes",
   async () => {
     const rig = await Rig.started()
@@ -311,6 +330,36 @@ inRust("a wait in a mapping has the buffer again after a handler", async () => {
   const handled = events.indexOf("handler")
   expect(events.slice(handled + 1, handled + 3)).toEqual(["before", "request"])
 })
+
+for (const [name, args] of [
+  ["__waffle_wait32", [MAPPED - 8, 0, A_WHILE, 16]],
+  ["__waffle_wait64", [MAPPED - 8, 0n, A_WHILE, 16]],
+] as const)
+  inRust(`${name} of a program that nobody has prepared can be in a mapping`, async () => {
+    const rig = await Rig.started({ isPrepared: false, hasNotes: false })
+    rig.hasBuffer = false
+    expect(await rig.call(name, ...args)).toBe(TIMED_OUT)
+    const events = rig.take().filter((event) => event !== "sleep")
+    expect(events.slice(0, 4)).toEqual(["before", "request", "leave", "enter"])
+    expect(events).toContain("after")
+  })
+
+inRust(
+  "such a wait has nothing around it while nothing is mapped, and asks the kernel itself for that",
+  async () => {
+    const rig = await Rig.started({ isMapped: false, isPrepared: false, hasNotes: false })
+    const { hasMaps } = rig
+    rig.hasMaps = () => {
+      throw new Error("A wait needs no JavaScript")
+    }
+    expect(await rig.call("__waffle_wait32", PRIVATE, 1, FOR_EVER, 0)).toBe(NOT_EQUAL)
+    expect(await rig.call("__waffle_wait64", PRIVATE, 1n, FOR_EVER, 0)).toBe(NOT_EQUAL)
+    rig.hasMaps = hasMaps
+    rig.map()
+    expect(await rig.call("__waffle_wait32", PRIVATE, 1, FOR_EVER, 0)).toBe(NOT_EQUAL)
+    expect(rig.take()).toEqual(["before", "after"])
+  },
+)
 
 inRust("a wait in private memory never asks for a buffer", async () => {
   const rig = await Rig.started()
@@ -537,6 +586,22 @@ inRust(
     expect(rig.task.over).toBe(Signal.KILL)
     rig.thread!.leave()
     expect(rig.rooms).toBe(0n)
+  },
+)
+
+inRust(
+  "a memory that is torn on the way out to a sleep ends the program with a signal",
+  async () => {
+    const rig = await Rig.started()
+    const { from } = await rig.pipe()
+    // Its stores are out already, and only its count is left.
+    rig.onBlock = () => (rig.fault = new Error("half an exchange"))
+    await expect(rig.move("fd_read", from, MAPPED, 1)).rejects.toBe(LEAVE)
+    expect(rig.task.over).toBe(Signal.KILL)
+    expect(rig.thread!.isIn).toBe(false)
+    const events = rig.take()
+    expect(events[0]).toBe("before")
+    expect(events.at(-1)).toBe("leave")
   },
 )
 

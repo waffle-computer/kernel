@@ -31,6 +31,15 @@ const I32_EQ = 0x46
 const I32_WRAP = 0xa7
 const EXTEND_U = 0xad
 const FUNCTION = 0
+const MEMORY = 2
+const GLOBAL = 3
+const GLOBAL_GET = 0x23
+const EQZ = 0x45
+/** `i32.atomic.load` at the address itself. */
+const ATOMIC_LOAD = [0xfe, 0x10, 2, 0] as const
+/** Any shared memory goes in here. That reserves nothing, because the memory is there already. */
+const ANY_SHARED = [3, 0].concat(unsigned(65536))
+const VARIABLE = 1
 /** The engine's own instruction traps where these imports answer so. */
 const TRAPS = -1
 
@@ -58,18 +67,17 @@ export interface Ports {
 const constant = (value: number): number[] => [I32_CONST].concat(signed(value))
 const nameOf = (text: string): number[] =>
   unsigned(text.length).concat(Array.from(text, (letter) => letter.charCodeAt(0)))
-const imported = (name: string, type: number): number[] =>
-  nameOf("g").concat(nameOf(name), FUNCTION, unsigned(type))
+const importOf = (name: string, kind: number, type: Bytes): number[] =>
+  nameOf("g").concat(nameOf(name), kind, type)
+const imported = (name: string, type: number): number[] => importOf(name, FUNCTION, unsigned(type))
 const call = (at: number): number[] => [CALL].concat(unsigned(at))
 const get = (at: number): number[] => [LOCAL_GET].concat(unsigned(at))
 const functionOf = (locals: Bytes, code: Bytes): number[] => {
   const body = listed(locals.map((type) => [1, type])).concat(code, END)
   return unsigned(body.length).concat(body)
 }
-const instantiate = (
-  bytes: Bytes,
-  calls: Readonly<Record<string, WebAssembly.ImportValue>>,
-): WebAssembly.Exports => new WebAssembly.Instance(moduleOf(bytes), { g: calls }).exports
+const instantiate = (bytes: Bytes, calls: WebAssembly.ModuleImports): WebAssembly.Exports =>
+  new WebAssembly.Instance(moduleOf(bytes), { g: calls }).exports
 
 const modules = new Map<string, WebAssembly.Module>()
 /** Programs that import the same get the same module. */
@@ -83,18 +91,20 @@ function moduleOf(bytes: Bytes): WebAssembly.Module {
 interface Parts {
   readonly types: readonly Bytes[]
   readonly imports: readonly Bytes[]
+  /** What it imports that is no function. */
+  readonly others?: readonly Bytes[]
   /** The type of each function. */
   readonly functions: readonly number[]
   readonly bodies: readonly Bytes[]
 }
 /** Exports its functions by their numbers. */
-function bytesOf({ types, imports, functions, bodies }: Parts): number[] {
+function bytesOf({ types, imports, others = [], functions, bodies }: Parts): number[] {
   const exported = functions.map((_, i) =>
     nameOf(String(i)).concat(FUNCTION, unsigned(imports.length + i)),
   )
   return [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
     section(1, listed(types)),
-    section(2, listed(imports)),
+    section(2, listed(imports.concat(others))),
     section(3, listed(functions.map(unsigned))),
     section(7, listed(exported)),
     section(10, unsigned(bodies.length).concat(bodies.flat())),
@@ -146,9 +156,7 @@ function boundedBody({ index, signature, hasResult, hasAfter }: Bounded, target:
 export function bounded(calls: readonly Bounded[], ports: Ports): WebAssembly.ImportValue[] {
   const small = Array.from({ length: MOST_ARGUMENTS + 1 }, () => I32)
   const types = [typeOf(small, I32), typeOf([I32], I32), typeOf([], I32)].concat(
-    calls.map(({ signature, hasResult }) =>
-      hasResult ? typeOf(typesOf(signature), I32) : typeOf(typesOf(signature)),
-    ),
+    calls.map(typeOfCall),
   )
   const imports = [imported("b", Port.Before), imported("a", Port.After), imported("w", Port.Wait)]
   const bytes = bytesOf({
@@ -160,6 +168,51 @@ export function bounded(calls: readonly Bounded[], ports: Ports): WebAssembly.Im
   const targets = Object.fromEntries(calls.map((each, i) => [`c${i}`, each.call]))
   const { before: b, after: a, wait: w } = ports
   const exports = instantiate(bytes, { b, a, w, ...targets })
+  return calls.map((_, i) => exports[i] as WebAssembly.ImportValue)
+}
+
+const typeOfCall = ({ signature, hasResult }: Bounded): number[] =>
+  hasResult ? typeOf(typesOf(signature), I32) : typeOf(typesOf(signature))
+
+/** Where the kernel says whether a program has mapped anything. */
+export interface MapsWord {
+  readonly tables: WebAssembly.Memory
+  /** Its byte in there, for the program that runs now. */
+  readonly mapsAt: WebAssembly.Global
+}
+/**
+ * The same calls again for a program that has mapped nothing, which so pays for one look and no JavaScript. `made` is what
+ * `bounded` has made of them. The kernel's word and nothing in this Worker, because a thread in another one can map the first file.
+ */
+export function whenMapped(
+  calls: readonly Bounded[],
+  made: readonly WebAssembly.ImportValue[],
+  { tables, mapsAt }: MapsWord,
+): WebAssembly.ImportValue[] {
+  const body = ({ signature }: Bounded, i: number): number[] => {
+    const all = Array.from(signature).flatMap((_, at) => get(at))
+    const isUnmapped = [GLOBAL_GET, 0].concat(ATOMIC_LOAD, EQZ)
+    return functionOf(
+      [],
+      isUnmapped.concat([IF, VOID], all, call(i), [RETURN, END], all, call(calls.length + i)),
+    )
+  }
+  const bytes = bytesOf({
+    types: calls.map(typeOfCall),
+    imports: calls
+      .map((_, i) => imported(`c${i}`, i))
+      .concat(calls.map((_, i) => imported(`b${i}`, i))),
+    others: [importOf("m", MEMORY, ANY_SHARED), importOf("a", GLOBAL, [I32, VARIABLE])],
+    functions: calls.map((_, i) => i),
+    bodies: calls.map(body),
+  })
+  const targets = Object.fromEntries(
+    calls.flatMap((each, i) => [
+      [`c${i}`, each.call],
+      [`b${i}`, made[i]!],
+    ]),
+  )
+  const exports = instantiate(bytes, { m: tables, a: mapsAt, ...targets })
   return calls.map((_, i) => exports[i] as WebAssembly.ImportValue)
 }
 

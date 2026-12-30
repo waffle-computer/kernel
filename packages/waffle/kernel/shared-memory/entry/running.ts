@@ -6,9 +6,9 @@ import type { LazyExchange } from "./lazy.ts"
 import { NO_ROOM } from "./notes.ts"
 
 /** What a thread has to have before it can go on, and never gets. */
-export class NoBuffer extends Error {
-  constructor(part: number, cause: unknown) {
-    super(`No buffer for part ${part}`, { cause })
+export class Missing extends Error {
+  constructor(what: string, cause: unknown) {
+    super(`No ${what}`, { cause })
   }
 }
 export class Running {
@@ -62,6 +62,16 @@ export class Running {
     }
   }
 
+  /** Until the exchange is here. Answers why it can't be had. */
+  *loaded(): Steps<unknown, Pause> {
+    const { exchange } = this
+    if (exchange.isReady) return undefined
+    let failure: unknown
+    const ready = exchange.ready().catch((error: unknown) => void (failure = error))
+    while (!exchange.isReady && failure === undefined) yield { settles: ready }
+    return failure
+  }
+
   /** Throws when what the thread waits for can never come. */
   private *until(wait: Wait): Steps<void, Pause> {
     if ("settles" in wait || "holder" in wait) return yield wait
@@ -70,7 +80,7 @@ export class Running {
     const coming = this.buffer(part).catch((error: unknown) => void (failure = error))
     // Its memory can be torn before the buffer comes, so the exchange looks at that now and then.
     yield { settles: Promise.race([coming, laterOn()]) }
-    if (failure !== undefined) throw new NoBuffer(part, failure)
+    if (failure !== undefined) throw new Missing(`buffer for part ${part}`, failure)
   }
   private async buffer(part: number): Promise<void> {
     await this.exchange.ready()
