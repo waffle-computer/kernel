@@ -1,7 +1,8 @@
 import { Errno } from "../../kernel/tables/files.ts"
 import { type Copy, isDirty } from "../../kernel/tables/disk.ts"
 import { checksum } from "../log/checksum.ts"
-import { failForGood, SharedLock, type PageLoader } from "../../kernel/core.ts"
+import { failForGood } from "./disk-gone.ts"
+import { SharedLock, type PageLoader } from "../../kernel/core.ts"
 import {
   Head,
   type Layout,

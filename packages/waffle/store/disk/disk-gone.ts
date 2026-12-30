@@ -2,7 +2,14 @@
 import { Failed, Flag } from "./head-values.ts"
 import { NO_HOLDER } from "../../kernel/tables/lock.ts"
 import { Errno, ROOT_INO } from "../../kernel/tables/files.ts"
-import { Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_NUMBER } from "../../kernel/tables/store.ts"
+import {
+  Head,
+  InodeField as I,
+  type Layout,
+  LoadField,
+  LoadState,
+  LOCK_NUMBER,
+} from "../../kernel/tables/store.ts"
 import { freeFor } from "../../kernel/tables/shared-lock.ts"
 import { settle } from "../../kernel/tables/undo.ts"
 

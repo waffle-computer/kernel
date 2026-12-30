@@ -1,4 +1,5 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
+export { failForGood, loseDisk } from "../../store/disk/disk-gone.ts"
 export * from "../../kernel/core.ts"
 export { RustCore } from "../../kernel/core/core.ts"
 export { PageInRust } from "../../kernel/core/page-in-rust.ts"

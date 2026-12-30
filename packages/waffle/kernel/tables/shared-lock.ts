@@ -107,7 +107,8 @@ export class SharedLock {
 
   /** Takes the lock if it is free this moment. Never waits, so a page may use it at any time. */
   tryTake(): boolean {
-    if (Atomics.compareExchange(this.words, Head.LOCK, NO_HOLDER, this.mine) !== NO_HOLDER) return false
+    if (Atomics.compareExchange(this.words, Head.LOCK, NO_HOLDER, this.mine) !== NO_HOLDER)
+      return false
     if (this.words[Head.RETIRED + this.owner] !== this.alive) {
       this.releaseFor(this.owner)
       return false

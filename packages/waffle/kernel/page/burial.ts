@@ -2,7 +2,8 @@
  * How the page ends a Worker without leaving anything half done, for the kernel's tables and the file store
  * alike: mark it, end its processes, stop it, wait for proof that it is gone, then use its number again.
  */
-import { loseDisk, type Files, type Kernel } from "../core.ts"
+import type { Files, Kernel } from "../core.ts"
+import { loseDisk } from "../../store/disk/disk-gone.ts"
 
 export interface Mortal {
   readonly worker: Worker
