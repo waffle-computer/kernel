@@ -105,11 +105,11 @@ const ops = {
     workspaces.eraseCorrupt(name).then(() => undefined, String),
   /** What an older version has backed up, into `/work`. */
   async restore(backup: string): Promise<void> {
-    const files = await current().filesystem.root("/work", { writable: true })
+    const files = await current().filesystem.root("/work")
     await restore(files, await (await fetch(backup)).blob())
   },
   describe: async (): Promise<readonly string[]> =>
-    describeTree(await current().filesystem.root("/work", { writable: true })),
+    describeTree(await current().filesystem.root("/work")),
   heard: (): readonly string[] => heard,
   /** Answers what the app hears when not everything went well. */
   stop: (): Promise<string | undefined> =>

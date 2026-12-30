@@ -70,7 +70,7 @@ version has to run at the same address, for example as a second page that you ke
    ```ts
    const runtime = createRuntime({ filesystem: { storage: "opfs", name: "project" } })
    await runtime.filesystem.ready()
-   const backup = await backUp(await runtime.filesystem.root("/work", { writable: false }))
+   const backup = await backUp(await runtime.filesystem.root("/work"))
    const link = document.createElement("a")
    link.href = URL.createObjectURL(backup)
    link.download = "project.backup"
@@ -84,7 +84,7 @@ version has to run at the same address, for example as a second page that you ke
    ```ts
    const runtime = createRuntime({ filesystem: { storage: "opfs", name: "project-2" } })
    await runtime.filesystem.ready()
-   await restore(await runtime.filesystem.root("/work", { writable: true }), file)
+   await restore(await runtime.filesystem.root("/work"), file)
    ```
 
 3. Load the page again and compare the files with the old ones before you delete anything. Keep the

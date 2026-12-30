@@ -8,7 +8,7 @@ const FOLDER = "/work"
 const LARGE_BYTES = 300_000
 let runtime: Runtime | undefined
 const large = (): Uint8Array => Uint8Array.from({ length: LARGE_BYTES }, (_, i) => i ^ (i >> 8))
-const root = () => runtime!.filesystem.root(FOLDER, { writable: true })
+const root = () => runtime!.filesystem.root(FOLDER)
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
 
 const ops = {
