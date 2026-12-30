@@ -498,8 +498,8 @@ export class Kernel extends TableOwner {
    * Then its processes end and everybody looks again, because the dead Worker may have committed a
    * change and not told anyone.
    */
-  async recover(worker: number, isPointless?: () => boolean): Promise<{ heldLock: boolean; undone: number }> {
-    if (this.core) return this.recoverWith(this.core, worker, isPointless)
+  override async recover(worker: number, isPointless?: () => boolean): Promise<{ heldLock: boolean; undone: number }> {
+    if (this.isBesideRust) return super.recover(worker, isPointless)
     const heldLock = this.inheritLock(worker + 1)
     const undone = heldLock ? this.mend() : 0
     if (heldLock) this.whole(() => this.clearAfter(worker, undone))
@@ -513,15 +513,6 @@ export class Kernel extends TableOwner {
     for (const handle of handles.orphansOf(worker)) await this.whenTaken(() => handles.close(handle), Infinity, isPointless)
     while (await this.whenTaken(() => handles.freeHeld(worker), Infinity, isPointless)) {}
     if (handles.mayReap) await handles.reapLater()
-  }
-  /** It has counted what it put back. */
-  private async recoverWith(core: HostCalls, worker: number, isPointless?: () => boolean): Promise<{ heldLock: boolean; undone: number }> {
-    const undone = core.takeOver(worker)
-    // Only the page can find the lock taken here. Then it may give up before the Worker is buried.
-    await this.whenFree(() => core.bury(worker), Infinity, isPointless)
-    // Also what the Worker has left of a file that it was freeing.
-    while (await this.whenFree(() => core.reapStep(), Infinity, isPointless)) {}
-    return { heldLock: undone !== undefined, undone: undone ?? 0 }
   }
   private clearAfter(worker: number, undone: number): void {
     const { words } = this
@@ -560,8 +551,8 @@ export class Kernel extends TableOwner {
    * until `recover`: blocks (`QUARANTINE_TAG`), the rows of its processes and threads (`P.HeldBy`), and
    * what these have open in the file store (`staysOpen`).
    */
-  condemn(worker: number): void {
-    if (this.core?.condemn(worker)) return
+  override condemn(worker: number): void {
+    if (this.isBesideRust) return super.condemn(worker)
     this.take()
     this.mutex.retire(worker + 1)
     this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Dead)
@@ -574,8 +565,8 @@ export class Kernel extends TableOwner {
    * The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it, and everybody
    * else: it may have taken some from the list and ended before it woke them.
    */
-  async endDiskWaits(isPointless?: () => boolean): Promise<void> {
-    if (this.core && (await this.whenFree(() => this.core?.endDiskWaits(), Infinity, isPointless))) return
+  override async endDiskWaits(isPointless?: () => boolean): Promise<void> {
+    if (this.isBesideRust) return super.endDiskWaits(isPointless)
     await this.whenTaken(() => this.wakeWaiters(G.DiskWait), Infinity, isPointless)
     this.wakeEveryone()
   }
@@ -3125,9 +3116,9 @@ export class Kernel extends TableOwner {
   }
 
   /** Makes a dead Worker's number usable again. */
-  async revive(worker: number, isPointless?: () => boolean): Promise<void> {
+  override async revive(worker: number, isPointless?: () => boolean): Promise<void> {
     // With the lock free it is all done when this returns, whichever core does it.
-    if (this.core && (await this.whenFree(() => this.core?.revive(worker), Infinity, isPointless))) return
+    if (this.isBesideRust) return super.revive(worker, isPointless)
     await this.whenTaken(() => {
       const row = WORKER_BASE + worker * W.WORDS
       this.set(row + W.State, WorkerState.Off)

@@ -27,7 +27,7 @@ const FREE = 0
 const RELEASE_LIMIT_MS = 3_000
 
 test("the page returns a lock won after condemnation before reusing the number", async () => {
-  const { page, files, core } = pageStore()
+  const { page, core } = pageStore()
   const retiring = new LockKeeper(page, GONE)
   const { promise: gone, resolve } = Promise.withResolvers<void>()
   const release = core && spyOn(core.needed, "releaseFor")
@@ -38,7 +38,7 @@ test("the page returns a lock won after condemnation before reusing the number",
       resolve()
     },
   } as unknown as Worker
-  const result = await new Undertaker(page, files).condemn({ worker, number: GONE, gone })
+  const result = await new Undertaker(page).condemn({ worker, number: GONE, gone })
   expect(result.held).toBe(false)
   expect(result.undone).toBe(0)
   if (release) expect(release).toHaveBeenCalledWith(GONE)
@@ -48,7 +48,7 @@ test("the page returns a lock won after condemnation before reusing the number",
 })
 
 test("the page returns every lock the retired Worker wins before it exits", async () => {
-  const { page, files, words } = pageStore()
+  const { page, words } = pageStore()
   const retiring = new LockKeeper(page, GONE)
   const { promise: gone, resolve } = Promise.withResolvers<void>()
   let won = false
@@ -57,7 +57,7 @@ test("the page returns every lock the retired Worker wins before it exits", asyn
       won = retiring.winOnceMore()
     },
   } as unknown as Worker
-  const ending = new Undertaker(page, files).condemn({ worker, number: GONE, gone })
+  const ending = new Undertaker(page).condemn({ worker, number: GONE, gone })
   const released = () =>
     untilObserved(
       async () => won && Atomics.load(words, Head.LOCK) === FREE,

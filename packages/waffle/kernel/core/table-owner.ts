@@ -1,9 +1,10 @@
 /** One participant in the shared tables. A lock belongs to a particular life of its Worker number. */
+import { KernelError } from "../page/own/kernel-error.ts"
 import { BrokenTables } from "./broken-tables.ts"
 import type { HostCalls } from "./host-calls.ts"
 import { BrokenWord } from "./shared-numbers.ts"
-import { type Doing, G, MAX_WORKERS, W, WORKER_BASE } from "../tables/layout.ts"
-import type { UnderLock } from "../tables/lock.ts"
+import { type Doing, Errno, G, MAX_WORKERS, W, WORKER_BASE } from "../tables/layout.ts"
+import { LockTaken, type UnderLock } from "../tables/lock.ts"
 import type { KernelLayout } from "../tables/memory.ts"
 import { type BellOf, Condemned } from "../tables/process.ts"
 import { Tables } from "../tables/readers.ts"
@@ -115,5 +116,43 @@ export class TableOwner extends Tables {
     if (this.core?.demandWorker()) return
     Atomics.add(this.words, G.Demand, 1)
     Atomics.notify(this.words, G.Demand)
+  }
+
+  /** A call through the page must not take back the lock from an update still in progress. */
+  private recoveryCore(): HostCalls {
+    const core = this.core
+    if (core) return core
+    if (this.mutex.held()) throw new LockTaken("a page update is in progress")
+    throw new KernelError(Errno.NOMEM, "no core to recover a Worker")
+  }
+
+  condemn(worker: number): void {
+    if (!this.recoveryCore().condemn(worker)) throw new KernelError(Errno.IO, "cannot stop a Worker")
+  }
+
+  /** Once death is certain, the old lock must be taken over before anyone waits for it. */
+  async recover(worker: number, isPointless?: () => boolean): Promise<{heldLock: boolean; undone: number}> {
+    const taken = await this.whenFree(() => {
+      const core = this.recoveryCore()
+      return {core, undone: core.takeOver(worker)}
+    }, Infinity, isPointless)
+    if (!taken) return {heldLock: false, undone: 0}
+    const {core, undone} = taken
+    await this.whenFree(() => core.bury(worker), Infinity, isPointless)
+    // Finish freeing files before the next Worker gets this number.
+    while (await this.whenFree(() => core.reapStep(), Infinity, isPointless)) {}
+    return {heldLock: undone !== undefined, undone: undone ?? 0}
+  }
+
+  async revive(worker: number, isPointless?: () => boolean): Promise<void> {
+    await this.whenFree(() => {
+      if (!this.recoveryCore().revive(worker)) throw new KernelError(Errno.IO, "cannot reuse a Worker number")
+    }, Infinity, isPointless)
+  }
+
+  async endDiskWaits(isPointless?: () => boolean): Promise<void> {
+    await this.whenFree(() => {
+      if (!this.recoveryCore().endDiskWaits()) throw new KernelError(Errno.IO, "cannot wake disk waiters")
+    }, Infinity, isPointless)
   }
 }

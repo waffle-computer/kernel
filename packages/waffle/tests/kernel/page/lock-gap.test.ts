@@ -34,7 +34,7 @@ function scene() {
   const { page, files, words } = pageStore()
   // Give the page its process before the Worker starts. Otherwise it can reuse the very slot we check after burial.
   if (files.inRust) expect(files.inRust.isThere("/")).toBe(0)
-  const undertaker = new Undertaker(page, files)
+  const undertaker = new Undertaker(page)
   const dead = workerOn(page.memory, page.at, DEAD, [])
   dead.kernel.begin()
   const task = newTask(dead, ROOT)
