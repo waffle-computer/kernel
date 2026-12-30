@@ -39,7 +39,7 @@ type Call = (world: World, caller: Task, fd: number) => unknown
 const CALLS: Readonly<Record<string, Call>> = {
   "closes a file": ({ by }, caller, fd) => by.close(caller, fd),
   ends: ({ kernel }, { slot }) => endProcess(kernel, slot, 0),
-  "starts another program": ({ kernel }, { slot }) => kernel.prepareExec(slot),
+  "starts another program": ({ programs }, { slot }) => programs.prepareExec(slot),
   "opens a file": (world, caller) => openFile(world, caller, "a/file"),
   "makes a file": (world, caller) => openFile(world, caller, "new", Open.CREAT),
   "goes to another directory of the folder": ({ by }, caller) => by.chdir(caller, `${FOLDER}/a/b`),

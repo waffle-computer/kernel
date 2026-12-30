@@ -83,7 +83,7 @@ function whenWaiting({ hosts }: Scene, work: () => void): void {
       const before = Atomics.load(words, counter)
       const answer = starve(exhausted)
       expect(answer).toBe(before + 1)
-      expect(Atomics.load(words, counter)).toBe(answer)
+      expect(Atomics.load(words, counter)).toBe(before + 1)
       work()
       return answer
     }

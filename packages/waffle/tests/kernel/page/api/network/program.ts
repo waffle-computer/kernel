@@ -30,7 +30,7 @@ export class Program {
   }
   /** As if it called `exec`. */
   exec(): void {
-    this.beside.world.kernel.prepareExec(this.task.slot)
+    this.beside.world.programs.prepareExec(this.task.slot)
   }
   /** A stream that is connected to the socket with this path, or an errno below zero. It never waits. */
   connect(path: string): Stream | number {
