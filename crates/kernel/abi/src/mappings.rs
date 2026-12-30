@@ -32,7 +32,7 @@ crate::numbered! { PartState
 crate::numbered! { Turn
     In = 1,
     Out = 2,
-    Since = 3,
+    Renew = 3,
     Start = 4,
     Torn = 5,
 }
@@ -55,12 +55,12 @@ crate::numbered! { Pages
 }
 
 pub mod protection {
-    pub const READ: u32 = 1;
-    pub const WRITE: u32 = 2;
+    pub const PROT_READ: u32 = 1;
+    pub const PROT_WRITE: u32 = 2;
 }
 pub mod flags {
     pub const FILLED: u32 = 1;
-    pub const WRITE: u32 = 2;
+    pub const WRITABLE: u32 = 2;
     pub const MAY_WRITE: u32 = 4;
     /// Marks the end of one contiguous allocation in the memory list.
     pub const LAST: u32 = 8;

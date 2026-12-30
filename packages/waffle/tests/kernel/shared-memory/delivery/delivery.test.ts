@@ -1,7 +1,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { PartState } from "../../../../kernel/shared-memory/calls.ts"
 import type { FromPage } from "../../../../kernel/shared-memory/delivery/mail.ts"
-import { DISK_OWNER, Errno, LANES } from "../../core.ts"
+import { DISK_OWNER, Errno, LANES } from "../../../../kernel/tables/layout.ts"
 import { Core } from "../../core/builds.ts"
 import { PAGE } from "../../core/mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"

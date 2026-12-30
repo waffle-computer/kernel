@@ -49,6 +49,8 @@ export function threadOf(guest: Guest, space: Workspace, loops: Exchange) {
   const { memory } = guest
   const { notes, room, start, size } = workspace(space)
   const turn = "program" in space ? space.program.note_turn : undefined
+  // Kept here, because the program can write its own word.
+  let entered = 0
   if (!fits(start, size, guest.bytes.length, VECTOR))
     throw new RangeError("Invalid exchange workspace")
 
@@ -75,8 +77,12 @@ export function threadOf(guest: Guest, space: Workspace, loops: Exchange) {
 
   /** On entry and again on return, after the kernel has put this thread back in. */
   function setTurn(current: number): void {
+    entered = current
     if (turn) turn.value = current
   }
+
+  /** The last turn that anybody can note while this thread is in. A sibling can be one turn ahead of it. */
+  const newest = (): number => (entered + 1) >>> 0
 
   function note(address: number, bytes: number): void {
     if (!turn || bytes === 0) return
@@ -90,13 +96,15 @@ export function threadOf(guest: Guest, space: Workspace, loops: Exchange) {
     const pieces = piecesOf(mapping)
     const { copy, twin, brought } = mapping
     if (twin === ABSENT) return false
+    const last = newest()
     for (let first = 0; first < pieces; first += StoreNotes.batch) {
       const offset = first * StoreNotes.piece
       const count = Math.min(pieces - first, StoreNotes.batch)
-      if (loops.pick(copy + offset, twin + offset, notes, room, count, brought, UNSEEN, NO_NEWS))
-        return true
+      const own = copy + offset
+      const other = twin + offset
+      if (loops.pick(own, other, notes, room, count, brought, last, UNSEEN, NO_NEWS)) return true
     }
     return false
   }
-  return { notes, room, piecesOf, setTurn, note, hasStores }
+  return { notes, room, piecesOf, setTurn, newest, note, hasStores }
 }

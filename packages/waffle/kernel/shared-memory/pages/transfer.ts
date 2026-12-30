@@ -1,5 +1,5 @@
 import { EAGAIN } from "../../../core/control/errno.ts"
-import { PAGE } from "../../core.ts"
+import { PAGE } from "../../tables/store.ts"
 import { Answer } from "../../core/shared-numbers.ts"
 import { Busy, type MappingCalls, Pages, PartState } from "../calls.ts"
 import { StoreNotes } from "../exchange/contract.ts"

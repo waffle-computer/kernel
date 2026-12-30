@@ -27,7 +27,7 @@ function machine(file: File, own = copy) {
   const data = new Uint8Array(memory.buffer)
   const turns = new Uint32Array(memory.buffer, notes, StoreNotes.bytes / 4)
   const list = new Uint32Array(memory.buffer, room, batch)
-  const state = { seen: empty, brought: turn, raised: false, marked: -1, forge: false, reads: 0 }
+  const state = { seen: empty, brought: turn, ahead: 1, raised: false, marked: -1, forge: false, reads: 0 }
   const home: ExchangeImports["home"] = {
     read(from, to, length) {
       if (from >>> 0 < file.length) state.reads++
@@ -66,6 +66,7 @@ function machine(file: File, own = copy) {
       room,
       file.count,
       state.brought,
+      state.brought + state.ahead,
       state.seen,
       file.brings === state.seen ? 0 : 1,
       alone,
@@ -111,9 +112,10 @@ function edges() {
     assert.equal(file.marks[i], 1n)
     assert.equal(data[twin + i * piece + 14], (i + 1) & 255)
   }
-  // Backwards half of the circular turn range is old. Near wrap, 0 is newer.
+  // Turns go round, so 0 is newer than the last ones before it.
   turns.fill(0xffff_fff0)
   state.brought = 0xffff_fffe
+  state.ahead = 2
   turns[own / piece + 8] = 0
   assert.equal(sync(0), 1)
   assert.equal(file.bytes[8 * piece + 16], 99)
@@ -126,6 +128,26 @@ function edges() {
   state.seen = signedEnd
   assert.equal(sync(0), 0)
   assert.equal(data[own + (batch + 2) * piece], 67)
+}
+
+/** Every place of a note in two groups, and the one in front of the first piece, against both ends of what counts. */
+function ends() {
+  const count = 8
+  const file = fileOf(count)
+  const { data, turns, own, twin, loops } = machine(file)
+  const first = own / piece
+  data[own] = 1
+  for (const brought of [0, turn, 2 ** 31 - 2, 2 ** 31, 2 ** 32 - 2, 2 ** 32 - 1])
+    for (const span of [0, 1, 2, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 3]) {
+      const newest = (brought + span) >>> 0
+      const picked = () => loops.pick(own, twin, notes, room, count, brought, newest, empty, 0)
+      for (let at = first - 1; at < first + count; at++)
+        for (const [after, expected] of [[-1, 0], [0, 1], [span, 1], [span + 1, 0]] as const) {
+          turns.fill(brought - 1, first - 1, first + count)
+          turns[at] = brought + after
+          assert.equal(picked(), expected, `${at - first}: ${after} after ${brought}, up to ${span}`)
+        }
+    }
 }
 
 function selection() {
@@ -143,11 +165,11 @@ function selection() {
   assert.equal(data[own], 42)
   assert.equal(data[own + piece], 7)
   assert.equal(data[twin + piece], 0)
-  assert.equal(loops.pick(own, twin, 0, room, 4, turn, 0n, 0), 4)
-  assert.equal(loops.pick(own, 0, notes, room, 4, turn, 0n, 0), 0)
+  assert.equal(loops.pick(own, twin, 0, room, 4, turn, turn, 0n, 0), 4)
+  assert.equal(loops.pick(own, 0, notes, room, 4, turn, turn, 0n, 0), 0)
   for (const count of [0, 1, batch + 4]) {
     assert.throws(
-      () => loops.pick(own, twin, notes, room, count, turn, 0n, 0),
+      () => loops.pick(own, twin, notes, room, count, turn, turn, 0n, 0),
       WebAssembly.RuntimeError,
     )
   }
@@ -201,6 +223,7 @@ function collision() {
 readOnlyAtomic()
 kernelWrites()
 edges()
+ends()
 selection()
 forgedList()
 collision()
@@ -230,6 +253,8 @@ const locations = starts.flatMap((at) => [at, at + 1]).concat(counter)
 const reference = new Uint8Array(world.length)
 type Actor = (typeof actors)[number]
 function publish(actor: Actor, threaded: boolean) {
+  // With siblings Brought is one turn behind the thread's own, and another one can be one turn ahead of it.
+  actor.state.ahead = threaded ? 2 : 1
   actor.sync(threaded ? 0 : 1)
   actor.state.brought++
 }

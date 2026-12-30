@@ -5,7 +5,8 @@ import {
   type WorkerBuffers,
 } from "../../../../kernel/shared-memory/delivery/worker.ts"
 import { Busy, MappingCalls } from "../../../../kernel/shared-memory/calls.ts"
-import { type CoreModules, Kernel, type KernelLayout, wordsOf } from "../../core.ts"
+import { type CoreModules, Kernel, wordsOf } from "../../core.ts"
+import { type KernelLayout } from "../../../../kernel/tables/memory.ts"
 import { CheckedCore } from "../../core/checked.ts"
 
 export interface Start {

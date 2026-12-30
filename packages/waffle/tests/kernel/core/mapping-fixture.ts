@@ -12,17 +12,11 @@ import {
   MemoryObjectKind,
   MemoryPart,
 } from "../../../kernel/core/regions.ts"
-import {
-  Durable,
-  Errno,
-  FOLLOW,
-  formatFiles,
-  kernelLayout,
-  M,
-  MEMORY_BASE,
-  PAGE_OWNER,
-  RustCore,
-} from "../core.ts"
+import { formatFiles, RustCore } from "../core.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { Errno, M, MEMORY_BASE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
 import { giveMemory } from "../given-memory.ts"
 import { programTask } from "../processes.ts"
 import { AT_CWD, FURNITURE, newWorker, tablesFor, WORKER, type World } from "../world.ts"

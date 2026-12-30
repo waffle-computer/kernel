@@ -12,7 +12,9 @@ import {
   MemoryPart,
 } from "../../../kernel/core/regions.ts"
 import { OTHER } from "../workers.ts"
-import { Errno, G, InodeField, Job, M, ModeFlag, P, WaitResult } from "../core.ts"
+import { Errno, G, Job, M, P } from "../../../kernel/tables/layout.ts"
+import { WaitResult } from "../../../kernel/tables/process.ts"
+import { InodeField, ModeFlag } from "../../../kernel/tables/store.ts"
 import { giveMemory } from "../given-memory.ts"
 import { endProcess, forkProcess } from "../processes.ts"
 import { FURNITURE } from "../world.ts"

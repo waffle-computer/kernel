@@ -1,4 +1,5 @@
-import { DISK_OWNER, LANES, type PageInRust } from "../../core.ts"
+import { type PageInRust } from "../../core.ts"
+import { DISK_OWNER, LANES } from "../../tables/layout.ts"
 import type { System } from "../../page/system.ts"
 import type { FromDisk, ToDisk } from "./disk.ts"
 import type { FromPage, Recipient } from "./mail.ts"

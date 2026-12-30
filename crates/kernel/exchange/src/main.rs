@@ -69,7 +69,7 @@ fn module() -> Vec<u8> {
     let mut functions = FunctionSection::new();
     let mut code = CodeSection::new();
     let mut exports = ExportSection::new();
-    let scan = [I32, I32, I32, I32, I32, I32, I64, I32];
+    let scan = [I32, I32, I32, I32, I32, I32, I32, I64, I32];
     let mut part = scan.to_vec();
     part.push(I32);
     let word = &[I32, I64, I64][..];

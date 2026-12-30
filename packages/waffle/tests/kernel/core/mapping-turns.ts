@@ -4,45 +4,22 @@ import { ENOTSUP } from "../../../kernel/abi/wire.ts"
 import { MAX_MEMORY_MAPS, MemoryMap as MapRow, MemoryPart } from "../../../kernel/core/regions.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
-import { Errno, Head, M, P, PAGE_OWNER } from "../core.ts"
+import { Errno, M, P, PAGE_OWNER, HOME } from "../../../kernel/tables/layout.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { buildOf, Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { recoveryCases } from "./mapping-recovery.ts"
-import {
-  actor,
-  BIG,
-  busy,
-  Busy,
-  copy,
-  COPY,
-  FILE,
-  fixture,
-  Flags,
-  HOME,
-  INITIAL,
-  known,
-  LAST_PAGE,
-  mapBase,
-  OTHER,
-  OWNER,
-  PAGE,
-  part,
-  PART,
-  RECIPIENTS,
-  rights,
-  startSibling,
-  State,
-  Turn,
-} from "./mapping-table.ts"
+import { actor, BIG, busy, Busy, copy, COPY, FILE, fixture, Flags, INITIAL, known, LAST_PAGE, mapBase, OWNER, PAGE, part, RECIPIENTS, rights, startSibling, State, Turn } from "./mapping-table.ts"
+import { PART } from "./refusal-cases.ts"
+import { OTHER } from "../workers.ts"
 import { FIRST, SECOND } from "./memory-groups/workers.ts"
-import { watch } from "./version.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
 if (core === Core.TYPESCRIPT) throw new Error("mapping turns require a Rust core")
 const code = await WebAssembly.compile(await buildOf(core, coreFile)(CORE_FILE))
 
 function overlap(): void {
-  const { workers, words, memory, base, calls, caller, turn } = fixture(code)
+  const { workers, words, memory, base, calls, caller, turn, renew } = fixture(code)
   const sibling = startSibling(workers, memory)
   const notes = 0x80010000
   equal(turn(Turn.Start, notes), INITIAL)
@@ -50,37 +27,37 @@ function overlap(): void {
   equal(turn(Turn.In), INITIAL)
   equal(sibling.turn(Turn.In), INITIAL)
   equal(words[base + M.In], 2)
-  equal(turn(Turn.Out, INITIAL), INITIAL)
-  equal(turn(Turn.Since), INITIAL)
-  equal(words[base + M.Turn], INITIAL + 1)
-  equal(turn(Turn.In), INITIAL + 1)
-  equal(words[base + M.InNext], 1)
-  equal(turn(Turn.Since), INITIAL)
-  equal(sibling.turn(Turn.Out, INITIAL), INITIAL + 1)
-  equal(turn(Turn.Since), INITIAL + 1)
-  equal(words[base + M.Turn], INITIAL + 2)
-  equal(calls.mapping_turn(caller, Turn.Out, INITIAL - 1), -Errno.INVAL)
-  equal(words[base + M.InNext], 1)
-  equal(turn(Turn.Out, INITIAL + 1), INITIAL + 2)
-  equal(words[base + M.InNext], 0)
-  equal(turn(Turn.Since), INITIAL + 3)
-  equal(calls.mapping_turn(caller, Turn.Out, INITIAL + 3), -Errno.INVAL)
+  // The sibling is still in the first one, so nobody is told more than that.
+  same(renew(), [INITIAL + 1, INITIAL])
+  same([words[base + M.In], words[base + M.InNext], words[base + M.Turn]], [1, 1, INITIAL + 1])
+  same(renew(), [INITIAL + 1, INITIAL])
+  same([words[base + M.In], words[base + M.InNext], words[base + M.Turn]], [1, 1, INITIAL + 1])
+  equal(sibling.turn(Turn.Out), INITIAL + 1)
+  same(renew(), [INITIAL + 2, INITIAL + 2])
+  same([words[base + M.In], words[base + M.InNext], words[base + M.Turn]], [1, 0, INITIAL + 2])
+  equal(turn(Turn.Out), INITIAL + 2)
+  equal(words[base + M.In], 0)
+  equal(calls.mapping_turn(caller, Turn.Out, 0), -Errno.INVAL)
+  // The row says that it is out, so there is nothing to take back.
+  same(renew(), [INITIAL + 3, INITIAL + 3])
+  same([words[base + M.In], words[base + M.InNext]], [0, 1])
   equal(calls.mapping_turn(caller, 99, 0), -Errno.INVAL)
 }
 
 function wraps(): void {
-  const { words, base, turn, calls, caller } = fixture(code)
+  const { workers, memory, words, base, turn, renew, calls, caller } = fixture(code)
+  const sibling = startSibling(workers, memory)
   const last = 0xffffffff
   words[base + M.Turn] = last
   equal(turn(Turn.In), last)
-  equal(turn(Turn.Since), last)
+  equal(sibling.turn(Turn.In), last)
+  same(renew(), [0, last])
   equal(words[base + M.Turn], 0)
-  equal(turn(Turn.Out, last), 0)
-  equal(turn(Turn.Start), 0)
-  equal(turn(Turn.In), 0)
-  equal(turn(Turn.Since), 0)
-  equal(turn(Turn.Out, 0), 1)
-  equal(turn(Turn.Since), 2)
+  same(sibling.renew(), [1, 0])
+  equal(turn(Turn.Out), 1)
+  equal(turn(Turn.Start), 1)
+  equal(turn(Turn.In), 1)
+  same(renew(), [2, 1])
   equal(calls.mapping_find(caller, LAST_PAGE, 4), COPY)
 }
 
@@ -175,7 +152,7 @@ function contention(): void {
 }
 
 function exchange(): void {
-  const { words, longs, base, workers, calls, caller, turn } = fixture(code)
+  const { words, longs, base, workers, calls, caller, renew } = fixture(code)
   const seen = (copy + MapRow.Seen) / 2
   const brings = (part + MemoryPart.Brings) / 2
   const brought = copy + MapRow.Brought
@@ -189,9 +166,7 @@ function exchange(): void {
   equal(longs[seen], BIG - 1n)
   equal(words[brought], INITIAL - 1)
   words[copy + MapRow.Flags] = rights | Flags.Changing
-  const since = turn(Turn.Since)
-  equal(publish(BIG, since + 1, true), -Errno.INVAL)
-  equal(longs[seen], BIG - 1n)
+  const [, since] = renew()
   equal(publish(BIG, since, true), 0)
   equal(longs[seen], BIG)
   equal(words[brought], since)
@@ -202,34 +177,13 @@ function exchange(): void {
   // A sibling that has since left could still have overwritten a newer note.
   workers.put(HOME, P.LastThread, 2)
   words[base + M.Turn] = -1
-  equal(publish(BIG + 1n, turn(Turn.Since), true), 0)
+  equal(publish(BIG + 1n, renew()[1], true), 0)
   equal(words[brought], -1)
   equal(calls.mapping_busy(caller, PART, Busy.Release), 0)
 }
 
-/** Force a turn change between the increment and the confirming load.
- * The retry must not leave the thread in both turns. */
-function entering(): void {
-  const pause: { action?: () => void } = {}
-  watch.stores = () => () => pause.action?.()
-  try {
-    const { base, words, calls, caller, turn } = fixture(code)
-    pause.action = () => {
-      if (words[base + M.In] !== 1) return
-      delete pause.action
-      Atomics.add(words, base + M.Turn, 1)
-    }
-    equal(calls.mapping_turn(caller, Turn.In, 0), Answer.BUSY)
-    equal(words[base + M.In], 0)
-    equal(turn(Turn.In), INITIAL + 1)
-    equal(words[base + M.InNext], 1)
-  } finally {
-    delete watch.stores
-  }
-}
-
-/** A stop between Brought and Seen must not expose half a new cursor. */
-function undoPublication(): number {
+/** A stop between Brought and Seen must not expose half a new cursor. An exchange that waited takes Brought back. */
+function undoPublication(before: number): number {
   const { workers, words, longs, calls, caller } = fixture(code)
   equal(calls.mapping_busy(caller, PART, Busy.Take), 0)
   const seen = (copy + MapRow.Seen) / 2
@@ -238,14 +192,14 @@ function undoPublication(): number {
   let cuts = 0
   let half = false
   for (; cuts < 500; cuts++) {
-    words[brought] = INITIAL - 1
+    words[brought] = before
     longs[seen] = BIG - 1n
     const stopped = workers.stopAt(cuts, publish)
     if (!stopped) break
     half ||= words[brought] === INITIAL && longs[seen] === BIG - 1n
     workers.repair(FIRST)
     const committed = longs[seen] === BIG
-    equal(words[brought], committed ? INITIAL : INITIAL - 1)
+    equal(words[brought], committed ? INITIAL : before)
     equal(longs[seen], committed ? BIG : BIG - 1n)
   }
   ok(half && cuts < 500)
@@ -255,10 +209,9 @@ function undoPublication(): number {
 }
 
 const cases = [overlap, wraps, copies, contention, exchange]
-if (core === Core.CHECKED) cases.push(entering)
 for (const check of cases) check()
 const recovered = await recoveryCases(code, core === Core.CHECKED)
-const cuts = core === Core.CHECKED ? undoPublication() : 0
+const cuts = core === Core.CHECKED ? undoPublication(INITIAL - 1) + undoPublication(INITIAL + 1) : 0
 console.log(
   `ok: ${cases.length} turn and Busy cases, ${recovered} recovery cases, ${cuts} cut points`,
 )

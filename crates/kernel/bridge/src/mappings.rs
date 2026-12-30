@@ -1,14 +1,18 @@
 //! Only the bridge sees guest pointers. Capture every answer from the
 //! worker's stage before another suspended caller can borrow it.
 use crate::program::{Span, take_long};
+use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, finish, turns};
+use crate::waits::{Handled, Tries};
 use crate::{errno_of, once_free};
 use abi::layout::Errno;
+use abi::layout::kernel::NONE;
 use abi::mappings::{self, Operation, Work, result};
-use abi::{Answer, Failure, Numbered};
+use abi::{Answer, Failure, Numbered, Reply};
 
 const _: mappings::Begin = mapping_begin;
 const _: mappings::Finish = mapping_finish;
+const _: mappings::MappingWait = mapping_wait;
 const _: mappings::MappingWork = mapping_work;
 
 // SAFETY: the core exports these signatures. All arguments are numbers.
@@ -35,6 +39,7 @@ unsafe extern "C" {
         prot: u32,
         commit: bool,
     ) -> Answer;
+    safe fn mapping_wait(caller: u32, how: u32) -> Reply;
 }
 
 // SAFETY: the host takes only kernel references and counts. It verifies
@@ -42,6 +47,57 @@ unsafe extern "C" {
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
     safe fn mapping_work(caller: u32, work: Work, first: u32, bytes: u32, prot: u32) -> i32;
+}
+
+/// What the kernel has said about a request, in registers. Its stage is anybody's once this call waits.
+struct Admission {
+    first: u32,
+    previous: u32,
+    bytes: u32,
+    bias: u32,
+    base: u32,
+    shadow: u32,
+    released: u32,
+}
+
+impl Admission {
+    #[inline(always)]
+    fn take(first: u32) -> Admission {
+        Admission {
+            first,
+            previous: take_long(result::PREVIOUS) as u32,
+            bytes: take_long(result::BYTES) as u32,
+            bias: take_long(result::BIAS) as u32,
+            base: take_long(result::BASE) as u32,
+            shadow: take_long(result::SHADOW) as u32,
+            released: take_long(result::RELEASED) as u32,
+        }
+    }
+
+    /// Contents that are elsewhere come into the store first, as for a call with a path. Until then the kernel has changed nothing, so
+    /// each try is a new request: it looks its descriptor up again and checks what is open there by then. No path is walked, so there
+    /// is no start to keep.
+    ///
+    /// A lost member of the program's group may still store into the memory. A first mapping that only `asks` for its size waits here
+    /// until nobody can. It has nothing in hand meanwhile. An attach has a place from an older answer, so the guest hears `EAGAIN` and
+    /// asks for the size again.
+    #[inline(always)]
+    fn of(asks: bool, begin: impl Fn() -> Answer) -> Result<Admission, Failure> {
+        loop {
+            let admission = Starts::at(NONE)
+                .find(|_, _| begin().result().map(Admission::take))
+                .unwrap_or(Err(Errno::EIO.into()));
+            let is_closed = admission
+                .as_ref()
+                .is_err_and(|error| error.is(Errno::EAGAIN));
+            if !asks || !is_closed {
+                return admission;
+            }
+            Tries::new(Handled::Restarts)
+                .until_over(|how| mapping_wait(caller(), how))
+                .unwrap_or(Err(Errno::EIO.into()))?;
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -120,7 +176,8 @@ pub extern "C" fn mmap_shared(
         if twin != 0 {
             Span::of(twin, capacity).ok_or(Errno::EFAULT)?;
         }
-        let first = once_free(|| {
+        let asks = operation == Operation::Map && capacity == 0;
+        let admission = Admission::of(asks, || {
             mapping_begin(
                 caller(),
                 op,
@@ -134,27 +191,21 @@ pub extern "C" fn mmap_shared(
                 twin,
                 capacity,
             )
-        })
-        .ok_or(Errno::EIO)??;
-        let bytes = take_long(result::BYTES) as u32;
-        let bias = take_long(result::BIAS) as u32;
-        let base = take_long(result::BASE) as u32;
-        let shadow = take_long(result::SHADOW) as u32;
-        let mut released = take_long(result::RELEASED) as u32;
-        if first != 0 {
-            let previous = take_long(result::PREVIOUS) as u32;
+        })?;
+        let mut released = admission.released;
+        if admission.first != 0 {
             released = Change {
                 op: operation,
-                first,
-                previous,
+                first: admission.first,
+                previous: admission.previous,
                 prot,
             }
-            .run(bytes)?;
+            .run(admission.bytes)?;
         }
-        output.put_word::<0>(bytes);
-        output.put_word::<4>(bias);
-        output.put_word::<8>(base);
-        output.put_word::<12>(shadow);
+        output.put_word::<0>(admission.bytes);
+        output.put_word::<4>(admission.bias);
+        output.put_word::<8>(admission.base);
+        output.put_word::<12>(admission.shadow);
         output.put_word::<16>(released);
         Ok(())
     })();

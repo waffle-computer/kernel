@@ -5,7 +5,7 @@ use crate::calls::{Caller, begin};
 use crate::signals;
 use abi::layout::{Errno, ProcessState};
 use abi::mappings::MappingSplit;
-use abi::mappings::flags::{CHANGING, FILLED, LAST, MAY_WRITE, WRITE};
+use abi::mappings::flags::{CHANGING, FILLED, LAST, MAY_WRITE, WRITABLE};
 use abi::{Answer, Refusal};
 use ground::free::{Fresh, Table};
 use ground::ids::{MemoryId, MemoryMapId, Slot};
@@ -103,7 +103,7 @@ fn copy(locked: Locked, source: MemoryMapId, new: Fresh<MemoryMapId>, brought: u
     let part = part_of(source);
     let head = part.part().maps();
     let old = source.row();
-    let flags = old.flags().load() & (WRITE | MAY_WRITE | LAST);
+    let flags = old.flags().load() & (WRITABLE | MAY_WRITE | LAST);
     locked.fill(new.field(MemoryMap::memory), None);
     locked.fill_from(new.field(MemoryMap::address), old.address());
     locked.fill_from(new.field(MemoryMap::twin), old.twin());
@@ -116,7 +116,7 @@ fn copy(locked: Locked, source: MemoryMapId, new: Fresh<MemoryMapId>, brought: u
     let row = new.id().row();
     locked.set(row.part(), Some(part));
     locked.set(head, Some(new.id()));
-    if flags & (WRITE | MAY_WRITE) != 0 {
+    if flags & (WRITABLE | MAY_WRITE) != 0 {
         let Some(file) = part.part().of_file().get() else {
             ground::trap();
         };

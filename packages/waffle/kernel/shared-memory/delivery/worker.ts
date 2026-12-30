@@ -1,4 +1,5 @@
-import { Answer, DISK_OWNER, Errno, type RustCore } from "../../core.ts"
+import { Answer, type RustCore } from "../../core.ts"
+import { DISK_OWNER, Errno } from "../../tables/layout.ts"
 import { BufferAction, MappingCalls, PartState } from "../calls.ts"
 import { type FromPage, RECHECK_MS, type ToPage } from "./mail.ts"
 

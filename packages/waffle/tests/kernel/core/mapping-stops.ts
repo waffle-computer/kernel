@@ -8,7 +8,7 @@ import {
   MemoryObjectKind,
 } from "../../../kernel/core/regions.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
-import { Head } from "../core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { Flags } from "./mapping-table.ts"
 import { CheckedCore } from "./checked.ts"
 import { Guest, mapAt, Operation, PAGE, partAt, PROT } from "./mapping-fixture.ts"

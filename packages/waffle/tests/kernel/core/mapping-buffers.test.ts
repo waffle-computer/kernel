@@ -4,7 +4,7 @@ import "../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { EAGAIN, EBUSY, EINVAL, EIO, ENOSPC, EPERM } from "../../../core/control/errno.ts"
-import { Durable, WRITE_PAGES } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Durable, WRITE_PAGES, Head, InodeField } from "../../../kernel/tables/store.ts"
 import {
   MAX_MEMORY_OBJECTS,
   MEMORY_OBJECT_BASE,
@@ -13,7 +13,8 @@ import {
   MemoryPart,
 } from "../../../kernel/core/regions.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { DISK_OWNER, Head, InodeField, P, PAGE_OWNER, RustCore } from "../core.ts"
+import { RustCore } from "../core.ts"
+import { DISK_OWNER, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
 import { newWorker, type World, WORKER } from "../world.ts"
 import { Core } from "./builds.ts"

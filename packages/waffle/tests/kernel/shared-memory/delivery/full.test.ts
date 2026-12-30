@@ -1,7 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { Busy, MappingCalls, Pages, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { WorkerBuffers } from "../../../../kernel/shared-memory/delivery/worker.ts"
-import { Errno, LANES } from "../../core.ts"
+import { Errno, LANES } from "../../../../kernel/tables/layout.ts"
 import { Core } from "../../core/builds.ts"
 import { PAGE } from "../../core/mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"

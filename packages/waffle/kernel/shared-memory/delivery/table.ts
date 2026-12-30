@@ -1,4 +1,6 @@
-import { Answer, Errno, LockTaken, type RustCore } from "../../core.ts"
+import { Answer, type RustCore } from "../../core.ts"
+import { Errno } from "../../tables/layout.ts"
+import { LockTaken } from "../../tables/lock.ts"
 import { type BufferAction, MappingCalls } from "../calls.ts"
 import { RECHECK_MS } from "./mail.ts"
 

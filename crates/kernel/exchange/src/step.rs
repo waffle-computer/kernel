@@ -6,16 +6,16 @@ use super::{
 };
 use wasm_encoder::{BlockType::Empty, Function, InstructionSink, ValType::I32};
 
-const ALONE: u32 = 8;
-const FIRST: u32 = 9;
-const LENGTH: u32 = 10;
-const FOUND: u32 = 11;
-const LOCAL: u32 = 12;
-const PIECE_NO: u32 = 13;
-const FROM: u32 = 14;
-const SIZE: u32 = 15;
-const RANGE: u32 = 16;
-const RAISED: u32 = 17;
+const ALONE: u32 = 9;
+const FIRST: u32 = 10;
+const LENGTH: u32 = 11;
+const FOUND: u32 = 12;
+const LOCAL: u32 = 13;
+const PIECE_NO: u32 = 14;
+const FROM: u32 = 15;
+const EXTENT: u32 = 16;
+const RANGE: u32 = 17;
+const RAISED: u32 = 18;
 
 pub fn part() -> Function {
     let mut f = Function::new([(9, I32)]);
@@ -80,7 +80,7 @@ pub fn part() -> Function {
         .i32_const(PIECE_SHIFT)
         .i32_shl()
         .local_set(FROM);
-    c.i32_const(PIECE).local_set(SIZE);
+    c.i32_const(PIECE).local_set(EXTENT);
     c.local_get(TWIN).if_(Empty);
     writable(c);
     c.else_()
@@ -88,7 +88,7 @@ pub fn part() -> Function {
         .local_get(OWN)
         .local_get(FROM)
         .i32_add()
-        .local_get(SIZE)
+        .local_get(EXTENT)
         .call(READ_HOME)
         .end();
     c.local_get(FOUND).br_if(0).end().end();
@@ -118,7 +118,7 @@ fn scan(c: &mut InstructionSink<'_>) {
         .i32_const(0)
         .local_get(TWIN)
         .select();
-    for local in [NOTES, ROOM, LENGTH, BROUGHT, SEEN, NEWS] {
+    for local in [NOTES, ROOM, LENGTH, BROUGHT, NEWEST, SEEN, NEWS] {
         c.local_get(local);
     }
     c.call(PICK).local_set(FOUND);
@@ -145,7 +145,7 @@ fn writable(c: &mut InstructionSink<'_>) {
         .i32_const(0xffff)
         .i32_and()
         .i32_sub()
-        .local_set(SIZE);
+        .local_set(EXTENT);
     c.local_get(FROM)
         .local_get(RANGE)
         .i32_const(0xffff)
@@ -153,13 +153,13 @@ fn writable(c: &mut InstructionSink<'_>) {
         .i32_add()
         .local_set(FROM)
         .end();
-    c.local_get(SIZE).if_(Empty);
+    c.local_get(EXTENT).if_(Empty);
     transfer(c, READ_HOME);
     pair(c);
     c.local_get(ROOM)
         .i32_const(STAGE)
         .i32_add()
-        .local_get(SIZE)
+        .local_get(EXTENT)
         .local_get(ALONE)
         .call(MERGE)
         .if_(Empty);
@@ -186,6 +186,6 @@ fn transfer(c: &mut InstructionSink<'_>, function: u32) {
         .local_get(ROOM)
         .i32_const(STAGE)
         .i32_add()
-        .local_get(SIZE)
+        .local_get(EXTENT)
         .call(function);
 }

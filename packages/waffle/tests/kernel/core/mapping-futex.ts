@@ -13,7 +13,9 @@ import {
   MemoryObjectKind as Kind,
   MemoryPart as Part,
 } from "../../../kernel/core/regions.ts"
-import { Errno, Futex, G, Head, M, P, WaitResult, WORD_BYTES } from "../core.ts"
+import { Errno, Futex, G, M, P, WORD_BYTES } from "../../../kernel/tables/layout.ts"
+import { WaitResult } from "../../../kernel/tables/process.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { buildOf, Core, coreNamed } from "./builds.ts"
 import { coreFile, withTheRest } from "./files.ts"
 import { Play } from "./memory-groups/play.ts"

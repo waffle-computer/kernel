@@ -12,7 +12,7 @@ import {
 } from "../../../kernel/core/regions.ts"
 import { SpawnHow } from "../../../kernel/core/shared-numbers.ts"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
-import { Errno, G, Job, M, MemoryState, NONE, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
+import { Errno, G, Job, M, MemoryState, NONE, P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { buildOf, Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { HOST, memoryWord } from "./memory-groups/table.ts"
@@ -490,7 +490,7 @@ inRust("loss of a group member keeps the surviving member's maps torn until fina
   const [page, owner] = workers.page
   expect(page.condemn(owner, SECOND, NOW)).toBe(0)
   expect(workers.of(child, P.State)).toBe(ProcState.Running)
-  expect(words[memory(M.Torn)]).toBe(0)
+  expect(words[memory(M.Torn)]).toBe(1)
   workers.repair(SECOND)
   expect(page.bury(owner, SECOND, NOW)).toBe(0)
   expect(workers.of(child, P.Memory)).toBe(0)

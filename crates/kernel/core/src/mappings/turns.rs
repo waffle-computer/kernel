@@ -2,12 +2,15 @@
 //! takes the returned turn and checks the published copies before any store.
 use super::{Maps, part_of, recovery};
 use crate::calls::{Caller, begin};
+use crate::memories::memory_of;
+use crate::memory_groups::group_of;
 use abi::layout::{Errno, MemoryObjectKind};
-use abi::mappings::{self, Busy, PIECE, PartState, Turn, flags};
+use abi::mappings::{self, Busy, InTurn, PIECE, PartState, Turn, flags};
 use abi::{Answer, Numbered, Refusal};
 use ground::free::Table;
 use ground::ids::{MemoryId, MemoryMapId, MemoryObjectId, Owner};
 use ground::lock::{self, Locked, Quiet};
+use ground::tables::processes::Process;
 use ground::word::{Named, Word};
 
 const _: mappings::MappingTurn = mapping_turn;
@@ -16,6 +19,9 @@ const _: mappings::Next = mapping_next;
 const _: mappings::MappingCopy = mapping_copy;
 const _: mappings::MappingBusy = mapping_busy;
 const _: mappings::Exchange = mapping_exchange;
+
+/// Each answer on the stage has 64 bits.
+const SLOT: u32 = size_of::<u64>() as u32;
 
 pub(crate) fn intact(_: Quiet, memory: MemoryId) -> Result<(), Refusal> {
     if memory.row().torn().load() {
@@ -38,56 +44,105 @@ fn inside(memory: MemoryId, turn: u32) -> &'static Word<u32> {
     memory.row().in_next()
 }
 
-/// Changes of program and retirement are serialized by the lock. The counts
-/// also order stores against a Worker that looks for company under Busy.
+/// What the thread says of itself while it is counted there.
+fn side(turn: u32) -> InTurn {
+    if turn.is_multiple_of(2) {
+        InTurn::Even
+    } else {
+        InTurn::Odd
+    }
+}
+
+/// Changes of program and retirement are serialized by the lock, and so is
+/// every change of a turn. The counts also order stores against a Worker that
+/// looks for company under Busy.
 #[inline(always)]
-fn enter(locked: Locked, memory: MemoryId) -> Result<u32, Refusal> {
-    let turn = memory.row().turn();
-    let now = turn.load();
+fn enter(locked: Locked, thread: &Process, memory: MemoryId) -> u32 {
+    let now = memory.row().turn().load();
     let count = inside(memory, now);
     let mut notes = locked.notes();
     notes.note(count);
-    notes.mark();
+    let own = notes.note(thread.in_turn());
+    let marked = notes.mark();
     count.without_lock().count(1);
-    if now != turn.load() {
-        // Undo takes the count back. Retry outside the lock.
-        return Err(Refusal::Busy);
-    }
-    Ok(now)
+    marked.put(own, side(now));
+    now
 }
 
-fn leave(locked: Locked, memory: MemoryId, entered: u32) -> Result<(), Refusal> {
-    let count = inside(memory, entered);
-    if memory.row().turn().load().wrapping_sub(entered) > 1 || count.load() == 0 {
+/// A second way in would count the thread twice, and a second way out says
+/// that the Worker has lost track of it.
+fn expect(thread: &Process, is_in: bool) -> Result<(), Refusal> {
+    if thread.in_turn().is(InTurn::Out) == is_in {
         return Err(Errno::EINVAL.into());
     }
-    let mut notes = locked.notes();
-    notes.note(count);
-    notes.mark();
-    count.without_lock().count(-1);
     Ok(())
 }
 
-/// Every store from before the answer is visible, even across turn zero.
-fn since(locked: Locked, memory: MemoryId) -> u32 {
-    let turn = memory.row().turn();
-    let before = turn.load();
-    if inside(memory, before.wrapping_sub(1)).load() == 0 {
-        let mut notes = locked.notes();
-        notes.note(turn);
-        notes.mark();
-        turn.without_lock().replace(before, before.wrapping_add(1));
-    }
-    settled(memory)
+/// The thread stores nothing more. What it says of itself and its count
+/// change together, so whoever goes on after a cut finds both or neither, and
+/// a second call finds it out. An older turn empties before the next one
+/// begins, so even or odd is enough to name the count.
+pub(crate) fn take_back(locked: Locked, thread: &Process) {
+    let (Some(memory), Some(side)) = (memory_of(thread).get(), thread.in_turn().get()) else {
+        return;
+    };
+    let count = match side {
+        InTurn::Out => return,
+        InTurn::Even => memory.row().in_turn(),
+        InTurn::Odd => memory.row().in_next(),
+    };
+    let mut notes = locked.notes();
+    notes.note(count);
+    let own = notes.note(thread.in_turn());
+    let marked = notes.mark();
+    count.without_lock().count(-1);
+    marked.put(own, InTurn::Out);
 }
 
-fn settled(memory: MemoryId) -> u32 {
-    let now = memory.row().turn().load();
-    let previous = now.wrapping_sub(1);
-    if inside(memory, previous).load() == 0 {
-        return now;
+/// Nobody runs in this memory. The process that had it is out as well.
+pub(super) fn reset(locked: Locked, process: &Process, memory: MemoryId) {
+    for count in [memory.row().in_turn(), memory.row().in_next()] {
+        locked.set(count, 0);
+        locked.confirm(count);
     }
-    previous
+    forget(locked, process);
+}
+
+/// The counts of its memory go as a whole, with this one's part in them.
+pub(super) fn forget(locked: Locked, process: &Process) {
+    if !process.in_turn().is(InTurn::Out) {
+        locked.set(process.in_turn(), InTurn::Out);
+    }
+}
+
+/// The newest turn that nobody is in from before it. Every store from before
+/// the answer is visible, even across turn zero. The caller has gone out, or
+/// it would hold up the turn itself.
+fn since(locked: Locked, memory: MemoryId) -> u32 {
+    let turn = memory.row().turn();
+    let now = turn.load();
+    if inside(memory, now.wrapping_sub(1)).load() != 0 {
+        return now.wrapping_sub(1);
+    }
+    let next = now.wrapping_add(1);
+    let mut notes = locked.notes();
+    notes.note(turn);
+    notes.mark();
+    turn.without_lock().store(next);
+    if inside(memory, now).load() == 0 {
+        return next;
+    }
+    now
+}
+
+/// Out, a sample of the turn, and in again. Nobody comes between them, so the
+/// sample is at most one turn older than the one that the thread is in, and
+/// stays so until it goes out. Its row says where it was, whatever the Worker
+/// remembers. So the call can be made once more, which costs a turn at most.
+fn renew(locked: Locked, thread: &Process, memory: MemoryId) -> (u32, u32) {
+    take_back(locked, thread);
+    let sample = since(locked, memory);
+    (enter(locked, thread, memory), sample)
 }
 
 #[unsafe(no_mangle)]
@@ -101,12 +156,20 @@ pub extern "C" fn mapping_turn(caller: u32, action: i32, value: u32) -> Answer {
         }
         let row = memory.row();
         let turn = match action {
-            Turn::In => enter(locked, memory)?,
+            Turn::In => {
+                expect(me.thread, false)?;
+                enter(locked, me.thread, memory)
+            }
             Turn::Out => {
-                leave(locked, memory, value)?;
+                expect(me.thread, true)?;
+                take_back(locked, me.thread);
                 row.turn().load()
             }
-            Turn::Since => since(locked, memory),
+            Turn::Renew => {
+                let (turn, sample) = renew(locked, me.thread, memory);
+                me.area().stage().put_long(SLOT, sample.into());
+                turn
+            }
             Turn::Start => {
                 locked.set(row.notes(), value);
                 row.turn().load()
@@ -166,7 +229,6 @@ fn describe(me: Caller, map: Option<MemoryMapId>) -> i32 {
     let row = id.row();
     let part = part_of(id);
     let stage = me.area().stage();
-    const SLOT: u32 = size_of::<u64>() as u32;
     stage.put_long(0, part.word() as u64);
     stage.put_long(SLOT, row.address().get().into());
     stage.put_long(2 * SLOT, row.twin().get().into());
@@ -228,7 +290,8 @@ pub extern "C" fn mapping_copy(caller: u32, after: u32) -> Answer {
 
 // Who can exchange a part
 
-pub(super) const FREE: i32 = 0;
+/// What `Busy` says while nobody has the part.
+pub(super) const UNHELD: i32 = 0;
 
 pub(super) fn known(part: MemoryObjectId, owner: Owner) -> &'static Word<u32> {
     let [low, high, other] = part.part().known();
@@ -247,7 +310,7 @@ pub(crate) fn holds(_: Quiet, owner: Owner, part: MemoryObjectId) -> bool {
 /// put back by an undo, even when the releasing Worker dies before returning.
 fn unlock(owner: Owner, part: MemoryObjectId) -> bool {
     let busy = part.part().busy();
-    if busy.load() != owner.word() || !busy.without_lock().replace(owner.word(), FREE) {
+    if busy.load() != owner.word() || !busy.without_lock().replace(owner.word(), UNHELD) {
         return false;
     }
     busy.notify(u32::MAX);
@@ -308,7 +371,7 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
     // wait the locked check must still precede the first access to its bytes.
     let took = action == Busy::Take
         && part.row().kind().load() == Some(MemoryObjectKind::Part)
-        && busy.without_lock().replace(FREE, me.worker.word());
+        && busy.without_lock().replace(UNHELD, me.worker.word());
     let answer: Result<_, Refusal> = lock::with(&mut outside, me.worker, |locked| {
         usable(locked.quiet(), me, part)?;
         let holder = busy.load();
@@ -320,7 +383,7 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
         if holder == me.worker.word() {
             return Err(Errno::EDEADLK.into());
         }
-        if holder == FREE {
+        if holder == UNHELD {
             return Err(Errno::EAGAIN.into());
         }
         Ok(holder)
@@ -331,8 +394,18 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
     answer.map_or_else(Answer::from, Answer::from_number)
 }
 
-/// Only the pre-call scan has a since value. A thread may have overwritten
-/// a newer note with the preceding turn, even if that thread has since left.
+/// Whether another thread can have written into this copy. A member of a
+/// group has company also when each of them has one thread.
+#[inline(always)]
+fn has_company(_: Quiet, me: Caller) -> bool {
+    !me.is_alone() || group_of(me.process).is_some()
+}
+
+/// Only the scan before a call has a sample. A thread may have overwritten a
+/// newer note with the preceding turn, even if that thread has since left. So
+/// with company Brought stays one turn behind the sample. An exchange that
+/// waited can take Brought back past that of a sibling, which only makes the
+/// next one look at more. A newer turn than the sample would hide a store.
 #[unsafe(no_mangle)]
 pub extern "C" fn mapping_exchange(
     caller: u32,
@@ -355,12 +428,8 @@ pub extern "C" fn mapping_exchange(
         {
             return Err(Errno::EAGAIN.into());
         }
-        // This only bounds the supplied pre-scan value. Taking a fresh
-        // since here could skip notes written during the exchange.
-        if advance && (settled(memory).wrapping_sub(brought) as i32) < 0 {
-            return Err(Errno::EINVAL.into());
-        }
         let row = id.row();
+        let company = u32::from(has_company(locked.quiet(), me));
         let mut notes = locked.notes();
         if advance {
             notes.note(row.brought());
@@ -372,7 +441,7 @@ pub extern "C" fn mapping_exchange(
         if advance {
             row.brought()
                 .without_lock()
-                .store(brought.wrapping_sub(u32::from(!me.is_alone())));
+                .store(brought.wrapping_sub(company));
         }
         row.seen().without_lock().store_long(seen);
         Ok(())

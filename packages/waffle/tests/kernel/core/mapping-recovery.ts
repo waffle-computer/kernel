@@ -7,30 +7,10 @@ import {
   MemoryPart,
 } from "../../../kernel/core/regions.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { Errno, M, P, PAGE_OWNER, ProcState } from "../core.ts"
-import {
-  actor,
-  BIG,
-  busy,
-  Busy,
-  copy,
-  COPY,
-  fixture,
-  Flags,
-  HOME,
-  INITIAL,
-  known,
-  makeProcess,
-  OTHER,
-  OWNER,
-  PAGE,
-  PART,
-  partBase,
-  RECIPIENTS,
-  rights,
-  startSibling,
-  Turn,
-} from "./mapping-table.ts"
+import { Errno, M, P, PAGE_OWNER, ProcState, HOME } from "../../../kernel/tables/layout.ts"
+import { actor, BIG, busy, Busy, copy, COPY, fixture, Flags, INITIAL, known, makeProcess, OWNER, PAGE, partBase, RECIPIENTS, rights, startSibling, Turn } from "./mapping-table.ts"
+import { PART } from "./refusal-cases.ts"
+import { OTHER } from "../workers.ts"
 import { memoryWord } from "./memory-groups/table.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 import { watch } from "./version.ts"
@@ -97,7 +77,7 @@ async function buried(code: WebAssembly.Module, checked: boolean): Promise<void>
   equal(words[copy + MemoryMap.Count], 2)
   equal(words[base + M.In], 1)
   const { calls: live, caller: next } = survivor
-  equal(live.mapping_turn(next, Turn.Since, 0), -Errno.INTR)
+  equal(live.mapping_turn(next, Turn.Renew, 0), -Errno.INTR)
   equal(live.mapping_next(next, 0), -Errno.INTR)
   equal(live.mapping_busy(next, PART, Busy.Take), -Errno.INTR)
   equal(words[busy], 0)

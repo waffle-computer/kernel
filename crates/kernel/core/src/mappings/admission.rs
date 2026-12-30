@@ -2,14 +2,14 @@
 //! Only the second half acquires ownership. A stale sizing answer can never
 //! authorize a write or move the end of a guest allocation.
 use super::ranges::{self, Range, Space};
-use super::{part_of, parts, protection, turns};
+use super::{gate, part_of, parts, protection, turns};
 use crate::asks;
 use crate::calls::{Caller, begin};
 use crate::memory_files::{object_id, seals};
 use abi::layout::{Errno, FileKind, Wants};
 use abi::mappings::{
     Begin, Operation, PIECE, flags,
-    protection::{READ, WRITE},
+    protection::{PROT_READ, PROT_WRITE},
     result,
 };
 use abi::{Answer, Numbered, Refusal, Small};
@@ -45,7 +45,7 @@ impl Request {
             if self.length != 0 || self.prot != 0 {
                 return Err(Errno::EINVAL.into());
             }
-        } else if self.prot == 0 || self.prot & !(READ | WRITE) != 0 {
+        } else if self.prot == 0 || self.prot & !(PROT_READ | PROT_WRITE) != 0 {
             return Err(Errno::EINVAL.into());
         }
         if self.op == Operation::Map {
@@ -60,11 +60,11 @@ impl Request {
         let inode = file.row().file().get().ok_or(Errno::EIO)?;
         let bits = first.row().flags().load();
         let may_write = bits & flags::MAY_WRITE != 0;
-        let write = self.prot & WRITE != 0;
+        let write = self.prot & PROT_WRITE != 0;
         if !may_write && write {
             return Err(Errno::EACCES.into());
         }
-        if self.op == Operation::Remap && write != (bits & flags::WRITE != 0) {
+        if self.op == Operation::Remap && write != (bits & flags::WRITABLE != 0) {
             return Err(Errno::EINVAL.into());
         }
         if self.op == Operation::Protect && self.length != self.old_length {
@@ -97,7 +97,7 @@ impl Request {
             return Err(Errno::ENODEV.into());
         }
         let access = open.flags().get();
-        let write = self.prot & WRITE != 0;
+        let write = self.prot & PROT_WRITE != 0;
         if !access.may_read() || write && !access.may_write() {
             return Err(Errno::EACCES.into());
         }
@@ -139,6 +139,9 @@ fn admit(edit: Edit, me: Caller, request: Request, space: Space) -> Result<Outco
     let memory = me.process.memory().get().ok_or(Errno::ENOTSUP)?;
     turns::intact(edit.quiet(), memory)?;
     let source = request.source(edit.quiet(), me, memory)?;
+    if request.op == Operation::Map {
+        gate::pass(edit.quiet(), me.process, memory)?;
+    }
     let range = source.request.cover(source.file);
     let bytes = range.bytes()?;
     let bias = (source.request.from - range.from) * PIECE;
@@ -176,7 +179,7 @@ fn admit(edit: Edit, me: Caller, request: Request, space: Space) -> Result<Outco
         }
         return Ok(Outcome(None));
     }
-    let write = request.prot & WRITE != 0;
+    let write = request.prot & PROT_WRITE != 0;
     space.fits(memory, bytes, existing, write)?;
     stage.put_long(result::BASE, space.copy.into());
     stage.put_long(result::SHADOW, space.twin.into());

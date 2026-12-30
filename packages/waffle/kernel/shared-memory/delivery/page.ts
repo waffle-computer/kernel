@@ -3,7 +3,8 @@ import {
   SharedMemoryAdmissionError,
   type RuntimeReservations,
 } from "../../../memory/reservations.ts"
-import { Answer, DISK_OWNER, Errno, type RustCore } from "../../core.ts"
+import { Answer, type RustCore } from "../../core.ts"
+import { DISK_OWNER, Errno } from "../../tables/layout.ts"
 import { BufferAction, PartState } from "../calls.ts"
 import { StoreNotes } from "../exchange/contract.ts"
 import type { FromPage, Recipient, ToPage } from "./mail.ts"
