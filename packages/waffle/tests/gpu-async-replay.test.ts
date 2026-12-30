@@ -550,9 +550,9 @@ for (const lineBreak of ["\n", "\r\n", "\r", "\v", "\f", "\u0085", "\u2028", "\u
       [2, 2],
       [1, message.offset + 1],
     ] as const)
-      expect(
-        compilationMessages(`${start}ab`, [{ ...message, lineNum, linePos }]),
-      ).toMatchObject(expected)
+      expect(compilationMessages(`${start}ab`, [{ ...message, lineNum, linePos }])).toMatchObject(
+        expected,
+      )
   })
 for (const mode of ["release", "close", "reject", "oversize"] as const)
   test(`compilation source lifetime and ${mode} settlement`, async () => {

@@ -281,10 +281,7 @@ export function completionBytes(
 const MAX_UTF8_BYTES_PER_UNIT = 3
 
 type CompletionField = number | Handle | Uint8Array
-function prepareCompletionField(
-  field: Field,
-  value: WireValue | undefined,
-): CompletionField {
+function prepareCompletionField(field: Field, value: WireValue | undefined): CompletionField {
   if (field.type.startsWith("object.") || field.type === GpuWireType.handle)
     return field.optional && value === null ? { id: 0, generation: 0 } : wireHandle(value)
   if (field.type !== GpuWireType.outString) return wireNumber(value)

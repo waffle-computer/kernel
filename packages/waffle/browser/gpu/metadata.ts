@@ -360,10 +360,7 @@ export function compilationMessages(
     boundaries.add(message.offset)
     boundaries.add(message.offset + message.length)
   }
-  const positions = new Map<
-    number,
-    { bytes: number; line: number; lineStart: number }
-  >()
+  const positions = new Map<number, { bytes: number; line: number; lineStart: number }>()
   const sorted = Array.from(boundaries)
   sorted.sort((a, b) => a - b)
   let next = 0,
