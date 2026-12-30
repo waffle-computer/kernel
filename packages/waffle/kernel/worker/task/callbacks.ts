@@ -185,7 +185,7 @@ export class TaskCalls<K extends TaskKernel, S extends TaskFiles> {
     return this.lifecycle.spawn(p, request)
   }
   spawnChild(p: Task, request: SpawnRequest): number {
-    return spawnChild(this, p, request)
+    return spawnChild(this.kernel.changes, p, request)
   }
   forkReserve(p: Task): number {
     return this.lifecycle.forkReserve(p)

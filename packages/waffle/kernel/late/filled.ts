@@ -1,5 +1,5 @@
 /** Puts contents into a file that waits for them. */
-import type { WorkerCalls, WorkerKernel } from "../worker/binding.ts"
+import type { WorkerCalls, WorkerKernel } from "../worker/task/binding.ts"
 import { NO_PROGRAM, NO_THREAD, Unfinished } from "../worker/task/unfinished.ts"
 
 /** 0, also when the file waits for them no longer, or a negative errno. The file keeps waiting then. */
