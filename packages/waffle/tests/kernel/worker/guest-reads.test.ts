@@ -10,6 +10,7 @@ import { Sub } from "../../../kernel/abi/poll-wire.ts"
 import { OptionLevel, SocketOption } from "../../../kernel/abi/socket-wire.ts"
 import {
   Clock,
+  EFAULT,
   EINVAL,
   Resource,
   RIGHT_READ,
@@ -599,7 +600,7 @@ inRust("a list that changes after the first look moves nothing", () => {
     const look = (): unknown => scene.world.by.stat(scene.task, AT_CWD, "/open/a", true)
     const before = look()
     const { answer, repeated, unread } = scene.reads.look(name, args, { through })
-    expect(answer).toBeGreaterThan(0)
+    expect([name, answer]).toEqual([name, EFAULT])
     expect(repeated).toEqual([])
     if (name.endsWith("write")) expect(unread).toEqual(["one", "two"])
     expect(look()).toEqual(before)

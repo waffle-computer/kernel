@@ -783,7 +783,12 @@ pub fn write_pieces(
         let mut ahead = pieces;
         let (staged, first) = ahead.gather_from_first(left.min(area::STAGE_BYTES));
         if staged == 0 && total > 0 {
-            break if done == 0 { None } else { Some(Ok(())) };
+            // Another thread has changed the list since it was looked at.
+            break Some(if done == 0 {
+                Err(Errno::EFAULT.into())
+            } else {
+                Ok(())
+            });
         }
         let wanted = if staged == area::STAGE_BYTES {
             left
