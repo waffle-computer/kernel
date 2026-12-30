@@ -43,6 +43,7 @@ export async function drive<T>(
  */
 export class Run<T> {
   private waits: Promise<void> | undefined
+  private turn: Promise<void> | undefined
   constructor(
     private readonly steps: Steps<T, PartWait>,
     private readonly request: Driver["request"],
@@ -56,16 +57,24 @@ export class Run<T> {
     while (!this.waits) {
       const state = this.steps.next()
       if (state.done) return state.value
-      if ("turn" in state.value) return undefined
+      if ("turn" in state.value) return this.letOthersRun()
       const isOver = (): void => void (this.waits = undefined)
       this.waits = settled(state.value, this.request).then(isOver, isOver)
     }
     return undefined
   }
 
+  /** Their turn begins now, so it can be over by the end of what the caller does before the next call. */
+  private letOthersRun(): undefined {
+    this.turn = pause(0)
+  }
+
   /** Until it can go on. In any case messages have a turn. */
   settle(): Promise<void> {
-    return this.waits ?? pause(0)
+    const { turn } = this
+    // Each one counts once, or whoever settles again would never let messages run.
+    this.turn = undefined
+    return this.waits ?? turn ?? pause(0)
   }
 }
 
