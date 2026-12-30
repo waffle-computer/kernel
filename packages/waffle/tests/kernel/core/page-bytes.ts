@@ -280,7 +280,6 @@ const cases: Record<string, Case> = {
     page.fill(question!)
     page.answer(question!)
     f.equal("open of what is there", core.open(slot, PATH, order, by), 1)
-    page.state = 0
     page.hasAsked(f, "")
   },
   "an open file of the image stays that program when the page brings another one"(f) {
@@ -325,7 +324,6 @@ const cases: Record<string, Case> = {
       f.equal(what, call(page), 0)
       f.equal(`${what}: waits`, page.waits, 1)
       isSame(f, what, page.readFile(PATH), CONTENTS)
-      page.state = 0
       page.hasAsked(f, "")
     }
   },
@@ -353,7 +351,6 @@ const cases: Record<string, Case> = {
     }
     f.equal("open", page.program.open(PATH), 0)
     f.equal("size", page.look(PATH).size, 0)
-    page.state = 0
     page.hasAsked(f, "")
   },
   "SIGINT ends the wait for contents, and another signal does not"(f) {
@@ -374,7 +371,6 @@ const cases: Record<string, Case> = {
         RAN,
       )
       f.equal(`open with signal ${signal}`, page.program.open(PATH), answer)
-      page.state = 0
       page.hasAsked(f, "")
     }
   },
@@ -593,7 +589,6 @@ const cases: Record<string, Case> = {
     )
     files.close(task.slot, late.handle, by)
     expectProgramClosed(world.calls, late.handle)
-    page.state = 0
     page.hasAsked(f, "")
   },
 }
