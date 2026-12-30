@@ -334,6 +334,15 @@ export function watchLoads(
   const module = new WebAssembly.Module(watching.module(bytes))
   return { module, sites: watching.sites, calls: watching.calls }
 }
+const known = new WeakMap<WebAssembly.Module, Watched>()
+/** Made once for each core, unless something is planted in it. */
+function watchedBeside(core: RustCore, isTwice?: Options["isTwice"]): Watched {
+  if (isTwice) return watchLoads(bridgeOf(core), isTwice)
+  const { kernel } = core.modules
+  const watched = known.get(kernel) ?? watchLoads(bridgeOf(core))
+  known.set(kernel, watched)
+  return watched
+}
 /** The module beside programs with threads. `kernel/core/load.ts` says what is in front of it. */
 export function bridgeOf({ modules: { kernel } }: Pick<RustCore, "modules">): Uint8Array {
   const [section] = WebAssembly.Module.customSections(kernel, BRIDGE_SECTION)
@@ -366,7 +375,10 @@ export interface Part {
   readonly bytes: number
   /** How often the call may read it before it waits. More than once only for a list, see `Arguments.list`. */
   readonly looks: number
+  /** The bytes that mean something, from the start of the part. A record may have holes, and a call need not read those. */
+  readonly fields: readonly Field[]
 }
+export type Field = readonly [at: number, bytes: number]
 export interface Repeated {
   /** The argument, or `elsewhere`. */
   readonly part: string
@@ -377,6 +389,9 @@ export interface Repeated {
 const covers = ({ at, bytes }: Pick<Part, "at" | "bytes">, byte: number): boolean =>
   byte >= at && byte < at + bytes
 
+/** All addresses that the call has to read. */
+const meantIn = ({ at, fields }: Part): readonly number[] =>
+  fields.flatMap(([from, bytes]) => Array.from({ length: bytes }, (_, i) => at + from + i))
 const looksAt = (parts: readonly Part[]): number => parts.reduce((sum, { looks }) => sum + looks, 0)
 
 /** One call, with all that it has read. */
@@ -411,7 +426,8 @@ export class Outcome {
         ([at, by]) => {
           const parts = this.parts.filter((part) => covers(part, at))
           if (by.length <= Math.max(1, looksAt(parts))) return []
-          const part = parts.map(({ name }) => name).join(" and ") || "elsewhere"
+          const names = new Set(parts.map(({ name }) => name))
+          const part = Array.from(names).join(" and ") || "elsewhere"
           return [{ part, at, times: by.length, by }]
         },
       ),
@@ -428,9 +444,7 @@ export class Outcome {
   get unread(): readonly string[] {
     const read = this.times(this.reads)
     return this.namesOf(
-      ({ role, at, bytes }) =>
-        role !== Role.OUTPUT &&
-        Array.from({ length: bytes }, (_, i) => at + i).some((byte) => !read.has(byte)),
+      (part) => part.role !== Role.OUTPUT && meantIn(part).some((byte) => !read.has(byte)),
     )
   }
   /** Places for an answer that were read all the same. */
@@ -439,7 +453,7 @@ export class Outcome {
     return this.namesOf((part) => part.role === Role.OUTPUT && read.some((at) => covers(part, at)))
   }
   private namesOf(isMeant: (part: Part) => boolean): readonly string[] {
-    return this.parts.filter(isMeant).map(({ name }) => name)
+    return Array.from(new Set(this.parts.filter(isMeant).map(({ name }) => name)))
   }
   /** Who has read this argument. */
   readersOf(name: string): readonly By[] {
@@ -471,8 +485,10 @@ class Log {
     this.waits = 0
   }
 }
-/** Arguments, each at a place of its own. A call may read 64 bytes from the start of a path, whatever its length. */
+/** Arguments, each at a place of its own. */
 const APART = 64
+/** `REGISTERS` in the module beside the program. */
+const IN_REGISTERS = 64
 const LOOKS_AT_LIST = 2
 export class Arguments {
   private readonly parts: Part[] = []
@@ -486,11 +502,11 @@ export class Arguments {
     return part.at
   }
   /** Room for so many bytes. It never begins at 0, which stands for no argument. */
-  room(name: string, bytes: number, role: Role, looks = 1): number {
+  room(name: string, bytes: number, role: Role, looks = 1, fields?: readonly Field[]): number {
     const at = this.top
     this.top = Math.ceil((at + bytes) / APART + 1) * APART
     if (this.top > this.bytes.length) throw new Error("no room for more arguments")
-    this.parts.push({ name, role, at, bytes, looks })
+    this.parts.push({ name, role, at, bytes, looks, fields: fields ?? [[0, bytes]] })
     return at
   }
   input(name: string, bytes: Uint8Array, role: Role = Role.INPUT): number {
@@ -504,10 +520,23 @@ export class Arguments {
   output(name: string, bytes: number): number {
     return this.room(name, bytes, Role.OUTPUT)
   }
+  /** A record of which only the `fields` mean something. */
+  record(name: string, bytes: Uint8Array, ...fields: readonly Field[]): number {
+    const at = this.room(name, bytes.length, Role.INPUT, 1, fields)
+    this.bytes.set(bytes, at)
+    return at
+  }
+  /**
+   * A path. A call may read 64 bytes from its start whatever its length, so those are all its own. It reads them twice when
+   * the path is longer, and that counts as repeated.
+   */
   text(name: string, text: string): [at: number, bytes: number] {
     const bytes = new Uint8Array(text.length)
     writeByteString(text, bytes, 0)
-    return [this.input(name, bytes), bytes.length]
+    const { length } = bytes
+    const at = this.room(name, Math.max(length, IN_REGISTERS), Role.INPUT, 1, [[0, length]])
+    this.bytes.set(bytes, at)
+    return [at, length]
   }
   words(name: string, ...values: readonly number[]): number {
     return this.input(name, new Uint8Array(Uint32Array.from(values).buffer))
@@ -558,11 +587,12 @@ function coreWith(
   watched: Watched,
   more: PropertyDescriptorMap,
   read: Noted,
+  called = (name: string): void => void log.reached.push(name),
 ): RustCore {
   const kernel = {
     ...core.kernel,
     [READ!]: read,
-    [CALLED!]: (index: number) => void log.reached.push(watched.calls[index]!),
+    [CALLED!]: (index: number) => called(watched.calls[index]!),
   }
   return Object.create(core, { kernel: { value: kernel }, ...more }) as RustCore
 }
@@ -591,7 +621,7 @@ export class GuestReads {
     const { core } = world.binding
     if (!core) throw new Error("TypeScript has no module beside its programs")
     const { calls } = world
-    this.watched = watchLoads(bridgeOf(core), isTwice)
+    this.watched = watchedBeside(core, isTwice)
     const { module } = this.watched
     const read: Noted = (at, bytes, site) =>
       this.read(at >>> 0, bytes, this.watched.sites[site]!.by, site)
@@ -672,6 +702,8 @@ export class GuestReads {
 
 // Programs behind lanes
 
+/** With these the module says that it has to wait. */
+const WAITS: ReadonlySet<string> = new Set(["host.wait", "host.wait_once", "host.wait_on"])
 const NEVER = new Promise<void>(() => {})
 /** One call of a program behind a lane. */
 export interface LaneOutcome {
@@ -705,10 +737,10 @@ export class LaneReads {
     const read: Noted = (at, bytes, site) => {
       const { by } = sites[site]!
       const from = by === By.MODULE ? (at >>> 0) - room : at >>> 0
-      if (bytes > 0) this.log.reads.push({ at: from, bytes, by, site, waits: 0 })
+      if (bytes > 0) this.log.reads.push({ at: from, bytes, by, site, waits: this.log.waits })
     }
     const lanes = new LaneCore(
-      coreWith(core, this.log, this.watched, {}, read),
+      coreWith(core, this.log, this.watched, {}, read, (name) => this.called(name)),
       module,
       calls,
       promisedWaits<Task>(calls, () => NEVER),
@@ -720,6 +752,11 @@ export class LaneReads {
     this.args = new Arguments(new Uint8Array(window))
     lanes.join(this.imports, newSeat(seat.proc), window)
   }
+  /** When a call has to wait, it is made once more on a stack that can wait, and puts everything into the room again. */
+  private called(name: string): void {
+    this.log.reached.push(name)
+    if (WAITS.has(name)) this.log.waits++
+  }
   private note(answer: Promise<number>): number {
     this.later = answer
     return BLOCK
@@ -729,12 +766,22 @@ export class LaneReads {
     this.later = undefined
     return later
   }
-  look(name: string, args: Args, { through = [] }: How = {}): LaneOutcome {
+  /** What the call came to, or `BLOCK` when it would sleep. A long call has a stack that can wait, so its answer comes later anyway. */
+  private settled(answer: number): number | Promise<number> {
+    const later = this.take()
+    return later && this.log.waits === 0 ? later : answer
+  }
+  /** Whether the module for lanes offers this call. The others go to the Worker by themselves. */
+  isInModule(name: string): boolean {
+    const dot = name.indexOf(".")
+    return this.imports[name.slice(0, dot)]?.[name.slice(dot + 1)] !== undefined
+  }
+  async look(name: string, args: Args, { through = [] }: How = {}): Promise<LaneOutcome> {
     const { log } = this
     const dot = name.indexOf(".")
     const call = this.imports[name.slice(0, dot)]?.[name.slice(dot + 1)] as unknown as LaneImport
     log.begin()
-    const answer = call(...args)
+    const answer = await this.settled(call(...args))
     const parts = this.args.leadTo(args, through)
     const seenBy = (by: By): Outcome =>
       new Outcome(
