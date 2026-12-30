@@ -501,15 +501,21 @@ class DiskLoop {
   }
   /**
    * The first change that would be lost with this memory wakes this Worker, because somebody has to hear of it. No later one does.
-   * Whoever hears of it asks the same question as here, and only once. In the middle of a change the answer can still be no, so nobody
-   * may be changing anything meanwhile.
+   * Nobody may be changing anything meanwhile, because in the middle of that first change the answer can still be no.
+   *
+   * Whoever hears of it asks the same question once, but later and without the lock. By then programs may be in the middle of other
+   * changes. The answer stays yes at each step of those, see `hasUnsaved`.
+   *
+   * `looksAgain`: soon, and without being woken. Then a file without a name, which a program may change all the time, wakes this Worker
+   * only once.
    */
-  private listenForChange(): void {
+  private listenForChange(looksAgain = false): void {
     if (this.isLate) return
     const { w, disk } = this.job
     this.isLate = disk.locked(() => {
       const isLate = hasUnsaved(this.job)
-      Atomics.store(w, Head.DISK_IDLE, isLate ? DiskState.AWAKE : DiskState.IDLE)
+      const isAwake = isLate || (looksAgain && isDirty(w))
+      Atomics.store(w, Head.DISK_IDLE, isAwake ? DiskState.AWAKE : DiskState.IDLE)
       return isLate
     })
   }
@@ -549,18 +555,24 @@ class DiskLoop {
    */
   private async unlessLetGo(opening: Promise<boolean | undefined>): Promise<boolean | undefined> {
     const { w } = this.job
-    const opened = opening.then((isThere) => ({ isThere }))
-    // It counts once it is waited for.
-    opened.catch(() => {})
-    for (;;) {
+    let isOver = false
+    // Each turn waits for one of its own. `opening` would remember every turn that has waited for it, for as long as it stays open.
+    let turn = Promise.withResolvers<void>()
+    const over = (): void => {
+      isOver = true
+      turn.resolve()
+    }
+    opening.then(over, over)
+    while (!isOver) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (this.isGivenUp) return undefined
       this.answerForGood()
-      this.listenForChange()
+      this.listenForChange(true)
       this.tellUnsaved()
-      const answer = await Promise.race([opened, this.wokenOrLate(wake, LOOK_IN_LINE_MS)])
-      if (answer) return answer.isThere
+      await Promise.race([turn.promise, this.wokenOrLate(wake, LOOK_IN_LINE_MS)])
+      turn = Promise.withResolvers()
     }
+    return opening
   }
   /** The file may have opened in the same moment. Then the next turn saves and closes it. Otherwise undefined. */
   private async leaveLine(
