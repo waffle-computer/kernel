@@ -16,6 +16,7 @@ import {
   signaled,
 } from "../../../kernel/tables/layout.ts"
 import { auditKernel } from "../audit/kernel.ts"
+import { Kernel } from "../core.ts"
 import {
   CLAIM,
   comes,
@@ -32,6 +33,8 @@ const HANG_MS = 30_000
 /** One for which a program has a handler. */
 const HANDLED = Signal.HUP
 const STATUS = 3
+/** The number of a Worker that no program has. */
+const SENDER = 3
 const KILLED = signaled(Signal.KILL)
 
 interface Scene extends Programs {
@@ -182,16 +185,79 @@ test(
   async () => {
     const scene = await open()
     const { begin, holdTurn, kernel, kill, lose, wordOf } = scene
-    for (const [runner, act] of [() => {}, waits].entries()) {
+    const computes: Act = () => {}
+    const orders = [computes, waits].flatMap((act) => [
+      { act, isStopped: false },
+      { act, isStopped: true },
+    ])
+    for (const [runner, { act, isStopped }] of orders.entries()) {
       const program = await begin(runner)
       await act(scene, program)
       await holdTurn()
       kill(program.pid, Signal.INT)
+      if (isStopped) kill(program.pid, Signal.STOP)
       expect(wordOf(program, P.Kill)).toBe(Signal.INT)
       lose(program)
       expect(await endOf(scene, program)).toBe(signaled(Signal.INT))
     }
     expect(auditKernel(kernel)).toEqual([])
+  },
+  HANG_MS,
+)
+/** One that waits, whose end is in its row when its Worker is lost. The Worker that answers has read that, and wakes its call. */
+async function endsWhileItWakes(
+  scene: Scene,
+  send: (program: Program) => void,
+  act: (program: Program) => unknown,
+): Promise<number> {
+  const { begin, holdTurn, kernel, lose, whileItWakes, wordOf } = scene
+  const program = await begin(0)
+  await waits(scene, program)
+  await holdTurn()
+  send(program)
+  expect(wordOf(program, P.Kill)).toBe(Signal.INT)
+  await whileItWakes(
+    () => lose(program),
+    () => act(program),
+  )
+  const status = await endOf(scene, program)
+  expect(auditKernel(kernel)).toEqual([])
+  return status
+}
+test(
+  "a program without a Worker ends although a stop comes right before its call is woken",
+  async () => {
+    const scene = await open()
+    const { kill } = scene
+    const status = await endsWhileItWakes(
+      scene,
+      ({ pid }) => kill(pid, Signal.INT),
+      ({ pid }) => kill(pid, Signal.STOP),
+    )
+    expect(status).toBe(signaled(Signal.INT))
+  },
+  HANG_MS,
+)
+test(
+  "a program without a Worker ends although the signal that ended it is taken back before its call is woken",
+  async () => {
+    const scene = await open()
+    const { kernel } = scene
+    // Its Worker is lost in the middle of a signal, so whoever recovers it takes the signal back.
+    const sender = new Kernel(kernel.memory, kernel.at, SENDER)
+    const status = await endsWhileItWakes(
+      scene,
+      ({ pid }) => {
+        sender.lock()
+        sender.sendLocked(kernel.find(pid), Signal.INT)
+      },
+      async (program) => {
+        expect((await kernel.recover(SENDER)).heldLock).toBe(true)
+        expect(scene.wordOf(program, P.Kill)).toBe(0)
+      },
+    )
+    // The signal can count or not. Either way the program ends.
+    expect([signaled(Signal.INT), KILLED]).toContain(status)
   },
   HANG_MS,
 )

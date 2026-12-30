@@ -50,6 +50,8 @@ export interface Programs extends Lanes {
   begin(runner: number, isFirst?: boolean): Promise<Program>
   /** The Worker takes a turn, which ends when it hears of a lost Worker. It looks at no lane before that. */
   holdTurn(): Promise<void>
+  /** Does this while the Worker, which has a held turn, wakes the next call. It hears of the lost Worker after `lose`. */
+  whileItWakes(lose: () => void, act: () => unknown): Promise<void>
 }
 /** What else the page does. */
 export interface ProgramsOptions extends Pick<LanesOptions, "spins" | "between"> {
@@ -87,7 +89,19 @@ export async function openPrograms(options: ProgramsOptions = {}): Promise<Progr
     const isHeld = await comes(() => Atomics.load(hold, 0) === (Hold.Held as number))
     if (!isHeld) throw new Error("the Worker takes no turn")
   }
-  return { ...page, runners, told, assign, begin, holdTurn }
+  const whileItWakes = async (lose: () => void, act: () => unknown): Promise<void> => {
+    Atomics.store(hold, 0, Hold.WakeWanted)
+    lose()
+    const isHeld = await comes(() => Atomics.load(hold, 0) === (Hold.WakeHeld as number))
+    try {
+      if (!isHeld) throw new Error("the Worker wakes no call")
+      await act()
+    } finally {
+      Atomics.store(hold, 0, Hold.No)
+      Atomics.notify(hold, 0)
+    }
+  }
+  return { ...page, runners, told, assign, begin, holdTurn, whileItWakes }
 }
 
 export class Program {

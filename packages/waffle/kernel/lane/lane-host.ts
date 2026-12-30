@@ -397,11 +397,14 @@ export class LaneHost extends Host {
       else this.unplaced.push(ready)
   }
   /**
-   * Its program ends as if by SIGKILL, or as the kernel has recorded already. No signal is sent, because process number 1 is spared
+   * Its program ends as the kernel has recorded already, or as if by SIGKILL. No signal is sent, because process number 1 is spared
    * from those: it would stay without a Worker, and its system would never end.
+   *
+   * The task has its end before the call that waits is woken. What its row says can still change by then: a signal is taken back
+   * when its sender is lost in the middle of it, and a stop holds up the end. That call would wait again, and nobody would end it.
    */
   private loseProgram(runner: Runner, p: Task): void {
-    if (!this.calls.gone(p)) p.over = signaled(Signal.KILL)
+    this.conclude(p, LEAVE)
     if (runner.busy) this.woken(p.slot)
     else this.leave(runner, LEAVE)
   }

@@ -14,6 +14,7 @@ import { LaneCore } from "../../../kernel/core/lane-core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { addFeatures } from "../../../kernel/features.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { BellOf } from "../../../kernel/tables/process.ts"
 import { Files, Kernel } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
@@ -71,6 +72,17 @@ const stuck =
         return kernel.blockUntil(waiter)
       }
     }
+/** Holds a call that is woken, when the test wants it, until the test lets it go on. */
+const holdsWakes = (hold: Int32Array | undefined): typeof LaneHost =>
+  class extends LaneHost {
+    protected override mayRun(p: Task): boolean {
+      const { WakeWanted, WakeHeld } = Hold
+      const isWanted =
+        hold && Atomics.compareExchange(hold, 0, WakeWanted, WakeHeld) === (WakeWanted as number)
+      if (isWanted) Atomics.wait(hold, 0, WakeHeld)
+      return super.mayRun(p)
+    }
+  }
 /** Ends the turn that is held. */
 let endTurn = (): void => {}
 const turnsWith =
@@ -87,7 +99,7 @@ function start(given: LaneStart): void {
   addFeatures()
   const kernel = new Kernel(memory, at, LANES, bell)
   const { coreOf } = ownCore(isStuck ? stuck(kernel) : (Usual) => Usual)
-  host = new LaneHost(
+  host = new (holdsWakes(hold))(
     kernel,
     isStuck && !core ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
     new SystemImage(image),
