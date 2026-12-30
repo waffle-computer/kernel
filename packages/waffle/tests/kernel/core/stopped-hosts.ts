@@ -4,21 +4,25 @@ import { closePreparedProgram, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { endApp } from "../apps/trees.ts"
-import { createHost, startFor, setProcessWord } from "../processes.ts"
+import { comparisonKernel, completed } from "../host-reply.ts"
+import { childSlot, createHost, startFor, setProcessWord } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
 import { type ChildStart, MaskChange } from "../../../kernel/tables/process.ts"
 import { App, APP_BASE } from "../../../kernel/tables/rows.ts"
+import { type AlarmSetting, alarmOf } from "../../../kernel/tables/alarms.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import type { PipePair } from "../../../kernel/core/host-calls.ts"
 import { InputDemand } from "../../../kernel/core/shared-numbers.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { hasBegun, type Kernel, ringAlarm, setAlarm } from "../core.ts"
+import { hasBegun, ringAlarm, setAlarm } from "../core.ts"
 import {
   F,
   FileKind,
+  G,
   I,
   NONE,
   P,
@@ -102,17 +106,23 @@ function putProgram(h: Hand): void {
   if (fd < 0 || h.world.by.close(h.task, fd) !== 0)
     throw new Error("cannot prepare a closed handle")
 }
-const openProgram = (h: Hand): ProgramFacts | number =>
-  programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot))
+const openProgram = (h: Hand): ProgramFacts =>
+  openedProgram(h.world.calls, programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot)))
 /** The handle by which a Worker has it open. */
 let opened = 0
 function hasOpen(h: Hand, worker: number): void {
   putProgram(h)
   const { world } = h
   if (worker !== WORKER) h.with(newWorker(world.kernel.memory, world.at, worker, world.tasks))
-  const facts = openedProgram(h.world.calls, openProgram(h))
+  const facts = openProgram(h)
   h.with(world)
   opened = facts.handle
+}
+function keepProgram(h: Hand): void {
+  const { slot } = h.task
+  const answer = programFiles(h).keep(slot, opened)
+  if (answer !== 0 || h.world.kernel.proc(slot, P.Program) === 0)
+    throw new Error(`the process did not keep its program: ${answer}`)
 }
 /** What a start does with the file of its program. */
 const SEARCHES: Readonly<Record<string, Stop>> = {
@@ -120,7 +130,7 @@ const SEARCHES: Readonly<Record<string, Stop>> = {
   "keep the open file of a program": {
     // Another Worker keeps the original handle even when the caller is lost.
     prepare: (h) => hasOpen(h, OTHER),
-    call: (h) => programFiles(h).keep(h.task.slot, opened),
+    call: keepProgram,
   },
   "close the open file of a program": {
     prepare: (h) => hasOpen(h, WORKER),
@@ -209,9 +219,35 @@ function app(h: Hand): number {
   h.world.words[APP_BASE + App.Begins] = 1
   return h.task.pid
 }
+const NO_ALARM: AlarmSetting = { left: 0, every: 0 }
+/** Which thread sees to the alarm of its process. */
+const ringerOf = (kernel: Scheduler, slot: number): number =>
+  kernel.proc(kernel.homeOf(slot), P.AlarmBy) - 1
+function expectRinger(kernel: Scheduler, slot: number, expected: number): void {
+  const ringer = ringerOf(kernel, slot)
+  if (ringer !== expected) throw new Error(`thread ${ringer} rings instead of ${expected}`)
+}
+/** Answers what was set before. */
+function exchangeAlarm(kernel: Scheduler, slot: number, next: AlarmSetting): AlarmSetting {
+  const old = { left: Number.NaN, every: Number.NaN }
+  const { core } = kernel
+  if (core) completed(core.exchangeAlarm(slot, old, next), "exchange the alarm")
+  else setAlarm(comparisonKernel(kernel), slot, next, old)
+  expectRinger(kernel, slot, next.left === 0 ? NONE : slot)
+  return old
+}
 /** For so long that the time makes no difference between two tries. */
 export function setAlarmOf({ world: { kernel } }: Hand, slot: number, every = 0): void {
-  setAlarm(kernel, slot, { left: Infinity, every }, { left: 0, every: 0 })
+  const old = exchangeAlarm(kernel, slot, { left: Infinity, every })
+  if (old.left !== 0 || old.every !== 0)
+    throw new Error(`an alarm was set before: ${old.left}, ${old.every}`)
+  if (alarmOf(kernel, slot) !== Infinity) throw new Error("the alarm rings too early")
+}
+const EVERY = 250
+function stopAlarm({ task, world: { kernel } }: Hand): void {
+  const old = exchangeAlarm(kernel, task.slot, NO_ALARM)
+  if (old.left !== Infinity || old.every !== EVERY)
+    throw new Error(`another alarm was set: ${old.left}, ${old.every}`)
 }
 /** The caller handles its alarm, and that should have rung long ago. */
 function isLate(h: Hand, every = 0): void {
@@ -219,26 +255,31 @@ function isLate(h: Hand, every = 0): void {
   h.world.by.setSignal(h.task, Signal.ALRM, SignalMode.HANDLE)
   setAlarmOf(h, h.task.slot, every)
   for (const half of [P.AlarmAt, P.AlarmAt + 1]) setProcessWord(kernel, h.task.home, half, 0)
+  if (kernel.deliverable(h.task.slot)) throw new Error("the alarm has rung already")
+}
+/** `ringer` is who sees to the alarm afterwards. */
+function ring({ task: { slot }, world: { kernel } }: Hand, ringer: number): void {
+  const { core } = kernel
+  if (core) completed(core.ringAlarm(slot), "ring the alarm")
+  else ringAlarm(comparisonKernel(kernel), slot)
+  if (!kernel.deliverable(slot)) throw new Error("the caller does not hear its alarm")
+  expectRinger(kernel, slot, ringer)
 }
 const ALARMS: Readonly<Record<string, Stop>> = {
-  "set an alarm": { call: (h) => setAlarmOf(h, h.task.slot, 250) },
-  "stop the alarm": {
-    prepare: (h) => setAlarmOf(h, h.task.slot, 250),
-    call: ({ task, world: { kernel } }) =>
-      setAlarm(kernel, task.slot, { left: 0, every: 0 }, { left: 0, every: 0 }),
-  },
+  "set an alarm": { call: (h) => setAlarmOf(h, h.task.slot, EVERY) },
+  "stop the alarm": { prepare: (h) => setAlarmOf(h, h.task.slot, EVERY), call: stopAlarm },
   "the alarm rings": {
     prepare: (h) => isLate(h),
-    call: (h) => ringAlarm(h.world.kernel, h.task.slot),
+    call: (h) => ring(h, NONE),
     wakes: true,
   },
   "the alarm rings, and will again": {
     prepare: (h) => isLate(h, Infinity),
-    call: (h) => ringAlarm(h.world.kernel, h.task.slot),
+    call: (h) => ring(h, h.task.slot),
     wakes: true,
   },
 }
-function livePipe(kernel: Kernel, slot: number, [read, write]: PipePair): number {
+function livePipe(kernel: Scheduler, slot: number, [read, write]: PipePair): number {
   const reader = kernel.file(slot, read)
   const writer = kernel.file(slot, write)
   if (reader === NONE || writer === NONE) throw new Error("missing pipe descriptor")
@@ -258,7 +299,7 @@ function livePipe(kernel: Kernel, slot: number, [read, write]: PipePair): number
 
 function pagePipes({ world: { kernel } }: Hand, inSweep = false): void {
   const { core } = kernel
-  const pairs = core ? core.pipes(host, 3, true) : kernel.pipes(host, 3)
+  const pairs = core ? core.pipes(host, 3, true) : comparisonKernel(kernel).pipes(host, 3)
   if (inSweep) return
   if (kernel.worker !== PAGE_OWNER) throw new Error("the page must make its own pipes")
   if (typeof pairs === "number") throw new Error(`could not make page pipes: ${pairs}`)
@@ -273,11 +314,32 @@ function pagePipes({ world: { kernel } }: Hand, inSweep = false): void {
 
 /** The process that `prepare` made for the page. */
 let host = 0
+/** Only Rust does this in a call of its own. */
+function settleIn({ world: { kernel } }: Hand): void {
+  const answer = kernel.core?.settleIn(host)
+  if (answer !== 0) throw new Error(`the page's process did not settle in: ${answer}`)
+  if (kernel.file(host, FIRST_FREE) === NONE) throw new Error("nobody finds the root directory")
+}
+const FIRST_FREE = 3
+/** The program must begin as a child of the caller. An errno would leave changes behind that look like a start. */
+function start(h: Hand, request: Uint8Array, isFirst = false): void {
+  const { kernel } = h.world
+  const slot = childSlot(kernel, h.task.slot, startFor(kernel, h.task.slot, request, isFirst))
+  if (slot < 0) throw new Error(`the program was not started: ${slot}`)
+  if (isFirst && kernel.words[G.First] !== slot + 1)
+    throw new Error(`slot ${slot} did not become the first process`)
+}
+function begins({ task: { slot }, world: { kernel, words } }: Hand): void {
+  const { core } = kernel
+  if (core) completed(core.hasBegun(slot), "say that the program has begun")
+  else hasBegun(comparisonKernel(kernel), slot)
+  if (words[APP_BASE + App.Begins] !== 0) throw new Error("the program still begins")
+}
 const PAGES: Readonly<Record<string, Stop>> = {
   "a process of the page": { call: (h) => createHost(h.world.kernel, OTHER) },
   "the page's process begins in the root directory": {
     prepare: (h) => void (host = createHost(h.world.kernel, OTHER)),
-    call: (h) => h.world.kernel.core!.settleIn(host),
+    call: settleIn,
   },
   "several pipes of the page": {
     worker: PAGE_OWNER,
@@ -307,20 +369,21 @@ const PAGES: Readonly<Record<string, Stop>> = {
   // Rust puts the request into blocks of the page's process first.
   "start a program of the page": {
     prepare: (h) => void pipe(h),
-    call: (h) => startFor(h.world.kernel, h.task.slot, REQUEST),
+    call: (h) => start(h, REQUEST),
     several: true,
   },
   "start a program of the page with a terminal": {
     prepare: (h) => {
       pipe(h)
-      makeTerminal(h.world.kernel)
+      const terminal = makeTerminal(h.world.kernel)
+      if (terminal !== 0) throw new Error(`expected the first terminal, got ${terminal}`)
     },
-    call: (h) => startFor(h.world.kernel, h.task.slot, WITH_TERMINAL),
+    call: (h) => start(h, WITH_TERMINAL),
     several: true,
   },
   "start process number 1 for the page": {
     prepare: (h) => void pipe(h),
-    call: (h) => startFor(h.world.kernel, h.task.slot, REQUEST, true),
+    call: (h) => start(h, REQUEST, true),
     several: true,
   },
   "signal an app": {
@@ -331,7 +394,7 @@ const PAGES: Readonly<Record<string, Stop>> = {
   },
   "a program of the page has begun": {
     prepare: app,
-    call: (h) => hasBegun(h.world.kernel, h.task.slot),
+    call: begins,
   },
   "be the first process": { call: (h) => h.world.programs.beFirst(h.task.slot) },
   "turn a system off": {
