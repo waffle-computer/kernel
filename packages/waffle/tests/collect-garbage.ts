@@ -26,6 +26,13 @@
  * the main thread installs it. Collection never drops a plan whose function is still loaded, and
  * a ready plan is installed only when some function reaches a tier-up check. In a process whose
  * code is already optimized nothing does, so each pass first installs every ready plan.
+ *
+ * Installed code holds things too. Code of a function that had only one closure has that closure's
+ * scope as a constant, and while a word on a stack keeps the closure, the engine marks the code as a
+ * root of its own. A snapshot then shows a precise root that leads to what the scope has, such as
+ * `this`, although nobody holds it. So when something stays after the first passes, `Bun.shrink()`
+ * drops all compiled code before each further pass, and at least one such pass runs. It waits until
+ * no JavaScript runs, so it does nothing for a caller that Bun waits for within a synchronous call.
  */
 export async function collectGarbage(
   settled: () => boolean = () => true,
@@ -35,17 +42,27 @@ export async function collectGarbage(
   // Unwind the caller's synchronous frame before the first collection.
   await Bun.sleep(5)
   for (let pass = 0; ; pass++) {
+    if (pass >= FIRST_PASSES) await dropCompiledCode()
     installReadyJitPlans()
     // Each place goes through all depths.
     const collect = (): void => collectOnce(Math.floor(pass / PLACES.length))
     await PLACES[pass % PLACES.length]!(collect)
     await Bun.sleep(5)
-    if (pass < 4) continue
+    if (pass < FIRST_PASSES - 1) continue
     if (settled()) return true
-    if (performance.now() >= deadline) return false
+    if (pass >= FIRST_PASSES && performance.now() >= deadline) return false
     // End the turn after `settled()` (which may call `WeakRef.deref()`) before the next GC.
     await Bun.sleep(0)
   }
+}
+
+/** So many passes run before anybody asks whether it settled. */
+const FIRST_PASSES = 5
+
+/** The engine does it at the end of this turn, when no JavaScript runs. */
+function dropCompiledCode(): Promise<void> {
+  Bun.shrink()
+  return Bun.sleep(0)
 }
 
 function collectOnce(pass: number): void {

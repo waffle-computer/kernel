@@ -1,3 +1,4 @@
+import { noFTL, noInline, numberOfDFGCompiles } from "bun:jsc"
 import { expect, test } from "bun:test"
 import { Jspi } from "../kernel/abi/placement.ts"
 import { build, call, EXTERNREF } from "./kernel/worker/module.ts"
@@ -59,20 +60,83 @@ const WAITS = new WebAssembly.Module(
     ],
   }),
 )
-test("a program that waits may hold what is on its stack", async () => {
+/** Starts a program that has only `held` on its stack, until `finish` is called. */
+function waitingWith(held: object): { readonly finish: () => Promise<void> } {
   const { promise, resolve } = Promise.withResolvers<void>()
   const wait = new Jspi.Suspending(() => promise)
   const { exports } = new WebAssembly.Instance(WAITS, { test: { wait } })
-  const start = (): [RetentionProbe, Promise<unknown>] => {
-    const [probe, target] = probed()
-    const run = Jspi.promising(exports.run) as unknown as (held: Target) => Promise<unknown>
-    return [probe, run(target).then(() => {})]
+  const run = Jspi.promising(exports.run) as unknown as (held: object) => Promise<unknown>
+  const ended = run(held).then(() => {})
+  return {
+    finish: () => {
+      resolve()
+      return ended
+    },
   }
-  const [probe, ended] = start()
+}
+
+test("a program that waits may hold what is on its stack", async () => {
+  const start = (): [RetentionProbe, () => Promise<void>] => {
+    const [probe, target] = probed()
+    return [probe, waitingWith(target).finish]
+  }
+  const [probe, finish] = start()
   expect(await holderAmong([probe], SHORT_MS)).toContain("a suspended program")
-  resolve()
-  await ended
+  await finish()
   expect(await holderAmong([probe])).toBeUndefined()
+})
+
+/** Far more calls than an optimizing compile needs. */
+const MOST_CALLS = 1_000_000
+/**
+ * The only closure of its function, and optimized. Such code has what the closure captured as constants. While something keeps
+ * the closure, a word on a stack too, the engine marks the code, in most collections as a root of its own that leads to the target.
+ */
+function optimizedClosure(target: Target): () => number {
+  // A function of its own each time: after a second closure of one, its code has no such constants.
+  const make = new Function("target", "return () => target.value") as (of: Target) => () => number
+  const closure = make(target)
+  noInline(closure)
+  noFTL(closure)
+  for (let i = 0; i < MOST_CALLS && numberOfDFGCompiles(closure) === 0; i++) closure()
+  expect(numberOfDFGCompiles(closure)).toBeGreaterThan(0)
+  return closure
+}
+
+test("optimized code of a dropped closure holds nothing", async () => {
+  const start = (): RetentionProbe => {
+    const [probe, target] = probed()
+    optimizedClosure(target)
+    return probe
+  }
+  const probes = Array.from({ length: 10 }, start)
+  expect(await holderAmong(probes)).toBeUndefined()
+  // A word on the stack may keep a few that are gone.
+  expect(probes.filter((probe) => probe.collected()).length).toBeGreaterThan(5)
+})
+
+test("optimized code doesn't stand for the stack that has its closure", async () => {
+  const start = (): [RetentionProbe, () => Promise<void>] => {
+    const [probe, target] = probed()
+    return [probe, waitingWith(optimizedClosure(target)).finish]
+  }
+  const [probe, finish] = start()
+  expect(await holderAmong([probe], SHORT_MS)).toContain("a suspended program")
+  await finish()
+  expect(await holderAmong([probe])).toBeUndefined()
+})
+
+test("an optimized closure that a timer has is still reported", async () => {
+  const start = (): [RetentionProbe, ReturnType<typeof setTimeout>] => {
+    const [probe, target] = probed()
+    return [probe, setTimeout(optimizedClosure(target), 100_000)]
+  }
+  const [probe, timer] = start()
+  try {
+    expect(await holderAmong([probe], SHORT_MS)).toContain("Timeout -callback->")
+  } finally {
+    clearTimeout(timer)
+  }
 })
 
 // Such a word can keep an object through every collection, and that is no leak.
