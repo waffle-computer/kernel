@@ -8,6 +8,7 @@
  *
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/typed-over.ts`
  */
+import { ProgramStarts } from "../program-start.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -103,7 +104,7 @@ class Page {
   }
 }
 
-kernel.beFirst(0)
+new ProgramStarts(kernel).beFirst(0)
 for (const { slot } of tasks) setProcessWord(kernel, slot, P.Worker, OTHER)
 // Once the first process is running, a terminal for the page leaves the console free.
 const terminal = makeTerminal(kernel)

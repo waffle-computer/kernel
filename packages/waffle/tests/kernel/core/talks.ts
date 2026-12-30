@@ -81,10 +81,13 @@ function beforeStep({ world }: Hand, step: number, act: () => void): void {
 function fullListener(talker: Talker, address = inet(PORT)): number {
   const listener = talker.listener(address)
   const quick = SocketType.STREAM | TypeFlag.NONBLOCK
-  const connects = (): number | undefined =>
-    talker.connect(talker.socket(address[0], quick), address)
-  while (connects() === 0);
-  return listener
+  // The first call without room can have a pending TCP connection. Withdraw that probe.
+  for (;;) {
+    const fd = talker.socket(address[0], quick)
+    if (talker.connect(fd, address) === 0) continue
+    talker.f.equal("close the probe", talker.program.close(fd), 0)
+    return listener
+  }
 }
 
 const cases: Readonly<Record<string, Case>> = {
@@ -291,7 +294,7 @@ const cases: Readonly<Record<string, Case>> = {
     f,
   ) {
     const h = new Hand(false)
-    mountOutside(h.world.files)
+    mountOutside(h.world)
     const talker = new Talker(f, h)
     const name = putAddress(talker.program.place.memory!, unix(`${FOLDER}/name`))
     for (const call of ["bind", "connect"] as const)

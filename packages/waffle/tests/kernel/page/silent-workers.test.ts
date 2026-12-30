@@ -1,7 +1,11 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
+import { WorkerJobs } from "../worker-jobs.ts"
 import { diskLost } from "../audit/handles.ts"
 import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
+import { Park } from "../../../kernel/page/api/life/options.ts"
+import { Parking, Sight } from "../../../kernel/page/api/life/parking.ts"
+import { Eyes } from "./api/life/tools.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { Saving } from "../../../kernel/page/own/files/saving.ts"
@@ -167,8 +171,9 @@ test("a later Worker that stays silent is ended, and the next one that programs 
   const system = await booting
   const clocks = spyOn(globalThis, "setInterval")
   const asking = workerOf(system, HOME)
-  asking.needsSpare = true
-  asking.demandWorker()
+  const jobs = new WorkerJobs(asking)
+  jobs.setSpare(true)
+  jobs.demandWorker()
   const next = await started(workers, 4)
   const looks = new Set(clocks.mock.calls.map(([, ms]) => ms))
   clocks.mockRestore()
@@ -497,8 +502,20 @@ test("a system with a volume that ends while somebody keeps the lock says that n
   const booting = boot({ volume: "one", startDisk })
   ;(await started(workers, 1)).says(READY)
   const system = await booting
-  stick()
-  expect(await system.stop()).toBe(false)
-  expect(system.isCutShort).toBe(true)
-  end()
+  const eyes = new Eyes()
+  const parking = new Parking(eyes, Park.Hidden, "one")
+  parking.opened({ files: system.files })
+  try {
+    stick()
+    parking.end(false)
+    const stopped = system.stop()
+    eyes.see(Sight.Hidden)
+    eyes.see(Sight.Visible)
+    expect(await stopped).toBe(false)
+    expect(system.isCutShort).toBe(true)
+    expect(system.saveFailure).toContain("final kernel lock")
+  } finally {
+    parking.stop()
+    end()
+  }
 })

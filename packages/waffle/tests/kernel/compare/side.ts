@@ -38,6 +38,7 @@ import {
   clearListHints,
   clearOpenedNames,
   clearPipeDefaults,
+  clearSocketDefaults,
   clearTerminalModes,
   clearOldLinks,
   clearVersions,
@@ -147,6 +148,7 @@ export function comparable(live: Tables, into?: Tables): Tables {
   clearFreeHandles(tables)
   clearOpenedNames(tables)
   clearPipeDefaults(tables)
+  clearSocketDefaults(words)
   clearTerminalModes(words)
   clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0
@@ -304,7 +306,7 @@ export class Side {
   /** Everybody but the caller lives in the Worker that is not lost. */
   private leaveAlone(): void {
     const { kernel, tasks } = this.program.world
-    kernel.beFirst(0)
+    this.program.world.programs.beFirst(0)
     for (const { slot } of tasks) setProcessWord(kernel, slot, P.Worker, OTHER)
     const child = this.program.fork(WORKER)
     if (typeof child === "number") throw new Error(`no child: ${child}`)

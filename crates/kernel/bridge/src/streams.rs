@@ -548,22 +548,16 @@ pub extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
         Err(errno) => return finish(Call::Write, 0, errno as i32),
     };
     let mut tries = tries_for(total > WRITE_AT_ONCE).behind(done_before);
-    if total > area::STAGE_BYTES {
-        let (moved, taken) = write_long(&mut tries, fd, None, list, total);
-        if let Some(taken) = taken {
-            return settle_taken(Call::Write, fd, out_there, tries, moved, taken, |at| {
-                slow::fd_pwrite(fd, pieces, count, at, out)
-            });
-        }
-        if moved.has_begun() {
-            return settle(Call::Write, fd, out_there, tries, moved, make);
-        }
-    }
-    let mut moved = if total > 0 {
+    let (mut moved, taken) = if total > 0 {
         write_at_position(&mut tries, fd, list, total)
     } else {
-        write_nothing(&mut tries, fd, AT_POSITION, count)
+        (write_nothing(&mut tries, fd, AT_POSITION, count), None)
     };
+    if let Some(taken) = taken {
+        return settle_taken(Call::Write, fd, out_there, tries, moved, taken, |at| {
+            slow::fd_pwrite(fd, pieces, count, at, out)
+        });
+    }
     // A socket for datagrams says at the first try that it is one.
     if moved.needs_datagram() {
         moved = messages::write_one(fd, list, total);
@@ -622,16 +616,28 @@ fn write_nothing(tries: &mut Tries, fd: i32, place: f64, count: u32) -> Moved {
 }
 /// Says to the kernel that the bytes go where the position of the open file is.
 const AT_POSITION: f64 = -1.0;
-/// Writes them there.
+/// All steps of a write at the position of the open file, including any position it has reserved.
 #[inline(always)]
-fn write_at_position(tries: &mut Tries, fd: i32, pieces: Pieces, total: u32) -> Moved {
+fn write_at_position(
+    tries: &mut Tries,
+    fd: i32,
+    pieces: Pieces,
+    total: u32,
+) -> (Moved, Option<Taken>) {
+    if total > area::STAGE_BYTES {
+        let (moved, taken) = write_long(tries, fd, None, pieces, total);
+        if moved.has_begun() {
+            return (moved, taken);
+        }
+    }
     let stream = Some(Stream {
         fd,
         is_socket: false,
     });
-    write_pieces(tries, stream, pieces, total, |_, wanted, how| {
+    let moved = write_pieces(tries, stream, pieces, total, |_, wanted, how| {
         crate::onward::on_file(fd, kernel::write(caller(), fd, AT_POSITION, wanted, how))
-    })
+    });
+    (moved, None)
 }
 
 /// More bytes than the stage holds, into a file. The kernel takes pages, JavaScript copies the bytes into them while nobody has the
@@ -668,8 +674,9 @@ fn write_long(
             Tried::NotHere => break None,
         };
         if poured == 0 {
-            // Another thread has changed the list.
-            break if done == 0 { None } else { Some(Ok(())) };
+            // The list changed after validation. We already hold the file, so falling
+            // through to a stream write could send bytes to a replacement descriptor.
+            break Some(Err(Errno::EFAULT.into()));
         }
         has_to_save |= gone & TO_SAVE != 0;
         let gone = gone & !TO_SAVE;

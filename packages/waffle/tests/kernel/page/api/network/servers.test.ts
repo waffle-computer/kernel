@@ -11,7 +11,7 @@ import { listeningIn } from "../../../../../kernel/sockets/listening.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
 import { APP_BASE, App, MAX_SOCKETS, Socket } from "../../../../../kernel/tables/rows.ts"
 import { Domain, SocketState } from "../../../../../kernel/tables/sockets.ts"
-import { Kernel } from "../../../core.ts"
+import type { Kernel } from "../../../core.ts"
 import { P } from "../../../../../kernel/tables/layout.ts"
 import { bytesOf, Process, textOf, until } from "../../../preview/place.ts"
 import { inet, inet6, unix } from "../../../core/socket-steps.ts"
@@ -100,23 +100,24 @@ test("a child that keeps the port of a server is the owner after the server's en
   expect(network.getListenerSnapshot()[0]!.route).toBe(before!.route)
 })
 test("a server that changes hands during a look stays in the list", async () => {
-  const { network, program, ports } = await world()
+  const { network, program, ports, kernel } = await world()
   const [gone, server] = [program(), program()]
   server.listen(PORT)
   // The look comes to its row first, which the child gets then.
   gone.end()
   const before = network.getListenerSnapshot()
-  const { fdHigh } = Kernel.prototype
+  const fdHigh = kernel.fdHigh.bind(kernel)
   let child: Process | undefined
-  const spy = spyOn(Kernel.prototype, "fdHigh").mockImplementation(function (this: Kernel, slot) {
+  const spy = spyOn(kernel, "fdHigh").mockImplementation((slot) => {
     if (slot === server.slot && !child) {
       child = server.fork()
       server.end()
     }
-    return fdHigh.call(this, slot)
+    return fdHigh(slot)
   })
   const during = network.getListenerSnapshot()
   spy.mockRestore()
+  expect(child).toBeDefined()
   expect(child!.slot).toBeLessThan(server.slot)
   expect(during).toBe(before)
   expect(ports()).toEqual([[PORT, child!.pid]])

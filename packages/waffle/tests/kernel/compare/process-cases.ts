@@ -39,8 +39,8 @@ const FIRST_TERMINAL = 0
 const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
 const end = (p: Program, status = STATUS): void => p.kernel.end(p.task.slot, status)
 /** `task` was told to stop, and its first thread still runs. */
-function isStopping({ kernel }: Program, { slot, pid }: Program["task"]): void {
-  kernel.setRunning(slot, true)
+function isStopping({ kernel, world }: Program, { slot, pid }: Program["task"]): void {
+  world.programs.setRunning(slot, true)
   kernel.kill(pid, Signal.STOP)
 }
 /** Another thread of the caller has started a program, and has left. The first one has still to leave. */
@@ -48,7 +48,7 @@ function goesOn(p: Program): void {
   const { kernel } = p
   const slot = thread(p)
   const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-  kernel.replace(slot, job, NEXT)
+  p.world.programs.replace(slot, job, NEXT)
   kernel.end(slot, 0)
 }
 const forked = (p: Program): unknown => {
@@ -98,7 +98,7 @@ const SPAWNS: Cases = {
     call: spawned({ beginsSession: true }),
   },
   "spawn a child that has the name of its parent": {
-    prepare: (p) => p.kernel.runs(p.task.slot, NEXT),
+    prepare: (p) => p.world.programs.runs(p.task.slot, NEXT),
     call: spawned({}),
   },
   "spawn a child with a group": { call: spawned({ group: 0 }) },
@@ -325,7 +325,7 @@ const KILLS: Cases = {
   },
   "stop a child": { prepare: childOf, call: send(Signal.STOP) },
   "stop a child that runs": {
-    prepare: (p) => p.kernel.setRunning(childOf(p).slot, true),
+    prepare: (p) => p.world.programs.setRunning(childOf(p).slot, true),
     call: send(Signal.STOP),
   },
   "let a child go on": {
@@ -383,12 +383,12 @@ const KILLS: Cases = {
     call: (p) => kill(p, EVERYBODY, Signal.TERM),
   },
   "send everybody a signal": {
-    prepare: (p) => p.kernel.beFirst(p.world.tasks[STRANGER]!.slot),
+    prepare: (p) => p.world.programs.beFirst(p.world.tasks[STRANGER]!.slot),
     call: (p) => kill(p, EVERYBODY, Signal.TERM),
   },
   "send everybody that one may a signal": {
     prepare: (p) => {
-      p.kernel.beFirst(p.world.tasks[STRANGER]!.slot)
+      p.world.programs.beFirst(p.world.tasks[STRANGER]!.slot)
       for (const user of [1000, 1000, 1001]) ownedBy(p, childOf(p), user)
       p.kernel.end(childOf(p).slot, STATUS)
     },
@@ -541,7 +541,7 @@ const THREADS: Cases = {
   },
   "the last call of a thread that has to end": {
     prepare: (p) => {
-      p.kernel.setRunning(thread(p), true)
+      p.world.programs.setRunning(thread(p), true)
       p.kernel.kill(p.task.pid, Signal.TERM)
     },
     // Rust ends the thread at the end of this call, and TypeScript with its next one.
@@ -619,7 +619,7 @@ const GROUPS: Cases = {
     },
   },
   "the number of the parent of number 1": {
-    prepare: (p) => p.kernel.beFirst(p.task.slot),
+    prepare: (p) => p.world.programs.beFirst(p.task.slot),
     call: (p) => p.call("parent_process_id"),
   },
   "the own group and session": { call: (p) => [p.call("getpgid", 0), p.call("getsid", 0)].join() },
@@ -676,7 +676,7 @@ const GROUPS: Cases = {
 const PROCESSES: Cases = {
   fork: { call: forked },
   "fork in a process that has begun a program": {
-    prepare: (p) => p.kernel.prepareExec(p.task.slot),
+    prepare: (p) => p.world.programs.prepareExec(p.task.slot),
     call: forked,
   },
   "fork with open files": {

@@ -158,7 +158,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "nobody watches a folder of the computer, and nobody but the kernel has to know that"(f) {
     const [h, program] = programOf()
-    mountOutside(h.world.files)
+    mountOutside(h.world)
     const fd = program.inotify(Flag.NONBLOCK)!
     for (const path of [FOLDER, `${FOLDER}/a`])
       f.equal(path, program.observe(fd, path, ALL_CHANGES), -ENOTSUP)

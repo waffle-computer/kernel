@@ -80,7 +80,8 @@ export async function startSystem(
     stop: async () => {
       lostChanges?.end()
       // Whoever has lost the volume was told of it, and has nothing left to save.
-      return (await system.stop()) || system.loss !== undefined
+      if ((await system.stop()) || system.loss !== undefined) return true
+      return system.saveFailure
     },
   }
 }

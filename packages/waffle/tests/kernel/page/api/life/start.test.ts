@@ -133,7 +133,12 @@ function crowdedMachine(stop: Machine["stop"]): Machine {
 test("a start that fails half way ends what it had started, once", async () => {
   let stops = 0
   const { runtime, resolve } = startLater()
-  resolve(crowdedMachine(async () => ++stops > 0))
+  resolve(
+    crowdedMachine(async () => {
+      stops++
+      return true
+    }),
+  )
   expect(String(await reasonOf(runtime.filesystem.ready()))).toContain(NO_PROCESS)
   await runtime.dispose()
   expect(stops).toBe(1)
