@@ -90,7 +90,16 @@ debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
 
 ## Check the installation
 
-Run `bun run test:rust-sdk` from the kernel checkout. The suite builds
+From the kernel checkout, [prepare the runtime](../development.md) and
+its Wafflify modules, then run the SDK suite.
+
+```sh
+rustup target add wasm32-unknown-unknown
+bun run prepare:package
+bun run test:rust-sdk
+```
+
+The suite builds
 [external projects](../../tools/rust-sdk/external.test.ts) and runs Unix,
 process and pthread commands in Waffle. The runner prepares threaded commands
 before starting them. The raw threaded command declares a 32 MiB maximum.
@@ -104,3 +113,9 @@ each target's headers. It then runs debug and release commands that compare
 constants, function addresses and record layouts. Each command must print
 `waffle-libc-abi ok`. Two deliberately broken builds check the diagnostics
 for a wrong signal mask size and a missing socket implementation.
+
+The suite reports pending operations separately. The kernel returns
+`ENOSYS` for `posix_fallocate`, `memfd_create` and writable shared file
+mappings. Sending a file descriptor over a Unix socket with `SCM_RIGHTS`
+returns `ENOTSUP`. The test checks that the socket received no data and
+continues with the remaining ABI checks.
