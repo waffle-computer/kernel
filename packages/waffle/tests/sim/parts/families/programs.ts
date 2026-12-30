@@ -1,4 +1,4 @@
-import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { MaskChange, WaitEvent, WaitFor } from "../../../../kernel/tables/process.ts"
 import {
   P,
@@ -11,7 +11,7 @@ import {
 import type { Context } from "../../threads.ts"
 import { type Host, hostOf } from "../host.ts"
 import { maskOf, type SignalCalls, signalCallsFor } from "../mask/calls.ts"
-import { isStopped, noteCalls, processWord, type Tables, untilWoken } from "../tables.ts"
+import { isStopped, noteCalls, processWord, untilWoken } from "../tables.ts"
 import {
   CAUGHT,
   CHILD,
@@ -41,21 +41,17 @@ function joined({ receive }: Run, count = 1): Promise<void> {
 export class Program {
   private readonly signals: SignalCalls
   private readonly host: Host
-  private readonly kernel: WorkerKernel
   private readonly slot: number
   private readonly pids: Int32Array
   private hasHandled = false
   constructor(
     private readonly run: Run,
-    tables: Tables,
+    private readonly kernel: WorkerInRust,
   ) {
-    const { me, plan } = run
-    this.kernel = tables.kernel
-    this.host = hostOf(this.kernel)
+    this.host = hostOf(kernel)
     this.pids = new Int32Array(run.memories[1]!)
-    this.slot = slotOf(me)
-    const helper = plan.how === How.THREAD && me === extra(plan)
-    this.signals = signalCallsFor(tables, this.slot, helper ? slotOf(CHILD) : this.slot)
+    this.slot = slotOf(run.me)
+    this.signals = signalCallsFor(kernel, this.slot)
   }
   private pid(actor: number): number {
     return this.pids[actor]!
@@ -72,7 +68,7 @@ export class Program {
       note(N.ASKS, which, id, hang ? events : -events)
       const answer = this.host.wait(slot, which, id, hang, out, false, events)
       note(N.ANSWER, answer, out[0], out[1])
-      if (answer !== WOULD_BLOCK) return answer || out[0]!
+      if (answer !== WOULD_BLOCK) return answer === 0 ? out[0]! : answer
       if (!hang) return answer
       untilWoken(kernel, slot)
     }

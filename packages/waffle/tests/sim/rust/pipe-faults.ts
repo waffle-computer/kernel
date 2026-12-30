@@ -185,7 +185,6 @@ export const pipeFaults = [
     "if whole { bytes } else { 1 }",
     "bytes.min(PIPE_BUF)",
   ),
-  // In TypeScript this is so, and the rule lets it pass there.
   fault(
     "last-piece-of-a-long-write-goes-in-as-a-whole",
     TRIES,
@@ -275,7 +274,7 @@ export const pipeFaults = [
     "    me.set(row.tail(), start);\n",
     "    row.tail().without_lock().put(start);\n",
   ),
-  // The core in TypeScript would do the same, so only the look at each answer finds these three.
+  // Only the look at each answer finds these three.
   fault(
     "end-left-to-typescript",
     ThreadProperty.NO_ERROR,
@@ -290,7 +289,7 @@ export const pipeFaults = [
     "files::close(&mut outside, me, fd)",
     "Err::<bool, _>(Refusal::NotHere)",
   ),
-  // With the other answer after which the host makes a call in TypeScript.
+  // The page would have to say the name first.
   fault(
     "close-waits-for-a-name-of-the-page",
     ThreadProperty.NO_ERROR,

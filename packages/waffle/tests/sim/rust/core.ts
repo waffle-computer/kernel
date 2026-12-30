@@ -2,8 +2,8 @@
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import { answerOf } from "../../../kernel/core/reply.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import type { HostCalls, Waited } from "../../../kernel/core/host-calls.ts"
-import { PageInRust, RustPageOwner } from "../../../kernel/core/page-in-rust.ts"
+import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import { PageInRust, PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
@@ -81,10 +81,6 @@ class OnlyRust extends RustCore {
     this.ownExports = this.kernel
     this.kernel = watched(this.kernel, heed)
   }
-  /** Its answer is in the tables, and not what the module gives back. */
-  override wait(...given: Parameters<RustCore["wait"]>): Waited {
-    return super.wait(...given) ?? leave("wait_into")
-  }
 }
 function modulesWith(kernel: WebAssembly.Module, wasm: Pick<WasmContext, "memory">): CoreModules {
   const bridge = nothing()
@@ -132,9 +128,9 @@ export function pageInRust(
   memory: SharedArrayBuffer,
   at: KernelLayout,
   wasm: WasmContext,
-): RustPageOwner {
+): PageOwner {
   const modules = modulesWith(wasm.codes.core!.module, wasm)
-  return new RustPageOwner(memory, at, undefined, (owner) => {
+  return new PageOwner(memory, at, undefined, (owner) => {
     onlyWaits(owner)
     return new PageInRust(
       owner,

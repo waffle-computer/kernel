@@ -6,7 +6,6 @@ import { searchOf } from "../../lock/scripted.ts"
 import { everyTurnOf } from "../every-turn.ts"
 import { type FileLocksPlan, LAST_BYTE, N, type Request, VICTIM } from "./plan.ts"
 import { FileLocksMoment } from "./rules.ts"
-import { fileLocks } from "./suite.ts"
 
 const WAITER = 1
 const request = (mode: LockMode, from: number, to: number): Request => ({
@@ -51,7 +50,6 @@ const turnsFor = (gives: readonly Request[]): FileLocksPlan => ({
   ends: false,
 })
 
-/** Whichever core the suite has. */
 export const fileLockSearchesOf = (suite: ThreadSuite<FileLocksPlan>) => ({
   "every-turn-of-two-file-locks": everyTurnOf(suite, {
     plans: [turnsFor([request(LockMode.NONE, 0, 0)]), turnsFor([])],
@@ -68,4 +66,3 @@ export const fileLockSearchesOf = (suite: ThreadSuite<FileLocksPlan>) => ({
     ),
   ),
 })
-export const fileLockSearches = fileLockSearchesOf(fileLocks)

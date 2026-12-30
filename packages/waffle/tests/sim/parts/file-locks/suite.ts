@@ -1,10 +1,9 @@
 /** Locks on files and on bytes of them, of all three kinds. */
 import { join } from "node:path"
-import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Dice, type Recipe, ThreadProperty } from "../../engine.ts"
 import { LockKind, LockMode } from "../../../../kernel/tables/file-locks.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
-import { faults } from "./faults.ts"
 import {
   actorsOf,
   type FileLocksPlan,
@@ -62,7 +61,7 @@ function* smaller(plan: FileLocksPlan): Generator<FileLocksPlan> {
   }
 }
 
-export const fileLocks: ThreadSuite<FileLocksPlan> = {
+export const fileLocks: Recipe<FileLocksPlan> = {
   name: "file-locks",
   program: join(import.meta.dir, "file-locks-program.ts"),
   always: Object.values<string>(FileLocksProperty).concat(
@@ -70,7 +69,6 @@ export const fileLocks: ThreadSuite<FileLocksPlan> = {
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(FileLocksMoment),
-  mutants: faults,
   changes: CHANGES,
   globals: checks,
   actors: MOST + 1,

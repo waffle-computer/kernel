@@ -13,7 +13,6 @@ import { joined, type Run, textOf } from "../runs.ts"
 import { Changed, type Move } from "./changed.ts"
 import { CALLS, Ends } from "./ends.ts"
 import { Input } from "./input.ts"
-import { TerminalKnown } from "./known.ts"
 import { News } from "./news.ts"
 import { Output } from "./output.ts"
 import {
@@ -92,7 +91,6 @@ class Story {
   /** What stands in the row in the end, by what the page has read there. */
   private readonly last = new Map<number, Note>()
 
-  private isInRust = false
   /** The settings that there may be. While the shell asks for new ones, it is either. */
   private modes: readonly number[]
 
@@ -164,11 +162,6 @@ class Story {
         return this.output.answers(actor - FIRST_PROGRAM, a, step)
       case N.LEAVES:
         return this.output.passesOn(actor - FIRST_PROGRAM)
-      case N.IN_RUST:
-        this.isInRust = true
-        return
-      case N.FAILED:
-        return this.fails(note)
       case Happened.DIED:
         return this.passesOn(actor - FIRST_PROGRAM)
       case Seen.MARK:
@@ -217,12 +210,6 @@ class Story {
     if (!setsMode(what)) return
     this.modes = kind === N.HAS ? [mode] : this.modes.concat(mode)
     this.reader.settings(this.modes)
-  }
-  /** Only a reader is told 0. */
-  private fails({ a: answer, step, at }: Note): void {
-    if (this.isInRust || answer !== 0 || this.ends.isShut || !this.reader.isRobbed(at)) return
-    this.rules.sometimes(TerminalKnown.END_OF_DROPPED_INPUT)
-    this.ends.excuse(step)
   }
   private passesOn(writer: number): void {
     if (this.output.writes === writer) this.rules.sometimes(TerminalMoment.BROKEN)
@@ -284,7 +271,7 @@ class Story {
     }
     if (kind === N.READS && isNew && change.by(Saw.READ) !== 0) {
       this.isInFront(change, false, this.reader.since)
-      this.reader.takes(this.input.isWhole, !this.isInRust)
+      this.reader.takes(this.input.isWhole)
       return this.owes(change.actor, this.input.read(change, a!))
     }
     this.looks(change, call)
@@ -346,7 +333,7 @@ class Story {
       hasRoomFor: (some) => output.hasRoomFor(some, isShown),
     })
     if (change.by(Saw.EDIT) > 0) this.comes(change)
-    if (change.now(Saw.READ) !== undefined) this.dropped()
+    if (change.now(Saw.READ) !== undefined) this.news.forgets()
     // What a key that interrupts throws away is not yet what the shell has asked for.
     if (isAsked && change.now(Saw.READ) !== undefined && !input.isInterruptNext)
       call.hasDropped = true
@@ -362,10 +349,6 @@ class Story {
   private comes(change: Changed): void {
     this.reader.comes()
     if (this.input.isReady) this.news.comes(change)
-  }
-  private dropped(): void {
-    this.reader.drops()
-    this.news.forgets()
   }
   private mayDrop({ note: { kind, a, b }, hasDropped }: Call): boolean {
     return kind === N.ASKS && dropsInput(b, a) && !hasDropped

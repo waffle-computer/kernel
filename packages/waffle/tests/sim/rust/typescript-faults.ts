@@ -23,12 +23,11 @@ export const InTypeScript = {
     "changed-one-turn-later",
     "a lock through whenTaken",
     Source.TURNS,
-    "    if (this.rust) return this.rust.make(call)\n",
-    `    if (this.rust) return this.lock.whenTaken(async () => {
+    "() => this.rust.make(call)",
+    `() => this.lock.whenTaken(async () => {
       await Promise.resolve()
-      return this.changes()
-    })
-`,
+      return this.rust.make(call)
+    })`,
   ),
   WAITER: guarded(
     "waiter-reads-with-the-lock-in-typescript",
@@ -47,26 +46,17 @@ export const InTypeScript = {
     "closes-in-typescript",
     TAKE,
     join(PARTS, "host.ts"),
-    "    return this.core.close(slot, fd)!\n",
+    "    return this.core.close(slot, fd)\n",
     `    this.kernel.take()
-    return this.core.close(slot, fd)!
+    return this.core.close(slot, fd)
 `,
   ),
   FAST: guarded(
     "page-frees-files-in-typescript",
     "a lock through whenTaken",
     join(PARTS, "fast", "fast-program.ts"),
-    "(wasm ? freeDeleted(kernel, LAST_LOCK_MS) : files.reapLater())",
-    "files.lock.whenTaken(() => files.reapLater())",
-  ),
-  PAGE_FAST: guarded(
-    "page-closes-with-a-fast-call-in-typescript",
-    "a fast call of the page",
-    join(PARTS, "fast", "fast-program.ts"),
-    "  if (plan.givesUp) return giveUp(tables, context)\n",
-    `  fastCallsFor(tables, PAGES_ROW).close(COPY)
-  if (plan.givesUp) return giveUp(tables, context)
-`,
+    "freeDeleted(kernel, LAST_LOCK_MS)\n",
+    "kernel.mutex.whenTaken(() => kernel.core!.reapStep())\n",
   ),
   DISMISS: guarded(
     "page-dismisses-workers-in-typescript",
@@ -81,15 +71,16 @@ export const InTypeScript = {
     "page-looks-with-the-lock-in-typescript",
     "a lock through whenTaken",
     TERMINAL,
-    "    if (kernel instanceof Kernel) return void (await kernel.whenTaken(",
-    "    if (kernel.pageCore) return void (await kernel.mutex.whenTaken(",
+    "    const words = await kernel.whenFree(() => look(ROW, T.Rules))\n",
+    "    const words = await kernel.mutex.whenTaken(() => look(ROW, T.Rules))\n",
   ),
   TRY_UPDATE: guarded(
     "page-tries-to-read-the-terminal-in-typescript",
     "a nonblocking lock",
     TERMINAL,
-    "    const words = await kernel.whenFree(() => look!(ROW, T.Rules))",
+    "    const words = await kernel.whenFree(() => look(ROW, T.Rules))\n",
     `    if (kernel.mutex.tryTake()) return read(kernel, ROW)
-    const words = await kernel.whenFree(() => look!(ROW, T.Rules))`,
+    const words = await kernel.whenFree(() => look(ROW, T.Rules))
+`,
   ),
 } as const

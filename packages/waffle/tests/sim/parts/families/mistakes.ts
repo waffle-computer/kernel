@@ -1,7 +1,7 @@
 import { ThreadProperty } from "../../engine.ts"
 import { FamilyProperty as Rule } from "./properties.ts"
 
-/** Each pair of source changes has to fail the same rule. */
+/** Each source change has to fail its rule. */
 export const Fault = {
   WAKE: ["parent-never-woken", ThreadProperty.PROGRESS],
   STATUS: ["wrong-child-status", Rule.STATUS],

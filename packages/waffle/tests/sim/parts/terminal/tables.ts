@@ -7,21 +7,11 @@ import {
   Lflag,
   TermiosWord,
 } from "../../../../kernel/tables/termios.ts"
-import { Kernel, KernelRows, Terminals } from "../../../kernel/core.ts"
-import type { Context } from "../../threads.ts"
-import {
-  type HasWords,
-  type RustTables,
-  tablesFor,
-  tablesForPage,
-  type WithFiles,
-} from "../tables.ts"
+import { KernelRows } from "../../../kernel/core.ts"
+import type { HasWords } from "../tables.ts"
 import { Mode, SHELLS_GROUP, type TerminalPlan } from "./plan.ts"
 
 const { T, TERMINAL_BASE } = KernelRows
-export type Tables =
-  | (WithFiles & { readonly terminals: Terminals })
-  | (RustTables & { readonly terminals?: undefined })
 /** The only one. */
 export const TERMINAL = 0
 export const ROW = TERMINAL_BASE + TERMINAL * T.WORDS
@@ -32,16 +22,6 @@ export const FIRST_SIZE = [ROWS, COLUMNS] as const
 export const [PAGES_OWN, LEADER] = [0, 1] as const
 export const slotOf = (program: number): number => LEADER + 1 + program
 export const programIn = (slot: number): number => slot - slotOf(0)
-
-export function tablesOf(context: Context<TerminalPlan>, number: number): Tables {
-  const tables = tablesFor(context, number)
-  return tables.files ? { ...tables, terminals: new Terminals(tables.kernel) } : tables
-}
-export function tablesOfPage(context: Context<TerminalPlan>) {
-  const { kernel } = tablesForPage(context)
-  const terminals = kernel instanceof Kernel ? new Terminals(kernel) : kernel.page.terminals
-  return { kernel, terminals }
-}
 
 /** With `TIMED`: so many keys, or those of a tenth of a second. */
 export const [LEAST_KEYS, TENTHS] = [5, 1] as const

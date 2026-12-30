@@ -24,7 +24,6 @@ import {
   type Typed,
   type Writer,
 } from "./plan.ts"
-import { TerminalKnown } from "./known.ts"
 import {
   ANOTHER_BURIED,
   BEING_TOLD,
@@ -49,7 +48,7 @@ import {
 } from "./properties.ts"
 
 const WRITER = FIRST_PROGRAM
-const writer = (letters: number): Writer => ({ calls: [letters], piece: 1 << 20, polls: false })
+const writer = (letters: number): Writer => ({ calls: [letters], polls: false })
 /** More than there is room for. */
 const LONG = 40_000
 const STOPS: Typed = { afterMs: 0, letters: 0, key: Key.STOP }
@@ -524,8 +523,7 @@ class OutOfTime extends LockOrders<TerminalPlan> {
   }
   /**
    * Another key comes when the reader has the lock and takes some, and it stands still there before each of its accesses. Once it has
-   * taken them, that key is for its next call. The core in Rust takes the first keys at once, and the one in TypeScript when the time
-   * is over.
+   * taken them, that key is for its next call. The core takes the first keys at once.
    */
   *seesOneMore(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
     this.look([], { plan })
@@ -541,7 +539,7 @@ class OutOfTime extends LockOrders<TerminalPlan> {
   }
   /**
    * The page has the lock when the time is over, so the reader waits for that. Then the reader stands still before each of its accesses
-   * until it has had the lock twice, and the keys go meanwhile. The core in Rust has the lock the first time only to try again.
+   * until it has had the lock twice, and the keys go meanwhile. The core has the lock the first time only to try again.
    */
   *waitsForTheLock(plan: TerminalPlan): Generator<Case<TerminalPlan>> {
     this.look([], { plan })
@@ -676,7 +674,6 @@ const STOPPED: TerminalPlan = {
 /** Longer than the shell takes. */
 const NOT_BEGUN: Pause = [WRITER + 1, 1, 5]
 
-/** `suite` has one of the two cores. */
 export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
   const dropSearch = (plan: TerminalPlan): Search =>
     searchOf(
@@ -715,9 +712,7 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     ),
     "a-paste-longer-than-its-ring": searchOf(
       suite,
-      suite.wasm
-        ? [TerminalMoment.UNDONE, TOLD_OF_ROOM]
-        : [TerminalMoment.UNDONE, TOLD_OF_ROOM, TerminalKnown.ROOM_OF_AN_ENDED_WORKER],
+      [TerminalMoment.UNDONE, TOLD_OF_ROOM],
       (runner) => new TypedOver(runner, suite, PASTE, PAGE).all(),
     ),
     "keys-after-the-output-is-stopped": searchOf(
@@ -732,16 +727,11 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
       [DROPPED_WHEN_SHUT, HIDDEN_WHEN_SHUT],
       (runner) => new ShutMeanwhile(runner, suite, DROPS_ALL, PAGE).all(),
     ),
-    "input-thrown-away-during-a-read": searchOf(
-      suite,
-      // Only the core in TypeScript does this wrong.
-      suite.wasm ? [DROPPED_IN_READ] : [DROPPED_IN_READ, TerminalKnown.END_OF_DROPPED_INPUT],
-      (runner) => new Robbed(runner, suite, ROBBED, PAGE).all(),
+    "input-thrown-away-during-a-read": searchOf(suite, [DROPPED_IN_READ], (runner) =>
+      new Robbed(runner, suite, ROBBED, PAGE).all(),
     ),
-    "a-line-during-a-read": searchOf(
-      suite,
-      suite.wasm ? [LINE_IN_READ] : [LINE_IN_READ, TerminalKnown.LINE_ENDS_A_READ],
-      (runner) => new Lined(runner, suite, LINED, PAGE).all(),
+    "a-line-during-a-read": searchOf(suite, [LINE_IN_READ], (runner) =>
+      new Lined(runner, suite, LINED, PAGE).all(),
     ),
     "a-read-out-of-time": searchOf(
       suite,
@@ -751,10 +741,8 @@ export function terminalSearchesOf(suite: ThreadSuite<TerminalPlan>) {
     "a-key-just-after-a-read-has-taken-some": searchOf(suite, [SEEN_AFTER_TAKING], (runner) =>
       new OutOfTime(runner, suite, SLOW, PAGE).seesOneMore(SLOW),
     ),
-    "a-read-out-of-time-that-waits-for-the-lock": searchOf(
-      suite,
-      suite.wasm ? [PASSED_OVER] : [DROPPED_IN_READ],
-      (runner) => new OutOfTime(runner, suite, GONE_AGAIN, PAGE).waitsForTheLock(GONE_AGAIN),
+    "a-read-out-of-time-that-waits-for-the-lock": searchOf(suite, [PASSED_OVER], (runner) =>
+      new OutOfTime(runner, suite, GONE_AGAIN, PAGE).waitsForTheLock(GONE_AGAIN),
     ),
     "every-end-of-a-shell": everyEndOf(suite, {
       plans: [STOPPED],
