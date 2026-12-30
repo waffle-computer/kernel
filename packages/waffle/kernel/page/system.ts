@@ -561,15 +561,9 @@ export class System {
   }
   /** Resolves when the disk Worker has ended, or has said that it does nothing any more. */
   private whenGone(own: OwnDisk | undefined): Promise<void> {
-    const isReleased = this.holders
-      .whenGone(lifeLock(this.pageLock.name))
-      .catch((error: unknown) => this.unlessOver(error))
+    const wait = this.holders.whenGone(lifeLock(this.pageLock.name))
+    const isReleased = unlessRefusedLate(wait, this.ended.signal)
     return own ? Promise.race([isReleased, own.whenLost]) : isReleased
-  }
-  /** A refused answer is no end. Once the system is over nobody is told of it either, and `endMemory` asks once more. */
-  private unlessOver(error: unknown): Promise<never> {
-    if (!this.stopped) throw error
-    return new Promise(() => {})
   }
   /** Starts the disk Worker of a page without a volume, once one is needed. Settled when that one has ended. */
   private async keepInMemory(): Promise<void> {
@@ -1306,6 +1300,18 @@ function holdersOf(
   holders.add(lifeLock(name))
   holders.ended(lifeLock(name))
   return holders
+}
+/**
+ * A refused answer is no end. Once the system is over nobody is told of it either, and `endMemory` asks once more. Apart from the system,
+ * because the browser may never answer.
+ */
+async function unlessRefusedLate(gone: Promise<void>, ended: AbortSignal): Promise<void> {
+  try {
+    await gone
+  } catch (error) {
+    if (!ended.aborted) throw error
+    await new Promise<never>(() => {})
+  }
 }
 interface OpenFiles {
   /** Only a page's own one is ended by its system. */
