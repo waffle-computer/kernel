@@ -9,18 +9,19 @@
 //! word, as in `rights.rs`, which makes the change then.
 //!
 //! The page has looked at the same path before, with [`Path::seen`], and decided what it wants. The call then has to find the same:
-//! the same file, unchanged, in the same directory, or nothing there as before. Otherwise it changes nothing and says `EAGAIN`, and
-//! the page looks once more.
+//! the same file, unchanged, by the same name in the same directory, or nothing there as before. Otherwise it changes nothing and says
+//! `EAGAIN`, also when the path leads nowhere by now. Then the page looks once more, and what it finds is what its caller hears.
 use crate::entries::may_change;
 use crate::leaf::{Last, child_by, last_name, searched, without_slashes};
 use crate::missed::{Missed, missing_here};
 use crate::names::may_take;
 use crate::path::{
-    Miss, Name, Rule, SLASH, Walk, Who, above, count_link, lay_out_link, missing, size_of_link,
+    Miss, Name, Rule, SLASH, Walk, Who, above, count_link, lay_out_link, missing, same,
+    size_of_link,
 };
 use crate::rights::{expect, is_only_roots, is_planted, is_roots, is_word_for_word};
 use crate::stat::{Head64, Question};
-use abi::layout::{ActsAs, Errno, FileType, path_how, store};
+use abi::layout::{ActsAs, Errno, FileType, mode_flag, path_how, store};
 use abi::{Refusal, Small};
 use ground::bytes::Bytes;
 use ground::ids::{InodeId, Node};
@@ -83,7 +84,7 @@ impl Rule for Rooted {
         }
     }
     #[inline(always)]
-    fn missing(self, area: &Area, directory: InodeId, name: Name) -> Refusal {
+    fn missing(self, area: &Area, directory: InodeId, name: Name, _: bool) -> Refusal {
         if self.looks {
             missing_here(area, directory, name)
         } else {
@@ -170,8 +171,19 @@ fn resolve(
         asked,
         looks: false,
     };
-    let named = path.end(bytes).and_then(|end| end.named(area, asked, acts));
+    let end = path
+        .end(bytes)
+        .map_err(|refusal| since_seen(asked, refusal));
+    let named = end.and_then(|end| end.named(area, asked, acts));
     Packed::new(named.map(Named::small))
+}
+/// Where the page has seen an end of the path, it leads elsewhere when it can't be followed any more.
+#[inline(always)]
+fn since_seen(asked: &Asked, refusal: Refusal) -> Refusal {
+    match refusal {
+        Refusal::Errno(_) if !asked.parent().is(0) => Errno::EAGAIN.into(),
+        _ => refusal,
+    }
 }
 /// What a path ends in.
 #[derive(Clone, Copy)]
@@ -237,9 +249,7 @@ impl Path {
         let Some(Node::Stored(top)) = asked.from().get() else {
             return Err(Refusal::NotHere);
         };
-        if how.has(path_how::KEEPS_NAME) && !head().moved().is(asked.moved().get()) {
-            return Err(Errno::EAGAIN.into());
-        }
+        keeps_name(asked)?;
         let rule = Rooted { top, how, looks };
         let path = area.path(Side::First);
         let (mut start, mut bytes) = (top, own);
@@ -287,10 +297,19 @@ impl Path {
                     Err(Miss::UnderLock) => return Err(Errno::EXDEV.into()),
                 };
             }
-            let Node::Stored(directory) = searched(parent, who)? else {
-                return Err(Errno::EXDEV.into());
-            };
             let name = path.part(from, end - from);
+            let last = Last::of(name);
+            let is_itself = matches!(last, Last::Nothing | Last::Here);
+            let directory = if is_itself && stands_for_folder(parent) {
+                parent
+            } else {
+                match searched(parent, who)? {
+                    Node::Stored(directory) => directory,
+                    // The root of `/proc` has a row like every directory. What is in it has none.
+                    Node::Computed(_) if is_itself => parent,
+                    Node::Computed(_) => return Err(Errno::EXDEV.into()),
+                }
+            };
             let there = End {
                 directory,
                 found: None,
@@ -306,7 +325,7 @@ impl Path {
                 name: path.part(0, 0),
                 ..there
             };
-            let found = match Last::of(name) {
+            let found = match last {
                 Last::Nothing | Last::Here => return Ok(itself(directory)),
                 Last::Above => {
                     let above = rule.above(directory).map_err(Miss::when_quiet)?;
@@ -329,7 +348,7 @@ impl Path {
             count_link(area)?;
             who = rule.behind(who, directory, child)?;
             bytes = size_of_link(child).ok_or(Errno::ENOENT)?;
-            lay_out_link(area, Side::First, child, bytes);
+            lay_out_link(area, child, bytes, area.path(Side::First));
             is_own_name = false;
             start = if path.byte(0) == SLASH {
                 rule.top(true)?
@@ -338,6 +357,19 @@ impl Path {
             };
         }
     }
+}
+/// Whether this directory stands for a folder of the computer. The page takes that away by its row. For what is in there it has no calls.
+#[inline(always)]
+fn stands_for_folder(directory: InodeId) -> bool {
+    directory.row().mode().get().has(mode_flag::OUTSIDE)
+}
+/// Whether every directory is still where the page has seen it, when it asks for that.
+#[inline(always)]
+pub fn keeps_name(asked: &Asked) -> Result<(), Errno> {
+    if How(asked.how().get()).has(path_how::KEEPS_NAME) && !head().moved().is(asked.moved().get()) {
+        return Err(Errno::EAGAIN);
+    }
+    Ok(())
 }
 impl End {
     /// For whom the page may change the file. It can have more names than this one.
@@ -412,12 +444,19 @@ impl End {
     }
     #[inline(always)]
     fn is_as_seen(self, asked: &Asked) -> Result<(), Refusal> {
-        let parent = asked.parent().get();
         let is_new = asked.how().get() & path_how::IS_NEW != 0;
-        let is_there = parent == 0 || self.directory.row().file().get() & !store::ON_DISK == parent;
+        let is_there = asked.parent().is(0) || self.is_at_end(asked);
         if !is_there || is_new && self.found.is_some() || expect(asked, self.found).is_err() {
             return Err(Errno::EAGAIN.into());
         }
         Ok(())
+    }
+    /// A link can lead to another name of the same file, or to another one that is missing in the same directory.
+    #[inline(always)]
+    fn is_at_end(self, asked: &Asked) -> bool {
+        let (name, seen) = (self.name, asked.name());
+        self.directory.row().file().get() & !store::ON_DISK == asked.parent().get()
+            && name.len() == seen.len()
+            && same(name, seen)
     }
 }

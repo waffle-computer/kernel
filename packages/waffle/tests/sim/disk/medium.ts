@@ -1,12 +1,11 @@
 import type { Aim } from "./aims.ts"
 import { type Loss, Losses } from "./doubt.ts"
-import { recordIn, ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
+import { BLOCK, recordIn, ROOT_BYTES, WholeRoots } from "./whole-roots.ts"
 
 /** What a disk writes whole or not at all. */
 export const SECTOR = 512
 /** The operating system keeps, writes and forgets whole pages of a file. */
-const PAGE_SECTORS = 8
-export const BLOCK = PAGE_SECTORS * SECTOR
+const PAGE_SECTORS = BLOCK / SECTOR
 /** Where the two root records begin. */
 const ROOT_SECTORS = [0, PAGE_SECTORS] as const
 
@@ -131,18 +130,26 @@ export class Medium {
   get lost(): readonly Loss[] {
     return this.losses.all.filter(({ isGone }) => !isGone)
   }
-  /** Those that a power cut has taken after the page had heard of them. */
+  /** Those that a power cut has taken, and of which the page has heard. */
   get gone(): readonly Loss[] {
-    return this.losses.all.filter(({ isGone }) => isGone)
+    return this.losses.all.filter(({ isGone, told }) => isGone && told !== undefined)
+  }
+  /** Those of which it has not heard yet. */
+  get missing(): readonly Loss[] {
+    return this.losses.all.filter(({ isGone, told }) => isGone && told === undefined)
+  }
+  /** This has never got to the disk, and a mount goes by a commit that needs it. */
+  miss(block: number, bytes: Uint8Array): void {
+    this.losses.miss(block, bytes)
   }
   /** What the page has heard of this block, as long as it may be missing. */
   doubtOf(block: number): Loss | undefined {
     const loss = this.losses.of(block)
     return loss?.told === undefined ? undefined : loss
   }
-  /** The device does not give this lost block any more, and the page hears that changes since then may be missing. */
-  tell(block: number, since: number): void {
-    this.losses.tell(block, since)
+  /** The device does not give this lost block any more. The page of a mount that shows this hears since when changes may be missing. */
+  tell(block: number, since: number, shown: string): void {
+    this.losses.tell(block, since, shown)
   }
   /** A mount finds something in these blocks that was not there before. */
   renew(blocks: Iterable<number>): void {
@@ -277,6 +284,9 @@ export class Medium {
   wantRoot(record: Uint8Array): void {
     this.wholeRoots.want(record)
   }
+  isWholeRecord(bytes: Uint8Array): boolean {
+    return this.wholeRoots.isWhole(bytes)
+  }
   /** The whole ones that a program finds. */
   wholeRecords(): readonly Uint8Array[] {
     const found = ROOT_SECTORS.map((root) => this.cached.get(root) ?? EMPTY_SECTOR)
@@ -368,6 +378,11 @@ export class Medium {
     const last = this.recent.pop()
     if (last) this.recent.push(last.concat(kept))
     else this.settle(kept)
+  }
+
+  /** What a program reads in these blocks. */
+  bytesIn(blocks: readonly number[]): readonly Uint8Array[] {
+    return blocks.map(this.shown)
   }
 
   /** Is the one write there that is to be lost, or that is to be the only one? If not, another one takes its place. */

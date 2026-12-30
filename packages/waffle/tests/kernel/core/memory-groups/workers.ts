@@ -8,12 +8,11 @@ import {
   type GroupTable,
   MemberField,
 } from "../../../../kernel/core/memory-groups.ts"
-import { MemoryState, PAGE_OWNER } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
 import {
+  FIRST_UMASK,
+  MemoryState,
+  PAGE_OWNER,
   G,
-  Head,
-  type KernelLayout,
-  kernelLayout,
   M,
   MAX_MEMORIES,
   MEMORY_BASE,
@@ -23,7 +22,9 @@ import {
   W,
   WORKER_BASE,
   WorkerState,
-} from "../../core.ts"
+} from "../../../../kernel/tables/layout.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
+import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { transparent } from "../sim.ts"
 import { AREAS } from "../builds.ts"
 import { watch } from "../version.ts"
@@ -38,6 +39,8 @@ import {
   slots,
 } from "./table.ts"
 
+/** Every memory will do, and there is room for more than any case needs. */
+const [ALL, MOST_PAGES] = [-1, 2 ** 30] as const
 /** What starts and ends processes, and gives them memories. */
 type ProcessCalls = Pick<
   KernelExports,
@@ -47,8 +50,9 @@ type ProcessCalls = Pick<
   | "replace"
   | "finish_job"
   | "end"
-  | "add_memory"
-  | "take_memory"
+  | "keep_memory"
+  | "made_memory"
+  | "use_memory"
   | "learn_memory"
   | "release_memory"
   | "condemn"
@@ -59,6 +63,9 @@ type ProcessCalls = Pick<
 /** What the module offers for groups, and what else these tests need. */
 export interface GroupCalls extends ProcessCalls {
   kill(caller: number, pid: number, signal: number): number
+  pipe(caller: number, flags: number): number
+  read(caller: number, fd: number, bytes: number, how: number): bigint
+  write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   be_ready(caller: number): void
   open_group(caller: number): number
   new_runner(caller: number): bigint
@@ -110,7 +117,7 @@ export class Workers {
     )
     for (const slot of slots) this.put(slot, P.Home, slot)
     const [page, caller] = this.page
-    this.into(HOST, () => page.create_host(caller, 0, 0, NOW))
+    this.into(HOST, () => page.create_host(caller, 0, 0, FIRST_UMASK, NOW))
     // Then a process that has ended is gone at once, because nobody will ask for it.
     this.put(HOST, P.NoChildWait, 1)
     for (const worker of BOTH) this.ofWorker(worker, (calls, caller) => calls.be_ready(caller))
@@ -145,6 +152,7 @@ export class Workers {
         ring: nothing,
         notes: nothing,
         spend: nothing,
+        closed: nothing,
         measure: nothing,
         ask: nothing,
         ask_contents: nothing,
@@ -193,6 +201,15 @@ export class Workers {
   }
   stateOf(memory: number): number {
     return this.words[memoryWord(memory, M.State)]!
+  }
+  /** The process begins in a memory with so many pages, which nobody has. The number of that, or -1. */
+  giveMemory(slot: number, pages: number): number {
+    const [calls, caller] = this.by(slot)
+    const isKept = calls.keep_memory(caller, ALL, 0, 1, pages, 0, 0, MOST_PAGES, MOST_PAGES)
+    if (isKept === 0) return -1
+    calls.made_memory(caller, 1)
+    calls.use_memory(caller)
+    return this.of(slot, P.Memory) - 1
   }
   /** Runs `act`, which ends before its store number `at`. Whether it came that far. */
   stopAt(at: number, act: () => void): boolean {

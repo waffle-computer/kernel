@@ -184,3 +184,24 @@ test("a function map with rewind copies names each copy after its source", () =>
   // Every source definition must be covered: a map missing the first one doesn't bind.
   expect(bindSymbolSidecar({ ...facts, functions: [[1, 3, 2]] }, sidecar)).toBeUndefined()
 })
+
+const changes = <T>(values: T[], later: T) => {
+  let seen = false
+  return new Proxy(values, {
+    get(target, key, receiver) {
+      if (key !== "0") return Reflect.get(target, key, receiver)
+      if (seen) return later
+      seen = true
+      return target[0]
+    },
+  })
+}
+
+test("a receipt keeps the function indices and copy addresses it checked", async () => {
+  const { receipt } = await prepare(wasiCat())
+  const copy = "https://example.org/copy.wasm"
+  const functions = [changes([0, 0, 1], 2)]
+  const parsed = readPreparedReceipt({ ...receipt, functions, copies: changes([copy], "relative") })
+  expect(parsed.functions).toEqual([[0, 0, 1]])
+  expect(parsed.copies).toEqual([copy])
+})

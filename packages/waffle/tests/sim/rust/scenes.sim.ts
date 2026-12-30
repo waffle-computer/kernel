@@ -1,10 +1,13 @@
 /** Whichever core makes it, a run begins with the same memory. This goes with the core in TypeScript. */
 import { expect, test } from "bun:test"
 import { aloneOf, buildSuite, caseOf, loadCode, outsiderOf } from "../engine.ts"
-import { TABLES_BYTES } from "../lock/tables.ts"
+import { clearPipeDefaults } from "../../kernel/compared-tables.ts"
+import { AT, TABLES_BYTES } from "../lock/tables.ts"
 import { nameOf } from "../parts/names.ts"
+import { socket } from "../parts/socket/suite.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import type { WasmAlone } from "../threads.ts"
+import { SUFFIX } from "./suffix.ts"
 import { rustSuites } from "./suites.ts"
 
 const PLANS = 40
@@ -16,8 +19,10 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
   // Of a process and an open file that are gone. Whoever takes such a row next writes these words anew.
   "lock-lives-in-rust": ["handle DIR_AT", "handle upper half of POSITION", "process Exit", LOG],
   "mask-in-rust": [LOG],
+  "families-in-rust": [LOG],
   "fast-calls-in-rust": [],
   "pipe-in-rust": [],
+  "fifo-in-rust": [LOG],
   "kept-files-in-rust": [],
   "epoll-in-rust": [LOG],
   // Of files that are open. Only Rust notes by which name.
@@ -27,8 +32,12 @@ const DIFFERENT: Readonly<Record<string, readonly string[]>> = {
 }
 const withoutRow = (name: string): string => name.replace(/ \d+/, "")
 
+/** No other core is told of sockets here. */
+const ONLY_IN_RUST = `${socket.name}${SUFFIX}`
 /** Those of a volume have other programs, which begin without such a scene. */
-const suites = rustSuites.flatMap((suite) => ("program" in suite ? [suite] : []))
+const suites = rustSuites.flatMap((suite) =>
+  "program" in suite && suite.name !== ONLY_IN_RUST ? [suite] : [],
+)
 test.each(suites.map((suite) => [suite.name, suite] as const))(
   "the runs of %s begin as those on the other core do",
   async (name, suite) => {
@@ -49,6 +58,8 @@ test.each(suites.map((suite) => [suite.name, suite] as const))(
     for (let seed = 0; seed < PLANS; seed++) {
       const { plan } = caseOf(suite, BigInt(seed))
       const [right, seen] = [begun(inTypeScript, plan), begun(inRust, plan, alone)]
+      // Only Rust sets the initial mode and times of anonymous pipes.
+      clearPipeDefaults({ kernel: seen, at: AT })
       for (const [word, value] of right.entries())
         if (value !== seen[word]) names.add(withoutRow(nameOf(word)))
     }

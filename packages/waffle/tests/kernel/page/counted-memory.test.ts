@@ -1,6 +1,8 @@
 /** The new kernel's shared memory in the page's ledger. */
-import { expect, test } from "bun:test"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { PageAllowance } from "../../../kernel/page/memory/page-allowance.ts"
+import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -8,9 +10,18 @@ import {
   type SharedMemoryPlatform,
 } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { kernelLayout, newMemory } from "../core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
+import { G, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { chooseForFile } from "../scene.ts"
+import { PlayedWorker } from "./played.ts"
+import { pageStore } from "./page-store.ts"
+import { makeWorld } from "../world.ts"
+
+await chooseForFile(afterAll)
 
 const MIB = 2 ** 20
+const PAGE = 65536
 function countedOn(platform: SharedMemoryPlatform = defaultSharedMemoryPlatform) {
   const ledger = new SharedMemoryLedger(platform)
   return { ledger, counted: new CountedMemory(ledger.openRuntime(platform)) }
@@ -21,8 +32,8 @@ test("tables and what Workers have made count until all of them are gone", () =>
   const { ledger, counted } = countedOn()
   const at = kernelLayout()
   const tables = counted.makeTables(at)
-  expect(tables.byteLength).toBe(newMemory(at).byteLength)
-  counted.add(256 * MIB)
+  expect(tables.byteLength).toBe(at.base * Int32Array.BYTES_PER_ELEMENT + at.bytes)
+  counted.addWasm((256 * MIB) / PAGE)
   expect(reserved(ledger)).toBe(tables.byteLength + 256 * MIB)
   // The runtime is over, but its Workers may still be there.
   counted.endUnused()
@@ -30,18 +41,103 @@ test("tables and what Workers have made count until all of them are gone", () =>
   counted.end()
   expect(reserved(ledger)).toBe(0)
 })
+const atMost = (budget: number): SharedMemoryPlatform =>
+  declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(budget),
+    counts: { fixedBuffer: true, sharedMemory: true, privateMemory: false },
+  })
 test("a page that may not have so much says so before anything is made", () => {
   const at = kernelLayout()
-  const counts = { fixedBuffer: true, sharedMemory: true, privateMemory: false }
-  const small = declareSharedMemoryPlatform({
-    kind: "bounded",
-    budgetBytes: bytes(MIB),
-    counts,
-  })
-  const { ledger, counted } = countedOn(small)
+  const { ledger, counted } = countedOn(atMost(MIB))
   expect(() => counted.makeTables(at)).toThrow(SharedMemoryAdmissionError)
   expect(reserved(ledger)).toBe(0)
 })
+test("an unobservable disk still counts after disposal", () => {
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  counted.addWasm(1)
+  const disk = new PlayedWorker() as unknown as Worker
+  counted.sentToDisk(disk)
+  counted.diskTookOver(disk)
+  counted.end(false)
+  counted.end()
+  expect(reserved(ledger)).toBe(PAGE)
+})
+
+test("a discarded disk and its replacement must each return their own charge", () => {
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  counted.addWasm(1)
+  const first = new PlayedWorker()
+  const next = new PlayedWorker()
+  for (const disk of [first, next]) {
+    const worker = disk as unknown as Worker
+    counted.sentToDisk(worker)
+    counted.sentToDisk(worker)
+    counted.endDisk(worker)
+  }
+  counted.end()
+  next.onmessage!({ data: { dropped: true } })
+  expect(reserved(ledger)).toBe(PAGE)
+  first.onmessage!({ data: { dropped: true } })
+  expect(reserved(ledger)).toBe(0)
+})
+
+test("a Worker that never had setup needs no lock check when it cannot be asked to drop", () => {
+  class Silent extends PlayedWorker {
+    override postMessage(): void {
+      throw new Error("already gone")
+    }
+  }
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  const disk = new Silent()
+  const worker = disk as unknown as Worker
+  counted.addWasm(1)
+  counted.sentToDisk(worker)
+  counted.endDisk(worker)
+  counted.end()
+  expect(disk.isEnded).toBe(true)
+  expect(reserved(ledger)).toBe(0)
+})
+
+function silentDisk() {
+  const { ledger, counted } = countedOn(atMost(PAGE))
+  const disk = new PlayedWorker()
+  const worker = disk as unknown as Worker
+  const checking = Promise.withResolvers<AbortSignal>()
+  const gone = Promise.withResolvers<void>()
+  counted.addWasm(1)
+  counted.sentToDisk(worker)
+  counted.endDisk(worker, (over) => {
+    checking.resolve(over)
+    return gone.promise
+  })
+  counted.end()
+  return { ledger, disk, checking: checking.promise, gone }
+}
+
+test("a silent disk keeps its charge until termination and release of its lock", async () => {
+  const { ledger, disk, checking, gone } = silentDisk()
+  expect(disk.isEnded).toBe(false)
+  await checking
+  expect(disk.isEnded).toBe(true)
+  expect(reserved(ledger)).toBe(PAGE)
+  gone.resolve()
+  await gone.promise
+  expect(reserved(ledger)).toBe(0)
+})
+
+test("a late disk reply releases the charge and cancels the wait for its lock", async () => {
+  const { ledger, disk, checking, gone } = silentDisk()
+  const signal = await checking
+  expect(signal.aborted).toBe(false)
+  disk.onmessage!({ data: { dropped: true } })
+  expect(signal.aborted).toBe(true)
+  expect(reserved(ledger)).toBe(0)
+  gone.resolve()
+  await gone.promise
+  expect(ledger.snapshot().holders).toEqual([])
+})
+
 test("a runtime that never began leaves nothing, and a second end changes nothing", () => {
   const { ledger, counted } = countedOn()
   counted.endUnused()
@@ -49,5 +145,171 @@ test("a runtime that never began leaves nothing, and a second end changes nothin
   expect(ledger.snapshot().holders).toEqual([])
   expect(() => counted.makeTables(kernelLayout())).toThrow("given back")
   expect(() => counted.add(MIB)).toThrow("given back")
+  expect(reserved(ledger)).toBe(0)
+})
+
+/** What stands for the kernel, and for the Workers that make memories. */
+function workers() {
+  const { kernel, tasks } = makeWorld()
+  const slots = tasks.map(({ slot }) => slot).values()
+  return {
+    kernel,
+    left: (): number => kernel.memoryLeft(0),
+    /** A Worker makes a memory that may become so large. Whether it may, and how to give that up again. */
+    makes(most: number): (() => void) | undefined {
+      const slot = slots.next().value!
+      const isKept = memoryCalls(kernel).keepMemory(slot, needs({ most }), ALL_ROOM)
+      expect(typeof isKept).toBe("boolean")
+      if (!isKept) return undefined
+      const home = kernel.proc(slot, P.Home)
+      expect(kernel.proc(home, P.KeptMemory)).toBeGreaterThan(0)
+      return () => {
+        memoryCalls(kernel).giveUpMemory(slot)
+        expect(kernel.proc(home, P.KeptMemory)).toBe(0)
+      }
+    },
+  }
+}
+test("the page publishes the memory limit immediately, even while it holds the lock", () => {
+  const { page, core } = pageStore()
+  const { counted } = countedOn(atMost(100 * PAGE))
+  const owner = core ?? page
+  const publish = core && spyOn(core.needed, "limitMemories")
+  const word = () => Atomics.load(page.words, G.MemoryLimit)
+  const limit = (pages: number, expected: number) => {
+    owner.limitMemories(pages)
+    expect(word()).toBe(expected + 1)
+    expect(page.memoryLeft(0)).toBe(expected)
+  }
+  expect(word()).toBe(0)
+  const lock = new LockKeeper(page, PAGE_OWNER)
+  lock.take()
+  try {
+    new PageAllowance(counted, owner)
+    expect(word()).toBe(101)
+    const release = counted.add(PAGE + 1)
+    expect(word()).toBe(99)
+    release()
+    expect(word()).toBe(101)
+    limit(-1, 0)
+    limit(Infinity, 0x7fff_fffe)
+    limit(32, 32)
+    expect(holderOf(page)).toBe(PAGE_OWNER + 1)
+    if (publish) expect(publish.mock.calls).toEqual([[100], [98], [100], [-1], [Infinity], [32]])
+  } finally {
+    lock.drop()
+    publish?.mockRestore()
+    counted.end()
+  }
+})
+
+test("Workers may take what is left of the page's limit, and it counts once", () => {
+  const { ledger, counted } = countedOn(atMost(100 * PAGE))
+  const { kernel, left, makes } = workers()
+  const page = new PageAllowance(counted, kernel)
+  expect(left()).toBe(100)
+  expect(makes(30)).toBeDefined()
+  expect(makes(71)).toBeUndefined()
+  expect(left()).toBe(70)
+  // The page has heard of the first memory, and the second one is still on its way.
+  expect(makes(20)).toBeDefined()
+  page.count(30)
+  expect(left()).toBe(50)
+  expect(reserved(ledger)).toBe(30 * PAGE)
+  // Something else is made and goes again.
+  const back = counted.add(10 * PAGE + 1)
+  expect(left()).toBe(39)
+  back()
+  page.count(20)
+  expect(left()).toBe(50)
+  // The engine had none.
+  makes(50)!()
+  expect(left()).toBe(50)
+  counted.add(50 * PAGE)
+  expect(left()).toBe(0)
+})
+test("a refused Worker report cannot give its memory to another Worker", () => {
+  const most = 4160
+  const spare = 6
+  const { counted, ledger } = countedOn(atMost((most + spare) * PAGE))
+  const { kernel, left, makes } = workers()
+  const page = new PageAllowance(counted, kernel)
+  expect(makes(most)).toBeDefined()
+  // A fixed buffer takes the last page before the Worker reports its memory.
+  const release = counted.add((spare + 1) * PAGE)
+  expect(() => page.count(most)).toThrow(SharedMemoryAdmissionError)
+  release()
+  expect(reserved(ledger)).toBe(0)
+  expect(left()).toBe(spare)
+  expect(makes(most)).toBeUndefined()
+  expect(makes(spare)).toBeDefined()
+  page.count(spare)
+  expect(left()).toBe(0)
+  counted.end()
+})
+test("once a runtime is over its limit follows nothing any more, and the next one has all of it", () => {
+  const platform = atMost(100 * PAGE)
+  const { ledger, counted } = countedOn(platform)
+  const before = workers()
+  const page = new PageAllowance(counted, before.kernel)
+  expect(before.makes(60)).toBeDefined()
+  page.count(60)
+  counted.end()
+  expect(reserved(ledger)).toBe(0)
+  const said = before.left()
+  const next = new CountedMemory(ledger.openRuntime(platform))
+  const after = workers()
+  new PageAllowance(next, after.kernel)
+  expect(after.left()).toBe(100)
+  next.add(30 * PAGE)
+  expect(after.left()).toBe(70)
+  expect(before.left()).toBe(said)
+  expect(() => page.count(1)).toThrow("given back")
+})
+test("a page without a limit gives all that they ask for", () => {
+  for (const counted of [undefined, countedOn().counted]) {
+    const { kernel, makes } = workers()
+    const page = new PageAllowance(counted, kernel)
+    expect(makes(65536)).toBeDefined()
+    page.count(65536)
+    expect(makes(2 ** 30)).toBeDefined()
+  }
+})
+
+test("a shared-memory-only budget charges program maxima once and ignores control buffers", () => {
+  const platform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(100 * PAGE),
+    counts: { fixedBuffer: false, sharedMemory: true, privateMemory: false },
+  })
+  const { ledger, counted } = countedOn(platform)
+  const { kernel, left, makes } = workers()
+  const page = new PageAllowance(counted, kernel)
+  counted.make(PAGE)
+  counted.add(PAGE)
+  expect(reserved(ledger)).toBe(0)
+  expect(makes(60)).toBeDefined()
+  page.count(60)
+  expect(reserved(ledger)).toBe(60 * PAGE)
+  expect(left()).toBe(40)
+  expect(makes(41)).toBeUndefined()
+  counted.end()
+  expect(reserved(ledger)).toBe(0)
+})
+
+test("a fixed-buffer-only budget does not cap or charge shared Wasm", () => {
+  const platform = declareSharedMemoryPlatform({
+    kind: "bounded",
+    budgetBytes: bytes(PAGE),
+    counts: { fixedBuffer: true, sharedMemory: false, privateMemory: false },
+  })
+  const { ledger, counted } = countedOn(platform)
+  counted.make(PAGE)
+  const { kernel, makes } = workers()
+  const page = new PageAllowance(counted, kernel)
+  expect(makes(60)).toBeDefined()
+  page.count(60)
+  expect(reserved(ledger)).toBe(PAGE)
+  counted.end()
   expect(reserved(ledger)).toBe(0)
 })

@@ -1,8 +1,13 @@
 /** A start whose server or Workers stay silent. The tables are real, and all Workers, locks and answers of the server are played. */
+import { WorkerJobs } from "../worker-jobs.ts"
+import { diskLost } from "../audit/handles.ts"
 import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from "bun:test"
 import { CORE_FILE } from "../../../kernel/core/source.ts"
+import { Park } from "../../../kernel/page/api/life/options.ts"
+import { Parking, Sight } from "../../../kernel/page/api/life/parking.ts"
+import { Eyes } from "./api/life/tools.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { Saving } from "../../../kernel/page/own/files/saving.ts"
 import { STORE_OWNER } from "../../../kernel/page/disk-sleep.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
@@ -12,16 +17,9 @@ import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { Errno, type VfsErrnoError } from "../../../vfs/errno.ts"
 import { OwnerLossReason } from "../../../vfs/runtime-error.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
-import {
-  DISK_OWNER,
-  Durable,
-  Head,
-  HOME,
-  LOCK_OWNER,
-  loseDisk,
-  PAGE,
-  SharedStore,
-} from "../core.ts"
+import { DISK_OWNER, HOME } from "../../../kernel/tables/layout.ts"
+import { Durable, Head, LOCK_OWNER, PAGE } from "../../../kernel/tables/store.ts"
+import { formatFiles, loseDisk } from "../core.ts"
 import { sourceOf } from "../core/source.ts"
 import { PlayedLocks, PlayedWorker } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
@@ -173,8 +171,9 @@ test("a later Worker that stays silent is ended, and the next one that programs 
   const system = await booting
   const clocks = spyOn(globalThis, "setInterval")
   const asking = workerOf(system, HOME)
-  asking.needsSpare = true
-  asking.demandWorker()
+  const jobs = new WorkerJobs(asking)
+  jobs.setSpare(true)
+  jobs.demandWorker()
   const next = await started(workers, 4)
   const looks = new Set(clocks.mock.calls.map(([, ms]) => ms))
   clocks.mockRestore()
@@ -250,7 +249,7 @@ test("a disk Worker that stays silent is replaced, and never hears that it may t
   // Another page has the volume for longer than a silent Worker would get.
   await Bun.sleep(4 * LIMIT_MS)
   expect(disks.map(({ told }) => told.slice(1))).toEqual([[], [GO_AHEAD]])
-  SharedStore.format(setup.memory, setup.at, false)
+  formatFiles(setup.memory, setup.at, Durable.NO)
   disk.says({ ready: 1, lostSince: undefined })
   ;(await started(workers, 1)).says(READY)
   const system = await booting
@@ -374,7 +373,7 @@ test.each([
   end()
   await system.diskLost
   expect(told.map(String).join()).toContain(message)
-  expect(system.files.isLost).toBe(true)
+  expect(diskLost(system.files)).toBe(true)
   const saving = new Saving(system.files, { admitSaving: (work) => work() })
   expect(await saving.all().catch((error: VfsErrnoError) => error.errno)).toBe(Errno.EIO)
   await system.stop()
@@ -398,7 +397,7 @@ test("a disk Worker that ends after it has mounted the volume ends the start, an
   const word = wordOf(boot({ volume: "one", saveLimitMs: 4 * PATIENT_MS }))
   const disk = await started(disks, 1)
   const { setup, end } = lives(disk)
-  SharedStore.format(setup.memory, setup.at, false)
+  formatFiles(setup.memory, setup.at, Durable.NO)
   disk.says({ ready: 1, lostSince: undefined })
   await started(workers, 1)
   end()
@@ -414,7 +413,7 @@ function mounted(isStuck = false) {
   let lose = (): void => {}
   const startDisk = async ({ memory, at, life }: DiskSetup): Promise<Worker> => {
     void locks.request(lifeLock(life), {}, () => promise)
-    SharedStore.format(memory, at, false)
+    formatFiles(memory, at, Durable.NO)
     words = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     if (isStuck) stick()
     lose = () => {
@@ -503,8 +502,20 @@ test("a system with a volume that ends while somebody keeps the lock says that n
   const booting = boot({ volume: "one", startDisk })
   ;(await started(workers, 1)).says(READY)
   const system = await booting
-  stick()
-  expect(await system.stop()).toBe(false)
-  expect(system.isCutShort).toBe(true)
-  end()
+  const eyes = new Eyes()
+  const parking = new Parking(eyes, Park.Hidden, "one")
+  parking.opened({ files: system.files })
+  try {
+    stick()
+    parking.end(false)
+    const stopped = system.stop()
+    eyes.see(Sight.Hidden)
+    eyes.see(Sight.Visible)
+    expect(await stopped).toBe(false)
+    expect(system.isCutShort).toBe(true)
+    expect(system.saveFailure).toContain("final kernel lock")
+  } finally {
+    parking.stop()
+    end()
+  }
 })

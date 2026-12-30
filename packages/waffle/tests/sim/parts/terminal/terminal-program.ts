@@ -1,16 +1,11 @@
 /** Programs at one terminal on the real tables, with a page that draws and types, and with Workers that end at any access. */
 import { PAGE_BYTES } from "../../../../memory/wasm-pages.ts"
-import {
-  Head,
-  KernelRows as K,
-  LineWord as L,
-  P,
-  PAGE_OWNER,
-  TerminalRow,
-  TermiosWord,
-} from "../../../kernel/core.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
+import { KernelRows as K } from "../../../kernel/core.ts"
+import { L, Y as TerminalRow } from "../../../../kernel/tables/terminal.ts"
+import { P } from "../../../../kernel/tables/layout.ts"
+import { TermiosWord } from "../../../../kernel/tables/termios.ts"
 import { Seen } from "../../lock/watch.ts"
-import { useRust } from "../../rust/core.ts"
 import type { Subject, WasmAlone } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -21,6 +16,7 @@ import { runProgram, runSender, runShell } from "./programs.ts"
 import { check } from "./rules.ts"
 import { furnish } from "./scene.ts"
 import { ROW, tablesOf } from "./tables.ts"
+import { auditTerminals } from "../../../kernel/audit/terminals.ts"
 
 const { G, T } = K
 /** How many words the running change has noted. At 0 all of it counts, or was undone. */
@@ -72,19 +68,17 @@ export const subject: Subject<TerminalPlan> = {
   sizes: [TABLES_BYTES],
   setUp: ([memory], plan, alone) => furnish(memory!, plan, alone),
   act(context) {
-    const { me, plan, memories, atRisk, wasm } = context
+    const { me, plan, atRisk } = context
     if (me === PAGE) return new Page(context).run()
     const number = me - FIRST_PROGRAM
-    const tables = tablesOf(memories[0]!, number)
+    const tables = tablesOf(context, number)
     tables.kernel.mutex.chaos = atRisk
-    if (wasm) useRust(tables.kernel, wasm)
     if (number === senderOf(plan)) return runSender(context, tables)
     return number === shellOf(plan) ? runShell(context, tables) : runProgram(context, tables)
   },
   watch: (watching) => new TerminalWatch(watching),
   check(rules, { plan, memories: [memory], notes }, alone) {
-    const { kernel, terminals } = tablesOf(memory!, PAGE_OWNER)
-    const { words } = kernel
+    const words = new Int32Array(memory!)
     check(rules, notes, plan, memory!, {
       front: firstFront(plan, alone),
       left: {
@@ -95,7 +89,7 @@ export const subject: Subject<TerminalPlan> = {
         notes: words[G.Notes]!,
         terminals: words[ROW + T.State]!,
       },
-      wrong: terminals.audit(),
+      wrong: auditTerminals({ words, at: AT }),
     })
   },
   nameOf: (_memory, address) => nameOf(address),

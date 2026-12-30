@@ -1,15 +1,7 @@
 /** The terminals that the page has made in its kernel. Only the first need of one loads this file. */
-import {
-  Access,
-  FD_CLOEXEC,
-  FILE_ACCESS,
-  type Kernel,
-  type PageInRust,
-  type Terminals,
-  type TerminalsInRust,
-  type UnderLock,
-  USER,
-} from "../../core.ts"
+import { Access, FD_CLOEXEC, FILE_ACCESS, USER } from "../../tables/layout.ts"
+import type { Kernel, PageInRust, Terminals, TerminalsInRust } from "../../core.ts"
+import type { UnderLock } from "../../tables/lock.ts"
 import { addedTo } from "../../core-install.ts"
 import { type Screen, Screens } from "../../terminals/screen.ts"
 import type { Input } from "../../terminals/typed.ts"

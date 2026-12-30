@@ -1,17 +1,16 @@
+import { FileType, ROOT_INO, SOURCE_WORDS } from "../../kernel/tables/files.ts"
+import { NO_CUT } from "../../kernel/tables/store.ts"
 import {
-  FileType,
-  ROOT_INO,
-  SOURCE_WORDS,
-  NO_CUT,
-  type RecordSink as Changes,
+  type Changes,
   eachRecord,
   Saved,
   SavedName,
   TIME_WORDS,
   TYPE_SHIFT,
-} from "../../kernel/core.ts"
+} from "../log/records.ts"
 import { eachPlace, Item } from "./items.ts"
 import { VALUE_WORDS } from "./node.ts"
+import { SEGMENT_BLOCKS } from "./space.ts"
 import { Tree } from "./tree.ts"
 
 const NO_FILE = 0
@@ -62,7 +61,7 @@ export class Index implements Changes {
     const { tree } = this
     // The inode goes last. Without it a search for the rest would begin in the node before this one, and the disk may not have that
     // any more. Nothing of this file is there, so that must not stop the volume.
-    while (tree.seek(file, Item.INODE, 1) && tree.file === file) {
+    while (tree.seek(file, Item.INODE, 1)) {
       if (tree.kind === Item.BLOCKS) this.freeStretch(0)
       tree.remove(file, tree.kind, tree.arg)
     }
@@ -201,11 +200,7 @@ export class Index implements Changes {
       this.writeStretch(file, stretch)
     }
     if (keep % STRETCH !== 0) stretch++
-    while (
-      tree.seek(file, Item.BLOCKS, stretch) &&
-      tree.file === file &&
-      tree.kind === Item.BLOCKS
-    ) {
+    while (tree.seek(file, Item.BLOCKS, stretch) && tree.kind === Item.BLOCKS) {
       this.freeStretch(0)
       tree.remove(file, Item.BLOCKS, tree.arg)
     }
@@ -234,8 +229,8 @@ export class Index implements Changes {
   }
   /** Tell for each item with blocks of a file which pages it can have. */
   stretches(file: number, use: (first: number, last: number) => void): void {
-    this.tree.scan(file, Item.BLOCKS, 0, (other, kind, arg) => {
-      if (other !== file || kind !== Item.BLOCKS) return false
+    this.tree.scanFile(file, Item.BLOCKS, 0, (_, kind, arg) => {
+      if (kind !== Item.BLOCKS) return false
       use(firstPageOf(arg), firstPageOf(arg) + STRETCH - 1)
       return true
     })
@@ -299,8 +294,8 @@ export class Index implements Changes {
   /** Files without a name: those that were open when this was saved, and folders that are being emptied. After a mount all of them can go. */
   orphans(): number[] {
     const found: number[] = []
-    this.tree.scan(NO_FILE, Item.ORPHAN, 0, (file, kind, arg) => {
-      if (file !== NO_FILE || kind !== Item.ORPHAN) return false
+    this.tree.scanFile(NO_FILE, Item.ORPHAN, 0, (_, kind, arg) => {
+      if (kind !== Item.ORPHAN) return false
       found.push(arg)
       return true
     })
@@ -334,23 +329,30 @@ export interface Run {
   readonly block: number
   readonly sums: readonly number[]
 }
-const RUN_MOST = 256
 /**
  * The contents that records leave in use, when all of them are applied in their order. A commit that the disk refused
  * goes into the next group with later changes, so a group can name a block and give it up itself: the file is gone, or
  * shorter, or has the page elsewhere. Such a block is free as soon as the group is saved, and holds anything after that.
+ *
+ * They come in the order of the disk. A save puts pages in a row as programs have changed them, which is often not the order of the pages
+ * in their file. A list by file has a run for each block then, and each run is a write for whoever writes all of it again. None is longer
+ * than the longest write of a save: a page that is about to be stopped waits for one.
  */
 export function contentsLeft(groups: readonly Int32Array[]): Run[] {
   const index = new Index(Tree.inMemory())
   const nobody = { placed: () => {}, freed: () => {} }
   for (const words of groups) index.apply(words, nobody)
+  const blocks: { readonly block: number; readonly sum: number }[] = []
+  index.eachBlock((_file, _index, block, sum) => void blocks.push({ block, sum }))
   const runs: { block: number; sums: number[] }[] = []
-  index.eachBlock((_file, _index, block, sum) => {
+  for (const { block, sum } of blocks.toSorted((a, b) => a.block - b.block)) {
     const last = runs.at(-1)
     const follows =
-      last !== undefined && last.block + last.sums.length === block && last.sums.length < RUN_MOST
+      last !== undefined &&
+      last.block + last.sums.length === block &&
+      last.sums.length < SEGMENT_BLOCKS
     if (follows) last.sums.push(sum)
     else runs.push({ block, sums: [sum] })
-  })
+  }
   return runs
 }

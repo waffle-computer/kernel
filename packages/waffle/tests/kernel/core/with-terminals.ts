@@ -3,15 +3,12 @@ import {
   terminalImports,
   addTerminalCalls,
 } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
-import {
-  Cc,
-  CC_BYTE,
-  defaultTermios,
-  TermiosWord,
-} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { Cc, CC_BYTE, defaultTermios, TermiosWord } from "../../../kernel/tables/termios.ts"
 import { Terminals } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { type Kernel, modules } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { modules } from "../../../kernel/modules.ts"
 import { audits } from "../world.ts"
+import { auditTerminals } from "../audit/terminals.ts"
 
 const known = new WeakMap<Kernel, Terminals>()
 export const terminalsOf = (kernel: Kernel): Terminals => known.get(kernel)!
@@ -25,7 +22,7 @@ modules.calls.push((calls) => {
 modules.imports.push((seat, guest, calls) =>
   terminalImports(seat, guest, calls, terminalsOf(calls.kernel)),
 )
-audits.push(({ kernel }) => terminalsOf(kernel).audit())
+audits.push(({ kernel }) => auditTerminals(kernel))
 
 /** Settings without line mode, where a read has a least count and a time limit in tenths of a second. */
 export function raw(least: number, tenths: number, local = 0): Uint8Array {

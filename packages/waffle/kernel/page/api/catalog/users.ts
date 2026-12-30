@@ -1,6 +1,18 @@
 /** Who runs a program. An uninstalled one may still be running, and what it needs has to stay as long. */
-import { type Files, type Kernel, newStat, P, ProcState, ROOT_INO } from "../../../core.ts"
+import type { FilesInRust, Kernel } from "../../../core.ts"
+import {
+  FileType,
+  newStat,
+  ROOT_INO,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
+import { P, ProcState } from "../../../tables/layout.ts"
+import { FactsText } from "../../../core/facts.ts"
 import { lookLater } from "../../../events/page-waits.ts"
+import { within } from "../../own/files/paths.ts"
+import { ROOT } from "../../own/files/rights.ts"
+import type { PageFiles } from "../../page-files.ts"
 
 /** An installed program: every path of the files that it runs from, and if it is a script, every path of the program that runs it in the end. See `namesOf`. */
 export interface Used {
@@ -12,7 +24,7 @@ export interface UserTables {
   readonly kernel: Pick<Kernel, "procHigh" | "proc"> & {
     readonly commands: Pick<Kernel["commands"], "of">
   }
-  readonly files: Pick<Files, "actFor" | "identityOf" | "pathNow" | "patient" | "stat">
+  readonly files: Pick<PageFiles, "actFor" | "inRust" | "pathNow" | "patient" | "stat">
 }
 interface Running {
   readonly path: string
@@ -20,7 +32,7 @@ interface Running {
 }
 /** The file to which a path leads. */
 interface Goal {
-  readonly identity: number
+  readonly identity: string
   /** One of its own names, not that of a link. */
   readonly path: string | undefined
 }
@@ -94,22 +106,36 @@ export class Users {
   private goalsAt(paths: readonly string[]): Promise<readonly (Goal | undefined)[]> {
     const { files } = this.started
     const goalAt = async (path: string): Promise<Goal | undefined> => {
-      const stat = newStat()
       let goal: Goal | undefined
       await files.patient(() => {
-        goal = undefined
-        files.actFor(0, 0)
-        const errno = files.stat(ROOT_INO, path, true, stat)
-        if (errno < 0) return errno
-        const name = files.pathNow(stat.row)
-        goal = {
-          identity: files.identityOf(stat.row),
-          path: typeof name === "string" ? name : undefined,
-        }
-        return errno
+        const found = files.inRust ? goalInRust(files.inRust, path) : goalOf(files, path)
+        goal = typeof found === "number" ? undefined : found
+        return typeof found === "number" ? found : 0
       })
       return goal
     }
     return Promise.all(paths.map(goalAt))
+  }
+}
+const identityOf = ({ volume, ino }: Pick<StoreStat, "volume" | "ino">): string =>
+  `${volume}:${ino}`
+/** As it is now. An errno when it leads nowhere. */
+function goalOf(files: UserTables["files"], path: string): Goal | number {
+  const stat = newStat()
+  files.actFor(ROOT, ROOT)
+  const errno = files.stat(ROOT_INO, path, true, stat)
+  if (errno < 0) return errno
+  const name = files.pathNow(stat.row)
+  return { identity: identityOf(stat), path: typeof name === "string" ? name : undefined }
+}
+function goalInRust(files: FilesInRust, path: string): Goal | number {
+  const facts = files.look(path, { isFollowed: true, wants: FactsText.PATH })
+  if (typeof facts !== "object") return files.sure(facts)
+  const { stat, name, text } = facts
+  if (!stat) return -StoreErrno.NOENT
+  // Of a file the text says the directory.
+  return {
+    identity: identityOf(stat),
+    path: stat.type === FileType.DIR ? text : within(text, name),
   }
 }

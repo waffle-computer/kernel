@@ -10,8 +10,13 @@ import {
   WASI_PREVIEW1_SIGNATURES,
 } from "../../../../core/preview1-abi.ts"
 import { Kind, SHAPES } from "../../../../kernel/lane/shapes.ts"
-import { sh } from "../../../../kernel/worker/driver.ts"
+import { sh } from "../driver.ts"
 import { Misc, Op } from "../../../../kernel/worker/wasm-code.ts"
+import {
+  PROGRAM_MAX_MEMORY_PAGES,
+  SHARED_MEMORY_MAX_PAGES,
+} from "../../../../memory/shared-memory-limits.ts"
+import { holderAmong, RetentionProbe } from "../../../precise-retainers.ts"
 import { bootReleased } from "../../check.ts"
 import { testReleased } from "../../program-tests.ts"
 import { sceneOf } from "../../scene.ts"
@@ -32,14 +37,35 @@ const IMPORTS = new Map(
   ),
 )
 const PAGE = 65536
-const FIRST_PAGES = 2
-/** So many that the memory gets more than that, for the page after them. */
-const MORE_PAGES = 10
+/** What memory a program has. */
+interface Room {
+  readonly first: number
+  /** So many that the memory gets more than that, for the page after them. */
+  readonly more: number
+  readonly shape?: Partial<Shape>
+}
+const USUAL: Room = { first: 2, more: 10 }
+/** Of a program with threads. Its last page is above 2 GiB, where an address is no signed number of 32 bits any more. */
+const LARGE: Room = {
+  first: PROGRAM_MAX_MEMORY_PAGES + 1,
+  more: 2 ** 15,
+  shape: { shared: true, most: SHARED_MEMORY_MAX_PAGES },
+}
 enum Where {
-  LOW = 8192,
-  LAST_PAGE = (FIRST_PAGES + MORE_PAGES) * PAGE,
-  BEHIND = LAST_PAGE + PAGE,
-  FAR = 0xfff00000,
+  LOW = "low",
+  LAST_PAGE = "last page",
+  BEHIND = "behind",
+  FAR = "far",
+}
+const LOW = 8192
+function placeOf(where: Where, { first, more }: Room): number {
+  const last = (first + more) * PAGE
+  return {
+    [Where.LOW]: LOW,
+    [Where.LAST_PAGE]: last,
+    [Where.BEHIND]: last + PAGE,
+    [Where.FAR]: 0xfff00000,
+  }[where]
 }
 /** The addresses of a call are so far apart. */
 const STEP = 1024
@@ -76,11 +102,11 @@ function run(step: Step): number[] {
 }
 const grow = (pages: number): number[] => constant(pages).concat(Op.MEMORY_GROW, 0, DROP)
 
-const lowOf = (argument: number): number => Where.LOW + argument * STEP
+const lowOf = (argument: number): number => LOW + argument * STEP
 /** Calls the import with the address of one argument there, and all others low. The program's status is the answer. */
-function program(name: string, moved: number, where: Where): Shape {
+function program(name: string, moved: number, where: Where, room: Room): Shape {
   const values = CALLS[name]!
-  const to = where + moved * STEP
+  const to = placeOf(where, room) + moved * STEP
   const copy = constant(to).concat(constant(lowOf(moved)), constant(STEP), [
     Op.MISC,
     Misc.MEMORY_COPY,
@@ -96,12 +122,13 @@ function program(name: string, moved: number, where: Where): Shape {
   )
   return {
     imports: HELPERS.map(([helper]) => IMPORTS.get(helper)!).concat(IMPORTS.get(name)!),
-    pages: FIRST_PAGES,
+    ...room.shape,
+    pages: room.first,
     functions: [
       {
         export: "_start",
         code: DESCRIPTORS.flatMap(run).concat(
-          grow(MORE_PAGES),
+          grow(room.more),
           run(LOOK),
           grow(1),
           where === Where.LAST_PAGE ? copy : [],
@@ -133,9 +160,13 @@ const AFRESH = `
 `
 type Host = Awaited<ReturnType<typeof bootReleased>>
 /** What the import answers for each of its addresses in each of the places. */
-async function answers(host: Host, name: string): Promise<{ at: string; said: number[] }[]> {
+async function answers(
+  host: Host,
+  name: string,
+  room: Room,
+): Promise<{ at: string; said: number[] }[]> {
   const moved = CALLS[name]!.flatMap((value, i) => (isPlace(value) ? [i] : []))
-  const programs = moved.flatMap((i) => PLACES.map((where) => program(name, i, where)))
+  const programs = moved.flatMap((i) => PLACES.map((where) => program(name, i, where, room)))
   const { root } = await sceneOf(host)
   for (const [i, shape] of programs.entries()) root.put(`/work/program${i}`, build(shape), 0o755)
   const each = programs.map(
@@ -150,6 +181,32 @@ async function answers(host: Host, name: string): Promise<{ at: string; said: nu
   }))
 }
 
+/** Let the host and its shared memory go before the next case or file starts. */
+async function checkAddresses(room: Room): Promise<RetentionProbe[]> {
+  const probes: RetentionProbe[] = []
+  const host = await bootReleased({
+    checked: true,
+    shareMemory: ({ memory }) => void probes.push(new RetentionProbe(memory)),
+  })
+  try {
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.symlink("file", Name.LINK)
+    const all: { at: string; said: number[] }[] = []
+    for (const name of Object.keys(CALLS)) all.push(...(await answers(host, name, room)))
+    const wrong = all.filter(({ said: [low, last, behind, far] }) => low !== last || behind !== far)
+    expect(wrong).toEqual([])
+    // A call that is refused for another reason may say nothing about its address.
+    const goWell = all.filter(({ said: [low] }) => low === 0)
+    expect(goWell.length).toBeGreaterThan(all.length * MOST)
+    if (room.shape?.shared) expect(probes.length).toBeGreaterThan(0)
+    probes.push(new RetentionProbe(host))
+    return probes
+  } finally {
+    host.stop()
+  }
+}
+
 testReleased("each import that takes an address has a call here", () => {
   const takesOne = Array.from(SHAPES).flatMap(([key, { parts }]) =>
     parts.some(({ kind }) => kind !== Kind.I32 && kind !== Kind.I64) ? [key.split(".")[1]!] : [],
@@ -157,20 +214,14 @@ testReleased("each import that takes an address has a call here", () => {
   const known = Object.keys(CALLS).concat(LEFT_OUT)
   expect(takesOne.filter((name) => !known.includes(name))).toEqual([])
 })
-testReleased(
-  "each address may be in the page that the program got last, and none behind it",
-  async () => {
-    const host = await bootReleased({ checked: true })
-    const { root } = await sceneOf(host)
-    root.mkdir("/work")
-    root.symlink("file", Name.LINK)
-    const all: { at: string; said: number[] }[] = []
-    for (const name of Object.keys(CALLS)) all.push(...(await answers(host, name)))
-    const wrong = all.filter(({ said: [low, last, behind, far] }) => low !== last || behind !== far)
-    expect(wrong).toEqual([])
-    // A call that is refused for another reason may say nothing about its address.
-    const goWell = all.filter(({ said: [low] }) => low === 0)
-    expect(goWell.length).toBeGreaterThan(all.length * MOST)
+testReleased.each([
+  ["its own memory", USUAL],
+  ["a shared memory above 2 GiB", LARGE],
+])(
+  "each address may be in the page that the program got last, and none behind it, in %s",
+  async (_, room) => {
+    const stopped = await checkAddresses(room)
+    expect(await holderAmong(stopped)).toBeUndefined()
   },
   600_000,
 )

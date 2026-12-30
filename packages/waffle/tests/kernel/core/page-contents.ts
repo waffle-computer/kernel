@@ -6,11 +6,32 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
+import { Making } from "../../../kernel/core/making.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
-import { DIRECT_PAGES, Errno, Head, OpenFlag, ROOT_INO, type StoreStat } from "../core.ts"
-import { answering, AT_CWD, makeWorld, newWorker, OTHER, type World } from "../world.ts"
+import { DIRECT_PAGES, Head } from "../../../kernel/tables/store.ts"
+import { DISK_OWNER, Errno } from "../../../kernel/tables/layout.ts"
+import {
+  FileType,
+  OpenFlag,
+  ROOT_INO,
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
+import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
+import { TimedCore } from "./checked.ts"
+import {
+  answering,
+  AT_CWD,
+  keepInMemory,
+  makeWorld,
+  newWorker,
+  OTHER,
+  type World,
+} from "../world.ts"
 import { coreFile } from "./files.ts"
-import { answerAll, type Cases, ColdFile, type Findings, runCases } from "./findings.ts"
+import { ColdFile } from "./cold-file.ts"
+import { answerAll, type Cases, type Findings, fileRow, runCases } from "./findings.ts"
+import { standsFor } from "./image.ts"
+import { leaveNote } from "./page-terminals.ts"
 import { OwnPage } from "./own-page.ts"
 import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
@@ -35,7 +56,10 @@ const RW = OpenFlag.CREAT | OpenFlag.READ | OpenFlag.WRITE
 const ENTRIES = 300
 
 /** Between two steps of a call something happens, which only the build for tests lets us do. */
+const COMPETING =
+  "a write retries when another Worker frees the file or takes the lock between steps"
 const NEEDS_STEPS = new Set([
+  COMPETING,
   "what somebody else writes comes before all of a write or after it",
   "a call that finds the lock taken is made again, and leaves nothing behind",
 ])
@@ -139,15 +163,19 @@ interface Outcome {
   readonly isDisturbed: boolean
 }
 interface Try {
-  readonly before: (file: OpenFile) => void
+  readonly prepare?: () => Hand
+  readonly before: (file: OpenFile, h: Hand) => void
   readonly disturb: (other: World) => void
   readonly call: (file: OpenFile) => number | undefined
   readonly check: (outcome: Outcome) => void
 }
 /** Makes a call with somebody else in front of one step after the other, as long as there is one. Answers how many there are. */
-function atEachStep(f: Findings, { before, disturb, call, check }: Try): number {
+function atEachStep(
+  f: Findings,
+  { prepare = worldWith, before, disturb, call, check }: Try,
+): number {
   for (let steps = 0; ; steps++) {
-    const h = worldWith()
+    const h = prepare()
     const other = otherOn(h)
     let left = Infinity
     const file = new OpenFile(f, h.world, () => {
@@ -156,7 +184,7 @@ function atEachStep(f: Findings, { before, disturb, call, check }: Try): number 
       left = Infinity
       disturb(other)
     })
-    before(file)
+    before(file, h)
     left = steps
     const answer = untilTaken(f, () => call(file))
     const isDisturbed = left === Infinity
@@ -175,7 +203,148 @@ function untilTaken(f: Findings, call: () => number | undefined): number | undef
   }
 }
 
+function clockOf(page: OwnPage): TimedCore {
+  const clock = page.core.needed
+  if (!(clock instanceof TimedCore)) throw new Error("missing the clock of the page")
+  return clock
+}
+
+function mounted(limit: number): Hand {
+  const h = new Hand(true).with(makeWorld(true, PAGES))
+  h.world.root.mount("/open", limit)
+  return h
+}
+
+/** The failed creation is gone, but its pages still count until somebody finishes the last close. */
+function leaveClosed(f: Findings, h: Hand, page: OwnPage, pages: number): void {
+  const { kernel, at, tasks, store } = h.world
+  const { mutex } = newWorker(kernel.memory, at, DISK_OWNER, tasks).kernel
+  const { rust } = page
+  const gone = "/open/gone"
+  const acts = ActsAs.Itself
+  const handle = rust.open(gone, RW, 0o644, { acts })!
+  f.isTrue("opened the temporary file", handle > 0)
+  const bytes = bytesOf(OLD, pages * PAGE)
+  for (let offset = 0; offset < bytes.length; offset += LONGEST) {
+    const part = bytes.subarray(offset, offset + LONGEST)
+    f.equal("fill the volume", rust.write(handle, part, offset), part.length)
+  }
+  f.equal("over budget", rust.write(handle, bytesOf(OLD, 1), bytes.length), -Errno.NOSPC)
+  f.equal("remove the failed creation", rust.unlink(gone, { acts }), 0)
+  f.equal("still open", rust.write(handle, bytesOf(NEW, 1), bytes.length), -Errno.NOSPC)
+  const clock = clockOf(page)
+  // The reaper reads the clock after close commits and before it takes the lock.
+  clock.beforeTime = () => mutex.take()
+  f.equal("last close", rust.close(handle), 0)
+  clock.beforeTime = undefined
+  f.isTrue("the disk interrupted cleanup", mutex.held() && store[Head.DYING] !== 0)
+  mutex.drop()
+}
+
+/** Try every unlocked step, including the release after rolling the write back. */
+function compete(f: Findings, pages: number, takeLock: boolean): void {
+  const bytes = bytesOf(NEW, pages * PAGE)
+  const write = ({ page, handle }: OpenFile) => page.rust.write(handle, bytes, 0)
+  let interrupted = 0
+  const steps = atEachStep(f, {
+    prepare: () => mounted(pages),
+    before: (file, h) => leaveClosed(f, h, file.page, pages),
+    disturb({ kernel }) {
+      if (takeLock) return kernel.mutex.take()
+      kernel.core!.reap()
+    },
+    call: write,
+    check({ file, answer, other, isDisturbed }) {
+      const held = takeLock && isDisturbed
+      if (held) other.kernel.mutex.drop()
+      if (held && answer === undefined) interrupted++
+      const count = held && answer === undefined ? write(file) : answer
+      f.equal("bytes written", count, bytes.length)
+      f.isTrue("contents after the write", isSame(file.contents(), bytes))
+    },
+  })
+  f.isTrue("another Worker ran", steps > 0)
+  if (takeLock) f.isTrue("the page had to retry", interrupted > 0)
+}
+
 const cases: Cases = {
+  [COMPETING](f) {
+    for (const pages of [1, 5]) {
+      compete(f, pages, false)
+      compete(f, pages, true)
+    }
+  },
+  "a write sees the queued file before rollback releases the lock"(f) {
+    for (const pages of [1, 5]) {
+      const h = mounted(pages)
+      const file = new OpenFile(f, h.world)
+      leaveClosed(f, h, file.page, pages)
+      // Both builds serve a terminal note on unlock, which also frees closed files.
+      // Leave it at the write's clock read, after any pages for a long write were taken.
+      const clock = clockOf(file.page)
+      clock.beforeTime = () => {
+        clock.beforeTime = undefined
+        leaveNote(h.world.kernel, 0)
+      }
+      const bytes = bytesOf(NEW, pages * PAGE)
+      f.equal("the write", file.page.rust.write(file.handle, bytes, 0), bytes.length)
+      f.isTrue("the note was left", clock.beforeTime === undefined)
+      f.isTrue("contents after cleanup", isSame(file.contents(), bytes))
+      f.isWhole(h)
+    }
+  },
+  "a deferred fill uses the room left by a close that lost the lock to the disk"(f) {
+    const path = "/open/later"
+    for (const [pages, needsCleanup] of [
+      [1, true],
+      [5, true],
+      [5, false],
+    ] as const) {
+      const h = mounted(pages)
+      const source = standsFor(0)
+      const bytes = bytesOf(NEW, pages * PAGE)
+      h.world.make([{ kind: Making.LATER, path, mode: 0o666, size: bytes.length, source }])
+      const page = new OwnPage(h.world)
+      const row = fileRow(h, path)
+      const step = { row, file: page.files.identityOf(row), program: NO_PROGRAM, first: 0 }
+      if (needsCleanup) leaveClosed(f, h, page, pages)
+      const clock = clockOf(page)
+      let reads = 0
+      clock.beforeTime = () => reads++
+      f.equal("the first fill finishes", page.rust.fill(step, { source, bytes }), 0)
+      clock.beforeTime = undefined
+      if (!needsCleanup) f.equal("no clock read for a fill that fits", reads, 0)
+      const { aux } = page.factsOf(path)
+      f.equal("the source is gone", aux, 0)
+      if (aux === 0) f.isTrue("contents after the fill", isSame(h.world.root.read(path), bytes))
+      f.isWhole(h)
+    }
+  },
+  "a write uses the room left by a close that lost the lock to the disk"(f) {
+    // A short write, a long write, and a deletion that needs two cleanup steps and a map.
+    for (const [pages, limit, shared] of [
+      [1, 1, false],
+      [5, 5, false],
+      [300, 301, false],
+      [1, 1, true],
+      [5, 5, true],
+    ] as const) {
+      const h = mounted(limit)
+      // With no saved workspace, two mounts and the root share the budget.
+      if (shared) {
+        h.world.root.mount("/list", limit)
+        keepInMemory(h.world, limit)
+      }
+      const file = new OpenFile(f, h.world, undefined, shared ? "/list/next" : NAME)
+      leaveClosed(f, h, file.page, pages)
+      const { rust } = file.page
+      const next = bytesOf(NEW, pages * PAGE)
+      file.write(next, 0)
+      f.isTrue("the new contents", isSame(file.contents(), next))
+      f.equal("no extra room", rust.write(file.handle, bytesOf(NEW, 1), next.length), -Errno.NOSPC)
+      f.isWhole(h)
+    }
+  },
   "writes, reads and cuts by chance are as with a plain array"(f) {
     const dice = new Dice(Number(process.env.SEED ?? 1))
     const h = worldWith()
@@ -392,6 +561,39 @@ const cases: Cases = {
     f.isTrue("the bytes", isSame(into, bytes))
     f.isWhole(h)
   },
+  "a page overwrite can continue when both ends displace each other"(f) {
+    const h = worldWith(64)
+    const file = new OpenFile(f, h.world)
+    const { rust } = file.page
+    // Four pages fit in a short step. Starting inside one brings a fifth into play.
+    const bytes = bytesOf(NEW, 4 * PAGE)
+    const at = 100
+    const expected = bytesOf(OLD, 5 * PAGE)
+    file.write(expected, 0)
+    const first = new ColdFile(h, NAME)
+    const last = new ColdFile(h, NAME, 4)
+    const write = () => rust.write(file.handle, bytes, at)
+    f.equal("wait for the first page", write(), BLOCK)
+    first.comeBack()
+    answerAll(h)
+    f.equal("wait for the last page", write(), BLOCK)
+    first.leave()
+    last.comeBack()
+    answerAll(h)
+    f.equal("bring the first page back alone", write(), BLOCK)
+    last.leave()
+    first.comeBack()
+    answerAll(h)
+    const done = write()
+    last.comeBack()
+    rust.over()
+    f.isTrue(`the page can make progress: ${done}`, isDone(done) && done > 0)
+    if (!isDone(done)) return
+    file.write(bytes.subarray(done), at + done)
+    expected.set(bytes, at)
+    f.isTrue("the overwrite and both untouched ends", isSame(file.contents(), expected))
+    f.isWhole(h)
+  },
   "what the disk could not bring is asked for again by the next read"(f) {
     const h = worldWith()
     const file = new OpenFile(f, h.world)
@@ -430,7 +632,11 @@ const cases: Cases = {
       const flags = OpenFlag.READ | OpenFlag.DIRECTORY
       const handle = page.rust.open(name, flags, 0, { acts: ActsAs.Itself })!
       const got: string[] = []
-      const errno = page.rust.readdir(handle, (...entry) => void got.push(entry.join()))
+      const errno = page.rust.readdir(
+        handle,
+        0,
+        (...entry) => got.push(entry.slice(0, 3).join()) > 0,
+      )
       f.equal(`${name}: the list`, errno, 0)
       const fd = h.open(name)
       const listed = by.list(task, fd)
@@ -438,7 +644,8 @@ const cases: Cases = {
       const want =
         typeof listed === "number"
           ? []
-          : listed.map((each) => [each.name, each.ino, each.type].join())
+          : // Programs hear of no type for a FIFO.
+            listed.map((each) => [each.name, each.ino, each.type || FileType.FIFO].join())
       const at = want.findIndex((entry, index) => entry !== got[index])
       f.equal(`${name}: entry ${at}`, got[at], want[at])
       f.equal(`${name}: how many`, got.length, want.length)
@@ -481,7 +688,7 @@ const cases: Cases = {
     f.equal("a cut", rust.truncate(handle, 0), undefined)
     f.equal(
       "a list",
-      rust.readdir(handle, () => {}),
+      rust.readdir(handle, 0, () => true),
       undefined,
     )
     f.equal("a close", rust.close(handle), undefined)

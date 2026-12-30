@@ -1,0 +1,151 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+work in a directory
+  chdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,0,0
+  owner: works in /open → /home/u
+
+work in a directory through a link
+  chdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,0,0
+  owner: works in /open → /home/u
+
+work further down
+  chdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,0,0
+  root: works in /home → /home/u
+
+work further up
+  chdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,0,0
+
+work where one works already
+  chdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,0,0
+
+work in the root
+  chdir → 0
+  path_filestat_ext → ENOENT
+  path_filestat_ext → 0, of /, dev 4, type 3, names 9, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,44,0
+  root: works in /home/u → /
+
+work with a long path
+  chdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,0,0
+  root: works in /open → /home/u
+
+work somewhere else than a child
+  chdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,0,0
+  root: works in /open → /home/u
+
+work in a directory, all threads
+  chdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,0,0
+  root: works in /open → /home/u
+  no Linux has checked this: `world.jobs`
+
+work in a file
+  chdir → ENOTDIR
+  path_filestat_ext → ENOENT
+  path_filestat_ext → 0, of /, dev 4, type 3, names 9, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 54,44,0
+
+work in nothing
+  chdir → ENOENT
+  path_filestat_ext → ENOENT
+  path_filestat_ext → 0, of /, dev 4, type 3, names 9, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 44,44,0
+
+work without a name
+  chdir → ENOENT
+  path_filestat_ext → ENOENT
+  path_filestat_ext → 0, of /, dev 4, type 3, names 9, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 44,44,0
+
+work in a loop of links
+  chdir → ELOOP
+  path_filestat_ext → ENOENT
+  path_filestat_ext → 0, of /, dev 4, type 3, names 9, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 32,44,0
+
+work where one may only search
+  chdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,0,0
+  stranger: works in /open → /home/u
+
+work where one may not search
+  chdir → EACCES
+  path_filestat_ext → ENOENT
+  path_filestat_ext → 0, of /, dev 4, type 3, names 9, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 2,44,0
+
+work in memory
+  chdir → 0
+  path_filestat_ext → 0, of /open, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0777, uid 0, gid 0, blocks 0, device 0
+  answers 0,0
+  root: works in /open → /open/d
+
+work no longer where nothing is
+  chdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
+  answers 0,0,0
+  root: works in one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:then}) → /home/u
+  the system: last change none → now
+  may stop with: root: works in one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:then}) → /home/u
+  with a disk:
+    + tells the disk that something has changed
+
+work on where nothing is
+  chdir → 0 (2 times)
+  answers 0,0
+  root: works in one without a name ({directory:,mode:0755,owner:0:0,names:0,entries:0,next place:3,was in:/open,read:then,written:then,changed:then}) → /open
+  may stop with: something else, which no line tells
+
+work in an open directory
+  fchdir → 0
+  fd_close → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  answers 0,0,0
+  root: works in /open → /home/u
+  root fd 0 is gone
+  may stop with: root: works in /open → /home/u
+
+work in a directory of which only the name is open
+  fchdir → 0
+  path_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
+  answers 0,0
+  root: works in /open → /home/u
+
+work in an open directory that one may not search
+  fchdir → EACCES
+
+work in an open file
+  fchdir → ENOTDIR
+
+work in a pipe
+  fchdir → ENOTDIR
+
+work in what is not open
+  fchdir → EBADF (2 times)
+  answers 8,8

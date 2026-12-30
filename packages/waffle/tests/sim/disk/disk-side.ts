@@ -2,27 +2,22 @@
  * The disk Worker of a mounted volume, in one Worker with its programs. Only this file knows how that part gets to the tables and
  * hears that it has given the lock back.
  */
-import {
-  DISK_OWNER,
-  DiskHold,
-  END,
-  FileState,
-  FileType,
-  Head,
-  Saved,
-  SharedLock,
-  TYPE_SHIFT,
-  USER,
-} from "../../kernel/core.ts"
+import { DISK_OWNER, USER } from "../../../kernel/tables/layout.ts"
+import { DiskHold, END, FileState, Head } from "../../../kernel/tables/store.ts"
+import { eachRecord, Saved, SavedName, TYPE_SHIFT } from "../../../store/log/records.ts"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { SharedLock } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { fileState, forgetLoss, letGo, lostSince, takeBack } from "../../../store/disk/disk-hold.ts"
 import { runDisk, type DiskSleep, type OpenFile } from "../../../store/disk/disk-loop.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"
+import type { MakeHelpers } from "../../../store/disk/helpers.ts"
 import { readInode } from "../../../store/disk/index.ts"
 import { rescueLater, rescueVolume } from "../../../store/disk/rescue.ts"
+import { R } from "../../../store/disk/root.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
-import type { Answering, Tables } from "./calls.ts"
+import type { Answering, CoreTables, Tables } from "./calls.ts"
 import { dateOf } from "./states.ts"
 
 /** The number by which the lock knows the disk Worker. */
@@ -82,14 +77,42 @@ interface Opened {
   /** Only a rescue can miss something. This one says that it has every part of the tree and of the log. */
   readonly saysAllIsThere: boolean
 }
-function open({ memory, at }: Tables, { file, isRescue, isLater }: MountOptions): Opened {
-  if (isLater) return { disk: rescueLater(memory, at, DISK, file)!.disk, saysAllIsThere: true }
+function open(
+  { memory, at }: Tables,
+  make: MakeHelpers,
+  { file, isRescue, isLater }: MountOptions,
+): Opened {
+  if (isLater)
+    return { disk: rescueLater(memory, at, DISK, file, make)!.disk, saysAllIsThere: true }
   if (isRescue) {
-    const { disk, missing } = rescueVolume(memory, at, DISK, file)
+    const { disk, missing } = rescueVolume(memory, at, DISK, file, make)
     return { disk, saysAllIsThere: missing.nodes === 0 && !missing.isLogCut }
   }
   const emptied = oldFiles > 0 ? EMPTIED : undefined
-  return { disk: openVolume(memory, at, DISK, file, undefined, emptied), saysAllIsThere: true }
+  return {
+    disk: openVolume(memory, at, DISK, file, undefined, emptied, make),
+    saysAllIsThere: true,
+  }
+}
+
+/** The number of each file that these records tell of, in whatever way. */
+export function filesIn(records: Int32Array): ReadonlySet<number> {
+  const files = new Set<number>()
+  const add = (file: number): void => {
+    files.add(file)
+  }
+  eachRecord(records, {
+    drop: add,
+    unname: add,
+    inode: add,
+    name(directory, _cookie, words, at) {
+      add(directory)
+      add(words[at + SavedName.CHILD]!)
+    },
+    text: add,
+    placed: add,
+  })
+  return files
 }
 
 export class DiskSide implements Answering {
@@ -101,11 +124,13 @@ export class DiskSide implements Answering {
   /** True while the disk Worker is at work, so that a call cannot wait for it. */
   private isBusy = false
   protected readonly disk: SharedDisk
+  /** Whoever waits for the disk looks again. */
+  protected readonly wakeWaiters: () => void
   protected readonly w: Int32Array
   private readonly file: OpenFile
 
   constructor(
-    protected readonly tables: Tables,
+    protected readonly tables: CoreTables,
     options: MountOptions,
   ) {
     const { memory, at } = tables
@@ -113,8 +138,10 @@ export class DiskSide implements Answering {
     this.file = file
     performance.now = () => clock.now + waited()
     Date.now = () => dateOf(clock)
-    const { disk, saysAllIsThere } = open(tables, options)
+    const { make, answered } = tables.diskParts(() => onUnlocked())
+    const { disk, saysAllIsThere } = open(tables, make, options)
     this.disk = disk
+    this.wakeWaiters = answered
     this.saysAllIsThere = saysAllIsThere
     this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     disk.checkpointAt = checkpointAt
@@ -165,6 +192,15 @@ export class DiskSide implements Answering {
   /** Commits after a gap that can still be read, by their numbers. */
   get later(): readonly number[] {
     return this.disk.loss?.later.groups.map(({ number }) => number) ?? []
+  }
+  /** The numbers of all files in those commits. Two attempts can have the same group number, so that one does not say which files are there. */
+  get laterFiles(): ReadonlySet<number> {
+    const groups = this.disk.loss?.later.groups ?? []
+    return new Set(groups.flatMap(({ words }) => Array.from(filesIn(words))))
+  }
+  /** The number of the root record that it goes by: the one that it has opened with, or its own last one. */
+  get record(): number {
+    return this.disk.volume.root.words[R.GENERATION]!
   }
   /** The number of the last commit. */
   get group(): number {

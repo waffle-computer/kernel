@@ -314,7 +314,7 @@ function threadedMemory(
   if (declaration.kind !== "shared") return fail()
   return Object.freeze({
     initialPages: declaration.initialPages,
-    actualMaximumPages: admittedMemory(declaration, true),
+    actualMaximumPages: admittedMemory(declaration),
     sourceMaximumPages: declaration.maximumPages,
   })
 }
@@ -368,18 +368,17 @@ function inspectNonThreadedSharedMemory(
   if (declaration.kind !== "shared") return fail()
   return Object.freeze({
     initialPages: declaration.initialPages,
-    actualMaximumPages: admittedMemory(declaration, false),
+    actualMaximumPages: admittedMemory(declaration),
     sourceMaximumPages: declaration.maximumPages,
     threaded: false,
   })
 }
 
-function admittedMemory(
-  declaration: Extract<MemoryDeclaration, { kind: "shared" }>,
-  threaded: boolean,
-): WasmPages {
-  const { initialPages, maximumPages } = declaration
-  const maximum = admittedMaximumPages(initialPages, maximumPages, threaded)
+function admittedMemory({
+  initialPages,
+  maximumPages,
+}: Extract<MemoryDeclaration, { kind: "shared" }>): WasmPages {
+  const maximum = admittedMaximumPages(initialPages, maximumPages)
   if (maximum !== undefined) return pages(maximum)
   throw new WebAssembly.CompileError(
     `Unsupported shared memory: ${initialPages} initial pages exceed the ${SHARED_MEMORY_MAX_PAGES}-page ceiling`,

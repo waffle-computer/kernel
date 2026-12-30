@@ -3,23 +3,22 @@
  * The lock's `chaos` runs after a look at who has it and before what follows from that look, so each test has exactly one order.
  */
 import { afterAll, expect, spyOn, test } from "bun:test"
+import { Condemned } from "../../../kernel/tables/process.ts"
+import { DISK_OWNER, G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import {
-  Condemned,
-  DISK_OWNER,
   Files,
-  G,
-  Head,
   Kernel,
-  LOCK_WAITERS,
   LockMisused,
-  PAGE_OWNER,
   SharedStore,
-  kernelLayout,
   loseDisk,
   newMemory,
+  formatFiles,
 } from "../core.ts"
+import { Head, LOCK_WAITERS, Durable } from "../../../kernel/tables/store.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 // This tries objects that only the core in TypeScript has. The file goes with that one.
 await chooseForFile(afterAll, Core.TYPESCRIPT)
@@ -37,7 +36,7 @@ class Ended extends Error {}
 function scene() {
   const at = kernelLayout({ pages: 512, processes: 64 })
   const memory = newMemory(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const page = new Kernel(memory, at, PAGE_OWNER)
   const files = new Files(memory, at, PAGE_OWNER + 1)
   files.lock.mayPark = page.mutex.mayPark = false
@@ -97,7 +96,7 @@ test("the page buries a Worker, and somebody else takes the lock over just befor
   endChange(other, before)
   expect(await recovered).toEqual({ heldLock: false, undone: 0 })
   expect(page.mutex.holder).toBe(0)
-  expect(page.audit()).toEqual([])
+  expect(auditKernel(page)).toEqual([])
 })
 
 test("the same with the file store alone: the change of the one who is alive is not undone", () => {
@@ -128,7 +127,7 @@ test("a Worker waits for the lock of one that is gone, and the number belongs to
   endChange(next!, before)
   expect(await seen).toBe(before)
   expect(page.mutex.holder).toBe(0)
-  expect(page.audit()).toEqual([])
+  expect(auditKernel(page)).toEqual([])
 })
 
 // It may win the lock once more, and be cut off before it looks whether it may keep it.
@@ -145,7 +144,7 @@ test.each([
     expect(() => goOn(gone)).toThrow(Condemned)
     endChange(other, before)
     expect(page.mutex.holder).toBe(0)
-    expect(page.audit()).toEqual([])
+    expect(auditKernel(page)).toEqual([])
   },
 )
 
@@ -171,7 +170,7 @@ test.each([
     expect(() => tidyUp(gone, files)).toThrow(Condemned)
     endChange(other, before)
     expect(page.mutex.holder).toBe(0)
-    expect(page.audit()).toEqual([])
+    expect(auditKernel(page)).toEqual([])
   },
 )
 
@@ -204,7 +203,7 @@ test("a number can be used again and again, and each Worker that has it is told 
     words.add(before.mutex.mine)
     expect(words.size).toBe(turn + 1)
   }
-  expect(page.audit()).toEqual([])
+  expect(auditKernel(page)).toEqual([])
 })
 
 test("somebody notes that they wait just before the lock is taken over: they are woken afterwards", async () => {

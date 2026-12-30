@@ -1,14 +1,17 @@
 /**
  * The runtime without a page: in Bun from the sources, and in Node from the files that the package gives to Node. Both run the
- * cases of the page's calls that need neither a browser's disk nor its server, and cases of their own.
+ * cases of the page's calls that need neither a browser's disk nor its server, and cases of their own. With `LAB_CORE=rust` both
+ * have the sources in a bundle that has the core in Rust.
  */
 import { existsSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import type { BunPlugin, Subprocess } from "bun"
 import type { apps } from "../page/api/node/apps.ts"
 import type { Answer, HostSetup, Named, Question } from "../page/api/node/host.ts"
+import { modulesForPages } from "../core/files.ts"
 import { MANIFEST, RECEIPTS } from "../hosts/programs.ts"
 import { type Guest, guestOf } from "../runner/guests.ts"
+import { buildHost } from "../runner/host-in-rust.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { PACKAGE } from "../runner/places.ts"
@@ -17,7 +20,7 @@ import { programFile } from "../runner/programs.ts"
 import { ran } from "../runner/ran.ts"
 import { MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import { answerOf, type TestRun } from "../runner/test-run.ts"
-import { checkOutput, OF_CASES, olderPrograms } from "./page-calls.ts"
+import { checkOutput, knownIn, OF_CASES, olderPrograms } from "./page-calls.ts"
 
 const Host = { Bun: "bun", Node: "node" } as const
 type Host = (typeof Host)[keyof typeof Host]
@@ -29,16 +32,19 @@ const sourceOf = (script: Script): string => join(API, "node", `${script}.ts`)
 const HANG_MS = 2 * MINUTE_MS
 const LEAVE_MS = 10_000
 /**
- * The files of a runtime are in memory here, and most of these cases are about a disk. Of the others, two get their program from
+ * The files of a runtime are in memory here, and most of these cases are about a disk. Of the others, four get their program from
  * the page's server, and the rest count the Workers of a page.
  */
 const ONLY_IN_PAGE: readonly string[] = [
+  "life: the first disk links once across preparation and opening",
+  "life: the first disk returns shared memory when the page gives up during downloads",
   "boot: a system that restarts itself finds its files again",
   "life: when a Worker ends by itself while its programs write, their files stay whole and are saved",
   "life: a file of the volume goes before the page's, which comes back once that is gone",
   "life: an /etc that is missing or a link has the page's files after the next start",
   "files: saved files are there in the next runtime, whole and with their modes",
   "files: a durable write is on the disk before the page goes on",
+  "files: saved folders with thousands of names can be read, also while a file beside them is open",
   "files: nothing is left after the end, although calls still ran",
   "rooted: the next runtime knows what the last one replaced",
   "rooted: nothing is left after the end, although everything was open",
@@ -46,6 +52,10 @@ const ONLY_IN_PAGE: readonly string[] = [
   "late-files: nothing is left after the end, although programs still waited",
   "observe: the system counts, a program with threads adds its memory once, and nothing is left",
   "observe: a page with a limit hears what still fits",
+  "observe: a program that begins with more than the limit has room for is refused, and others run",
+  "observe: a program that begins with more than others counts with all that it may have, or with less",
+  "observe: a program with threads hears that there is no memory for a fork, and can start others all the same",
+  "observe: with room for one more it forks again and again",
   "mounts: what is saved comes back, and files in memory do not",
   "mounts: /tmp is on the saved disk, and empty at each start",
   "mounts: a tab that takes a volume over finds an empty /tmp",
@@ -61,7 +71,8 @@ const APART = ["plain", "forker"]
 const FROM_USER = { isUnprepared: true, isApart: true } as const
 const ENDLESS: Guest = { ...guestOf(join(API, "node/endless.c")), ...FROM_USER }
 /** What the cases with a folder of the computer run. */
-const IN_FOLDER = ["asks", "starts-late"].map((name) => guestOf(join(API, `node/folder/${name}.c`)))
+const ASKS = "asks"
+const IN_FOLDER = [ASKS, "starts-late"].map((name) => guestOf(join(API, `node/folder/${name}.c`)))
 /** What is itself in that folder. */
 const OF_FOLDER: Guest = { ...guestOf(join(API, "node/folder/thread-late.c")), ...FROM_USER }
 interface AppCase {
@@ -151,7 +162,7 @@ const canMount = (): boolean =>
 const TEST_CODE = /^(tests|testing|\.\.\/\.\.\/lab)\//
 /** It hands on all of the core. Bun's bundler can't do that for a file that it leaves outside. */
 const CORE_FOR_TESTS = "tests/kernel/core.ts"
-const nodeScript = (folder: string, script: Script): string => join(folder, "host", `${script}.js`)
+const builtScript = (folder: string, script: Script): string => join(folder, "host", `${script}.js`)
 
 /** The cases, as Node can read them. They get the runtime from the files that the package gives to Node. */
 const shipped: BunPlugin = {
@@ -173,11 +184,15 @@ async function build(folder: string): Promise<void> {
     join(import.meta.dir, "../runner/shell-package.ts"),
     planned.programs(folder, Kernel.New),
   ])
+  const entrypoints = Object.values(Script).map(sourceOf)
+  const outdir = dirname(builtScript(folder, Script.Host))
+  const inRust = modulesForPages()
+  if (inRust !== undefined) return buildHost(entrypoints, outdir, inRust)
   const built = await Bun.build({
-    entrypoints: Object.values(Script).map(sourceOf),
+    entrypoints,
     target: "node",
     format: "esm",
-    outdir: dirname(nodeScript(folder, Script.Host)),
+    outdir,
     plugins: [shipped],
   })
   if (!built.success) throw new AggregateError(built.logs, "cannot build the scripts for Node")
@@ -247,7 +262,7 @@ async function setupOf({ plan }: TestRun): Promise<string> {
   const receipts = await listed(RECEIPTS)
   const names = (rows as HostSetup["rows"])
     .map(({ id }) => id)
-    .concat(APART, ENDLESS.name, OF_FOLDER.name)
+    .concat(APART, ENDLESS.name, OF_FOLDER.name, ASKS)
   const files = await Promise.all(
     names.map(async (id) => [id, await programFile(plan, `${id}.wasm`)] as const),
   )
@@ -281,10 +296,12 @@ async function runApp(
 async function hostCalls(run: TestRun): Promise<void> {
   const { part, folder } = run.plan
   const setup = await setupOf(run)
-  const commandFor = (script: Script): string[] =>
-    part === Host.Node
-      ? ["node", nodeScript(folder, script), setup]
-      : [process.execPath, sourceOf(script), setup]
+  const areBuilt = part === Host.Node || modulesForPages() !== undefined
+  const commandFor = (script: Script): string[] => [
+    part === Host.Node ? "node" : process.execPath,
+    areBuilt ? builtScript(folder, script) : sourceOf(script),
+    setup,
+  ]
   const command = commandFor(Script.Host)
   let host = new HostProcess(run, command)
   run.closers.push(async () => host.end())
@@ -294,11 +311,13 @@ async function hostCalls(run: TestRun): Promise<void> {
     host = new HostProcess(run, command)
     await host.ready
   }
-  const names = (await host.ask<Named[]>("names")).filter(([name]) => !ONLY_IN_PAGE.includes(name))
-  const calls = names.map(([name, fails]) => ({
-    name,
-    known: fails ?? undefined,
-    work: () => host.ask<string | undefined>("run", name),
+  const names = (await host.ask<Named[]>("names")).filter(
+    ({ name }) => !ONLY_IN_PAGE.includes(name),
+  )
+  const calls = names.map((one) => ({
+    name: one.name,
+    known: knownIn(one),
+    work: () => host.ask<string | undefined>("run", one.name),
   }))
   const programs = (await olderPrograms()).map((program) => ({
     name: `run: ${program.name}`,

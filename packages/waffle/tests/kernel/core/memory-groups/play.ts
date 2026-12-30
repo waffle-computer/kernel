@@ -10,9 +10,19 @@ import {
   UNIT_BYTES,
 } from "../../../../kernel/core/memory-groups.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
-import { WaitResult } from "../../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Errno, Futex, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
-import { Job, M, MAX_MEMORIES, NONE, P, ProcState, Signal } from "../../core.ts"
+import { WaitResult } from "../../../../kernel/tables/process.ts"
+import {
+  Errno,
+  Futex,
+  MemoryState,
+  Job,
+  M,
+  MAX_MEMORIES,
+  NONE,
+  P,
+  ProcState,
+  Signal,
+} from "../../../../kernel/tables/layout.ts"
 import { type Area, Books, type Publication, type Range } from "./books.ts"
 import {
   brokenTable,
@@ -164,9 +174,8 @@ export class Play {
   begin(slot: number): boolean {
     if (!this.books.lives.has(slot)) this.start(slot)
     const [calls, caller] = this.workers.by(slot)
-    const taken = calls.take_memory(caller, 0) || calls.add_memory(caller, MEMORY_PAGES)
-    if (taken === 0) return false
-    const memory = taken - 1
+    const memory = this.workers.giveMemory(slot, MEMORY_PAGES)
+    if (memory < 0) return false
     this.equal("somebody else is in the memory", this.books.groups.has(memory), false)
     const answer = calls.open_group(caller)
     this.books.enter(slot, memory)

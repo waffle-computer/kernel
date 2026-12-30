@@ -19,8 +19,7 @@ evaluation. Chromium and Firefox use their original navigation path.
 The native `browser-navigation-browser-runner.ts` checks request admission at the real
 server, cross-origin isolation, HTTP errors, existing abort handlers and persistent
 WebKit contexts. `browser-navigation.test.ts` guards fixture migration and original
-timeout/error propagation. The standalone root-navigation diagnostic intentionally
-continues to exercise the unmodified engine.
+timeout/error propagation.
 
 ## Remove after the official engine fix
 

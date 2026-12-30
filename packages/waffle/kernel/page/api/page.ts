@@ -4,7 +4,8 @@ import type { FileWatches, Kernel, PageInRust } from "../../core.ts"
 import type { GetModule } from "../../core/source.ts"
 import type { Desk, Gone } from "../../graphics/messages.ts"
 import type { ImageEntry, SystemImage } from "../../late/system-image.ts"
-import type { CountedMemory } from "../counted-memory.ts"
+import type { CountedMemory } from "../memory/counted-memory.ts"
+import type { fetchJson } from "../runtime-files.ts"
 import type { MakeWorker } from "../first-workers.ts"
 import type { Lanes } from "../lanes.ts"
 import type { Directories } from "../own/directories.ts"
@@ -72,8 +73,8 @@ export interface Machine {
   readonly folders?: HostFolders | undefined
   /** Starts what programs with an adapter need, unless it is there. */
   readonly openLanes: () => Promise<Pick<Lanes, "adapt">>
-  /** Answers whether all files were saved. */
-  readonly stop: () => Promise<boolean>
+  /** True if all files were saved, otherwise what kept the page from confirming it. */
+  readonly stop: () => Promise<true | string>
 }
 /** What a start is told about the life that begins with it. */
 export interface Life extends Stages {
@@ -86,12 +87,16 @@ export interface Life extends Stages {
   readonly lastCalls: LastCalls
   /** Aborted as soon as the end begins. */
   readonly ending: AbortSignal
+  /** The kernel's tables are broken, and the Workers are ended. So the runtime ends too, without a `dispose` of the app. */
+  readonly onBroken?: (error: Error) => void
   /** Aborted when nobody waits for the start any more. It then ends what it has begun, and rejects with the reason. */
   readonly signal: AbortSignal
   /** Gives those that have begun already. Without it, each one begins when it is wanted. */
   readonly makeWorker?: MakeWorker
   /** The same for the core in Rust. */
-  readonly getModule?: GetModule
+  readonly getModule?: GetModule | undefined
+  /** Gets the program list that the page has already asked for. */
+  readonly getManifest?: typeof fetchJson | undefined
 }
 /** `onError` hears of what no call can answer with. `supplies` knows the contents of files that come later. */
 export type StartMachine = (
@@ -113,7 +118,6 @@ export interface Started extends Machine {
   readonly tellWatchers: () => Promise<void>
 }
 export interface Page {
-  readonly options: RuntimeOptions
   /** Rejects when the system could not start. */
   readonly started: Promise<Started>
   readonly ending: Ending

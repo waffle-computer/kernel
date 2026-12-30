@@ -14,15 +14,10 @@ import {
   TCP_NODELAY,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { ENOPROTOOPT, ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import {
-  Domain,
-  NetErrno,
-  Shut,
-  SocketType,
-} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, Signal } from "../core.ts"
+import { ENOPROTOOPT, ENXIO, Open } from "../../../kernel/abi/wire.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Errno, Signal } from "../../../kernel/tables/layout.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Cases, Findings, runCases } from "./findings.ts"

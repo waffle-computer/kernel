@@ -1,15 +1,17 @@
 /** A program that makes the calls of `eventfd`, `timerfd`, `signalfd` and `epoll`. */
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
 import {
   EVENT_BYTES,
   SIGINFO_BYTES,
   TIMER_BYTES,
-} from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { SIGNAL_RECORD, SignalRecord } from "../../../kernel/core-ts/terminals/kernel/events.ts"
-import { Timer, TIMER_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+  Ctl,
+  EpollBit,
+  SIGNAL_RECORD,
+  SignalRecord,
+} from "../../../kernel/tables/events.ts"
+import { Timer, TIMER_BASE } from "../../../kernel/tables/rows.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { F } from "../core.ts"
+import { F } from "../../../kernel/tables/layout.ts"
 import { ANSWERS, BUFFER, OUT, PROC, Program } from "./program.ts"
 
 /** Behind the answers of `stat` and before the bytes of the program. */

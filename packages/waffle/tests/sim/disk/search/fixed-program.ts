@@ -1,11 +1,6 @@
-import {
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  type SharedStore,
-  StoreErrno as Errno,
-  type StoreSizes,
-} from "../../../kernel/core.ts"
+import { OpenFlag, ROOT_INO, Errno } from "../../../../kernel/tables/files.ts"
+import { PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
+import type { SharedStore } from "../../../kernel/core.ts"
 import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
 import { SEGMENT } from "../../../../store/disk/space.ts"

@@ -41,6 +41,11 @@ function loadShared(view: WaitView, index: number): number | bigint {
 export class WaiterTable {
   private readonly words = new Map<ArrayBufferLike, Map<number, Waiter[]>>()
 
+  /** A volume that only sent notifications must not keep its shared memory here. */
+  get trackedBuffers(): number {
+    return this.words.size
+  }
+
   /** Waiters still registered, for the wait graph and leak checks. */
   waiting(): readonly string[] {
     const names: string[] = []
@@ -125,7 +130,11 @@ export class WaiterTable {
   private notify(view: WaitView, index: number, count: number): number {
     // Checks the arguments, and wakes nobody: no simulated wait reaches the engine.
     Atomics.notify(view as Int32Array, index, 0)
-    const woken = this.waitersOf(view, index).splice(0, Math.max(0, Math.trunc(count)))
+    const limit = Math.max(0, Math.trunc(count))
+    const offset = view.byteOffset + index * view.BYTES_PER_ELEMENT
+    const waiters = this.words.get(view.buffer)?.get(offset)
+    if (!waiters) return 0
+    const woken = waiters.splice(0, limit)
     for (const waiter of woken) wake(waiter)
     return woken.length
   }

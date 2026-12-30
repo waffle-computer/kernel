@@ -8,10 +8,10 @@
 //! Locks go with whoever has them: those of a process with the first descriptor of the file that it closes, and those of an open
 //! file with the last one that anybody has. [`descriptor_closed`] and [`reference_dropped`] are for that.
 use crate::calls::{Caller, begin, is_stored};
-use crate::held::{Step, opened};
+use crate::held::{Step, hold, opened};
 use crate::waits::{wait_in, wake_waiters};
 use abi::layout::{Errno, FileKind, LockKind, LockMode, ProcessState, Whence};
-use abi::locks::LockAsk;
+use abi::locks::{KEPT_FOR_RANGE, LockAsk};
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
 use ground::ids::{FileId, LockId, Node, Slot};
@@ -51,17 +51,17 @@ struct Wanted {
 impl Asked {
     /// The checks are in the order in which Linux makes them.
     #[inline(always)]
-    fn on(self, me: Caller, file: FileId) -> Result<(LockAsk, Wanted), Errno> {
+    fn on(self, me: Caller, file: FileId) -> Result<(LockAsk, Wanted), Refusal> {
         let (Some(kind), Some(ask), Some(whence)) = (self.kind, self.ask, self.whence) else {
-            return Err(Errno::EINVAL);
+            return Err(Errno::EINVAL.into());
         };
         let is_lock = matches!(self.mode, Some(LockMode::Read | LockMode::Write));
         if ask == LockAsk::Get && !is_lock {
-            return Err(Errno::EINVAL);
+            return Err(Errno::EINVAL.into());
         }
         let row = file.row();
         let place = place_of(row).ok_or(Errno::EBADF)?;
-        let (start, end) = self.range(base_of(row, whence))?;
+        let (start, end) = self.range(base_of(row, whence)?)?;
         let mode = self.mode.ok_or(Errno::EINVAL)?;
         let owner = match kind {
             LockKind::Process => me.process.pid().get().into(),
@@ -75,7 +75,7 @@ impl Asked {
         };
         let needs_access = kind != LockKind::Flock && ask != LockAsk::Get;
         if needs_access && !is_open_for_it {
-            return Err(Errno::EBADF);
+            return Err(Errno::EBADF.into());
         }
         let wanted = Wanted {
             kind,
@@ -107,12 +107,17 @@ impl Asked {
         Ok((start, end))
     }
 }
-/// Where a range begins that is told from there. Only a file of the store has a position and a size.
+/// Where a range begins that is told from there. Only a file has a position and a size, and for one in a folder of the computer the host
+/// knows them.
 #[inline(always)]
-fn base_of(row: &File, whence: Whence) -> i64 {
+fn base_of(row: &File, whence: Whence) -> Result<i64, Refusal> {
+    let kind = row.kind().get();
+    if kind == Some(FileKind::Folder) && whence != Whence::Set {
+        return Err(Refusal::Outside);
+    }
     let handle = row.handle().get();
-    let Some(handle) = handle.filter(|_| is_stored(row.kind().get())) else {
-        return 0;
+    let Some(handle) = handle.filter(|_| is_stored(kind)) else {
+        return Ok(0);
     };
     let base = match whence {
         Whence::Set => 0.0,
@@ -122,7 +127,7 @@ fn base_of(row: &File, whence: Whence) -> i64 {
             Some(Node::Computed(_)) | None => 0.0,
         },
     };
-    base as i64
+    Ok(base as i64)
 }
 impl Wanted {
     #[inline(always)]
@@ -160,7 +165,14 @@ pub extern "C" fn lock(
             return Err(Errno::EINVAL.into());
         }
         let file = file_of(me, fd, Step(how))?;
-        let (ask, wanted) = asked.on(me, file)?;
+        let (ask, wanted) = match asked.on(me, file) {
+            // Commit the reference before the host looks up the position or size.
+            Err(Refusal::Outside) if me.has_threads() => {
+                hold(locked, me, file);
+                return Ok(Ok(KEPT_FOR_RANGE));
+            }
+            other => other?,
+        };
         if ask != LockAsk::Get {
             begin_change(locked, me, wanted);
         }
@@ -176,10 +188,12 @@ pub extern "C" fn lock(
             }
             (LockAsk::Set, Some(_)) => Ok(Err(Errno::EAGAIN)),
             (LockAsk::SetWait, Some(holder)) => wait_for(locked, me, file, wanted, holder),
-            // Another thread may have closed the descriptor while this one waited. That has cost the process its locks on the
-            // file, and nothing would take this one away.
+            // A concurrent close released the process's locks. Like Linux fcntl_setlk, check the descriptor
+            // before adding a new lock, but let an unlock finish on the file we kept.
             (LockAsk::Set | LockAsk::SetWait, None)
-                if wanted.kind == LockKind::Process && !stands_for(me, fd, file) =>
+                if wanted.kind == LockKind::Process
+                    && wanted.mode != LockMode::None
+                    && !stands_for(me, fd, file) =>
             {
                 Ok(Err(Errno::EBADF))
             }
@@ -209,10 +223,6 @@ fn file_of(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
     let row = file.row();
     if row.flags().get().is_path_only() {
         return Err(Errno::EBADF.into());
-    }
-    // Which file that is on the computer is not in the tables.
-    if row.kind().is(FileKind::Folder) {
-        return Err(Refusal::NotHere);
     }
     Ok(file)
 }
@@ -472,6 +482,9 @@ fn give_up(me: Locked, place: LockPlace, owner: LockOwner, loss: Loss) {
 #[inline(always)]
 fn place_of(row: &File) -> Option<LockPlace> {
     let kind = row.kind().get();
+    if kind == Some(FileKind::Folder) {
+        return LockPlace::in_folder(row.in_folder().get());
+    }
     if !is_stored(kind) {
         return kind.map(|kind| LockPlace::elsewhere(kind, row.target().get()));
     }

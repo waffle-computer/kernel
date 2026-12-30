@@ -1,15 +1,20 @@
 /** How a command begins and ends, on real tables and with a Worker that this thread plays. */
+import { countsOf } from "../../../audit/counts.ts"
+import type { KernelTables } from "../../../audit/processes.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type { SpawnCommandOptions } from "../../../../../kernel/page/types/commands.ts"
 import { PageProcess, type Program } from "../../../../../kernel/page/own/process.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import { Kernel, PAGE_OWNER } from "../../../core.ts"
+import { G, NONE } from "../../../../../kernel/tables/layout.ts"
+import { Kernel } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 import { DEADLINE_MS, playDeadline } from "../../played.ts"
 import { chooseForFile } from "../../../scene.ts"
+import { Core } from "../../../core/builds.ts"
+import { ProcessInRust } from "../../../../../kernel/core/process-in-rust.ts"
 
-await chooseForFile(afterAll)
+const selected = await chooseForFile(afterAll)
 
 const encoder = new TextEncoder()
 const [KILL, TERM] = [9, 15]
@@ -27,17 +32,17 @@ const programs: Record<string, Behaviour> = {
 }
 interface Counted extends Made {
   /** What is in use in the kernel's tables. */
-  counts(): ReturnType<Kernel["counts"]>
+  counts(): ReturnType<typeof countsOf>
 }
 const made: Made[] = []
 function make(more: Record<string, Behaviour> = {}): Counted {
-  let onlooker: Kernel | undefined
+  let onlooker: KernelTables | undefined
   const all = makeRuntime({ ...programs, ...more }, {}, (memory, at) => {
-    onlooker = new Kernel(memory, at, PAGE_OWNER)
+    onlooker = { words: new Int32Array(memory), at }
     return Promise.resolve()
   })
   made.push(all)
-  return { ...all, counts: () => onlooker!.counts() }
+  return { ...all, counts: () => countsOf(onlooker!) }
 }
 afterEach(async () => {
   for (const { runtime } of made.splice(0)) await runtime.dispose().catch(() => {})
@@ -107,6 +112,63 @@ test.each([["kill"], ["deadline"]])("when both come, a %s counts if it is first"
   for (const request of requests) void request()
   expect(await command.result).toMatchObject({ stopRequested: first })
 })
+test("the leader PID is available before exit and remains available afterwards", async () => {
+  const seen = Promise.withResolvers<number>()
+  const { runtime } = make({
+    "/bin/leader": ({ calls, sleep }) => {
+      seen.resolve(calls.task.pid)
+      return sleep()
+    },
+  })
+  const command = runtime.spawn("/bin/leader")
+  const pid = await command.pid
+  expect(pid).toBe(await seen.promise)
+  await command.kill()
+  expect(await command.pid).toBe(pid)
+})
+test("disposal just after allocation keeps the leader PID", async () => {
+  const { runtime, counts, worker } = make()
+  await runtime.run("/bin/true")
+  const before = counts().processes
+  const pid = worker.words[G.NextPid]!
+  const command = runtime.spawn("/bin/sleep")
+  for (let turn = 0; turn < TURNS && counts().processes === before; turn++) await Promise.resolve()
+  expect(worker.find(pid)).not.toBe(NONE)
+  const disposed = runtime.dispose()
+  await expect(command.result).rejects.toThrow("disposed")
+  expect(await command.pid).toBe(pid)
+  await disposed
+})
+test("disposal waits for a pending terminal drain after the command exits", async () => {
+  const { runtime } = make({
+    "/bin/last": async ({ write }) => {
+      await write(1, "final")
+      return 0
+    },
+  })
+  const terminal = runtime.openTerminal()
+  await runtime.spawn("/bin/last", [], { terminal }).result
+  const drain = terminal.closeAndDrain()
+  await Promise.all([drain, runtime.dispose()])
+  expect(await new Response(terminal.output).text()).toBe("final")
+})
+test("a process has a PID even when it cannot load the executable", async () => {
+  const { runtime } = make()
+  const command = runtime.spawn("/bin/missing")
+  expect((await command.result).exit).toMatchObject({ kind: "start-failed", error: "ENOENT" })
+  expect(await command.pid).toBeGreaterThan(0)
+})
+test("a command stopped or refused before process allocation has no PID", async () => {
+  const { runtime } = make()
+  const stopped = runtime.spawn("/bin/true")
+  await stopped.kill()
+  await expect(stopped.pid).resolves.toBeUndefined()
+  const terminal = runtime.openTerminal()
+  const refused = runtime.spawn("/bin/true", [], { terminal })
+  terminal.close()
+  await expect(refused.result).rejects.toThrow("Terminal is closed")
+  await expect(refused.pid).resolves.toBeUndefined()
+})
 test("a signal sent before the program begins reaches it", async () => {
   const { runtime } = make()
   const command = runtime.spawn("/bin/sleep")
@@ -124,6 +186,28 @@ test("a signal for a command that never began, or is over, changes nothing", asy
   await expect(over.signal(0)).rejects.toThrow("invalid signal 0")
   await expect(over.signal(65)).rejects.toThrow("invalid signal 65")
 })
+/** A contended attempt throws. Record a signal only after the call completes. */
+function recordSignals(arrived: number[]) {
+  if (selected !== Core.TYPESCRIPT) {
+    const { signalGroup } = ProcessInRust.prototype
+    return spyOn(ProcessInRust.prototype, "signalGroup").mockImplementation(function (
+      this: ProcessInRust,
+      group,
+      signal,
+    ) {
+      const count = signalGroup.call(this, group, signal)
+      arrived.push(signal)
+      return count
+    })
+  }
+  const { killGroup } = Kernel.prototype
+  return spyOn(Kernel.prototype, "killGroup").mockImplementation(function (this: Kernel, ...given) {
+    const count = killGroup.apply(this, given)
+    arrived.push(given[1])
+    return count
+  })
+}
+
 test("signals keep their order, though the lock is taken at the first and free at the second", async () => {
   let other!: LockKeeper
   const all = makeRuntime(programs, {}, (memory, at) => {
@@ -134,24 +218,19 @@ test("signals keep their order, though the lock is taken at the first and free a
   const command = all.runtime.spawn("/bin/sleep")
   while (all.started.length === 0) await Bun.sleep(1)
   const arrived: number[] = []
-  const { killGroup } = Kernel.prototype
-  const spy = spyOn(Kernel.prototype, "killGroup").mockImplementation(function (
-    this: Kernel,
-    ...given
-  ) {
-    // It throws while somebody has the lock, and is called again later.
-    const count = killGroup.apply(this, given)
-    arrived.push(given[1])
-    return count
-  })
-  expect(other.tryTake()).toBe(true)
-  const stop = command.signal(STOP)
-  for (let turn = 0; turn < 10; turn++) await Promise.resolve()
-  expect(arrived).toEqual([])
-  other.drop()
-  await Promise.all([stop, command.signal(CONTINUE)])
-  spy.mockRestore()
-  expect(arrived).toEqual([STOP, CONTINUE])
+  const spy = recordSignals(arrived)
+  try {
+    expect(other.tryTake()).toBe(true)
+    const stop = command.signal(STOP)
+    for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+    const before = arrived.slice()
+    other.drop()
+    await Promise.all([stop, command.signal(CONTINUE)])
+    expect(before).toEqual([])
+    expect(arrived).toEqual([STOP, CONTINUE])
+  } finally {
+    spy.mockRestore()
+  }
   await command.kill()
 })
 test("a kill in any turn of a start ends the command and leaves nothing behind", async () => {

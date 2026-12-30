@@ -2,22 +2,31 @@
 import { afterEach, expect, mock, spyOn } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
+import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import type { Compiled, CompiledFile } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
-import { nsAt } from "../../../store/time.ts"
 import { bootWith } from "../check.ts"
-import { Access, FileSystem, InodeField, keyOf, NONE, ProgramFiles } from "../core.ts"
+import { Access, NONE } from "../../../kernel/tables/layout.ts"
+import { ProgramFiles } from "../core.ts"
+import { CheckedCore } from "../core/checked.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
-import { sceneOf } from "../scene.ts"
+import { keyOfFile, sceneOf } from "../scene.ts"
 import { AT_CWD, type World } from "../world.ts"
 import { build } from "./module.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const PATH = "/tmp/tool"
 const SYNTAX_ERROR = 2
+const TRAPPED = 1
 const STRANGER = build({ functions: [{ code: [], export: "_start" }], pages: 1 })
+const RETURNING = build({
+  imports: [{ module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }],
+  functions: [{ code: [], export: "_start" }],
+  pages: 1,
+})
 
 afterEach(() => mock.restore())
 /** A Worker that notes what it compiles beside its shell, and what it tells the others. Its first compiles end with `failures`. */
@@ -52,19 +61,13 @@ async function put(host: SuspendHost, bytes: Uint8Array): Promise<void> {
   const { root } = await sceneOf(host)
   root.put(PATH, bytes, 0o755)
 }
-async function keyIn(host: SuspendHost): Promise<string> {
-  const scene = await sceneOf(host)
-  const { store, at } = scene
-  const file = scene.root.look(PATH)
-  const row = at.inode + scene.rowOf(file) * InodeField.WORDS
-  const version = nsAt(store, row + InodeField.CONTENTS)
-  return keyOf({ volume: file.dev - FileSystem.FILES, ino: file.ino, version })
-}
+const keyIn = (host: SuspendHost): Promise<string> => keyOfFile(host, PATH)
 /** Writes over the first bytes of a file. Answers how many. */
 function writeOver({ by, tasks: [root] }: World, path: string, bytes: Uint8Array): number {
   const fd = by.open(root!, AT_CWD, path, true, 0, Access.Write, 0, 0)
+  expect(fd).toBeGreaterThanOrEqual(0)
   const count = by.write(root!, fd, bytes)
-  by.close(root!, fd)
+  expect(by.close(root!, fd)).toBe(0)
   return count
 }
 
@@ -72,13 +75,16 @@ testReleased(
   "its first start finds it compiled, and other Workers hear which file it is",
   async () => {
     const { host, compiled, told, run } = await worker()
-    await put(host, STRANGER)
+    await put(host, RETURNING)
     await host.compileAhead(PATH)
     expect(compiled).toEqual([NONE])
     expect(told).toHaveLength(1)
     expect(await run(PATH)).toEqual({ out: "", status: 0 })
     expect(compiled).toEqual([NONE])
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
+    // The module returns from _start. The Worker checks for a handler before it accepts that return.
+    if (host.core instanceof CheckedCore)
+      expect(host.core.tally.calls.holds_back?.taken).toBeGreaterThan(0)
   },
 )
 testReleased("a Worker that heard of it reads and compiles nothing", async () => {
@@ -104,7 +110,8 @@ testReleased("nor does it read one that the page vouches for", async () => {
   await first.host.compileAhead(PATH)
   const [{ compiled }] = first.told as [CompiledFile]
   other.host.learnFile({ key: await keyIn(other.host), compiled })
-  const reads = spyOn(ProgramFiles.prototype, "read")
+  const { core } = other.host
+  const reads = core ? spyOn(core, "readProgram") : spyOn(ProgramFiles.prototype, "read")
   expect(await other.run(`echo alpha | ${PATH} a`)).toEqual({ out: "alpha\n", status: 0 })
   expect([other.compiled, reads.mock.calls]).toEqual([[], []])
 })
@@ -156,7 +163,7 @@ testReleased("other contents are another program", async () => {
   await put(host, STRANGER)
   await host.compileAhead(PATH)
   await put(host, build({ functions: [{ code: [0], export: "_start" }], pages: 1 }))
-  expect((await run(PATH)).status).not.toBe(0)
+  expect(await run(PATH)).toEqual({ out: "", status: TRAPPED })
   expect(compiled).toEqual([NONE, NONE])
 })
 testReleased("what somebody writes to while it is read is not taken for a program", async () => {
@@ -229,21 +236,21 @@ testReleased("contents, not names, decide what is compiled", async () => {
   ) as [Uint8Array, Uint8Array]
   const HARD = "/tmp/hard"
   /** Runs it after this Worker has heard once more of all that was compiled so far. */
-  const runs = async (path = PATH): Promise<boolean> => {
+  const statusOf = async (path = PATH): Promise<number> => {
     for (const file of told) host.learnFile(file)
-    return (await run(path)).status === 0
+    return (await run(path)).status
   }
   await put(host, good)
   await host.compileAhead(PATH)
   expect(root.link(PATH, HARD)).toBe(0)
-  expect([await runs(), await runs(HARD)]).toEqual([true, true])
+  expect([await statusOf(), await statusOf(HARD)]).toEqual([0, 0])
   expect(writeOver(scene, HARD, bad)).toBe(bad.length)
-  expect(await runs()).toBe(false)
+  expect(await statusOf()).toBe(TRAPPED)
   expect(writeOver(scene, PATH, good)).toBe(good.length)
-  expect(await runs()).toBe(true)
+  expect(await statusOf()).toBe(0)
   root.put("/tmp/new", bad, 0o755)
   expect(root.rename("/tmp/new", PATH)).toBe(0)
-  expect([await runs(), await runs(HARD)]).toEqual([false, true])
+  expect([await statusOf(), await statusOf(HARD)]).toEqual([TRAPPED, 0])
 })
 testReleased("a file that nobody may run stays so when it is compiled ahead", async () => {
   const { host, run } = await worker()

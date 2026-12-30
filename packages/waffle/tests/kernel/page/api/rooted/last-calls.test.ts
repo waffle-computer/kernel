@@ -3,7 +3,7 @@ import { afterAll, expect, test } from "bun:test"
 import type { OpenFile, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { BLOCK } from "../../../../../kernel/abi/calls.ts"
-import { PAGE_OWNER } from "../../../core.ts"
+import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
 import { abortable, bytesOf, durable, write } from "./product.ts"
@@ -73,13 +73,15 @@ test("a runtime ends while locks and files with locks wait for the kernel's lock
   await Bun.sleep(LIMIT_MS)
   keepLock(all)
   abort()
+  // In Rust nobody needs the kernel's lock to stop waiting.
+  const { inRust } = all.files
+  if (inRust) expect(await errnoOf(unwanted)).toBe(Errno.EINTR)
   const calls = [
     ranges.close(),
     unlocks.lock({ ...WHOLE, type: "unlock" }),
-    unwanted,
     isNew.lock(RANGE),
     closes.close(),
-  ]
+  ].concat(inRust ? [] : [unwanted])
   expect(await atEnd(all, calls)).toEqual(calls.map(() => Errno.ECANCELED))
 })
 test("a runtime ends while a folder waits for a disk that never answers", async () => {

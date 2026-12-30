@@ -1,6 +1,6 @@
 /** One look of the page at a file, see `facts.ts`. */
-import { HAS_SOURCE } from "../core-ts/files/src/shared/layout.ts"
-import { Errno, FileType, newStat, type Stat, Time } from "../core-ts/files/src/store.ts"
+import { HAS_SOURCE } from "../tables/store.ts"
+import { Errno, FileType, newStat, type Stat, Time } from "../tables/files.ts"
 import { AREA } from "./area.ts"
 import type { RustCore } from "./core.ts"
 import { FACTS, FactsHave, FactsText } from "./facts.ts"
@@ -34,6 +34,8 @@ export interface Facts {
   readonly isShort: boolean
   /** The page can still bring names into the directory. */
   readonly canComeLater: boolean
+  /** The directory is the top of a mounted volume, or there is one below it. Only a look with `FactsText.VOLUMES` tells. */
+  readonly hasVolumes: boolean
   /** For whom the page acts at the name, and for whom it may change the file. */
   readonly user: number
   readonly owner: number
@@ -120,6 +122,7 @@ class Look {
       hasSlash: this.has(FactsHave.SLASH),
       isShort: this.has(FactsHave.SHORT),
       canComeLater: this.has(FactsHave.NAMES_COME),
+      hasVolumes: this.has(FactsHave.VOLUMES),
       user: this.word(FACTS.USER),
       owner: this.word(FACTS.OWNER),
       mayChangeName: keptBy === 0 ? 0 : -keptBy,
@@ -147,7 +150,7 @@ export function factsAt(
     return looker.facts_of(caller, path.length, wants)
   })
 }
-/** The same about a file that this process has open. It has no name here. */
+/** The same about a file that this process has open. It has no name here. One of `/proc` has nothing but a path, and otherwise `EXDEV`. */
 export function factsOfOpen(
   core: RustCore,
   caller: number,

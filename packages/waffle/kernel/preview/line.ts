@@ -1,8 +1,10 @@
 /** One connection from the page to a server in here, for code that is called back instead of waiting. */
 import type { ConnectionSink } from "../../preview/connection.ts"
 import { tell } from "../page/own/callbacks.ts"
-import { Errno, NetErrno, Shut } from "../core.ts"
-import { type Connection, type Outside, type Server, SocketError } from "../sockets/outside.ts"
+import { Errno } from "../tables/layout.ts"
+import { NetErrno, Shut } from "../tables/sockets.ts"
+import { type Connection, type Outside, SocketError } from "../sockets/outside.ts"
+import type { Server } from "../sockets/tables.ts"
 
 enum State {
   Open,

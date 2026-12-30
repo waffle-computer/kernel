@@ -2,10 +2,12 @@
  * How a call waits: what ends its wait, what becomes of its open file, and the signal handlers that are due when it is over.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
+import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { newBroken } from "../../../kernel/abi/gate.ts"
-import { causeOf } from "../../../kernel/abi/placement.ts"
+import { causeOf, NO_RESTART } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
   Access,
@@ -24,44 +26,46 @@ import {
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { LONG_TIME, TIME_UNITS } from "../../../kernel/core/long-times.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
-import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { FROM_THREAD, LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
-import { DupFlag, NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
-import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { FD_CLOEXEC, FD_FILE, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
+import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/tables/rows.ts"
+import { FROM_THREAD, LIBC_CANCEL } from "../../../kernel/abi/process.ts"
+import { DupFlag, NO_DISPATCH } from "../../../kernel/abi/file-calls.ts"
+import { MaskChange, Ready, Disposition, WaitResult } from "../../../kernel/tables/process.ts"
 import {
-  Disposition,
+  FD_CLOEXEC,
+  FD_FILE,
+  PROC_BASE,
   Errno,
   F,
   G,
-  Head,
   Job,
-  LibcOpen,
   NONE,
   P,
   Signal as KernelSignal,
-  type Task,
   THREAD_OVER,
   W,
-  WaitResult,
   WORKER_BASE,
-  Unfinished,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { LoadState, Head } from "../../../kernel/tables/store.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { LockErrno, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { AT_CWD, OTHER, stopClock, WORKER, type World } from "../world.ts"
 import { allSaved } from "../compare/case.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
-import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
+import { ColdFile } from "./cold-file.ts"
+import { type Case, type Findings, runCases } from "./findings.ts"
 import { kill, Rights, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore, watch } from "./version.ts"
+import { onWaits, Talker } from "./talker.ts"
+import { inet } from "./socket-steps.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
 
@@ -476,6 +480,21 @@ function coldInPlaceOfAnother(
   return { program, one, two, file, waits }
 }
 
+function replacement(
+  h: Hand,
+  sockets: Talker,
+  kind: "stream" | "pipe" | "file",
+): readonly [number, number] {
+  if (kind === "stream") return sockets.pair()
+  if (kind === "file") {
+    const fd = h.open("/open/swapped", { flags: Open.CREAT, write: true })
+    return [fd, fd]
+  }
+  const { program } = sockets
+  program.pipe()
+  return [program.view.getUint32(OUT, true), program.view.getUint32(OUT + 4, true)]
+}
+
 const cases: Readonly<Record<string, Case>> = {
   "another thread puts a pipe in the place of the one that a read waits for"(f) {
     const h = new Hand(false)
@@ -528,6 +547,61 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a file that the thread still keeps", kept(h), 0)
     f.isWhole(h)
     isInRust(f, h, "fd_read")
+  },
+  "a handler replaces the waiting datagram before read starts again"(f) {
+    for (const kind of ["stream", "pipe", "file"] as const) {
+      const h = new Hand(false)
+      const sockets = new Talker(f, h)
+      const reader = sockets.program
+      const fd = sockets.socket(Domain.INET4, SocketType.DGRAM)
+      sockets.bind(fd, inet(6000))
+      const writer = new Program(h)
+      writer.by = secondThread(h)
+      const [from, to] = replacement(h, sockets, kind)
+      writes(f, writer, to, NEW)
+      if (kind === "file") f.equal("rewind", writer.seekTo(from, 0), 0)
+      const handled = handles(h, reader, RAN_AND_RESTARTS, () => {
+        f.equal("released before handling", kept(h), 0)
+        f.equal("dup2", h.world.by.dup(h.task, from, fd, true, false), fd)
+      })
+      onFirstWait(reader, () => send(h))
+      reads(f, reader, fd, NEW)
+      f.equal("one handler", handled(), 1)
+      f.equal("released after read", kept(h), 0)
+      isInRust(f, h, "fd_read")
+      f.isWhole(h)
+    }
+  },
+  // The read has waited in all of them, and keeps nothing of the two that are gone.
+  "a handler replaces a stream by a datagram socket, and the next one that by a pipe"(f) {
+    const h = new Hand(false)
+    const sockets = new Talker(f, h)
+    const reader = sockets.program
+    const [fd] = sockets.pair()
+    const datagrams = sockets.socket(Domain.INET4, SocketType.DGRAM)
+    sockets.bind(datagrams, inet(6000))
+    const writer = new Program(h)
+    writer.by = secondThread(h)
+    const [from, to] = replacement(h, sockets, "pipe")
+    const next = [datagrams, from]
+    const handled = handles(h, reader, RAN_AND_RESTARTS, () => {
+      f.equal("dup2", h.world.by.dup(h.task, next.shift()!, fd, true, false), fd)
+    })
+    const waits = onWaits(
+      sockets,
+      () => send(h),
+      () => send(h),
+      () => {
+        f.isTrue("it keeps the pipe", kept(h) !== 0)
+        writes(f, writer, to, NEW)
+      },
+    )
+    reads(f, reader, fd, NEW)
+    f.equal("handlers", handled(), 2)
+    f.equal("waits", waits(), 3)
+    f.equal("released after read", kept(h), 0)
+    isInRust(f, h, "fd_read")
+    f.isWhole(h)
   },
   "a handler puts a pipe in the place before a read sleeps": (f) => replacesEarly(f, false, false),
   "a handler naps and does that": (f) => replacesEarly(f, true, false),
@@ -1141,7 +1215,7 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.changeMask(task.slot, MaskChange.Block, 1 << Signal.INT)
     kill(h, task.pid, Signal.INT)
     const second = thread(h, task, true)
-    kernel.replace(second, START, NEXT)
+    h.world.programs.replace(second, START, NEXT)
     // As in the page while it has the lock.
     kernel.pageCore = { ready: undefined }
     kernel.core = undefined
@@ -1149,6 +1223,23 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.core = core
     f.equal("what waits for the thread", kernel.proc(task.slot, P.Pending), 0)
     f.equal("what waits for the process", kernel.proc(task.slot, P.Shared), 1 << Signal.INT)
+    f.isWhole(h)
+  },
+  "cancellation before a masked wait ends it but a mask change still runs"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const handled = handles(h, program, RAN | NO_RESTART)
+    const mask = bitOf(Signal.INT)
+    send(h)
+    f.equal("cancelled wait", program.suspend(mask), -Errno.INTR)
+    f.equal("mask unchanged", maskOf(h), 0n)
+    send(h)
+    f.equal("change", program.mask(MaskChange.Block, mask), 0)
+    f.equal("mask before the change", program.oldMask, 0n)
+    f.equal("new mask", maskOf(h), mask)
+    f.equal("one handler per call", handled(), 2)
+    isInRust(f, h, "sigsuspend")
+    isInRust(f, h, "signal_mask")
     f.isWhole(h)
   },
   // Elsewhere it would have interrupted the program before the call. The wait would hold it back as long as it lasts.
@@ -1389,6 +1480,12 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.end(child.slot, EXITED_WITH_3)
     kill(h, task.pid, Signal.INT)
     for (const signal of [Signal.INT, LIBC_CANCEL]) threadKill(h, 1, signal)
+    const partial = program.bytes.length - 1
+    f.equal(
+      "a partial record leaves the signal pending",
+      program.claimSignal(partial),
+      -Errno.FAULT,
+    )
     const own = [FROM_THREAD, task.pid, 0]
     takes("the thread's own cancel", [LIBC_CANCEL, ...own])
     const isAsked = world.calls.handling(task)
@@ -1403,8 +1500,8 @@ const cases: Readonly<Record<string, Case>> = {
     takes("nothing any more", nothing)
     f.equal("what it has taken at last", kernel.proc(task.slot, P.Taken), 0)
     f.isWhole(h)
-    isInRust(f, h, CLAIM)
     f.equal("a bad address", program.claimSignal(program.bytes.length), -Errno.FAULT)
+    isInRust(f, h, CLAIM)
   },
   "a handler for another signal ends a wait for one"(f) {
     const h = new Hand(false)
@@ -1444,7 +1541,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a program that was told to end doesn't hear that it can't start a thread"(f) {
     const h = new Hand(false)
     const { kernel, calls } = h.world
-    calls.spawnThread = (p, argument) => kernel.spawnThread(p.slot, 0, argument)
+    calls.spawnThread = (p, argument) => h.world.programs.spawnThread(p.slot, 0, argument)
     const program = new Program(h, 1, threadsMemory())
     f.isTrue("a thread starts", (program.startThread(1) ?? 0) > 0)
     kernel.kill(h.task.pid, Signal.TERM)
@@ -1971,7 +2068,7 @@ const cases: Readonly<Record<string, Case>> = {
       const { calls, kernel } = h.world
       const unfinished = new Unfinished(h.task.slot)
       const action = { kind: FileActionKind.OPEN, fd: 3, path: FIFO, oflags, mode: 0 } as const
-      const opens = (): number => calls.act(by, action, unfinished)
+      const opens = (): number => applyAction(calls, by, action, unfinished)
       const wakes = (): number => kernel.proc(h.task.slot, P.Wake)
       for (const time of ["first", "second"]) {
         f.equal(`the ${time} try`, opens(), BLOCK)
@@ -2138,7 +2235,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [program, second, other] = [new Program(h), new Program(h), new Program(h)]
     other.by = childOf(h, h.task, WORKER)
     second.by = secondThread(h)
-    h.world.kernel.setProc(h.task.slot, P.FileLimit, 1)
+    setProcessWord(h.world.kernel, h.task.slot, P.FileLimit, 1)
     onFirstWait(program, () => {
       f.equal("another file", second.open(LOCKED, Rights.READ), 0)
       f.equal("the other end", other.open(FIFO, Rights.WRITE), 0)
@@ -2156,7 +2253,9 @@ const cases: Readonly<Record<string, Case>> = {
     const [second, other] = [new Program(h), new Program(h)]
     other.by = childOf(h, h.task, WORKER)
     second.by = secondThread(h)
-    onFirstWait(second, () => kernel.replace(h.task.slot, NEXT_PROGRAM, NEXT_RUNS, WORKER))
+    onFirstWait(second, () =>
+      h.world.programs.replace(h.task.slot, NEXT_PROGRAM, NEXT_RUNS, WORKER),
+    )
     let left: unknown
     try {
       second.open(FIFO, Rights.READ)
@@ -2735,7 +2834,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { slot } = secondThread(h)
     const child = new Program(h)
     child.by = childOf(h, h.task, WORKER)
-    kernel.setProc(h.task.slot, P.Worker, OTHER)
+    setProcessWord(kernel, h.task.slot, P.Worker, OTHER)
     kernel.condemn(OTHER)
     f.equal("a child closes its copy", child.close(0), 0)
     const tries = (): number | undefined => other.flock(0, Flock.EXCLUSIVE | Flock.NONBLOCK)

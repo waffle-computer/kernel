@@ -8,14 +8,11 @@ import { Programs } from "../../store/programs.ts"
 import { AREAS } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore, memories } from "../core/version.ts"
-import {
-  DISK_OWNER,
-  isDirty,
-  type KernelLayout,
-  kernelLayout,
-  OpenFlag,
-  ROOT_INO,
-} from "../core.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { DiskHold, Head } from "../../../kernel/tables/store.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import { newWorker, OTHER } from "../world.ts"
 
 /** The lock knows each Worker by a number that is one more than its own. */
@@ -106,6 +103,8 @@ async function serve({ late, ...volume }: LastSave): Promise<void> {
   if (program.unlink("/gone") !== 0) throw new Error("/gone is still there")
   file.late = lateWork(late, program, nameless)
   postMessage("mounted")
+  // The first save is the last one, however long the page takes until it is left. An ordinary one before that would leave it nothing to flush.
+  Atomics.wait(w, Head.DISK_HOLD, DiskHold.KEEP)
   const giveLockBack = async (): Promise<void> => {}
   await runDisk({ w, at, owner: DISK, disk, file, takeLock: async () => {}, giveLockBack })
 }

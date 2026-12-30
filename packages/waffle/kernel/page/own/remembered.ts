@@ -7,7 +7,7 @@
  */
 import { WAFFLIFY_REVISION } from "../../../core/wasi/prepared-receipt.ts"
 import { answerOf, finished } from "../../../store/database.ts"
-import { NONE } from "../../core.ts"
+import { NONE } from "../../tables/layout.ts"
 import { hexOf, wordsOf } from "../../late/source.ts"
 import type { ImageEntry, SystemImage } from "../../late/system-image.ts"
 import { PACK_VERSION } from "../../worker/packed.ts"

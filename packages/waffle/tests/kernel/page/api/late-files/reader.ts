@@ -8,10 +8,13 @@ import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { PendingIdentity, PendingOptions } from "../../../../../kernel/page/types/pending.ts"
 import type { FileStage, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import type { Runtime } from "../../../../../runtime.ts"
-import { Access, PAGE_OWNER, type Question, StoreErrno } from "../../../core.ts"
+import { Access } from "../../../../../kernel/tables/layout.ts"
+import type { Question } from "../../../../../kernel/worker/task/questions.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import type { Seen } from "../../../callers.ts"
 import { Beside, isWaiting, type Someone } from "../../beside.ts"
 import { type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
+import { pageHandles } from "./page-handles.ts"
 
 const PROGRAM = "/bin/files"
 const PATIENCE_MS = 10_000
@@ -95,7 +98,7 @@ export async function start(): Promise<Reader> {
     return exit.code === 0 ? decoder.decode(stdout.bytes) : nameOf(exit.code)
   }
   const { filesystem } = runtime
-  const open = (): number => all.files.orphansOf(PAGE_OWNER).length
+  const open = (): number => pageHandles(all.files)
   const reader = {
     runtime,
     filesystem,

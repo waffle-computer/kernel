@@ -1,30 +1,31 @@
 import {
   FileType,
-  Head,
   newStat,
   OpenFlag,
-  PAGE,
   SOURCE_WORDS,
-  StoreErrno as Errno,
-  type StoreStat as Stat,
+  Errno,
+  type Stat,
   Time,
-  checksum,
-  stepPages,
-} from "../../kernel/core.ts"
+} from "../../../kernel/tables/files.ts"
+import { Head, PAGE } from "../../../kernel/tables/store.ts"
+import { checksum } from "../../../store/log/checksum.ts"
+import { stepPages } from "../../kernel/core.ts"
 import { nsAt } from "../../../store/time.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { VolumeFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../../store/disk/disk-loop.ts"
 import { Index } from "../../../store/disk/index.ts"
-import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
+import { findRoots, leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
+import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import { Tree } from "../../../store/disk/tree.ts"
 import { coreInTypescript } from "./calls-in-typescript.ts"
-import { type Calls, Ended, type LateCalls, type ProgramCore } from "./calls.ts"
+import { type Calls, Ended, type ProgramCore } from "./calls.ts"
 import {
   type Clock,
   DiskSide,
   emptyOld,
+  filesIn,
   type MountOptions,
   OLD,
   OLD_FOLDER,
@@ -118,6 +119,7 @@ export class Volume extends DiskSide {
     this.rows = new FileRows(tables)
     this.calls = tables.callsWith(this)
     this.disk.onAnswered = () => {
+      this.wakeWaiters()
       this.answerSyncs()
       this.calls.answered(() => this.onPage())
     }
@@ -182,33 +184,24 @@ export class Volume extends DiskSide {
   openEmptied(path: string, mode: number): number {
     return this.calls.open(path, FOR_CHANGES | OpenFlag.TRUNC, mode)
   }
-  /** There are files whose contents are not in the volume. A core that cannot make them yet has none. */
-  get hasLate(): boolean {
-    return this.calls.late !== undefined
-  }
   /** See `Calls`. */
   get renewsEmpty(): boolean {
     return this.calls.renewsEmpty
   }
-  private get late(): LateCalls {
-    const { late } = this.calls
-    if (!late) throw new Error("this core makes no files whose contents are elsewhere")
-    return late
-  }
   /** A program of the system image: `stamp` stands for its contents, which are not in the volume. */
   install(path: string, stamp: number, size: number): number {
-    return this.late.install(path, hashWords(stamp), size)
+    return this.calls.install(path, hashWords(stamp), size)
   }
   /** A new file whose contents come later. */
   pend(path: string, stamp: number, size: number): number {
-    return this.late.pend(path, hashWords(stamp), size)
+    return this.calls.pend(path, hashWords(stamp), size)
   }
   /**
    * Bring the contents of an open file, or nothing when it has them. With only the first ones of all `bytes` it is as if
    * whoever brings them ended on the way: the last step then answers `IO`, and those before it are done.
    */
   fill(handle: number, bytes: Uint8Array): number {
-    return this.late.fill(handle, bytes)
+    return this.calls.fill(handle, bytes)
   }
   /** What `fill` answers when `bytes` are not all of the contents. */
   isPart(result: number): boolean {
@@ -271,6 +264,11 @@ export class Volume extends DiskSide {
     return this.calls.stat(path, stat) < 0 ? undefined : factsIn(stat)
   }
 
+  /** When this open file changed. */
+  changedAt(handle: number): bigint {
+    return nsAt(this.rows.changedAt(handle), 0)
+  }
+
   /** One call: the bytes there, or -errno. It can answer fewer than there are, and none only at the end. */
   read(handle: number, from: number, length: number): Uint8Array | number {
     const there = Math.max(0, this.rows.sizeOf(handle) - from)
@@ -310,10 +308,11 @@ export class Volume extends DiskSide {
   placesOf(found: readonly FoundEntry[], blocks: ReadonlySet<number>): readonly Place[] {
     const places: Place[] = []
     if (blocks.size === 0) return places
-    const paths = new Map(found.map(({ path, facts }) => [facts.number, path]))
     this.disk.index.eachBlock((file, page, block) => {
-      const path = paths.get(file)
-      if (path !== undefined && blocks.has(block)) places.push({ path, page, block })
+      if (!blocks.has(block)) return
+      // A file can have several names, and all of them lack the page.
+      const named = found.filter(({ facts }) => facts.number === file)
+      for (const { path } of named) places.push({ path, page, block })
     })
     return places
   }
@@ -439,6 +438,8 @@ const CHUNK = {
   PIECE: 4,
   BYTES: 5,
   FLAGS: 6,
+  /** The sum of the piece before. */
+  PREVIOUS: 8,
   HEAD: 9,
 } as const
 const CHUNK_MAGIC = 0x4b4e_4843
@@ -484,40 +485,175 @@ export function logPieces(file: OpenFile): readonly Piece[] {
   return root ? pieces(file, root) : []
 }
 
-/** The records of a commit, or undefined when it is not there as one whole piece. */
+/** The records of a commit, or undefined when a piece of it is missing. An attempt that was cut off can have left another one. */
 function recordsOf(file: OpenFile, root: Int32Array, group: number): Int32Array | undefined {
-  const [piece, other] = pieces(file, root).filter((one) => one.group === group)
-  if (!piece || other) return undefined
-  const words = wordsOf(file).subarray((piece.first * PAGE) / 4)
-  if (words[CHUNK.PIECE] !== 0 || (words[CHUNK.FLAGS]! & IS_LAST) === 0) return undefined
-  return words.slice(CHUNK.HEAD, CHUNK.HEAD + words[CHUNK.BYTES]! / 4)
+  const own = pieces(file, root).filter((one) => one.group === group)
+  const words = wordsOf(file)
+  const all = own.map(({ first }) => words.subarray((first * PAGE) / 4))
+  const bodies: Int32Array[] = []
+  let piece = all.find((one) => one[CHUNK.PIECE] === 0)
+  while (piece) {
+    const { [CHUNK.SUM]: sum, [CHUNK.FLAGS]: flags = 0, [CHUNK.BYTES]: bytes = 0 } = piece
+    bodies.push(piece.subarray(CHUNK.HEAD, CHUNK.HEAD + bytes / 4))
+    if ((flags & IS_LAST) !== 0) return joined(bodies)
+    piece = all.find((one) => one[CHUNK.PIECE] === bodies.length && one[CHUNK.PREVIOUS] === sum)
+  }
+  return undefined
+}
+function joined(parts: readonly Int32Array[]): Int32Array {
+  const all = new Int32Array(parts.reduce((sum, { length }) => sum + length, 0))
+  let at = 0
+  for (const part of parts) {
+    all.set(part, at)
+    at += part.length
+  }
+  return all
+}
+
+/** A page that a commit has written. */
+interface WrittenPage {
+  /** The number of its file. */
+  readonly file: number
+  readonly block: number
+  /** The disk has it as the commit has written it. */
+  readonly isThere: boolean
 }
 /**
- * The files, by their numbers, that lack a page which this commit has written for them. None when a root record leads to a
- * tree with the commit in it, because no mount has to look at its pages then. A commit in several pieces is not looked at
- * either, so nothing is claimed or excused for it.
+ * The pages of this commit. Undefined when nobody can say what a mount knows of them: a root record leads to a tree with the commit in
+ * it, so not every mount looks at its pages, or a piece of its log is missing.
  */
-export function filesHurtIn(file: OpenFile, group: number): ReadonlySet<number> {
-  const hurt = new Set<number>()
+export function pagesIn(file: OpenFile, group: number): readonly WrittenPage[] | undefined {
+  const written: WrittenPage[] = []
   const roots = readRoots(file)
-  if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return hurt
+  if (roots.length === 0 || roots.some((root) => root[R.LOG_GROUP]! >= group)) return undefined
   const records = recordsOf(file, roots[0]!, group)
-  if (!records) return hurt
+  if (!records) return undefined
   const index = new Index(Tree.inMemory())
   index.apply(records, { placed: () => {}, freed: () => {} })
   const words = wordsOf(file)
   index.eachBlock((number, _page, block, sum) => {
     const [from, to] = [(block * PAGE) / 4, ((block + 1) * PAGE) / 4]
-    if (to > words.length || checksum(words, from, to, block) !== sum) hurt.add(number)
+    const isThere = to <= words.length && checksum(words, from, to, block) === sum
+    written.push({ file: number, block, isThere })
   })
-  return hurt
+  return written
 }
+/** Those of them that are not there. */
+export const hurtIn = (file: OpenFile, group: number): readonly WrittenPage[] | undefined =>
+  pagesIn(file, group)?.filter(({ isThere }) => !isThere)
+const isHurtIn = (file: OpenFile, group: number): boolean => {
+  const hurt = hurtIn(file, group)
+  return hurt !== undefined && hurt.length > 0
+}
+/** What a mount that goes by a commit can know to be missing. */
+export const Gap = {
+  NONE: "none",
+  /** Contents of this commit, and a root record counts it. */
+  CONTENTS: "contents",
+  /** Later commits that were saved. */
+  COMMITS: "commits",
+} as const
+type Gap = (typeof Gap)[keyof typeof Gap]
+/**
+ * The next commit alone can have been on its way, unless contents of this one are missing. A root record can count the next one, but only
+ * a mount that can't read that record goes by this one.
+ */
+export function gapAfter(file: OpenFile, group: number): Gap {
+  const roots = readRoots(file)
+  const [root] = roots
+  if (!root) return Gap.NONE
+  const isHurt = isHurtIn(file, group)
+  const counts = (from: number): boolean => roots.some((one) => one[R.LOG_SAVED]! >= from)
+  const numbers = pieces(file, root).map((piece) => piece.group)
+  const later = numbers.filter((one) => one > group && recordsOf(file, root, one) !== undefined)
+  if (later.length === 0) return isHurt && counts(group) ? Gap.CONTENTS : Gap.NONE
+  const isSaved = later.some((one) => one > group + 1) || isHurt
+  return isSaved ? Gap.COMMITS : Gap.NONE
+}
+
+/**
+ * The device refuses all of this commit's contents that are missing, and no root record says yet that anything is. `refused`: what a mount
+ * can't read. So it can't know. The next one that can read them has to tell.
+ */
+export function isGapUnseen(file: OpenFile, group: number, refused: ReadonlySet<number>): boolean {
+  if (gapAfter(file, group) !== Gap.CONTENTS) return false
+  if (readRoots(file).some((root) => root[R.LOST_BLOCK] !== 0)) return false
+  return hurtIn(file, group)!.every(({ block }) => refused.has(block))
+}
+
+/** A commit that counts only because a root record says so: some of its contents are missing. */
+interface OnlyConfirmed {
+  /** The last commit before it. A mount without that record goes on from there. */
+  readonly before: number
+  /** Where the commit and the record are. */
+  readonly blocks: readonly number[]
+}
+/** The last commit, when it is like that and nobody can read a record that says so. `unread`: the places of records that can't be read. */
+export function onlyConfirmedIn(
+  file: OpenFile,
+  unread: ReadonlySet<number>,
+): OnlyConfirmed | undefined {
+  const roots = readRoots(file)
+  const [newest] = roots
+  if (!newest) return undefined
+  const log = pieces(file, newest)
+  const groups = log.map(({ group }) => group)
+  const last = Math.max(0, ...groups)
+  const placeOf = (root: Int32Array): number => placeIn(file, root)
+  const confirming = roots.filter((root) => root[R.LOG_SAVED]! >= last).map(placeOf)
+  if (confirming.length === 0 || !confirming.every((block) => unread.has(block))) return undefined
+  if (!isHurtIn(file, last)) return undefined
+  const read = roots.filter((root) => !unread.has(placeOf(root)))
+  const earlier = groups.filter((group) => group < last)
+  const own = log.filter(({ group }) => group === last)
+  return {
+    before: Math.max(0, ...earlier.concat(read.map((root) => root[R.LOG_GROUP]!))),
+    blocks: confirming.concat(own.flatMap(({ first, last: end }) => blocksFrom(first, end))),
+  }
+}
+/**
+ * After a gap the log begins anew somewhere else, and its numbers go on far above all that the file has. Until the first commit there,
+ * only the newest record has the higher number. The older one still leads to the same state by the number that this had.
+ */
+export const beginsAnew = (file: OpenFile, group: number): boolean =>
+  readRoots(file)[0]?.[R.LOG_GROUP] === group
+/** Only the newest record says that somebody has seen a loss. A mount that can't read that one hears of the loss again. */
+export function hearsOfSeenLoss(file: OpenFile, unread: ReadonlySet<number>): boolean {
+  const [newest, older] = readRoots(file)
+  if (!newest || !older || !unread.has(placeIn(file, newest))) return false
+  return newest[R.LOST_BLOCK] === 0 && older[R.LOST_BLOCK] !== 0
+}
+/** Which of the two places has this root record. */
+function placeIn(file: OpenFile, root: Int32Array): number {
+  const words = wordsOf(file)
+  return root.every((word, index) => word === words[index]) ? 0 : 1
+}
+export const blocksFrom = (first: number, last: number): readonly number[] =>
+  Array.from({ length: last - first + 1 }, (_, index) => first + index)
 
 /** Something is in it beside root records. */
 const hasContents = (file: OpenFile): boolean =>
   wordsOf(file)
     .subarray((ROOT_BLOCKS * PAGE) / 4)
     .some((word) => word !== 0)
+
+/**
+ * The first number above those of all files that a root record tells of, or a commit that a mount can find, also behind a gap. After a
+ * gap the groups go on far above the others. Without the record of that beginning nothing leads to them.
+ */
+export function nextNumber(file: OpenFile): number {
+  const roots = readRoots(file)
+  const [root] = roots
+  if (!root) return 0
+  const most = Math.max(...roots.map((record) => record[R.LOG_GROUP]!)) + NUMBERS_LEFT_OUT / 2
+  const found = pieces(file, root).map(({ group }) => group)
+  const groups = Array.from(new Set(found)).filter((group) => group <= most)
+  const files = groups.flatMap((group) => {
+    const records = recordsOf(file, root, group)
+    return records ? Array.from(filesIn(records), (number) => number + 1) : []
+  })
+  return Math.max(...roots.map((record) => record[R.NEXT_FILE]!), ...files)
+}
 
 /**
  * What the file tells of commits, wherever it does: the highest one, and whether the two root records lead to different trees.
@@ -529,12 +665,13 @@ export function traces(file: OpenFile): {
   readonly hasTwoTrees: boolean
   readonly isNameless: boolean
 } {
-  const roots = readRoots(file)
+  const { whole: roots, saved: torn = 0 } = findRoots(file)
   const [root] = roots
   if (!root) return { highest: 0, saved: 0, hasTwoTrees: false, isNameless: hasContents(file) }
   return {
     highest: Math.max(0, ...pieces(file, root).map(({ group }) => group)),
-    saved: Math.max(...roots.map((record) => record[R.LOG_SAVED]!)),
+    // A part of a record can be all that says that a commit is missing.
+    saved: Math.max(torn, ...roots.map((record) => record[R.LOG_SAVED]!)),
     hasTwoTrees: roots.length > 1 && !leadsToSame(roots[0]!, roots[1]!),
     isNameless: false,
   }

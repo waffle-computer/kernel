@@ -3,7 +3,9 @@
  * at which millisecond something is saved, and minutes pass at once.
  */
 import { expect, spyOn } from "bun:test"
-import { Head, type PageLoader, ROOT_INO } from "../kernel/core.ts"
+import { Head } from "../../kernel/tables/store.ts"
+import type { PageLoader } from "../kernel/core.ts"
+import { ROOT_INO } from "../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
 import type { StoreWords } from "../../store/disk/unsaved.ts"
@@ -85,14 +87,21 @@ class Clock {
   }
 }
 
-/** Runs both until the program is over. It fails when the disk Worker ends before that. */
-export const liveDay = (file: LoopFile, program: DayProgram): Promise<void> =>
-  liveDayOf(mounted(file, SIZES), file, program)
+/**
+ * Runs both until the program is over. It fails when the disk Worker ends before that. That gets the volume's lock back after `inLine`:
+ * another tab can have it for a long time, and the clock stands still meanwhile.
+ */
+export const liveDay = (
+  file: LoopFile,
+  program: DayProgram,
+  inLine?: () => Promise<void>,
+): Promise<void> => liveDayOf(mounted(file, SIZES), file, program, inLine)
 /** The same for whoever changes the files in another way. */
 export async function liveDayOf<Store extends Changing>(
   { store, disk }: { readonly store: Store; readonly disk: SharedDisk },
   file: LoopFile,
   program: DayProgram<Store>,
+  inLine?: () => Promise<void>,
 ): Promise<void> {
   const { w, at } = store
   expect(disk.loader.names(ROOT_INO)).toBe(0)
@@ -113,7 +122,10 @@ export async function liveDayOf<Store extends Changing>(
       disk,
       file,
       sleep: clock.sleep,
-      takeLock: async () => void locks.push(LockNews.TAKEN),
+      takeLock: async () => {
+        if (inLine) await inLine()
+        locks.push(LockNews.TAKEN)
+      },
       giveLockBack: async () => void locks.push(LockNews.GIVEN),
       onUnsaved: (refusal) => void unsaved.push(refusal),
     })

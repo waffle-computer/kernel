@@ -2,7 +2,9 @@
 import { afterEach, expect, test } from "bun:test"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Bell, Handled, Reply, Special } from "../../../kernel/lane/layout.ts"
-import { exited, signaled } from "../core.ts"
+import { exited, signaled } from "../../../kernel/tables/layout.ts"
+import type { Writes } from "./bell-writer.ts"
+import { auditKernel } from "../audit/kernel.ts"
 import {
   openPrograms,
   type Program,
@@ -23,13 +25,28 @@ const JUMPS = 2500
 const PAUSES_MS = [250, 500, 1000]
 
 let lanes: Programs | undefined
-let writer: Worker | undefined
+let endWriter: (() => Promise<void>) | undefined
 const open = async (): Promise<Programs> => (lanes = await openPrograms())
-afterEach(() => {
+afterEach(async () => {
+  const end = endWriter
+  endWriter = undefined
   lanes?.close()
-  writer?.terminate()
-  writer = undefined
+  await end?.()
 })
+/** Writes into `bell` until `endWriter`. */
+function writeInto(bell: Int32Array): void {
+  const writer = new Worker(new URL("./bell-writer.ts", import.meta.url))
+  const stop = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const { promise, resolve, reject } = Promise.withResolvers<void>()
+  writer.onmessage = () => resolve()
+  writer.onerror = ({ message }) => reject(new Error(message))
+  endWriter = async () => {
+    Atomics.store(stop, 0, 1)
+    await promise
+    writer.terminate()
+  }
+  writer.postMessage({ bell, stop } satisfies Writes)
+}
 
 test(
   "a program that writes into the bell while the Worker sleeps keeps nobody waiting",
@@ -52,10 +69,9 @@ test(
   async () => {
     const { begin, ended, kill } = await open()
     const [one, other] = [await begin(0), await begin(1)]
-    writer = new Worker(new URL("./bell-writer.ts", import.meta.url))
     const mark = Bell.WORDS - 1
     one.bell[mark] = 1
-    writer.postMessage(one.bell)
+    writeInto(one.bell)
     while (Atomics.load(one.bell, mark) !== 0) await Bun.sleep(1)
     for (let i = 0; i < 50; i++) {
       expect(await other.call(SIGNAL, 0, 0)).toBe(Reply.Done)
@@ -83,7 +99,7 @@ test(
       depth++
     expect(depth).toBeLessThan(TOO_MANY)
     expect(await ended()).toEqual([program.pid, signaled(Signal.SEGV)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -133,7 +149,7 @@ test(
     expect(await program.returns()).toBe(Reply.Done)
     expect(await program.call(Special.Ended, 0, STATUS)).toBe(Reply.Gone)
     expect(await ended()).toEqual([program.pid, exited(STATUS)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -149,7 +165,7 @@ test(
     expect(await one.call(Special.Handled, Handled.RAN)).toBe(Reply.Gone)
     expect((await ended())[0]).toBe(one.pid)
     expect(await other.call(SIGNAL, 0, 0)).toBe(Reply.Done)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -175,7 +191,7 @@ for (const [what, prepare] of Object.entries(LOST))
       await prepare(program)
       told.send({ lost: program.runner, hasLived: true })
       expect(await ended()).toEqual([program.pid, signaled(Signal.KILL)])
-      expect(kernel.audit()).toEqual([])
+      expect(auditKernel(kernel)).toEqual([])
     },
     HANG_MS,
   )
@@ -188,7 +204,7 @@ test(
     const program = await begin(1)
     expect(await program.call(Special.Ended, 0, STATUS)).toBe(Reply.Gone)
     expect(await ended()).toEqual([program.pid, exited(STATUS)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -210,7 +226,7 @@ test(
     const program = await begin(next + 1)
     expect(await program.call(Special.Ended, 0, STATUS)).toBe(Reply.Gone)
     expect(await ended()).toEqual([program.pid, exited(STATUS)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )

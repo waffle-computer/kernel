@@ -25,8 +25,8 @@ export interface SlotLimits {
   /** So many empty memories wait in a Worker for programs that are new there, as long as the page has fewer than `own`. */
   readonly ahead?: number
 }
-/** The small programs of a script, and two or three shells. */
-const LIMITS: SlotLimits = { slots: 12, pages: 480, grown: 32 }
+/** Allow 64 pages of growth so repeated sorts (+51 pages) avoid a new memory and a WebKit collection. */
+const LIMITS: SlotLimits = { slots: 12, pages: 480, grown: 64 }
 /** A person reads what a command printed, and types the next one. `clear` and its like still find their instance. */
 const REST_MS = 10_000
 const RESTED = 64

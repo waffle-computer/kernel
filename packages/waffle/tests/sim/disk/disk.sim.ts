@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
 import { prepareSubject, Verdict } from "../engine.ts"
 import { caseNames, cases } from "./cases.ts"
-import { heard, heardIn } from "./heard.ts"
+import { answersIn, answersOnFullDisk, expectInterruption, heard, heardIn } from "./heard.ts"
 import { mutants } from "./mutants.ts"
 import { HANG_MS, testSeeds } from "../seed-tests.ts"
 import { diskSuite } from "./suite.ts"
-import { runInput, turnsOf } from "./trace.ts"
+import { runDefect, runInput, turnsOf } from "./trace.ts"
 
 const SEEDS = 100
 
@@ -20,6 +20,7 @@ for (const name of caseNames) {
       expect(report.verdict).toBe(Verdict.PASSED)
       // A stop or a fault that no longer comes would leave a case that tries nothing. Whether it changes anything, this can't say.
       expect(turnsOf(report).filter(({ missed }) => missed > 0)).toEqual([])
+      expectInterruption(name, report)
       const known = heard[name]
       if (known) expect(heardIn(report)).toEqual(known)
     },
@@ -27,17 +28,38 @@ for (const name of caseNames) {
   )
 }
 
+test(
+  "a program that waits for room on a full disk can try again",
+  async () => {
+    const report = await runInput(code, cases["contents-wait-for-room-on-a-full-disk"])
+    expect(answersIn(report)).toEqual(answersOnFullDisk.TYPESCRIPT)
+  },
+  HANG_MS,
+)
+
 testSeeds(diskSuite, SEEDS)
 
-const plantedIn = mutants.flatMap(({ name, foundIn, alsoIn = [], caughtBy }) =>
-  [foundIn].concat(alsoIn).map((found) => [found, name, caughtBy] as const),
+const plantedIn = mutants.flatMap((defect) =>
+  [defect.foundIn]
+    .concat(defect.alsoIn ?? [])
+    .map((found) => [found, defect.name, defect] as const),
 )
 test.each(plantedIn)(
   "%s finds %s",
-  async (found, name, caughtBy) => {
+  async (found, name, defect) => {
     const broken = await prepareSubject(diskSuite, name)
-    const { violation } = await runInput(broken, cases[found])
-    expect(violation?.property).toBe(caughtBy)
+    const { violation } = await runDefect(broken, cases[found], defect)
+    expect(violation?.property).toBe(defect.caughtBy)
+  },
+  HANG_MS,
+)
+/** The same bits harmed, without the fault: only the fault may make the test above find something. */
+test.each(plantedIn.filter(([, , { harmedWord }]) => harmedWord !== undefined))(
+  "%s loses nothing where it shows %s",
+  async (found, _, defect) => {
+    const { verdict, violation } = await runDefect(code, cases[found], defect)
+    expect(violation).toBeUndefined()
+    expect(verdict).toBe(Verdict.PASSED)
   },
   HANG_MS,
 )

@@ -1,5 +1,5 @@
 /** Whether anything would be lost if a store's memory went now. */
-import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/core.ts"
+import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/tables/store.ts"
 import { settledNsAt } from "../time.ts"
 import { Failed, Flag, NO_ERROR } from "./head-values.ts"
 import { onlyBelow } from "./only-below.ts"
@@ -45,8 +45,13 @@ export const isAllKept = (store: StoreWords): boolean =>
 export interface LastChange {
   /** In nanoseconds since 1970, and 0 when there is none. No two changes have the same. */
   readonly time: bigint
-  /** A save that goes on, or that the disk has refused, may have it or not. */
-  readonly isUnsaved: boolean
+  /** The time of the latest change that the disk is known to have. */
+  readonly saved: bigint
+  /**
+   * The time that the volume would have if a save took everything now that isn't `saved`. `emptied` counts too, and so does a file that is
+   * open without a name. Whoever else writes to the volume gives it another one.
+   */
+  readonly onceSaved: bigint
   /** A commit has it, but a flush has failed for good. Whoever opens the volume next sees whether the disk has that commit. */
   readonly mayBeThere: boolean
 }
@@ -57,25 +62,28 @@ export interface LastChange {
  *
  * What is only below the folder `emptied` of the top directory doesn't count, because the next start throws it away.
  *
- * It takes no lock, as `hasUnsaved`. A change that goes on meanwhile may count or not.
+ * It takes no lock, as `hasUnsaved`. A change that goes on meanwhile may count or not, and so may a save.
  */
 export function lastChange(store: StoreWords, emptied: string): LastChange {
   const { w, at } = store
   const isThrownAway = onlyBelow(store, emptied)
   let time = 0n
+  let onceSaved = 0n
   let isDirty = false
   for (let ino = 0; ino < at.inodes; ino++) {
     const inode = at.inode + ino * InodeField.WORDS
-    if (w[inode + InodeField.MODE] === 0 || w[inode + InodeField.NLINK] === 0) continue
-    if (w[inode + InodeField.VOLUME] !== FIRST_VOLUME) continue
+    if (w[inode + InodeField.MODE] === 0 || w[inode + InodeField.VOLUME] !== FIRST_VOLUME) continue
     const changed = settledNsAt(w, inode + InodeField.CTIME)
-    if (changed <= time || isThrownAway(ino)) continue
+    if (changed > onceSaved) onceSaved = changed
+    if (changed <= time || w[inode + InodeField.NLINK] === 0 || isThrownAway(ino)) continue
     time = changed
     isDirty = Atomics.load(w, inode + InodeField.DIRTY) !== NOT_LISTED
   }
   return {
     time,
-    isUnsaved: isDirty || isOnItsWay(w) || isCommitInDoubt(w),
+    // Asked last, so that a save which ends meanwhile counts.
+    saved: settledNsAt(w, Head.LATEST_SAVED),
+    onceSaved,
     mayBeThere: !isDirty && isCommitInDoubt(w),
   }
 }

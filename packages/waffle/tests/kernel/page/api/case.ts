@@ -2,11 +2,11 @@
  * A case for the page's calls, as a product would write it. It runs in a real browser, with a runtime of its own on the real
  * programs. The suite `page-calls` finds it through `browser.ts`.
  */
+import { countsOf } from "../../audit/counts.ts"
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
 import type { Machine, StartMachine } from "../../../../kernel/page/api/page.ts"
 import { createRuntime, startWith } from "../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
-import type { Kernel } from "../../core.ts"
 
 export const DASH = "/usr/bin/dash"
 export const ENV = { PATH: "/usr/bin:/bin" }
@@ -14,17 +14,23 @@ const SETTLE_LOOKS = 200
 const LOOK_MS = 10
 const decoder = new TextDecoder()
 
-type Counts = ReturnType<Kernel["counts"]>
+/** Why a case is known to fail. The suite fails as soon as it is right. */
+export interface Fails {
+  readonly fails?: string
+  /** Only with the core in TypeScript: a fault that is repaired in Rust alone. */
+  readonly failsInTypeScript?: string
+}
+type Counts = ReturnType<typeof countsOf>
 /** With a line for each process and Worker, because what stays behind may do so only once in a thousand times. */
 type Left = Counts & { readonly tables: readonly string[] }
-export interface PageCase {
+export interface PageCase extends Fails {
   readonly name: string
   /** It is right when both are equal. */
   readonly right: unknown
   /** It fills a GiB of memory, see `isLarge` in `tests/programs/case.ts`. */
   readonly isLarge?: boolean
-  /** Why the kernel fails it, for now. The suite fails as soon as it is right. */
-  readonly fails?: string
+  /** Outer guard for a case that limits its steps separately. */
+  readonly limitMs?: number
   got(place: Place): Promise<unknown>
 }
 /** One runtime, and what it holds. */
@@ -47,18 +53,9 @@ export class Place {
     })
     return { out: textOf(stdout.bytes), err: textOf(stderr.bytes), exit }
   }
-  /** What a program can do with files and the page's calls can't. There has to be a system already. */
-  async inFiles(work: (files: Machine["files"]) => number): Promise<void> {
-    const { files } = this
-    const errno = await files.patient(() => {
-      files.actFor(0, 0)
-      return work(files)
-    })
-    if (errno < 0) throw new Error(`errno ${-errno}`)
-  }
   /** Processes, open files, pipes and blocks in use. */
   counts(): Counts {
-    return this.machine!.kernel.counts()
+    return countsOf(this.machine!.kernel)
   }
   /** One line per process and Worker. */
   describe(): readonly string[] {

@@ -29,6 +29,8 @@ export const Trouble = {
   PAUSE_NAMED: "pause after the name of a file",
   PAUSE_FILE: "pause at the file",
   PAUSE_OPEN: "pause when the file is opened",
+  PAUSE_OPENED: "pause after the file opens with a known sign",
+  PAUSE_OPENED_LATE: "pause after the file opens with a late sign",
   /** It stops once the browser has refused the file, because somebody else has it open. */
   PAUSE_HELD: "pause when the file is held",
   /** It stands still in a call for the file, where it hears nothing. */
@@ -36,6 +38,12 @@ export const Trouble = {
   PAUSE_SAVE: "pause in the last save",
   /** The call that closes the file, which Chromium may never finish after a clear. */
   PAUSE_CLOSE: "pause when the file is closed",
+  /** Nothing stops. The page is told once the disk Worker has found the site's sign. */
+  SIGN_FOUND: "the sign is found",
+  /** Nothing stops. The disk Worker's first question for the sign reaches the browser only once the page says `go`. */
+  SIGN_AFTER_GO: "the sign is asked for after go",
+  /** Like `PAUSE_CLOSE`, and before that the browser takes long to tell the site's sign. */
+  LATE_SIGN: "a late sign, and pause when the file is closed",
 } as const
 export type Trouble = (typeof Trouble)[keyof typeof Trouble]
 /** Where a start may be when the site is cleared. */
@@ -62,7 +70,8 @@ export interface Told {
   readonly message: string
 }
 /**
- * The first message to a disk Worker that stops. It says with an empty message that it has stopped, and goes on after one.
+ * The first message to a disk Worker that stops. At a pause it sends whether it knows the sign, or nothing if unobserved.
+ * With `SIGN_FOUND` it sends that once it has found the sign.
  * One with a full disk says when `LAST_WORDS` are saved. It hears nothing while it sleeps, so it looks whether `room` is 1.
  * One with slow or counted reads counts them in `reads`.
  */

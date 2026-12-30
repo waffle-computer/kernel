@@ -3,16 +3,13 @@
  * compares every answer of the kernel with this. It knows nothing of how the kernel keeps its data, so it can judge any
  * other version of it too.
  */
-import {
-  Access, accessOf, EACCES, EBADF, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, EPERM, FdFlag, Open,
-} from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
-import { Errno as StoreErrno, FileType } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { Device } from "../../../packages/waffle/kernel/core-ts/combined/devices.ts"
-import { Disposition, MaskChange } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
-import { Errno, MAX_FDS, MAX_SIGNAL, Signal } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
-import { LONGEST_PATH, ModeFlag } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
-import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
-import { GONE } from "../../../packages/waffle/kernel/core-ts/abi/calls.ts"
+import { Access, accessOf, EACCES, EBADF, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, EPERM, FdFlag, Open } from "../../../packages/waffle/kernel/abi/wire.ts"
+import { Errno as StoreErrno, FileType } from "../../../packages/waffle/kernel/tables/files.ts"
+import { Device, DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES } from "../../../packages/waffle/kernel/abi/file-calls.ts"
+import { Disposition, MaskChange } from "../../../packages/waffle/kernel/tables/process.ts"
+import { Errno, MAX_FDS, MAX_SIGNAL, Signal } from "../../../packages/waffle/kernel/tables/layout.ts"
+import { LONGEST_PATH, ModeFlag } from "../../../packages/waffle/kernel/tables/store.ts"
+import { GONE } from "../../../packages/waffle/kernel/abi/calls.ts"
 import { Making, type Order } from "../../../packages/waffle/kernel/core/making.ts"
 
 const { BUSY, EXIST, LOOP, NOTEMPTY } = StoreErrno
@@ -584,9 +581,11 @@ export class Model {
     const there = this.walk(this.root, path, false, this.asRoot())
     if (there === -ENOENT) return this.makeNew(path, FileType.FILE, mode, { size })
     if (failed(there)) return there
-    const file = replaces ? this.walk(this.root, path, true, this.asRoot()) : -ENOENT
-    // A directory stays, and so does a link that leads nowhere.
-    if (failed(file) || file.type !== FileType.FILE) return 0
+    if (!replaces) return 0
+    const file = this.walk(this.root, path, true, this.asRoot())
+    if (failed(file)) return file
+    if (file.type === FileType.DIR) return -EISDIR
+    if (file.type !== FileType.FILE) return 0
     file.size = size
     file.source = undefined
     file.pages.clear()

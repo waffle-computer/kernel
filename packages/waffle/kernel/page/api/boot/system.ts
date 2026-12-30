@@ -1,5 +1,7 @@
 /** A booted system: its process number 1, its terminals and its end. */
-import { G, type Kernel, NONE, Over } from "../../../core.ts"
+import { G, NONE } from "../../../tables/layout.ts"
+import type { Kernel } from "../../../core.ts"
+import { Over } from "../../../tables/apps.ts"
 import { unlessAborted } from "../../../late/aborts.ts"
 import { AsRoot } from "../../own/as-root.ts"
 import { makeConsole } from "../../own/console.ts"
@@ -11,6 +13,7 @@ import type { BootedSystem, BootOutcome } from "../../types/boot.ts"
 import type { CommandOptions } from "../../types/commands.ts"
 import type { Page } from "../page.ts"
 import { sizeOf } from "../terminals/size.ts"
+import type { GraphicsPrograms } from "../windows.ts"
 import { BootedTerminals, type OpenedTerminal } from "./terminals.ts"
 
 /** The program that a system begins with is the first one of its process. */
@@ -21,13 +24,14 @@ export async function bootSystem(
   executable: string,
   command: CommandOptions,
   size: Size,
+  graphics: GraphicsPrograms,
 ): Promise<BootedSystem> {
   const terminals = new BootedTerminals(page)
   const console = terminals.add(size)
   const start = async (): Promise<Kernel> => {
     const [{ kernel, files, process }] = await Promise.all([page.afterFileCalls(), page.installed])
     await makeConsole(new AsRoot(files))
-    await startFirst(page, process, console, executable, command)
+    await startFirst(page, process, console, executable, command, graphics)
     return kernel
   }
   const starting = start()
@@ -68,7 +72,8 @@ async function startFirst(
   process: PageProcess,
   { held }: OpenedTerminal,
   path: string,
-  { args = [], cwd = "/", env = {} }: CommandOptions,
+  { args = [], cwd = "/", env = {}, graphics: session }: CommandOptions,
+  graphics: GraphicsPrograms,
 ): Promise<void> {
   const screen = await held.opened
   const mustGoOn = (): void => held.mustGoOn()
@@ -79,7 +84,8 @@ async function startFirst(
     const plan = { path, argv, env, cwd, descriptors: [side, side, side], terminal: NONE } as const
     const program = await process.startFirst(plan, mustGoOn)
     // It is not started when the end of the runtime has begun.
-    if (!program) page.ending.mustGoOn()
+    if (!program) return page.ending.mustGoOn()
+    if (session) graphics.allow(session, program)
   } finally {
     await process.close(side)
   }
@@ -128,7 +134,8 @@ class Booted {
     })
   }
   private get isOver(): boolean {
-    return Atomics.load(this.kernel.words, G.Over) !== Over.NO
+    const { words, broken } = this.kernel
+    return broken.found() !== undefined || Atomics.load(words, G.Over) !== Over.NO
   }
   private async stop(): Promise<BootOutcome> {
     if (!this.isOver) await stopByForce(this.kernel)

@@ -52,8 +52,10 @@
   "sideEffects": [
     "./browser/worker/support.ts",
     "./browser/display/service-worker.ts",
+    "./browser/display/start.ts",
     "./browser/display/worker-entry.ts",
     "./browser/media/service-worker.ts",
+    "./browser/media/start.ts",
     "./browser/media/worker-entry.ts",
     "./browser/audio/worklet.ts",
     "./kernel/core-install.ts",
@@ -76,7 +78,9 @@
     "./prepare.ts",
     "./dist/browser/worker/support.js",
     "./dist/browser/display/service-worker.js",
+    "./dist/browser/display/start.js",
     "./dist/browser/media/service-worker.js",
+    "./dist/browser/media/start.js",
     "./dist/browser/media/worker-entry.js",
     "./dist/browser/audio/worklet.js",
     "./dist/testing/page-runner/framework-bootstrap.js",
@@ -237,8 +241,8 @@
     "@vitest/browser-webdriverio": "5.0.0",
     "github-slugger": "2.0.0",
     "oxc-parser": "0.163.0",
-    "playwright": "^1.65.2",
-    "playwright-core": "1.65.2",
+    "playwright": "^1.66.1",
+    "playwright-core": "1.66.1",
     "typescript": "^7.0.2",
     "typescript-api": "npm:typescript@6.0.3",
     "undici": "6.29.1",
@@ -248,7 +252,7 @@
     "webdriverio": "9.29.1"
   },
   "peerDependencies": {
-    "playwright": "^1.65.2"
+    "playwright": "^1.66.1"
   },
   "peerDependenciesMeta": {
     "playwright": {

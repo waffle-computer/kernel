@@ -1,4 +1,5 @@
 //! `fd_readdir` and `path_readlink`.
+use crate::onward::{Led, through};
 use crate::program::{Path, Span, bad_address};
 use crate::registers;
 use crate::starts::Starts;
@@ -54,8 +55,9 @@ fn list(fd: i32, to: u32, room: u32, mut cookie: i64, out: u32) -> Here<u32> {
     let mut done = 0;
     let mut starts = Starts::at(fd);
     loop {
-        let listed =
-            starts.find(|fd, _| kernel::list(caller(), fd, cookie, room - done).result())?;
+        let listed = starts.find(|fd, _| {
+            crate::onward::on_file(fd, kernel::list(caller(), fd, cookie, room - done)).result()
+        })?;
         let (next, bytes) = match listed {
             Ok(listed) => ((listed >> u32::BITS) as i64, listed as u32),
             // The program has the names before that.
@@ -82,29 +84,25 @@ pub extern "C" fn path_readlink(
     room: u32,
     out: u32,
 ) -> Done {
-    const CALL: Call = Call::ReadLink;
-    match read_link(directory, path, bytes, to, room, out) {
-        Some(read) => finish(CALL, bytes, errno_of(read)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_readlink(directory, path, bytes, to, room, out)
-        }),
-    }
-}
-/// What there is no room for is left out, and the program learns only how much it has. Linux looks at nothing else when there is no
-/// room at all.
-#[inline(always)]
-fn read_link(directory: i32, path: u32, bytes: u32, to: u32, room: u32, out: u32) -> Here<()> {
-    turns(bytes);
+    // Linux looks at nothing else when there is no room at all.
     if room == 0 {
-        return Some(Err(Errno::EINVAL.into()));
+        turns(bytes);
+        return finish(Call::ReadLink, bytes, Errno::EINVAL as i32);
     }
-    let Some(path) = Path::of(path, bytes) else {
-        return bad_address();
-    };
-    let read = Starts::at(directory).find(|directory, _| {
-        path.send();
-        registers::readlink(directory, 0, path).result()
-    })?;
+    through(
+        Call::ReadLink,
+        path,
+        bytes,
+        0,
+        |led, path| read_link(led, directory, path, to, room, out).map(errno_of),
+        || slow::path_readlink(directory, path, bytes, to, room, out),
+    )
+}
+/// What there is no room for is left out, and the program learns only how much it has.
+#[inline(always)]
+fn read_link(mut led: Led, directory: i32, path: Path, to: u32, room: u32, out: u32) -> Here<()> {
+    let read = Starts::at(directory)
+        .find(|directory, _| registers::readlink(directory, 0, led.first(path)).result())?;
     let count = match read {
         Ok(text) => text.min(room),
         Err(failure) => return Some(Err(failure)),

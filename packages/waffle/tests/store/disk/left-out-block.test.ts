@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
+import { newStat, OpenFlag, Errno } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { HandleLost, Unreadable } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/flushes.ts"
@@ -181,6 +182,45 @@ function afterFailedFlush(
 }
 /** The block of the newest root record. */
 const newestIn = (left: MemoryFile): number => readRoots(left)[0]![R.GENERATION]! % ROOT_BLOCKS
+/** The power goes before the second record confirms the commit that made `/b`. */
+function oneConfirmation(): MemoryFile {
+  const start = new MemoryFile()
+  const first = mounted(start, SIZES)
+  expect(first.store.mkdir("/tmp", 0o755)).toBe(0)
+  save(first, "/tmp/old", OLD)
+  const next = afterFailedFlush(start)
+  const { file } = next
+  file.whenCut = undefined
+  syncNothing(next)
+  const left = file.after((step) => step < file.steps.length - 2)
+  for (const block of file.bad) left.write(new Uint8Array(PAGE), { at: block * PAGE })
+  return left
+}
+
+test.each(["/c", "/tmp"])(
+  "when the only record that confirms /b can't be read, %s gets a fresh file number",
+  (path) => {
+    const left = oneConfirmation()
+    const before = mounted(new MemoryFile(left), SIZES)
+    const shown = newStat()
+    expect(before.store.stat("/b", true, shown)).toBe(0)
+    const file = new LeavesOut(left)
+    file.bad.add(newestIn(left))
+    const emptied = path === "/tmp" ? { name: "tmp", mode: 0o755, owner: 0 } : undefined
+    const next = mounted(file, SIZES, emptied)
+    const { store } = next
+    expect(lostSince(store.w)).toBeDefined()
+    expect(valueOf(store, "/b")).toBe(-Errno.NOENT)
+    save(next, "/c", NEXT)
+    const made = newStat()
+    expect(store.stat(path, true, made)).toBe(0)
+    expect(made.ino).toBeGreaterThan(shown.ino)
+    const again = newStat()
+    expect(mounted(file, SIZES).store.stat(path, true, again)).toBe(0)
+    expect(again.ino).toBe(made.ino)
+  },
+)
+
 /**
  * The next start when the device does not give the newest root record any more. Nothing when the other one is not whole, or leads to
  * a gap: such a start opens nothing, so nothing is lost by it.

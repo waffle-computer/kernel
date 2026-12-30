@@ -1,15 +1,30 @@
 /** A small kernel without programs, on which the five calls can be tried. */
+import { expectProgramClosed, openedProgram } from "./program-files.ts"
+import { programsFor } from "../../kernel/worker/starting.ts"
+import { ProgramStarts } from "./program-start.ts"
+import { WorkerJobs } from "./worker-jobs.ts"
+import { endProcess, programTask, setProcessWord } from "./processes.ts"
 import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { inTypeScript, type MakeHelpers } from "../../store/disk/helpers.ts"
+import { check } from "./audit/store.ts"
+import { beganIn, type KernelLayout, type Sizes, kernelLayout } from "../../kernel/tables/memory.ts"
+import { bucketOf } from "../../kernel/tables/name-hash.ts"
 import {
-  beganIn,
-  bucketOf,
-  check,
   freeSlot,
+  leftInMemory,
+  CombinedCalls,
+  Files,
+  Kernel,
+  Locks,
+  newMemory,
+  fiveCalls,
+  formatFiles,
+} from "./core.ts"
+import {
   DentryField as D,
   DentryFlag,
   Durable,
@@ -17,43 +32,28 @@ import {
   FIRST_VOLUME,
   Head,
   InodeField as I,
-  leftInMemory,
   LOCK_NUMBER,
   MountField,
   PageField,
   PageState,
   ON_DISK,
-  mountRow,
-  SharedStore,
-  ROOT_INO,
-  SOURCE_WORDS,
-  auditFiles,
-  type BellOf,
-  CombinedCalls,
-  type Lifecycle,
-  Device,
-  Files,
-  FileType,
-  Kernel,
-  Locks,
-  OpenFlag,
-  P,
-  ProgramFiles,
-  type KernelLayout,
-  type Sizes,
-  FileSystem,
-  kernelLayout,
-  newMemory,
-  Task,
-  fiveCalls,
-  type FiveCalls,
-} from "./core.ts"
+} from "../../kernel/tables/store.ts"
+import { mountRow } from "../../kernel/tables/mounts.ts"
+import { ROOT_INO, SOURCE_WORDS, FileType, OpenFlag } from "../../kernel/tables/files.ts"
+import type { BellOf } from "../../kernel/tables/process.ts"
+import type { Lifecycle } from "../../kernel/worker/task/spawn.ts"
+import { Device, FileSystem, type FiveCalls } from "../../kernel/abi/file-calls.ts"
+import { P } from "../../kernel/tables/layout.ts"
+import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
+import { NO_THREAD, Unfinished } from "../../kernel/worker/task/unfinished.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
 import { Callers, Root, type Seen } from "./callers.ts"
 import { makerInTypeScript, takeOverInTypeScript } from "./in-typescript.ts"
 import { Core, coreNamed } from "./core/builds.ts"
 import { WORKER } from "./workers.ts"
+import { auditKernel } from "./audit/kernel.ts"
+import { auditFiles } from "./audit/files.ts"
 
 export { AT_CWD } from "./callers.ts"
 export { GONE, OTHER, WORKER } from "./workers.ts"
@@ -120,6 +120,8 @@ export class World implements Parts {
   readonly store: Int32Array
   /** What any process does, by the name of the call. */
   readonly by = new Callers(this)
+  readonly jobs: WorkerJobs
+  readonly programs: ProgramStarts
   /** What root does, and what was there before a test begins. */
   readonly root = new Root(this)
   readonly maker: Maker
@@ -139,6 +141,8 @@ export class World implements Parts {
     this.guest = guest
     this.calls = calls
     this.kernel = kernel
+    this.jobs = new WorkerJobs(kernel)
+    this.programs = new ProgramStarts(kernel)
     this.files = files
     this.tasks = tasks
     this.five = five
@@ -340,10 +344,18 @@ export function newWorker(
   return newWorkerWith(own, memory, at, worker, tasks, step, lifecycle, bell)
 }
 /** The Worker is about to start the program at `path`, so it has that file open itself. */
-export function opensProgram({ files }: Pick<World, "files">, path: string): void {
+export function opensProgram({ kernel, files, calls }: World, path: string, task?: Task): void {
+  if (task) {
+    openedProgram(calls, programsFor(calls).open(task, path, new Unfinished(task.slot)))
+    return
+  }
+  if (kernel.core) {
+    openedProgram(calls, kernel.core.openProgram(NO_THREAD, path, new Unfinished(NO_THREAD)))
+    return
+  }
   files.actFor(0, 0)
   const handle = files.open(ROOT_INO, path, OpenFlag.PATH, 0)
-  if (handle < 0) throw new Error(`no program: ${handle}`)
+  if (!(handle > 0)) throw new Error(`no program: ${handle}`)
 }
 /**
  * The Worker is in the middle of a long write, for which it has taken so many pages. Those come first that the disk still waits for,
@@ -357,10 +369,12 @@ export function takesPages(
   const { w } = files
   for (let taken = 0; taken < count; taken++) {
     const again = w[Head.PAGE_AGAIN]!
-    const page = again || w[Head.PAGE_HIGH]!++
+    const free = again === 0 ? w[Head.PAGE_FREE]! : 0
+    const page = again || free || w[Head.PAGE_HIGH]!++
     const row = at.pageTable + page * PageField.WORDS
     if (again === 0) w[Head.PAGES_LEFT]!--
     else w[Head.PAGE_AGAIN] = w[row + PageField.AGAIN]!
+    if (free !== 0) w[Head.PAGE_FREE] = w[row + PageField.NEXT]!
     w[row + PageField.STATE] = PageState.HELD | (again === 0 ? 0 : PageState.DIRTY)
     w[row + PageField.INODE] = 0
     w[row + PageField.AGAIN] = w[Head.HELD + worker]!
@@ -407,10 +421,15 @@ export function newWorkerWith(
   })
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
-export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
+export function makeWorld(
+  durable = false,
+  pages = CACHE_PAGES,
+  processes = FEW_PROCESSES,
+  rows?: number,
+): World {
   const format = (memory: SharedArrayBuffer, at: KernelLayout): void =>
-    SharedStore.format(memory, at, durable)
-  return worldOn(format, { pages, processes })
+    formatFiles(memory, at, durable ? Durable.DISK : Durable.NO)
+  return worldOn(format, { pages, processes, rows })
 }
 /** `open` gets the tables ready for files. It may put a disk behind them. */
 export function worldOn(
@@ -456,34 +475,38 @@ export function inOneMoment({ store, at }: World): void {
 
 /** A process of its own, with `/open` as its working directory. */
 export function newTask({ kernel, by }: Pick<World, "kernel" | "by">, { uid, gid }: User): Task {
-  const slot = kernel.createHost(kernel.worker)
-  if (slot < 0) throw new Error(`no process: ${slot}`)
-  // It stands for a program, which gets no more than one.
-  kernel.setProc(slot, P.IsPage, 0)
-  const task = new Task(slot, kernel.proc(slot, P.Pid))
+  const task = programTask(kernel)
+  const { slot } = task
   // The steps before may have moved or removed the first one.
   if (by.chdir(task, "/open") !== 0 && by.chdir(task, "/") !== 0)
     throw new Error("no directory to work in")
   // Root has gone there, because the user may not be allowed to.
-  kernel.setProc(slot, P.Uid, uid)
-  kernel.setProc(slot, P.Gid, gid)
+  setProcessWord(kernel, slot, P.Uid, uid)
+  setProcessWord(kernel, slot, P.Gid, gid)
   return task
 }
 
 /** The call of the thread `slot` keeps the file of a program, as a start does for another Worker. Answers 0, or why it can't. */
-export function keepProgram({ calls, files }: World, slot: number): number {
-  calls.actFor(slot)
-  const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
-  const errno = new ProgramFiles(calls).keep(slot, opened)
-  files.close(opened)
-  return errno
+export function keepProgram({ calls, kernel }: World, slot: number): number {
+  const programs = programsFor(calls)
+  const task = makeTask(slot, kernel.proc(slot, P.Pid), kernel.proc(slot, P.Home))
+  const by = new Unfinished(slot)
+  const opened = openedProgram(calls, programs.open(task, "/bin/tool", by))
+  try {
+    const answer = programs.keep(slot, opened.handle)
+    if (answer === 0 && kernel.proc(slot, P.Uses) === 0) throw new Error("program not kept")
+    return answer
+  } finally {
+    programs.close(slot, opened.handle, by)
+    expectProgramClosed(calls, opened.handle)
+  }
 }
 /** The program that `slot` runs is a file, which stays open for it. */
 export function runsFile(world: World, slot: number): void {
   if (keepProgram(world, slot) !== 0) throw new Error("no program")
   const { kernel } = world
-  kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
-  kernel.setProc(slot, P.Uses, 0)
+  setProcessWord(kernel, slot, P.Program, kernel.proc(slot, P.Uses))
+  setProcessWord(kernel, slot, P.Uses, 0)
 }
 /**
  * The mask as a program gets it: the quick way first. In TypeScript that one answers only when nothing is left to do. Rust makes the
@@ -587,13 +610,18 @@ interface Audited {
   readonly kernel: Kernel
   readonly files: Files
 }
+/** After recovering the lock, the host ends the program that was interrupted between steps of a truncate. */
+export function endInterruptedCut(kernel: Kernel, slot: number): void {
+  if (kernel.proc(slot, P.Cuts) !== 0) endProcess(kernel, slot, 0)
+}
+
 /** What else a test file wants to have looked at in every world. */
 export const audits: ((world: Audited) => readonly string[])[] = []
 /** `own` are the handles that a Worker has for itself. */
 export function broken(world: Audited, own: readonly number[] = []): string[] {
   const { kernel, files } = world
   const more = audits.flatMap((audit) => audit(world))
-  return kernel.audit().concat(auditFiles(kernel, files, own), check(files), more)
+  return auditKernel(kernel).concat(auditFiles(kernel, files, own), check(files), more)
 }
 /**
  * As on a page without storage: the disk Worker keeps everything itself, a few pages already, and all files together may get so

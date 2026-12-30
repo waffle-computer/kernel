@@ -33,6 +33,7 @@ import {
   utimesSync,
   writeSync,
 } from "node:fs"
+import { constants as system } from "node:os"
 import * as errnos from "../../../core/control/errno.ts"
 
 /** Names a file and opens nothing: neither its contents nor a device or the other end of a FIFO. Node has no name for it. */
@@ -144,7 +145,11 @@ export interface Computer {
   rename(from: number, name: string, to: number, newName: string): number
   /** The path that a file has now. Only to tell it: another file can have it when somebody uses it. */
   pathOf(file: number): string | number
-  close(file: number): void
+  /**
+   * 0, or a negative errno when something that was written before is lost. The descriptor is gone all the same, as Linux has it. Bun never
+   * says so.
+   */
+  close(file: number): number
   /** Which kind of file system has the names by which all of this finds a descriptor. It has to be Linux's `/proc`. */
   systemOfNames(): bigint | number
   /** What such a name leads to. In the `/proc` of other processes that is another file, or none. */
@@ -154,7 +159,9 @@ export interface Computer {
 const codes: Readonly<Record<string, number | undefined>> = errnos
 /** Errors that say nothing to a program are `EIO`. */
 function errnoOf(error: unknown): number {
-  const { code } = error as { readonly code?: string }
+  const { code, errno } = error as { readonly code?: string; readonly errno?: number }
+  // Node has no name for it.
+  if (errno === -system.errno.EDQUOT) return -errnos.EDQUOT
   // A name with a zero byte. No file can have one.
   if (code === "ERR_INVALID_ARG_VALUE") return -errnos.ENOENT
   // No file is so long, or has such a place.
@@ -180,6 +187,15 @@ const done = (work: () => void): number =>
     work()
     return 0
   })
+/** What a file system says that has lost something. */
+const LOST: ReadonlySet<number> = new Set([-errnos.EIO, -errnos.ENOSPC, -errnos.EDQUOT])
+/**
+ * Everything else is `EIO`. After an `EINTR` a program could close the number once more, and that can be another file by then.
+ */
+function closed(file: number): number {
+  const result = done(() => closeSync(file))
+  return result === 0 || LOST.has(result) ? result : -errnos.EIO
+}
 const NS_PER_SECOND = 1e9
 /** As text, because both hosts take a number below zero for the present time. */
 const secondsOf = (ns: bigint): string => String(Number(ns) / NS_PER_SECOND)
@@ -239,7 +255,7 @@ export const computer: Computer = {
   rename: (from, name, to, newName) =>
     done(() => renameSync(named(from, name), named(to, newName))),
   pathOf: (file) => tried(() => readlinkSync(magic(file), "latin1")),
-  close: closeSync,
+  close: closed,
   systemOfNames: () => systemAt(OF_PROCESS),
   lookByName: (file) => tried(() => statSync(magic(file), { bigint: true })),
 }

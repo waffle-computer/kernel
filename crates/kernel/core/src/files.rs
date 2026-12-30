@@ -19,7 +19,7 @@ use abi::layout::{
     Device, Errno, FileKind, FileType, Wants, access, fd_flag, kept_rows, may, open,
     open_flag as flag, store,
 };
-use abi::{Opened, Refusal, makes_directory};
+use abi::{Numbered, Opened, Refusal, makes_directory};
 use ground::Cut;
 use ground::change::commit_hot;
 use ground::edit::{Edit, edit_hot};
@@ -122,16 +122,12 @@ pub fn open(
         let is_path_only = wanted.has(flag::PATH);
         let flags = FileFlags::new(wanted.fd_flags, wanted.access, is_path_only);
         let (closes, takes) = (wanted.has(open::CLOEXEC), !wanted.has(open::NOCTTY));
-        let (caller, rights) = (me.number(), wanted.permission());
         let fd = match opening.way {
             Way::Whole | Way::Half | Way::InImage(_) => {
                 return opening.make(edit, me, question, wanted, ms);
             }
             Way::Terminal(name) => {
-                terminals::open_named(*edit, caller, name, flags, closes, takes).unpack()?
-            }
-            Way::Linked(link) => {
-                reopen(*edit, caller, link, rights, flags, closes, takes).unpack()?
+                terminals::open_named(*edit, me.number(), name, flags, closes, takes).unpack()?
             }
         };
         Ok(Opened::At(fd.index()))
@@ -158,22 +154,23 @@ enum Way {
     Half,
     /// A terminal has rows of its own, and needs none of the store.
     Terminal(TerminalName),
-    /// What is open already behind this link of `/proc`, and has no name in the store.
-    Linked(ProcId),
 }
 #[derive(Clone, Copy)]
 enum Target {
     There(InodeId, OpenedBy),
     /// A file of `/proc`.
     Computed(ProcId),
+    /// What is open already and has no name.
+    Nameless(FileId),
     New(NewFile),
 }
 impl From<Goal> for Target {
     #[inline(always)]
     fn from(goal: Goal) -> Target {
-        match goal.node() {
-            Node::Stored(inode) => Target::There(inode, goal.name),
-            Node::Computed(file) => Target::Computed(file),
+        match goal.ending() {
+            Ending::File(Node::Stored(inode)) => Target::There(inode, goal.name()),
+            Ending::File(Node::Computed(file)) => Target::Computed(file),
+            Ending::Nameless(Nameless { file, .. }) => Target::Nameless(file),
         }
     }
 }
@@ -197,16 +194,14 @@ impl Opening {
         };
         let way = match target {
             Target::There(inode, _) => way_into(me, question.who, inode, wanted)?,
-            Target::Computed(link) if question.follow && proc::is_link(link) => {
-                if wanted.has(flag::DIRECTORY) {
-                    return Err(Errno::ENOTDIR.into());
-                }
-                Way::Linked(link)
-            }
             Target::Computed(file) => {
                 proc::may_open(quiet, question.who.uid, file, wanted.for_store(true))?;
                 Way::Whole
             }
+            Target::Nameless(_) if wanted.has(flag::DIRECTORY) => {
+                return Err(Errno::ENOTDIR.into());
+            }
+            Target::Nameless(_) => Way::Whole,
             // Whoever makes a file has it open as asked, whatever its mode says.
             Target::New(_) => Way::Whole,
         };
@@ -234,12 +229,15 @@ impl Opening {
             target,
             way,
         } = self;
+        let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
+        let closes = wanted.has(open::CLOEXEC);
         let mut left = 0;
-        let is_emptied = wanted.has(flag::TRUNC) && !matches!(target, Target::New(_));
+        let mut is_emptied = false;
         let (inode, name) = match target {
             Target::There(inode, name) => {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
+                    is_emptied = true;
                     left = empty(edit, inode, ms, Some(me.process));
                 }
                 (inode, name)
@@ -262,12 +260,15 @@ impl Opening {
                 (made.id(), new.name().into())
             }
             Target::Computed(node) => {
-                let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
-                let closes = wanted.has(open::CLOEXEC);
                 let kept = wanted.for_store(question.follow);
                 let node = Node::Computed(node);
                 open_known(edit, me.process, fd, file, node, kept, flags, closes)?;
                 return Ok(Opened::At(fd.index()));
+            }
+            Target::Nameless(from) => {
+                let (rights, takes) = (wanted.permission(), !wanted.has(open::NOCTTY));
+                let new = reopen(*edit, me.number(), from, rights, flags, closes, takes);
+                return Ok(Opened::At(new.unpack()?.index()));
             }
         };
         let (row, to, behind) = (inode.row(), file.id(), handle.id.row());
@@ -281,7 +282,7 @@ impl Opening {
         };
         let kind = match way {
             Way::InImage(_) => FileKind::Image,
-            Way::Whole | Way::Half | Way::Terminal(_) | Way::Linked(_) => kind_of(kind),
+            Way::Whole | Way::Half | Way::Terminal(_) => kind_of(kind),
         };
         let mut notes = edit.notes();
         let taking = handle.note(&mut notes);
@@ -292,7 +293,6 @@ impl Opening {
         let high = notes.note_hot(me.process.fd_high());
         let marked = notes.mark();
         taking.take(marked);
-        let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
         fill(
             marked,
             file,
@@ -315,13 +315,11 @@ impl Opening {
             make_way(*edit, me);
             edit.set(me.thread.uses(), Some(to));
             edit.fill(global::file_hint(), to.next());
-            let closes_with_exec = wanted.has(open::CLOEXEC);
-            return Ok(Opened::Half { closes_with_exec });
+            return Ok(Opened::Half {
+                closes_with_exec: closes,
+            });
         }
-        marked.put(
-            descriptor,
-            Some(Descriptor::new(to, wanted.has(open::CLOEXEC))),
-        );
+        marked.put(descriptor, Some(Descriptor::new(to, closes)));
         marked.fill(global::file_hint(), to.next());
         let fd = fd.index();
         if left == 0 {
@@ -430,7 +428,7 @@ pub fn fill_handle(
     marked.fill(new.field(Handle::opened_by), name);
     marked.fill(new.field(Handle::position), 0.0);
 }
-/// How a file opens, if that can be as asked. `NotHere` when TypeScript has to do it.
+/// How a file opens, if that can be as asked.
 #[inline(always)]
 fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way, Refusal> {
     let row = inode.row();
@@ -455,22 +453,23 @@ fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way,
     if kind == Some(FileType::Socket) && !only_name {
         return Err(Errno::ENXIO.into());
     }
-    let way = match kind {
-        Some(FileType::Dir) => Some(Way::Whole),
-        Some(FileType::Char) => way_to_device(who, row, wanted)?,
-        Some(FileType::File) if row.aux().is(0) => Some(Way::Whole),
-        Some(FileType::File) if only_name || wanted.has(flag::TRUNC) => Some(Way::Whole),
-        Some(FileType::File) => Some(way_to_contents(me, inode, wanted)?),
-        Some(FileType::Fifo) => Some(if only_name { Way::Whole } else { Way::Half }),
-        Some(FileType::Link | FileType::Socket | FileType::Unknown) | None => None,
-    };
-    way.ok_or(Refusal::NotHere)
+    match kind {
+        // A link or socket can only have reached here with O_PATH.
+        Some(FileType::Dir | FileType::Link | FileType::Socket) => Ok(Way::Whole),
+        Some(FileType::Char) => way_to_device(who, row, wanted),
+        Some(FileType::File) if row.aux().is(0) => Ok(Way::Whole),
+        Some(FileType::File) if only_name || wanted.has(flag::TRUNC) => Ok(Way::Whole),
+        Some(FileType::File) => way_to_contents(me, inode, wanted),
+        Some(FileType::Fifo) => Ok(if only_name { Way::Whole } else { Way::Half }),
+        Some(FileType::Unknown) | None => Err(Errno::EINVAL.into()),
+    }
 }
-/// Its contents are in the system image, or still with the page. The page itself waits in TypeScript for them.
+/// Its contents are in the system image, or still with the page. The page opens it at once: it looks what there is and brings it itself,
+/// and no read or write goes to contents that are elsewhere.
 #[inline(always)]
 fn way_to_contents(me: Caller, inode: InodeId, wanted: Wanted) -> Result<Way, Refusal> {
     if me.worker == Owner::PAGE {
-        return Err(Refusal::NotHere);
+        return Ok(Way::Whole);
     }
     let what = if wanted.writes() {
         Wants::ToChange
@@ -483,23 +482,21 @@ fn way_to_contents(me: Caller, inode: InodeId, wanted: Wanted) -> Result<Way, Re
 }
 /// Most devices are nothing but their number.
 #[inline(always)]
-fn way_to_device(who: Who, row: &Inode, wanted: Wanted) -> Result<Option<Way>, Refusal> {
+fn way_to_device(who: Who, row: &Inode, wanted: Wanted) -> Result<Way, Refusal> {
+    // A name needs no driver, but a terminal still has to be there.
+    if wanted.has(flag::PATH) {
+        terminals::may_use(who, row, 0).unpack()?;
+        return Ok(Way::Whole);
+    }
     let number = row.aux().get();
     if let Some(Device::Null | Device::Zero | Device::Full | Device::Random | Device::Urandom) =
         abi::Numbered::from_number(number)
     {
-        return Ok(Some(Way::Whole));
+        return Ok(Way::Whole);
     }
-    let Some(name) = TerminalName::of(number) else {
-        return Ok(None);
-    };
-    // Its node lets everybody in. Whoever only wants the name needs no right to it, but it has to be there.
-    if wanted.has(flag::PATH) {
-        terminals::may_use(who, row, 0).unpack()?;
-        return Ok(Some(Way::Whole));
-    }
+    let name = TerminalName::of(number).ok_or(Errno::ENXIO)?;
     terminals::may_use(who, row, wanted.permission()).unpack()?;
-    Ok(Some(Way::Terminal(name)))
+    Ok(Way::Terminal(name))
 }
 #[inline(always)]
 fn kind_of(kind: Option<FileType>) -> FileKind {
@@ -524,10 +521,6 @@ pub fn find_goal(quiet: Quiet, question: Question) -> Result<Goal, Refusal> {
     }
     question.lay_out();
     question.walk(quiet, question.follow)
-}
-#[inline(always)]
-pub fn find_node(quiet: Quiet, question: Question) -> Result<Node, Refusal> {
-    find_goal(quiet, question).map(Goal::node)
 }
 /// For `O_CREAT`. A link as the last name leads on to where the file is or shall be.
 #[inline(always)]
@@ -573,7 +566,7 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
         }
         count_link(at.area)?;
         at.bytes = size_of_link(inode).ok_or(Errno::ENOENT)?;
-        lay_out_link(at.area, Side::First, inode, at.bytes);
+        lay_out_link(at.area, inode, at.bytes, at.area.path(Side::First));
         at.start = if at.area.path(Side::First).byte(0) == SLASH {
             Node::ROOT
         } else {
@@ -595,9 +588,9 @@ fn open_there(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Goal, 
 /// `O_CREAT` opens no directory, and says so after a look at the name.
 #[inline(always)]
 fn is_no_directory(known: &Result<Goal, Errno>) -> bool {
-    known.is_ok_and(|goal| match goal.node() {
-        Node::Stored(inode) => !inode.row().mode().get().is(FileType::Dir),
-        Node::Computed(_) => false,
+    known.is_ok_and(|goal| match goal.ending() {
+        Ending::File(Node::Stored(inode)) => !inode.row().mode().get().is(FileType::Dir),
+        Ending::File(Node::Computed(_)) | Ending::Nameless(_) => false,
     })
 }
 // Rows and descriptors
@@ -756,8 +749,6 @@ fn dup_over(
 /// Answers whether something is left to be freed, which [`crate::names::reap`] does.
 #[inline(always)]
 pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal> {
-    /// No descriptor has this number, so nothing comes to the place.
-    const NOTHING: i32 = -1;
     let fd = Fd::from_program(fd).ok_or(Errno::EBADF)?;
     let place = me.place(fd);
     let closed = commit_hot(
@@ -771,13 +762,31 @@ pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal
     );
     match closed {
         Err(Refusal::NotHere) => {
-            replace(outside, me.worker, me.process, fd, NOTHING, false)?;
+            close_apart(outside, me.worker, me.process, fd)?;
+            // Nothing dies with a file of the computer. What others have left is for the next one who looks, when this one has an error.
             Ok(is_any_dying())
         }
         _ => closed.map(|()| false),
     }
 }
-/// The same two calls for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`. Another
+/// The same for a file whose end takes more. What the computer says while it closes one of its files is the answer, as on Linux, and
+/// the descriptor is gone all the same. `dup2`, `exec` and the end of a process keep it to themselves.
+#[inline(never)]
+fn close_apart(
+    outside: &mut Outside,
+    worker: Owner,
+    process: &'static Process,
+    fd: Fd,
+) -> Result<(), Refusal> {
+    /// No descriptor has this number, so nothing comes to the place.
+    const NOTHING: i32 = -1;
+    let area = worker.area();
+    // From a `dup2`, which keeps it to itself.
+    area.close_errno().put(0);
+    replace(outside, worker, process, fd, NOTHING, false)?;
+    Errno::from_number(area.close_errno().get()).map_or(Ok(()), |errno| Err(errno.into()))
+}
+/// `dup2` and `close` for a file whose end takes more, see `ends::put_descriptor`. What `from` stands for comes to `place`. Another
 /// thread may have closed either of them since the first look.
 #[inline(never)]
 fn replace(

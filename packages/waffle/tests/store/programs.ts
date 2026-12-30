@@ -2,6 +2,7 @@
  * What the programs of these tests do with files: a process of a small kernel, with the calls that libc makes. The disk's side is in the
  * same thread, so whoever waits for it lets it work. Handles are above 0 and errors below, and paths begin at the root.
  */
+import { programTask } from "../kernel/processes.ts"
 import { FdFlag, Open, SetTime } from "../../kernel/abi/wire.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
@@ -9,26 +10,18 @@ import type { SharedDisk } from "../../store/disk/disk.ts"
 import { putNs, TIME_NOW } from "../../store/time.ts"
 import { AT_CWD, Callers, type Seen } from "../kernel/callers.ts"
 import { type InWorld, Program } from "../kernel/compare/program.ts"
+import { Access, F } from "../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../kernel/tables/memory.ts"
+import { FOLLOW } from "../../kernel/abi/file-calls.ts"
+import { HandleField, type PageLoader } from "../kernel/core.ts"
+import { Head, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState } from "../../kernel/tables/store.ts"
 import {
-  Access,
-  F,
-  FIRST_PROCESS_LOAD,
-  FOLLOW,
-  HandleField,
-  Head,
-  type KernelLayout,
-  LOAD_NAMES,
-  LOAD_ROOM,
-  LoadField,
-  LoadState,
   OpenFlag,
-  P,
-  type PageLoader,
-  StoreErrno,
-  type StoreStat,
-  Task,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
   Time,
-} from "../kernel/core.ts"
+} from "../../kernel/tables/files.ts"
+import type { Task } from "../../kernel/worker/task/task.ts"
 import { WORKER, type World } from "../kernel/world.ts"
 
 /** Leave the first Wasm page for arguments and results. */
@@ -82,10 +75,7 @@ export class Programs {
     this.w = world.store
     this.onSync = disk ? () => disk.commit() : () => 0
     this.loader = disk?.loader
-    const slot = kernel.createHost(worker)
-    // It stands for a program, which gets no more than one.
-    kernel.setProc(slot, P.IsPage, 0)
-    this.task = new Task(slot, kernel.proc(slot, P.Pid))
+    this.task = programTask(kernel, worker)
     // Each Worker has its own guest, so another can call while this one waits.
     this.program = new Program<InWorld>(world, false, world.guest.memory, () => this.waits())
     this.by = new Callers(world, this.program)
@@ -152,6 +142,8 @@ export class Programs {
       const errno = this.by.call(this.task, name, handle, list, position + done)
       if (errno < 0) return done || errno
       const count = this.program.word()
+      if (count > bytes.length || count < 0)
+        throw new RangeError(`${name} moved ${count} of ${bytes.length} bytes`)
       moved(done)
       done += count
       if (done === length || count < bytes.length) return done

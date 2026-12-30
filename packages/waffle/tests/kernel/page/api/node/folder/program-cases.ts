@@ -4,8 +4,8 @@
  */
 import * as fs from "node:fs"
 import { createServer } from "node:net"
-import { USER } from "../../../../core.ts"
-import { MOST_LINKS } from "../../../../../../kernel/node/folder/walk.ts"
+import { USER } from "../../../../../../kernel/tables/layout.ts"
+import { MOST_LINKS } from "../../../../../../kernel/node/folder/core.ts"
 import type { PageCase } from "../../case.ts"
 import { asCase, type FolderCase } from "./mounted.ts"
 import type { Tree } from "./tree.ts"

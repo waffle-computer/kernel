@@ -6,9 +6,14 @@
  * descriptor went at that moment, its number could already be a stranger's file when the call uses it. So calls count themselves in
  * and out, and whoever is the last one out closes it. The row is free before the descriptor is: a thread that is stopped by force in
  * between leaves one open until this process ends. The other way round somebody would later close a number that is a stranger's.
+ *
+ * Every file that programs have open also has a number here, which is the same in all of its rows. The kernel's locks know it by that.
+ * A turn guards the list of these numbers. **Nobody waits for the kernel's lock while he has a turn of this table, and nobody takes a turn
+ * while he has that lock.** So neither ever waits for the other.
  */
 import { atomicsWait } from "../../../proc/intrinsics/core.ts"
-import { MAX_WORKERS } from "../../core.ts"
+import { MAX_WORKERS } from "../../tables/layout.ts"
+import type { Seen } from "./computer.ts"
 import { TURN_WORDS } from "./turn.ts"
 import type { Entry } from "./walk.ts"
 
@@ -23,19 +28,25 @@ const Row = {
   TURN: 3,
   /** A Float64, in two words. */
   POSITION: 4,
-  /** The thread that has the file for itself, by its turn, plus one: it has not given it to the kernel yet, or closes it now. */
+  /** The thread that has the file for itself, see `noteOf`: it has not given it to the kernel yet, or closes it now. */
   THREAD: 6,
   /** What its opener has noted, or 0. */
   MARK: 7,
   /** Another descriptor of the same open file, once a program has changed whether it writes at the end. */
   OTHER: 8,
-  /** The numbers by which the computer knows the file. All that Linux gives a device fits into 32 bits. */
-  DEVICE: 9,
+  /** The number of its file, or 0 as long as it has none. */
+  NUMBER: 9,
+  WORDS: 10,
+} as const
+/** The words of a file that has a number. */
+const Known = {
+  /** The next one with the same list, or the next one that is free. */
+  NEXT: 0,
+  /** By what the computer knows the file. All that Linux gives a device fits into 32 bits. */
+  DEVICE: 1,
   /** 64 bits, in two words. */
-  INODE: 10,
-  /** The number by which locks know it, or 0. Only few files ever need one. */
-  LOCK: 12,
-  WORDS: 16,
+  INODE: 2,
+  WORDS: 4,
 } as const
 const Is = {
   /** The empty directory that a program sees where another file system is mounted. */
@@ -55,8 +66,12 @@ const State = {
 } as const
 /** Whose turn it is at the position: a flag, and above it the thread, by its turn plus one. */
 const Turn = { FREE: 0, WAITED_FOR: 1, THREAD_SHIFT: 1 } as const
-/** How the folder is mounted, behind the rows, and how many rows have a number for locks. */
-const Mount = { NUMBER: 0, FLAGS: 1, UID: 2, GID: 3, LOCKED: 4, WORDS: 6 } as const
+/** How the folder is mounted, behind the rows. */
+const Mount = { NUMBER: 0, FLAGS: 1, UID: 2, GID: 3, WORDS: 4 } as const
+/** The numbers of files, behind the turns: who has the turn there, whether the lists are whole, and the first number that is free. */
+const Numbering = { TURN: 0, LISTS: 1, FREE: 2, WORDS: 4 } as const
+/** What the lists of numbers are. In a new table there are none yet. */
+const Lists = { IN_PARTS: 0, WHOLE: 1 } as const
 const Flag = { READ_ONLY: 1, NOEXEC: 2, CROSS_MOUNTS: 4 } as const
 
 /** The row of the folder itself. */
@@ -67,17 +82,28 @@ const ROW_BITS = 13
 const ROW_MASK = (1 << ROW_BITS) - 1
 const NONE = -1
 const NO_THREAD = 0
-const NO_LOCK = 0
-const NONE_LOCKED = 0
+/** What `numberOf` answers when the file has none. */
+export const NO_NUMBER = 0
 const NOTHING: readonly number[] = []
-/** So locks never take a file of the folder for one of the store, whose numbers are far below, or of `/proc`, whose are above. */
-const FIRST_LOCK = 2 ** 29
 const HALF = 32n
+/**
+ * There are more numbers than rows, so whoever has a row always gets one. Those that no row has any more are only looked for when all have
+ * been used, and then there are thousands.
+ */
+export const NUMBERS = 2 ** 13
+const LIST_BITS = 12
+/** Odd numbers whose bits are well mixed, for the list in which a file is. */
+const MIX = [0x9e3779b1, 0x85ebca6b, 0xc2b2ae35] as const
+const WORD_BITS = 32
 const MOUNT = ROWS * Row.WORDS
 /** Behind that, the words of each thread's `Turn`. When the kernel has as many as it can, as many again can still be on their way out. */
 export const TURNS = 2 * MAX_WORKERS
 const FIRST_TURN = MOUNT + Mount.WORDS
-export const TABLE_BYTES = (FIRST_TURN + TURNS * TURN_WORDS) * Int32Array.BYTES_PER_ELEMENT
+const NUMBERING = FIRST_TURN + TURNS * TURN_WORDS
+const LISTS = NUMBERING + Numbering.WORDS
+/** Numbers begin at 1. */
+const KNOWN = LISTS + 2 ** LIST_BITS - Known.WORDS
+export const TABLE_BYTES = (KNOWN + (NUMBERS + 1) * Known.WORDS) * Int32Array.BYTES_PER_ELEMENT
 
 export interface MountedAs {
   /** The number of the computer's mount that the folder is in. */
@@ -94,6 +120,20 @@ export interface Opened extends Entry {
   readonly isAppending?: boolean
 }
 const at = (row: number, word: number): number => row * Row.WORDS + word
+const known = (number: number, word: number): number => KNOWN + number * Known.WORDS + word
+/**
+ * What says that the thread with this turn has the file of this ticket for itself. It is the ticket, with the turn plus one in the place of
+ * the row. So a thread that is late, and says so when the row has another file already, says nothing about that one.
+ */
+const noteOf = (ticket: number, turn: number): number => (ticket & ~ROW_MASK) | (turn + 1)
+/** Whether programs have the file of this ticket in a row with this state. */
+const isKeptIn = (state: number, ticket: number): boolean =>
+  state >>> State.USE_SHIFT === ticket >>> ROW_BITS && (state & State.KEPT) !== 0
+/** The list in which a file is, by what the computer knows it by. */
+function listOf(file: ArrayLike<number>): number {
+  const mixed = MIX.reduce((sum, odd, word) => Math.imul(sum ^ file[word]!, odd), 0)
+  return LISTS + (mixed >>> (WORD_BITS - LIST_BITS))
+}
 
 export class Table {
   private readonly words: Int32Array
@@ -116,7 +156,7 @@ export class Table {
     for (let i = 0; i < rows; i++) {
       const row = 1 + ((this.hint - 1 + i) % rows)
       if (!this.takeRow(row)) continue
-      this.words[at(row, Row.THREAD)] = turn + 1
+      this.words[at(row, Row.THREAD)] = noteOf(this.ticketOf(row), turn)
       this.hint = row + 1
       return row
     }
@@ -135,7 +175,8 @@ export class Table {
   }
   /** The kernel has it, and says when it is closed. That can be so already, and then the row is the thread's that closes it. */
   give(row: number, turn: number): void {
-    Atomics.compareExchange(this.words, at(row, Row.THREAD), turn + 1, NO_THREAD)
+    const note = noteOf(this.ticketOf(row), turn)
+    Atomics.compareExchange(this.words, at(row, Row.THREAD), note, NO_THREAD)
   }
   /** What the kernel notes for the file. It is for nothing else, also when the row is another file's later. */
   ticketOf(row: number): number {
@@ -163,22 +204,24 @@ export class Table {
     return isKept && (before & State.USERS) === 0 ? this.free(row) : NOTHING
   }
   /**
-   * The same for a thread that can't close a descriptor at once. It is counted in until it has done that, and when it ends before,
-   * whoever ends it does. Answers the row, or -1 when somebody else has been told before.
+   * Notes that the thread with this turn is going to call `drop`, because it can't close a descriptor at once. When it ends before that,
+   * whoever ends it does so. Nothing else changes here: after a second step the thread could be ended between the two. False when
+   * programs don't have the file any more.
    */
-  dropFor(ticket: number, turn: number): number {
-    const row = ticket & ROW_MASK
-    if (!this.change(ticket, (state) => (state + State.USER) & ~State.KEPT)) return NONE
-    this.words[at(row, Row.THREAD)] = turn + 1
-    return row
+  dropLater(ticket: number, turn: number): boolean {
+    if (ticket === NONE) return false
+    const { words } = this
+    const thread = at(ticket & ROW_MASK, Row.THREAD)
+    const note = noteOf(ticket, turn)
+    for (;;) {
+      const before = Atomics.load(words, thread)
+      if (!this.isKept(ticket)) return false
+      if (Atomics.compareExchange(words, thread, before, note) === before) return true
+    }
   }
-  /**
-   * Counts out whoever has the row from `dropFor`. Others can still be in a call with it, for longer than this thread lives. So the row
-   * is not this thread's any more before that.
-   */
-  leaveDropped(row: number): readonly number[] {
-    this.words[at(row, Row.THREAD)] = NO_THREAD
-    return this.leave(row)
+  /** Nobody gets into the folder any more. The caller is counted in, so he is the one who closes it. */
+  shut(): void {
+    this.change(this.ticketOf(TOP), (state) => (state + State.USER) & ~State.KEPT)
   }
   /**
    * Changes the state of a row that programs still have, if it is the same use of the row. Nobody has one without a ticket: another
@@ -187,14 +230,15 @@ export class Table {
   private change(ticket: number, to: (state: number) => number): boolean {
     if (ticket === NONE) return false
     const { words } = this
-    const row = ticket & ROW_MASK
-    const state = at(row, Row.STATE)
+    const state = at(ticket & ROW_MASK, Row.STATE)
     for (;;) {
       const now = Atomics.load(words, state)
-      const isSame = now >>> State.USE_SHIFT === ticket >>> ROW_BITS
-      if (!isSame || (now & State.KEPT) === 0) return false
+      if (!isKeptIn(now, ticket)) return false
       if (Atomics.compareExchange(words, state, now, to(now)) === now) return true
     }
+  }
+  private isKept(ticket: number): boolean {
+    return isKeptIn(Atomics.load(this.words, at(ticket & ROW_MASK, Row.STATE)), ticket)
   }
   /** Nobody else can get in any more. */
   private free(row: number): readonly number[] {
@@ -202,8 +246,8 @@ export class Table {
     const files = this.filesOf(row)
     const use = (Atomics.load(words, at(row, Row.STATE)) >>> State.USE_SHIFT) + 1
     words[at(row, Row.THREAD)] = NO_THREAD
-    if (Atomics.exchange(words, at(row, Row.LOCK), NO_LOCK) !== NO_LOCK)
-      Atomics.sub(words, MOUNT + Mount.LOCKED, 1)
+    // The kernel has let go of the file before, and of its locks. So the number can be another file's from now on.
+    Atomics.store(words, at(row, Row.NUMBER), NO_NUMBER)
     Atomics.store(words, at(row, Row.STATE), use << State.USE_SHIFT)
     return files
   }
@@ -218,25 +262,26 @@ export class Table {
   leftBy(turn: number, counted: readonly number[]): readonly number[] {
     const { words } = this
     const taken = this.taken()
-    for (const row of taken) this.giveTurnOf(row, turn)
+    for (const row of taken) this.giveTurnOf(at(row, Row.TURN), turn)
+    this.giveTurnOf(NUMBERING + Numbering.TURN, turn)
     const files = counted.flatMap((row) => this.leave(row))
-    const own = taken.filter((row) => words[at(row, Row.THREAD)] === turn + 1)
-    return files.concat(
-      own.flatMap((row) =>
-        this.isKept(row) ? this.drop(this.ticketOf(row)) : this.leaveDropped(row),
-      ),
-    )
-  }
-  private isKept(row: number): boolean {
-    return (Atomics.load(this.words, at(row, Row.STATE)) & State.KEPT) !== 0
+    // The row can be given back at any moment, and then another thread has it for another file.
+    const own = taken
+      .map((row) => this.ticketOf(row))
+      .filter((ticket) => {
+        const note = Atomics.load(words, at(ticket & ROW_MASK, Row.THREAD))
+        return note === noteOf(ticket, turn)
+      })
+    return files.concat(own.flatMap((ticket) => this.drop(ticket)))
   }
   /**
-   * All descriptors that are still open. Only for when no thread runs any more. One that was stopped by force can be in a call of the
-   * computer that never ends, and whoever closed its file would wait for that too.
+   * The runtime is over, and nobody has any file from now on. Answers the descriptors to close. But a thread can still be in a call that
+   * the computer doesn't end. A file that it uses there is closed by whoever counts it out, and one that it was about to close is closed
+   * here, so it finds nothing to close any more. Only the page may close the folder itself, so that stays open when a thread is in it.
    */
   left(): readonly number[] {
-    const rows = this.taken().filter((row) => this.users(row) === 0)
-    return rows.flatMap((row) => this.filesOf(row))
+    const rows = this.taken().filter((row) => row !== TOP || this.users(TOP) === 0)
+    return rows.flatMap((row) => this.drop(this.ticketOf(row)))
   }
   /** Whether anything has a row beside the folder itself. */
   get hasFiles(): boolean {
@@ -260,14 +305,11 @@ export class Table {
 
   // What is in a row. For those who are counted in.
 
-  set(row: number, { file, seen, isShut, isAppending }: Opened): void {
+  set(row: number, { file, isShut, isAppending }: Opened): void {
     const { words } = this
     words[at(row, Row.FLAGS)] = (isShut ? Is.SHUT : 0) | (isAppending ? Is.APPENDING : 0)
     words[at(row, Row.TURN)] = Turn.FREE
     words[at(row, Row.MARK)] = 0
-    words[at(row, Row.DEVICE)] = Number(BigInt.asIntN(32, seen.dev))
-    words[at(row, Row.INODE)] = Number(BigInt.asIntN(32, seen.ino))
-    words[at(row, Row.INODE) + 1] = Number(BigInt.asIntN(32, seen.ino >> HALF))
     this.numbers[at(row, Row.POSITION) >> 1] = 0
     // From now on others may use it.
     Atomics.store(words, at(row, Row.FILE), file)
@@ -296,40 +338,64 @@ export class Table {
     return (this.words[at(row, Row.FLAGS)]! & Is.SHUT) !== 0
   }
   /**
-   * The number by which locks know a file, whatever rows it has. 0 as long as nobody has opened it, and when it is closed: the kernel
-   * asks again when a thread has ended in the middle of that, and by then the row can be another file's. The kernel's lock is held.
+   * Gives the file in this row its number, before anybody can use the row. That is the one that its other rows have, if there are any. The
+   * thread with this turn has the row.
    */
-  lockOf(ticket: number): number {
-    const { words } = this
-    const row = ticket & ROW_MASK
-    if (this.ticketOf(row) !== ticket) return NO_LOCK
-    const own = Atomics.load(words, at(row, Row.LOCK))
-    // What the row says of its file is still that of the last one.
-    if (own !== NO_LOCK || this.fileOf(row) === NONE) return own
-    if (Atomics.load(words, MOUNT + Mount.LOCKED) === NONE_LOCKED)
-      return this.noteLock(row, FIRST_LOCK)
-    const used = new Set<number>()
-    for (let other = TOP + 1; other < ROWS; other++) {
-      const lock = Atomics.load(words, at(other, Row.LOCK))
-      if (lock === NO_LOCK) continue
-      used.add(lock)
-      // Its number is read again after that. A row that was freed in this moment has none any more, and may be another file's.
-      if (this.isSameFile(row, other) && Atomics.load(words, at(other, Row.LOCK)) === lock)
-        return this.noteLock(row, lock)
+  giveNumber(row: number, { dev, ino }: Pick<Seen, "dev" | "ino">, thread: number): void {
+    const file = [dev, ino, ino >> HALF].map((part) => Number(BigInt.asIntN(WORD_BITS, part)))
+    this.takeTurn(NUMBERING + Numbering.TURN, thread)
+    try {
+      Atomics.store(this.words, at(row, Row.NUMBER), this.findNumber(file) || this.newNumber(file))
+    } finally {
+      this.giveTurn(NUMBERING + Numbering.TURN)
     }
-    let lock = FIRST_LOCK
-    while (used.has(lock)) lock++
-    return this.noteLock(row, lock)
   }
-  private noteLock(row: number, lock: number): number {
-    Atomics.add(this.words, MOUNT + Mount.LOCKED, 1)
-    Atomics.store(this.words, at(row, Row.LOCK), lock)
-    return lock
+  numberOf(row: number): number {
+    return Atomics.load(this.words, at(row, Row.NUMBER))
   }
-  private isSameFile(one: number, other: number): boolean {
+
+  // Whoever is in these has the turn at the numbers. A thread that is stopped by force in the middle leaves lists that are whole, or that
+  // say of themselves that they are not.
+
+  private findNumber(file: readonly number[]): number {
     const { words } = this
-    const numbers = [Row.DEVICE, Row.INODE, Row.INODE + 1]
-    return numbers.every((word) => words[at(one, word)] === words[at(other, word)])
+    if (words[NUMBERING + Numbering.LISTS] !== Lists.WHOLE) this.sortNumbers()
+    let number = words[listOf(file)]!
+    while (number !== NO_NUMBER && !this.isFile(number, file))
+      number = words[known(number, Known.NEXT)]!
+    return number
+  }
+  private isFile(number: number, file: readonly number[]): boolean {
+    return file.every((part, word) => this.words[known(number, Known.DEVICE) + word] === part)
+  }
+  private newNumber(file: readonly number[]): number {
+    const { words } = this
+    const free = NUMBERING + Numbering.FREE
+    if (words[free] === NO_NUMBER) this.sortNumbers()
+    const number = words[free]!
+    if (number === NO_NUMBER) throw new Error("more files are open in the folder than it has rows")
+    words[free] = words[known(number, Known.NEXT)]!
+    words.set(file, known(number, Known.DEVICE))
+    this.putFirst(listOf(file), number)
+    return number
+  }
+  /** Finds out which numbers no row has any more, and makes all lists anew. A row that is given back meanwhile counts as one. */
+  private sortNumbers(): void {
+    const { words } = this
+    Atomics.store(words, NUMBERING + Numbering.LISTS, Lists.IN_PARTS)
+    words.fill(NO_NUMBER, LISTS, LISTS + 2 ** LIST_BITS)
+    words[NUMBERING + Numbering.FREE] = NO_NUMBER
+    const used = new Set(Array.from({ length: ROWS }, (_, row) => this.numberOf(row)))
+    for (let number = NUMBERS; number > NO_NUMBER; number--) {
+      const file = words.subarray(known(number, Known.DEVICE), known(number, Known.WORDS))
+      this.putFirst(used.has(number) ? listOf(file) : NUMBERING + Numbering.FREE, number)
+    }
+    Atomics.store(words, NUMBERING + Numbering.LISTS, Lists.WHOLE)
+  }
+  private putFirst(list: number, number: number): void {
+    const { words } = this
+    words[known(number, Known.NEXT)] = words[list]!
+    Atomics.store(words, list, number)
   }
   /**
    * Does something with the position, and nobody else does meanwhile: processes that share an open file read one after the other,
@@ -337,18 +403,19 @@ export class Table {
    */
   move(row: number, thread: number, work: (position: number) => number): number {
     const { numbers } = this
-    this.takeTurn(row, thread)
+    const turn = at(row, Row.TURN)
+    this.takeTurn(turn, thread)
     try {
       const position = work(numbers[at(row, Row.POSITION) >> 1]!)
       if (position >= 0) numbers[at(row, Row.POSITION) >> 1] = position
       return position
     } finally {
-      this.giveTurn(row)
+      this.giveTurn(turn)
     }
   }
-  private takeTurn(row: number, thread: number): void {
+  /** Waits for the turn whose word this is. */
+  protected takeTurn(turn: number, thread: number): void {
     const { words } = this
-    const turn = at(row, Row.TURN)
     const own = (thread + 1) << Turn.THREAD_SHIFT
     for (;;) {
       const was = Atomics.compareExchange(words, turn, Turn.FREE, own)
@@ -359,16 +426,15 @@ export class Table {
     }
   }
   /** All who wait are told. If it were one, he could be ended before he takes it, and the others would wait for ever. */
-  private giveTurn(row: number): void {
+  protected giveTurn(turn: number): void {
     const { words } = this
-    const turn = at(row, Row.TURN)
     const was = Atomics.exchange(words, turn, Turn.FREE)
     if ((was & Turn.WAITED_FOR) !== 0) Atomics.notify(words, turn)
   }
   /** In place of a thread that has ended while it had it. */
-  private giveTurnOf(row: number, thread: number): void {
-    const was = Atomics.load(this.words, at(row, Row.TURN))
-    if (was >> Turn.THREAD_SHIFT === thread + 1) this.giveTurn(row)
+  private giveTurnOf(turn: number, thread: number): void {
+    const was = Atomics.load(this.words, turn)
+    if (was >> Turn.THREAD_SHIFT === thread + 1) this.giveTurn(turn)
   }
 
   // The mount

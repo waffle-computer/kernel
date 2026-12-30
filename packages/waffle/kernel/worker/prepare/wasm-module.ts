@@ -134,6 +134,7 @@ export interface Imported {
   readonly end: number
   readonly flags: number
   readonly initial: number
+  readonly most: number | undefined
 }
 export function importedMemory(module: Module): Imported | undefined {
   const part = module.part(Section.IMPORT)
@@ -148,8 +149,8 @@ export function importedMemory(module: Module): Imported | undefined {
       skipImport(cursor, kind)
       continue
     }
-    const { flags, initial } = limits(cursor)
-    return { at, end: cursor.at, flags, initial }
+    const { flags, initial, most } = limits(cursor)
+    return { at, end: cursor.at, flags, initial, most }
   }
   return undefined
 }

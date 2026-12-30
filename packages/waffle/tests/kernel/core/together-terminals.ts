@@ -1,6 +1,7 @@
 /** Random programs that work with terminals, for `together.ts`. */
-import { Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { Kind } from "../../../kernel/core-ts/terminals/kernel/kinds.ts"
+import { TERMINALS as recorded } from "./answers/together.ts"
+import { Signal, F, MAX_TERMINALS, P, T } from "../../../kernel/tables/layout.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
 import {
   Cc,
   CC_BYTE,
@@ -10,9 +11,9 @@ import {
   Lflag,
   Oflag,
   TermiosWord,
-} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { Disposition, F, MAX_TERMINALS, P, ProcState, T } from "../core.ts"
+} from "../../../kernel/tables/termios.ts"
+import { Master, Y } from "../../../kernel/tables/terminal.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
 import { isOpen, makeForPage, pageSide, terminalWord } from "./page-terminals.ts"
 import {
   BUFFER,
@@ -227,7 +228,7 @@ const stepOf: Choose = (dice, side, slot, index) => {
     run: (at) => {
       const { buffer } = at.runners.get(slot)!.place.memory!
       put(new Uint8Array(buffer), new DataView(buffer))
-      return at.call(slot, name, args)
+      return at.call(slot, name, args, said)
     },
   })
   const openMaster = (): Step => {
@@ -337,30 +338,8 @@ const stepOf: Choose = (dice, side, slot, index) => {
     }
   }
 }
-const ENDED: ReadonlySet<number> = new Set([ProcState.Zombie, ProcState.Free])
-/**
- * The end of a session's leader sends SIGHUP to the group in the foreground. Of somebody there who is stopped, that is the end in
- * TypeScript. In Rust and on Linux it waits until they go on, for which `terminal-waits.ts` has a case.
- */
-function watchLeaders(side: Side): () => boolean {
-  const { kernel } = side.workers[0]!
-  const homes = Array.from(side.runners.keys()).filter((slot) => kernel.homeOf(slot) === slot)
-  const isHeld = (slot: number): boolean =>
-    kernel.isStopped(slot) &&
-    ((kernel.proc(slot, P.Caught) | kernel.proc(slot, P.Ignored)) & (1 << Signal.HUP)) === 0
-  const held = new Set(homes.filter(isHeld).map((slot) => kernel.proc(slot, P.Group)))
-  const leaders = homes.filter((slot) => {
-    const terminal = kernel.proc(slot, P.Terminal) - 1
-    const leads = kernel.proc(slot, P.Session) === kernel.proc(slot, P.Pid)
-    return leads && terminal >= 0 && held.has(terminalWord(kernel, terminal, T.Foreground))
-  })
-  const pids = leaders.map((slot) => kernel.proc(slot, P.Pid))
-  const hasEnded = (slot: number, i: number): boolean =>
-    kernel.proc(slot, P.Pid) !== pids[i] || ENDED.has(kernel.proc(slot, P.State))
-  return () => leaders.some(hasEnded)
-}
 export const TERMINALS: Subject = {
+  recorded,
   habitsOf: (seed) => ({ ...PROCESSES_AND_PIPES.habitsOf(seed), watches: false, talks: false }),
   choose: stepOf,
-  watch: watchLeaders,
 }

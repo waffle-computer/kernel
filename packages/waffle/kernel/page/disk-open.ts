@@ -15,7 +15,7 @@ import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
 import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
-import { FileState } from "../core.ts"
+import { FileState } from "../tables/store.ts"
 import { Busy, type Patience, type TellStage } from "./disk-messages.ts"
 import {
   DENIED,
@@ -113,6 +113,7 @@ export async function takeAgain(
 
 interface Entry {
   createSyncAccessHandle(): Promise<DiskFile>
+  getFile(): Promise<{ readonly size: number }>
 }
 /**
  * The site's storage for a volume whose last owner may be ending just now. A browser frees that one's file a moment after its
@@ -129,6 +130,7 @@ export class HandoffStorage implements SiteStorage {
     private readonly limitMs: number,
     private readonly tellStage: TellStage,
     private readonly sign?: SiteSign,
+    private readonly onRetry?: () => void,
   ) {
     this.refused = new Promise((_, reject) => (this.refuse = reject))
     this.refused.catch(() => {})
@@ -160,6 +162,7 @@ export class HandoffStorage implements SiteStorage {
         if (performance.now() >= end)
           return this.giveUp(isNew ? restartNeeded(error, file) : stillHeld(error, file))
         if (!isNew) this.tellOnce(error, file)
+        this.onRetry?.()
       }
       await new Promise((resolve) => setTimeout(resolve, HANDOFF_LOOK_MS))
       await stopIfCleared(this.sign)
@@ -204,7 +207,10 @@ class HandoffDirectory implements Directory {
     if (!("createSyncAccessHandle" in entry))
       throw new DiskRefusal(notAllowed("it has no createSyncAccessHandle"))
     const isNew = !this.old.has(name)
-    return { createSyncAccessHandle: () => this.storage.open(entry, name, isNew) }
+    return {
+      createSyncAccessHandle: () => this.storage.open(entry, name, isNew),
+      getFile: () => entry.getFile(),
+    }
   }
   removeEntry(name: string): Promise<void> {
     return this.directory.removeEntry(name)
@@ -217,9 +223,13 @@ export interface OwnVolume<File = VolumeFile> {
 }
 const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStorage
 
+interface OpenPatience extends Patience {
+  /** A refused handle is an answer. The page may be waiting for proof that the Worker is still working. */
+  readonly onRetry?: () => void
+}
 type OpenVolume<File> = (
   name: string,
-  patience: Patience,
+  patience: OpenPatience,
   tellStage: TellStage,
   lock?: VolumeLock,
   site?: SiteStorage,
@@ -259,7 +269,7 @@ async function openWith<File>(
   open: OpenFile<File>,
   look: Partial<FirstLook>,
   name: string,
-  patience: Patience,
+  patience: OpenPatience,
   tellStage: TellStage,
   lock = lockOf(name),
   site = siteStorage(),
@@ -275,7 +285,13 @@ async function openWith<File>(
   const sign = await look.sign
   // The one before may still have the file open. A wait that nobody is told of, as in an erasure, is over in a moment.
   if (hasWaited) await stopIfCleared(sign)
-  const storage = new HandoffStorage(site, patience.handoffTimeoutMs, tellStage, sign)
+  const storage = new HandoffStorage(
+    site,
+    patience.handoffTimeoutMs,
+    tellStage,
+    sign,
+    patience.onRetry,
+  )
   const opening = open(name, storage.within(before), storage, sign)
   const file = await Promise.race([opening, storage.refused]).catch((error: unknown) => {
     throw explained(error, name)

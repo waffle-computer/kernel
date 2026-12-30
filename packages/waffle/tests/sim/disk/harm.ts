@@ -6,8 +6,8 @@ import { wrongInRescue } from "./rescued.ts"
 import { type World } from "../engine.ts"
 import type { VolumeProgram } from "./tab.ts"
 import type { FoundEntry, MountOptions, Piece } from "./volume-program.ts"
+import { BLOCK } from "./whole-roots.ts"
 
-const BLOCK = 4096
 /** The two root records. The volume has to be whole with either of them. */
 const ROOT_BLOCKS = 2
 
@@ -23,6 +23,8 @@ const Harm = {
 type Harm = (typeof Harm)[keyof typeof Harm]
 /** Most bits of a block say something else than its neighbours, so one is not enough. */
 const FLIPS = 8
+/** The stream that says which byte has it. */
+export const HARMED_BYTE = "harmed byte"
 const HARMS: readonly Harm[] = Array.from({ length: FLIPS }, (): Harm => Harm.FLIPPED).concat(
   Harm.EMPTY,
   Harm.STRANGER,
@@ -122,7 +124,7 @@ function harmed(
   if (harm === Harm.STRANGER) return stranger()
   // Behind what was written there, nobody looks.
   const length = bytes.findLastIndex((byte) => byte !== 0) + 1
-  bytes[world.pick("harmed byte", length)]! ^= 1
+  bytes[world.pick(HARMED_BYTE, length)]! ^= 1
   return bytes
 }
 

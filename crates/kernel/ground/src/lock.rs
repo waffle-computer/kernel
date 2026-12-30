@@ -2,14 +2,15 @@
 //!
 //! [`with`] takes it for the time of a closure, [`crate::edit::edit`] for one that changes files, and [`crate::change::commit`]
 //! for a change that is made as a whole. Nobody else gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
+use crate::abi::layout::FileKind;
 use crate::abi::stored::{Bits, Stored};
-use crate::abi::{Refusal, Stop};
+use crate::abi::{Numbered, Refusal, Stop};
 use crate::edit::tell_disk;
 use crate::host;
-use crate::ids::{InotifyId, Owner, Slot, WorkerId};
+use crate::ids::{FileId, InotifyId, Owner, Slot, TerminalId, WorkerId};
 use crate::layout::store;
 use crate::rows::Cut;
-use crate::tables::files::mask_words;
+use crate::tables::files::{InFolder, mask_words};
 use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::sockets::Network;
@@ -119,10 +120,22 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     tell_disk();
     held.savepoint();
     count_recovered(held.changes(), settled);
+    note_terminals(held.changes());
     held.finish();
     Some(settled)
 }
 
+/// A change was cut off, and only the lock's holder makes one. It may have taken the notes about terminals and served none, or
+/// have changed a terminal and told nobody: output is shown only after the change that counts. Which terminal that was is not
+/// known, so whoever gives this lock back looks after all of them.
+#[inline(never)]
+fn note_terminals(locked: Locked) {
+    for terminal in TerminalId::first(TerminalId::MOST) {
+        if terminal.row().is_used().get() {
+            terminal.note(locked);
+        }
+    }
+}
 /// For whoever wants to know how often this was needed.
 #[inline(always)]
 fn count_recovered(me: Locked, settled: i32) {
@@ -145,12 +158,11 @@ pub fn abandon(_: &mut Outside, worker: Owner) {
         // It may have been a call in TypeScript, which says that it is at work.
         head().at_work().put(0);
         settle();
+        // `unlock` gives it back.
+        note_terminals(ManuallyDrop::new(Held { worker }).changes());
         // The change may have been over, and only the disk not told yet.
         tell_disk();
         unlock();
-    } else {
-        // The page doesn't wait for the lock, but breaks off its call. Whoever never had the lock has had no turn.
-        worker.area().has_waited().put(false);
     }
     wake_marked(worker);
 }
@@ -479,11 +491,40 @@ fn wake_all(worker: Owner) {
     if !area.wakes_beside().is(0) {
         wake_beside(worker);
     }
-    if area.has_waited().get() {
-        count_turn();
-        area.has_waited().put(false);
+    if !area.closed().is(None) {
+        tell_closed(worker);
     }
     area.has_wakes().put(false);
+}
+/// Nobody has this file in a folder of the computer any more, but the host has a descriptor of it. It hears so once the lock is given
+/// back, because it may take long to close a file. Until then the row is not free.
+///
+/// Every way in which a file is closed comes here, and none has to think of the host. If this Worker ends before it has told, whoever
+/// buries it takes its files over with this.
+#[inline(never)]
+pub fn tell_later(me: Locked, file: FileId) {
+    let row = file.row();
+    let area = me.worker().area();
+    me.set(row.next_closed(), area.closed().get());
+    me.set(row.in_folder(), InFolder::told_by(me.worker()));
+    me.set(area.closed(), Some(file));
+    area.has_wakes().put(true);
+}
+/// Each row is free after the host has heard of it, and somebody else may have it at once. When JavaScript is cut short here, as by a
+/// full stack, that file is still the first of them, and the host hears of it once more.
+#[inline(never)]
+fn tell_closed(worker: Owner) {
+    let area = worker.area();
+    let first = area.closed();
+    while let Some(file) = first.get() {
+        let row = file.row();
+        if let Some(errno) = host::closed(row.ticket().get()) {
+            area.close_errno().put(errno.number());
+        }
+        first.put(row.next_closed().get());
+        // Nobody else writes this row, with or without the lock, until this word says that it is free.
+        row.kind().store(FileKind::Free);
+    }
 }
 #[inline(never)]
 fn wake_beside(worker: Owner) {
@@ -594,7 +635,7 @@ fn owner_word(worker: Owner, life: i32) -> i32 {
 #[inline(always)]
 fn take(worker: Owner) -> bool {
     let mine = owner_word(worker, life(worker));
-    if !head().lock().exchange(0, mine) && !spin(worker, mine) {
+    if !head().lock().exchange(0, mine) && !spin(mine) {
         return false;
     }
     may_keep(worker, mine)
@@ -610,24 +651,22 @@ fn may_keep(worker: Owner, mine: i32) -> bool {
     true
 }
 #[inline(never)]
-fn spin(worker: Owner, mine: i32) -> bool {
+fn spin(mine: i32) -> bool {
     let lock = head().lock();
     if is_owned_as(mine) {
         return false;
     }
-    if (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine)) {
-        return true;
-    }
-    // JavaScript waits now, and then the call is made again. Whoever gives the lock back looks at the second mark.
-    let area = worker.area();
-    area.has_waited().put(true);
-    area.has_wakes().put(true);
-    false
+    (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine))
 }
-/// Somebody who had to wait for the lock has had it. A Worker that takes it again and again steps aside until then.
+/// After retiring a Worker under the lock, the page can release a lock it won just before
+/// checking retirement. It cannot have started a change. A waiter may have taken over since.
 #[inline(always)]
-fn count_turn() {
-    head().turns().wake_by(store::ONE_TURN);
+pub fn release_retired(worker: WorkerId) {
+    let owner = Owner::from(worker);
+    let retired = life(owner);
+    if retired & store::IS_RETIRED != 0 {
+        release_for(owner_word(owner, retired));
+    }
 }
 /// This Worker was told to stop. Somebody may have taken the lock from it already, and then it is theirs.
 #[cold]

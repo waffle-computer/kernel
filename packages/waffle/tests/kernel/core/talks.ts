@@ -2,6 +2,8 @@
  * How sockets wait, and what ends that: another side, a time limit, a handler, or an answer from another computer.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/talks.ts [CASE...]`.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import {
@@ -12,23 +14,19 @@ import {
   TIMEVAL_BYTES,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { Clock, FT_SOCKET } from "../../../kernel/abi/wire.ts"
-import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
-import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import {
-  Domain,
-  NetErrno,
-  Shut,
-  SocketType,
-} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, F, P, Signal, Task } from "../core.ts"
+import { Clock, ENOTSUP, ENXIO, FT_SOCKET, FT_SYMLINK, Open } from "../../../kernel/abi/wire.ts"
+import { FileSystem } from "../../../kernel/abi/file-calls.ts"
+import { Socket } from "../../../kernel/tables/rows.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Errno, F, P, Signal } from "../../../kernel/tables/layout.ts"
 import { answering, AT_CWD, newWorker, OTHER, USERS } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Case, isInRust as isFileCallInRust, runCases } from "./findings.ts"
 import { reachesOthersBy, settle, socketWord } from "./gateways.ts"
-import { fstat, modeOf, ownerOf } from "./programs.ts"
+import { FOLDER, mountOutside } from "./outside.ts"
+import { fstat, modeOf, ownerOf, symlink } from "./programs.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { type Asked, forErrors, inTime, toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, OUT } from "./program.ts"
@@ -83,10 +81,13 @@ function beforeStep({ world }: Hand, step: number, act: () => void): void {
 function fullListener(talker: Talker, address = inet(PORT)): number {
   const listener = talker.listener(address)
   const quick = SocketType.STREAM | TypeFlag.NONBLOCK
-  const connects = (): number | undefined =>
-    talker.connect(talker.socket(address[0], quick), address)
-  while (connects() === 0);
-  return listener
+  // The first call without room can have a pending TCP connection. Withdraw that probe.
+  for (;;) {
+    const fd = talker.socket(address[0], quick)
+    if (talker.connect(fd, address) === 0) continue
+    talker.f.equal("close the probe", talker.program.close(fd), 0)
+    return listener
+  }
 }
 
 const cases: Readonly<Record<string, Case>> = {
@@ -119,10 +120,10 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const { pid, slot } = child.program.by!
     const IMAGE = 7
-    kernel.setProc(slot, P.Executed, IMAGE)
+    setProcessWord(kernel, slot, P.Executed, IMAGE)
     // One of its threads connects. Which program it is stands in the row of the process.
     const other = thread(child.h, child.program.by!, true)
-    const client = new Talker(f, child.h, new Task(other, pid, slot, kernel.proc(other, P.Thread)))
+    const client = new Talker(f, child.h, makeTask(other, pid, slot, kernel.proc(other, P.Thread)))
     const fd = client.socket(Domain.UNIX)
     f.equal("connect", client.connect(fd, unix("\0there")), 0)
     f.equal("accept", server.accept(listener), 0)
@@ -165,8 +166,8 @@ const cases: Readonly<Record<string, Case>> = {
       [client, client.program.by!, 1001, 200],
     ] as const
     for (const [, { home }, uid, gid] of users) {
-      kernel.setProc(home, P.Uid, uid)
-      kernel.setProc(home, P.Gid, gid)
+      setProcessWord(kernel, home, P.Uid, uid)
+      setProcessWord(kernel, home, P.Gid, gid)
     }
     const accepts = (): number => {
       f.equal("connect", client.connect(client.socket(), inet(PORT)), 0)
@@ -204,12 +205,36 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "accept4", "setsockopt")
   },
+  "O_PATH names a socket and a final link without opening either"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { program } = talker
+    const socket = "/open/socket"
+    const link = "/open/alias"
+    talker.listener(unix(socket))
+    symlink(h, socket, link)
+    // TypeScript opens the socket as a regular file. Linux refuses it.
+    f.equal("ordinary open", program.open(socket), isInTypeScript ? 0 : ENXIO)
+    if (isInTypeScript) program.close(program.opened!)
+    for (const [path, type] of [
+      [socket, FT_SOCKET],
+      [link, FT_SYMLINK],
+    ] as const) {
+      f.equal(path, program.open(path, 0, 0, Open.PATH, 0), 0)
+      const fd = program.opened!
+      f.equal("stat", program.fstat(fd), 0)
+      f.equal("type", program.facts.type, type)
+      f.equal("close", program.close(fd), 0)
+    }
+    isFileCallInRust(f, h, "path_open_mode")
+    f.isWhole(h)
+  },
   "the name of a socket can be a file"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
     const { kernel, root } = h.world
     root.mount("/open/d")
-    kernel.setProc(h.task.slot, P.Umask, 0o027)
+    setProcessWord(kernel, h.task.slot, P.Umask, 0o027)
     for (const path of ["/open/name", "/open/d/name"]) {
       const listener = talker.listener(unix(`${path}\0and more`))
       const file = h.look(path)
@@ -262,6 +287,18 @@ const cases: Readonly<Record<string, Case>> = {
       talker.connect(client, unix("/open/name")),
       NetErrno.CONNREFUSED,
     )
+    f.isWhole(h)
+    isInRust(f, h, "bind", "connect")
+  },
+  "a folder of the computer has no sockets of programs, and nobody but the kernel has to know that"(
+    f,
+  ) {
+    const h = new Hand(false)
+    mountOutside(h.world)
+    const talker = new Talker(f, h)
+    const name = putAddress(talker.program.place.memory!, unix(`${FOLDER}/name`))
+    for (const call of ["bind", "connect"] as const)
+      f.equal(call, talker.net(call, talker.socket(Domain.UNIX), ...name), ENOTSUP)
     f.isWhole(h)
     isInRust(f, h, "bind", "connect")
   },
@@ -413,6 +450,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("connect that doesn't wait", client.connect(quick, FAR), NetErrno.INPROGRESS)
     f.equal("another one", client.connect(quick, FAR), NetErrno.ALREADY)
     f.equal("send before that", client.send(quick, ONE), Errno.AGAIN)
+    f.equal("a long one before that", client.send(quick, ONE, PIPE_BYTES), Errno.AGAIN)
     accepted(0)()
     f.equal("connect that finds it made", client.connect(quick, FAR), 0)
     f.equal("and the next", client.connect(quick, FAR), NetErrno.ISCONN)
@@ -878,8 +916,8 @@ const cases: Readonly<Record<string, Case>> = {
     says("to who has made it", OWNER)
     const { uid, gid } = USERS[STRANGER]!
     const { kernel } = h.world
-    kernel.setProc(h.task.slot, P.Uid, uid)
-    kernel.setProc(h.task.slot, P.Gid, gid)
+    setProcessWord(kernel, h.task.slot, P.Uid, uid)
+    setProcessWord(kernel, h.task.slot, P.Gid, gid)
     says("when they have become somebody else", OWNER)
     f.isWhole(h)
     isFileCallInRust(f, h, "fd_filestat_ext")
@@ -887,11 +925,11 @@ const cases: Readonly<Record<string, Case>> = {
   "the page has a socket at the port of the name server"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
-    h.world.kernel.setProc(h.task.slot, P.IsPage, 1)
+    setProcessWord(h.world.kernel, h.task.slot, P.IsPage, 1)
     const own = talker.socket(Domain.INET4, SocketType.STREAM)
     const address = putAddress(talker.program.place.memory!, inet(DNS_PORT))
     f.equal("bind of the page itself", talker.net("bind", own, ...address), 0)
-    h.world.kernel.setProc(h.task.slot, P.IsPage, 0)
+    setProcessWord(h.world.kernel, h.task.slot, P.IsPage, 0)
     f.isWhole(h)
     isInRust(f, h, "bind")
   },
@@ -900,7 +938,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const slot = thread.program.by!.slot
     reachesOthersBy(kernel, h.task.slot, page.socket())
-    kernel.setProc(slot, P.Gateway, 0)
+    setProcessWord(kernel, slot, P.Gateway, 0)
     const fd = thread.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
     f.equal("connect", thread.connect(fd, FAR), NetErrno.INPROGRESS)
     f.isWhole(h)
@@ -914,12 +952,12 @@ const cases: Readonly<Record<string, Case>> = {
     const client = anotherProcess(server)
     const { pid, slot } = client.program.by!
     const [OWN, OTHERS] = [2, 3] as const
-    kernel.setProc(h.task.slot, P.Executed, OWN)
-    kernel.setProc(slot, P.Executed, OTHERS)
+    setProcessWord(kernel, h.task.slot, P.Executed, OWN)
+    setProcessWord(kernel, slot, P.Executed, OTHERS)
     const fd = client.socket()
     f.equal("connect", client.connect(fd, inet(PORT)), 0)
     // It counts what the other side ran then, and not what it runs later.
-    kernel.setProc(slot, P.Executed, OTHERS + 1)
+    setProcessWord(kernel, slot, P.Executed, OTHERS + 1)
     f.equal("accept4", server.accept(listener), 0)
     const peerOf = (own: number): string =>
       [Socket.PeerPid, Socket.PeerImage]

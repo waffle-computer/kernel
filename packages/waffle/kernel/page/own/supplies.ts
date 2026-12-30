@@ -1,5 +1,5 @@
 /** Where the page finds files that come later. Each group that has such files names their sources here. */
-import { StoreErrno as Errno } from "../../core.ts"
+import { Errno } from "../../tables/files.ts"
 import { CannotBring, type Supplier } from "../../late/pending.ts"
 import { hexOf } from "../../late/source.ts"
 

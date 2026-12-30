@@ -7,6 +7,7 @@
 import {
   F,
   FILE_BASE,
+  G,
   I as Pipe,
   MAX_FILES,
   MAX_TERMINALS,
@@ -17,18 +18,16 @@ import {
   PROC_BASE,
   T,
   TERMINAL_BASE,
-} from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import {
-  InodeField,
-  LOCK_NUMBER,
-  UNDO_PAIRS,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+  PAGE_OWNER,
+  WORD_BYTES,
+} from "../../../kernel/tables/layout.ts"
+import * as rows from "../../../kernel/tables/rows.ts"
+import { InodeField, LOCK_NUMBER, UNDO_PAIRS, Head } from "../../../kernel/tables/store.ts"
 import { addressesOf, roomOf, type Tables } from "../../../kernel/core/tables.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { AREA, ROOM } from "../../../kernel/core/area.ts"
 import { GroupRow, GroupsHead } from "../../../kernel/core/memory-groups.ts"
-import { Head, type KernelLayout, PAGE_OWNER } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type InWorker, watch } from "./version.ts"
@@ -45,6 +44,8 @@ export interface Site {
   readonly within: readonly string[]
 }
 type Reasons = Readonly<Record<string, string>>
+const LIMIT_MEMORIES = "memories::limit_memories"
+const ATOMIC_STORE = "I32AtomicStore"
 /** Functions of the source that change something without the lock, each with its file. */
 const WITHOUT_LOCK: Reasons = {
   "masks::change_mask": "the mask of the calling thread, which only it changes",
@@ -57,7 +58,7 @@ const WITHOUT_LOCK: Reasons = {
   "asks::answer": "the page's answer to a question that is still the same",
   "needs::ask": "the same, and the word on which the disk Worker sleeps",
   "needs::outcome_of": "the question for the disk Worker, once it is answered",
-  "long_writes::move_to": "pages that no file has yet, and that only this Worker uses",
+  "long_writes::move_left": "pages that no file has yet, and that only this Worker uses",
   "memories::count_memory": "only the Worker itself counts what its programs have",
   "memories::count_memories": "the same",
   "memories::set_memory_pages":
@@ -83,6 +84,8 @@ const WITHOUT_LOCK: Reasons = {
   "lock::release_for": "the lock itself",
   "lock::take_over": "the lock itself",
   "lock::wake_all": "words that only wake others",
+  "lock::tell_closed":
+    "a closed row that only the Worker writes that tells the host of it, until it is free",
   "lock::wake_beside": "the same",
   "lock::wake_watchers": "the same",
   "lock::wake_everybody": "the same",
@@ -97,6 +100,7 @@ const WITHOUT_LOCK: Reasons = {
 }
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {
+  "lib::broken": "the first place where the tables are broken, which no undo may take back",
   "undo::undo": "puts back what the list says",
   "undo::settle": "the same for somebody who is gone",
   "undo::undo_with_readers": "the same",
@@ -134,6 +138,7 @@ const FILLS: Reasons = {
   "pages::take_page": "a hint for the disk Worker, on a page that no file names yet",
   "disk::cache::let_go": "the same hint",
   "disk::cache::pages_arrived": "the same",
+  "disk::aside::aside_arrived": "the same",
   "inodes::take": "a time that nobody may get again, even if the change is undone",
   "held_pages::add": "the row of a page that no file has",
   "held_pages::take_again": "which file had a page that no file has now",
@@ -337,10 +342,17 @@ export async function checkStores(core: string | undefined): Promise<void> {
     return (index, address) => {
       const site = sites[index]!
       reached.add(index)
-      if (!isStore(site) || isPrivate(address)) return
+      if (!isStore(site)) return
       const word = address >> 2
       const say = (what: string): void =>
         void strayStores.add(`${site.line} stores ${what}, in ${site.within.join(" < ")}`)
+      // The page publishes this word independently of any change in progress, even its own.
+      if (site.within.includes(LIMIT_MEMORIES)) {
+        if (site.op !== ATOMIC_STORE || address !== G.MemoryLimit * WORD_BYTES)
+          say("outside the atomic update of the page's memory limit")
+        return
+      }
+      if (isPrivate(address)) return
       if (!isMine()) {
         if (!isIn(WITHOUT_LOCK, site)) say("without the lock")
         return

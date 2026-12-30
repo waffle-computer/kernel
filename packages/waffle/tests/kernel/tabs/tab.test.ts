@@ -1,12 +1,8 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import {
-  DiskHold,
-  failForGood,
-  FileState,
-  Head,
-  isInDoubt,
-  StoreErrno,
-} from "../../../kernel/core.ts"
+import { DiskHold, FileState, Head } from "../../../kernel/tables/store.ts"
+import { failForGood } from "../../../kernel/core.ts"
+import { isInDoubt } from "../../../kernel/tables/disk.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { DiskNews } from "../../../kernel/tabs/news.ts"
 import { TabState } from "../../../kernel/tabs/tab.ts"
 import { PlayedBrowser, settle } from "./played-browser.ts"
@@ -17,6 +13,13 @@ afterEach(() => browser.close())
 
 const NOT_SAVED = "What this tab had not saved yet is lost"
 const FULL = "not saved, because the disk was full"
+
+test("the leading tab runs both its own commands and a follower's", async () => {
+  const leader = await browser.lead()
+  const follower = await browser.open()
+  expect(await leader.sh("one")).toEqual({ script: "one", started: 0 })
+  expect(await follower.sh("two")).toEqual({ script: "two", started: 0 })
+})
 
 test("a hidden tab leaves a note at the first change after it gave its file up, and none before", async () => {
   const tab = await browser.lead()

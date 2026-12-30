@@ -1,12 +1,16 @@
 /** Which program the page gives a connection to the graphics card, and when its memory is free again. No program runs. */
-import { afterEach, expect, test } from "bun:test"
+import { setProcessWord } from "../processes.ts"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../kernel/abi/wire.ts"
 import { type Answer, type Link, Tell } from "../../../kernel/graphics/messages.ts"
 import { collectGarbage } from "../../collect-garbage.ts"
 import { mockDomEnvironment } from "../../fixtures/display/mock-display.ts"
-import { P } from "../core.ts"
+import { P } from "../../../kernel/tables/layout.ts"
 import { OTHER } from "../world.ts"
 import { APP, appWith, CONNECTION_BYTES, pageWith, setup as setupWith } from "./page-half.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const MANY = 10
 const COLLECT_MS = 3000
@@ -122,9 +126,9 @@ test("a question that comes after its program has gone opens nothing", () => {
   expect(desk.answer(late)).toBe(-EPIPE)
   const next = question(10)
   // Its row is another process's now.
-  kernel.setProc(next.slot, P.Pid, 11)
+  setProcessWord(kernel, next.slot, P.Pid, 11)
   expect(desk.answer(next)).toBe(-EPIPE)
-  kernel.setProc(next.slot, P.Pid, 10)
+  setProcessWord(kernel, next.slot, P.Pid, 10)
   end(10)
   expect(desk.answer(next)).toBe(-EPIPE)
   expect(counted()).toBe(0)

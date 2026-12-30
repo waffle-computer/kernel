@@ -3,7 +3,7 @@ export const LockProperty = {
   ALONE: "lock.alone",
   /** Every change is there as a whole, or not at all. */
   WHOLE: "lock.whole",
-  /** Whoever sleeps for the lock is told when it is free, and a writer that steps aside when somebody had a turn. */
+  /** Whoever sleeps for the lock is told when it is free. */
   WOKEN: "lock.woken",
   /** Nobody sleeps for longer than planned, in case whoever should wake it is gone. */
   LIMITED: "lock.limited",

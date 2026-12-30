@@ -1,14 +1,10 @@
 /** What the scripts of this folder share: a list of what is wrong, and how the cases run. */
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import {
-  COLD_MAP,
-  InodeField,
-  LoadField,
-  LoadState,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { LoadField, LoadState, Head } from "../../../kernel/tables/store.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head, newStat, P, ROOT_INO } from "../core.ts"
+import { newStat, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { P } from "../../../kernel/tables/layout.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
@@ -41,57 +37,6 @@ export class Findings {
 }
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
-
-/** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
-export class ColdFile {
-  private readonly w: Int32Array
-  private readonly page: number
-  private readonly question: number
-  private readonly kept: number
-  constructor(
-    private readonly h: Hand,
-    path: string,
-    private readonly index = 0,
-  ) {
-    const { words, at } = h.world
-    this.w = words.subarray(at.base)
-    this.page = at.inode + h.look(path).ino * InodeField.WORDS + InodeField.DIRECT + index
-    this.question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
-    this.kept = this.w[this.page]!
-    this.w[this.page] = COLD_MAP
-  }
-  /** What became of the last question, for this page or another one. */
-  get state(): number {
-    return this.w[this.question + LoadField.STATE]!
-  }
-  get isAsked(): boolean {
-    return this.state === LoadState.ASKED && this.w[this.question + LoadField.FIRST] === this.index
-  }
-  /** So many pages from this one on are asked for. */
-  get count(): number {
-    return this.w[this.question + LoadField.COUNT]!
-  }
-  /** The disk brings the page, and wakes whoever is on the list by then. */
-  answer(): void {
-    this.comeBack()
-    this.answerInVain()
-  }
-  comeBack(): void {
-    this.w[this.page] = this.kept
-  }
-  leave(): void {
-    this.w[this.page] = COLD_MAP
-  }
-  /** Whether the file has the page that came back, and not another one in its place. */
-  get isBack(): boolean {
-    return this.w[this.page] === this.kept
-  }
-  /** The page has to make room for another one before the call sees it. */
-  answerInVain(): void {
-    this.w[this.question + LoadField.STATE] = LoadState.DONE
-    this.h.world.kernel.wakeDiskWaiters()
-  }
-}
 
 /** What the first process waits for the disk to bring: a page, or one of the numbers beside those. */
 export function askedFor({ world: { words, at }, task }: Hand): number | undefined {

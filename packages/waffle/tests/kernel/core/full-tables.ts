@@ -6,12 +6,12 @@ import { makePart } from "../../../kernel/core/making-in-rust.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making, type Order, partsOf } from "../../../kernel/core/making.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { HOME } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { LOAD_ROOM, LoadField, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { SharedStore } from "../../../kernel/core-ts/files/src/shared/shared-store.ts"
+import { HOME } from "../../../kernel/tables/layout.ts"
+import { LOAD_ROOM, LoadField, LoadState, Durable, Head } from "../../../kernel/tables/store.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { Head, StoreErrno } from "../core.ts"
+import { formatFiles } from "../core.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { broken, type World, worldOn } from "../world.ts"
 import { treeOf } from "./whole-tree.ts"
@@ -78,7 +78,7 @@ function makeBeside(world: World, disk: SharedDisk, order: Order): readonly [num
 function tryOne(fills: readonly OrderFor[], one: OrderFor, isOnDisk: boolean): readonly string[] {
   let near: NearDisk | undefined
   const world = worldOn((memory, at) => {
-    if (!isOnDisk) return SharedStore.format(memory, at, false)
+    if (!isOnDisk) return formatFiles(memory, at, Durable.NO)
     near = new NearDisk(memory, at, false, new MemoryFile())
   }, SIZES)
   const wrong: string[] = []
@@ -96,7 +96,7 @@ function tryOne(fills: readonly OrderFor[], one: OrderFor, isOnDisk: boolean): r
     equal("one more with the disk", answer, 0)
     equal("for what it asked first", first, String(LOAD_ROOM))
   }
-  const files = treeOf(world, new Map(), isOnDisk ? () => void near?.disk.serveLoads() : undefined)
+  const files = treeOf(world, new Map(), near?.disk.loader)
   const isThere = files.some((line) => line.startsWith(`${path}: `))
   equal("it is there", isThere, isOnDisk)
   near?.end()

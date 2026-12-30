@@ -35,8 +35,7 @@ const AWAITS: readonly Mutant[] = [
 const STANDS_STILL: Mutant = {
   name: "stands-still",
   file: pageFile("leave.ts"),
-  find: `  const limit = performance.now() + limitMs
-  // A page's own thread may not wait in any other way.
+  find: `  // A page's own thread may not wait in any other way.
   while (mayKeepVolume(w) && performance.now() < limit);
 `,
   replace: "  navigator.standStill(() => mayKeepVolume(w), limitMs)\n",
@@ -68,11 +67,12 @@ const LEFT_OUT: readonly Mutant[] = [
     replace: `${NOT_HERE},\n`,
   },
 ]
+const REVISION_PREFIX = "export const REVISION = "
 const NEWER: Mutant = {
   name: "newer-messages",
   file: pageFile("api/tabs/messages.ts"),
-  find: "export const REVISION = 5\n",
-  replace: "export const REVISION = 6\n",
+  find: REVISION_PREFIX,
+  replace: `${REVISION_PREFIX}1 + `,
 }
 
 const PAGE = join(import.meta.dir, "page-program.ts")

@@ -1,11 +1,14 @@
 /** Random programs that work with files and names, for `together.ts`. */
+import { FILES as recorded } from "./answers/together.ts"
 import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
-import { type Room, RoomKind, roomOf } from "../../../kernel/core-ts/files/src/shared/disk-state.ts"
-import { FIRST_VOLUME } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
-import { FILE_PATH_ONLY, isStored } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { F, FOLLOW, P, STAT_BYTES, type Task } from "../core.ts"
+import { type Room, RoomKind } from "../../../kernel/tables/disk.ts"
+import { roomOf } from "../../../kernel/core-ts/files/src/shared/disk-state.ts"
+import { FIRST_VOLUME } from "../../../kernel/tables/store.ts"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { FILE_PATH_ONLY, isStored, F, P } from "../../../kernel/tables/layout.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { AT_CWD, LONG, type World } from "../world.ts"
 import type { Dice } from "./dice.ts"
 import {
@@ -164,7 +167,7 @@ function call(
     run: (at) => {
       const { buffer } = at.runners.get(slot)!.place.memory!
       fill?.(new Uint8Array(buffer), new DataView(buffer))
-      return at.call(slot, name, args)
+      return at.call(slot, name, args, about)
     },
   }
 }
@@ -204,7 +207,8 @@ const isEmpty = (side: Side, now: Now, follows: boolean): boolean => {
   const { directory, path } = now
   const found = new Stat()
   const errno = look(side, now, (calls, task) => calls.stat(task, directory, path, follows, found))
-  return errno === BLOCK || (errno === 0 && found.size === 0)
+  // A cache miss says nothing about the size. Let open fetch the name with its original flags.
+  return errno === 0 && found.size === 0
 }
 /** Rust gives a directory another one above it only for somebody who may write to it, as Linux does. TypeScript doesn't ask. */
 const mayMove = (side: Side, now: Now, directory: number, path: string): boolean => {
@@ -212,18 +216,10 @@ const mayMove = (side: Side, now: Now, directory: number, path: string): boolean
   const uid = worker.kernel.proc(task.home, P.Uid)
   const found = new Stat()
   const errno = look(side, now, (calls) => calls.stat(task, directory, path, false, found))
-  if (errno === BLOCK) return false
+  // A name may have left the cache. Let the rename itself bring it back.
   const needed = found.uid === uid ? 0o200 : 0o022
   return errno !== 0 || uid === 0 || found.type !== FileType.DIR || (found.mode & needed) === needed
 }
-/** Of several things that are wrong, Rust tells the one that Linux tells, so this only says that there is one. */
-const withAnyErrno = (step: Step, slot: number): Step => ({
-  ...step,
-  run(at) {
-    at.runners.get(slot)!.anyErrno = true
-    return step.run(at)
-  },
-})
 const LONG_WITH_SLASH = /[^/]{256}\/+$/
 /**
  * With these flags Rust answers as Linux does, and TypeScript with another error, or later: a directory cannot be new, a link that
@@ -437,8 +433,7 @@ const withTwoPaths =
     const args = [[directory], flags, [OTHER, from.length], to].flat()
     const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
     if (isLink) return step
-    const move = withAnyErrno(step, now.slot)
-    return either(move, stat(now), (at) => mayMove(at, now, directory, from))
+    return either(step, stat(now), (at) => mayMove(at, now, directory, from))
   }
 const chdir: Make = (now) =>
   call(now, "chdir", [PATH, now.path.length], now.path, putText(now.path))
@@ -456,7 +451,7 @@ const close: Make = (now) => call(now, "close", [now.fd])
 const fork: Make = (now) => {
   if (now.side.runners.size >= MOST_RUNNERS) return close(now)
   const moves = now.dice.rarely(2)
-  return { text: "fork", run: (at) => at.fork(now.slot, moves) }
+  return { text: `fork(${moves})`, run: (at) => at.fork(now.slot, moves) }
 }
 const startThread: Make = (now) => {
   const { dice, side, slot } = now
@@ -467,7 +462,7 @@ const startThread: Make = (now) => {
 const exit: Make = (now) => {
   const { side, slot } = now
   if (slot === 0 || side.runners.size < MOST_RUNNERS) return stat(now)
-  return { text: "exit", run: (at) => at.end(slot, 0) }
+  return { text: "exit(0)", run: (at) => at.end(slot, 0) }
 }
 /** How often each is chosen. */
 const CHOICES: readonly (readonly [number, Make])[] = [
@@ -522,4 +517,4 @@ const habitsOf = (seed: number): Habits => ({
   isDurable: seed % 2 === 0,
   ...(seed % 3 === 0 ? { volume: VOLUMES[(seed / 3) % VOLUMES.length] } : {}),
 })
-export const FILES: Subject = { habitsOf, choose }
+export const FILES: Subject = { recorded, habitsOf, choose }

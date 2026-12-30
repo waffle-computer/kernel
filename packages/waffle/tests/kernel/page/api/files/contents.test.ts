@@ -2,7 +2,7 @@
 import { afterAll, afterEach, describe, expect, test } from "bun:test"
 import { Errno, type ErrnoCode, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../../../../kernel/page/types/files.ts"
-import { USER } from "../../../core.ts"
+import { USER } from "../../../../../kernel/tables/layout.ts"
 import { after, onceAfter, onceBefore } from "./around.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 import { chooseForFile } from "../../../scene.ts"

@@ -2,16 +2,15 @@
  * What `eventfd`, `timerfd`, `signalfd` and `sigtimedwait` answer, and what ends their waits.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/events.ts [CASE...]`.
  */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { ChildCode, Clock } from "../../../kernel/abi/wire.ts"
-import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
-import { FD_CLOEXEC, FILE_FLAGS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Flag, TimerClockName, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
-import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { ChildCode, Clock, FdFlag } from "../../../kernel/abi/wire.ts"
+import { FROM_THREAD } from "../../../kernel/abi/process.ts"
+import { FD_CLOEXEC, FILE_FLAGS, Errno, F, P, Signal } from "../../../kernel/tables/layout.ts"
+import { MaskChange, Ready, Disposition } from "../../../kernel/tables/process.ts"
+import { Flag, TimerClockName, TimerFlag, SIGNAL_RECORD } from "../../../kernel/tables/events.ts"
+import * as rows from "../../../kernel/tables/rows.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
-import { Disposition, Errno, F, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -103,6 +102,36 @@ const chosen = coreNamed(process.env.LAB_CORE)
 const isTypeScript = chosen === Core.TYPESCRIPT
 /** TypeScript has the lock when it reads the clock, so nobody comes in between. And the module of a page has no place for a test. */
 const COUNTED_MEANWHILE = "another Worker counts a time of the timer while this one reads the clock"
+
+/** Linux writes each eventfd number separately. Only the number in progress can keep waiting. */
+function lateWrite(
+  f: Findings,
+  initial: number,
+  numbers: readonly bigint[],
+  drained: bigint,
+): void {
+  const [h, writer] = programOf()
+  const other = new EventProgram(h)
+  other.by = secondThread(h)
+  const fd = writer.eventfd(initial)!
+  const width = BigUint64Array.BYTES_PER_ELEMENT
+  const pieces = numbers.map((value, index): Piece => {
+    const at = BUFFER + index * width
+    writer.view.setBigUint64(at, value, true)
+    return [at, width]
+  })
+  writer.list(...pieces)
+  const waits = onWaits(writer, () => {
+    f.equal("set the flag", h.world.by.setFlags(other.by!, fd, FdFlag.NONBLOCK), 0)
+    f.equal("drain the counter", other.take(fd), drained)
+  })
+  f.equal("writev", writer.write(fd), 0)
+  f.equal("all but the last number", writer.moved, (numbers.length - 1) * width)
+  f.equal("waits", waits(), 1)
+  f.equal("wait site", h.world.kernel.proc(h.task.slot, P.WaitList), 0)
+  f.equal("counter", other.take(fd), MOST - 1n)
+  f.isWhole(h)
+}
 
 const cases: Readonly<Record<string, Case>> = {
   "a number that programs add to and take"(f) {
@@ -213,6 +242,12 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "eventfd", "fd_write", "fd_read")
   },
+  "a late flag after the first eventfd number waits applies to the second"(f) {
+    lateWrite(f, 1, [MOST - 1n, 1n], 1n)
+  },
+  "a late flag after the second eventfd number waits applies to the third"(f) {
+    lateWrite(f, 0, [5n, MOST - 1n, 1n], 5n)
+  },
   "another file where an event was, between two numbers"(f) {
     const [h, program] = programOf()
     const other = new EventProgram(h)
@@ -273,7 +308,7 @@ const cases: Readonly<Record<string, Case>> = {
     fill("timers", rows.MAX_TIMERS, () => program.timerfd(Clock.MONOTONIC))
     fill("signals", rows.MAX_SIGNAL_FILES, () => program.signalfd(-1, 1n))
     program.by = child
-    kernel.setProc(child.slot, P.FileLimit, 1)
+    setProcessWord(kernel, child.slot, P.FileLimit, 1)
     f.equal("the only descriptor", program.eventfd(0), 0)
     f.equal("no descriptor", program.eventfd(0), -Errno.MFILE)
     f.equal("no descriptor for a timer", program.timerfd(Clock.MONOTONIC), -Errno.MFILE)
@@ -544,7 +579,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(what, program.poll(toRead(fd), inTime(Clock.MONOTONIC, 0)), 0)
       f.equal(`${what}, the answer`, program.heard, want)
     }
-    kernel.setProc(slot, P.Pending, 1 << Signal.INT)
+    setProcessWord(kernel, slot, P.Pending, 1 << Signal.INT)
     looksAt("a poll of the other thread", first, "2 time")
     f.equal("a read of the other thread", first.takeSignals(fd), Errno.AGAIN)
     looksAt("a poll of its thread", second, "1 in")
@@ -573,6 +608,31 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("one that was killed", program.sender, wanted)
     f.isWhole(h)
     isInRust(f, h, ...CALLS)
+  },
+  // The process has heard of a child before that. What it heard then isn't said again.
+  "whoever sends SIGCHLD is told, and no child"(f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const { pid, slot } = h.task
+    const signals = setOf(Signal.CHLD)
+    const fd = program.signalfd(-1, signals)!
+    block(h, Signal.CHLD)
+    for (const [who, from, sender] of [
+      ["the host", undefined, 0],
+      ["a program", slot, pid],
+    ] as const) {
+      const child = childOf(h, h.task)
+      kernel.end(child.slot, 3 << 8)
+      f.equal("the child", program.takeSignals(fd), `17 ${ChildCode.EXITED} ${child.pid} 3`)
+      const told = `17 ${ChildCode.SENT} ${sender} 0`
+      f.equal(`${who} sends`, kernel.kill(pid, Signal.CHLD, from), 0)
+      f.equal(`a read, from ${who}`, program.takeSignals(fd), told)
+      f.equal(`${who} sends again`, kernel.kill(pid, Signal.CHLD, from), 0)
+      f.equal("a wait", program.sigtimedwait(signals), 0)
+      f.equal(`the wait, from ${who}`, program.sender, `${told} 0 0 0`)
+    }
+    f.isWhole(h)
+    isInRust(f, h, "fd_read", "sigtimedwait")
   },
   "a read waits for a signal"(f) {
     const [h, program] = programOf()
@@ -642,7 +702,7 @@ const cases: Readonly<Record<string, Case>> = {
     const signals = setOf(Signal.INT)
     for (const each of [slot, h.task.slot])
       kernel.changeMask(each, MaskChange.Block, 1 << Signal.INT)
-    kernel.setProc(slot, P.Pending, 1 << Signal.INT)
+    setProcessWord(kernel, slot, P.Pending, 1 << Signal.INT)
     f.equal("to this thread", program.sigtimedwait(signals), 0)
     f.equal("who sent it", program.sender, `2 ${FROM_THREAD} ${h.task.pid} 0 0 0 0`)
     send(h, Signal.INT)

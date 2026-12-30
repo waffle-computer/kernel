@@ -1,5 +1,5 @@
 /** `RootedFilesystem`, as the page hands it out. */
-import { OpenFlag, type StoreStat } from "../../../core.ts"
+import { OpenFlag, type Stat as StoreStat } from "../../../tables/files.ts"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import type { Folder } from "../../own/rooted/folder.ts"
 import { OpenedFile, openIn } from "../../own/rooted/opened.ts"
@@ -162,7 +162,7 @@ export function rootedFilesystem(shared: Shared, folder: Folder): RootedFilesyst
       call(async () => {
         const order = openOrder(options)
         const name = pathOf(path)
-        const { handle } = await openIn(folder, name, order)
+        const { handle } = await openIn(folder, name, order, await shared.locks.process())
         const isSaved = options.sync === true && session.saving.keeps(volume)
         const file = new OpenedFile(shared, handle, name, order.flags, isSaved)
         try {

@@ -15,7 +15,12 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Kernel, DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PAGES } from "../core.ts"
+import { diskSide } from "../disk-side.ts"
+import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import { Head, MEMORY_PAGES } from "../../../kernel/tables/store.ts"
+import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../store/disk/disk-file.ts"
 import { openInMemory, openVolume } from "../../../store/disk/volume.ts"
@@ -65,17 +70,10 @@ export class RealFile implements DiskFile {
     return fstatSync(this.fd).size
   }
 }
-/** What the test reaches behind the disk's back. */
-interface Forgetful {
-  readonly cache: { evict(page: number): void }
-  readonly names: {
-    makeRoom(rows: number, slots: number, keep: number): boolean
-    readonly evicted: number
-  }
-}
-
 export class NearDisk {
   readonly disk: SharedDisk
+  private readonly side: ReturnType<typeof diskSide>
+  private readonly words: Int32Array
   private readonly w: Int32Array
   private left = 0
   private askedAt = 0
@@ -85,7 +83,7 @@ export class NearDisk {
   forgot = 0
   constructor(
     memory: SharedArrayBuffer,
-    private readonly at: KernelLayout,
+    at: KernelLayout,
     private readonly forgets = true,
     file: DiskFile = new RealFile(process.env.LAB_VOLUME),
     /** All files in memory together may have so many pages. */
@@ -93,15 +91,17 @@ export class NearDisk {
     /** Nothing is saved, as on a page without storage. */
     isInMemory = false,
   ) {
-    this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    this.words = new Int32Array(memory)
+    this.w = this.words.subarray(at.base)
     const owner = DISK_OWNER + 1
     if (isInMemory) formatInMemory(memory, at, memoryPages)
-    this.disk = isInMemory
-      ? openInMemory(memory, at, owner, file, memoryPages)
-      : openVolume(memory, at, owner, file, memoryPages)
-    const kernel = new Kernel(memory, at, DISK_OWNER)
-    this.disk.onAnswered = () => kernel.wakeDiskWaiters()
-    this.disk.lock.onDropped = kernel.mutex.onDropped
+    this.side = diskSide(memory, at)
+    const { make, wakes } = this.side
+    this.disk = wakes(
+      isInMemory
+        ? openInMemory(memory, at, owner, file, memoryPages, make)
+        : openVolume(memory, at, owner, file, memoryPages, undefined, make),
+    )
     this.left = this.draw()
     this.turn()
   }
@@ -115,7 +115,8 @@ export class NearDisk {
     this.hasEnded = true
   }
   private readonly turn = (): void => {
-    if (this.hasEnded) return
+    // The real one ends as well when somebody has found the tables broken.
+    if (this.hasEnded || this.words[G.Broken] !== BrokenWord.NONE) return
     const isAsked =
       this.serve() || Atomics.load(this.w, Head.SYNC_WANT) !== Atomics.load(this.w, Head.SYNC_DONE)
     if (Atomics.load(this.w, Head.SYNC_WANT) !== Atomics.load(this.w, Head.SYNC_DONE))
@@ -133,19 +134,16 @@ export class NearDisk {
   }
   /** Save everything and drop all pages and names that nobody has in use. */
   forget(): void {
-    const { disk, at, w } = this
+    const { disk, side, w } = this
     this.left = this.draw()
     this.askedAt = performance.now()
     this.forgot++
     if (isDirty(w)) disk.commit()
     while (disk.step());
-    const { cache, names } = disk as unknown as Forgetful
     // The first time takes away the second chance.
     for (let time = 0; time < 2; time++)
-      disk.locked(() => {
-        for (let page = 1; page < w[Head.PAGE_HIGH]!; page++) cache.evict(page)
-      })
-    names.makeRoom(at.inodes, at.dentries, 0)
+      for (let page = 1; page < w[Head.PAGE_HIGH]!; page++) side.letGo(disk, page)
+    side.namesGo(disk)
   }
 }
 /** The one that programs run on when `LAB_DISK` is set. */

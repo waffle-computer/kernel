@@ -4,7 +4,7 @@
  * its list.
  */
 import type { Checked } from "../../lock/changes.ts"
-import type { Ctl } from "../../../kernel/core.ts"
+import type { Ctl } from "../../../../kernel/tables/events.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 
 /** When a watch tells that there are bytes. */

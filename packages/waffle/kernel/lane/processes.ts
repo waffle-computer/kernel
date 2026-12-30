@@ -1,5 +1,6 @@
 /** The processes whose programs have a port to the page. The page holds on to the process itself and not to its number, as a pidfd does on Linux. */
-import { G, type Kernel, NONE, P, ProcState, Signal } from "../core.ts"
+import { G, NONE, P, ProcState, Signal } from "../tables/layout.ts"
+import { type Kernel, unlessTold } from "../core.ts"
 
 /** One process, whatever it goes on as with `exec`. A later one with the same number is another one. */
 export interface Process {
@@ -52,6 +53,14 @@ export class Processes {
     process.isKilled = true
     const { ended } = this
     const isPointless = (): boolean => ended.aborted || !this.isAlive(process)
+    if (this.kernel.core) {
+      const stop = (): void => {
+        if (!isPointless())
+          this.kernel.core!.signalProcess(process.pid, Signal.KILL, process.slot, true)
+      }
+      this.kernel.whenFree(stop, undefined, isPointless).catch(unlessTold)
+      return
+    }
     const end = (): void => {
       if (!isPointless()) this.end(process)
     }

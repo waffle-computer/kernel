@@ -2,21 +2,14 @@
  * Does what an order of `kernel/core/making.ts` says with calls in TypeScript, one after another, so that a test can compare what
  * the core makes of it.
  */
-import { InodeField as I, MountField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
+import { InodeField as I, MountField, ModeFlag } from "../../../kernel/tables/store.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { SIZE_MOST } from "../../../kernel/core-ts/files/src/shared/shared-store.ts"
 import type { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Making, type Order, type Owner } from "../../../kernel/core/making.ts"
-import {
-  type Files,
-  FileType,
-  ModeFlag,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  StoreErrno as Errno,
-  Waiter,
-} from "../core.ts"
+import type { Files } from "../core.ts"
+import { FileType, newStat, OpenFlag, ROOT_INO, Errno } from "../../../kernel/tables/files.ts"
+import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
 
 type Of<Kind extends Order["kind"]> = Extract<Order, { kind: Kind }>
 type Directory = Of<typeof Making.DIRECTORY>
@@ -177,7 +170,11 @@ export class InTypeScript {
   private text({ path, mode, bytes, replaces }: Of<typeof Making.TEXT>): number {
     const errno = this.look(path, false)
     if (errno !== 0 && errno !== -Errno.NOENT) return errno
-    if (errno === 0 && !(replaces && this.needs(path, bytes))) return 0
+    if (errno === 0 && !replaces) return 0
+    const behind = errno === 0 ? this.look(path, true) : 0
+    if (behind !== 0) return behind
+    if (errno === 0 && this.found.type === FileType.DIR) return -Errno.ISDIR
+    if (errno === 0 && !this.needs(path, bytes)) return 0
     const flags = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC
     const owner = this.ownerAbove(path)
     const handle = this.root.open(ROOT_INO, path, flags, mode)
@@ -187,9 +184,9 @@ export class InTypeScript {
     if (errno !== 0) this.giveNew(path, owner)
     return 0
   }
-  /** Whether it is a file with other bytes. A link that leads nowhere stays. */
+  /** Whether the last look has found a file with other bytes. */
   private needs(path: string, wanted: Uint8Array): boolean {
-    if (this.look(path, true) < 0 || this.found.type !== FileType.FILE) return false
+    if (this.found.type !== FileType.FILE) return false
     if (this.found.aux !== 0 || this.found.size !== wanted.length) return true
     const handle = this.root.open(ROOT_INO, path, OpenFlag.READ, 0)
     const bytes = new Uint8Array(wanted.length)

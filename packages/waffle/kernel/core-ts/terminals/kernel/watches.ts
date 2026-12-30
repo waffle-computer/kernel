@@ -1,77 +1,33 @@
-/**
- * Watching files. Whoever changes a file notes it for those who watch, inside the change and with the lock held. So an
- * event is there exactly when the change is, in the same order, whoever is ended in between. A reader that is too slow
- * loses events, and is then told so, after all that came before.
- */
-import { type Change, Change as C, type Witness } from "../../files/src/shared/witness.ts"
-import { COMPUTED, DentryField as D, DentryFlag, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as N, type Layout, NAME_LENGTH, NAME_REMOVED, OVERFLOW_WORDS, OverflowField as O, isStaying, stayBit, stayWord } from "../../files/src/shared/layout.ts"
-import { FileType as StoreType, ROOT_INO } from "../../files/src/store.ts"
-import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, BLOCK_BYTES, Errno, F, FD_CLOEXEC, FILE_ACCESS, MAX_TERMINALS, NONE } from "../../combined/kernel/layout.ts"
+import { type Change, Change as C, Bit, ALL_CHANGES, InotifyState, Event, EVENT_BYTES, NAME_UNIT, BlockHead, BLOCK_HEAD_BYTES, MOST_BLOCKS, LONGEST_PATH, ROWS_PER_BLOCK, MAX_FILE_WATCHES, EVENTS_TAG, ROWS_TAG } from "../../../tables/watches.ts"
+import type { Witness } from "../../files/src/shared/witness.ts"
+import { COMPUTED, DentryField as D, DentryFlag, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as N, type Layout, NAME_LENGTH, NAME_REMOVED, OVERFLOW_WORDS, OverflowField as O, stayBit, stayWord } from "../../../tables/store.ts"
+import { FileType as StoreType, ROOT_INO } from "../../../tables/files.ts"
+import type { FileType, Kernel } from "../../combined/kernel/kernel.ts"
+import { Ready } from "../../../tables/process.ts"
+import { Access, BLOCK_BYTES, Errno, F, FD_CLOEXEC, FILE_ACCESS, NONE } from "../../../tables/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { claim } from "./events.ts"
-import { Kind, NONBLOCK } from "./kinds.ts"
-import { FileWatch as W, Inotify as V, INOTIFY_BASE, MAX_INOTIFY, MAX_WATCH_BLOCKS, WATCH_LIST_BASE, WATCH_LISTS, Watching as G, WATCHING_BASE } from "./rows.ts"
-
-/** Bits of a mask beside those of `Change`, as Linux has them. */
-export enum Bit {
-  OVERFLOW = 0x4000,
-  IGNORED = 0x8000,
-  ONLYDIR = 0x0100_0000,
-  DONT_FOLLOW = 0x0200_0000,
-  EXCL_UNLINK = 0x0400_0000,
-  /** Not on Linux: the watch is for all that is below the directory too, and names are paths from there. */
-  RECURSIVE = 0x0800_0000,
-  MASK_CREATE = 0x1000_0000,
-  MASK_ADD = 0x2000_0000,
-  ISDIR = 0x4000_0000,
-  /** Bit 31, as a signed word. */
-  ONESHOT = 1 << 31,
-}
-export const ALL_CHANGES = 0xfff
+import { Kind, NONBLOCK } from "../../../tables/kinds.ts"
+import { FileWatch as W, Inotify as V, INOTIFY_BASE, MAX_INOTIFY, WATCH_LIST_BASE, WATCH_LISTS, Watching as G, WATCHING_BASE } from "../../../tables/rows.ts"
 /** What `Head.WATCHED` can say. */
 const HEARD = ALL_CHANGES | Bit.RECURSIVE
+
 /** What stays in the mask of a watch. */
 const KEPT = HEARD | Bit.ONESHOT
+
 /** Of these, those who watch the file itself are told as well as those who watch its directory. */
 const TOLD_TO_ITSELF = C.READ | C.WRITTEN | C.ATTRIBUTES | C.CLOSED_WRITER | C.CLOSED_READER | C.OPENED | C.MOVED
 
-export enum InotifyState {
-  FREE = 0,
-  DESCRIPTOR = 1,
-  PAGE = 2,
-}
-/** `struct inotify_event`, in words. The name follows. */
-export enum Event {
-  Number = 0,
-  Mask = 1,
-  Pair = 2,
-  NameBytes = 3,
-  WORDS = 4,
-}
-export const EVENT_BYTES = Event.WORDS * 4
-/** Names are filled up with zeros to a multiple of this, with one at least. */
-export const NAME_UNIT = 16
-/** An unread block says first which one follows and where its records end. */
-export enum BlockHead {
-  NEXT = 0,
-  END = 1,
-  WORDS = 2,
-}
-export const BLOCK_HEAD_BYTES = BlockHead.WORDS * 4
-/** About 16,000 events with short names, as many as Linux keeps. */
-export const MOST_BLOCKS = 8
-export const LONGEST_PATH = 4096
 const NOBODY = -1
-const ROWS_PER_BLOCK = BLOCK_BYTES / 4 / W.WORDS
-export const MAX_FILE_WATCHES = MAX_WATCH_BLOCKS * ROWS_PER_BLOCK
-export const EVENTS_TAG = MODULE_TAG + MAX_TERMINALS
-export const ROWS_TAG = EVENTS_TAG + MAX_INOTIFY
+
 /** Directories whose name a Worker remembers. */
 const NAMES_KEPT = 1024
 
+
 const rowOf = (inotify: number): number => INOTIFY_BASE + inotify * V.WORDS
+
 const listOf = (ino: number): number => WATCH_LIST_BASE + (ino & (WATCH_LISTS - 1))
+
 
 /** What this needs of the file store. */
 export interface WatchedStore {
@@ -79,6 +35,7 @@ export interface WatchedStore {
   readonly bytes: Uint8Array
   readonly at: Layout
 }
+
 
 export class FileWatches implements FileType, Witness {
   /** The path that is being told, at its end, because the names of directories go before it. */
@@ -578,43 +535,5 @@ export class FileWatches implements FileType, Witness {
   }
   watch(file: number, _want: number, on: (list: number) => void): void {
     on(rowOf(this.kernel.fileWord(file, F.Target)) + V.Wait)
-  }
-
-  /** What is wrong with these tables. */
-  audit(): string[] {
-    const { kernel } = this
-    const { words } = kernel
-    const wrong: string[] = []
-    const owned = Array.from({ length: MAX_INOTIFY }, () => 0)
-    let count = 0
-    /** In Rust an inotify that closes takes its watches from their files first. Whoever is ended then leaves some on its own list. */
-    let leaving = 0
-    let changes = 0
-    for (let list = 0; list < WATCH_LISTS; list++)
-      for (let watch = words[WATCH_LIST_BASE + list]!; watch !== 0; watch = words[this.watchAt(watch) + W.NextHere]!) {
-        const at = this.watchAt(watch)
-        const ino = words[at + W.Inode]!
-        count++
-        owned[words[at + W.Owner]! - 1]!++
-        changes |= words[at + W.Mask]! | C.GONE
-        if (listOf(ino) !== WATCH_LIST_BASE + list) wrong.push(`watch ${watch} is in the list of another file`)
-        if (this.store.w[this.store.at.inode + ino * N.WORDS + N.MODE] === 0) wrong.push(`watch ${watch} is on a file that has gone`)
-        if (ino < COMPUTED && !isStaying(this.store.w, this.store.at, ino)) wrong.push(`watch ${watch} is on a file whose row may leave`)
-      }
-    if (count === 0 && words[WATCHING_BASE + G.Names] !== 0) wrong.push("names of files are kept, and nobody watches")
-    const missing = changes & HEARD & ~this.wanted
-    if (missing !== 0 || (count === 0 && this.wanted !== 0)) wrong.push(`changes ${this.wanted.toString(16)} noted, ${changes.toString(16)} wanted`)
-    for (let inotify = 0; inotify < MAX_INOTIFY; inotify++) {
-      const row = rowOf(inotify)
-      const isFree = words[row + V.State] === InotifyState.FREE
-      let own = 0
-      for (let watch = isFree ? 0 : words[row + V.Watches]!; watch !== 0; watch = words[this.watchAt(watch) + W.Next]!)
-        if (words[this.watchAt(watch) + W.Inode] === 0) leaving++
-        else own++
-      if (own !== owned[inotify]) wrong.push(`inotify ${inotify} has ${own} watches, ${owned[inotify]} are its`)
-    }
-    const noted = words[WATCHING_BASE + G.Count]
-    if (count + leaving !== noted) wrong.push(`${noted} watches on files noted, ${count} there, ${leaving} leaving`)
-    return wrong
   }
 }

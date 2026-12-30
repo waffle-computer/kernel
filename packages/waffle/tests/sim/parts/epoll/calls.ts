@@ -1,5 +1,6 @@
 /** What a program asks an epoll for, whichever core the kernel has. */
-import { type Ctl, Epolls, type Kernel } from "../../../kernel/core.ts"
+import type { Ctl } from "../../../../kernel/tables/events.ts"
+import { Epolls, type Kernel } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import { targetOf, untilAnswered } from "../tables.ts"
 
@@ -20,10 +21,9 @@ export interface EpollCalls {
   /** What is there, or an errno. The pipe is one that nobody waits for. */
   read(fd: number, into: Uint8Array): number
 }
-export function epollCallsFor(kernel: Kernel, slot: number, isInRust: boolean): EpollCalls {
-  // Also with the other core, because changes in TypeScript call the watches through it.
+export function epollCallsFor(kernel: Kernel, slot: number): EpollCalls {
+  if (kernel.core) return new ProgramInRust(kernel, slot)
   const epolls = new Epolls(kernel)
-  if (isInRust) return new ProgramInRust(kernel, slot)
   return {
     control: (epoll, how, fd, events, number, upper) =>
       epolls.control(slot, epoll, how, fd, events, number, upper),

@@ -2,10 +2,11 @@
  * The kernel's end of all lanes. It is a host like the others and has the tables, but its programs run in Workers that
  * have only a lane. The imports are the same functions that other programs call: here the window is the memory they see.
  */
+import { deadlineOf, type Task } from "../worker/task/task.ts"
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EAGAIN, ENOEXEC, Signal } from "../abi/wire.ts"
+import { EAGAIN, ENOEXEC, ENOMEM, Signal } from "../abi/wire.ts"
 import {
   type BlockingImport,
   causeOf,
@@ -17,21 +18,11 @@ import {
   type Seat,
   type SeldomWaits,
 } from "../abi/placement.ts"
-import {
-  type Files,
-  type Kernel,
-  Doing,
-  exited,
-  hasBegun,
-  isBeginning,
-  type LanesInRust,
-  NONE,
-  notStarted,
-  P,
-  signaled,
-  type Task,
-  sleep,
-} from "../core.ts"
+import { type Files, type Kernel, hasBegun, type LanesInRust } from "../core.ts"
+import { Doing, exited, NONE, P, signaled } from "../tables/layout.ts"
+import { isBeginning } from "../tables/apps.ts"
+import { notStarted } from "../abi/child-status.ts"
+import { sleep } from "../tables/sleep.ts"
 import { ofShared } from "../../store/clock.ts"
 import type { OutsideMemory } from "../worker/first-memory.ts"
 import { unpack, unpackState } from "../worker/hand-over.ts"
@@ -302,6 +293,7 @@ export class LaneHost extends Host {
         ) as WebAssembly.ImportValue,
       // Its program has a Worker of its own, so nobody else waits for it.
       charge() {},
+      renew: () => 0,
       budget: new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
       pause: () => {
         throw new Error("the Worker of a program does this")
@@ -392,7 +384,12 @@ export class LaneHost extends Host {
   lose({ lost: number, hasLived }: RunnerLost): void {
     const lost = this.runners.find((runner) => runner.number === number)
     if (!lost) return
-    if (hasLived && lost.task) return void this.kernel.kill(lost.task.pid, Signal.KILL)
+    if (hasLived && lost.task) {
+      const { pid, home } = lost.task
+      const { core } = this.kernel
+      if (core) return void core.signalProcess(pid, Signal.KILL, home)
+      return void this.kernel.kill(pid, Signal.KILL)
+    }
     this.runners.splice(this.runners.indexOf(lost), 1)
     if (hasLived) {
       this.supplies.get(lost.adapter)?.starts.lost(undefined)
@@ -451,7 +448,8 @@ export class LaneHost extends Host {
     this.workedAt = now
     if (this.unused.size > 0) this.dropUnused()
     if (this.shortUntil <= now) this.keepSpare()
-    for (const { p } of Array.from(this.waiting.values())) if (p.until <= now) this.woken(p.slot)
+    for (const { p } of Array.from(this.waiting.values()))
+      if (deadlineOf(p) <= now) this.woken(p.slot)
     // One that computes makes no call in which it would hear its alarm.
     for (const runner of this.runners) if (runner.due <= now) this.hear(runner, now)
     // The calls whose waits are over go on in microtasks.
@@ -488,7 +486,7 @@ export class LaneHost extends Host {
         : this.napMs
     this.napMs = Math.min(this.napMs * 2, LONGEST_NAP_MS)
     const now = performance.now()
-    for (const { p } of this.waiting.values()) limit = Math.min(limit, p.until - now)
+    for (const { p } of this.waiting.values()) limit = Math.min(limit, deadlineOf(p) - now)
     for (const { due } of this.runners) limit = Math.min(limit, due - now)
     limit = Math.min(limit, this.shortUntil - now)
     kernel.helpStarving()
@@ -585,6 +583,12 @@ export class LaneHost extends Host {
   }
   private refused(runner: Runner, p: Task): void {
     const { words, lane, path, adapter } = runner
+    if (words[L.Import] === Special.NoMemory) {
+      if (this.calls.gone(p)) return this.leave(runner, LEAVE)
+      if (!isBeginning(this.kernel, p.slot)) return this.done(runner, CANNOT_START)
+      p.over = notStarted(ENOMEM)
+      return this.leave(runner, LEAVE)
+    }
     const length = Math.min(words[L.Args]!, REASON_BYTES)
     const text = new Uint8Array(lane.window).slice(WINDOW_START, WINDOW_START + length)
     const why = new TextDecoder().decode(text)
@@ -893,6 +897,12 @@ export class LaneHost extends Host {
     return this.enter()
   }
   protected compileFor(): never {
+    return this.enter()
+  }
+  protected bringFor(): never {
+    return this.enter()
+  }
+  protected goOnSaved(): never {
     return this.enter()
   }
   protected launchWithRoom(): never {

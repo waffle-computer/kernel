@@ -4,26 +4,20 @@ import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
 import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/source.ts"
-import { DiskCore, inRust } from "../../../kernel/core/disk.ts"
-import type { FreeRows } from "../../../kernel/core/disk-names.ts"
-import type { PagesInRust } from "../../../kernel/core/disk-pages.ts"
+import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
+import type { FreeRows } from "../../../kernel/core/disk/names.ts"
+import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
 import { makePart } from "../../../kernel/core/making-in-rust.ts"
 import { type Order, partsOf } from "../../../kernel/core/making.ts"
 import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
-import {
-  type CombinedCalls,
-  fiveCalls,
-  type FiveCalls,
-  G,
-  Head,
-  type Kernel,
-  type KernelLayout,
-  PAGE_OWNER,
-  SIGNATURES,
-  type Task,
-} from "../core.ts"
+import { type CombinedCalls, fiveCalls, type Kernel } from "../core.ts"
+import { type FiveCalls, SIGNATURES } from "../../../kernel/abi/file-calls.ts"
+import { G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { answering, cacheOf, MOST_ROWS, SteppedFiles } from "../world.ts"
 import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally, TimedCore } from "./checked.ts"
@@ -53,6 +47,8 @@ function asProgram(signature: string, args: readonly number[]): readonly unknown
 export const memories = new WeakMap<SharedArrayBuffer, Tables>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
+/** How many calls the core has answered since `tallies` was empty. */
+export const answered = (): number => tallies.reduce((sum, { taken }) => sum + taken, 0)
 interface MakesRoom {
   makeRoom(wanted: FreeRows, keep?: number): boolean
 }
@@ -68,14 +64,28 @@ export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as cons
 export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
   const core = coreNamed(chosen)
   if (core === Core.TYPESCRIPT) return void Object.assign(answering, unchosen, { isChosen: true })
+  const select = await prepareCore(core, bytesOf)
+  select()
+}
+
+/** A group can alternate builds without recompiling them. Select before making
+ * each world, including its disk. Worlds never share tables or instances.
+ */
+export async function prepareCore(
+  core: Exclude<Core, typeof Core.TYPESCRIPT>,
+  bytesOf: BytesOf,
+): Promise<() => void> {
   const modules = await compileCore(modulesFrom(buildOf(core, bytesOf)))
-  const isStepped = core !== Core.RUST
+  return () => selectCore(modules, core !== Core.RUST)
+}
+
+function selectCore(modules: Awaited<ReturnType<typeof compileCore>>, isStepped: boolean): void {
   answering.isStepped = isStepped
   chosenModules = { modules, isStepped }
   answering.isRepaired = true
   answering.isChosen = true
   answering.tables = (at) => {
-    const tables = newTables(at, { ...AREAS, hasDisk: true })
+    const tables = newTables(at, AREAS)
     const words = tables.tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words
@@ -126,6 +136,9 @@ const never = (): never => {
 const NO_WAITS: Omit<Waits, "pause" | "may_sleep"> = {
   wait: never,
   wait_once: never,
+  transfer: never,
+  wait_again: never,
+  renew: never,
   wait_on: never,
   called: (() => 0) as WebAssembly.ImportValue,
   now: never,

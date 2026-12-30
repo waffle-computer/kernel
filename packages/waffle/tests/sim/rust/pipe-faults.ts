@@ -5,7 +5,7 @@ import { PipeProperty } from "../parts/pipe/rules.ts"
 import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
-const { CALLS, ENDS, LOCK, PIPES, READS, WRITES } = Crate
+const { CALLS, ENDS, LENT, LOCK, PIPES, READS, WRITES } = Crate
 const { ANSWERS, BLOCKS, END, LEFT, ORDER, ROOM, TRIES, UNREAD, WAITS, WHOLE } = PipeProperty
 
 export const pipeFaults = [
@@ -57,7 +57,7 @@ export const pipeFaults = [
     WAITS,
     PIPES,
     "    me.add_hot(row.head(), count as i32);\n    wake_waiters(me, row.read_wait());\n",
-    "    me.add_hot(row.head(), count as i32);\n    if there + count >= PIPE_BUF || room - count < PIPE_BUF {\n        wake_waiters(me, row.read_wait());\n    }\n",
+    "    me.add_hot(row.head(), count as i32);\n    let now = held(row);\n    if now >= PIPE_BUF || row.bytes().get() - now < PIPE_BUF {\n        wake_waiters(me, row.read_wait());\n    }\n",
   ),
   fault(
     "writer-called-only-when-all-is-read",
@@ -205,14 +205,14 @@ export const pipeFaults = [
     WHOLE,
     PIPES,
     "step.is_whole()",
-    "step.is_whole() && !flags.is_nonblocking()",
+    "step.is_whole() && !file.row().flags().get().is_nonblocking()",
   ),
-  // Only the page reads so, and only with this core.
+  // Only this core shows where the bytes are.
   fault(
     "long-read-that-does-not-look-again",
     ORDER,
     PIPES,
-    "row.tail().is(tail) && count <= there",
+    "is_untouched && count <= there",
     "count <= there",
   ),
   fault(
@@ -222,12 +222,49 @@ export const pipeFaults = [
     "    stage.put_word(shown::REST, rest.place());\n",
     "    stage.put_word(shown::REST, first.place());\n",
   ),
+  // Only this core lends a block to a long write.
+  fault(
+    "block-given-without-a-second-look",
+    ORDER,
+    LENT,
+    "bytes > 0 && held(pipe.row()) == 0",
+    "bytes > 0",
+  ),
+  fault(
+    "block-kept-after-a-write-in-vain",
+    LEFT,
+    LENT,
+    "            free_block(locked, block);\n",
+    "",
+  ),
+  fault("block-given-and-the-old-one-kept", LEFT, LENT, "        free_block(me, old);\n", ""),
+  fault(
+    "block-given-without-a-note",
+    ROOM,
+    LENT,
+    "    me.set(row.block(), Some(block));\n",
+    "    row.block().without_lock().put(Some(block));\n",
+  ),
+  fault(
+    "block-given-and-no-reader-called",
+    WAITS,
+    LENT,
+    "    wake_waiters(me, row.read_wait());\n",
+    "",
+  ),
+  fault(
+    "waits-for-an-empty-pipe-and-asks-for-no-room",
+    WAITS,
+    LENT,
+    "            ask_for_room(locked, pipe.row(), PIPE_BUF);\n",
+    "",
+  ),
   // Only this core moves an empty pipe on to where its ring begins.
   fault(
     "begins-anew-with-bytes-in-it",
     ORDER,
     PIPES,
-    "there == 0 && count == STAGE_BYTES",
+    "was_empty && count == STAGE_BYTES",
     "count == STAGE_BYTES",
   ),
   fault("begins-anew-with-one-end", ORDER, PIPES, "    me.set(row.head(), start);\n", ""),

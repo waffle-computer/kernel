@@ -44,6 +44,21 @@ async function leaveAt(moment: RuntimeStartupStage): Promise<unknown[]> {
   return withRuntime(options, work, undefined, eyes)
 }
 
+/** Report the same observation that ended the wait, including the actual lines on failure. */
+async function describeClosedDisk(): Promise<string> {
+  let lines: readonly string[] = []
+  const closed = await until(() => {
+    lines = describeLastDisk()
+    return lines[0]!.includes("file CLOSED")
+  })
+  const volume = lines[0]!
+  const worker = lines.at(-1)!
+  if (!closed) throw new Error(`Timed out waiting for CLOSED. Got ${volume} and ${worker}`)
+  if (!worker.startsWith("disk Worker: doing "))
+    throw new Error(`Missing disk Worker activity. Got ${volume} and ${worker}`)
+  return volume.split(", ", 3).join(", ")
+}
+
 export const leftCases: readonly PageCase[] = [
   {
     name: "a page that is left while its runtime starts gives its volume away, also if it keeps it when hidden",
@@ -206,7 +221,7 @@ export const leftCases: readonly PageCase[] = [
   },
   {
     name: "what the runner hears of a case that hangs names the volume of its own runtime, and what its disk Worker does",
-    right: ["volume life-described: file CLOSED, hold HEARD, DISK_GONE 0", true],
+    right: "volume life-described: file CLOSED, hold HEARD, DISK_GONE 0",
     async got(place) {
       await place.runtime.dispose()
       const volume = "life-described"
@@ -216,10 +231,7 @@ export const leftCases: readonly PageCase[] = [
         async ({ filesystem }) => {
           await filesystem.ready()
           eyes.see(Sight.Hidden)
-          const ofVolume = (): string => describeLastDisk()[0]!
-          await until(() => ofVolume().includes("CLOSED"))
-          const ofDisk = describeLastDisk().at(-1)!
-          return [ofVolume().split(", ", 3).join(", "), ofDisk.startsWith("disk Worker: doing ")]
+          return describeClosedDisk()
         },
         undefined,
         eyes,

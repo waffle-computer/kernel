@@ -1,4 +1,6 @@
 //! Where a file is read and written next, and how long it is: `fd_seek`, `fd_tell`, `fd_filestat_set_size` and `path_truncate`.
+use crate::names::reap;
+use crate::onward::{Led, through};
 use crate::program::{Path, Span, bad_address};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
@@ -38,7 +40,8 @@ fn seek(fd: i32, offset: i64, whence: i32, out: u32) -> Here<()> {
     let Some(out) = Span::of(out, size_of::<u64>() as u32) else {
         return bad_address();
     };
-    let position = once_free_long(|| kernel::seek(caller(), fd, offset, whence))?;
+    let position =
+        once_free_long(|| crate::onward::on_file(fd, kernel::seek(caller(), fd, offset, whence)))?;
     Some(position.map(|position| out.put_long::<0>(position)))
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_seek")]
@@ -85,7 +88,10 @@ pub fn empty(fd: i32) {
 #[inline(always)]
 fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
     loop {
-        match tries.after(kernel::truncate(caller(), fd, size, tries.how())) {
+        match tries.after(crate::onward::on_file(
+            fd,
+            kernel::truncate(caller(), fd, size, tries.how()),
+        )) {
             // It moves no bytes.
             Tried::Done(MORE) => tries.goes_on(0),
             Tried::Done(_) => return Some(Ok(())),
@@ -97,35 +103,34 @@ fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
 }
 #[unsafe(export_name = "runtime_fs.path_truncate")]
 pub extern "C" fn path_truncate(directory: i32, path: u32, bytes: u32, size: i64) -> Done {
-    const CALL: Call = Call::SetSize;
-    match resize(directory, path, bytes, size) {
-        Some(resized) => finish(CALL, bytes, errno_of(resized)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_truncate(directory, path, bytes, size)
-        }),
-    }
+    through(
+        Call::SetSize,
+        path,
+        bytes,
+        0,
+        |led, path| resize(led, directory, path, size).map(errno_of),
+        || slow::path_truncate(directory, path, bytes, size),
+    )
 }
-/// A long file takes several steps. The kernel says of which file it has begun to take, because the path may lead to another one by the
-/// next step.
+/// A long file takes several steps. The kernel keeps the file until the last one, because the path may lead to another one by then.
 #[inline(always)]
-fn resize(directory: i32, path: u32, bytes: u32, size: i64) -> Here<()> {
-    const OVER: u64 = 0;
-    turns(bytes);
-    let Some(path) = Path::of(path, bytes) else {
-        return bad_address();
-    };
+fn resize(mut led: Led, directory: i32, path: Path, size: i64) -> Here<()> {
     let mut starts = Starts::at(directory);
-    let mut begun = OVER;
-    loop {
-        let cut = starts.find(|directory, _| {
-            path.send();
-            registers::truncate_at(directory, size, begun, path).result()
+    let mut is_later = false;
+    let resized = loop {
+        let left = starts.find(|directory, _| {
+            registers::truncate_at(directory, size, is_later, led.first(path)).result()
         })?;
-        match cut {
-            Ok(OVER) => return Some(Ok(())),
-            Ok(file) => begun = file,
-            Err(failure) => return Some(Err(failure)),
+        match left {
+            Ok(MORE) => is_later = true,
+            Ok(_) => break Ok(()),
+            Err(failure) => break Err(failure),
         }
         turns(0);
+    };
+    // Whoever has deleted the file meanwhile has left it to this call.
+    if is_later {
+        reap();
     }
+    Some(resized)
 }

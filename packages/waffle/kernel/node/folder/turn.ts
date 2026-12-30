@@ -4,19 +4,22 @@
  * says so first and waits until it is out. A call can take too long for that. So the thread also notes which files it is using, and what
  * it had of them is given back once it is gone.
  */
-import { Condemned } from "../../core.ts"
+import { Condemned } from "../../tables/process.ts"
 
 export const Word = {
   IS_BUSY: 0,
   IS_ENDED: 1,
+  /** The descriptor that the thread closes after the one that it is closing now, plus one. */
+  NEXT: 2,
   /** The first of the rows of the table in which the thread is counted right now, each plus one. */
-  ROWS: 2,
+  ROWS: 3,
 } as const
 /** More than any call uses at a time. */
 const MOST_ROWS = 8
 export const TURN_WORDS = Word.ROWS + MOST_ROWS
-/** What one of the first two words says. A thread begins with `NO` in both, and with no row. */
+/** What one of the first two words says. A thread begins with `NO` in both, with nothing to close, and with no row. */
 export const Said = { NO: 0, YES: 1 } as const
+const NO_FILE = 0
 const NO_ROW = 0
 const LOOK_MS = 1
 
@@ -52,6 +55,21 @@ export class Turn {
   countedOut(): void {
     Atomics.store(this.words, Word.ROWS + --this.rows, NO_ROW)
   }
+  /**
+   * Closes the descriptors of a file with `close`. It has a second one when a program has changed whether it writes at the end. Nobody
+   * else knows of them any more. So if the computer never comes back from the first one, whoever ends the thread closes the second one.
+   * Answers 0, or the first errno of the two.
+   */
+  closes([first, second]: readonly number[], close: (file: number) => number): number {
+    if (first === undefined) return 0
+    if (second === undefined) return close(first)
+    Atomics.store(this.words, Word.NEXT, second + 1)
+    const result = close(first)
+    // Before it is closed, so that nobody ever does it a second time.
+    Atomics.store(this.words, Word.NEXT, NO_FILE)
+    const other = close(second)
+    return result || other
+  }
   private begin(): boolean {
     // One of the two sees what the other one has said.
     Atomics.store(this.words, Word.IS_BUSY, Said.YES)
@@ -80,6 +98,11 @@ export const rowsIn = (words: Int32Array): readonly number[] =>
   Array.from(words.subarray(Word.ROWS))
     .filter((row) => row !== NO_ROW)
     .map((row) => row - 1)
+/** The descriptor that a thread had still to close when it ended. */
+export function nextIn(words: Int32Array): readonly number[] {
+  const next = Atomics.load(words, Word.NEXT)
+  return next === NO_FILE ? [] : [next - 1]
+}
 /** Settled once `isSo` answers true, or when that takes too long: the computer may never answer. */
 export async function whenSo(isSo: () => boolean, limitMs: number): Promise<void> {
   const until = performance.now() + limitMs

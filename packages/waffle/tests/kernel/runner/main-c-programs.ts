@@ -4,9 +4,9 @@
  */
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
-import { readWasiLibcPin } from "../../../../../tools/wasi-libc-install.ts"
 import { type Guest, isThreaded } from "./guests.ts"
-import { fetchedArchive, PACKAGE, type Remote } from "./places.ts"
+import { fetchedArchive, PACKAGE } from "./places.ts"
+import { LIBC_TEST_COMMIT, PINNED_SOURCES } from "./sources.ts"
 
 export interface MainProgram {
   /** `linux/NAME`, `libc/NAME` or `posix/NAME`. */
@@ -46,12 +46,6 @@ const THREADED = wordsOf(`
 /** Tests of the C library that need something else: a component, a network outside or a folder of the computer. */
 const NOT_OURS =
   /^(coop_|sockets-|udp|tcp|poll-connect|poll-nonblocking|setsockopt|getaddrinfo|initial_cwd_|external_entrypoint|multi_tls|task_|futex_|busywait|pthread_(cond|mutex|tsd|timedwait)|cwd_relative_threads|test-|link_|stdio-dup2-fflush|strcspn|strspn)/
-/** The version of `libc-test` that the tests of our C library were written for. The library's own build names it too. */
-const LIBC_TEST_COMMIT = "18e28496adee3d84fefdda6efcb9c5b8996a2398"
-const LIBC_TEST: Remote = {
-  url: `https://github.com/bytecodealliance/libc-test/archive/${LIBC_TEST_COMMIT}.tar.gz`,
-  sha256: "5838fed9a3a46c845359e5bc18173624e431ce46eee6c645e49948c8578bc099",
-}
 const ABORTED = 134
 type More = Partial<Pick<MainProgram, "argv" | "env" | "cwd" | "asRoot" | "match" | "status">>
 const LIBC_MORE: Readonly<Record<string, More>> = {
@@ -106,8 +100,7 @@ const cNames = (folder: string): string[] =>
     .toSorted()
 
 async function ofLibc(): Promise<MainProgram[]> {
-  const { sourceUrl, sourceSha256 } = readWasiLibcPin(PACKAGE)
-  const library = await fetchedArchive({ url: sourceUrl, sha256: sourceSha256 })
+  const library = await fetchedArchive(PINNED_SOURCES.libc)
   const tests = join(library, "test/src")
   const recipe = await Bun.file(join(library, "test/CMakeLists.txt")).text()
   const wanted = /set\(LIBC_TEST_COMMIT (\w+)\)/.exec(recipe)?.[1]
@@ -115,7 +108,7 @@ async function ofLibc(): Promise<MainProgram[]> {
     throw new Error(
       `the C library wants libc-test ${wanted}, and this runner has ${LIBC_TEST_COMMIT}`,
     )
-  const common = join(await fetchedArchive(LIBC_TEST), "src/common")
+  const common = join(await fetchedArchive(PINNED_SOURCES.libcTest), "src/common")
   const support = ["path", "print", "rand", "utf8"].map((name) => join(common, `${name}.c`))
   return cNames(tests)
     .filter((name) => !NOT_OURS.test(name))

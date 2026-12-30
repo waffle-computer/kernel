@@ -1,19 +1,14 @@
 /** A Worker that is ended while its program prints: what counts of the output can also be seen. */
 import { afterAll, expect, test } from "bun:test"
 import { Core } from "../core/builds.ts"
-import {
-  Access,
-  FILE_ACCESS,
-  Kernel,
-  Master,
-  newMemory,
-  PAGE_OWNER,
-  SharedStore,
-  Terminals,
-  kernelLayout,
-} from "../core.ts"
+import { Access, FILE_ACCESS, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { Kernel, newMemory, Terminals, formatFiles } from "../core.ts"
+import { Master } from "../../../kernel/tables/terminal.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
 import { EndingKernel } from "../ending-kernel.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditTerminals } from "../audit/terminals.ts"
 
 await chooseForFile(afterAll, Core.TYPESCRIPT)
 
@@ -37,7 +32,7 @@ test.each(["some of the room", "all of the room"])(
   "output that counts can be seen, and makes room for others, when its Worker has ended: %s",
   async (size) => {
     const memory = newMemory(at)
-    SharedStore.format(memory, at, false)
+    formatFiles(memory, at, Durable.NO)
     const page = new Kernel(memory, at, PAGE_OWNER)
     page.mutex.mayPark = false
     const screen = new Terminals(page)
@@ -56,6 +51,6 @@ test.each(["some of the room", "all of the room"])(
     expect(seen).toBe(text.length)
     expect(printToo("y")).toBe(1)
     expect(screen.look(terminal, into)).toBe(1)
-    expect(screen.audit()).toEqual([])
+    expect(auditTerminals(page)).toEqual([])
   },
 )

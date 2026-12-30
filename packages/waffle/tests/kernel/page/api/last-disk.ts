@@ -3,7 +3,9 @@
  * disk Worker where its tables are before anything else. So this listens there.
  */
 import type { MemorySetup, OwnDiskSetup } from "../../../../kernel/page/disk-messages.ts"
-import { DISK_OWNER, DiskHold, FileState, Head, Kernel } from "../../core.ts"
+import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
+import { DiskHold, FileState, Head } from "../../../../kernel/tables/store.ts"
+import { Kernel } from "../../core.ts"
 
 type Setup = OwnDiskSetup | MemorySetup
 interface Told extends Pick<Setup, "at" | "name"> {
@@ -16,6 +18,7 @@ const WORDS = [
   "DISK_WAKE",
   "SYNC_WANT",
   "SYNC_DONE",
+  "COMMITTING",
   "PAGE_STOPPED",
 ] as const
 let last: Told | undefined

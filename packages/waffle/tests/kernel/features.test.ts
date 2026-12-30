@@ -3,7 +3,7 @@ import type { Placement } from "../../kernel/abi/placement.ts"
 import { makeGuestImports } from "../../kernel/calls/imports.ts"
 import type { Feature } from "../../kernel/feature.ts"
 import { addFeatures } from "../../kernel/features.ts"
-import type { Task } from "../../kernel/core.ts"
+import type { Task } from "../../kernel/worker/task/task.ts"
 import { makeWorld } from "./world.ts"
 import { Core } from "./core/builds.ts"
 import { chooseForFile } from "./scene.ts"
@@ -17,6 +17,7 @@ const direct: Placement<Task> = {
   plain: (_seat, call) => call,
   blocking: (_seat, { call }) => call as unknown as WebAssembly.ImportValue,
   charge() {},
+  renew: () => 0,
   budget: new WebAssembly.Global({ value: "i32", mutable: true }, 0),
   pause: () => {
     throw new Error("nothing here is long")

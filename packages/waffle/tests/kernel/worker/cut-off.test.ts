@@ -2,33 +2,25 @@
  * A call of a program that is cut off in the middle of a change. The program ends by it, also one that catches all that can be
  * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
  */
+import { orphansOf } from "../audit/handles.ts"
+import { setProcessWord } from "../processes.ts"
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
-import { DASH, ENV, run, sh, type Terminal } from "../../../kernel/worker/driver.ts"
+import { DASH, ENV, run, sh, type Terminal } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import {
-  afterSteps,
-  auditFiles,
-  Files,
-  Job,
-  type Kernel,
-  Mishap,
-  NONE,
-  P,
-  PAGE,
-  ProcState,
-  STEP_PAGES,
-  W,
-  Waiter,
-  WORKER_BASE,
-} from "../core.ts"
+import { afterSteps, Files, type Kernel, Mishap } from "../core.ts"
+import { Job, NONE, P, ProcState, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
+import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased as test } from "../program-tests.ts"
-import { besideHost, sceneOf } from "../scene.ts"
+import { ALL_STEPS_HANG_MS, besideHost, sceneOf } from "../scene.ts"
 import { broken } from "../world.ts"
+import { auditKernel } from "../audit/kernel.ts"
+import { auditFiles } from "../audit/files.ts"
 import {
   catching,
   EMPTIES,
@@ -74,7 +66,7 @@ testSteps(
     expect(traps).toBe(1)
     expect(holders).toEqual([0])
     expect((await sh(host, "echo went on")).out).toBe("went on\n")
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
 )
 
@@ -180,13 +172,14 @@ async function cutOff(round: Round, { before, after }: Around = {}): Promise<voi
   expect(held).toBeGreaterThan(0)
   expect(Array.from(holders)).toEqual([0])
   expect((await sh(host, "echo went on")).out).toBe("went on\n")
-  expect(auditFiles(kernel, files).concat(kernel.audit())).toEqual([])
+  expect(auditFiles(kernel, files).concat(auditKernel(kernel))).toEqual([])
 }
 const nameOf = (name: string): string =>
   `a program that ${name} ends by an error in a call, and nothing of the call is left`
-for (const [name, round] of Object.entries(ROUNDS)) testSteps(nameOf(name), () => cutOff(round))
+for (const [name, round] of Object.entries(ROUNDS))
+  testSteps(nameOf(name), () => cutOff(round), ALL_STEPS_HANG_MS)
 for (const [name, round] of Object.entries(ROUNDS_IN_RUST))
-  testInRust(nameOf(name), () => cutOff(round))
+  testInRust(nameOf(name), () => cutOff(round), ALL_STEPS_HANG_MS)
 testInRust(
   "a program that empties a file ends by an error in a call, after a whole step",
   async () => {
@@ -225,7 +218,7 @@ testInRust(
       expect([step, ended]).toEqual([step, { code: 0, signal: 0 }])
       await untilLeft(host, count)
     }
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
 )
 
@@ -268,7 +261,7 @@ testInRust(
       await untilLeft(host, count)
     }
     expect(unknown).toBeGreaterThan(0)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
 )
 
@@ -285,7 +278,7 @@ test("a program that breaks down while it starts another one leaves those alone 
     calls.spawnChild = spawnChild
     // Another child, which has a job here that this Worker has not taken yet.
     sent = kernel.fork(p.slot)
-    kernel.setProc(sent, P.Job, Job.Exec)
+    setProcessWord(kernel, sent, P.Job, Job.Exec)
     made = spawnChild.call(calls, p, request)
     return fault()
   }
@@ -293,7 +286,7 @@ test("a program that breaks down while it starts another one leaves those alone 
     kernel.forgetChild = forgetChild
     ended.push(slot)
     // There is no program for that job, so nobody may take it.
-    kernel.setProc(sent, P.Job, Job.None)
+    setProcessWord(kernel, sent, P.Job, Job.None)
     kernel.forgetChild(slot)
   }
   expect(await runIt(host, () => {})).toEqual(BROKEN)
@@ -301,7 +294,7 @@ test("a program that breaks down while it starts another one leaves those alone 
   kernel.forgetChild(sent)
   kernel.end(sent, 0)
   await untilLeft(host, count)
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 })
 
 testInTypeScript(
@@ -320,7 +313,7 @@ testInTypeScript(
     }
     expect(await runIt(host, () => {})).toEqual(BROKEN)
     expect([kernel.mutex.holder, files.waiter, calls.halfOpen]).toEqual([0, Waiter.NOBODY, 0])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
 )
 
@@ -329,7 +322,7 @@ testInTypeScript("a call that breaks down between two steps no longer keeps the 
   const { files, kernel } = host
   await put(host, EMPTIES)
   await fill(host)
-  const kept = (): number => files.orphansOf(kernel.worker).length
+  const kept = (): number => orphansOf(files, kernel.worker).length
   const before = kept()
   let during = 0
   const { emptyRest } = files
@@ -342,7 +335,7 @@ testInTypeScript("a call that breaks down between two steps no longer keeps the 
   }
   expect(await runIt(host, () => {})).toEqual(BROKEN)
   expect([kernel.mutex.holder, during, kept()]).toEqual([0, before + 1, before])
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 })
 
 /** Files whose change breaks down before one of the words that it writes. */
@@ -423,7 +416,7 @@ for (const [name, breakIn] of Object.entries(BREAKS))
     expect(await runIt(host, () => {})).toEqual(BROKEN)
     expect([during - before, processes(host) - before]).toEqual([WITH_CHILD, 0])
     expect([host.kernel.mutex.holder, host.calls.caller]).toEqual([0, undefined])
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   })
 
 /** Where the end of a child that can't start breaks down: before anything has happened, in the middle, and at the last step. */
@@ -475,7 +468,7 @@ for (const [name, breakIn] of Object.entries(UNFINISHED))
     expect(await runIt(host, () => {})).toEqual(BROKEN)
     expect([faults, processes(host) - before]).toEqual([1, 0])
     expect((await sh(host, "echo went on")).out).toBe("went on\n")
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   })
 
 test("whoever has the row of such a child next does not end with it", async () => {
@@ -499,7 +492,7 @@ test("whoever has the row of such a child next does not end with it", async () =
   expect(next).toBe(slot!)
   expect(kernel.proc(next!, P.State)).toBe(ProcState.Running)
   kernel.end(next!, 0)
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 })
 
 test("a child that another Worker has already goes on there without its parent", async () => {
@@ -509,10 +502,11 @@ test("a child that another Worker has already goes on there without its parent",
   root.put(PROGRAM, catching(STARTS, false), 0o755)
   // Another Worker takes only a program that it has, and those are the image's.
   root.symlink(DASH, QUIET)
-  const other = (await besideHost(host, kernel.worker + 1)).kernel
-  other.begin()
+  const { kernel: other, jobs } = await besideHost(host, kernel.worker + 1)
+  jobs.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
-  other.addModule(dash, Job.Exec)
+  expect(dash).toBeGreaterThanOrEqual(0)
+  jobs.addModule(dash, Job.Exec)
   let child = NONE
   const { dispatchJob } = kernel
   kernel.dispatchJob = (slot, job, queue) => {
@@ -543,5 +537,5 @@ test("a child that another Worker has already goes on there without its parent",
   // It has the output of the command, which is over only now, when the browser has ended that Worker.
   await kernel.recover(other.worker)
   expect(await ended).toEqual({ code: 0, signal: 0 })
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 })

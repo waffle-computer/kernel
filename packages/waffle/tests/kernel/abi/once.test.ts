@@ -9,7 +9,11 @@ import { Access, EFAULT, PATH_MAX, writeByteString } from "../../../kernel/abi/w
 import { makeGuestImports } from "../../../kernel/calls/imports.ts"
 import { MORE } from "../../../kernel/calls/more-imports.ts"
 import { type Kind, type Shape, SHAPES } from "../../../kernel/lane/shapes.ts"
-import { brokenRules, LockTaken, OpenFlag, PAGE, ROOT_INO, type Task } from "../core.ts"
+import { brokenRules } from "../audit/rules.ts"
+import { LockTaken } from "../../../kernel/tables/lock.ts"
+import { OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { ChangingGuest } from "./changing.ts"
 import { Core } from "../core/builds.ts"
@@ -38,6 +42,7 @@ const direct: Placement<Task> = {
   blocking: ({ broken }, { call, arity, signature = "i".repeat(arity) }) =>
     wrapped(signature, call as unknown as WebAssembly.ImportValue, broken),
   charge() {},
+  renew: () => 0,
   budget: new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
   pause: () => 0 as never,
 }

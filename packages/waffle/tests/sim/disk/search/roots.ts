@@ -38,6 +38,7 @@ const input: fc.Arbitrary<RootsInput> = fc.record({
 export const rootSuite = searchSuite({
   name: "disk-roots",
   program: "roots-program.ts",
+  usesStore: false,
   input,
   checks: Object.values(RootCheck),
   witnesses: Object.values(RootWitness),

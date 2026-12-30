@@ -1,9 +1,8 @@
 /** `epoll` for the tests of other calls. Each of these is a call of whoever has the turn, so it does the same in either core. */
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import type { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import { type Ctl, EVENT_BYTES } from "../../../kernel/tables/events.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Ended, Program } from "../compare/program.ts"
-import { EVENT_BYTES } from "../core.ts"
 import "./eventful.ts"
 
 const MOST_EVENTS = 8

@@ -9,9 +9,15 @@ import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
 import { sharedNow } from "../../../store/clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
-import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Errno } from "../../../kernel/core-ts/files/src/store.ts"
-import { G, Head, IS_RETIRED, LOCK_WAITERS, ownerWord, P } from "../core.ts"
+import {
+  DiskState,
+  Head,
+  IS_RETIRED,
+  LOCK_WAITERS,
+  ownerWord,
+} from "../../../kernel/tables/store.ts"
+import { Errno } from "../../../kernel/tables/files.ts"
+import { G, P } from "../../../kernel/tables/layout.ts"
 import { broken, newWorker, OTHER, stopClock, WORKER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { transparent } from "./sim.ts"
@@ -70,6 +76,7 @@ function instanceOf(
       ring: nothing,
       notes: nothing,
       spend: nothing,
+      closed: nothing,
     },
     sim: {
       ...transparent(tables.tables, before),

@@ -1,15 +1,9 @@
 /** On which lists the sleeping threads are, for the report of a hang. */
 import type { System } from "../../kernel/page/system.ts"
-import {
-  Access,
-  G,
-  I as Pipe,
-  type Kernel,
-  KernelRows,
-  Kind,
-  ModuleRows,
-  TerminalRow,
-} from "./core.ts"
+import { Access, G, I as Pipe } from "../../kernel/tables/layout.ts"
+import { type Kernel, KernelRows, ModuleRows } from "./core.ts"
+import { Kind } from "../../kernel/tables/kinds.ts"
+import { Y as TerminalRow } from "../../kernel/tables/terminal.ts"
 
 const { Epoll, Event, Fifo, Inotify, LockWait, ProcessFile, SignalFile, Socket, Timer } = ModuleRows
 const { F, FILE_ACCESS, FILE_BASE, LIST_WORDS, MAX_FILES, MAX_TERMINALS, MOST_PROCS } = KernelRows

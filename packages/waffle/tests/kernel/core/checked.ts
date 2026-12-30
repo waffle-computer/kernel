@@ -2,7 +2,7 @@
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import type { KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import type { Question } from "../../../kernel/core-ts/late/questions.ts"
+import type { Question } from "../../../kernel/worker/task/questions.ts"
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
@@ -272,7 +272,7 @@ export class CheckedCore extends TimedCore {
   override whole<T>(work: () => T): T {
     return this.byHost(() => super.whole(work))
   }
-  protected override locked<Name extends keyof KernelExports>(
+  override locked<Name extends keyof KernelExports>(
     name: Name,
     ...given: Parameters<KernelExports[Name]>
   ): number {
@@ -281,7 +281,7 @@ export class CheckedCore extends TimedCore {
     this.tally.count(name, answer !== Answer.NOT_HERE)
     return answer
   }
-  protected override withoutLock<Name extends keyof WithoutLock>(
+  override withoutLock<Name extends keyof WithoutLock>(
     name: Name,
     ...given: Parameters<WithoutLock[Name]>
   ): number | undefined {

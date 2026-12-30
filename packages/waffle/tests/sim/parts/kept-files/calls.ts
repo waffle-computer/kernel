@@ -1,7 +1,8 @@
 /** The calls of a thread at a descriptor that another thread may change, whichever core the kernel has. */
-import { Errno, F, type Kernel, NONE, WOULD_BLOCK } from "../../../kernel/core.ts"
+import { Errno, F, NONE, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
+import type { Kernel } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
-import { untilWoken } from "../tables.ts"
+import { isEnding, untilWoken } from "../tables.ts"
 
 /** The whole process ends, so this thread leaves in the middle of its call. */
 export class ToldToLeave extends Error {}
@@ -61,11 +62,11 @@ function writeAll(bytes: Uint8Array, write: (left: Uint8Array, sent: number) => 
 }
 
 /** `slot` is the row of the thread, and not that of its process. */
-export function keptCallsFor(kernel: Kernel, slot: number, isInRust: boolean): KeptCalls {
+export function keptCallsFor(kernel: Kernel, slot: number): KeptCalls {
   const woken = (): void => {
-    if (kernel.isEnding(slot)) throw new ToldToLeave()
+    if (isEnding(kernel, slot)) throw new ToldToLeave()
   }
-  if (!isInRust) return new InTypeScript(kernel, slot, woken)
+  if (!kernel.core) return new InTypeScript(kernel, slot, woken)
   const program = new ProgramInRust(kernel, slot, woken)
   return {
     read: (fd, into) => program.read(fd, into),

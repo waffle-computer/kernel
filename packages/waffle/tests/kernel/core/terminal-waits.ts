@@ -11,25 +11,23 @@ import {
   Ioctl,
   Lflag,
   PtyFlag,
-} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { L } from "../../../kernel/core-ts/terminals/kernel/line.ts"
-import { Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
-import { FD_CLOEXEC, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { FdFlag } from "../../../kernel/abi/wire.ts"
+} from "../../../kernel/tables/termios.ts"
+import { L, Y, PTMX, PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
+import { ENXIO, Open, FdFlag } from "../../../kernel/abi/wire.ts"
 import {
-  Disposition,
+  FD_CLOEXEC,
+  G,
+  Signal,
   Errno,
   P,
   ProcState,
-  PTMX,
-  PTY_MAJOR,
   T,
-  type Task,
-  TERMINAL_BASE,
   THREAD_OVER,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
+import { TERMINAL_BASE } from "../core.ts"
 import { jumpOut } from "../still-waits.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -708,6 +706,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the time limit", one.bytes[OUT + CC_BYTE + Cc.TIME], 7)
     f.isWhole(h)
     isInRust(f, h)
+  },
+  "a fresh terminal call clears the wait left by an exception"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    const [, slave] = program.terminal(PtyFlag.NOCTTY)
+    const list = () => h.world.kernel.proc(h.task.slot, P.WaitList)
+    f.equal("the read breaks off in a wait", program.readText(slave), "waits")
+    if (h.world.kernel.core) f.isTrue("the read left its wait", list() !== 0)
+    // A short write doesn't need to keep a file or call let_go on return.
+    f.equal("new write", program.writeText(slave, "x"), 0)
+    f.equal("wait after the write", list(), 0)
+    f.isWhole(h)
   },
   "an exception ends a long write, and others may print once the thread uses a terminal"(f) {
     const h = new Hand(false)

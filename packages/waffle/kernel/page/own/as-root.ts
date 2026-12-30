@@ -1,14 +1,12 @@
 /** What the page does in the files for the system itself. */
-import {
-  type Files,
-  newStat,
-  ROOT_INO,
-  type StoreStat as Stat,
-  StoreErrno as Errno,
-} from "../../core.ts"
+import type { Files, PageFilesInRust, Refused } from "../../core.ts"
+import { newStat, ROOT_INO, type Stat, Errno } from "../../tables/files.ts"
 import { KernelError } from "./kernel-error.ts"
 
-export class AsRoot<Those extends Files = Files> {
+/** Those of a page can have the core in Rust. */
+type SomeFiles = Files & { readonly inRust?: PageFilesInRust | undefined }
+
+export class AsRoot<Those extends SomeFiles = SomeFiles> {
   constructor(readonly files: Those) {}
 
   /** `step` is done again until it need not wait, so it must do nothing before that. Its errno is thrown, with `what` in the text. */
@@ -20,6 +18,11 @@ export class AsRoot<Those extends Files = Files> {
     })
     if (result < 0) throw new KernelError(-result, what)
     return result
+  }
+  /** Throws the same when the core in Rust can't make something. */
+  async made(making: Promise<Refused | undefined>): Promise<void> {
+    const refused = await making
+    if (refused) throw new KernelError(-refused.errno, refused.path)
   }
   /** What is at this name, which may be a link, or nothing when nothing is. */
   async statOf(path: string): Promise<Stat | undefined> {

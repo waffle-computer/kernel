@@ -1,10 +1,9 @@
-/** What must hold when writers step aside, from what everybody said and what the simulator saw. */
+/** What must hold when writers compete for the lock, from what everybody said and what the simulator saw. */
 import type { Note, Rules } from "../../threads.ts"
 import { NOBODY } from "../owners.ts"
 import { LockProperty } from "../properties.ts"
 import { LockRules } from "../rules.ts"
 import { For, Seen } from "../watch.ts"
-import { Asides } from "./asides.ts"
 import { PageAsks } from "./page-asks.ts"
 import { N, pageOf, type TurnsPlan } from "./plan.ts"
 import { Moment, TurnProperty } from "./properties.ts"
@@ -12,16 +11,12 @@ import { Moment, TurnProperty } from "./properties.ts"
 class Story {
   private readonly lock: LockRules
   private readonly asks: PageAsks
-  private readonly asides: Asides
   private readonly page: number
   /** Who is in the middle of a change. */
   private inside = NOBODY
   /** Whom somebody has woken for the lock, and who has not had it since. */
   private woken = 0
   private changes = 0
-  /** The step of the last note. */
-  private last = 0
-
   constructor(
     private readonly rules: Rules,
     private readonly plan: TurnsPlan,
@@ -29,26 +24,21 @@ class Story {
     this.page = pageOf(plan)
     this.lock = new LockRules(rules, this.page)
     this.asks = new PageAsks(rules, this.page, plan.calls)
-    this.asides = new Asides(rules, this.lock, this.asks, {
-      writers: plan.writers,
-      page: this.page,
-    })
   }
   add(note: Note): void {
-    const { actor, kind, a, b, step } = note
-    this.last = step
+    const { actor, kind, a, b } = note
     this.asks.add(note)
-    this.asides.add(note)
     if (kind === N.RETIRED) return this.stop(note)
     if (kind === Seen.MARK) this.tell(note)
-    if (kind === N.OVER && b === 0 && this.asides.count > 0)
-      this.rules.sometimes(Moment.GAVE_UP_MEANWHILE)
     this.lock.add(note)
     if (kind === N.ENTER) this.enter(note)
     if (kind === N.LEAVE) this.leave()
     if (kind === N.TORN) this.tear(note)
     if (kind === N.RECOVERED) this.recover(note)
-    if (kind === N.TOLD_ALL) this.lock.sleepers.forget(a)
+    if (kind === N.TOLD_ALL) {
+      this.lock.sleepers.forget(a)
+      if ((this.woken & (1 << a)) !== 0) this.rules.sometimes(Moment.WOKEN_AND_GONE)
+    }
     if (kind === Seen.WAKES && (a as For) === For.LOCK) this.woken |= b
     if (kind === Seen.LOCK) this.woken &= ~(1 << actor)
   }
@@ -92,7 +82,7 @@ class Story {
     this.rules.always(LockProperty.WHOLE, false, "somebody saw a change that was half done", detail)
   }
   private recover({ a: gone, b: wasHalf, step }: Note): void {
-    const { rules, lock, asides, inside } = this
+    const { rules, lock, inside } = this
     rules.always(
       LockProperty.ALONE,
       lock.owners.holder === this.page && (inside === NOBODY || inside === gone),
@@ -106,8 +96,7 @@ class Story {
       `actor ${gone} at step ${step}`,
     )
     this.inside = NOBODY
-    if ((this.woken & (1 << gone)) !== 0) rules.sometimes(Moment.WOKEN_AND_GONE)
-    if (asides.count > 0) rules.sometimes(Moment.RECOVERED_MEANWHILE)
+    if (wasHalf !== 0) rules.sometimes(Moment.UNDONE)
   }
 
   finish([first, second]: readonly [number, number]): void {
@@ -119,7 +108,6 @@ class Story {
       `${changes} changes left ${first} and ${second}`,
     )
     this.asks.finish()
-    this.asides.finish(this.last)
     this.lock.end()
   }
 }

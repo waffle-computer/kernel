@@ -1,24 +1,25 @@
 /** Files in memory cannot leave the tables, so beside a saved volume they may have only a part of them. */
 import { expect, test } from "bun:test"
+import { check } from "../kernel/audit/store.ts"
+import { checkDisk } from "../kernel/audit/disk.ts"
 import {
-  check,
-  checkDisk,
+  Durable,
   FIRST_VOLUME,
   Head,
   layoutOf,
   MountField,
-  mountRow,
+  PAGE,
+} from "../../kernel/tables/store.ts"
+import { formatFiles, SharedStore, Volumes } from "../kernel/core.ts"
+import { mountRow } from "../../kernel/tables/mounts.ts"
+import {
   newStat,
   OpenFlag,
-  PAGE,
-  type Room,
-  RoomKind,
   ROOT_INO,
-  SharedStore,
   SOURCE_WORDS,
-  StoreErrno,
-  Volumes,
-} from "../kernel/core.ts"
+  Errno as StoreErrno,
+} from "../../kernel/tables/files.ts"
+import { type Room, RoomKind } from "../../kernel/tables/disk.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { setSource } from "./elsewhere.ts"
 import { MemoryFile } from "./memory-file.ts"
@@ -75,7 +76,7 @@ function beside(): Mounted {
 function inMemory(): { store: SharedStore } {
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   return { store: new SharedStore(memory, at, PROGRAMS) }
 }
 const countsOf = ({ w }: SharedStore): number[] => [w[Head.MEMORY_INODES]!, w[Head.MEMORY_SLOTS]!]

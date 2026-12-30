@@ -1,5 +1,6 @@
 /** The calls for the graphics card come in a file of their own, which a program waits for. What runs while one of them waits. */
-import { expect, test } from "bun:test"
+import { createHost } from "../processes.ts"
+import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import {
   type BlockingImport,
@@ -8,13 +9,16 @@ import {
   newSeat,
   parkPlacement,
 } from "../../../kernel/abi/placement.ts"
-import { EINVAL, EIO, ENODEV } from "../../../kernel/abi/wire.ts"
-import type { Task } from "../../../kernel/core.ts"
+import { EINVAL, EIO, ENODEV, Guest } from "../../../kernel/abi/wire.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import * as calls from "../../../kernel/graphics/calls.ts"
 import { gpuImports, loadGraphicsWith } from "../../../kernel/graphics/imports.ts"
 import type { GraphicsRequest } from "../../../kernel/graphics/messages.ts"
 import { page } from "../../../kernel/graphics/questions.ts"
 import { makeWorld, WORKER } from "../world.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 type Load = Parameters<typeof loadGraphicsWith>[0]
 const NO_FLAG = 1
@@ -24,7 +28,7 @@ const RAN = 1
 const { kernel, guest, calls: kernelCalls } = makeWorld()
 
 /** What the call `open` of a new process answers. Its flags are wrong, so the real one answers at once. */
-function opener(slot = kernel.createHost(WORKER)) {
+function opener(slot = createHost(kernel, WORKER)) {
   const seat = newSeat({ slot, pid: slot } as Task)
   const { call } = gpuImports(seat, guest, kernelCalls)["runtime_gpu.open"] as BlockingImport
   return { slot, open: () => call(NO_FLAG, 0, 0, 0, 0) }
@@ -62,7 +66,7 @@ test("a program hears that the file didn't come, and the next call asks for it a
 /** Makes the call `name` for a program with a signal that is due, and answers in which order things happened. */
 async function withSignal(kind: "placement" | "parked", name: string, args: readonly unknown[]) {
   const did: string[] = []
-  const slot = kernel.createHost(WORKER)
+  const slot = createHost(kernel, WORKER)
   const seat = newSeat({ slot, pid: slot, deadline: Infinity } as Task)
   seat.dispatch = () => {
     did.push("handler")
@@ -106,4 +110,36 @@ test.each([
 test("a handler runs while a program waits for replies", async () => {
   for (const kind of ["placement", "parked"] as const)
     expect((await withSignal(kind, "completions", [ID, AT, NOTHING, 0n, OUT]))[0]).toBe("handler")
+})
+
+const PAGE = 65536
+const GIB = 2 ** 30
+test("what a large program gives to the card and gets from it may be above 2 GiB", () => {
+  const pages = (2 * GIB) / PAGE + 1
+  const large = new Guest()
+  large.bind(new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true }))
+  page.postWith(() => {})
+  const answer = (name: string, args: readonly unknown[]): unknown => {
+    const slot = createHost(kernel, WORKER)
+    const seat = newSeat({ slot, pid: slot } as Task)
+    const spec = gpuImports(seat, large, kernelCalls)[`runtime_gpu.${name}`] as BlockingImport
+    return (spec.call as (...args: readonly unknown[]) => unknown)(...args)
+  }
+  const LENGTH = 8
+  // A program gives such an address as a negative number.
+  const inside = (pages * PAGE - LENGTH) | 0
+  const callsWith = (at: number) =>
+    [
+      ["open", [0, at]],
+      ["append", [ID, at, LENGTH]],
+      ["payload", [ID, at, AT, LENGTH]],
+      ["payload", [ID, AT, at, LENGTH]],
+      ["completions", [ID, at, LENGTH, 0n, OUT]],
+      ["completions", [ID, AT, LENGTH, 0n, at]],
+    ] as const
+  // Each asks the page for the connection, once it has seen that its addresses are right.
+  for (const [name, args] of callsWith(inside))
+    expect([name, answer(name, args)]).toEqual([name, BLOCK])
+  for (const [name, args] of callsWith(inside + LENGTH))
+    expect([name, answer(name, args)]).toEqual([name, -EINVAL])
 })

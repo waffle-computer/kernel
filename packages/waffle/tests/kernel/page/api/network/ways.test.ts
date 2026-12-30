@@ -1,4 +1,6 @@
 /** `networkEgress`: a command reaches other computers in the way it was given, and no other command does. */
+import { makeTask } from "../../../../../kernel/worker/task/task.ts"
+import { countsOf } from "../../../audit/counts.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { DNS_PORT } from "../../../../../browser/net/net-constants.ts"
 import {
@@ -6,11 +8,12 @@ import {
   type NetConnect,
   type NetworkEgress,
 } from "../../../../../browser/net/outbound.ts"
-import { addedTo } from "../../../../../kernel/core-install.ts"
+import { listenersOf } from "../../../audit/sockets.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
 import type { CommandResult } from "../../../../../kernel/page/types/commands.ts"
 import { Outside, SocketError } from "../../../../../kernel/sockets/outside.ts"
-import { Domain, Errno, NetErrno, P, Task } from "../../../core.ts"
+import { Domain, NetErrno } from "../../../../../kernel/tables/sockets.ts"
+import { Errno, P } from "../../../../../kernel/tables/layout.ts"
 import { inet } from "../../../core/socket-steps.ts"
 import type { Beside } from "../../beside.ts"
 import { Sockets } from "../../sockets.ts"
@@ -66,15 +69,12 @@ function world(): World {
   const all = makeRuntime(programs)
   made.push(all)
   const { beside, worker } = all
-  const open = (): number => worker.counts().files - beside.openFiles
-  const ports = (): number[] => {
-    const { sockets } = addedTo(worker)
-    return sockets.listeners().map(({ port }) => port)
-  }
+  const open = (): number => countsOf(worker).files - beside.openFiles
+  const ports = (): number[] => listenersOf(worker).map(({ port }) => port)
   return { ...all, open, ports }
 }
 async function asked({ world }: Beside, { slot, argv, calls }: FakeProgram): Promise<string> {
-  const sockets = new Sockets(world, new Task(slot, world.kernel.proc(slot, P.Pid)))
+  const sockets = new Sockets(world, makeTask(slot, world.kernel.proc(slot, P.Pid)))
   const to = inet(PORT, [203, 0, 113, Number(argv[1])])
   const fd = sockets.open(Domain.INET4)
   try {

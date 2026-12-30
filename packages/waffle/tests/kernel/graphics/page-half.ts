@@ -1,4 +1,5 @@
 /** The page's half of the graphics card with a display's Worker in this one, and Workers that ask it. No program runs. */
+import { createHost, setProcessWord } from "../processes.ts"
 import { createDisplayOwner, type DisplayGpuClient } from "../../../browser/display/owner.ts"
 import * as gpu from "../../../browser/gpu/service.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
@@ -22,7 +23,8 @@ import {
   createInProcessDisplayWorker,
   mockDomEnvironment,
 } from "../../fixtures/display/mock-display.ts"
-import { type Kernel, P, ProcState } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { P, ProcState } from "../../../kernel/tables/layout.ts"
 import { makeWorld, newWorker, type OTHER, WORKER } from "../world.ts"
 
 /** As much as a page needs for one, and not enough for two. */
@@ -91,8 +93,8 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
   const rowOf = (pid: number): number => {
     const known = rows.get(pid)
     if (known !== undefined) return known
-    const row = kernel.createHost(WORKER)
-    kernel.setProc(row, P.Pid, pid)
+    const row = createHost(kernel, WORKER)
+    setProcessWord(kernel, row, P.Pid, pid)
     rows.set(pid, row)
     return row
   }
@@ -110,12 +112,12 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
   const close = (pid: number, id: number, by = WORKER): void =>
     desk.hear({ kind: Tell.Close, ...imageOf(pid), id, worker: by })
   const end = (pid: number): void => {
-    kernel.setProc(rowOf(pid), P.State, ProcState.Free)
+    setProcessWord(kernel, rowOf(pid), P.State, ProcState.Free)
     desk.hear({ kind: Tell.Ended, pid })
   }
   /** The process goes on with another program. */
   const execute = (pid: number): void =>
-    kernel.setProc(rowOf(pid), P.Executed, imageOf(pid).image + 1)
+    setProcessWord(kernel, rowOf(pid), P.Executed, imageOf(pid).image + 1)
   /** The page looks at the tables by itself, as it does all the time. */
   const look = (): void => watches.forEach((each) => each())
   const counted = (): number => ledger.snapshot().reservedBytes

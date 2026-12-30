@@ -7,8 +7,7 @@ use crate::calls::Caller;
 use crate::held::{Step, hold, keep};
 use crate::reads::NO_FILE;
 use crate::waits::{
-    look_again_at, wait_alone, wait_if_it_may, wait_in, wait_no_more, wait_on_if_it_may,
-    wake_waiters,
+    look_again_at, wait_alone, wait_if_it_may, wait_in, wait_no_more, wake_waiters,
 };
 use abi::layout::{Errno, Master, control_character as key, local_flag, moved, ring};
 use abi::times::{Milliseconds, Moment};
@@ -153,7 +152,7 @@ fn wait_to_read(
     if is_late || begun.is_none() && runs_from_start && until.is_none() {
         return Ok(0);
     }
-    let seen = wait_on_if_it_may(locked, me, file, row.read_wait(), begun.is_some())?;
+    let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
     remember(locked, me, row, begun.unwrap_or(needs_of(settings)), until);
     Err(look_again_at(me, seen, until))
 }
@@ -289,7 +288,7 @@ pub fn write(locked: Locked, me: Caller, file: FileId, bytes: u32) -> Result<u32
         show(locked, terminal);
         return Ok(count);
     }
-    let seen = wait_on_if_it_may(locked, me, file, row.room_wait(), has_begun)?;
+    let seen = wait_if_it_may(locked, me, file, row.room_wait())?;
     Err(Stop::NotYet(seen))
 }
 /// Somebody else writes. As on Linux, only a `write` that comes new looks at the flag here, and none that waits for its turn already.

@@ -99,6 +99,25 @@ export const joining = (threads: number): Uint8Array<ArrayBuffer> =>
       .concat(waitUntil(DONE, threads, 0), exit(read(SUM))),
     thread: add(SUM, given).concat(isDone),
   })
+/** The same without a start function. It first grows by `pages`, and the threads meet there, `at` an address. */
+export const joiningAt = (
+  at: number,
+  pages: number,
+  threads: number,
+  more: Partial<Shape>,
+): Uint8Array<ArrayBuffer> =>
+  threaded({
+    ...more,
+    main: constant(pages).concat(
+      Op.MEMORY_GROW,
+      0,
+      DROP,
+      Array.from({ length: threads }, (_, i) => spawnOrExit(i + 1)).flat(),
+      waitUntil(at + DONE, threads, 0),
+      exit(read(at + SUM)),
+    ),
+    thread: add(at + SUM, given).concat(add(at + DONE, constant(1)), wake(at + DONE)),
+  })
 export const joinedBy = (threads: number): number =>
   (threads * (threads + 1)) / 2 + 10 * (1 + threads)
 export const joins = joining(THREADS)
@@ -205,27 +224,44 @@ const FAR = 5 << 16
 /** What `reads` finds if somebody has left it there. */
 export const LEFT = 77
 /** Has one page, and writes far behind its end. */
-export const writesFar = threaded({
-  main: constant(FAR).concat(constant(LEFT), STORE, WORD, exit(constant(0))),
-  thread: [],
-})
-/** Has more pages. Its status is what it finds there. */
-export const readsFar = threaded({ main: exit(read(FAR)), thread: [], pages: 10 })
-/** Goes on as the program at `path`. */
-export const goesOnAs = (path: string): Uint8Array<ArrayBuffer> =>
+export const writesFar = (more: Partial<Shape> = {}): Uint8Array<ArrayBuffer> =>
   threaded({
-    imports: [
-      EXIT,
-      SPAWN,
-      { module: "runtime_proc", name: "exec", params: [I32, I32], results: [I32] },
-    ],
-    main: constant(64).concat(constant(12), call(2), DROP, exit(constant(NO_THREAD))),
+    main: constant(FAR).concat(constant(LEFT), STORE, WORD, exit(constant(0))),
     thread: [],
-    data: [
-      { at: 64, bytes: words(128, 96, 104) },
-      { at: 96, bytes: words(128, 0, 0) },
-      { at: 128, bytes: new TextEncoder().encode(`${path}\0`) },
-    ],
+    ...more,
+  })
+/** Has more pages. Its status is what it finds there. */
+export const readsFar = (more: Partial<Shape> = {}): Uint8Array<ArrayBuffer> =>
+  threaded({ main: exit(read(FAR)), thread: [], pages: 10, ...more })
+const EXECS: Import = {
+  module: "runtime_proc",
+  name: "exec",
+  params: [I32, I32],
+  results: [I32],
+}
+const goOn = constant(64).concat(constant(12), call(2), DROP, exit(constant(NO_THREAD)))
+/** What `goOn` needs in the memory. */
+const requestFor = (path: string): NonNullable<Shape["data"]> => [
+  { at: 64, bytes: words(128, 96, 104) },
+  { at: 96, bytes: words(128, 0, 0) },
+  { at: 128, bytes: new TextEncoder().encode(`${path}\0`) },
+]
+/** Goes on as the program at `path`. */
+export const goesOnAs = (path: string, more: Partial<Shape> = {}): Uint8Array<ArrayBuffer> =>
+  threaded({
+    ...more,
+    imports: [EXIT, SPAWN, EXECS],
+    main: goOn,
+    thread: [],
+    data: requestFor(path),
+  })
+/** The same once its second thread has begun, which then waits for good. */
+export const goesOnBeside = (path: string): Uint8Array<ArrayBuffer> =>
+  threaded({
+    imports: [EXIT, SPAWN, EXECS],
+    main: spawnOrExit(1).concat(waitUntil(BEGUN, 1, 0), goOn),
+    thread: add(BEGUN, constant(1)).concat(wake(BEGUN), waitUntil(SUM, 1, 0)),
+    data: requestFor(path),
   })
 const SET_SIZE: Import = {
   module: WASI,
@@ -271,8 +307,9 @@ export const takesPlace = threaded({
   thread: add(SUM, constant(NOT_ITS)).concat(isDone),
 })
 /** Grows by `pages` until it gets no more. Its status is how many times it did. */
-export const growsShared = (pages: number): Uint8Array<ArrayBuffer> =>
+export const growsShared = (pages: number, more: Partial<Shape> = {}): Uint8Array<ArrayBuffer> =>
   threaded({
+    ...more,
     main: [Op.LOOP, VOID].concat(
       constant(pages),
       Op.MEMORY_GROW,

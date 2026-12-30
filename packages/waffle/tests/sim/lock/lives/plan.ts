@@ -118,4 +118,6 @@ export enum N {
    * the lock, and leaves it to the page.
    */
   HEARS = 18,
+  /** A notify on the lock, also when nobody was asleep yet. */
+  NOTIFIES = 19,
 }

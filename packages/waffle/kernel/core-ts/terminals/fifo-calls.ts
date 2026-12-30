@@ -1,15 +1,15 @@
 /** The system calls of FIFOs: `path_mkfifo` in docs/host-abi.md, and the second half of an `open` that waits. */
-import { BLOCK } from "../abi/calls.ts"
-import { resultOf } from "../abi/imports.ts"
-import { Restart, type Seat } from "../abi/placement.ts"
-import { EBADF, EFAULT, EINTR, ENOENT, EPIPE, FT_UNKNOWN, type Guest } from "../abi/wire.ts"
+import { BLOCK } from "../../abi/calls.ts"
+import { resultOf } from "../../abi/results.ts"
+import { Restart, type Seat } from "../../abi/placement.ts"
+import { EBADF, EFAULT, EINTR, ENOENT, EPIPE, FT_UNKNOWN, type Guest } from "../../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
-import { P } from "../combined/kernel/layout.ts"
-import { type AddedImport, FINISH_OPEN } from "../combined/modules.ts"
-import type { Task } from "../combined/task.ts"
-import { FileType } from "../files/src/store.ts"
+import { P } from "../../tables/layout.ts"
+import { type AddedImport, FINISH_OPEN } from "../../modules.ts"
+import type { Task } from "../../worker/task/task.ts"
+import { FileType } from "../../tables/files.ts"
 import type { Fifos } from "./kernel/fifos.ts"
-import { Kind } from "./kernel/kinds.ts"
+import { Kind } from "../../tables/kinds.ts"
 
 const PERMISSIONS = 0o777
 

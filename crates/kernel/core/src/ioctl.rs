@@ -1,27 +1,26 @@
 //! `ioctl` on what is no terminal. All that it can ask there is how many bytes a `read` would find, with `FIONREAD`.
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller};
 use crate::fifos::pipe_behind;
-use crate::pipes::held;
+use crate::pipes::{self, End, held};
 use crate::{notices, proc, sockets};
 use abi::layout::{Device, Errno, FileKind, ioctl as request};
 use abi::{Numbered, Refusal};
 use ground::ids::{FileId, Node};
-use ground::lock::Quiet;
+use ground::lock::Locked;
 use ground::packed::Packed;
 use ground::tables::files::File;
 
 /// Puts the answer onto the stage, and says how many bytes that is.
 #[inline(never)]
-pub fn ask(quiet: Quiet, caller: u32, file: FileId, asked: u32) -> Packed<Result<u32, Refusal>> {
-    Packed::new(answer(quiet, Caller::of(caller), file.row(), asked))
+pub fn ask(locked: Locked, caller: u32, file: FileId, asked: u32) -> Packed<Result<u32, Refusal>> {
+    Packed::new(answer(locked, Caller::of(caller), file.row(), asked))
 }
 #[inline(always)]
-fn answer(_: Quiet, me: Caller, row: &'static File, asked: u32) -> Result<u32, Refusal> {
+fn answer(locked: Locked, me: Caller, row: &'static File, asked: u32) -> Result<u32, Refusal> {
     let kind = row.kind().get();
     let bytes = match Behind::of(kind) {
         Behind::Elsewhere => return Err(ANOTHER_BY_NOW),
-        // TypeScript asks whoever has the file.
-        Behind::Folder => return Err(Refusal::NotHere),
+        Behind::Folder => return Err(Refusal::Outside),
         // It is only a name.
         _ if row.flags().get().is_path_only() => return Err(Errno::EBADF.into()),
         // As on Linux these don't say that they are no terminal, but that they don't know the question.
@@ -30,7 +29,8 @@ fn answer(_: Quiet, me: Caller, row: &'static File, asked: u32) -> Result<u32, R
         Behind::Terminal | Behind::Tty | Behind::Master => return Err(Refusal::NotHere),
         _ if asked != request::FIONREAD => return Err(Errno::ENOTTY.into()),
         Behind::Store => left_in(row)?,
-        Behind::Pipe(_) => held(row.pipe().get().row()),
+        Behind::Pipe(End::Read) => pipes::readable(locked, row.pipe().get()),
+        Behind::Pipe(End::Write) => held(row.pipe().get().row()),
         Behind::Fifo => held(pipe_behind(row).row()),
         Behind::Socket => sockets::unread(row.socket().get())?,
         Behind::Watching => notices::unread(row.inotify().get()),

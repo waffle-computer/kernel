@@ -1,6 +1,8 @@
 /** How a run begins: with what a program or the page can do, made by the core that the run is about, while nobody else has a turn. */
 import { FdFlag } from "../../../kernel/abi/wire.ts"
-import { Disposition, F, Job, Kernel, KernelRows, MaskChange, NONE, P } from "../../kernel/core.ts"
+import { Disposition, MaskChange } from "../../../kernel/tables/process.ts"
+import { F, Job, NONE, P } from "../../../kernel/tables/layout.ts"
+import { Kernel, KernelRows } from "../../kernel/core.ts"
 import { AT } from "../lock/tables.ts"
 import { SceneInRust } from "../rust/scene.ts"
 import type { WasmAlone } from "../threads.ts"
@@ -108,4 +110,8 @@ export const sceneOf = (
 /** In which Worker a process runs. That is up to the page and the host, so no call says it. */
 export function setWorkerOf(memory: SharedArrayBuffer, slot: number, worker: number): void {
   new Int32Array(memory)[rowOf(slot) + P.Worker] = worker
+}
+/** A process runs a program of its own, and is no longer in the memory of its parent. */
+export function beginsProgram(memory: SharedArrayBuffer, slot: number): void {
+  new Int32Array(memory)[rowOf(slot) + P.Executed] = 1
 }

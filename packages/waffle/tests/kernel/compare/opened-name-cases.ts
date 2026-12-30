@@ -1,6 +1,6 @@
 /** Which name an open file has, when it has several. A handle says it, and `/proc/self/fd` reads it there. */
 import { Open } from "../../../kernel/abi/wire.ts"
-import { FOLLOW } from "../core.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { type Cases, CREATE, CWD, open, READ_WRITE, stat, unlink } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
@@ -48,8 +48,8 @@ export const OPENED_NAME_CASES: Cases = {
   "rename a file that is open by two names where a listing stands": {
     prepare: (p) => {
       opened(p)
-      const directory = open(p, "/open/d", { flags: Open.DIRECTORY })
-      p.call("fd_readdir", directory, ROOM_FOR_ALL, 0)
+      open(p, "/open/d", { flags: Open.DIRECTORY })
+      p.call("fd_readdir", p.word(), ROOM_FOR_ALL, 0)
     },
     call: (p) => rename(p, SECOND, MOVED),
   },

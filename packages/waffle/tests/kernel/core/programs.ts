@@ -1,4 +1,5 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
+import { setProcessWord } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, parkPlacement, type Placement, type Seat } from "../../../kernel/abi/placement.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
@@ -14,21 +15,16 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
-import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { App, APP_BASE } from "../../../kernel/tables/rows.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import {
-  FOLLOW,
-  LockKind,
-  LockMode,
-  P,
-  type Signal,
-  STAT_BYTES,
-  STEP_LOOKS,
-  type Task,
-} from "../core.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import { LockKind, LockMode } from "../../../kernel/tables/file-locks.ts"
+import { P, type Signal } from "../../../kernel/tables/layout.ts"
+import { STEP_LOOKS } from "../../../kernel/tables/store.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { StillWaits } from "../still-waits.ts"
 import { AT_CWD, type World } from "../world.ts"
 import { Command, Flock } from "./added.ts"
@@ -122,7 +118,7 @@ export function joinApp(
   words[APP_BASE + App.First] = app
   words[APP_BASE + App.Owner] = owner
   words[APP_BASE + App.Left] = 1
-  kernel.setProc(task.slot, P.App, 1)
+  setProcessWord(kernel, task.slot, P.App, 1)
 }
 
 /** What happens where a program would sleep. Its call goes on afterwards. Without it, the call is over for the test. */
@@ -534,8 +530,8 @@ export const chmod = (h: Hand, path: string, mode: number, flags: number = FOLLO
   made(h, FS, "path_filestat_set_mode", startsAt.from, ...text(h, 0, path), flags, mode)
 export const fchmod = (h: Hand, fd: number, mode: number): number =>
   made(h, FS, "fd_filestat_set_mode", fd, mode)
-export const access = (h: Hand, path: string, mode: number): number =>
-  made(h, FS, "path_access", startsAt.from, ...text(h, 0, path), mode, FOLLOW)
+export const access = (h: Hand, path: string, mode: number, flags: number = FOLLOW): number =>
+  made(h, FS, "path_access", startsAt.from, ...text(h, 0, path), mode, flags)
 const TIMES = [1_234_567_890_123n, 9_876_543_210_987n] as const
 const BOTH_TIMES: number = SetTime.ATIME | SetTime.MTIME
 /** `which` has the bits of `SetTime`. */

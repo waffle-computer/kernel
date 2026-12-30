@@ -1,45 +1,67 @@
 /** What a program's change of the folder does when the computer refuses it, or when somebody else changes the same thing meanwhile. */
+import { setProcessWord } from "../../../../processes.ts"
+import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import * as fs from "node:fs"
-import { EFBIG } from "../../../../../../core/control/errno.ts"
+import { EAGAIN, EFBIG, EOVERFLOW } from "../../../../../../core/control/errno.ts"
 import {
   EACCES,
   EBADF,
   EBUSY,
+  EDQUOT,
   EEXIST,
   EINVAL,
   EIO,
   EISDIR,
+  ELOOP,
   EMFILE,
+  ENFILE,
   ENOENT,
   ENOSPC,
   ENOTEMPTY,
   ENOTSUP,
   EPERM,
+  EROFS,
+  EXDEV,
   FdFlag,
+  FT_DIR,
+  FT_FILE,
   Open,
   Whence,
 } from "../../../../../../kernel/abi/wire.ts"
 import { type Computer, computer, For } from "../../../../../../kernel/node/folder/computer.ts"
+import type { Table } from "../../../../../../kernel/node/folder/table.ts"
 import { Program } from "../../../../compare/program.ts"
-import { FOLDER, saysWhenClosed } from "../../../../core/outside.ts"
-import { Access, P } from "../../../../core.ts"
+import { Core } from "../../../../core/builds.ts"
+import { FOLDER } from "../../../../core/outside.ts"
+import { Access, F, FILE_BASE, FileKind, P } from "../../../../../../kernel/tables/layout.ts"
+import { LockMode } from "../../../../../../kernel/tables/file-locks.ts"
+import { MAX_FILES } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
-import { INSIDE, openIn, SECRET, Tree } from "./tree.ts"
+import { filesIn, INSIDE, openIn, SECRET, Tree } from "./tree.ts"
 
-const testClosing = saysWhenClosed(await chooseForFile(afterAll)) ? test : test.failing
+const core = await chooseForFile(afterAll)
 const BOTH = Access.Read | Access.Write
 const NEW = Open.CREAT | Open.EXCL
 /** Everything is taken away from what the user of this process makes. */
 const WHOLE_MASK = 0o777
 const SHORT = 3
+/** Has the rows of the table that no program needs. */
+const THREAD = 1
 /** Where a program has what it writes. */
 const PIECES = 32768
+/** Where `fd_fdstat_get` tells the flags, behind the type. */
+const FLAGS_AT = 2
+/** Where a file ends at the latest, on Linux. */
+const LAST_BYTE = 2n ** 63n - 1n
+/** What `fd_lock` can do: take a lock for the process, or for the open file. */
+const SetLock = { OF_PROCESS: 1, OF_FILE: 4 } as const
 /** Nobody whom the mount's owner knows. */
 const STRANGER = 1002
 let tree: Tree
+let table: Table
 let world: World
 /** Another Worker with a thread of the same process, for what happens in the middle of a call. */
 let other: World
@@ -59,7 +81,7 @@ beforeEach(() => {
   world = makeWorld()
   other = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
   own = {}
-  mountIn([world, other], tree, changeable)
+  table = mountIn([world, other], tree, changeable)
   opened = openIn(tree)
 })
 afterEach(() => {
@@ -207,8 +229,8 @@ test("somebody who may not write a file can't empty it, nor learn names where he
   const { proc } = seat
   fs.chmodSync(tree.at("file"), 0o644)
   fs.chmodSync(tree.at("a"), 0o766)
-  kernel.setProc(proc.home, P.Uid, STRANGER)
-  kernel.setProc(proc.home, P.Gid, STRANGER)
+  setProcessWord(kernel, proc.home, P.Uid, STRANGER)
+  setProcessWord(kernel, proc.home, P.Gid, STRANGER)
   expect(openFile("file", { oflags: Open.TRUNC, access: Access.Read })).toBe(-EACCES)
   expect(textAt("file")).toBe(INSIDE)
   const unlink = (path: string): number => by.unlink(proc, AT_CWD, `${FOLDER}/${path}`)
@@ -258,6 +280,63 @@ test("a slash behind a name counts also when the path leads out of the folder ag
   const answers = ["/open/not-yet/", `${FOLDER}/../not-yet/`, `${FOLDER}/../not-yet`].map(symlink)
   expect(answers).toEqual([-ENOENT, -ENOENT, 0])
 })
+for (const readOnly of [false, true]) {
+  test.if(core !== Core.TYPESCRIPT)(
+    `link from the store checks the mounted destination before crossing devices (readOnly=${readOnly})`,
+    () => {
+      table.mounted({ ...table.mountedAs, readOnly })
+      const { by, seat } = world
+      const link = (name: string) =>
+        by.link(seat.proc, AT_CWD, "/open/a", false, AT_CWD, `${FOLDER}/${name}`)
+      expect([link("unused/"), link("unused"), link("file/")]).toEqual([
+        -ENOENT,
+        readOnly ? -EROFS : -EXDEV,
+        -EEXIST,
+      ])
+      expect(fs.existsSync(tree.at("unused"))).toBe(false)
+    },
+  )
+}
+test("both paths of a call can lead out of the folder, and in again", () => {
+  const { by, seat } = world
+  const { proc } = seat
+  const [around, back] = [`${FOLDER}/..`, `${FOLDER}/../d`]
+  const move = (from: string, to: string): number => by.rename(proc, AT_CWD, from, AT_CWD, to)
+  const link = (from: string, to: string): number => by.link(proc, AT_CWD, from, false, AT_CWD, to)
+  close(by.open(proc, AT_CWD, "/open/one", true, NEW, BOTH, 0, 0o666))
+  expect([move(`${around}/one`, `${around}/two`), link(`${around}/two`, `${around}/one`)]).toEqual([
+    0, 0,
+  ])
+  expect([move(`${back}/file`, `${back}/a/new`), link(`${back}/a/new`, `${back}/file`)]).toEqual([
+    0, 0,
+  ])
+  expect(textAt("file")).toBe(INSIDE)
+  // Only one of them ends in the folder, or none leads anywhere.
+  const [inside, outside, missing] = [`${back}/file`, `${around}/one`, `${around}/none`]
+  for (const call of [move, link]) {
+    const existing = call === link && core !== Core.TYPESCRIPT ? -EEXIST : -EXDEV
+    expect([call(inside, outside), call(outside, inside)]).toEqual([existing, existing])
+    expect(call(outside, `${back}/unused`)).toBe(-EXDEV)
+    expect(call(missing, outside)).toBe(-ENOENT)
+  }
+  // As on Linux, `rename` compares the disks of both directories before it looks for the names, and `link` looks for the first one before.
+  // The core in TypeScript compares the disks first for both.
+  const ofLink = core === Core.TYPESCRIPT ? -EXDEV : -ENOENT
+  expect([move(missing, inside), link(missing, inside)]).toEqual([-EXDEV, ofLink])
+})
+test("two paths that go in and out for ever end as one that does", () => {
+  const { by, seat } = world
+  const { proc } = seat
+  const turns = `${FOLDER}/round/file`
+  tree.link(`${FOLDER}/../d/round`, "round")
+  const answers = [
+    by.rename(proc, AT_CWD, turns, AT_CWD, turns),
+    by.rename(proc, AT_CWD, `${FOLDER}/file`, AT_CWD, turns),
+    by.rename(proc, AT_CWD, turns, AT_CWD, "/open/new"),
+    by.unlink(proc, AT_CWD, turns),
+  ]
+  expect(answers).toEqual([-ELOOP, -ELOOP, -ELOOP, -ELOOP])
+})
 test("a file that is open for neither reading nor writing can't be cut, as in the kernel's files", () => {
   const { by, seat } = world
   const cut = (dir: string): number => {
@@ -286,11 +365,68 @@ test("a process that can have no more descriptors makes no file and empties none
   const { kernel, seat } = world
   const first = openFile("file")
   const held = openIn(tree)
-  kernel.setProc(seat.proc.home, P.FileLimit, first + 1)
+  setProcessWord(kernel, seat.proc.home, P.FileLimit, first + 1)
   expect(openFile("new", { oflags: Open.CREAT })).toBe(-EMFILE)
   expect(openFile("a/file", { oflags: Open.TRUNC })).toBe(-EMFILE)
   expect([fs.existsSync(tree.at("new")), textAt("a/file")]).toEqual([false, INSIDE])
   expect(openIn(tree)).toEqual(held)
+})
+test("so it is when no more files can be open in the whole system, or in the folder", () => {
+  const { words } = world.kernel
+  const kinds = Array.from(
+    { length: MAX_FILES },
+    (_, file) => FILE_BASE + file * F.WORDS + F.Kind,
+  ).filter((at) => words[at] === FileKind.Free)
+  const tries = (): readonly number[] => [
+    openFile("new", { oflags: Open.CREAT }),
+    openFile("a/file", { oflags: Open.TRUNC }),
+  ]
+  for (const at of kinds) words[at] = FileKind.Regular
+  expect(tries()).toEqual([-ENFILE, -ENFILE])
+  for (const at of kinds) words[at] = FileKind.Free
+  while (table.take(THREAD) >= 0);
+  expect(tries()).toEqual([-ENFILE, -ENFILE])
+  expect([fs.existsSync(tree.at("new")), textAt("a/file")]).toEqual([false, INSIDE])
+  expect(openIn(tree)).toEqual(opened)
+})
+test("the kernel knows of what type an open file is, and how a program has opened it", () => {
+  const program = new Program(world, false)
+  const told = (fd: number): readonly number[] => {
+    expect(program.call("fd_fdstat_get", fd)).toBe(0)
+    const at = new DataView(program.memory.buffer, program.out)
+    return [at.getUint8(0), at.getUint16(FLAGS_AT, true)]
+  }
+  const file = openFile("file", { fdflags: FdFlag.APPEND })
+  const directory = openFile("a", { access: Access.Read, oflags: Open.DIRECTORY })
+  expect([told(file), told(directory)]).toEqual([
+    [FT_FILE, FdFlag.APPEND],
+    [FT_DIR, 0],
+  ])
+  expect(world.by.setFlags(world.seat.proc, file, FdFlag.NONBLOCK)).toBe(0)
+  expect(told(file)).toEqual([FT_FILE, FdFlag.NONBLOCK])
+})
+test("a lock from the position or from the end is on the bytes that are meant when it is taken", () => {
+  const { by, seat } = world
+  const program = new Program(world, false)
+  const [first, second] = [openFile("file"), openFile("file")]
+  expect(by.seek(seat.proc, first, SHORT, Whence.SET)).toBe(SHORT)
+  const lock = (whence: Whence, start: number | bigint, length: number): unknown =>
+    program.call("fd_lock", first, SetLock.OF_PROCESS, LockMode.WRITE, whence, start, length)
+  expect([lock(Whence.CUR, -1, 1), lock(Whence.END, -1, 0)]).toEqual([0, 0])
+  expect([lock(Whence.CUR, -SHORT - 1, 1), lock(Whence.END, -INSIDE.length - 1, 0)]).toEqual([
+    EINVAL,
+    EINVAL,
+  ])
+  expect(lock(Whence.END, LAST_BYTE, 1)).toBe(EOVERFLOW)
+  const isTaken = (at: number): boolean =>
+    program.call("fd_lock", second, SetLock.OF_FILE, LockMode.READ, Whence.SET, at, 1) === EAGAIN
+  const bytes = Array.from({ length: INSIDE.length + 2 }, (_, at) => at)
+  expect(bytes.filter(isTaken)).toEqual([
+    SHORT - 1,
+    INSIDE.length - 1,
+    INSIDE.length,
+    INSIDE.length + 1,
+  ])
 })
 test("a file that the computer refuses to make or to open leaves no descriptor", () => {
   const next = openFile("a/file")
@@ -330,13 +466,66 @@ test("a descriptor that a program guesses is of no use before its file is open",
   expect(write(next, "x")).toBe(-EBADF)
   expect(textAt("new")).toBe("")
 })
-testClosing("what a program has closed is closed on the computer, also before it was open", () => {
+test("what a program has closed is closed on the computer, also before it was open", () => {
   const next = openFile("file")
   expect(close(next)).toBe(0)
   expect(openIn(tree)).toEqual(opened)
   before("create", () => close(next, other))
   expect(openFile("new", { oflags: NEW })).toBe(next)
   expect(openIn(tree)).toEqual(opened)
+})
+test.each([
+  ["the first", [-ENOSPC, 0], -ENOSPC],
+  ["the second", [0, -EDQUOT], -EDQUOT],
+  ["both", [-EIO, -ENOSPC], -EIO],
+] as const)(
+  "a program hears it when the computer closes %s descriptor of its file with an error, and both are gone",
+  (_, errnos, heard) => {
+    const file = openFile("file")
+    // For writes at the end it gets a second one.
+    expect(world.by.setFlags(world.seat.proc, file, FdFlag.APPEND)).toBe(0)
+    const both = filesIn(tree).slice(opened.length)
+    const closed: number[] = []
+    own = { close: (one) => computer.close(one) || errnos[closed.push(one) - 1]! }
+    expect([close(file), close(file)]).toEqual([heard, -EBADF])
+    expect([both.length, closed.toSorted()]).toEqual([2, both.toSorted()])
+    expect(openIn(tree)).toEqual(opened)
+  },
+)
+test("whoever puts another file in the place of one doesn't hear what the computer says about that one", () => {
+  own = { close: (file) => computer.close(file) || -EIO }
+  const [file, other] = [openFile("file"), openFile("file")]
+  const { by, seat } = world
+  expect(by.dup(seat.proc, file, other, true, false)).toBe(other)
+  // The file is still open under its other number.
+  expect([close(file), openIn(tree).length]).toEqual([0, opened.length + 1])
+  const [from, to] = by.pipe(seat.proc)
+  expect([close(from), close(to), close(other)]).toEqual([0, 0, -EIO])
+  expect(openIn(tree)).toEqual(opened)
+})
+test("a program doesn't hear at a close what the computer has said about an earlier file", () => {
+  const [file, other, third] = [openFile("file"), openFile("file"), openFile("file")]
+  const { by, seat } = world
+  own = { close: (one) => computer.close(one) || -EIO }
+  expect(by.dup(seat.proc, file, other, true, false)).toBe(other)
+  own = {}
+  expect(close(third)).toBe(0)
+})
+test("no error of the computer gets out of a close, and one that says nothing to a program is EIO", () => {
+  const NOT_OPEN = 2 ** 30
+  expect(computer.close(NOT_OPEN)).toBe(-EIO)
+})
+test("a quota that is used up has its own errno, though Node has no name for it", () => {
+  const error = Object.assign(new Error("as Node throws it"), {
+    code: "Unknown system error -122",
+    errno: -122,
+  })
+  const directory = {
+    toString() {
+      throw error
+    },
+  } as unknown as number
+  expect(computer.mkdir(directory, "new", 0)).toBe(-EDQUOT)
 })
 test("a file that isn't opened after all takes nothing from whoever has its descriptor by then", () => {
   const next = openFile("file")

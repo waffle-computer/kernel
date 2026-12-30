@@ -1,5 +1,8 @@
 /** A store without a disk, what a page has of it, programs beside it, and somebody who can keep the lock. */
-import { Kernel, PAGE_OWNER, SharedStore, kernelLayout } from "../core.ts"
+import { Kernel, formatFiles } from "../core.ts"
+import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
 import { watchesFor } from "../../../kernel/core-install.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"
@@ -14,7 +17,7 @@ const KEEPER = 0
 export function pageStore(lastCalls = NO_END) {
   const at = kernelLayout({ pages: 512, processes: 64 })
   const { memory, core: modules } = memoryFor(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const page = new Kernel(memory, at, PAGE_OWNER)
   const core = pageCore(page, modules)
   const files = new PageFiles(memory, at, lastCalls, core?.files)

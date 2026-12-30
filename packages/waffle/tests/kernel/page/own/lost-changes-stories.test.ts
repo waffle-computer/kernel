@@ -2,6 +2,7 @@
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import type { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { FailingFile, Unflushed } from "../../../store/failing-file.ts"
+import { FileState } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
 import { isInVolume, type Page, Site } from "./played-pages.ts"
 
@@ -14,6 +15,8 @@ const STEPS = 150
 const TICKS = [0, 1, 40, 5000, DAY_MS, -DAY_MS, -3] as const
 /** A save needs no more flushes than this. */
 const FLUSHES = 3
+/** Why a disk ends, see `Page.endDisk`. */
+const ENDS = [FileState.OPEN, FileState.CHANGED, FileState.BROKEN]
 /** For `Open.awaySince`: nobody comes back to a page whose disk has failed. */
 const NEVER = -1
 afterEach(() => void setSystemTime())
@@ -31,6 +34,8 @@ interface Open {
   isUnsaved: boolean
   /** How often somebody had saved when it gave its file away. */
   awaySince: number
+  /** When it wrote its last note then. */
+  notedAt: number
 }
 class Story {
   private readonly random: (end: number) => number
@@ -92,14 +97,21 @@ class Story {
     if (what < 10) return this.fail(holder)
     return this.crash(holder)
   }
-  /** A hidden page is closed, or somebody looks at it again. */
+  /** A hidden page is closed, the browser ends it, or somebody looks at it again. */
   private async stepOf(open: Open): Promise<void> {
+    if (this.random(3) === 0) return this.endHidden(open)
     const canReturn = !this.holder && open.awaySince === this.saves
-    if (!canReturn || this.random(2) === 0) return this.close(open)
+    if (!canReturn || this.random(3) === 0) return this.close(open)
+    if (this.random(3) === 0) return this.closeWhileOpening(open)
     open.page.takeBack()
     open.page.changes.back()
     open.page.changes.reopened()
     this.holder = open
+  }
+  /** It hears nothing of that. */
+  private endHidden(open: Open): Promise<void> {
+    if (open.isUnsaved) this.losses.push(open.notedAt)
+    return this.end(open)
   }
   private takeAway(): Open {
     return this.away.splice(this.random(this.away.length), 1)[0]!
@@ -108,7 +120,7 @@ class Story {
   private async open(): Promise<void> {
     const page = await this.site.begin({ file: this.file })
     this.pages.push(page)
-    const open: Open = { page, isUnsaved: false, awaySince: 0 }
+    const open: Open = { page, isUnsaved: false, awaySince: 0, notedAt: 0 }
     this.holder = open
     // A start changes files too, and the next one would do it again.
     page.change(`/${this.changes++}`)
@@ -127,7 +139,9 @@ class Story {
   }
   private giveAway(open: Open): void {
     open.page.changes.look()
+    open.notedAt = this.leave(open.page)
     open.page.giveAway()
+    if (this.random(2) === 0) open.notedAt = this.leave(open.page)
     open.awaySince = this.saves
     this.away.push(open)
     this.holder = undefined
@@ -142,21 +156,51 @@ class Story {
     while (this.times.has(this.now)) this.now++
     this.times.add(this.now)
     setSystemTime(this.now)
-    page.changes.left()
+    page.changes.leaveNote()
     const others = this.away.concat(this.holder ?? []).filter((other) => other.page !== page)
     const keys = Array.from(this.site.storage.entries.keys())
     const tell = ({ page }: Open) => keys.forEach((key) => page.hear(key))
     this.news = this.news.concat(others.map((other) => () => tell(other)))
     return this.now
   }
+  /** The browser may end the page before it has taken its last note away. */
+  private leaveAgain(page: Page): number {
+    const { storage } = this.site
+    if (this.random(2) === 0) storage.refused = ["removeItem"]
+    const at = this.leave(page)
+    storage.refused = []
+    return at
+  }
   private bringNews(): void {
     for (const bring of this.news.splice(0)) bring()
   }
   private async close(open: Open): Promise<void> {
     const at = this.leave(open.page)
-    // The disk Worker may still finish.
+    if (open === this.holder && this.random(4) === 0) return this.endWithDisk(open)
+    // The disk Worker may still finish, also after its page.
     if (open === this.holder && this.random(3) === 0) this.save(open)
-    if (open.isUnsaved) this.losses.push(at)
+    const last = this.random(2) === 0 ? this.leaveAgain(open.page) : at
+    if (open.isUnsaved) this.losses.push(last)
+    await this.end(open)
+  }
+  /** The disk ends in the last save. Only a page that has some more time tells its app, and then nobody else has to. */
+  private async endWithDisk(open: Open): Promise<void> {
+    const { page } = open
+    page.endDisk(ENDS[this.random(ENDS.length)])
+    const isTold = this.random(3) === 0
+    const last = isTold ? this.leave(page) : this.leaveAgain(page)
+    if (isTold) page.tellApp()
+    if (open.isUnsaved && !isTold) this.losses.push(last)
+    await this.end(open)
+  }
+  /** Somebody has come back only for a moment. The browser is still opening the file then, and that may be in time for one more save. */
+  private async closeWhileOpening(open: Open): Promise<void> {
+    const { page } = open
+    page.changes.back()
+    page.giveAway(this.random(2) === 0 ? FileState.RETURNING : FileState.LEAVING)
+    const last = this.leave(page)
+    if (this.random(2) === 0) this.save(open)
+    if (open.isUnsaved) this.losses.push(last)
     await this.end(open)
   }
   /** One of a save's flushes fails for good, and the page is closed. Whether the disk has that save shows when somebody opens the volume. */

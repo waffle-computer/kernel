@@ -1,5 +1,5 @@
 /** What must hold when Workers are ended, from what everybody said, what the simulator saw and what is left in the tables. */
-import { IS_RETIRED, LOCK_OWNER } from "../../../kernel/core.ts"
+import { IS_RETIRED, LOCK_OWNER } from "../../../../kernel/tables/store.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { NOBODY } from "../owners.ts"
 import { LockProperty } from "../properties.ts"
@@ -33,8 +33,6 @@ export const LivesMoment = {
   BROKEN_INSIDE: "lives.broken-inside",
   /** So did what tidies up after it, and the next change of the same Worker did that. */
   BROKEN_TWICE: "lives.broken-twice",
-  /** The browser ended a Worker in the middle of a change, and what tidies up there gave the lock back. */
-  ENDED_INSIDE: "lives.ended-inside",
   /** The page threw in the middle of a change. */
   THREW_INSIDE: "lives.threw-inside",
   /** The disk Worker was gone in the middle of a change. */
@@ -46,6 +44,11 @@ export const LivesMoment = {
  * of orders has to.
  */
 export const BROKEN_AFTER_STOP = "lives.broken-after-stop"
+/**
+ * The browser ended a Worker in the middle of a change, and what tidies up there gave the lock back. That is about one seed in 150, so
+ * a list has to come to it too.
+ */
+export const ENDED_INSIDE = "lives.ended-inside"
 /** A Worker said that it was told to stop, and had a lock that it leaves to the page. Hardly any seed comes to that either. */
 export const LEFT_TO_PAGE = "lives.left-to-page"
 
@@ -122,8 +125,27 @@ class Story {
   get isPageKeptOut(): boolean {
     return this.stoodStill > (LAST_LOCK_MS * MICROSECONDS) / 2
   }
+  /** A stopped Worker can take the lock once more before it hears. Its second release must not hide a missing wake on the first. */
+  private readonly owesWake = new Set<number>()
+  private checkRelease({ kind, actor, b, step }: Note): void {
+    if (kind === N.NOTIFIES || kind === Happened.DIED || kind === Happened.CUT_OFF) {
+      this.owesWake.delete(actor)
+      return
+    }
+    if (kind !== Seen.LOCK) return
+    if (this.owesWake.has(actor))
+      this.rules.always(
+        LockProperty.WOKEN,
+        false,
+        "a stopped Worker released the lock and took it again without waking a waiter",
+        `actor ${actor} at step ${step}`,
+      )
+    if (b === 0 && this.lock.owners.isStopped) this.owesWake.add(actor)
+  }
   add(note: Note): void {
     const { kind, a, b, d } = note
+    this.checkRelease(note)
+    if (kind === N.NOTIFIES) return
     if (kind === N.STOPPED) this.lock.leaves(note)
     // It does nothing with the lock. If it was woken for it, nobody else has heard yet that this is free.
     else if (kind !== N.HEARS) this.lock.add(note)
@@ -241,7 +263,7 @@ class Story {
   }
   private whatMended(actor: number): string {
     if (actor === PAGE) return LivesMoment.THREW_INSIDE
-    if (this.tidying.has(actor)) return LivesMoment.ENDED_INSIDE
+    if (this.tidying.has(actor)) return ENDED_INSIDE
     // Before its next change the core in Rust gives this lock back, and takes it anew. The one in TypeScript keeps it.
     return this.brokenAgain.has(actor) ? LivesMoment.BROKEN_TWICE : LivesMoment.BROKEN_INSIDE
   }
@@ -291,6 +313,13 @@ class Story {
     const isLeft = isStopped && holder !== NOBODY && holder === cutWithLock
     if (isGivenUp && isLeft && !lock.owners.isGone(holder)) rules.sometimes(LEFT_FOR_GOOD)
     lock.end(isGivenUp, cutWithLock)
+    if (this.owesWake.size > 0)
+      rules.always(
+        LockProperty.WOKEN,
+        false,
+        "the lock was released for a stopped Worker without a wake",
+        Array.from(this.owesWake).join(", "),
+      )
   }
   private mark({ a: number, b: now, step }: Note): void {
     if (now !== IS_RETIRED) return void this.told.delete(number)

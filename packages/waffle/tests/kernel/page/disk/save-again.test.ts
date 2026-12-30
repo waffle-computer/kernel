@@ -4,7 +4,8 @@ import { Park } from "../../../../kernel/page/api/life/options.ts"
 import { type PageView, Parking, Sight } from "../../../../kernel/page/api/life/parking.ts"
 import { doubtFile } from "../../../../store/disk/disk-hold.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../../../store/disk/unsaved.ts"
-import { FileState, Head, kernelLayout, PAGE } from "../../core.ts"
+import { FileState, Head, PAGE } from "../../../../kernel/tables/store.ts"
+import { kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { memoryFor } from "../api/memory.ts"
 import { Beside } from "../beside.ts"
 import { QuietWorker, startMounted } from "./quiet-worker.ts"
@@ -98,7 +99,7 @@ async function page(disk: Played, then: Then = {}): Promise<Ending> {
   const words: StoreWords = { w, at }
   const own = await startMounted({}, quiet)
   const eyes = new Eyes()
-  const parking = new Parking(eyes, Park.Auto)
+  const parking = new Parking(eyes, Park.Auto, "volume")
   parking.opened({ files: words })
   const close = async (limitMs: number): Promise<boolean> => {
     parking.end(false)

@@ -1,6 +1,7 @@
 /** What a program that syncs is told, and when. */
 import { afterAll, expect, test } from "bun:test"
-import { Head, StoreErrno as Errno } from "../kernel/core.ts"
+import { Head } from "../../kernel/tables/store.ts"
+import { Errno } from "../../kernel/tables/files.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { afterPowerCut, type Day, liveDay, LoopFile, synced } from "./disk-day.ts"
 import { put, valueOf } from "./one-value.ts"

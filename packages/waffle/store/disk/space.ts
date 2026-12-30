@@ -1,4 +1,5 @@
-import { StoreErrno as Errno, PAGE } from "../../kernel/core.ts"
+import { Errno } from "../../kernel/tables/files.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { BlockSet } from "./block-set.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 
@@ -85,8 +86,8 @@ export class Space {
   private mustFit = false
   /** The file could not grow when it was last asked to. */
   private isAtLimit = false
-  /** Where the last run ended. */
-  private hand = ROOT_BLOCKS
+  /** Where the last run ended. The next one is looked for from here on. */
+  hand = ROOT_BLOCKS
   /** Blocks in use for anything but logs. */
   contents = 0
   /** Pages that files have since this was opened. The volume's own lists, which take blocks too, are not among them. */

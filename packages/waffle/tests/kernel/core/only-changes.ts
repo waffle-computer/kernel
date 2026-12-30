@@ -5,11 +5,10 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
-import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Access, Job, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { Flag, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
+import { Access, Job, PROC_BASE, Errno, P, Signal } from "../../../kernel/tables/layout.ts"
+import { Flag, TimerFlag } from "../../../kernel/tables/events.ts"
 import { sharedNow, wallNow } from "../../../store/clock.ts"
-import { Errno, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -21,6 +20,7 @@ import { BUFFER } from "./program.ts"
 import { kill, openAs, Rights } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
+import { auditEpolls } from "../audit/epolls.ts"
 
 const LONG_MS = 100_000
 const NO_SUCH_FD = 40
@@ -37,7 +37,7 @@ function programOf(): readonly [h: Hand, program: EventProgram, other: EventProg
 }
 function isGood(f: Findings, h: Hand): void {
   f.isWhole(h)
-  f.equal("the rows of epoll", eventsOf(h.world).epolls.audit().join("; "), "")
+  f.equal("the rows of epoll", auditEpolls(h.world.kernel).join("; "), "")
   isInRust(f, h, "epoll_ctl", "epoll_pwait", "fd_read", "timerfd_settime", "timerfd_gettime")
 }
 /** What an `epoll` tells now, and that it says so only once. */

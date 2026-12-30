@@ -6,10 +6,11 @@
 import { everyLook } from "./moving-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { Ready, Disposition } from "../../../kernel/tables/process.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { Ioctl } from "../../../kernel/tables/termios.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
-import { Disposition, Errno, P, Signal } from "../core.ts"
+import { Errno, F, I, P, PIPE_BASE, Signal } from "../../../kernel/tables/layout.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
@@ -18,7 +19,7 @@ import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, holdsTime, isInRust, onWaits, runCases } from "./findings.ts"
 import { type Asked, atMoment, forEnd, forErrors, inTime, toRead, toWrite } from "./polling.ts"
-import { Asleep, BUFFER, Program } from "./program.ts"
+import { Asleep, BUFFER, OUT, Program } from "./program.ts"
 import { openAs, Rights, socketPair } from "./programs.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { Timing } from "./timers.ts"
@@ -77,6 +78,52 @@ function sleeps(f: Findings, h: Hand, program: Program, wanted: number, ...asked
 }
 
 const cases: Readonly<Record<string, Case>> = {
+  "only the first request for readable data wakes a deferred pipe source"(f) {
+    const h = new Hand(false)
+    const { kernel, by } = h.world
+    eventsOf(h.world)
+    const program = new EventProgram(h)
+    const [read, poll, watch, count, writer] = [0, 2, 4, 6, 7]
+    const source = childOf(h, h.task, WORKER)
+    for (const fd of [read, poll, watch, count]) {
+      program.pipe()
+      const pipe = kernel.fileWord(kernel.file(h.task.home, fd), F.Target)
+      kernel.update(() => kernel.set(PIPE_BASE + pipe * I.WORDS + I.Source, source.slot + 1))
+    }
+    const before = kernel.proc(source.slot, P.Wake)
+    const wakes = () => kernel.proc(source.slot, P.Wake) - before
+    const now = inTime(Clock.MONOTONIC, 0)
+    f.equal("poll for errors", program.poll(forErrors(poll), now), 0)
+    f.equal("only a writer asks", program.ioctl(writer, Ioctl.FIONREAD), 0)
+    writes(f, program, writer)
+    f.equal("bytes already there", program.ioctl(count, Ioctl.FIONREAD), 0)
+    f.equal("bytes available", program.view.getInt32(OUT, true), LITTLE)
+    f.equal("poll with data", program.poll(toRead(count), now), 0)
+    reads(f, program, count)
+    f.equal("no request for data", wakes(), 0)
+    f.equal("nonblocking", by.setFlags(h.task, read, FdFlag.NONBLOCK), 0)
+    program.list([BUFFER, 1])
+    f.equal("an empty pipe", program.read(read), Errno.AGAIN)
+    f.equal("the source heard the read", wakes(), 1)
+    // A timer after the pipe used to make Rust retry after it had already queued the wake.
+    const timing = new Timing(h)
+    const timer = timing.create()
+    timing.set(timer, LONG_MS)
+    f.equal("poll with an armed timer", program.poll(toRead(poll), toRead(timer), now), 0)
+    f.equal("the source heard the poll", wakes(), 2)
+    const epoll = program.epoll()!
+    f.equal("watch for data", program.watch(epoll, watch), 0)
+    f.equal("no data yet", program.wait(epoll, 0), 0)
+    f.equal("the source heard epoll", wakes(), 3)
+    f.equal("poll all three", program.poll(toRead(read), toRead(poll), toRead(watch), now), 0)
+    f.equal("ask about an empty pipe", program.ioctl(count, Ioctl.FIONREAD), 0)
+    f.equal("nothing to read yet", program.view.getInt32(OUT, true), 0)
+    f.equal("the source heard the request for a count", wakes(), 4)
+    f.equal("ask again", program.ioctl(count, Ioctl.FIONREAD), 0)
+    f.equal("no second request", wakes(), 4)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read", "poll_oneoff", "epoll_ctl", "epoll_pwait", "tty_ioctl")
+  },
   "a pipe, from both ends"(f) {
     const h = new Hand(false)
     const program = new Program(h)

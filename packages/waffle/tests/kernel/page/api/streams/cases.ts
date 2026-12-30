@@ -1,6 +1,6 @@
 /** Input and output of commands with the real programs, in a real browser. */
 import type { CommandOptions } from "../../../../../kernel/page/types/commands.ts"
-import { nextTurn } from "../../../core.ts"
+import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
 import { comes, DASH, ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
 
 const MIB = 1024 * 1024
@@ -96,7 +96,38 @@ const failing = async (
     })
     .then(() => "it went on", messageOf)
 
+/** Run the SDK fixture against each core. FIONREAD alone cannot distinguish an empty pipe from EOF. */
+async function deferred({ runtime }: Place, method: string, text: string): Promise<unknown> {
+  let opened = 0
+  const stdin = () => {
+    opened++
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (text) controller.enqueue(encoder.encode(text))
+        controller.close()
+      },
+    })
+  }
+  const { exit, stdout } = await runtime.run("/usr/bin/threaded-generator", [method], { stdin })
+  return [exit, textOf(stdout.bytes), opened]
+}
+
 export const streamCases: readonly PageCase[] = [
+  {
+    name: "a deferred input opens on a request for the unread byte count",
+    right: [EXITED, "h", 1],
+    got: (place) => deferred(place, "--unread", "hello"),
+  },
+  ...["--nonblock", "--poll", "--select", "--epoll"].map((method) => ({
+    name: `a deferred input gives a byte and EOF with ${method}`,
+    right: [
+      [EXITED, "h", 1],
+      [EXITED, "end\n", 1],
+    ],
+    async got(place: Place) {
+      return [await deferred(place, method, "hello"), await deferred(place, method, "")]
+    },
+  })),
   {
     name: "yes | head ends",
     right: { out: "y\ny\ny\n", err: "", exit: EXITED },
@@ -227,11 +258,14 @@ export const streamCases: readonly PageCase[] = [
         const onChunk = (): undefined => void said.resolve()
         const options = { env: ENV, stdin, stdout: { onChunk } }
         // It reads a little, so the page is in the middle of the chunk.
-        const script = "head -c 10; sleep 0.2; exec cat >/dev/null"
+        const go = "/tmp/go"
+        const script = `head -c 10; until test -e ${go}; do sleep 0.01; done; exec cat >/dev/null`
         const { result } = place.runtime.spawn(DASH, ["-c", script], options)
+        const outcome = result.then(() => "it went on", messageOf)
         await said.promise
         structuredClone(chunk, { transfer: [chunk.buffer] })
-        message = await result.then(() => "it went on", messageOf)
+        await place.runtime.filesystem.writeFile(go, "")
+        message = await outcome
       })
       return [message, cancels, left]
     },

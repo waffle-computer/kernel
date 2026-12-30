@@ -4,18 +4,23 @@
  */
 import { ENOTSUP, ModeBit, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { InodeField, Head } from "../../../kernel/tables/store.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import { ALL_CHANGES, Bit, Change } from "../../../kernel/tables/watches.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Change, Errno, F, FOLLOW, HandleField, Head, P, PROC_BASE, StoreErrno } from "../core.ts"
+import { Errno, F, FILE_BASE, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { HandleField } from "../core.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { clock, stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, ColdFile, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
+import { ColdFile } from "./cold-file.ts"
+import { type Cases, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
+import { Image, programOf } from "./image.ts"
 import { BUFFER, Program } from "./program.ts"
 import {
   access,
@@ -58,7 +63,7 @@ import {
   write,
   writeAt,
 } from "./programs.ts"
-import { childOf } from "./relatives.ts"
+import { childOf, secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
 
@@ -109,6 +114,25 @@ function staysInRust(f: Findings, { world }: Hand): void {
   if (!(core instanceof CheckedCore)) return
   for (const [name, { missed }] of Object.entries(core.tally.calls))
     f.equal(`${name}: goes on to TypeScript`, missed, 0)
+}
+
+/** What an open file needs and lacks. */
+const Lost = { HANDLE: "a handle", NODE: "a node", KIND: "a kind" } as const
+type Lost = (typeof Lost)[keyof typeof Lost]
+/** Takes it from the open file. Answers what gives it back. */
+function lose({ task, world: { files, kernel } }: Hand, fd: number, what: Lost): () => void {
+  const { w, at } = files
+  const file = kernel.file(task.slot, fd)
+  const node = at.handle + kernel.fileWord(file, F.Target) * HandleField.WORDS + HandleField.INODE
+  const places = {
+    [Lost.HANDLE]: [kernel.words, FILE_BASE + file * F.WORDS + F.Target],
+    [Lost.NODE]: [w, node],
+    [Lost.KIND]: [w, at.inode + w[node]! * InodeField.WORDS + InodeField.MODE],
+  } satisfies Record<Lost, readonly [Int32Array, number]>
+  const [words, place] = places[what]
+  const before = words[place]!
+  words[place] = 0
+  return () => void (words[place] = before)
 }
 
 function showsNamesToReaders(f: Findings, h: Hand): void {
@@ -451,6 +475,12 @@ const cases: Cases = {
     f.equal("what isn't open", setTimesOpen(h, NOTHING_OPEN, 0), 0)
     f.isWhole(h)
   },
+  "a directory cannot be renamed within a parent the caller can search but cannot write"(f) {
+    const h = new Hand(false)
+    f.equal("mkdir", mkdir(h.as(ROOT), "/search/self"), 0)
+    f.equal("rename", rename(h.as(OWNER), "/search/self", "/search/l2"), Errno.ACCES)
+    f.isWhole(h)
+  },
   "a directory gets another one above it only from who may write to it"(f) {
     const h = new Hand(false)
     h.as(OWNER)
@@ -607,6 +637,8 @@ const cases: Cases = {
       ["/open/d/./", NEW, EXIST],
       ["/open/d", NEW, EXIST],
       ["/open/new/", NEW, ISDIR],
+      ["/open/new/", Open.CREAT | Open.TRUNC, ISDIR],
+      ["/open/d/", Open.CREAT | Open.TRUNC, ISDIR],
       ["/open/.", Open.CREAT, ISDIR],
       ["/open/way", 0, LOOP],
       ["/open/way", FOLDER, NOTDIR],
@@ -806,6 +838,50 @@ const cases: Cases = {
       f.equal(`what is different after ${what}`, changes.join(), "")
     }
     f.isWhole(h)
+  },
+  "an image file without a handle fails before any bytes are copied"(f) {
+    for (const threaded of [false, true]) {
+      const h = new Hand(false)
+      const image = new Image([programOf(100, 0)])
+      image.giveTo(h.world)
+      image.install(h.world, "/open/tool", 0)
+      const fd = h.open("/open/tool")
+      if (threaded) secondThread(h)
+      const restore = lose(h, fd, Lost.HANDLE)
+      h.world.kernel.awaitLock = () => {
+        throw new Error("the call is made again")
+      }
+      f.equal("read", read(h, fd, 10), Errno.BADF)
+      f.equal("pread", readAt(h, fd, 0, 10), Errno.BADF)
+      f.equal("copies without a handle", image.shown, 0)
+      restore()
+      f.equal("read with the handle", read(h, fd, 10), 0)
+      f.equal("copies with a handle", image.shown, 1)
+      staysInRust(f, h)
+      f.isWhole(h)
+    }
+  },
+  // As in tables that are wrong. A look without the lock may see this for a file that is just closing, and is made again.
+  "a read of an open file with nothing behind it fails, and isn't made again for ever"(f) {
+    for (const what of Object.values(Lost))
+      for (const isThreaded of [false, true]) {
+        const h = new Hand(false)
+        const { kernel } = h.world
+        const fd = h.open("/open/a", { write: true })
+        f.equal("write", fill(h, fd, 100), 0)
+        if (isThreaded) secondThread(h)
+        const giveBack = lose(h, fd, what)
+        kernel.awaitLock = () => {
+          throw new Error("the call is made again")
+        }
+        const name = `without ${what}${isThreaded ? ", with threads" : ""}`
+        f.equal(`read ${name}`, read(h, fd, 10), Errno.BADF)
+        f.equal(`pread ${name}`, readAt(h, fd, 0, 10), Errno.BADF)
+        giveBack()
+        f.equal("a read of all of it", readAt(h, fd, 0, 100), 0)
+        staysInRust(f, h)
+        f.isWhole(h)
+      }
   },
   "nothing is left of the open directory whose rows the next one gets"(f) {
     const h = new Hand(false)

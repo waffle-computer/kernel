@@ -7,15 +7,11 @@ import {
   SocketOption,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import {
-  Domain,
-  NetErrno,
-  Shut,
-  SocketType,
-} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, Signal } from "../core.ts"
+import { FdFlag } from "../../../kernel/abi/wire.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Errno, Signal } from "../../../kernel/tables/layout.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram } from "./eventful-program.ts"
 import type { Cases, Findings } from "./findings.ts"
@@ -34,6 +30,8 @@ import {
   VALUE,
 } from "./socket-steps.ts"
 import { locksAll } from "./programs.ts"
+import { socketState } from "./socket-state.ts"
+import { capacity, crowded, polling, resetDuringRead } from "./socket-pollers.ts"
 import { handles, interrupt, onWaits, onWakes, Talker, two } from "./talker.ts"
 
 const PORT = 5000
@@ -127,7 +125,140 @@ function atOnePort(talker: Talker): readonly [number, number] {
 const ofBoth = (name: string, run: (f: Findings, domain: Domain) => void): Cases =>
   Object.fromEntries(KINDS.map(([domain, kind]) => [`${name}, ${kind}`, (f) => run(f, domain)]))
 
+/** A single close can wake a different process in every word of every queued client's list. */
+function endCrowded(f: Findings, finish: (server: Talker, listener: number) => void): void {
+  const client = crowded(f)
+  const { h } = client
+  const server = new Talker(f, h, h.world.tasks[1]!)
+  const listener = server.listener(HERE, capacity(client))
+  const fds = Array.from({ length: capacity(client) }, () => {
+    const fd = client.socket()
+    f.equal("connect", client.connect(fd, HERE), 0)
+    return fd
+  })
+  const awake = polling(client, fds.map(toRead))
+  const watcher = new Watcher(client)
+  const last = fds.at(-1)!
+  watcher.watch(last, Ready.In | EDGE)
+  watcher.tells("before close", "")
+  // By the penultimate socket the eager clears are exhausted. Leave the final reset for epoll.
+  resetDuringRead(client, fds.at(-2)!, () => finish(server, listener))
+  const { program } = awake()
+  f.equal("poll the same socket again", program.poll(toRead(last)), 0)
+  f.equal("the reset is visible", program.heard, "1 in+err+hup")
+  watcher.tells("the reset", `${last} in+err+hup`)
+  watcher.tells("no second edge", "")
+  f.equal("read again", client.receive(last), NetErrno.CONNRESET)
+  f.isWhole(h)
+}
+
 export const socketCases: Cases = {
+  ...socketState,
+  "socket state signals an edge only after TCP gets backlog space"(f) {
+    const h = new Hand(false)
+    const client = new Talker(f, h)
+    const watcher = new Watcher(client)
+    const listener = client.listener(HERE, 0)
+    f.equal("fill", client.connect(client.socket(), HERE), 0)
+    const fd = client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    watcher.watch(fd, Ready.Out | EDGE)
+    watcher.look()
+    f.equal("pending", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    watcher.tells("before admission", "")
+    f.equal("room", client.accept(listener), 0)
+    watcher.tells("on admission", `${fd} out`)
+    watcher.tells("only once", "")
+    f.isWhole(h)
+  },
+  "waiting connect wakes epoll once on shutdown and still reports a later admission"(f) {
+    const h = new Hand(false)
+    const client = new Talker(f, h)
+    const watcher = new Watcher(client)
+    const listener = client.listener(HERE, 0)
+    f.equal("fill", client.connect(client.socket(), HERE), 0)
+    const fd = client.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
+    f.equal("pending", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    watcher.watch(fd, Ready.Out | EDGE)
+    watcher.tells("before cancellation", "")
+    client.must("shutdown", fd, Shut.BOTH)
+    watcher.tells("after cancellation", `${fd} out+err+hup`)
+    watcher.tells("no second edge", "")
+    f.equal("retry", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    f.equal("the new attempt has no old reset", client.option(fd, SocketOption.ERROR), 0)
+    watcher.tells("while waiting again", "")
+    f.equal("room", client.accept(listener), 0)
+    watcher.tells("after the retry", `${fd} out`)
+    f.isWhole(h)
+  },
+  "close wakes all pollers of a crowded listener"(f) {
+    endCrowded(f, (server, listener) => f.equal("close", server.program.close(listener), 0))
+  },
+  "shutdown wakes all pollers of a crowded listener"(f) {
+    endCrowded(f, (server, listener) => server.must("shutdown", listener, Shut.READ))
+  },
+  "TCP discards a long write after the peer shuts both directions and stays open"(f) {
+    const [h, writer, peer] = two(f)
+    const [one, there] = ends(writer, Domain.INET4)
+    peer.must("shutdown", there, Shut.BOTH)
+    const waits = onWaits(writer)
+    f.equal("first write", writer.send(one, ONE, TOO_MUCH, Message.NOSIGNAL), 0)
+    f.isTrue("some bytes were sent", writer.told > 0)
+    f.equal("waits", waits(), 0)
+    f.equal("next write", writer.send(one, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
+    f.equal("reset at receiver", peer.receive(there), NetErrno.CONNRESET)
+    peer.receives(there, ONE, 0, 0, 1)
+    f.equal("after reset", writer.net("shutdown", one, Shut.WRITE), NetErrno.NOTCONN)
+    f.isWhole(h)
+  },
+  "TCP keeps queued bytes before a write after shutdown in two steps"(f) {
+    const [h, writer, peer] = two(f)
+    const [one, there] = ends(writer, Domain.INET4)
+    peer.must("shutdown", there, Shut.READ)
+    f.equal("early", writer.send(one, ONE, 3), 0)
+    peer.must("shutdown", there, Shut.WRITE)
+    f.equal("late", writer.send(one, ONE, 1), 0)
+    peer.receives(there, ONE, 3, 0, 4)
+    f.equal("reset", peer.receive(there), NetErrno.CONNRESET)
+    f.equal("next write", writer.send(one, ONE, 1, Message.NOSIGNAL), Errno.PIPE)
+    f.isWhole(h)
+  },
+  "TCP shutdown after a close with unread bytes preserves the reset"(f) {
+    const [h, writer, peer] = two(f)
+    const [one, there] = ends(writer, Domain.INET4)
+    f.equal("unread", writer.send(one, ONE, 1), 0)
+    f.equal("close", peer.program.close(there), 0)
+    f.equal("shutdown", writer.net("shutdown", one, Shut.BOTH), NetErrno.NOTCONN)
+    f.equal("pending reset", writer.receive(one), NetErrno.CONNRESET)
+    f.equal("after consuming it", writer.net("shutdown", one, Shut.READ), NetErrno.NOTCONN)
+    f.isWhole(h)
+  },
+  "TCP shutdown after a write to a closed peer preserves EPIPE"(f) {
+    const [h, writer, peer] = two(f)
+    const [one, there] = ends(writer, Domain.INET4)
+    f.equal("close", peer.program.close(there), 0)
+    f.equal("first write", writer.send(one, ONE, 1), 0)
+    f.equal("shutdown", writer.net("shutdown", one, Shut.BOTH), NetErrno.NOTCONN)
+    f.equal("pending error", writer.option(one, SocketOption.ERROR), Errno.PIPE)
+    f.equal("after consuming it", writer.net("shutdown", one, Shut.READ), NetErrno.NOTCONN)
+    f.isWhole(h)
+  },
+  "a late flag cannot hide the refusal of a connect waiting for backlog space"(f) {
+    const [h, client, server] = two(f)
+    const listener = server.listener(HERE, 1)
+    for (const which of ["first", "second"])
+      f.equal(which, server.connect(server.socket(), HERE), 0)
+    const fd = client.socket()
+    const waits = onWakes(client, () => {
+      f.equal("set the flag", h.world.by.setFlags(server.program.by!, fd, FdFlag.NONBLOCK), 0)
+      f.equal("close", server.program.close(listener), 0)
+    })
+    f.equal("blocked connect", client.connect(fd, HERE), NetErrno.CONNREFUSED)
+    f.equal("waits", waits(), 1)
+    f.equal("no deferred error", client.option(fd, SocketOption.ERROR), 0)
+    f.equal("new connect", client.connect(fd, HERE), NetErrno.INPROGRESS)
+    f.equal("deferred error", client.option(fd, SocketOption.ERROR), NetErrno.CONNREFUSED)
+    f.isWhole(h)
+  },
   ...ofBoth("a shutdown ends a send of another thread that waits for room", (f, domain) => {
     const [h, writer, other] = two(f)
     const [one] = ends(writer, domain)

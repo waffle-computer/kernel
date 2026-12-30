@@ -2,30 +2,35 @@
 //! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
 //!
-//! Only a long read of the page has them from the ring itself, see `show`.
+//! Only a long read has them from the ring itself, see `show`, and a long write into an empty pipe brings a block, see `lent.rs`.
 use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
 use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
+use crate::memories::has_memory_alone;
 use crate::waits::{MOST_BESIDE_WAKES, tell_watchers, wait_if_it_may, wake_waiters};
-use abi::layout::{Errno, FileKind, access, kept_rows, kernel, pipe_ends, shown};
+use abi::layout::{
+    Errno, FileKind, FileType, InputDemand, access, kept_rows, kernel, pipe_ends, shown,
+};
 use abi::{Answer, Refusal, Small, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::free::Fresh;
-use ground::ids::{BlockId, Fd, FileId, PipeId};
+use ground::host;
+use ground::ids::{BlockId, Fd, FileId, Owner, PipeId, Slot};
 use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::{Loaded, STAGE_BYTES};
 use ground::tables::files::{BlockOwner, File, FileFlags, Pipe, WaitList};
 use ground::tables::global;
 use ground::tables::processes::Process;
+use ground::tables::store::Mode;
 use ground::undo::Notes;
 
 pub const PIPE_BUF: u32 = kernel::PIPE_BUF as u32;
 const SMALL_BYTES: u32 = kernel::SMALL_PIPE_BYTES as u32;
-// A write may give back the blocks of all empty pipes, which writes down four words for each. With what it changes itself that
+// A write may give back the blocks of all empty pipes, which writes down five words for each. With what it changes itself that
 // has to fit beside the wakes.
-const _: () = assert!(MOST_BESIDE_WAKES >= 4 * kernel::MOST_PIPES + 1024);
+const _: () = assert!(MOST_BESIDE_WAKES >= 5 * kernel::MOST_PIPES + 1024);
 const _: () = assert!(STAGE_BYTES >= PIPE_BUF);
 
 /// How many bytes are in it.
@@ -43,6 +48,49 @@ fn ring(pipe: PipeId) -> &'static Bytes {
 }
 
 // What `poll` asks
+
+/// Even a reader that never joins a wait list can ask the page to open a deferred source.
+fn ask_for_input(locked: Locked, row: &Pipe) -> bool {
+    let Some(slot) = row.source().get() else {
+        return false;
+    };
+    locked.set(row.source(), None);
+    locked.wake(slot);
+    true
+}
+
+/// The page holds the writing end. A reader may have asked and then closed before the page woke.
+#[unsafe(no_mangle)]
+pub extern "C" fn input_demand(caller: u32, fd: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |_| {
+        let Ok(file) = me.file(fd) else {
+            return Ok::<_, Refusal>(InputDemand::Gone);
+        };
+        if !file.kind().is(FileKind::PipeWrite) {
+            return Ok(InputDemand::Gone);
+        }
+        let row = file.pipe().get().row();
+        if row.readers().is(0) {
+            return Ok(InputDemand::Gone);
+        }
+        if row.source().is(None) {
+            return Ok(InputDemand::Wanted);
+        }
+        Ok(InputDemand::Waiting)
+    })
+    .into()
+}
+
+/// What a reader can take now, for both readiness checks and FIONREAD.
+pub fn readable(locked: Locked, pipe: PipeId) -> u32 {
+    let row = pipe.row();
+    let bytes = held(row);
+    if bytes == 0 && !row.writers().is(0) {
+        ask_for_input(locked, row);
+    }
+    bytes
+}
 
 #[inline(always)]
 pub fn has_bytes(pipe: PipeId) -> bool {
@@ -86,11 +134,16 @@ fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
     if row.kind().is(FileKind::Fifo) {
         return Ok(fifos::pipe_behind(row));
     }
-    // TypeScript reads and writes these. A different kind means the descriptor changed before we took the lock.
+    // TypeScript reads and writes a terminal. A different kind means the descriptor changed before we took the lock.
     match row.kind().get() {
-        Some(FileKind::Terminal | FileKind::Folder) => Err(Refusal::NotHere),
+        Some(FileKind::Folder) => Err(Refusal::Outside),
+        Some(FileKind::Terminal) => Err(Refusal::NotHere),
         _ => Err(ANOTHER_BY_NOW),
     }
+}
+#[inline(always)]
+pub fn end_to_write(row: &File) -> Result<PipeId, Refusal> {
+    end_of(row, FileKind::PipeWrite, row.flags().get().may_write())
 }
 /// A part of the ring from a position of the stream on, and what goes around its end.
 #[inline(always)]
@@ -123,21 +176,32 @@ pub fn read(
             if is_over {
                 return Ok(0);
             }
+            // Even on EAGAIN the request stands. Nothing else has changed in this step.
+            if ask_for_input(locked, row) {
+                locked.savepoint();
+            }
             let seen = wait_if_it_may(locked, me, file, row.read_wait())?;
             return Err(Stop::NotYet(seen));
         }
         keep(locked, me, file, step);
-        Ok(take_out(locked, pipe, there, bytes, step))
+        Ok(take_out(locked, me, pipe, there, bytes, step))
     })
 }
 /// Up to `bytes` of the `there` bytes in a pipe go onto the stage, and out of the pipe. Or a step that copies them itself hears
 /// where they are, if they are more than one step brings.
 #[inline(always)]
-pub fn take_out(me: Locked, pipe: PipeId, there: u32, bytes: u32, step: Step) -> u32 {
+pub fn take_out(
+    me: Locked,
+    caller: Caller,
+    pipe: PipeId,
+    there: u32,
+    bytes: u32,
+    step: Step,
+) -> u32 {
     let row = pipe.row();
     let mut count = there.min(bytes);
     if count > STAGE_BYTES {
-        if step.is_in_place() {
+        if step.is_in_place() && may_be_shown(me.quiet(), caller) {
             return show(me, pipe, count);
         }
         count = STAGE_BYTES;
@@ -152,6 +216,7 @@ pub fn take_out(me: Locked, pipe: PipeId, there: u32, bytes: u32, step: Step) ->
 /// So many of the `there` bytes in a pipe are out of it.
 #[inline(always)]
 fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
+    overtake(me, row);
     me.add_hot(row.tail(), count as i32);
     let room = row.bytes().get() - there;
     let need = row.need().get();
@@ -161,12 +226,31 @@ fn move_on(me: Locked, row: &Pipe, there: u32, count: u32) {
         wake_waiters(me, row.write_wait());
     }
 }
+/// The bytes of this pipe go out, or it has none and goes on at another place. Whoever is copying some hears of it in `finish_read`.
+#[inline(always)]
+fn overtake(me: Locked, row: &Pipe) {
+    if !row.shown().is(None) {
+        me.set(row.shown(), None);
+    }
+}
+/// When somebody else empties the pipe while the caller copies, its room may go to others, and the copy has bytes of those. The caller
+/// throws them away. So it is shown only to one that nobody watches meanwhile: the page, or a program that is alone in its memory.
+#[inline(always)]
+fn may_be_shown(quiet: Quiet, caller: Caller) -> bool {
+    caller.worker == Owner::PAGE || has_memory_alone(quiet, caller)
+}
 /// Puts onto the stage where the next `count` bytes of a pipe are, as `layout::shown` says, and answers `count`. They stay in the
 /// pipe until `finish_read`, so the caller copies them without the lock. Nobody writes there before that, because a writer only
 /// takes room behind the bytes that nobody has read, and only an empty pipe loses its block.
+///
+/// The pipe remembers who looks, and forgets it when anybody takes bytes out. The place in the stream alone would not tell: it goes
+/// around, and an empty pipe can move on by a whole ring with each step of a write. When a second one looks, the first counts as
+/// overtaken.
 #[inline(never)]
 fn show(me: Locked, pipe: PipeId, count: u32) -> u32 {
-    let tail = pipe.row().tail().get();
+    let row = pipe.row();
+    me.set(row.shown(), Some(me.worker()));
+    let tail = row.tail().get();
     let (first, rest) = parts(pipe, tail, count);
     let stage = me.worker().area().stage();
     stage.put_word(shown::TAIL, tail);
@@ -175,20 +259,22 @@ fn show(me: Locked, pipe: PipeId, count: u32) -> u32 {
     stage.put_word(shown::REST, rest.place());
     count
 }
-/// The caller has copied `count` bytes that a read has shown to it, from `tail` on, and they go out of the pipe. Answers 0 when
-/// somebody else has read from there meanwhile, or when the descriptor stands for something else by now. What the caller has can be
-/// anything then, and it may not use it.
+/// The caller has copied `count` bytes that a read has shown to it, from `tail` on, and they go out of the pipe. `how` is what that
+/// read said about itself, so this is the same file. Answers 0 when somebody else has read from there meanwhile. What the caller
+/// has can be anything then, and it may not use it.
 #[unsafe(no_mangle)]
-pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32) -> Answer {
+pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32, how: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let file = opened(me, fd, Step(0))?;
+        let file = opened(me, fd, Step(how))?;
         let Some(pipe) = pipe_to_read(file) else {
             return Ok(false);
         };
         let row = pipe.row();
         let there = held(row);
-        let is_theirs = row.tail().is(tail) && count <= there;
+        // What TypeScript reads changes the place alone.
+        let is_untouched = row.shown().is(Some(me.worker)) && row.tail().is(tail);
+        let is_theirs = is_untouched && count <= there;
         if is_theirs {
             move_on(locked, row, there, count);
         }
@@ -217,8 +303,7 @@ pub fn write(
 ) -> Result<u32, Stop> {
     lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
-        let flags = file.row().flags().get();
-        let pipe = end_of(file.row(), FileKind::PipeWrite, flags.may_write())?;
+        let pipe = end_to_write(file.row())?;
         let row = pipe.row();
         if row.readers().is(0) {
             return Err(Errno::EPIPE.into());
@@ -236,18 +321,9 @@ pub fn write(
 /// them when it has to be `whole`.
 #[inline(always)]
 pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> {
+    let (count, was_empty) = fits(me, pipe, bytes, whole)?;
     let row = pipe.row();
-    let there = held(row);
-    if bytes > row.bytes().get() - there {
-        grow(me, pipe);
-    }
-    let room = row.bytes().get() - there;
-    let least = if whole { bytes } else { 1 };
-    if room < least {
-        return None;
-    }
-    let count = room.min(bytes);
-    if there == 0 && count == STAGE_BYTES {
+    if was_empty && count == STAGE_BYTES {
         start_over(me, row);
     }
     let stage = me.worker().area().stage();
@@ -258,10 +334,26 @@ pub fn put_in(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<u32> 
     wake_waiters(me, row.read_wait());
     Some(count)
 }
+/// How many bytes fit after any growth, and whether the ring was empty before this write.
+#[inline(always)]
+pub fn fits(me: Locked, pipe: PipeId, bytes: u32, whole: bool) -> Option<(u32, bool)> {
+    let row = pipe.row();
+    let there = held(row);
+    if bytes > row.bytes().get() - there {
+        grow(me, pipe);
+    }
+    let room = row.bytes().get() - there;
+    let least = if whole { bytes } else { 1 };
+    if room < least {
+        return None;
+    }
+    Some((room.min(bytes), there == 0))
+}
 /// A pipe with nothing in it goes on where its ring begins, for a write that is long. So all of that can be there in one piece, and
 /// a long read copies it at once.
 #[inline(never)]
-fn start_over(me: Locked, row: &Pipe) {
+pub fn start_over(me: Locked, row: &Pipe) {
+    overtake(me, row);
     let last = row.bytes().get() - 1;
     let head = row.head().get();
     if head & last == 0 {
@@ -365,6 +457,7 @@ fn take_back(me: Locked) -> bool {
         else {
             continue;
         };
+        overtake(me, row);
         free_block(me, block);
         me.set(row.block(), None);
         me.set(row.bytes(), SMALL_BYTES);
@@ -375,28 +468,39 @@ fn take_back(me: Locked) -> bool {
 
 // Making and closing
 
+/// Pipes have no volume. Their changes must not advance the clock of the file store.
+#[inline(always)]
+pub fn pipe_time(ms: f64) -> i64 {
+    const NS_PER_MS: i64 = 1_000_000;
+    ms as i64 * NS_PER_MS
+}
 /// The reading descriptor, and the writing one above it.
 #[unsafe(no_mangle)]
 pub extern "C" fn pipe(caller: u32, flags: i32) -> Answer {
     const CLOSES_WITH_EXEC: i32 = 1;
     let (me, mut outside) = begin(caller);
+    let ms = host::now(&outside);
     lock::with(&mut outside, me.worker, |locked| {
-        make(locked, me, flags & CLOSES_WITH_EXEC != 0)
+        make(locked, me, flags & CLOSES_WITH_EXEC != 0, ms, None)
     })
     .into()
 }
 /// So many pipes for the page, all or none. If a command took them one by one, many at once could each get a first one, and then
 /// nobody would find the rest. Their descriptors close with `exec`. Each pipe has one word of the reply, as `pipe` answers it.
+/// With deferred input the first pair carries stdin. Arm it before even the first poll can see it.
 #[unsafe(no_mangle)]
-pub extern "C" fn pipes(caller: u32, count: u32) -> Loaded {
+pub extern "C" fn pipes(caller: u32, count: u32, deferred: bool) -> Loaded {
     let (me, mut outside) = begin(caller);
     let reply = me.area().reply();
+    let ms = host::now(&outside);
     let made = lock::with(&mut outside, me.worker, |locked| {
         if count > reply.len() as u32 {
             return Err(Errno::EINVAL.into());
         }
         for at in 0..count {
-            reply.at(at).put(make(locked, me, true)?.small() as i32);
+            let source = (deferred && at == 0).then_some(me.slot);
+            let ends = make(locked, me, true, ms, source)?;
+            reply.at(at).put(ends.small() as i32);
         }
         Ok::<_, Refusal>(())
     });
@@ -414,9 +518,26 @@ impl Small for Ends {
     }
 }
 #[inline(always)]
-fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refusal> {
-    let kept = kept_from(caller.process);
-    let pipe = new_pipe(me, kept, 1).ok_or(Errno::ENFILE)?;
+fn make(
+    me: Locked,
+    caller: Caller,
+    closes_with_exec: bool,
+    ms: f64,
+    source: Option<Slot>,
+) -> Result<Ends, Refusal> {
+    const PRIVATE: u32 = 0o600;
+    let new = free_pipe(me.quiet(), kept_from(caller.process)).ok_or(Errno::ENFILE)?;
+    let pipe = new.id();
+    start(&mut me.notes(), new, 1, 1);
+    if source.is_some() {
+        me.fill(new.field(Pipe::source), source);
+    }
+    // As on Linux, ordinary transfers on an anonymous pipe leave these times alone.
+    let now = pipe_time(ms);
+    me.fill(new.field(Pipe::mode), Mode::new(FileType::Fifo, PRIVATE));
+    me.fill(new.field(Pipe::accessed), now);
+    me.fill(new.field(Pipe::modified), now);
+    me.fill(new.field(Pipe::changed), now);
     let new = |end, access| {
         let flags = FileFlags::new(0, access, false);
         new_end(me, caller, end, pipe, flags, |new| {
@@ -431,17 +552,12 @@ fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refu
     })
 }
 /// A pipe with so many readers and as many writers, and `kept` stay for others. Whoever asked for it closes each with `close_end`.
-#[inline(always)]
-fn new_pipe(me: Locked, kept: u32, of_each: u32) -> Option<PipeId> {
+#[inline(never)]
+pub fn new_pipe_apart(me: Locked, kept: u32, of_each: u32) -> Option<PipeId> {
     let new = free_pipe(me.quiet(), kept)?;
     let pipe = new.id();
     start(&mut me.notes(), new, of_each, of_each);
     Some(pipe)
-}
-/// The same for those who make one more seldom than `pipe` does.
-#[inline(never)]
-pub fn new_pipe_apart(me: Locked, kept: u32, of_each: u32) -> Option<PipeId> {
-    new_pipe(me, kept, of_each)
 }
 /// A pipe for a socket. The last ones are for what the page asks for.
 #[inline(always)]

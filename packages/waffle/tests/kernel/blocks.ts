@@ -2,42 +2,25 @@
  * TypeScript says by its length how many blocks a file has, also for its holes, and so it does for a link. Rust counts the pages that are
  * there. Nobody repairs that in TypeScript, so where both are compared, its record gets what its own tables say.
  */
-import {
-  COMPUTED,
-  DIRECT_PAGES,
-  fileAt,
-  type Files,
-  FileSystem,
-  FileType,
-  InodeField,
-  PAGE,
-  PAGE_WORDS,
-} from "./core.ts"
+import { COMPUTED, fileAt, InodeField, PAGE } from "../../kernel/tables/store.ts"
+import { FileSystem } from "../../kernel/abi/file-calls.ts"
+import { TYPE_SHIFT } from "../../store/log/records.ts"
+import { FileType } from "../../kernel/tables/files.ts"
+import { pageAt } from "./audit/map.ts"
+import type { Tables as StoreTables } from "./audit/tables.ts"
 
 const STATS: ReadonlySet<string> = new Set(["path_filestat_ext", "fd_filestat_ext"])
 /** Where the record of a file has its volume, its number, its type, its length and its blocks. */
 const [VOLUME, NUMBER, TYPE, LENGTH, BLOCKS] = [0, 8, 16, 32, 80] as const
 const BLOCK_BYTES = 512
-const TYPE_BITS = 16
-type Tables = Pick<Files, "w" | "at">
+type Tables = Pick<StoreTables, "w" | "at">
 
-/** Whether a file has this page. A map that is only on disk counts as if it had no hole. */
-function isThere({ w, at }: Tables, row: number, page: number): boolean {
-  const placeIn = (map: number, index: number): number =>
-    map > 0 ? w[at.page + map * PAGE_WORDS + index]! : map
-  if (page < DIRECT_PAGES) return w[row + InodeField.DIRECT + page] !== 0
-  const near = page - DIRECT_PAGES
-  if (near < PAGE_WORDS) return placeIn(w[row + InodeField.INDIRECT]!, near) !== 0
-  const far = near - PAGE_WORDS
-  const map = placeIn(w[row + InodeField.DOUBLE]!, Math.floor(far / PAGE_WORDS))
-  return placeIn(map, far % PAGE_WORDS) !== 0
-}
 /** The row of the file that the record is about. */
 function rowOf({ w, at }: Tables, volume: number, number: number): number {
   for (let ino = 1; ino < at.inodes; ino++) {
     const row = at.inode + ino * InodeField.WORDS
     if (fileAt(w, at, ino) !== number || w[row + InodeField.VOLUME] !== volume) continue
-    if (w[row + InodeField.MODE]! >>> TYPE_BITS === FileType.FILE) return row
+    if (w[row + InodeField.MODE]! >>> TYPE_SHIFT === FileType.FILE) return row
   }
   throw new Error(`no file of volume ${volume} has the number ${number}`)
 }
@@ -46,7 +29,7 @@ function pagesOf(tables: Tables, volume: number, number: number, length: number)
   const pages = Math.ceil(length / PAGE)
   if (tables.w[row + InodeField.AUX] !== 0) return pages
   let count = 0
-  for (let page = 0; page < pages; page++) if (isThere(tables, row, page)) count++
+  for (let page = 0; page < pages; page++) if (pageAt(tables, row, page) !== 0) count++
   return count
 }
 function countBlocks(tables: Tables, record: DataView): void {

@@ -13,7 +13,7 @@ import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hol
 import { doubtUntilOld, lifeLock } from "../../store/disk/disk-watch.ts"
 import type { StoreWords } from "../../store/disk/unsaved.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
-import { FileState, Head } from "../core.ts"
+import { FileState, Head } from "../tables/store.ts"
 import { DiskLink, type DiskStarter } from "./disk-link.ts"
 import { DiskNews, type FromDisk } from "./news.ts"
 import { patiently } from "../../store/patience.ts"
@@ -58,9 +58,11 @@ export interface TabSystem {
   readonly files: StoreWords
   /** It ended without the lock, and nobody gives that back any more. */
   readonly isCutShort: boolean
-  call<T>(op: string, args: readonly unknown[]): Promise<T>
   stop(): Promise<unknown>
 }
+/** The page supplies the command runner for the system that holds the volume. */
+type Run<S> = (system: S, script: string) => Promise<unknown>
+
 /** What a tab needs of the browser. A test plays it. */
 export interface TabBrowser<S extends TabSystem> extends DiskStarter {
   /** `onLost` is called when the browser ends the connection. */
@@ -160,6 +162,7 @@ export class Tab<S extends TabSystem = System> {
     { records, record, root }: Found,
     private readonly options: TabOptions,
     private readonly browser: TabBrowser<S>,
+    private readonly run: Run<S>,
   ) {
     this.records = records
     this.record = record
@@ -170,13 +173,14 @@ export class Tab<S extends TabSystem = System> {
       tell(onError, new SavesLost(since, isInDoubt)),
     )
   }
-  static open(volume: string, options: TabOptions): Promise<Tab> {
-    return Tab.openIn(browserOfPage(options), volume, options)
+  static open(volume: string, options: TabOptions, run: Run<System>): Promise<Tab> {
+    return Tab.openIn(browserOfPage(options), volume, options, run)
   }
   static async openIn<S extends TabSystem>(
     browser: TabBrowser<S>,
     volume: string,
     options: TabOptions,
+    run: Run<S>,
   ): Promise<Tab<S>> {
     let tab: Tab<S> | undefined
     // The browser may end the connection before there is a tab that could hear of it.
@@ -186,7 +190,7 @@ export class Tab<S extends TabSystem = System> {
       void tab?.lookAgain()
     }
     const found = await patiently(() => findVolume(browser, volume, onLost))
-    tab = new Tab(volume, found, options, browser)
+    tab = new Tab(volume, found, options, browser, run)
     const loss = tab.losses.take()
     if (loss !== "") tab.story.push(`the page was loaded again${loss}`)
     tab.getInLine()
@@ -310,7 +314,7 @@ export class Tab<S extends TabSystem = System> {
     return worker
   }
   private resume(): void {
-    this.view.lead((script) => this.system!.call("sh", [script]))
+    this.view.lead((script) => this.run(this.system!, script))
     this.become(TabState.LEADING)
     this.tellIfOver()
     // The page may have been hidden while this tab started or came back.
@@ -562,10 +566,10 @@ export class Tab<S extends TabSystem = System> {
   }
 
   /** Run a command wherever the programs are. */
-  async sh<T>(script: string): Promise<T> {
+  async sh(script: string): Promise<unknown> {
     if (this.state !== TabState.LEADING) await this.view.seen()
     // It may have become the leader itself meanwhile.
-    if (this.system && this.state === TabState.LEADING) return this.system.call<T>("sh", [script])
-    return this.view.run<T>(script)
+    if (this.system && this.state === TabState.LEADING) return this.run(this.system, script)
+    return this.view.run(script)
   }
 }

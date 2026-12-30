@@ -3,22 +3,24 @@ import { type Mutant, type SuiteMutant, ThreadProperty } from "../engine.ts"
 import { fault, Source } from "../lock/changes.ts"
 import { takesTheLockAtItsEnd, winsTheLockAgain } from "../lock/lives/faults.ts"
 import { LivesProperty } from "../lock/lives/rules.ts"
-import { LockProperty } from "../lock/properties.ts"
 import { TurnProperty } from "../lock/turns/properties.ts"
+import { LockProperty } from "../lock/properties.ts"
 import { Crate } from "./crates.ts"
 import { diskFaults } from "./disk-faults.ts"
 import { epollFaults } from "./epoll-faults.ts"
+import { familyFaults } from "./family-faults.ts"
 import { fastFaults } from "./fast-faults.ts"
+import { fifoFaults } from "./fifo-faults.ts"
 import { fileLockFaults } from "./file-lock-faults.ts"
 import { keptFileFaults } from "./kept-file-faults.ts"
 import { maskFaults } from "./mask-faults.ts"
 import { pipeFaults } from "./pipe-faults.ts"
+import { socketFaults } from "./socket-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
 
 const { BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
-const { COUNTED, EARNED, PAGE } = TurnProperty
 
 /** As `few-spins` in `lock/changes.ts`. */
 export const RUST_CHANGES: readonly Mutant[] = [
@@ -46,28 +48,33 @@ const freesTheLockAndTellsNobody = fault(
 )
 /**
  * `find` is a `let`, or other whole statements, or an expression that can stand in parentheses, and `replace` is what stands
- * there instead. One module has all of them, and is told with its start which one counts. Only `faultsInTypeScript` are not in
- * it, and `terminalFaultsInCalls`. The same fault in the TypeScript core has the same name. There are more of those, and each of
- * the others has its reason. None is missing because nothing found it.
+ * there instead. Faults in Rust sources go into one module, which selects a fault at startup. Faults in TypeScript
+ * sources go into the bundled program. The same fault in the TypeScript core has the same name. There
+ * are more of those, and each of the others has its reason. None is missing because nothing found it.
  *
- * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, gives up a system,
- * and sees to what the disk Worker has left. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
- *
- * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`, `names-stay-closed`
- * - `asks-and-goes-on`
- * - `told-to-stop-and-takes-the-lock-to-free-files`: only a wait in a promise gets the lock there.
- * - `told-to-stop-and-keeps-what-it-had-left`: a call in Rust that finds its own lock leaves it to TypeScript.
+ * Host faults that still apply on both sides are registered in suites.ts. Rust never hands a held lock across
+ * a promise. Its retirement check runs inside the same call that takes the lock, also when freeing files.
  *
  * A call in Rust makes no handle that only it knows of, so `kept-handle-stays-open` and `kept-handle-closed-without-the-lock` have
  * nothing to be planted in. What it keeps meanwhile is in `kept-file-stays-open`.
  *
- * These do no harm here, because somebody puts it right at once:
- *
- * - `others-who-sleep-forgotten`: once the page has buried a Worker, it wakes everybody who sleeps for the lock.
- * - `freed-for-a-stopped-one-and-nobody-told`: that Worker asks for the lock once more in TypeScript. When it hears there that it
- *   has to stop, it gives the lock back and wakes the next one.
+ * The waiter-bit fault runs in lock-turns, where burial cannot hide it.
  */
 const lives = [
+  fault(
+    "freed-for-a-stopped-one-and-nobody-told",
+    WOKEN,
+    LOCK,
+    "        head().lock().notify(1);\n",
+    "",
+  ),
+  fault(
+    "freed-for-a-stopped-one-and-nobody-woken",
+    WOKEN,
+    LOCK,
+    "        head().lock().notify(1);\n",
+    "        head().lock().notify(0);\n",
+  ),
   takesTheLockWithItsMark,
   fault(
     "told-to-stop-and-tidies-up-under-the-lock",
@@ -105,7 +112,7 @@ const lives = [
     "    let settled = settle();\n",
     "    let settled = 0;\n",
   ),
-  // The core in TypeScript gives it back right after that, so only a look between the two finds it.
+  // The next call of this Worker puts it right, so there is a look at the lock before that one.
   fault(
     "broken-call-keeps-the-lock",
     FREE,
@@ -204,7 +211,7 @@ const lives = [
     "    if is_owned_as(mine) {\n        return false;\n    }\n",
     "    if is_owned_as(mine) {\n        return true;\n    }\n",
   ),
-  // The core in TypeScript would do the same, so only the look at each answer finds these.
+  // In the system TypeScript would do the same then, so only the look at each answer finds these.
   fault(
     "stop-left-to-typescript",
     NO_ERROR,
@@ -216,7 +223,7 @@ const lives = [
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        close_orphans(locked);\n",
+    "        close_orphans(locked, gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(
@@ -231,6 +238,22 @@ const lives = [
     LivesProperty.CLEARED,
     BURIAL,
     "            release_handle(me, Some(handle));\n",
+    "",
+  ),
+  // What the disk Worker leaves when it ends in the middle of a change.
+  fault(
+    "names-stay-closed",
+    LivesProperty.CLEARED,
+    UNDO,
+    "entry.before.get().wrapping_add(2)",
+    "entry.before.get().wrapping_add(1)",
+  ),
+  // The change was whole, and only readers were not let in yet.
+  fault(
+    "names-of-a-finished-change-stay-closed",
+    LivesProperty.CLEARED,
+    UNDO,
+    "            word.store(word.get().wrapping_add(1));\n",
     "",
   ),
   fault(
@@ -262,9 +285,20 @@ const keepsWhatItWaitedFor = fault(
 )
 /** These are in no module. */
 export const faultsInTypeScript = [keepsWhatItWaitedFor, winsTheLockAgain, takesTheLockAtItsEnd]
-/** Somebody else than the page says that the page no longer waits. */
-const TAKES_MARK_BACK =
-  "    let seen = head().turns().load();\n    head().turns().exchange(seen, seen & !store::PAGE_WAITS);\n"
+export const pageGivesUp = fault(
+  "page-gives-up-without-a-limit",
+  TurnProperty.ANSWERED,
+  Source.WAIT,
+  "performance.now() - begin > limitMs || isPointless()",
+  "performance.now() - begin > Math.min(limitMs, 1) || isPointless()",
+)
+export const pageKeepsLock = fault(
+  "page-gives-up-and-keeps-the-lock",
+  FREE,
+  Source.LIVES,
+  "    if (isWhole) await this.closeVolume()\n",
+  "    if (isWhole) await this.closeVolume()\n    Atomics.compareExchange(kernel.mutex.words, Head.LOCK, 0, kernel.mutex.mine)\n",
+)
 const turns = [
   fault(
     "taken-in-two-steps",
@@ -273,55 +307,23 @@ const turns = [
     "lock.load() == 0 && lock.exchange(0, mine)",
     "lock.load() == 0 && lock.swap(mine) != i32::MIN",
   ),
-  fault(
-    "turn-counted-and-not-told",
-    WOKEN,
-    LOCK,
-    "    head().turns().wake_by(store::ONE_TURN);\n",
-    "    head().turns().store(head().turns().load().wrapping_add(store::ONE_TURN));\n",
-  ),
-  fault(
-    "turn-of-a-worker-takes-the-mark-back",
-    PAGE,
-    LOCK,
-    "    head().turns().wake_by(store::ONE_TURN);\n",
-    `    head().turns().wake_by(store::ONE_TURN);\n${TAKES_MARK_BACK}`,
-  ),
-  fault("had-a-turn-and-counts-none", COUNTED, LOCK, "        count_turn();\n", ""),
-  fault(
-    "turn-counted-before-it-comes",
-    EARNED,
-    LOCK,
-    "    area.has_waited().put(true);\n",
-    "    area.has_waited().put(true);\n    count_turn();\n",
-  ),
-  fault(
-    "winner-takes-the-mark-back",
-    PAGE,
-    LOCK,
-    "    if !head().lock().exchange(0, mine) && !spin(worker, mine) {\n        return false;\n    }\n",
-    `    if !(head().lock().exchange(0, mine) || spin(worker, mine)) {\n        return false;\n    }\n${TAKES_MARK_BACK}`,
-  ),
-  // Whoever has the lock at once says so too.
-  fault(
-    "turn-counted-without-a-wait",
-    EARNED,
-    LOCK,
-    "    if !head().lock().exchange(0, mine) && !spin(worker, mine) {\n        return false;\n    }\n",
-    "    if !head().lock().exchange(0, mine) && !spin(worker, mine) {\n        return false;\n    }\n    worker.area().has_waited().put(true);\n    worker.area().has_wakes().put(true);\n",
-  ),
+  freesTheLockAndTellsNobody,
 ]
 /** Which suite finds which of them. */
 export const RustFaults = {
+  // Plant the faulty takeover first. Its correct arm still contains the notify that LIVES removes.
+  FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
   LIVES: lives,
   TURNS: turns,
   PIPE: pipeFaults,
   EPOLL: epollFaults,
   KEPT_FILES: keptFileFaults,
+  FIFO: fifoFaults,
   FILE_LOCKS: fileLockFaults,
+  SOCKET: socketFaults,
   TERMINAL: terminalFaults,
   MASK: maskFaults,
-  FAST: fastFaults.concat(takesTheLockWithItsMark, freesTheLockAndTellsNobody),
+  FAMILIES: familyFaults,
   DISK: diskFaults,
 } as const
 /** Each of them once. */

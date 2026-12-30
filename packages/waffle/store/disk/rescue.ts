@@ -1,31 +1,22 @@
-import {
-  FileType,
-  ROOT_INO,
-  checksum,
-  Durable,
-  failForGood,
-  Head,
-  type Layout,
-  PAGE,
-  NameCache,
-  Saved,
-  SavedName,
-  TYPE_SHIFT,
-  SharedStore,
-} from "../../kernel/core.ts"
+import { FileType, ROOT_INO } from "../../kernel/tables/files.ts"
+import { checksum } from "../log/checksum.ts"
+import { Durable, type Layout, PAGE } from "../../kernel/tables/store.ts"
+import { failForGood, formatFiles } from "../../kernel/core.ts"
+import { Saved, SavedName, TYPE_SHIFT, Words } from "../log/records.ts"
 import { Damaged } from "./damage.ts"
 import { SharedDisk } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
+import type { MakeHelpers } from "./helpers.ts"
 import { Held } from "./held.ts"
 import { firstPageOf, Index } from "./index.ts"
 import { eachPlace, Item } from "./items.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
-import { Kept } from "./loss.ts"
+import { Clear, Kept } from "./loss.ts"
 import { findRoots, R, readRoot, Root } from "./root.ts"
 import { type Group, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { Space } from "./space.ts"
 import { Tree } from "./tree.ts"
-import { idOf, logPlace, open, startIndex, toldBy } from "./volume.ts"
+import { idOf, logPlace, open, showRoot, startIndex, toldBy } from "./volume.ts"
 import { nsAt } from "../time.ts"
 
 /** What a rescued volume does not have any more. */
@@ -66,6 +57,7 @@ export function rescueVolume(
   at: Layout,
   owner: number,
   file: DiskFile,
+  make: MakeHelpers,
 ): Rescued {
   const fixed = fixedFile(file)
   const words = readRoot(fixed)
@@ -95,7 +87,7 @@ export function rescueVolume(
   )
   missing.isLogCut = hasGap
   markLost(index.tree, holes, words[R.NEXT_FILE]!)
-  return show(memory, at, owner, fixed, words, index, missing)
+  return show(memory, at, owner, fixed, words, index, missing, make)
 }
 
 /**
@@ -108,6 +100,7 @@ export function rescueLater(
   at: Layout,
   owner: number,
   file: DiskFile,
+  make: MakeHelpers,
 ): Rescued | undefined {
   const fixed = fixedFile(file)
   const roots = findRoots(fixed)
@@ -119,12 +112,21 @@ export function rescueLater(
     index.apply(words, NOBODY)
   }
   markLost(index.tree, [{ from: START, to: END }], Infinity)
-  return show(memory, at, owner, fixed, roots.whole[0]!, index, {
-    nodes: 0,
-    isLogCut: true,
-    namesWithoutFile: 0,
-    filesWithoutName: 0,
-  })
+  return show(
+    memory,
+    at,
+    owner,
+    fixed,
+    roots.whole[0]!,
+    index,
+    {
+      nodes: 0,
+      isLogCut: true,
+      namesWithoutFile: 0,
+      filesWithoutName: 0,
+    },
+    make,
+  )
 }
 
 /**
@@ -139,8 +141,7 @@ function forgetChanged(index: Index, groups: readonly Group[]): void {
     if (kind !== Item.NAME) files.add(file)
     return true
   })
-  for (const file of files)
-    if (!index.tree.seek(file, Item.NAME, 0) || index.tree.file !== file) index.drop(file)
+  for (const file of files) if (!index.tree.seek(file, Item.NAME, 0)) index.drop(file)
 }
 
 export interface Rescued {
@@ -166,32 +167,42 @@ function show(
   root: Int32Array,
   index: Index,
   missing: Missing,
+  make: MakeHelpers,
 ): Rescued {
   mend(index, missing)
-  SharedStore.format(memory, at, false)
-  NameCache.mount(index, memory, at)
+  formatFiles(memory, at, Durable.DISK)
+  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  showRoot(index, w, at, new Words())
   const space = new Space(file)
   const place: LogPlace = { segment: 1, at: 0, group: 0, sum: 0 }
-  const disk = new SharedDisk(memory, at, owner, {
-    space,
-    index,
-    log: new SegmentLog(space, idOf(root), place),
-    root: new Root(file, root, root),
-    mapBlocks: [],
-    leftovers: new Int32Array(0),
-    nameless: [],
-    isNew: false,
-    latest: nsAt(index.latest, 0),
-    loss: undefined,
-    doubt: undefined,
-    kept: new Kept(space, undefined, []),
-    held: new Held(space),
-    hasGap: false,
-    highest: 0,
-    repeat: readOnly,
-  })
-  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  w[Head.DURABLE] = Durable.DISK
+  const disk = new SharedDisk(
+    memory,
+    at,
+    owner,
+    {
+      space,
+      index,
+      log: new SegmentLog(space, idOf(root), place),
+      root: new Root(file, root, root),
+      mapBlocks: [],
+      leftovers: new Int32Array(0),
+      nameless: [],
+      folders: [],
+      isNew: false,
+      latest: nsAt(index.latest, 0),
+      loss: undefined,
+      doubt: undefined,
+      beforeLast: index.latest,
+      kept: new Kept(space, undefined, []),
+      held: new Held(space),
+      hasGap: false,
+      clear: Clear.ON_REPEAT,
+      highest: 0,
+      repeat: readOnly,
+    },
+    0,
+    make,
+  )
   failForGood(w)
   return { disk, missing }
 }

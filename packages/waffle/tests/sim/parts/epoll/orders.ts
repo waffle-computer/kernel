@@ -2,7 +2,7 @@
  * Every change of an epoll, and a read of what its watches tell, with its program ended before each access that it makes, while the
  * parent sleeps or has just heard. In one list the parent ends so while it is told of news.
  */
-import { Ctl } from "../../../kernel/core.ts"
+import { Ctl } from "../../../../kernel/tables/events.ts"
 import type { ThreadSuite } from "../../engine.ts"
 import { everyEndOf } from "../every-end.ts"
 import { type EpollPlan, MOST, PARENT, PROGRAM, Trigger, WATCHES } from "./plan.ts"

@@ -1,10 +1,11 @@
 /** Programs behind a lane start others that nobody has compiled. Their Worker does that, and must not sleep meanwhile. */
 import { afterEach, expect, test } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
-import { exited } from "../core.ts"
+import { exited } from "../../../kernel/tables/layout.ts"
 import { sceneOf } from "../scene.ts"
 import { givesWorkers, type Lanes, openLanes } from "./lane-page.ts"
 import { ending, execs, spawns } from "./one-file/programs.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const HANG_MS = 20_000
 const STARTED = "/started"
@@ -57,7 +58,7 @@ for (const way of ["exec", "spawn"] as const)
           const pid = lanes.start(`/usr/bin/${way}`)
           expect(await lanes.ended()).toEqual([pid, exited(STATUS)])
         }
-        expect(lanes.kernel.audit()).toEqual([])
+        expect(auditKernel(lanes.kernel)).toEqual([])
       },
       HANG_MS,
     )

@@ -6,15 +6,9 @@
  * make it again: it is done once, and answered the same way each time, for as long as its volume remembers the operation.
  */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
-import {
-  ActsAs,
-  type FilesInRust,
-  FileType,
-  Head,
-  newStat,
-  StoreErrno,
-  type StoreStat,
-} from "../../../core.ts"
+import { ActsAs, type PageFilesInRust } from "../../../core.ts"
+import { FileType, Errno as StoreErrno, type Stat as StoreStat } from "../../../tables/files.ts"
+import { Head } from "../../../tables/store.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
 import type { Saved } from "../files/saving.ts"
@@ -24,7 +18,8 @@ import { digestOfText } from "./digest.ts"
 import { type Folder, isDirectory, mustBe } from "./folder.ts"
 import type { Session } from "./session.ts"
 import { entryVersion, isSameVersion } from "./versions.ts"
-import { End, Walk } from "./walk.ts"
+import { End } from "./walk.ts"
+import { type Walker, walkerOf } from "./walker.ts"
 
 /** Somebody who moves directories all the time cannot keep the page busy forever. */
 const TRIES = 5
@@ -51,8 +46,8 @@ export interface Candidate {
   print(): Promise<string>
   /** Its name in the area, where it waits from then on. */
   wait(area: Area): Promise<string>
-  /** The request was not carried out. */
-  refused(area: Area): Promise<void>
+  /** A caller can reuse its own stage if the request was refused. */
+  readonly keepOnRefusal: boolean
   /** The request is done, by this one or by an earlier one like it. */
   used(area: Area): Promise<void>
 }
@@ -78,7 +73,7 @@ interface Job {
 
 const retry = (why: string): VfsErrnoError => new VfsErrnoError(Errno.EAGAIN, why)
 /** Why what the path leads to is not replaced. An errno, or for whom the page would do it. */
-function admit({ ifVersion, exclusive, ifSize, ifSingleLink }: Conditions, walk: Walk): number {
+function admit({ ifVersion, exclusive, ifSize, ifSingleLink }: Conditions, walk: Walker): number {
   const { found, hasSlash, isThere, user } = walk
   if (exclusive && isThere) return -StoreErrno.EXIST
   mustBe(ifVersion, walk)
@@ -104,8 +99,8 @@ export class Replacing {
   private readonly steps: Steps
   /** By the numbers of their volumes. */
   private readonly areas = new Map<number, Promise<Area>>()
-  /** What runs for an operation, so that a second request for it waits for the first one. */
-  private readonly running = new Map<string, Promise<unknown>>()
+  /** Repeats wait for the same operation. New publications also take turns in their volume. */
+  private readonly running = new Map<string | Area, Promise<unknown>>()
   /** The changes that were counted for a receipt. Only this session knows them. */
   private readonly mutations = new WeakMap<Receipt, number>()
 
@@ -158,7 +153,7 @@ export class Replacing {
       return { version: receipt.version, saved: await this.session.saving.all() }
     })
   }
-  private async inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  private async inTurn<T>(key: string | Area, work: () => Promise<T>): Promise<T> {
     const before = this.running.get(key)
     const own = before ? before.then(work, work) : work()
     this.running.set(key, own)
@@ -174,26 +169,40 @@ export class Replacing {
     request: string,
     candidate: Candidate,
   ): Promise<Receipt> {
-    const { area } = from
+    const { area, order } = from
+    // A failed cleanup must not let repeated attempts pile up more waiting files.
+    if (area.needsCleanup) await this.inTurn(area, () => area.clean())
+    const file = await candidate.wait(area)
     try {
-      const job: Job = { ...from, file: await candidate.wait(area) }
-      const receipt = await this.tryOut(job, request)
-      area.keep(job.id, receipt)
-      return receipt
+      // Save the waiting file before taking a turn. Other writes can share this save or pass it.
+      if (order.isDurable) await this.session.saving.sync()
+      return await this.inTurn(area, () => this.publish({ ...from, file }, request))
     } catch (error) {
-      await this.takeBack(area, from.id, candidate).catch(() => {})
+      if (!candidate.keepOnRefusal) await area.release(file).catch(() => {})
       throw error
     }
   }
-  /** The record goes first, and its file only when that has worked. A record without its file says that all went well. */
-  private async takeBack(area: Area, id: string, candidate: Candidate): Promise<void> {
-    await area.takeBack(id)
-    await candidate.refused(area)
+  /** Only the record, move and retirement must be in the same order on the page and after restart. */
+  private async publish(job: Job, request: string): Promise<Receipt> {
+    const { area, id, file } = job
+    // Another publication may have left a record while this one was preparing its file.
+    if (area.needsCleanup) await area.clean()
+    try {
+      const receipt = await this.tryOut(job, request)
+      area.keep(id, receipt)
+      return receipt
+    } catch (error) {
+      area.refuse(id, file)
+      throw error
+    } finally {
+      // A failed cleanup cannot undo a move or replace the original error.
+      if (area.needsCleanup) await area.clean().catch(() => {})
+    }
   }
   private async tryOut(job: Job, request: string): Promise<Receipt> {
     const { area, file, id, order } = job
     for (let tries = 0; tries < TRIES; tries++) {
-      const receipt = await this.announce(job, await area.newReceipt(request, file))
+      const receipt = await this.announce(job, area.newReceipt(request, file))
       if (receipt && (await this.move(job, receipt))) return receipt
       if (receipt) await area.takeBack(id)
     }
@@ -205,24 +214,30 @@ export class Replacing {
     plan: Omit<Receipt, "version">,
   ): Promise<Receipt | undefined> {
     const { files } = this.steps
-    const walk = new Walk(files)
+    const walk = walkerOf(files)
+    let own: StoreStat | undefined
     let receipt: Receipt | undefined
     const look = (): number => {
-      const own = this.look(walk, folder, order, area, file)
-      if (typeof own === "number") return own
+      const waits = this.look(walk, folder, order, area, file)
+      if (typeof waits === "number") return waits
+      own = waits
       receipt = isOf(walk, own) ? { ...plan, version: entryVersion(own, walk) } : undefined
       return ROOT
     }
     const change = (): number =>
       receipt ? area.write(id, receipt) : files.chown(area.row, file, walk.user, walk.user)
-    must(await this.steps.inOneHold(look, change), order.path)
+    const inRust = (rust: PageFilesInRust): number =>
+      receipt
+        ? area.write(id, receipt)
+        : rust.chown(file, walk.user, { acts: ActsAs.Itself, from: area.row, expected: own })
+    must(await this.steps.lookAndChange(look, change, inRust), order.path)
     return receipt
   }
   /** Carries out what was announced. False when the path leads somewhere else by now, or the file is not the same. */
   private async move(job: Job, receipt: Receipt): Promise<boolean> {
     const { area, file, folder, order } = job
     const { files } = this.steps
-    const walk = new Walk(files)
+    const walk = walkerOf(files)
     let same: StoreStat | undefined
     const look = (): number => {
       const own = this.look(walk, folder, order, area, file)
@@ -237,7 +252,7 @@ export class Replacing {
     }
     const change = (): number =>
       same ? counted(files.rename(area.row, file, walk.directory, walk.name))! : 0
-    const inRust = (rust: FilesInRust): number | undefined => {
+    const inRust = (rust: PageFilesInRust): number | undefined => {
       if (!same) return 0
       const own = { from: area.row, expected: same, unchanged: same, changed: same }
       const acts = walk.user === ROOT ? ActsAs.Itself : ActsAs.ForUser
@@ -248,14 +263,12 @@ export class Replacing {
         ),
       )
     }
-    // When the disk is full, that has to come out before anybody sees the file.
-    if (order.isDurable) await this.session.saving.sync()
     must(await this.steps.lookAndChange(look, change, inRust), order.path)
     return same !== undefined
   }
   /** For the first half of a hold: follows the path once more, and answers what waits, or an errno. */
   private look(
-    walk: Walk,
+    walk: Walker,
     folder: Folder,
     order: Order,
     area: Area,
@@ -265,10 +278,8 @@ export class Replacing {
     const reached = folder.reach(walk, order.path, order.follow ? End.FILE : End.NAME)
     const errno = reached < 0 ? reached : admit(order, walk)
     if (errno < 0) return errno
-    files.actFor(ROOT, ROOT)
-    const own = newStat()
-    const missing = files.stat(area.row, file, false, own)
-    return missing < 0 ? missing : own
+    if (!files.inRust) files.actFor(ROOT, ROOT)
+    return area.look(file)
   }
   private get changes(): number {
     return Atomics.load(this.session.files.w, Head.CHANGES) >>> 0
@@ -276,5 +287,5 @@ export class Replacing {
 }
 
 /** Whether a file belongs to whom it would if it were made there. Of a link, nobody cares. */
-const isOf = ({ user }: Walk, { type, uid }: StoreStat): boolean =>
+const isOf = ({ user }: Walker, { type, uid }: StoreStat): boolean =>
   type === FileType.LINK || uid === user

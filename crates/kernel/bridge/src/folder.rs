@@ -1,5 +1,6 @@
 //! `chdir` and `fchdir`.
 use crate::names::reap;
+use crate::onward::through;
 use crate::registers;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::{errno_of, once_free, with_path};
@@ -27,22 +28,26 @@ mod slow {
 
 #[unsafe(export_name = "runtime_fs.chdir")]
 pub extern "C" fn chdir(path: u32, bytes: u32) -> Done {
-    const CALL: Call = Call::GoTo;
-    match with_path(AT_CWD, path, bytes, |from, path| {
-        registers::chdir(from, 0, path)
-    }) {
-        Some(gone) => {
+    through(
+        Call::GoTo,
+        path,
+        bytes,
+        0,
+        |led, path| {
+            let gone = with_path(led, AT_CWD, path, |from, path| {
+                registers::chdir(from, 0, path)
+            })?;
             reap();
-            finish(CALL, bytes, errno_of(gone))
-        }
-        None => elsewhere(CALL, path, bytes, || slow::chdir(path, bytes)),
-    }
+            Some(errno_of(gone))
+        },
+        || slow::chdir(path, bytes),
+    )
 }
 #[unsafe(export_name = "runtime_fs.fchdir")]
 pub extern "C" fn fchdir(fd: i32) -> Done {
     const CALL: Call = Call::GoToOpen;
     turns(0);
-    match once_free(|| kernel::fchdir(caller(), fd)) {
+    match once_free(|| crate::onward::on_file(fd, kernel::fchdir(caller(), fd))) {
         Some(gone) => {
             reap();
             finish(CALL, 0, errno_of(gone))

@@ -11,6 +11,37 @@ import {
 type Get<T> = (path: string, signal?: AbortSignal, onPiece?: () => void) => Promise<T>
 export type Load = <T>(get: Get<T>, path: string) => Promise<T>
 
+/** The program list, then the core. Both can start before the script that uses them arrives. */
+export class FirstFiles {
+  private readonly over = new AbortController()
+  private previous: Promise<void> | undefined
+
+  /** A failed speculative request is forgotten. Once claimed, its progress and any error go to the waiting start. */
+  begin<T>(get: Get<T>, address: string): Get<T> {
+    let moved = (): void => {}
+    const ask = (): Promise<T> => {
+      this.over.signal.throwIfAborted()
+      return get(address, this.over.signal, () => moved())
+    }
+    let first: Promise<T> | undefined = this.previous ? this.previous.then(ask) : ask()
+    this.previous = first.then(
+      () => {},
+      () => {
+        first = undefined
+      },
+    )
+    return (path, signal, onPiece = () => {}) => {
+      if (!first || path !== address) return get(path, signal, onPiece)
+      const file = first
+      first = undefined
+      moved = onPiece
+      signal?.addEventListener("abort", this.end, { once: true })
+      return file
+    }
+  }
+  readonly end = (): void => this.over.abort()
+}
+
 /** What `loading` may be told. */
 export interface HowToLoad {
   readonly signal?: AbortSignal

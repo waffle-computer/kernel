@@ -1,19 +1,14 @@
 /** A page, and programs beside it that use its network with the calls of their libc. One thread plays all of them. */
+import { setProcessWord } from "../processes.ts"
 import { inet } from "../core/socket-steps.ts"
-import {
-  Ctl,
-  Domain,
-  Errno,
-  Kernel,
-  type KernelLayout,
-  NetErrno,
-  P,
-  PAGE_OWNER,
-  Ready,
-  SharedStore,
-  SocketType,
-  type Task,
-} from "../core.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
+import { Errno, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { formatFiles, Kernel } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { memoryFor, pageCore } from "../page/api/memory.ts"
 import { Beside } from "../page/beside.ts"
 import { ProgramCalls } from "../page/program-calls.ts"
@@ -31,7 +26,7 @@ export const everywhere = (port: number): Uint8Array => inet(port, [0, 0, 0, 0])
 /** Tables with nobody but the page, and whoever comes beside it. */
 export function newPage(at: KernelLayout) {
   const { memory, core: modules } = memoryFor(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const page = new Kernel(memory, at, PAGE_OWNER)
   // As `System` has it.
   page.mutex.mayPark = false
@@ -50,7 +45,7 @@ export class Client {
     readonly task: Task = beside.newProcess(),
   ) {
     const { world } = beside
-    world.kernel.setProc(task.slot, P.Gateway, gateway)
+    setProcessWord(world.kernel, task.slot, P.Gateway, gateway)
     this.calls = new ProgramCalls(world, task)
     this.sockets = new Sockets(world, task)
   }

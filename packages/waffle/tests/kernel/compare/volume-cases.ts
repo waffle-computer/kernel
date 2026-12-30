@@ -1,11 +1,12 @@
 /** `statfs` and `fstatfs`: the kind of file system that a file is on, and how much room there is. */
+import { requiredVolumes } from "../core/volume-calls.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
-import { FIRST_VOLUME, Volumes } from "../core.ts"
 import {
   type Cases,
+  joined,
   CREATE,
   CWD,
+  fifo,
   MEMORY,
   mountMemory,
   open,
@@ -24,16 +25,10 @@ const OUTSIDE: At = { at: -8, length: BYTES }
 const statfs = (p: Program, path: string, { dir = CWD, follow = 1 } = {}): Answer =>
   p.call("path_statfs", dir, follow, path, BYTES)
 const fstatfs = (p: Program, fd: number): Answer => p.call("fd_statfs", fd, BYTES)
-function mountProc({ world: { files, kernel } }: Program): void {
-  files.makeDirs(PROC)
-  const volume = new Volumes(files, kernel.core as RustCore | undefined).mount(PROC, {
-    computed: true,
-  })
-  if (volume <= FIRST_VOLUME) throw new Error(`no volume: ${volume}`)
-}
-function fifo(p: Program): void {
-  p.call("path_mkfifo", CWD, "/open/fifo", 0o666)
-  open(p, "/open/fifo", { rights: CREATE.rights })
+function mountProc({ world }: Program): void {
+  const volumes = requiredVolumes(world)
+  world.root.mkdir(PROC)
+  volumes.mount(PROC, { computed: true })
 }
 
 const NAMES: Cases = {
@@ -75,7 +70,6 @@ const NAMES: Cases = {
   },
   // Its name leads to an open file that no path has.
   "the room of a pipe by its name in /proc": {
-    notInRust: true,
     prepare: (p) => {
       mountProc(p)
       pipe(p)
@@ -169,4 +163,4 @@ const WRONG: Cases = {
   },
 }
 
-export const VOLUME_CASES: Cases = { ...NAMES, ...OPEN, ...WRONG }
+export const VOLUME_CASES: Cases = joined(NAMES, OPEN, WRONG)

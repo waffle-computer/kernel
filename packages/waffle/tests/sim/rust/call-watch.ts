@@ -1,14 +1,9 @@
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import {
-  DiskState,
-  Head,
-  isDirty,
-  type KernelLayout,
-  LoadField,
-  LoadState,
-  stepPages,
-  StoreErrno as Errno,
-} from "../../kernel/core.ts"
+import { DiskState, Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { stepPages } from "../../kernel/core.ts"
+import { Errno } from "../../../kernel/tables/files.ts"
 import { Ended, type Tables } from "../disk/calls.ts"
 
 /** What a core that answers beside the disk Worker has to do besides what the volume shows. */
@@ -17,6 +12,8 @@ export const RustCheck = {
   MAKES: "disk.makes-its-calls",
   /** It wakes the disk Worker when there is something to do. Here that one is called, but in a page it would sleep on. */
   WAKES: "disk.is-woken",
+  /** What it says of a file is the same to a program and to the page, and is what the tables have. */
+  TELLS: "disk.tells-one-thing",
 } as const
 export type Check = (property: string, holds: boolean, cause: string, detail: string) => void
 
@@ -64,6 +61,11 @@ export class CallWatch {
   get isAsked(): boolean {
     return Atomics.load(this.words, this.question + LoadField.STATE) === LoadState.ASKED
   }
+  /** Whether the save that a call has asked for last is over, however it ended. */
+  get isSaveOver(): boolean {
+    const { words, ticket } = this
+    return ticket === undefined || Atomics.load(words, Head.SYNC_DONE) - ticket >= 0
+  }
   /** Makes a call. An error is noted here, because the disk Worker can take it for one of its file, which a fault of the disk excuses. */
   made<T>(name: string, call: () => T): T {
     const before = this.look()
@@ -74,9 +76,17 @@ export class CallWatch {
   }
   /** It waits until the disk Worker has saved everything. */
   waitsForSave(name: string): void {
-    const { words, ticket } = this
-    const isComing = ticket !== undefined && Atomics.load(words, Head.SYNC_DONE) - ticket < 0
-    this.check(RustCheck.WAKES, isComing, "a call waits for a save that nobody makes", name)
+    this.check(RustCheck.WAKES, !this.isSaveOver, "a call waits for a save that nobody makes", name)
+  }
+  /** Nothing has changed since the call told a program of a file, and `differences` is what else the page or the tables say of it. */
+  tellsOneThing(path: string, differences: readonly string[]): void {
+    const cause = "a program hears something else of a file than the page, or than the tables have"
+    this.check(
+      RustCheck.TELLS,
+      differences.length === 0,
+      cause,
+      `${path}: ${differences.join(", ")}`,
+    )
   }
   /** The core has not made a long write. It says the same without a reason as when there is no room for one. */
   leftLongWrite(): void {

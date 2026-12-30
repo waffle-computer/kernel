@@ -1,8 +1,8 @@
+import { Errno } from "../../kernel/tables/files.ts"
+import { isDirty, isInDoubt } from "../../kernel/tables/disk.ts"
+import { loseDisk, type PageLoader } from "../../kernel/core.ts"
 import {
-  StoreErrno as Errno,
-  isDirty,
-  isInDoubt,
-  loseDisk,
+  DiskHold,
   DiskState,
   FileState,
   Head,
@@ -12,12 +12,13 @@ import {
   LoadField,
   LoadState,
   LossState,
-  type PageLoader,
-  sleep,
-} from "../../kernel/core.ts"
+} from "../../kernel/tables/store.ts"
+import { sleep } from "../../kernel/tables/sleep.ts"
+import { Outdated } from "./damage.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import {
+  type Heard,
   hearLetGo,
   isClosed,
   isHeard,
@@ -69,6 +70,8 @@ export interface OpenFile extends DiskFile {
    * never will, and for a while after a question about the file that it didn't answer. Then it is settled, and gone.
    */
   readonly looking?: Promise<void> | undefined
+  /** There while nobody knows the site's sign yet, but the browser may still tell it. Then it is settled, and gone. */
+  readonly signComing?: Promise<void> | undefined
   /** Whether the site's data is still there. May be asked at any time, also while the file is closed. */
   isSiteKept(): Promise<boolean>
   isCurrent(): Promise<boolean>
@@ -171,6 +174,7 @@ class DiskLoop {
       // Else the next turn opens it again. Until then nothing can be read, and that is no place's fault.
       if (!file.isLost) await this.workOrLetGo(wake)
     } catch (error) {
+      if (error instanceof Outdated) throw new MountOver(FileState.CHANGED, error.message)
       // The next turn opens the file again. Whoever waits goes on waiting.
       if (!(error instanceof HandleLost)) throw error
     }
@@ -187,9 +191,10 @@ class DiskLoop {
    */
   private async waitStopped(wake: number): Promise<void> {
     const { w } = this.job
-    if (!isLetGo(w) || isOnceSaved(w)) return void (await this.wokenOrLate(wake))
-    hearLetGo(w)
-    await this.stayAway()
+    // A shutdown requested after a resume needs its own save. This stopped file cannot have made it.
+    const heard = hearLetGo(w)
+    if (heard !== DiskHold.HEARD) return void (await this.wokenOrLate(wake))
+    await this.stayAway(heard)
   }
 
   /** Until there is an answer about the room, this Worker sleeps in a way that lets it hear one. Nobody waits for it. */
@@ -354,6 +359,10 @@ class DiskLoop {
     if (isCurrent) return this.settle(doubts)
     if (!file.isLost) throw new MountOver(FileState.CLEARED, CLEARED)
   }
+  private async askOnceSigned(): Promise<void> {
+    await this.job.file.signComing
+    await this.ask()
+  }
   /** The same while the file is closed. A Worker without a file may not ask for the site's folder, so only its sign tells. */
   private async askSign(): Promise<void> {
     const { w, file } = this.job
@@ -426,7 +435,8 @@ class DiskLoop {
    */
   private async letGo(wake: number): Promise<void> {
     const { w, disk, file } = this.job
-    hearLetGo(w)
+    const heard = hearLetGo(w)
+    if (heard === undefined) return
     const began = performance.now()
     await this.commit(true)
     if (file.isLost) return
@@ -440,22 +450,25 @@ class DiskLoop {
       await this.wokenOrLate(wake)
       return
     }
+    // Only a saved file can wait for the sign. A clear can trap this Worker in close, and then only the page can notice it.
+    if (file.signComing && this.hasTime)
+      return void (await this.answerUnless(() => !this.hasTime, this.askOnceSigned()))
     // A page that is left lets go once more for that.
-    if (!isHeard(w)) return
+    if (!isHeard(w, heard)) return
     // One that says nothing more gets one more save, and never a third one: a program may go on writing for ever, and others wait for
     // the file.
     if (this.isWorthAnother(began)) await this.commit(true)
-    if (file.isLost || !isHeard(w)) return
-    await this.stayAway()
+    if (file.isLost || !isHeard(w, heard)) return
+    await this.stayAway(heard)
   }
   /** Closes the file and gives the lock back until the page wants both. */
-  private async stayAway(): Promise<void> {
+  private async stayAway(heard: Heard): Promise<void> {
     const { w, disk, file, giveLockBack } = this.job
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has
     // to wait, or this Worker sees that the file has to stay.
-    if (!isHeard(w)) return setFileState(w, FileState.OPEN)
+    if (!isHeard(w, heard)) return setFileState(w, FileState.OPEN)
     file.close()
     await giveLockBack()
     setFileState(w, FileState.CLOSED)
@@ -470,11 +483,20 @@ class DiskLoop {
     for (;;) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (!this.isGivenUp) return
+      this.answerForGood()
       this.listenForChange()
       // Firefox finishes a clear only when each Worker that has used the site's folder has answered it, with or without an open file.
       if (isInDoubt(w)) await this.askSign()
       else await this.restInReach(wake, Infinity)
     }
+  }
+  /** A store that has failed saves nothing any more. Who asks hears that now, and not only when somebody looks at the page again. */
+  private answerForGood(): void {
+    const { w, disk } = this.job
+    const want = Atomics.load(w, Head.SYNC_WANT)
+    if (Atomics.load(w, Head.FAILED) === Flag.DOWN || want === Atomics.load(w, Head.SYNC_DONE))
+      return
+    disk.answer(want)
   }
   /** The first change from here on wakes this Worker, because somebody has to hear of it. No later one does. */
   private listenForChange(): void {
@@ -524,6 +546,7 @@ class DiskLoop {
     for (;;) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (this.isGivenUp) return undefined
+      this.answerForGood()
       this.listenForChange()
       this.tellUnsaved()
       const answer = await Promise.race([opened, this.wokenOrLate(wake, LOOK_IN_LINE_MS)])

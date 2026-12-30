@@ -2,27 +2,27 @@
  * A long file is emptied in several steps, and others can use the files between two of them. Then the one that a call has begun
  * with may have another name, and its name may mean another file. A call empties one file to its end, and no other one.
  */
+import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
+import { closeOrphans } from "../in-typescript.ts"
+import { handlesOf, orphansOf } from "../audit/handles.ts"
+import { handleOf as handleOfRow } from "../audit/files.ts"
 import "../../../kernel/core-install.ts"
 import { expect, test } from "bun:test"
 import { FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, Open, rightsOfAccess } from "../../../kernel/abi/wire.ts"
+import { type Files, truncatePath } from "../core.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { LockTaken } from "../../../kernel/tables/lock.ts"
 import {
-  type Files,
-  FOLLOW,
-  LibcOpen,
-  LockTaken,
   newStat,
   OpenFlag,
-  P,
-  PAGE,
-  PAGE_WORDS,
   ROOT_INO,
   SOURCE_WORDS,
-  STEP_PAGES,
-  StoreErrno,
-  truncatePath,
-  Unfinished,
-} from "../core.ts"
+  Errno as StoreErrno,
+} from "../../../kernel/tables/files.ts"
+import { P } from "../../../kernel/tables/layout.ts"
+import { PAGE, PAGE_WORDS, STEP_PAGES } from "../../../kernel/tables/store.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore } from "../core/version.ts"
@@ -109,7 +109,7 @@ const asAction =
     const { proc } = seat
     const fd = nextFdOf(world)
     const action = { kind: FileActionKind.OPEN, fd, path: LOG, oflags, mode: MODE } as const
-    return calls.act(proc, action, new Unfinished(proc.slot))
+    return applyAction(calls, proc, action, new Unfinished(proc.slot))
   }
 const HOW: Readonly<Record<string, Opens>> = {
   "open with O_TRUNC": asProgram(Open.TRUNC),
@@ -170,7 +170,7 @@ function newScene(isShared = false): { world: World; other: World } {
   return { world: world.with({ five: answering.five(calls, seat, guest) }), other }
 }
 function handleOf({ kernel, seat: { proc } }: World, fd: number): number {
-  return kernel.handleOf(kernel.file(proc.slot, fd))
+  return handleOfRow(kernel.words, kernel.file(proc.slot, fd))
 }
 
 /** Makes the call with the moves in every order. How many different files it has opened, and in how many turns. */
@@ -250,7 +250,7 @@ function sizeAfterwards(judge: World, openBefore: number, nextFd: number): numbe
     files.mend()
     files.lock.drop()
   }
-  for (const handle of files.orphansOf(WORKER)) expect(files.close(handle)).toBe(0)
+  closeOrphans(judge, WORKER)
   expect(broken(judge)).toEqual([])
   const stat = newStat()
   files.actFor(0, 0)
@@ -258,7 +258,7 @@ function sizeAfterwards(judge: World, openBefore: number, nextFd: number): numbe
   // What the call has opened by then has a descriptor, or its thread keeps it. Both go with the process.
   const isKept = kernel.proc(seat.proc.slot, P.Uses) !== 0
   const hasDescriptor = kernel.file(seat.proc.slot, nextFd) >= 0
-  expect(files.handles().length - openBefore).toBe(isKept || hasDescriptor ? 1 : 0)
+  expect(handlesOf(files).length - openBefore).toBe(isKept || hasDescriptor ? 1 : 0)
   return stat.size
 }
 /** The Worker ends once at every step. All lengths that the file has afterwards. */
@@ -266,7 +266,7 @@ function sizesAtEveryStep(call: Call): Set<number> {
   const { world, other } = newScene()
   const { files } = world
   prepare(files).forEach(({ handle }) => files.close(handle))
-  const openBefore = files.handles().length
+  const openBefore = handlesOf(files).length
   const nextFd = nextFdOf(world)
   const before = copyOf(tablesOf(world))
   const sizes = new Set<number>()
@@ -299,12 +299,12 @@ for (const [how, opens] of Object.entries(HOW))
       // As the host does when a call has broken down.
       const tidyUp = ({ kernel, files }: World): void => {
         kernel.abandon()
-        kept += files.orphansOf(WORKER).length
+        kept += orphansOf(files, WORKER).length
         files.closeKept()
       }
       for (let steps = 0; !isOverAfter(steps, world, opens, tidyUp); steps++) {
         const { files } = other
-        expect([steps, files.lock.holder, files.orphansOf(WORKER)]).toEqual([steps, 0, []])
+        expect([steps, files.lock.holder, orphansOf(files, WORKER)]).toEqual([steps, 0, []])
         expect(broken(other)).toEqual([])
         restore(tablesOf(world), before)
       }

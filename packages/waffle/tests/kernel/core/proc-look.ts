@@ -1,7 +1,7 @@
 /** A process that looks into `/proc`, and others for it to look at. For the scripts of this folder. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import type { Task } from "../core.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { OTHER } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import { asText } from "./proc-scene.ts"
@@ -21,12 +21,12 @@ export class Look {
   constructor(private readonly f: Findings) {
     this.h.addProc()
     this.program = new Program(this.h)
-    this.h.world.kernel.beFirst(0)
+    this.h.world.programs.beFirst(0)
   }
   /** A child in another Worker, which has begun a program. */
-  child(): Task {
+  child(command = LOOK): Task {
     const child = childOf(this.h, this.h.task, OTHER)
-    this.h.world.kernel.commands.runs(child.slot, LOOK)
+    this.h.world.kernel.commands.runs(child.slot, command)
     return child
   }
   end(child: Task): void {

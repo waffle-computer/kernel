@@ -20,7 +20,6 @@ import {
   paste,
   PlayedTerminal,
   Reader,
-  RESET,
   twoTabs,
 } from "./played-terminal.ts"
 
@@ -110,7 +109,7 @@ test("a terminal that is granted no longer ends at once for that tab, and goes o
   await output.isOver()
   terminal.print("still here\n")
   await local.sees("still here\n")
-  expect(output.text).toBe(RESET)
+  expect(output.text).toBe("")
 })
 test("a tab that closes a terminal leaves it to the others, and gets it anew with the next grant", async () => {
   const { a, b, terminal, shared } = await twoTabs(site())
@@ -177,7 +176,7 @@ test("a tab that is hidden for a while goes on where it was, and its size doesn'
   terminal.print("while it was hidden\n")
   await local.sees("hidden\n")
   await quiet()
-  expect([output.text, remote.write(bytesOf("y")), said(all) > 0]).toEqual([RESET, 0, true])
+  expect([output.text, remote.write(bytesOf("y")), said(all) > 0]).toEqual(["", 0, true])
   let hasRoom = false
   const room = remote.writable().then(() => (hasRoom = true))
   await quiet()
@@ -249,6 +248,9 @@ test("a hidden tab whose keys still wait types no more, asks for no output and g
   only(b).resize(80, 24)
   only(b).write(bytesOf("abc"))
   await until(() => terminal.waiting === 1, "the rest waits")
+  // The initial screen and the resize each answered a read. The third waits for text.
+  const wants = () => a.heard.filter((kind) => kind === ViewerSays.Want).length
+  await until(() => wants() === 3, "the view asks again after applying its size")
   b.hide()
   only(b).resize(90, 20)
   expect(only(b).write(bytesOf("x"))).toBe(0)
@@ -262,12 +264,11 @@ test("a hidden tab whose keys still wait types no more, asks for no output and g
   await has(b, 2)
   const late = b.presence.view!.terminals[1]!
   const other = new Reader(late.output)
-  for (const text of ["one\n", "two\n"]) {
-    terminal.print(text)
-    await local.sees(text)
-    await quiet()
-  }
-  // It had asked for the first before.
+  terminal.print("one\n")
+  await output.sees("one\n")
+  terminal.print("two\n")
+  await local.sees("two\n")
+  expect(wants()).toBe(3)
   expect([output.screen, other.text, late.write(bytesOf("y"))]).toEqual(["one\n", "", 0])
   expect([terminal.sizes, hasRoom]).toEqual([["80x24"], false])
   b.show()

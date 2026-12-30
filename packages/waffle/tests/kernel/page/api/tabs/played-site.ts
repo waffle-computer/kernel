@@ -71,6 +71,7 @@ export async function until(isSo: () => boolean, what: string): Promise<void> {
 export const quiet = (): Promise<void> => Bun.sleep(IMPATIENT.answerMs + SILENCE_MS + 20)
 
 export interface TabOptions {
+  readonly terminalFormat?: string
   readonly isHidden?: boolean
   /** It gives its volume up when it is hidden, as on a phone. */
   readonly parks?: boolean
@@ -173,10 +174,13 @@ export class PlayedTab implements ChannelPeer {
   ) {
     this.locks = site.locks
     this.view = new PlayedView(options.isHidden ?? false)
-    this.presence = new Presence({ start: (startup) => this.start(startup) }, this.around())
+    this.presence = new Presence(
+      { ...options, start: (startup) => this.start(startup) },
+      this.around(),
+    )
     this.presence.onChange = (state) => this.states.push(state)
   }
-  private links(): ViewLinks {
+  links(): ViewLinks {
     const locks = this.locks.manager(this.name) as Locks
     return {
       open: (viewer, hear) => this.openChannel(viewName(VOLUME, viewer), hear),

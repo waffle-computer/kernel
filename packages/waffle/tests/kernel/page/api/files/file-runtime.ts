@@ -1,4 +1,5 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
+import { diskLost, handlesOf } from "../../../audit/handles.ts"
 import { watchesFor } from "../../../../../kernel/core-install.ts"
 import type { FileWatches } from "../../../../../kernel/core.ts"
 import { Pending } from "../../../../../kernel/late/pending.ts"
@@ -7,22 +8,18 @@ import { installImage, loadImage, SystemImage } from "../../../../../kernel/late
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Life } from "../../../../../kernel/page/api/page.ts"
+import { brokenTable } from "../../../../../kernel/page/own/broken-table.ts"
+import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import {
-  DISK_OWNER,
-  type Files,
-  Head,
-  isDirty,
-  Kernel,
-  type KernelLayout,
-  kernelLayout,
-  PAGE,
-  PAGE_OWNER,
-  type PageInRust,
-} from "../../../core.ts"
+import { DISK_OWNER, PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { Head, PAGE } from "../../../../../kernel/tables/store.ts"
+import { isDirty } from "../../../../../kernel/tables/disk.ts"
+import { Kernel, type PageInRust } from "../../../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../../../kernel/tables/memory.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
+import { diskSide } from "../../../disk-side.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
 import { Beside } from "../../beside.ts"
 import { memoryFor, pageCore } from "../memory.ts"
@@ -45,6 +42,8 @@ export interface Wanted {
   /** What the disk is kept in, when the test looks at it. */
   readonly file?: MemoryFile
   readonly pages?: number
+  /** For how many files there is room. */
+  readonly rows?: number
   readonly options?: RuntimeOptions
   /** The contents of `/bin/tool`, a program of the system image. */
   readonly tool?: Uint8Array<ArrayBuffer>
@@ -54,6 +53,7 @@ export interface FileRuntime {
   readonly filesystem: Runtime["filesystem"]
   readonly life: Life | undefined
   /** The page's own, to look at. */
+  readonly kernel: Kernel
   readonly files: PageFiles
   /** Other programs, and root. */
   readonly beside: Beside
@@ -76,10 +76,9 @@ async function toolImage(tool: Uint8Array<ArrayBuffer> | undefined): Promise<Sys
 /** What a page without a volume has: its files may take `pages`, and a Worker, played here, keeps what has no room. Answers how to end it. */
 function keepInMemory(memory: SharedArrayBuffer, at: KernelLayout, pages: number): () => void {
   formatInMemory(memory, at, pages)
-  const disk = openInMemory(memory, at, DISK_OWNER + 1, new FileInMemory(), pages)
-  const kernel = new Kernel(memory, at, DISK_OWNER)
-  disk.onAnswered = () => kernel.wakeDiskWaiters()
-  disk.lock.onDropped = kernel.mutex.onDropped
+  const { make, wakes } = diskSide(memory, at)
+  const file = new FileInMemory()
+  const disk = wakes(openInMemory(memory, at, DISK_OWNER + 1, file, pages, make))
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   let hasEnded = false
   const turn = (): void => {
@@ -115,10 +114,11 @@ export async function fileRuntime({
   disk = Disk.NONE,
   file,
   pages = SIZES.pages,
+  rows,
   options = {},
   tool,
 }: Wanted = {}): Promise<FileRuntime> {
-  const at = kernelLayout({ ...SIZES, pages })
+  const at = kernelLayout({ ...SIZES, pages, rows })
   const { memory, core: modules } = memoryFor(at)
   const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const kernel = new Kernel(memory, at, PAGE_OWNER)
@@ -126,13 +126,13 @@ export async function fileRuntime({
   const core = pageCore(kernel, modules)
   const files = new PageFiles(memory, at, lastCalls, core?.files)
   const watches = watchesFor(kernel, files)
+  // As in `System`: a page may not sleep, and it says which table is broken.
   kernel.mutex.mayPark = false
+  kernel.broken.errorOf = brokenTable
   const image = await toolImage(tool)
   await installImage(files, image)
   const beside = new Beside(memory, at)
-  const pending = new Pending(kernel, files, supplies, (ino, source, bytes) =>
-    files.patient(() => files.fillContents(ino, source, bytes)),
-  )
+  const pending = new Pending(kernel, files, supplies, fillOnPage(files))
   resolve({
     kernel,
     files,
@@ -149,15 +149,19 @@ export async function fileRuntime({
     openLanes: () => Promise.reject(new Error("no program can start here")),
     // As the disk's Worker, it goes on until everything is saved.
     stop: async () => {
-      const isSaved = disk === Disk.NONE || (await saved(files))
-      endDisk()
-      return isSaved
+      try {
+        const isSaved = disk === Disk.NONE || (await saved(files))
+        return isSaved || "The disk did not save the files."
+      } finally {
+        endDisk()
+      }
     },
   })
   return {
     runtime,
     life,
     filesystem: runtime.filesystem,
+    kernel,
     files,
     beside,
     core,
@@ -165,13 +169,16 @@ export async function fileRuntime({
     image,
     memory,
     at,
-    open: () => files.handles().length - beside.openFiles,
+    open: () => handlesOf(files).length - beside.openFiles,
   }
 }
 /** As the disk Worker does at the end. */
-async function saved(files: Files): Promise<boolean> {
+async function saved(files: PageFiles): Promise<boolean> {
   files.askSync()
-  while (isDirty(files.w) && !files.isLost) await Bun.sleep(1)
+  while (isDirty(files.w) && !diskLost(files)) {
+    files.mustBeWhole()
+    await Bun.sleep(1)
+  }
   return !isDirty(files.w)
 }
 /** The Linux number of the error that `work` ends with, or what it is instead. */

@@ -1,5 +1,6 @@
 //! The end of a path: its last name, and the directory that this name is in. For the calls that make, move and remove names. They
 //! look at it with the lock, and then no name changes.
+use crate::outside;
 use crate::path::*;
 use crate::proc;
 use crate::stat::Question;
@@ -61,7 +62,12 @@ impl Leaf {
         let path = area.path(Side::First);
         let end = without_slashes(path, bytes);
         let from = last_name(path, end);
-        let parent = parent_of(quiet, area, looks, who.uid, who.gid, start, from).unpack()?;
+        let parent = parent_of(quiet, area, looks, who.uid, who.gid, start, from).unpack();
+        if parent.is_err_and(|refusal| refusal == Refusal::Outside) {
+            // The walk has not seen the last name. The slash before that is there again.
+            outside::add(area, path.part(from - 1, bytes - (from - 1)))?;
+        }
+        let parent = parent?;
         Ok(Leaf {
             parent,
             last: Last::of(path.part(from, end - from)),
@@ -69,23 +75,23 @@ impl Leaf {
             has_slash: end < bytes,
         })
     }
-    /// The directory, for a call that changes names. Nobody can change any in `/proc`, see `why_not`.
+    /// Only stored names can change. For an existing entry in /proc the caller supplies the error.
     #[inline(always)]
     pub fn in_store(
         self,
         quiet: Quiet,
         question: Question,
-        there: Errno,
+        there: impl FnOnce(ProcId, ProcId) -> Errno,
     ) -> Result<InodeId, Refusal> {
         match self.parent {
             Node::Stored(inode) => Ok(inode),
-            Node::Computed(_) => Err(self.why_not(quiet, question, there)),
+            Node::Computed(parent) => Err(there(parent, self.proc_file(quiet, question)?).into()),
         }
     }
-    /// Why nothing happens to a name in `/proc`: `there` when it exists, or why it doesn't. `question` has led here, and its path is
-    /// still laid out.
+    /// Look up a name in a computed directory without following the final link. A slash may
+    /// require a directory, but the caller decides when that check takes precedence.
     #[inline(always)]
-    pub fn why_not(self, quiet: Quiet, question: Question, there: Errno) -> Refusal {
+    pub fn proc_file(self, quiet: Quiet, question: Question) -> Result<ProcId, Refusal> {
         let Question {
             area,
             who: Who { uid, gid },
@@ -96,7 +102,10 @@ impl Leaf {
         let looks = thread.home().get();
         count_links_anew(area);
         let walked = walk_all(quiet, area, looks, uid, gid, start, self.end, false);
-        walked.unpack().err().unwrap_or(there.into())
+        match walked.unpack()?.named() {
+            Node::Computed(file) => Ok(file),
+            Node::Stored(_) => Err(Errno::EPERM.into()),
+        }
     }
 }
 impl Last {
@@ -131,17 +140,24 @@ pub fn child_by(
     parent: InodeId,
     name: Name,
 ) -> Result<Option<InodeId>, Refusal> {
-    match entry_by(rule, area, parent, name)? {
-        Some(entry) => entry.row().child().get().ok_or(Refusal::NotHere).map(Some),
-        None => Ok(None),
-    }
+    Ok(entry_by(rule, area, parent, name)?.map(child_of))
+}
+/// Only for a live name looked up under the lock. A speculative walk can see a torn entry.
+#[inline(always)]
+pub fn child_of(entry: EntryId) -> InodeId {
+    entry
+        .row()
+        .child()
+        .get()
+        .unwrap_or_else(|| ground::broken(ground::Place::EntryWithoutChild, entry.number()))
 }
 #[inline(always)]
 pub fn entry_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {
     entry_by(Everywhere, area, parent, name)
 }
+/// The same for a walk with this rule.
 #[inline(always)]
-fn entry_by(
+pub fn entry_by(
     rule: impl Rule,
     area: &Area,
     parent: InodeId,
@@ -154,7 +170,7 @@ fn entry_by(
     if entry.is_some() {
         return Ok(entry);
     }
-    match rule.missing(area, parent, name) {
+    match rule.missing(area, parent, name, true) {
         Refusal::Errno(Errno::ENOENT) => Ok(None),
         elsewhere => Err(elsewhere),
     }
@@ -172,19 +188,20 @@ fn parent_of(
     name: u32,
 ) -> Packed<Result<Node, Refusal>> {
     let parent = match name {
-        0 => Ok(start),
-        1 => Ok(Node::ROOT),
+        0 => Ok(Ending::File(start)),
+        1 => Ok(Ending::File(Node::ROOT)),
         // Without the slash before the name, which the walk puts there again.
         _ => walk_all(quiet, area, looks, uid, gid, start, name - 1, true)
             .unpack()
-            .map(Goal::node),
+            .map(Goal::ending),
     };
     Packed::new(parent.and_then(|parent| match parent {
-        Node::Stored(parent) => searched(parent, Who { uid, gid }),
-        Node::Computed(directory) => {
-            proc::may_search(quiet, uid, directory)?;
-            Ok(parent)
+        Ending::File(Node::Stored(parent)) => searched(parent, Who { uid, gid }),
+        Ending::File(directory @ Node::Computed(file)) => {
+            proc::may_search(quiet, uid, file)?;
+            Ok(directory)
         }
+        Ending::Nameless(_) => Err(Errno::ENOTDIR.into()),
     }))
 }
 /// The directory, when it is one that `who` may search. The root of `/proc` is the only one there that is in the store.
@@ -194,6 +211,10 @@ pub fn searched(directory: InodeId, who: Who) -> Result<Node, Refusal> {
     let mode = row.mode().get();
     if !mode.is(FileType::Dir) {
         return Err(Errno::ENOTDIR.into());
+    }
+    // A walk stops there. Only the page begins at a directory by its row, and it has no calls for a folder.
+    if mode.has(mode_flag::OUTSIDE) {
+        return Err(Errno::ENOTSUP.into());
     }
     if !who.may(row, mode, may::SEARCH) {
         return Err(Errno::EACCES.into());

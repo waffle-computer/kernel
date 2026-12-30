@@ -1,5 +1,7 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { check, checkDisk, PAGE } from "../../kernel/core.ts"
+import { check } from "../../kernel/audit/store.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { ASIDE, RESERVE, SEGMENT, SEGMENT_BLOCKS, SegmentUse } from "../../../store/disk/space.ts"
 import {

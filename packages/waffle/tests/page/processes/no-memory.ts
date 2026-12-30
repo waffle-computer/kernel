@@ -114,7 +114,6 @@ const CASES = [
   {
     name: "a program whose memory may have 3.75 GiB works above 2 GiB",
     play: large,
-    known: "no program with threads gets more than 256 MiB",
   },
   {
     name: "a program that needs more than there is gets ENOMEM, and others run",
@@ -140,10 +139,9 @@ const suite: Suite = {
   async run(run: TestRun) {
     const page = await KernelPage.open(run)
     const able = CASES.filter(({ engines = BROWSERS }) => engines.includes(run.plan.engine))
-    for (const { name, play, known } of run.choose(able))
+    for (const { name, play } of run.choose(able))
       await run.test(name, () => play(page), {
         limitMs: LIMIT_MS,
-        known,
         describe: () => page.describe(),
         recover: () => page.again(),
       })

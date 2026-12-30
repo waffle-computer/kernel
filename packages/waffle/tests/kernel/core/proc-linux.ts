@@ -2,36 +2,37 @@
  * What Linux says in `/proc` and TypeScript did not. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-linux.ts [CASE...]`.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { still } from "./still-clock.ts"
+import { createHost, setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Open, WaitId, WaitOption, Whence } from "../../../kernel/abi/wire.ts"
-import { ENAMETOOLONG } from "../../../kernel/core-ts/abi/wire.ts"
+import { Open, WaitId, WaitOption, Whence, ENAMETOOLONG } from "../../../kernel/abi/wire.ts"
 import {
   COMMAND_BASE,
   COMMAND_WORDS,
   Errno,
   F,
   FILE_BASE,
-  FOLLOW,
   G,
-  Kind,
   P,
   Signal,
-  StoreErrno,
-  Task,
   THREAD_OVER,
   W,
   WORKER_BASE,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { C } from "../../../kernel/core-ts/late/commands.ts"
-import { LONGEST_PATH } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { C } from "../../../kernel/tables/commands.ts"
+import { LONGEST_PATH } from "../../../kernel/tables/store.ts"
 import { answering, AT_CWD, clock, newWorker, OTHER, stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
 import { ARGUMENTS, LOOK, Look, ROOM } from "./proc-look.ts"
 import { asText } from "./proc-scene.ts"
+import { pathCases } from "./proc-paths.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import {
   bytesOf,
@@ -87,6 +88,7 @@ function beforeEachPart(h: Hand, act: () => void): void {
   }
 }
 const cases: Readonly<Record<string, Case>> = {
+  ...pathCases,
   "a process that has ended has an empty cmdline"(f) {
     const look = new Look(f)
     const child = look.child()
@@ -175,7 +177,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`names ${when}`, look.names(`${path}/task`).length, wanted)
     }
     counts("before", 3)
-    look.program.by = new Task(rows[0]!, child.pid, child.slot)
+    look.program.by = makeTask(rows[0]!, child.pid, child.slot)
     f.equal("its last call", look.program.endThread(), 0)
     look.program.by = undefined
     f.equal("its row", kernel.proc(rows[0]!, P.Pid), last)
@@ -275,7 +277,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a link counts before anybody asks who may follow it"(f) {
     const look = new Look(f)
     const child = look.child()
-    look.h.world.kernel.setProc(look.h.task.slot, P.Uid, SOMEBODY)
+    setProcessWord(look.h.world.kernel, look.h.task.slot, P.Uid, SOMEBODY)
     const stat = (times: number): number | undefined =>
       look.program.stat(`${"/proc/self/root".repeat(times)}/proc/${child.pid}/root`)
     f.equal("the last of 39", stat(19), Errno.ACCES)
@@ -286,7 +288,7 @@ const cases: Readonly<Record<string, Case>> = {
     const look = new Look(f)
     const child = look.child()
     const { kernel } = look.h.world
-    kernel.setProc(look.h.task.slot, P.Uid, SOMEBODY)
+    setProcessWord(kernel, look.h.task.slot, P.Uid, SOMEBODY)
     f.equal("the open files of root", chdir(look.h, `/proc/${child.pid}/fd`), Errno.ACCES)
     f.equal("the process", chdir(look.h, `/proc/${child.pid}`), 0)
     f.equal("a list of the files", look.h.open(`/proc/${child.pid}/fd`), -Errno.ACCES)
@@ -298,13 +300,13 @@ const cases: Readonly<Record<string, Case>> = {
     const child = look.child()
     const own = "/proc/self/comm"
     const others = `/proc/${child.pid}`
-    h.world.kernel.setProc(h.task.slot, P.Uid, SOMEBODY)
+    setProcessWord(h.world.kernel, h.task.slot, P.Uid, SOMEBODY)
     f.equal("its own name", program.access(own, May.READ | May.WRITE), 0)
     f.equal("run it", program.access(own, May.RUN), Errno.ACCES)
     f.equal("the name of another one", program.access(`${others}/comm`, May.READ), 0)
     f.equal("write it", program.access(`${others}/comm`, May.WRITE), Errno.ACCES)
     f.equal("the files of another one", program.access(`${others}/fd`, May.READ), Errno.ACCES)
-    h.world.kernel.setProc(h.task.slot, P.Uid, 0)
+    setProcessWord(h.world.kernel, h.task.slot, P.Uid, 0)
     f.equal("root lists the files", program.access(`${others}/fd`, May.READ | May.RUN), 0)
     f.equal("root runs what nobody can run", program.access(own, May.RUN), Errno.ACCES)
     f.isWhole(h)
@@ -312,7 +314,7 @@ const cases: Readonly<Record<string, Case>> = {
   "access through the link of a pipe asks for the pipe"(f) {
     const look = new Look(f)
     const { h, program } = look
-    h.world.kernel.setProc(h.task.slot, P.Uid, SOMEBODY)
+    setProcessWord(h.world.kernel, h.task.slot, P.Uid, SOMEBODY)
     f.equal("pipe", program.pipe(), 0)
     const [end, other] = [0, 4].map((at) => program.view.getInt32(OUT + at, true))
     // The input and the output of the process.
@@ -356,6 +358,12 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`with ${path.length} bytes`, told, path.length < LONGEST_PATH ? path : ENAMETOOLONG)
     }
     f.isWhole(look.h)
+  },
+  "O_CREAT sees the trailing slash before the long name under /proc/self/fd"(f) {
+    const { program, h } = new Look(f)
+    const path = `/proc/self/fd//${"x".repeat(256)}/`
+    f.equal("create", program.open(path, Rights.READ, 0, Open.CREAT), Errno.ISDIR)
+    f.isWhole(h)
   },
   "the link of a pipe says the number that fstat tells"(f) {
     const look = new Look(f)
@@ -504,7 +512,7 @@ const cases: Readonly<Record<string, Case>> = {
       const h = new Hand(isDurable)
       h.addProc()
       const program = new Program(h)
-      h.world.kernel.beFirst(0)
+      h.world.programs.beFirst(0)
       const [path, name] = ["/open/gone", "/open/back"]
       f.equal("open", program.open(path, Rights.BOTH, 0, Open.CREAT), 0)
       const fd = program.opened!
@@ -597,7 +605,7 @@ const cases: Readonly<Record<string, Case>> = {
     // Another thread puts another file there between the parts of the write.
     beforeEachPart(h, () => {
       if (++parts !== 2) return
-      f.equal("dup2", h.other.by.dup(new Task(slot, pid), another, fd, true, false), fd)
+      f.equal("dup2", h.other.by.dup(makeTask(slot, pid), another, fd, true, false), fd)
     })
     program.fill("a".charCodeAt(0), STAGE_BYTES)
     program.bytes.fill("b".charCodeAt(0), BUFFER + STAGE_BYTES, BUFFER + LONG)
@@ -654,7 +662,7 @@ const cases: Readonly<Record<string, Case>> = {
     const look = new Look(f)
     const { kernel } = look.h.world
     const [names, load] = [look.names("/proc").join(), look.text("/proc/loadavg")]
-    const slot = kernel.createHost(OTHER)
+    const slot = createHost(kernel, OTHER)
     f.isTrue(`a process of the page: ${slot}`, slot >= 0)
     const pid = kernel.proc(slot, P.Pid)
     for (const path of [`/proc/${pid}`, `/proc/${pid}/status`, `/proc/${pid}/fd`])
@@ -711,6 +719,16 @@ const cases: Readonly<Record<string, Case>> = {
     look.end(child)
     look.collect(child)
     f.equal("a child that is over", ran("self/stat"), `0,${63 * HOUR_OF_TICKS}`)
+    f.isWhole(look.h)
+  },
+  "whole CPU ticks at millisecond boundaries"(f) {
+    const look = new Look(f)
+    const { words } = look.h.world
+    for (const ms of [2029, 2030, 4020, 4_000_000_000]) {
+      words[WORKER_BASE + OTHER * W.WORDS + W.Ran] = ms
+      const busy = Number(/^cpu {2}(\d+)/.exec(look.text("/proc/stat"))![1])
+      f.equal(`${ms} ms`, busy, Math.floor(ms / MS_PER_TICK))
+    }
     f.isWhole(look.h)
   },
   "the processors and the load go on after 49 days of all Workers together"(f) {

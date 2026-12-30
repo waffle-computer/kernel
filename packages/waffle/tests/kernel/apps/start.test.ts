@@ -1,5 +1,7 @@
 /** The first program of a command, started by a real Worker: what it finds, and why it could not begin. */
-import { afterAll, expect, spyOn, test } from "bun:test"
+import { WorkerJobs } from "../worker-jobs.ts"
+import { appCount, endApp } from "./trees.ts"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import type { StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
@@ -15,11 +17,13 @@ import {
   VOID,
 } from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
-import { appCount, endApp, Errno, exited, Signal, startErrnoOf } from "../core.ts"
+import { Errno, exited, Signal } from "../../../kernel/tables/layout.ts"
+import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { SCRATCH } from "../places.ts"
 import { resize, sceneOf } from "../scene.ts"
 import { type Page, pageOn } from "./page.ts"
 import { build, call, constant, DROP, type Import } from "../worker/module.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const HANG_MS = 20_000
 const RUNNABLE = 0o755
@@ -73,6 +77,11 @@ const folder = await mkdtemp(`${SCRATCH}/kernel-apps-`)
 afterAll(() => rm(folder, { recursive: true }))
 await Bun.write(`${folder}/count.wasm`, COUNT)
 
+const opened: SuspendHost[] = []
+afterEach(() => {
+  for (const host of opened.splice(0)) host.stop()
+})
+
 async function open(options: Parameters<typeof bootWith>[3] = {}): Promise<Page> {
   const host = await bootWith(
     [{ id: "count", path: "/usr/bin/count", aliases: [] }],
@@ -80,6 +89,7 @@ async function open(options: Parameters<typeof bootWith>[3] = {}): Promise<Page>
     undefined,
     { diagnostic: () => {}, ...options },
   )
+  opened.push(host)
   const scene = await sceneOf(host)
   const { root } = scene
   root.mkdir("/work/deep")
@@ -112,10 +122,11 @@ test.each<[string, string, Partial<StartRequest>, number]>([
   async (_, path, more, code) => {
     const { start, ended, kernel, host } = await open()
     const pid = start(path, more)
+    expect(appCount(kernel, pid)).toBe(1)
     expect(await ended()).toEqual([pid, exited(code)])
     expect(appCount(kernel, pid)).toBe(0)
-    expect(kernel.audit()).toEqual([])
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -150,10 +161,11 @@ test.each<Failing>([
   async (...[, path, errno, more, options]) => {
     const { start, ended, kernel } = await open(options)
     const pid = start(path, more)
+    expect(appCount(kernel, pid)).toBe(1)
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, errno])
     expect(appCount(kernel, pid)).toBe(0)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
     // The next one begins as if nothing had been.
     const next = start("/work/seven")
     if (!options) expect(await ended()).toEqual([next, exited(7)])
@@ -175,10 +187,11 @@ test(
   async () => {
     const { start, ended, kernel } = await open({ Host: BreaksOnce })
     const pid = start("/work/seven")
+    expect(appCount(kernel, pid)).toBe(1)
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, Errno.IO])
     expect(appCount(kernel, pid)).toBe(0)
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
     const next = start("/work/seven")
     expect(await ended()).toEqual([next, exited(7)])
   },
@@ -194,7 +207,7 @@ test(
     await isAsked
     expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
     expect(await ended()).toEqual([pid, Signal.KILL])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -204,7 +217,7 @@ test(
     const { start, ended, kernel } = await open()
     const pid = start("/work/goes-on")
     expect(await ended()).toEqual([pid, exited(0)])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -227,7 +240,7 @@ test(
     expect(appCount(kernel, busy)).toBe(1)
     expect(endApp(kernel, busy, Signal.KILL)).toBe(0)
     expect(await ended()).toEqual([busy, Signal.KILL])
-    expect(kernel.audit()).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
     // The Worker counts nobody any more, so it can rest.
     expect(host.describe()).toEndWith("0 active, 0 compute, 0 wait for a turn, 0 for the tables")
   },
@@ -240,11 +253,12 @@ test(
   async () => {
     const left: number[] = []
     const askTurn = (turn: () => void): void => {
-      left.push(kernel.queued)
+      left.push(jobs.queued)
       setImmediate(turn)
     }
     const { start, ended, kernel, host } = await open({ askTurn })
-    kernel.room = 1
+    const jobs = new WorkerJobs(kernel)
+    jobs.setRoom(1)
     const end = async (pid: number): Promise<void> => {
       expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
       expect(await ended()).toEqual([pid, Signal.KILL])
@@ -266,14 +280,15 @@ test(
   "a command that waits for a Worker begins as soon as the one before it has ended",
   async () => {
     const { start, kernel, host } = await open({ sliceMs: Infinity })
-    kernel.room = 1
+    const jobs = new WorkerJobs(kernel)
+    jobs.setRoom(1)
     // The Worker also looks by itself every few milliseconds.
     const timers = spyOn(globalThis, "setTimeout").mockImplementation((() => 0) as never)
     try {
       for (let i = 0; i < 4; i++) start("/usr/bin/count")
-      expect(kernel.queued).toBe(3)
-      for (let looks = 0; looks < 100 && kernel.queued > 0; looks++) await nextTurn()
-      expect([kernel.queued, host.counters.turns]).toEqual([0, 0])
+      expect(jobs.queued).toBe(3)
+      for (let looks = 0; looks < 100 && jobs.queued > 0; looks++) await nextTurn()
+      expect([jobs.queued, host.counters.turns]).toEqual([0, 0])
     } finally {
       timers.mockRestore()
     }
@@ -284,7 +299,8 @@ test(
   "many commands that follow each other share a slice, and then messages have their turn",
   async () => {
     const { start, ended, kernel, host } = await open({ sliceMs: 1 })
-    kernel.room = 1
+    const jobs = new WorkerJobs(kernel)
+    jobs.setRoom(1)
     let ms = performance.now()
     // One command looks at the clock some ten times, so it is over long before its slice.
     const clock = spyOn(performance, "now").mockImplementation(() => (ms += 0.01))

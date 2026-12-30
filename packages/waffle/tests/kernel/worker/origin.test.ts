@@ -4,17 +4,18 @@ import { readFile } from "node:fs/promises"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { loadImage, SystemImage } from "../../../kernel/late/system-image.ts"
 import { compile, compileNow } from "../../../kernel/worker/compile.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { sectionOf } from "../../../kernel/worker/packed.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootImage } from "../check.ts"
-import { NONE } from "../core.ts"
+import { NONE } from "../../../kernel/tables/layout.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import type { Root } from "../callers.ts"
 import { sceneOf } from "../scene.ts"
 import { spin } from "./hog-programs.ts"
 import { build } from "./module.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 /** Two programs of the same size. */
 const OURS = spin(1)
@@ -103,7 +104,7 @@ testReleased(
     expect(prepared).not.toContain(NONE)
     expect(await status("/work/other; echo $?")).toBe("0\n")
     expect(prepared.filter((id) => id === NONE)).toHaveLength(1)
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
 )
 

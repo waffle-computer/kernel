@@ -76,6 +76,10 @@ globals! {
     over_wake: Word<i32> = OVER_WAKE;
     /// 0 for no limit.
     process_limit: Word<u32> = PROCESS_LIMIT;
+    /// How many pages all shared memories may become together, plus one, or 0 for no limit.
+    memory_limit: Word<u32> = MEMORY_LIMIT;
+    /// Where the tables were first found broken, see [`broken`](crate::broken).
+    broken: Word<u32> = BROKEN;
     /// How many programs wait for a Worker.
     queued: Word<u32> = QUEUED;
     /// How many processes are stopped.

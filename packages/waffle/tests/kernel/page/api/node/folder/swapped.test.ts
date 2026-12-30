@@ -7,8 +7,9 @@ import * as fs from "node:fs"
 import { join } from "node:path"
 import { Open, SetTime } from "../../../../../../kernel/abi/wire.ts"
 import { TOP } from "../../../../../../kernel/node/folder/table.ts"
-import { FOLDER, saysWhenClosed } from "../../../../core/outside.ts"
-import { Access, FOLLOW } from "../../../../core.ts"
+import { FOLDER } from "../../../../core/outside.ts"
+import { Access } from "../../../../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../../../../kernel/abi/file-calls.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
@@ -16,7 +17,7 @@ import { randomFrom } from "./random.ts"
 import { Swapper } from "./swapper.ts"
 import { inTree, SECRET, type Tree } from "./tree.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 const CHANGES = 60_000
 /** The other process needs some turns too. */
 const TURN = 250
@@ -126,8 +127,7 @@ test(
         return { counts, swaps: await swapper.made(), before }
       } finally {
         await swapper.end()
-        const left = saysWhenClosed(core) ? [] : table.left()
-        for (const file of left.concat(table.fileOf(TOP))) fs.closeSync(file)
+        fs.closeSync(table.fileOf(TOP))
         expect({ seed, around: around(tree) }).toEqual({ seed, around: before })
       }
     })

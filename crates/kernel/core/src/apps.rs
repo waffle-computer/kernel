@@ -64,7 +64,7 @@ pub extern "C" fn start_for(
             number => Some(terminals::for_new_session(quiet, number)?),
         };
         // It leads a session of its own, so it gets no signals that are meant for others, and nobody has to continue it.
-        let slot = begin_leader(locked, new, Some(me.slot));
+        let slot = begin_leader(locked, new, Some(me.slot), kernel::FIRST_UMASK as u32);
         locked.fill(new.field(Process::uid), Uid(uid));
         locked.fill(new.field(Process::gid), Gid(gid));
         locked.fill(new.field(Process::gateway), gateway);

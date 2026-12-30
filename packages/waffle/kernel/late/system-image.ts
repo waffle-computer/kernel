@@ -1,19 +1,10 @@
 /** The released programs: one read-only buffer that every Worker maps. The file store has only their names and sizes. */
-import {
-  StoreErrno as Errno,
-  FileType,
-  newStat,
-  ROOT_INO,
-  SOURCE_WORDS,
-  type MountOptions,
-  Volumes,
-  Device,
-  MAX_TERMINALS,
-  NONE,
-  PTMX,
-  PTY_MAJOR,
-  type Files,
-} from "../core.ts"
+import { Errno, FileType, newStat, ROOT_INO, SOURCE_WORDS } from "../tables/files.ts"
+import type { MountOptions } from "../tables/mounts.ts"
+import { Volumes, type Files, type PageFilesInRust } from "../core.ts"
+import { Device } from "../abi/file-calls.ts"
+import { MAX_TERMINALS, NONE } from "../tables/layout.ts"
+import { PTMX, PTY_MAJOR } from "../tables/terminal.ts"
 import { Adapted, makeAdapted } from "./adapted.ts"
 import { isSameSource, sourceOf } from "./source.ts"
 import { directoryOf, OPEN_DIRS, pathsOf, type ProgramRow, TEMPORARY } from "./start-names.ts"
@@ -97,26 +88,31 @@ export async function loadImage(
   bytesOf: (id: string) => Promise<Uint8Array>,
 ): Promise<ImageData> {
   const all = await Promise.all(rows.map(({ id }) => bytesOf(id)))
-  const sources = await Promise.all(all.map(sourceOf))
   const bytes = new SharedArrayBuffer(all.reduce((sum, { length }) => sum + length, 0))
   const view = new Uint8Array(bytes)
   let at = 0
-  const entries = rows.map((row, i) => {
-    const entry = {
-      name: row.id,
-      source: sources[i]!,
-      paths: pathsOf(row),
-      at,
-      size: all[i]!.length,
-    }
-    view.set(all[i]!, at)
-    at += entry.size
-    return entry
-  })
+  // The browser can hash one file while the page copies it and the following files into the image.
+  const entries = await Promise.all(
+    rows.map(async (row, i) => {
+      const data = all[i]!
+      const source = sourceOf(data)
+      const offset = at
+      const size = data.length
+      view.set(data, offset)
+      at += size
+      return {
+        name: row.id,
+        source: await source,
+        paths: pathsOf(row),
+        at: offset,
+        size,
+      }
+    }),
+  )
   return { entries, bytes, vouched: makeVouched(), adapted: makeAdapted() }
 }
 
-const DEVICES = {
+export const DEVICES = {
   null: Device.NULL,
   zero: Device.ZERO,
   full: Device.FULL,
@@ -125,8 +121,8 @@ const DEVICES = {
 }
 /** Every program may open them, and they belong to the group of the terminals. */
 const TERMINAL_DEVICES = { ptmx: PTMX, tty: Device.TTY }
-const TTY_GROUP = 5
-const TERMINALS = "/dev/pts"
+export const TTY_GROUP = 5
+export const TERMINALS = "/dev/pts"
 
 /** What the names of the usual descriptors lead to. A link takes a page. */
 export const DEVICE_LINKS = {
@@ -146,10 +142,14 @@ export type Step = readonly [what: string, work: () => number]
  * good, and keep the tables.
  */
 export async function installImage(
-  files: Files,
+  files: Files & { readonly inRust?: PageFilesInRust | undefined },
   image: SystemImage,
   over?: AbortSignal,
 ): Promise<void> {
+  if (files.inRust) {
+    const refused = await files.inRust.image.install(files, image, over)
+    return judge(refused?.path ?? "", refused?.errno ?? 0)
+  }
   const step = (work: () => number) => (): number => {
     over?.throwIfAborted()
     return files.withoutRoom(work)

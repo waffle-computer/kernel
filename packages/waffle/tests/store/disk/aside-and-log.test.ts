@@ -1,6 +1,8 @@
 /** What is set aside for a full device never goes over what the log has saved, whatever the device has refused before. */
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { check, checkDisk, PAGE } from "../../kernel/core.ts"
+import { check } from "../../kernel/audit/store.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { afterCut, filled, oldIn, setAside, SparseFile, without } from "../full-device.ts"

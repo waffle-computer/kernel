@@ -3,23 +3,20 @@
  * page. Whoever waits for it has to go on, also while the disk stays full.
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/full-disk.ts [SEED [MILLISECONDS]]`
  */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import { setProcessWord } from "../processes.ts"
+import { positiveCount } from "./counts.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import {
-  DISK_OWNER,
-  Errno,
-  Head,
-  Kernel,
-  type KernelLayout,
-  kernelLayout,
-  P,
-  ROOT_INO,
-  Task,
-} from "../core.ts"
+import { DISK_OWNER, Errno, P } from "../../../kernel/tables/layout.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import { Kernel } from "../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { answering, FURNITURE, newTask, newWorker, tablesFor, USERS, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import {
@@ -137,7 +134,7 @@ class Program {
     { task, seed }: ProgramSetup,
     private readonly told: Int32Array,
   ) {
-    const own = new Task(task.slot, task.pid)
+    const own = makeTask(task.slot, task.pid)
     world.seat.proc = own
     this.h = { world, task: own } as unknown as Hand
     this.below = numbers(seed * 100 + task.slot)
@@ -208,7 +205,7 @@ async function runProgram(setup: ProgramSetup): Promise<void> {
   const memory = tables.tables.buffer as unknown as SharedArrayBuffer
   await chooseCore(process.env.LAB_CORE, coreFile)
   memories.set(memory, tables)
-  const own = new Task(setup.task.slot, setup.task.pid)
+  const own = makeTask(setup.task.slot, setup.task.pid)
   const world = newWorker(memory, at, worker, [own])
   postMessage("ready")
   postMessage(new Program(world, setup, told).run())
@@ -245,7 +242,7 @@ async function main(seed: number, ms: number): Promise<boolean> {
   world.make(FURNITURE)
   const tasks = Array.from({ length: PROGRAMS }, () => newTask(world, USERS[0]!))
   const workers = tasks.map(({ slot, pid }, i) => {
-    world.kernel.setProc(slot, P.Worker, i + 1)
+    setProcessWord(world.kernel, slot, P.Worker, i + 1)
     return begin({ tables, at, told, worker: i + 1, task: { slot, pid }, seed })
   })
   await Promise.all(workers.map((worker) => hear(worker)))
@@ -271,7 +268,9 @@ async function main(seed: number, ms: number): Promise<boolean> {
   return all.every(({ parks, full, stuck }) => stuck === undefined && parks > 0 && full > 0)
 }
 if (Bun.isMainThread) {
-  const [seed = 1, ms = 4000] = process.argv.slice(2).map(Number)
+  const seed = Number(process.argv[2] ?? 1)
+  if (!Number.isSafeInteger(seed)) throw new Error("expected an integer seed")
+  const ms = positiveCount(process.argv[3] ?? 4000, "duration in milliseconds")
   process.exit((await main(seed, ms)) ? 0 : 1)
 }
 addEventListener("message", ({ data }: MessageEvent<Setup | ProgramSetup>) => {

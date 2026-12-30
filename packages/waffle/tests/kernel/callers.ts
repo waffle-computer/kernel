@@ -13,7 +13,9 @@ import {
 import { Making, type Order, type Owner } from "../../kernel/core/making.ts"
 import { failureOf } from "../../kernel/lane/shapes.ts"
 import { type Given, importOf, type InWorld, Program } from "./compare/program.ts"
-import { Access, DupFlag, Errno, FOLLOW, STAT_BYTES, type Task } from "./core.ts"
+import { Access, Errno } from "../../kernel/tables/layout.ts"
+import { DupFlag, FOLLOW, STAT_BYTES } from "../../kernel/abi/file-calls.ts"
+import type { Task } from "../../kernel/worker/task/task.ts"
 import type { World } from "./world.ts"
 
 /** From the working directory, or from everything's root when a path begins with a slash. */
@@ -85,6 +87,10 @@ export class Callers {
     shared = this.made.memory
     return this.made
   }
+  /** The next call is that of a new program, which gets all that its Worker has by now. */
+  beginAnew(): void {
+    this.made = undefined
+  }
   /** What the import with this name answers, with a mistake below 0. */
   call(by: Task, name: string, ...given: readonly Given[]): number {
     const { program } = this
@@ -138,8 +144,11 @@ export class Callers {
       const piece = bytes.subarray(done, done + PIECE_BYTES)
       const errno = this.call(by, "fd_write", fd, this.program.pieceOf(piece))
       if (errno < 0) return done || errno
-      done += this.program.word()
-      if (done === bytes.length || this.program.word() < piece.length) return done
+      const count = this.program.word()
+      if (count < 0 || count > piece.length)
+        throw new Error(`invalid write count ${count} for ${piece.length} bytes`)
+      done += count
+      if (done === bytes.length || count < piece.length) return done
     }
   }
   read(by: Task, fd: number, into: Uint8Array): number {

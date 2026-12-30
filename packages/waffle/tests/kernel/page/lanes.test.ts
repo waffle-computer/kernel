@@ -1,5 +1,8 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { ProgramStarts } from "../program-start.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
+import { createHost, startFor, setProcessWord } from "../processes.ts"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
 import { makeBell, makeLane } from "../../../kernel/lane/layout.ts"
@@ -11,33 +14,36 @@ import type {
   ToLaneWorker,
 } from "../../../kernel/lane/messages.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
-import { LANES } from "../../../kernel/core.ts"
-import { packStart } from "../../../kernel/worker/start-request.ts"
-import { SystemImage } from "../../../kernel/late/system-image.ts"
-import { CountedMemory } from "../../../kernel/page/counted-memory.ts"
-import { System, type SystemOptions } from "../../../kernel/page/system.ts"
-import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
-import { SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { holdLock, isTaken, type Locks } from "../../../store/disk/web-locks.ts"
 import {
+  LANES,
   G,
   HOME,
-  Kernel,
-  newStat,
   NONE,
-  Over,
   P,
   PAGE_OWNER,
   ProcState,
   Signal,
-  startFor,
-  versionOf,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { packStart } from "../../../kernel/worker/start-request.ts"
+import { SystemImage } from "../../../kernel/late/system-image.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { System, type SystemOptions } from "../../../kernel/page/system.ts"
+import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
+import { SharedMemoryLedger } from "../../../memory/reservations.ts"
+import { holdLock, isTaken, type Locks } from "../../../store/disk/web-locks.ts"
+import { Kernel } from "../core.ts"
+import { newStat } from "../../../kernel/tables/files.ts"
+import { Over } from "../../../kernel/tables/apps.ts"
+import { versionOf } from "../../../kernel/worker/task/program-facts.ts"
 import { buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
+import { chooseForFile } from "../scene.ts"
+import { chosenCore, workerOf } from "./systems.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+
+await chooseForFile(afterAll)
 
 const LANE_WORKER = "file:///lane-worker.js"
 const RUNNER = "file:///runner.js"
@@ -116,6 +122,7 @@ async function boot(options: Pick<SystemOptions, "core"> = {}) {
   const locks = new PlayedLocks()
   const reloads: string[] = []
   system = await System.boot({
+    ...chosenCore,
     locks,
     counted: new CountedMemory(ledger.openRuntime(platform)),
     onError: (error) => void errors.push(String(error)),
@@ -141,6 +148,7 @@ function file(ino: number) {
 
 test("a page starts the Worker that answers with the first program that needs it, and only one", async () => {
   const { system } = await boot()
+  expect(Boolean(system.core)).toBe(isInRust())
   expect(those(LANE_WORKER)).toEqual([])
   const [one, other] = await Promise.all([system.openLanes(), system.openLanes()])
   expect(one).toBe(other)
@@ -261,19 +269,21 @@ test.skipIf(!isInRust())(
         return bytesOf(file)
       }),
     })
-    const { room } = system.kernel
+    const page = new WorkerJobs(system.kernel)
+    const room = page.room
     expect(room).toBeGreaterThan(0)
     for (let program = 1; program <= 3; program++) {
       await expect(system.openLanes()).rejects.toThrow("the server has it not")
       expect(errors).toEqual(Array<string>(program).fill("Error: the server has it not"))
-      expect(system.kernel.room).toBe(room)
+      expect(page.room).toBe(room)
     }
   },
 )
 /** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it has to. */
 function giveAndKill({ kernel, memory, at }: System): boolean {
-  const first = new Kernel(memory, at, HOME)
-  first.begin()
+  const first = workerOf({ memory, at }, HOME)
+  const jobs = new WorkerJobs(first)
+  jobs.begin()
   const start = packStart({
     path: "/usr/bin/bun",
     argv: ["bun"],
@@ -283,9 +293,11 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
     gid: 0,
     descriptors: [NONE, NONE, NONE],
   })
-  const pid = startFor(kernel, kernel.createHost(PAGE_OWNER), start)
-  const slot = first.nextJob()
-  first.giveJob(slot, LANES, first.takeJob(slot))
+  const pid = startFor(kernel, createHost(kernel, PAGE_OWNER), start)
+  expect(pid).toBeGreaterThan(0)
+  const slot = jobs.nextJob()
+  expect(slot).toBeGreaterThanOrEqual(0)
+  jobs.giveJob(slot, LANES, first.takeJob(slot))
   kernel.kill(pid, Signal.KILL)
   return kernel.dyingIn(LANES) === pid
 }
@@ -293,7 +305,7 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
 async function pass({ kernel }: System, clock: PlayedClock, ms: number): Promise<void> {
   const { looks } = clock
   clock.now += ms
-  kernel.demandWorker()
+  new WorkerJobs(kernel).demandWorker()
   while (clock.looks === looks) await Bun.sleep(1)
   await Bun.sleep(1)
 }
@@ -398,9 +410,9 @@ async function connecting(more: (program: ConnectedProgram) => void = () => {}) 
   lanes.adapt(file(2), { ...BUN, connect })
 
   const { kernel } = booted.system
-  const host = kernel.createHost(PAGE_OWNER)
+  const host = createHost(kernel, PAGE_OWNER)
   // Its children leave no zombies.
-  kernel.setProc(host, P.NoChildWait, 1)
+  setProcessWord(kernel, host, P.NoChildWait, 1)
   /** A process goes on until somebody ends it. Which Worker has its program is all the same here. */
   const spawn = (parent = host): number => kernel.proc(kernel.fork(parent), P.Pid)
   const pid = spawn()
@@ -514,7 +526,7 @@ test("the port of a program that has ended by itself stays open until the page c
 test("a page that ends process number 1, which no signal ends, ends the system with it", async () => {
   const { programs, kernel, host, slot, spawn, begin } = await connecting()
   const first = kernel.fork(host)
-  kernel.beFirst(first)
+  new ProgramStarts(kernel).beFirst(first)
   const pid = kernel.proc(first, P.Pid)
   const { die } = await begin(0, pid)
   await begin(1, spawn(first))
@@ -666,9 +678,10 @@ test("a page hears once that it needs a reload, although a Worker of the system 
   want(0)
   const ofProgram = lastOf(RUNNER)
   isMute = true
-  const asking = new Kernel(system.memory, system.at, HOME)
-  asking.needsSpare = true
-  asking.demandWorker()
+  const asking = workerOf(system, HOME)
+  const jobs = new WorkerJobs(asking)
+  jobs.setSpare(true)
+  jobs.demandWorker()
   while (workers.at(-1) === ofProgram) await Bun.sleep(1)
   for (const worker of [ofProgram, workers.at(-1)!]) worker.say({ otherLocks: true })
   await settle()

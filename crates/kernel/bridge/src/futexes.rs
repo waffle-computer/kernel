@@ -2,7 +2,7 @@
 //! instructions, because a signal handler may have to run while it waits, and because a Worker may have other programs to run.
 use crate::program::Span;
 use crate::turns::{Call, Done, caller, elsewhere, finish, returns_quietly, taken, turns};
-use crate::waits::{Handled, Tried, Tries};
+use crate::waits::{Handled, Tried, Tries, deadline};
 use crate::{host, once_free, or_negative};
 use abi::layout::WaitResult;
 
@@ -116,7 +116,8 @@ fn end_of(timeout: i64) -> f64 {
     if timeout < 0 {
         return f64::INFINITY;
     }
-    host::now() + timeout as f64 / NS_PER_MS
+    let time = timeout as f64 / NS_PER_MS;
+    deadline(host::now() + time, time)
 }
 #[inline(always)]
 fn sleep(tries: &mut Tries) -> Option<i32> {

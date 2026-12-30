@@ -4,15 +4,16 @@ import { bootWith } from "../check.ts"
 import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { companionOf } from "../../../kernel/worker/compile.ts"
 import type { PackedProgram } from "../../../kernel/worker/pack.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { engine } from "../../../kernel/worker/program.ts"
-import { Doing } from "../core.ts"
+import { Doing } from "../../../kernel/tables/layout.ts"
 import { type ForkList, packed } from "../packed.ts"
 import { RELEASE, SCRATCH, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { undone } from "../../../kernel/worker/undo.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 const usual = (await Bun.file(`${import.meta.dir}/fork-lists/bash.json`).json()) as ForkList
 /** On the stack for `x=$(...)`, and not for `(...)`. */
@@ -69,7 +70,7 @@ testReleased(
     expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
     expect(asked).toEqual([0, 1])
     expect(host.counters.unforeseen).toBe(1)
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
 )
 testReleased("without room for that copy the program ends, and the next one goes on", async () => {
@@ -90,7 +91,7 @@ testReleased("without room for that copy the program ends, and the next one goes
     engine.doing = doing
   }
   expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
 })
 testReleased(
   "copies that come from another Worker just before the program unwinds are used",
@@ -108,7 +109,7 @@ testReleased(
       return answer
     }
     expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
 )
 testReleased("a program that forks often gets all copies, and does not wait for them", async () => {
@@ -155,7 +156,7 @@ testReleased("copies made in the page are all that a program needs", async () =>
     expect((await run("(echo a); x=$(echo b); echo got $x")).out).toBe("a\ngot b\n")
     expect(asked).toEqual([0, 1].slice(0, missing + 1))
     expect(host.programs.of(0).isWhole).toBe(true)
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   }
 })
 testReleased("a Worker with the first file takes all copies from one that made them", async () => {
@@ -172,5 +173,5 @@ testReleased("a Worker with the first file takes all copies from one that made t
   expect(host.programs.of(0).companions).toHaveLength(2)
   expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
   expect(asked).toEqual([0])
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
 })

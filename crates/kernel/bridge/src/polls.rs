@@ -4,7 +4,7 @@ use crate::program::Span;
 use crate::signals::{Masked, has_come};
 use crate::sleeps::moment_of;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::waits::{Handled, Tried, Tries};
+use crate::waits::{Handled, Tried, Tries, deadline};
 use crate::{Here, host, or_negative};
 use abi::layout;
 use abi::layout::{Clock, Errno, Subscription, answer, step, wire};
@@ -43,11 +43,15 @@ pub extern "C" fn poll_oneoff(asked: u32, told: u32, count: u32, out: u32) -> Do
     match poll(asked, told, count, out, 0).result() {
         Ok(_) => finish(Call::Poll, count * COST, wire::SUCCESS),
         Err(RefusalOf::Errno(failure)) => finish(Call::Poll, count * COST, failure.number()),
-        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => {
-            elsewhere(Call::Poll, 0, 0, || {
-                slow::poll_oneoff(asked, told, count, out)
-            })
-        }
+        Err(
+            RefusalOf::NotHere
+            | RefusalOf::Outside
+            | RefusalOf::Busy
+            | RefusalOf::FromPage
+            | RefusalOf::Needs,
+        ) => elsewhere(Call::Poll, 0, 0, || {
+            slow::poll_oneoff(asked, told, count, out)
+        }),
     }
 }
 /// With another signal mask while it waits, unless `mask` is 0.
@@ -56,11 +60,15 @@ pub extern "C" fn ppoll(asked: u32, told: u32, count: u32, out: u32, mask: u32) 
     let made = poll(asked, told, count, out, mask);
     match made.result() {
         Ok(_) | Err(RefusalOf::Errno(_)) => finish(Call::Poll, count * COST, made.number()),
-        Err(RefusalOf::NotHere | RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => {
-            elsewhere(Call::Poll, 0, 0, || {
-                slow::ppoll(asked, told, count, out, mask)
-            })
-        }
+        Err(
+            RefusalOf::NotHere
+            | RefusalOf::Outside
+            | RefusalOf::Busy
+            | RefusalOf::FromPage
+            | RefusalOf::Needs,
+        ) => elsewhere(Call::Poll, 0, 0, || {
+            slow::ppoll(asked, told, count, out, mask)
+        }),
     }
 }
 
@@ -269,16 +277,16 @@ fn staged(index: u32) -> Question {
 #[inline(always)]
 fn due(asked: Span, since: f64) -> f64 {
     const IS_MOMENT: u32 = 1;
-    const NS_PER_US: u64 = 1000;
-    const US_PER_MS: f64 = 1e3;
-    let ms = (asked.long::<24>() / NS_PER_US) as f64 / US_PER_MS;
-    if asked.half::<40>() & IS_MOMENT == 0 {
+    const NS_PER_MS: f64 = 1e6;
+    let ms = asked.long::<24>() as f64 / NS_PER_MS;
+    let until = if asked.half::<40>() & IS_MOMENT == 0 {
         since + ms
     } else {
         // Only these two came past `question_in`.
         let clock = Clock::from_number(asked.word::<16>() as i32).unwrap_or(Clock::Monotonic);
         moment_of(clock, ms)
-    }
+    };
+    deadline(until, ms)
 }
 /// What is ready, as the C library reads it from an answer.
 #[inline(always)]

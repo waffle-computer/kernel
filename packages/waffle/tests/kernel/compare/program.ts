@@ -1,11 +1,15 @@
 /** A program without code. What it passes to the kernel is put into its memory, and its imports are called one by one. */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import { forkProcess, setProcessWord } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { correctBlocks } from "../blocks.ts"
-import { type ChildStart, P, type RustCore, Task } from "../core.ts"
+import type { ChildStart } from "../../../kernel/tables/process.ts"
+import { P } from "../../../kernel/tables/layout.ts"
+import type { RustCore } from "../core.ts"
 import { jumpOut, StillWaits } from "../still-waits.ts"
 import { OTHER } from "../workers.ts"
 import type { World } from "../world.ts"
@@ -19,6 +23,11 @@ export const Ended = {
 } as const
 export type Answer = number | (typeof Ended)[keyof typeof Ended]
 
+/** So many bytes of a program's memory. */
+export interface Room {
+  readonly at: number
+  readonly length: number
+}
 /** A pointer as it is, also a wrong one. */
 export interface At {
   readonly at: number
@@ -35,11 +44,13 @@ const PAGES = 4
 const MOST_PAGES = 65536
 /** Arguments and small results come first, and then what is read and written. */
 const START = 64
-const BUFFER = 32768
+export const BUFFER = 32768
 const ALIGNED = 8
 const PIECE_BYTES = 8
+/** Of the word that says how long a value is. */
+const LENGTH_BYTES = 4
 /** What nobody has written yet. */
-const UNTOUCHED = 0xee
+export const UNTOUCHED = 0xee
 const PROC = "runtime_proc"
 const SPACES = ["wasi_snapshot_preview1", "runtime_fs", "runtime_net", PROC] as const
 const WAIT = "__waffle_wait32"
@@ -73,8 +84,10 @@ export class Program<In extends InWorld = World> {
   readonly memory: WebAssembly.Memory
   /** Its children, in the order in which it made them. */
   readonly children: Task[] = []
-  /** Where the last call put its results. */
-  outs: readonly number[] = []
+  /** Where the last call had room for its results. */
+  rooms: readonly Room[] = []
+  /** Takes the place of each call, for somebody who writes down what it does. It makes the call itself. */
+  around: (name: string, make: () => Answer) => Answer = (_name, make) => make()
   private next = START
   private readonly places = new Map<string, Place>()
   /** Who still waits, and in which call. */
@@ -116,6 +129,10 @@ export class Program<In extends InWorld = World> {
     return this
   }
 
+  /** Where the last call put its results. */
+  get outs(): readonly number[] {
+    return this.rooms.map(({ at }) => at)
+  }
   /** Where the last call put its first result. */
   get out(): number {
     return this.outs[0] ?? 0
@@ -124,12 +141,18 @@ export class Program<In extends InWorld = World> {
   /** Calls the import with this name as a program would. Its result is an errno, except where docs/host-abi.md says otherwise. */
   call(name: string, ...given: readonly Given[]): Answer {
     const { module, parts } = importOf(name)
-    this.outs = []
-    const args = parts.flatMap((part, i) => this.passed(part, given[i]))
+    this.rooms = []
+    const args: (number | bigint)[] = []
+    parts.forEach((part, i) => {
+      const [first, count] = this.passed(part, given[i])
+      args[part.at] = first!
+      // It isn't always the next argument.
+      if (count !== undefined) args[part.count] = count
+    })
     this.next = START
-    return this.make(module, name, args)
+    return this.around(name, () => this.make(module, name, args))
   }
-  private make(module: string, name: string, args: readonly (number | bigint)[]): Answer {
+  protected make(module: string, name: string, args: readonly (number | bigint)[]): Answer {
     this.goOn()
     const place = this.enter(module, name)
     const call = place.imports[module]![name] as unknown as (
@@ -175,11 +198,11 @@ export class Program<In extends InWorld = World> {
   }
   /** The last call of a thread. No lane has it. */
   leave(): Answer {
-    return this.make(PROC, LAST_CALL, [])
+    return this.around(LAST_CALL, () => this.make(PROC, LAST_CALL, []))
   }
   /** Waits while the word at `address` is 0, for so many nanoseconds or for ever. Only programs with threads do that, so no lane has it. */
   waitAt(address: number, timeout = FOR_EVER): Answer {
-    return this.make(PROC, WAIT, [address, 0, timeout, 0])
+    return this.around(WAIT, () => this.make(PROC, WAIT, [address, 0, timeout, 0]))
   }
   /** Wakes up to `count` threads that wait there. */
   wakeAt(address: number, count: number): number {
@@ -220,20 +243,27 @@ export class Program<In extends InWorld = World> {
   moved(): Uint8Array {
     return this.bytes.slice(BUFFER, BUFFER + this.word())
   }
+  /** Stage a fixture before the next call. Linux has no process table to edit. */
+  setProcessWord(slot: number, field: P, value: number): void {
+    setProcessWord(this.kernel, slot, field, value)
+  }
   /** A child of the caller, in the Worker of the other programs. It is answered as a number when there is none. */
   fork(worker = OTHER): Task | number {
-    return this.born(this.kernel.fork(this.task.slot), worker)
+    return this.born(forkProcess(this.kernel, this.task.slot), worker)
   }
   /** A child for `posix_spawn`, which is as after `fork` where `start` says nothing else. */
   spawn(start: Partial<ChildStart>): Task | number {
     const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
-    return this.born(this.kernel.spawnChild(this.task.slot, { ...same, ...start }), OTHER)
+    return this.born(
+      (this.kernel.core ?? this.kernel).spawnChild(this.task.slot, { ...same, ...start }),
+      OTHER,
+    )
   }
   private born(slot: number, worker: number): Task | number {
     const { kernel } = this
     if (slot < 0) return slot
-    const child = new Task(slot, kernel.proc(slot, P.Pid))
-    kernel.setProc(slot, P.Worker, worker)
+    const child = makeTask(slot, kernel.proc(slot, P.Pid))
+    this.setProcessWord(slot, P.Worker, worker)
     this.children.push(child)
     return child
   }
@@ -290,7 +320,7 @@ export class Program<In extends InWorld = World> {
     if (given instanceof Uint8Array) return [this.put(given)]
     const count = hasLength ? (given as number) : 1
     const at = this.room(count * bytes)
-    this.outs = this.outs.concat(at)
+    this.rooms = this.rooms.concat({ at, length: count * bytes })
     return hasLength ? [at, count] : [at]
   }
   /** Room for so many bytes, and a word with that number. After the call it says how long the value is. */
@@ -298,7 +328,7 @@ export class Program<In extends InWorld = World> {
     if (typeof room !== "number") throw new Error("the most that finds room is wanted")
     const at = this.room(room)
     const length = this.put(new Uint8Array(Uint32Array.of(room).buffer))
-    this.outs = this.outs.concat(at, length)
+    this.rooms = this.rooms.concat({ at, length: room }, { at: length, length: LENGTH_BYTES })
     return [at, length]
   }
   private placeOf(module: string, name: string): Place {

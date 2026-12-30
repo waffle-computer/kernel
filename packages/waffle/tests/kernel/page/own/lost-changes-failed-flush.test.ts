@@ -6,10 +6,11 @@ import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
 import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { FailingFile, Unflushed } from "../../../store/failing-file.ts"
-import { FileState, isDirty } from "../../core.ts"
+import { FileState } from "../../../../kernel/tables/store.ts"
+import { isDirty } from "../../../../kernel/tables/disk.ts"
 import { chooseForFile } from "../../scene.ts"
 import { mountedDisk } from "../disk/quiet-worker.ts"
-import { NAME, type Page, Site } from "./played-pages.ts"
+import { NAME, type Page, type PlayedStorage, Site } from "./played-pages.ts"
 
 await chooseForFile(afterAll)
 
@@ -110,6 +111,72 @@ test.each(UNCOMMITTED)(
     await between.close()
     expect(between.told).toEqual([])
     expect(await toldAfter(site, file, page)).toEqual([[expect.any(ChangesLost)], []])
+  },
+)
+/** A second page has marked the loss, then saved a later change that would hide it. */
+async function markedLoss() {
+  const { site, file, page } = await opened()
+  setSystemTime(CHANGED_AT)
+  page.change("/last")
+  failToSave(page, file, Unflushed.GONE)
+  page.giveAway()
+  page.changes.leaveNote()
+  setSystemTime(LATER_AT)
+  const next = await site.open({ file })
+  await next.end()
+  return { site, file, page, next }
+}
+
+test("the old note stays when the new one fits but there is no room for its mark", async () => {
+  const { site, file, page } = await markedLoss()
+  const { storage } = site
+  const before = new Map(storage.entries)
+  setSystemTime(CLOSED_AT)
+  storage.beforeWriting = (key) => {
+    if (key.startsWith("waffle-missing:")) throw new DOMException("full", "QuotaExceededError")
+  }
+  page.changes.leaveNote()
+  storage.beforeWriting = () => {}
+  expect(storage.entries).toEqual(before)
+  await page.end()
+  const last = await site.open({ file })
+  await Bun.sleep(0)
+  expect(last.told).toEqual([new ChangesLost(NAME, SAVED_AT!, CHANGED_AT!)])
+  expect(storage.entries.size).toBe(0)
+})
+
+/** The browser can end a page between any two of its calls. The rest of them does nothing then. */
+const NOTED_ANEW: Readonly<Record<string, (storage: PlayedStorage) => void>> = {
+  "has noted it anew": () => {},
+  "ended after the second storage change, before the old note could be removed": (storage) => {
+    let changes = 0
+    storage.onChange = () => {
+      if (++changes === 2) storage.refused = ["setItem", "removeItem"]
+    }
+  },
+  "ended before it could take its first note away": (storage) => {
+    storage.refused = ["removeItem"]
+  },
+  "ended as soon as its new note was there": (storage) => {
+    storage.onChange = () => {
+      storage.refused = ["setItem", "removeItem"]
+    }
+  },
+}
+test.each(Object.keys(NOTED_ANEW))(
+  "what was missing when the next page looked is told, although that one has saved more, and the page %s",
+  async (how) => {
+    const { site, file, page, next } = await markedLoss()
+    setSystemTime(CLOSED_AT)
+    NOTED_ANEW[how]!(site.storage)
+    page.changes.leaveNote()
+    site.storage.refused = []
+    site.storage.onChange = () => {}
+    await page.end()
+    const last = await site.open({ file })
+    await Bun.sleep(0)
+    expect([next.told, last.told]).toEqual([[], [lossSince(SAVED_AT!)]])
+    expect(site.storage.entries.size).toBe(0)
   },
 )
 test.each(CASES)(

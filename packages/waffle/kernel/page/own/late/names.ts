@@ -1,10 +1,10 @@
 /** Names that come when a program first looks for them, for `registerLazyPaths`. */
-import { StoreErrno } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../tables/files.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { fromStore, within } from "../files/paths.ts"
 import type { Names } from "../supplies.ts"
-import { calling } from "./callers.ts"
+import { calling, cannotBring } from "./callers.ts"
 import { isUnder, type Registration } from "./registration.ts"
 import { type Place, Places } from "./places.ts"
 
@@ -44,14 +44,14 @@ export class LateNames implements Names {
 
   /** Asks one after the other until the name is there. Whoever has nothing for it returns without it, or says `ENOENT`. */
   readonly name = async (path: string, signal: AbortSignal): Promise<void> => {
-    const places = await this.places.look()
+    const places = await this.places.look().catch(cannotBring)
     // The last answer may have brought it already, or a program has made it.
     if (await this.places.isThere(path)) return
     for (const wanted of this.whoHas(path, places)) {
       signal.throwIfAborted()
       await this.ask(wanted, signal)
       // What has come with it may have directories too. The program looks into them next.
-      await this.places.look()
+      await this.places.look().catch(cannotBring)
       if (await this.places.isThere(path)) return
     }
   };

@@ -1,5 +1,5 @@
 /** A disk Worker that says what a test has it say, and runs nothing. */
-import type { FromDisk, OwnDiskSetup } from "../../../../kernel/page/disk-messages.ts"
+import type { EraseSetup, FromDisk, OwnDiskSetup } from "../../../../kernel/page/disk-messages.ts"
 import { type DiskHooks, OwnDisk } from "../../../../kernel/page/own-disk.ts"
 
 export class QuietWorker {
@@ -25,7 +25,7 @@ export class QuietWorker {
 export function startQuiet(
   worker: QuietWorker,
   hooks: Partial<DiskHooks> = {},
-  setup = {} as OwnDiskSetup,
+  setup: OwnDiskSetup | EraseSetup = {} as OwnDiskSetup,
 ): Promise<OwnDisk> {
   return OwnDisk.start(setup, {
     source: () => worker.asWorker,

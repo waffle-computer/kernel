@@ -697,10 +697,7 @@ const spent: readonly Case[] = [
       "a wrong address is EFAULT: 1",
       "the next program: 1",
     ),
-    fails: {
-      typescript: "it doesn't know this call",
-      linux: "this is an import of WebAssembly",
-    },
+    fails: { typescript: "it doesn't know this call" },
   },
   scene(
     "a child that nobody waits for gives its time to nobody",

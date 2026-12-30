@@ -2,8 +2,9 @@
  * Programs that share a Worker. One that has to wait suspends its stack (JSPI), and the Worker runs
  * another one, so any number of them can wait here.
  */
+import { deadlineOf, ForRoom, type Task, type ThreadEntry } from "./task/task.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
-import { EAGAIN } from "../abi/wire.ts"
+import { EAGAIN, ENOMEM } from "../abi/wire.ts"
 import type { StartedAs } from "./start-request.ts"
 import {
   type Entrance,
@@ -12,24 +13,13 @@ import {
   jspiPlacement,
   type Placement,
 } from "../abi/placement.ts"
-import {
-  alarmOf,
-  type Files,
-  ForRoom,
-  type Kernel,
-  HOME,
-  Job,
-  NONE,
-  P,
-  Signal,
-  signaled,
-  type Task,
-  type ThreadEntry,
-  Unfinished,
-} from "../core.ts"
+import { alarmOf } from "../tables/alarms.ts"
+import type { Files, Kernel } from "../core.ts"
+import { G, HOME, Job, NONE, P, Signal, signaled } from "../tables/layout.ts"
+import { Unfinished } from "./task/unfinished.ts"
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
 import { Host, mapOf, resumeJob } from "./host.ts"
-import { host } from "./host-calls.ts"
+import { host } from "./task/host-calls.ts"
 import type { Waiting } from "./instances/memory-budget.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import type { ProgramFile } from "./program-file.ts"
@@ -42,6 +32,7 @@ import { WakeListener } from "./wake-listener.ts"
 
 /** WebKit runs no timer in a Worker while port messages keep coming, so this often a turn goes through a timer. */
 const TIMER_TURN_MS = 50
+const ALL_SIGNALS = -1
 /** One checkpoint is 4,096 loop turns or calls of the program. */
 const BREATH_CHECKPOINTS = 64
 const BREATH_BYTES = 1024
@@ -102,7 +93,7 @@ export class SuspendHost extends Host {
   private active = 0
   /** When the last one of them began to wait, and whether a timer looks at that. */
   private idleSince = 0
-  private resting = false
+  private restTimer: ReturnType<typeof setTimeout> | undefined
   /** It will look whether there is time to put instances back. */
   private tidying = false
   private turnStart = performance.now()
@@ -113,6 +104,8 @@ export class SuspendHost extends Host {
   private timerTurn = performance.now()
   private readonly turns = new Turns(() => this.turn())
   private readonly listener: WakeListener
+  /** How many Workers had ended when this one last looked at what they have left in the queue. */
+  private deathsSeen = 0
   private checkpoints = 0
   protected breath: ArrayBuffer | undefined
 
@@ -142,6 +135,8 @@ export class SuspendHost extends Host {
   stop(): void {
     this.listener.close()
     this.turns.close()
+    clearTimeout(this.restTimer)
+    this.stopObserving(this.kernel.mutex.isRetired)
   }
 
   override describe(): string {
@@ -334,7 +329,8 @@ export class SuspendHost extends Host {
   // Waiting
 
   wait(p: Task): Promise<void> {
-    this.stopClock(p)
+    // A driver runs no program. Its first wait can come before any program has stopped its clock.
+    if (!p.outside) this.stopClock(p)
     return p.threaded ? this.stand(p) : this.pause(p)
   }
   /** The same for one of several threads. It goes on only when no other one copies their memory. */
@@ -370,12 +366,12 @@ export class SuspendHost extends Host {
       if (!p.outside) this.suspended(p)
       this.waiting.set(p.slot, p)
       // A timer drops the part of a millisecond. The program would find itself too early, and Chromium lets the timer after that take 4 ms.
-      if (p.until !== Infinity)
+      if (deadlineOf(p) !== Infinity)
         p.timer = setTimeout(
           () => this.wake(p),
-          Math.min(LONGEST_TIMER_MS, Math.max(0, Math.ceil(p.until - performance.now()))),
+          Math.min(LONGEST_TIMER_MS, Math.max(0, Math.ceil(deadlineOf(p) - performance.now()))),
         )
-      p.goesOnAt = p.until
+      p.goesOnAt = deadlineOf(p)
       p.deadline = Infinity
       if (this.kernel.proc(p.slot, P.Wake) !== seen) this.wake(p)
       // What this may start and wake would run on the rest of this program's stack.
@@ -456,10 +452,9 @@ export class SuspendHost extends Host {
   }
   /** One timer for all pauses: a script makes thousands of them, and nearly all are short. */
   private restLater(ms: number): void {
-    if (this.resting) return
-    this.resting = true
-    setTimeout(() => {
-      this.resting = false
+    if (this.restTimer !== undefined) return
+    this.restTimer = setTimeout(() => {
+      this.restTimer = undefined
       if (this.active > 0) return
       const left = this.idleSince + this.slots.restMs - performance.now()
       if (left > 0) this.restLater(left)
@@ -524,6 +519,11 @@ export class SuspendHost extends Host {
         const p = this.waiting.get(slot)
         if (p && this.kernel.proc(slot, P.Wake) !== p.seen) this.wake(p)
       })
+    }
+    const deaths = Atomics.load(this.kernel.words, G.Deaths)
+    if (deaths !== this.deathsSeen) {
+      this.inheritQueue()
+      this.deathsSeen = deaths
     }
     if (isCalled || (this.active === 0 && this.kernel.queued > 0)) this.takeJobs()
   }
@@ -631,6 +631,37 @@ export class SuspendHost extends Host {
     const image = start(result === BLOCK ? 0 : -result)
     if (image) this.enter(image)
     else this.suspended()
+  }
+  protected bringFor(
+    p: Task,
+    program: Program,
+    kind: Job,
+    start: (errno: number) => Image | undefined,
+  ): undefined {
+    this.apart(async () => {
+      const image = start(await this.brought(p, program, kind))
+      if (image) this.enter(image)
+      else this.suspended()
+    })
+  }
+  /** 0 once `program` is here, also with its copies if a forked process is to go on in them, or when somebody has ended `p`. Else why not. */
+  private async brought(p: Task, program: Program, kind: Job): Promise<number> {
+    const { path: executable } = this.kernel.commands.of(p.home)
+    const request = { executable, argv: p.argv, environ: p.environ }
+    const isForked = kind === Job.Resume || kind === Job.ResumeWhole
+    try {
+      const result = await this.repeat(p, () => this.findAgain(p, program, request))
+      if (result !== 0) return result === BLOCK ? 0 : -result
+      const isWhole = !isForked || (await this.bringCopies(p, program))
+      return isWhole || this.calls.gone(p) ? 0 : ENOMEM
+    } catch (error) {
+      return -this.brokenOff(error)
+    } finally {
+      this.endStart(p)
+    }
+  }
+  protected goOnSaved(program: Program, saved: Snapshot): void {
+    queueMicrotask(() => this.moveIn(program, [saved]))
   }
   protected launchWithRoom(p: Task, program: Program, at: Waiting): undefined {
     const start = (errno: number): void => {
@@ -831,7 +862,10 @@ export class SuspendHost extends Host {
     const isOver = proc.over !== undefined || this.captured(image)
     if (!exit || isOver || proc.next || proc.moved || proc.slot !== proc.home)
       return this.left(image, undefined)
-    if (!this.calls.wouldHoldBack(proc)) return this.left(image, undefined)
+    const held = this.core
+      ? this.core.holdsBack(proc.slot, ALL_SIGNALS)
+      : this.calls.wouldHoldBack(proc)
+    if (!held) return this.left(image, undefined)
     Jspi.promising(exit)(0).catch((error: unknown) => this.go(this.left(image, error)))
     return undefined
   }

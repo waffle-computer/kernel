@@ -5,6 +5,9 @@
 import { type Case, lines, Shell } from "../case.ts"
 
 const OPENED_BY_ANY_NAME = "only the core in Rust notes by which name it opens a file"
+/** What a descriptor says that is open on a link itself. */
+const ON_LINK =
+  "a link, the same 1, read ELOOP, as a folder ENOTDIR, only the name ok, which has it too 1, access ok"
 /** What `/dev/fd/N` and `/proc/self/fd/N` do alike. */
 const REOPENS = [
   {
@@ -764,6 +767,28 @@ const cases: readonly Case[] = first.concat(
         "a link to it: a link, leads there: 1, access ok, opens it: 1",
         "they say: /work/file",
       ),
+    },
+    {
+      name: "the name of a descriptor that is open on a link leads to that link",
+      script: "fd-links links",
+      out: lines(
+        `a link in a folder: ${ON_LINK}`,
+        `the current folder: ${ON_LINK}`,
+        `a pipe: ${ON_LINK}`,
+      ),
+    },
+    {
+      name: "nobody changes the mode or the size of a link by such a name, and its owner gives it times",
+      script: "fd-links link-changes",
+      out: lines(
+        "a link in a folder: chmod ENOTSUP, times ok, now ok, truncate EINVAL",
+        "the current folder: chmod ENOTSUP, times ok, now ok, truncate EINVAL",
+        "a pipe: chmod ENOTSUP, times ok, now ok, truncate EINVAL",
+      ),
+      fails: {
+        typescript:
+          "nobody changes anything in `/proc`, also not the times of a link, and `truncate` says ELOOP",
+      },
     },
     {
       name: "a handler may jump out of a read, which then has taken nothing",

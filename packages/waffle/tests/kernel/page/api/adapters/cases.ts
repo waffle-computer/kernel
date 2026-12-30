@@ -1,6 +1,7 @@
 /** Programs that bring JavaScript along, in a real browser: what gets their adapter, and what never does. */
 import type { AdapterOptions } from "../../../../../kernel/page/types/programs.ts"
-import { ROOT_INO } from "../../../core.ts"
+import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
+import { ROOT_INO } from "../../../../../kernel/tables/files.ts"
 import { type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { builtProgram, until, Watch, withOptions } from "../catalog/cases.ts"
 import { ASKED, GUARDED_RUNNER, SCRIPTS } from "./asked.ts"
@@ -22,12 +23,33 @@ export const LANE_WORKERS = ["/lane-worker.js", "/runner.js"]
 export const lanesIn = ({ urls }: Watch): string[] =>
   LANE_WORKERS.filter((path) => urls.includes(new URL(path, location.href).href))
 const SWAPS = 300
+/** So long it goes on for a file that none of those starts has met. */
+const SWAPS_MORE_S = 25
+const OTHER = "the other file"
+const REGISTERED = "the registered one"
+/** What a shell sees of a start of each. */
+const RAN = { [OTHER]: "x 0", [REGISTERED]: `./tool x ${MARK}` } as const
+const SWAPPING = "they changed places until the end"
+/** What a shell answers for one that a SIGTERM has ended. */
+const TERMINATED = 143
 const SETTLE_MS = 100
 const LOOK_MS = 5
 export const moduleOf = (text: string): string =>
   URL.createObjectURL(new Blob([text], { type: "text/javascript" }))
 export const bytesAt = async (url: string): Promise<Uint8Array> =>
   new Uint8Array(await (await fetch(url)).arrayBuffer())
+
+const BIN_TOOL = "/work/bin/tool"
+const HARD_LINK = "/work/bin/hard"
+const SYMBOLIC_LINK = "/work/bin/node"
+function linkTool({ files }: Place): Promise<number> {
+  return new Steps(files).step(
+    HARD_LINK,
+    () => files.link(ROOT_INO, BIN_TOOL, ROOT_INO, HARD_LINK),
+    undefined,
+    (rust, acts) => rust.link(BIN_TOOL, HARD_LINK, { acts }),
+  )
+}
 
 /** Registers `tool` so that whatever starts with its adapter can be told by its status. */
 function mark({ runtime }: Place, path = TOOL, url = moduleOf(MARKING)): () => void {
@@ -104,13 +126,17 @@ const startCases: readonly PageCase[] = [
     right: `${MARK} ${MARK} ${MARK} 0\n`,
     async got(place) {
       await place.sh("mkdir /work/bin")
-      mark(place, "/work/bin/tool")
+      mark(place, BIN_TOOL)
       // The file is there when a command starts, and has no contents yet.
       await place.sh(":")
-      await place.inFiles((files) => files.symlink("tool", ROOT_INO, "/work/bin/node"))
-      await place.inFiles((files) =>
-        files.link(ROOT_INO, "/work/bin/tool", ROOT_INO, "/work/bin/hard"),
+      const { files } = place
+      await new Steps(files).step(
+        SYMBOLIC_LINK,
+        () => files.symlink("tool", ROOT_INO, SYMBOLIC_LINK),
+        undefined,
+        (rust, acts) => rust.symlink("tool", SYMBOLIC_LINK, { acts }),
       )
+      await linkTool(place)
       const { out, err } = await place.sh(
         `cd /work/bin; all=
         for name in tool node hard; do ./$name > /dev/null; all="$all $?"; done
@@ -198,21 +224,36 @@ const swapCases: readonly PageCase[] = [
   },
   {
     name: "two files change places again and again while they start, and only the registered one ever has the adapter",
-    right: [[], true],
+    right: [[], [OTHER, REGISTERED], SWAPPING],
     async got(place) {
       await place.sh("mkdir /work/bin; cp /usr/bin/echo /work/bin/own")
       mark(place, "/work/bin/tool")
-      const { out } = await place.sh(
+      // How often each of the two is there at a start is up to chance: it goes on until both were. A run lasts until all that it
+      // has started is over, so it ends an `mv` that stands still too.
+      const { out, err } = await place.sh(
         `cd /work/bin; ./tool > /dev/null
-        (while :; do mv tool a; mv own tool; mv a own; done) & swaps=$!
-        i=0; while [ $i -lt ${SWAPS} ]; do out=$(./tool x 2> /dev/null); echo "$out $?"; i=$((i + 1)); done
-        kill $swaps; wait`,
+        (while mv tool a && mv own tool && mv a own; do echo >&3; done) > /dev/null 2> /work/said 3> /work/swaps & swaps=$!
+        start() {
+          out=$(./tool x 2> /dev/null); line="$out $?"; echo "$line"
+          case $line in "${RAN[OTHER]}") other=1;; "${RAN[REGISTERED]}") registered=1;; esac
+        }
+        i=0; while [ $i -lt ${SWAPS} ]; do start; i=$((i + 1)); done
+        end=$(($(date +%s) + ${SWAPS_MORE_S}))
+        until [ "$other$registered" = 11 ] || [ $(date +%s) -ge $end ]; do start; done
+        kill $swaps; wait $swaps; echo $?; wc -l < /work/swaps; cat /work/said >&2
+        kill -KILL 0`,
       )
-      const seen = Array.from(new Set(out.trimEnd().split("\n")))
+      const lines = out.trimEnd().split("\n")
+      const [ended, swaps] = lines.splice(-2)
+      const seen = Array.from(new Set(lines))
       // There is a moment without any file at that name.
-      const possible = ["x 0", `./tool x ${MARK}`, " 127"]
+      const possible: readonly string[] = [...Object.values(RAN), " 127"]
       const wrong = seen.filter((line) => !possible.includes(line))
-      return [wrong, seen.includes("x 0") && seen.includes(`./tool x ${MARK}`)]
+      const files = Object.entries(RAN).flatMap(([file, line]) =>
+        seen.includes(line) ? [file] : [],
+      )
+      const isSwapping = Number(ended) === TERMINATED && files.length === 2
+      return [wrong, files, isSwapping ? SWAPPING : `${swaps} swaps, ended with ${ended}: ${err}`]
     },
   },
 ]
@@ -256,11 +297,9 @@ const endCases: readonly PageCase[] = [
     right: ["0\n"],
     async got(place) {
       await place.sh("mkdir /work/bin")
-      const release = mark(place, "/work/bin/tool")
-      await place.sh("/work/bin/tool")
-      await place.inFiles((files) =>
-        files.link(ROOT_INO, "/work/bin/tool", ROOT_INO, "/work/bin/hard"),
-      )
+      const release = mark(place, BIN_TOOL)
+      await place.sh(BIN_TOOL)
+      await linkTool(place)
       release()
       await sleep(SETTLE_MS)
       return [await outOf(place, "/work/bin/hard > /dev/null; echo $?")]

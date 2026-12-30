@@ -1,56 +1,44 @@
-import { expect, test } from "bun:test"
-import {
-  checkDisk,
-  checksum,
-  layoutOf,
-  PAGE,
-  type StoreSizes as Sizes,
-  SharedStore,
-  StoreErrno as Errno,
-  OpenFlag,
-  ROOT_INO,
-} from "../../kernel/core.ts"
+import { afterAll, expect, test } from "bun:test"
+import { checkDisk } from "../../kernel/audit/disk.ts"
+import { checksum } from "../../../store/log/checksum.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import { Errno } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { firstRoot, leadsToSame, R, readRoots, Root } from "../../../store/disk/root.ts"
-import { SEGMENT } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
+import { Trouble } from "../../../store/disk/damage.ts"
+import { NotWritten, SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { Recorder } from "../recorder.ts"
+import { readVolume } from "../../../store/disk/volume.ts"
+import { reopens } from "./reopens.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { mounted } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+import {
+  createFile,
+  expectSync,
+  expectTrouble,
+  pageValue as valueOf,
+  putPages as put,
+} from "./checked.ts"
+
+await chooseForFile(afterAll)
 
 /**
  * An owner writes its first root records over the newest one. A disk without room may take a part of such a write only,
  * and the newest record is torn then. Whoever opens the file again and finds a part of a record opens the volume anew. That
  * may cost what was not saved yet, and nothing else: one of the two records is always whole and leads to all that was saved.
  */
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const SIZES = { inodes: 256, pages: 256 }
 const PLACES = 2 * PAGE
 interface Volume {
-  store: SharedStore
+  store: Programs
   disk: SharedDisk
 }
 function volume(file: MemoryFile): Volume {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk }
-}
-function put(store: SharedStore, path: string, value: number): void {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-  expect(store.write(h, new Uint8Array(PAGE).fill(value), 0)).toBe(PAGE)
-  store.close(h)
-}
-function valueOf(store: SharedStore, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
-  if (h < 0) return h
-  const into = new Uint8Array(PAGE)
-  store.read(h, into, 0)
-  store.close(h)
-  return into[0]!
+  return mounted(file, SIZES)
 }
 const ROOT_BYTES = 128
 const SUM_SEED = 1
@@ -63,6 +51,17 @@ function tearRoots(file: MemoryFile, taken = ROOT_BYTES / 2): void {
     MemoryFile.prototype.write.call(file, from.subarray(0, taken), options)
     throw new DOMException("no more room", "QuotaExceededError")
   }
+}
+
+function expectQuota(root: Root): void {
+  try {
+    root.write(0)
+  } catch (error) {
+    if (!(error instanceof NotWritten)) throw error
+    expect(error.errno).toBe(Errno.NOSPC)
+    return
+  }
+  throw new Error("the root write succeeded")
 }
 
 const COMMITS = [0, 1, 2, 3, 4, 5, 6]
@@ -79,24 +78,29 @@ function torn(commits: number, taken?: number): Kept {
   const file = new MemoryFile()
   const first = volume(file)
   put(first.store, "/a", 1)
-  expect(first.store.sync()).toBe(0)
+  expectSync(first.store)
   const it = volume(file)
   for (let i = 1; i <= commits; i++) {
     put(it.store, "/b", i)
-    expect(it.store.sync()).toBe(0)
+    expectSync(it.store)
   }
   expect(it.disk.isStillMine()).toBe(true)
   tearRoots(file, taken)
   put(it.store, "/c", 3)
-  expect(it.store.sync()).toBeLessThan(0)
+  expectSync(it.store, -Errno.NOSPC)
   file.write = MemoryFile.prototype.write
   return { ...it, file }
 }
 const valuesOf = ({ store }: Volume): number[] =>
   ["/a", "/b", "/c"].map((path) => valueOf(store, path))
+const reopen = reopens(SIZES)
+function expectSaved(file: MemoryFile, path: string, value: number): void {
+  const { store } = reopen(readVolume(file.crashed(() => false)))
+  expect(valueOf(store, path)).toBe(value)
+}
 const opensWith = (file: MemoryFile, values: readonly number[]): void => {
   for (const keeps of [true, false]) {
-    const after = volume(file.crashed(() => keeps))
+    const after = reopen(readVolume(file.crashed(() => keeps)))
     expect(valuesOf(after)).toEqual(values.slice())
     expect(checkDisk(after.store, after.disk)).toEqual([])
   }
@@ -104,7 +108,7 @@ const opensWith = (file: MemoryFile, values: readonly number[]): void => {
 /** The same volume goes on, and has all that was saved before and since. */
 function goesOn({ store, disk, file }: Kept, commits: number): void {
   expect(disk.isStillMine()).toBe(true)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   opensWith(file, [1, commits, 3])
 }
 
@@ -118,7 +122,7 @@ test.each(COMMITS)(
     expect(disk.isStillMine()).toBe(false)
     const next = volume(file)
     put(next.store, "/c", 4)
-    expect(next.store.sync()).toBe(0)
+    expectSync(next.store)
     opensWith(file, saved.concat(4))
   },
 )
@@ -147,22 +151,22 @@ test.each(COMMITS)(
     const file = new MemoryFile()
     const first = volume(file)
     put(first.store, "/a", 1)
-    expect(first.store.sync()).toBe(0)
+    expectSync(first.store)
     const { store, disk } = volume(file)
     for (let i = 1; i <= commits + 1; i++) {
       put(store, "/a", i)
-      expect(store.sync()).toBe(0)
+      expectSync(store)
     }
     put(store, "/b", 1)
     file.write = () => {
       throw new DOMException("no more room", "QuotaExceededError")
     }
-    expect(store.sync()).toBeLessThan(0)
+    expectSync(store, -Errno.NOSPC)
     // Nothing of that is there, so it goes on after the file was opened again. Then every write is torn.
     expect(disk.isStillMine()).toBe(true)
     tearRoots(file)
     for (let i = 0; i < 4; i++) {
-      store.sync()
+      expectSync(store, -Errno.NOSPC)
       opensWith(file, [commits + 1, -Errno.NOENT, -Errno.NOENT])
     }
     expect(disk.isStillMine()).toBe(false)
@@ -199,20 +203,22 @@ test("a new volume opens when its very first record was cut after any byte, and 
   const used = new MemoryFile(first)
   const { store } = volume(used)
   put(store, "/a", 1)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   endWithZero(used)
   for (let bytes = 1; bytes < ROOT_BYTES; bytes++) {
     const file = cutRecord(first, bytes)
     const { store } = volume(file)
     put(store, "/b", 2)
-    expect([bytes, store.sync(), valueOf(volume(file).store, "/b")]).toEqual([bytes, 0, 2])
+    expectSync(store)
+    expectSaved(file, "/b", 2)
   }
   // Its last byte is a zero, like what the file has there without it.
   expect(valueOf(volume(cutRecord(used, ROOT_BYTES - 1)).store, "/a")).toBe(1)
   for (let bytes = 1; bytes < ROOT_BYTES - 1; bytes++) {
     const damaged = cutRecord(used, bytes)
     const before = damaged.bytesAt(0, damaged.getSize())
-    expect(() => volume(damaged)).toThrow()
+    const identified = bytes >= R.VERSION * Int32Array.BYTES_PER_ELEMENT
+    expectTrouble(() => volume(damaged), identified ? Trouble.DAMAGED : Trouble.FOREIGN)
     expect(damaged.bytesAt(0, damaged.getSize())).toEqual(before)
   }
 })
@@ -221,7 +227,7 @@ test("the second tab of a volume can tear the newest record without harm, also w
   const file = new Recorder()
   const { store } = volume(file)
   put(store, "/a", 1)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   const commit = file.steps.length - 2
   file.write = (from, options) => {
     const old = file.bytesAt(options.at, from.length)
@@ -233,7 +239,7 @@ test("the second tab of a volume can tear the newest record without harm, also w
   }
   const second = volume(file)
   put(second.store, "/b", 2)
-  expect(second.store.sync()).toBe(-Errno.NOSPC)
+  expectSync(second.store, -Errno.NOSPC)
   for (let end = commit + 1; end < file.steps.length; end++) {
     for (let missing = Math.max(0, end - APART); missing <= end; missing++) {
       const left = volume(file.after((step) => step <= end && step !== missing))
@@ -261,10 +267,10 @@ test("a record that was torn is written again in its own place, however many flu
     words[R.NEXT_FILE] = 7
   })
   tearRoots(file)
-  expect(() => root.write(0)).toThrow()
+  expectQuota(root)
   const [whole] = readRoots(file)
   for (let i = 0; i < 9; i++) flush()
-  expect(() => root.write(0)).toThrow()
+  expectQuota(root)
   expect(readRoots(file)).toEqual([whole!])
   file.write = MemoryFile.prototype.write
   root.write(0)
@@ -298,7 +304,7 @@ test("a torn record that was there already when a volume was opened ends nobody,
     return MemoryFile.prototype.write.call(file, from, options)
   }
   put(store, "/c", 3)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   // The whole one stays until the new one is old enough.
   const place = (whole![R.GENERATION]! & 1) * PAGE
   expect(changed).toEqual([PAGE - place, place])
@@ -312,7 +318,7 @@ test.each([1, 2])(
     const other = volume(file)
     tearRoots(file)
     put(other.store, "/d", 4)
-    expect(other.store.sync()).toBeLessThan(0)
+    expectSync(other.store, -Errno.NOSPC)
     file.write = MemoryFile.prototype.write
     expect(disk.isStillMine()).toBe(false)
     opensWith(file, [1, commits, -Errno.NOENT])
@@ -325,7 +331,8 @@ test.each([1, 2])(
     const { disk, file } = torn(commits, 0)
     const other = volume(file)
     put(other.store, "/d", 4)
-    expect(other.store.sync()).toBe(0)
+    expectSync(other.store)
+    expectSaved(file, "/d", 4)
     expect(disk.isStillMine()).toBe(false)
   },
 )
@@ -341,15 +348,20 @@ test.each(THEIRS)(
       const other = volume(file)
       for (let i = 1; i <= theirs; i++) {
         put(other.store, "/d", i)
-        expect(other.store.sync()).toBe(0)
+        expectSync(other.store)
+        expectSaved(file, "/d", i)
       }
       // The next commit after opening the file again always writes a root record.
       expect(other.disk.isStillMine()).toBe(true)
       tearRoots(file, cut)
       put(other.store, "/e", 5)
       // When all of it is there although the write threw, a second try can find that.
-      if (cut < ROOT_BYTES) expect(other.store.sync()).toBeLessThan(0)
-      else other.store.sync()
+      const answer = other.store.sync()
+      if (answer === 0) {
+        expect(cut).toBe(ROOT_BYTES)
+        expect(other.disk.isRefused).toBe(false)
+        expectSaved(file, "/e", 5)
+      } else expect(answer).toBe(-Errno.NOSPC)
       file.write = MemoryFile.prototype.write
 
       expect(disk.isStillMine()).toBe(false)
@@ -367,7 +379,7 @@ test.each([0, MARK_AT, ROOT_BYTES / 2])(
     const first = volume(file)
     for (let i = 1; i <= 12; i++) {
       put(first.store, "/a", i)
-      expect(first.store.sync()).toBe(0)
+      expectSync(first.store)
     }
     let one = volume(file)
     let two = volume(file)
@@ -375,8 +387,9 @@ test.each([0, MARK_AT, ROOT_BYTES / 2])(
     const tears = (it: Volume, bytes: number): void => {
       tearRoots(file, bytes)
       // Fails when an earlier write was refused, and then that change is still waiting.
-      it.store.open(ROOT_INO, `/x${bytes}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-      expect(it.store.sync()).toBeLessThan(0)
+      const handle = createFile(it.store, it.disk, `/x${bytes}`)
+      if (handle !== undefined) expect(it.store.close(handle)).toBe(0)
+      expectSync(it.store, -Errno.NOSPC)
       file.write = MemoryFile.prototype.write
       expect(readRoots(file).length).toBeGreaterThan(0)
       opensWith(file, [12, -Errno.NOENT, -Errno.NOENT])
@@ -403,7 +416,7 @@ test.each([0, MARK_AT, ROOT_BYTES / 2])(
       one = back(one)
     }
     put(one.store, "/c", 3)
-    expect(one.store.sync()).toBe(0)
+    expectSync(one.store)
     opensWith(file, [12, -Errno.NOENT, 3])
   },
 )
@@ -438,7 +451,7 @@ function withoutOlder(): MemoryFile {
   for (let i = 1; i <= 60; i++) {
     put(store, "/a", 7)
     put(store, `/n${i}`, i)
-    expect(store.sync()).toBe(0)
+    expectSync(store)
     while (disk.step()) {}
     const [newest, older] = readRoots(file)
     if (!older || leadsToSame(newest!, older) || older[R.TREE] === 0) continue
@@ -457,12 +470,18 @@ test.each(COMMITS)(
     expect(valueOf(store, "/a")).toBe(7)
     for (let i = 1; i <= commits; i++) {
       put(store, "/b", i)
-      expect(store.sync()).toBe(0)
+      expectSync(store)
     }
     for (let turn = 0; turn < 4; turn++) {
-      put(store, "/c", 3)
+      const value = 3 + turn
+      put(store, "/c", value)
       tearRoots(file)
-      for (let i = 0; i < 3; i++) store.sync()
+      // A previous commit can leave an up-to-date root, so a sync may need no root write.
+      for (let i = 0; i < 3; i++) {
+        const answer = store.sync()
+        expect(answer).toBe(disk.isRefused ? -Errno.NOSPC : 0)
+        if (answer === 0) expectSaved(file, "/c", value)
+      }
       file.write = MemoryFile.prototype.write
       const after = volume(file.crashed(() => true))
       expect(valueOf(after.store, "/a")).toBe(7)
@@ -470,8 +489,8 @@ test.each(COMMITS)(
       expect(checkDisk(after.store, after.disk)).toEqual([])
       if (!disk.isStillMine()) ({ store, disk } = volume(file))
     }
-    put(store, "/c", 4)
-    expect(store.sync()).toBe(0)
-    expect(valueOf(volume(file.crashed(() => false)).store, "/c")).toBe(4)
+    put(store, "/c", 8)
+    expectSync(store)
+    expectSaved(file, "/c", 8)
   },
 )

@@ -3,12 +3,19 @@ import {
   DIR_MODE,
   FILE_MODE,
   KEPT,
-  makesLate,
   type Model,
   needsKept,
   type Op,
   OpKind,
+  parentOf,
 } from "./model.ts"
+
+export interface Interruption {
+  readonly interrupted: OpKind
+  readonly before: number
+  readonly wanted: number
+  readonly left: number
+}
 
 export interface WriterReport {
   /** Nothing that happens now reaches a program any more. */
@@ -17,7 +24,7 @@ export interface WriterReport {
   faults(): number
   /** So many flushes have returned. */
   flushes(): number
-  note(what: string): void
+  note(what: string | Interruption): void
   /** A call changed something. */
   changed(): void
   /** A call that had to succeed did not. It began after so many faults. */
@@ -140,8 +147,7 @@ export class Writer {
   }
 
   private canMake(op: Op): boolean {
-    if (needsKept(op)) return this.kept !== undefined
-    return !makesLate(op) || this.volume.hasLate
+    return !needsKept(op) || this.kept !== undefined
   }
 
   private get since(): number {
@@ -158,6 +164,7 @@ export class Writer {
         return
       case OpKind.FORGET_LOSS:
         volume.forgetLoss()
+        this.past.gapAt = undefined
         return
       case OpKind.WRITE:
         this.withContents(op, (handle) => {
@@ -325,7 +332,7 @@ export class Writer {
     const result = volume.begin(call)
     if (result !== undefined) return result
     const left = volume.sizeOf(op.path)
-    this.report.note(`it is ended on the way, with ${left} bytes left`)
+    this.report.note({ interrupted: op.kind, before: old, wanted: op.length, left })
     if (left < wanted || left > old)
       this.report.misread(`${describe(op)}: ${left} bytes are left of ${old}`)
     // What is left of an emptied file is there, even when its contents have not all arrived.
@@ -397,8 +404,16 @@ export class Writer {
     const facts = changed === KEPT ? undefined : this.volume.factsOf(changed)
     const wrong = facts && model.learn(changed, facts)
     if (wrong) this.report.misgiven(wrong)
+    const time = this.timeBeside(changed)
+    if (time !== undefined) model.learnTime(time)
     past.add(model.picture(), model)
     this.report.changed()
+  }
+  /** A file that is gone can't say when that was, but its directory can. */
+  private timeBeside(changed: string): bigint | undefined {
+    const { volume, kept } = this
+    if (changed !== KEPT) return volume.factsOf(parentOf(changed) || "/")?.changed
+    return kept === undefined ? undefined : volume.changedAt(kept)
   }
 
   private refused(what: string, result: number, since = this.since): void {

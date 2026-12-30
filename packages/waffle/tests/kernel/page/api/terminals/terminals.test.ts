@@ -1,28 +1,22 @@
 /** Terminals of the page on real tables, with programs that are functions here. */
 import { afterAll, expect, test } from "bun:test"
 import { EBUSY } from "../../../../../core/control/errno.ts"
-import { addedTo } from "../../../../../kernel/core-install.ts"
+import { isOpen, terminalWord } from "../../../audit/terminal-rows.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type {
   RunningCommand,
   SpawnCommandOptions,
 } from "../../../../../kernel/page/types/commands.ts"
 import { FdFlag, Open } from "../../../../../kernel/abi/wire.ts"
+import { Access, Errno, F, G, MAX_TERMINALS, T } from "../../../../../kernel/tables/layout.ts"
+import type { KernelLayout } from "../../../../../kernel/tables/memory.ts"
+import { Lflag, TermiosWord } from "../../../../../kernel/tables/termios.ts"
 import {
-  Access,
-  Errno,
-  F,
-  G,
-  type KernelLayout,
-  Lflag,
-  LineWord,
-  MAX_TERMINALS,
+  L as LineWord,
   PTY_MAJOR,
-  T,
-  TERMINAL_BASE,
-  TerminalRow,
-  TermiosWord,
-} from "../../../core.ts"
+  Y as TerminalRow,
+} from "../../../../../kernel/tables/terminal.ts"
+import { TERMINAL_BASE } from "../../../core.ts"
 import { type Behaviour, type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { ENDS_OF_A_START, endOf, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
@@ -106,6 +100,68 @@ const repeats: Play = async (side) => {
 }
 const sleeps: Play = (_, { sleep }) => sleep()
 
+test("closeAndDrain saves the last write for a late reader while close drops it", async () => {
+  const last: Play = async (side) => {
+    await side.write(encoder.encode("final"))
+    return 0
+  }
+  await withPrograms({ last }, async ({ runtime, worker }) => {
+    const terminal = runtime.openTerminal()
+    await runtime.run("/bin/last", [], { terminal })
+    const draining = terminal.closeAndDrain()
+    expect(terminal.closeAndDrain()).toBe(draining)
+    expect(() => runtime.spawn("/bin/last", [], { terminal })).toThrow("Terminal is closed")
+    terminal.close()
+    await draining
+    expect(openIn(worker)).toBe(0)
+    expect(await new Response(terminal.output).text()).toBe("final")
+    const next = runtime.openTerminal()
+    await runtime.run("/bin/last", [], { terminal: next })
+    next.close()
+    expect(await new Response(next.output).text()).toBe("")
+  })
+})
+test("closeAndDrain hangs up a live writer even if nobody reads", async () => {
+  const printed = Promise.withResolvers<void>()
+  const stays: Play = async (side, { sleep }) => {
+    await side.write(encoder.encode("here"))
+    printed.resolve()
+    return sleep()
+  }
+  await withPrograms({ stays }, async ({ runtime, worker }) => {
+    const terminal = runtime.openTerminal()
+    const command = runtime.spawn("/bin/stays", [], { terminal })
+    await printed.promise
+    await terminal.closeAndDrain()
+    expect((await command.result).exit).toMatchObject({ kind: "signaled", code: 1 })
+    expect(openIn(worker)).toBe(0)
+  })
+})
+test.each([
+  ["paused", false],
+  ["cancelled", true],
+])("closeAndDrain after the reader has %s", async (_, cancel) => {
+  const rest = Promise.withResolvers<void>()
+  const parts: Play = async (side) => {
+    await side.write(encoder.encode("first"))
+    await rest.promise
+    await side.write(encoder.encode("last"))
+    return 0
+  }
+  await withPrograms({ parts }, async ({ runtime, worker }) => {
+    const terminal = runtime.openTerminal()
+    const reader = terminal.output.getReader()
+    const command = runtime.spawn("/bin/parts", [], { terminal })
+    expect(decoder.decode((await reader.read()).value)).toBe("first")
+    if (cancel) await reader.cancel()
+    rest.resolve()
+    await command.result
+    await terminal.closeAndDrain()
+    expect(openIn(worker)).toBe(0)
+    if (!cancel) expect(decoder.decode((await reader.read()).value)).toBe("last")
+    expect((await reader.read()).done).toBe(true)
+  })
+})
 test("output that nobody reads wakes the page once, and is all there later", async () => {
   await withPrograms({ prints }, async ({ runtime, worker }) => {
     const terminal = runtime.openTerminal()
@@ -180,14 +236,12 @@ test("a size that is set before the terminal is open is the one it gets", async 
     terminal.resize(111, 37)
     type(terminal, "x")
     await new Looking(terminal).until("x")
-    const { terminals } = addedTo(worker)
-    const size = [T.Rows, T.Columns].map((word) => terminals.get(0, word))
+    const size = [T.Rows, T.Columns].map((word) => terminalWord(worker, 0, word))
     expect(size).toEqual([37, 111])
   })
 })
 test("a size or an end that comes while the terminal opens is not forgotten", async () => {
   await withPrograms({}, async ({ runtime, worker }) => {
-    const { terminals } = addedTo(worker)
     await runtime.filesystem.ready()
     for (let steps = 0; steps < OPENING_STEPS; steps++) {
       const closed = runtime.openTerminal()
@@ -199,8 +253,8 @@ test("a size or an end that comes while the terminal opens is not forgotten", as
       await new Looking(resized).until("x")
       await Bun.sleep(1)
       const rows = Array.from({ length: MAX_TERMINALS }, (_, at) => at)
-        .filter((at) => terminals.isOpen(at))
-        .map((at) => terminals.get(at, T.Rows))
+        .filter((at) => isOpen(worker, at))
+        .map((at) => terminalWord(worker, at, T.Rows))
       expect(rows).toEqual([10 + steps])
       resized.close()
       await Bun.sleep(1)
@@ -209,7 +263,6 @@ test("a size or an end that comes while the terminal opens is not forgotten", as
 })
 test("a key that comes at any step of the opening is in the kernel at once", async () => {
   await withPrograms({}, async ({ runtime, worker }) => {
-    const { terminals } = addedTo(worker)
     // This one stays open. The page watches already then, and doesn't look again because of the next one.
     const first = runtime.openTerminal()
     type(first, "x")
@@ -224,7 +277,7 @@ test("a key that comes at any step of the opening is in the kernel at once", asy
       for (let step = 0; step < OPENING_STEPS; step++) await Promise.resolve()
       // Nobody reads on the page, so its echo is still there.
       const [end, begin] = [LineWord.Shown, LineWord.OutTail].map((word) =>
-        terminals.get(1, T.Rules + word),
+        terminalWord(worker, 1, T.Rules + word),
       )
       if (end === begin) late.push(steps)
       terminal.close()
@@ -523,7 +576,5 @@ test("a command with terminal: true that nobody stops has the output of all who 
 })
 
 const openIn = (kernel: Made["worker"]): number => {
-  const { terminals } = addedTo(kernel)
-  return Array.from({ length: MAX_TERMINALS }, (_, at) => terminals.isOpen(at)).filter(Boolean)
-    .length
+  return Array.from({ length: MAX_TERMINALS }, (_, at) => isOpen(kernel, at)).filter(Boolean).length
 }

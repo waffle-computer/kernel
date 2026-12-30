@@ -2,14 +2,13 @@
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { playDisk } from "../faults/hold-disk.ts"
-import { Head, MAX_WORKERS } from "../../packages/waffle/kernel/core.ts"
-import {
-  failForGood,
-  isDirty,
-  isSaved,
-} from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
+import { Head } from "../../packages/waffle/kernel/tables/store.ts"
+import { MAX_WORKERS } from "../../packages/waffle/kernel/tables/layout.ts"
+import { failForGood } from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
+import { isDirty, isSaved } from "../../packages/waffle/kernel/tables/disk.ts"
 import { watchDevice } from "./device.ts"
 import { filledPage, loseCommit } from "./lose-commit.ts"
+import type { System } from "../../packages/waffle/kernel/page/system.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 
 /** The number in the lock of a Worker that no tab ever starts, so nobody takes it for its own. */
@@ -44,10 +43,12 @@ async function leaveBusy(busyMs: number) {
   const isSaved = tab!.leave()
   return { isSaved, ms: Math.round(performance.now() - end) }
 }
+const run = (system: System, script: string): Promise<unknown> => system.call("sh", [script])
+
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Returns once this tab leads and has started, or sees another one that does. */
   async open(volume: string, options: TabOptions = {}) {
-    const opened = await Tab.open(volume, { guests: GUEST_NAMES, ...pageCore, onError, ...options })
+    const opened = await Tab.open(volume, { guests: GUEST_NAMES, ...pageCore, onError, ...options }, run)
     tab = opened
     void tellSteps(opened)
     // `followPage` does this for a page of a product. Here the script says when somebody looks.
@@ -57,7 +58,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Hidden in the middle of its start, before it leads. */
   async openAndHide(volume: string, options: TabOptions = {}) {
-    tab = await Tab.open(volume, { guests: GUEST_NAMES, ...pageCore, ...options })
+    tab = await Tab.open(volume, { guests: GUEST_NAMES, ...pageCore, ...options }, run)
     void tellSteps(tab)
     await tab.until(TabState.STARTING)
     tab.setHidden(true)
@@ -101,7 +102,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** The same in this tab's own system, also while another tab leads. */
   async beginHere(script: string) {
     began.push(
-      tab!.system!.call("sh", [script]).then(
+      run(tab!.system!, script).then(
         () => `${script}: ended`,
         (error: unknown) => `${script}: ${String(error)}`,
       ),

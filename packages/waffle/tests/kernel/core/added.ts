@@ -3,20 +3,24 @@
  * file adds them to every kernel that is made afterwards.
  */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { modules } from "../../../kernel/core.ts"
+import { modules } from "../../../kernel/modules.ts"
 import {
   LOCK_WAIT_BASE,
   LockWait,
   MAX_SIGNAL_FILES,
   SIGNAL_BASE,
   SignalFile,
-} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { G, P, PROC_BASE } from "../core.ts"
+  MAX_SOCKETS,
+  Socket,
+  SOCKET_BASE,
+} from "../../../kernel/tables/rows.ts"
+import { SocketState } from "../../../kernel/tables/sockets.ts"
+import { G, P, PROC_BASE, WORD_BYTES } from "../../../kernel/tables/layout.ts"
 import { addFifoCalls, fifoImports } from "../../../kernel/core-ts/terminals/fifo-calls.ts"
 import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
 import { Locks } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { lockImports } from "../../../kernel/core-ts/terminals/lock-calls.ts"
-import { alsoCount } from "./count-ends.ts"
+import { auditFifos, auditLocks } from "../audit/features.ts"
 
 type World = Hand["world"]
 interface Added {
@@ -28,17 +32,51 @@ const addedTo = (kernel: World["kernel"]): Added => known.get(kernel)!
 modules.kernel.push((kernel) => {
   const added = { fifos: new Fifos(kernel), locks: new Locks(kernel) }
   known.set(kernel, added)
-  alsoCount(kernel, added.fifos)
 })
 modules.calls.push((calls) => addFifoCalls(calls, addedTo(calls.kernel).fifos))
 modules.imports.push((seat, guest, calls) => {
   const { fifos, locks } = addedTo(calls.kernel)
   return { ...fifoImports(seat, guest, calls, fifos), ...lockImports(seat, guest, calls, locks) }
 })
-/** What is wrong with the tables of both, and with the mark up to which a signal looks for a `signalfd`. */
+/** Check the extra tables and the resources held by calls in progress. */
 export function auditAdded(kernel: World["kernel"]): readonly string[] {
-  const { fifos, locks } = addedTo(kernel)
-  return fifos.audit().concat(locks.audit(), auditSignalFiles(kernel.words))
+  return auditFifos(kernel).concat(
+    auditLocks(kernel),
+    auditSignalFiles(kernel.words),
+    auditCuts(kernel),
+    auditConnects(kernel),
+  )
+}
+/** WaitSite::connect tags the word-aligned socket number for both starters and joiners. */
+const CONNECT = 1
+function auditConnects({ words, at }: World["kernel"]): readonly string[] {
+  const claims = new Int32Array(MAX_SOCKETS)
+  const wrong: string[] = []
+  for (let slot = 0; slot < at.processes; slot++) {
+    const site = words[PROC_BASE + slot * P.WORDS + P.WaitList]! >>> 0
+    if (!(site & CONNECT)) continue
+    const socket = Math.floor(site / WORD_BYTES)
+    if (socket >= MAX_SOCKETS) {
+      wrong.push(`thread ${slot} waits on invalid socket ${socket}`)
+      continue
+    }
+    claims[socket]!++
+  }
+  for (let socket = 0; socket < MAX_SOCKETS; socket++) {
+    const row = SOCKET_BASE + socket * Socket.WORDS
+    const count = claims[socket]!
+    const noted =
+      words[row + Socket.State] === SocketState.FREE ? 0 : words[row + Socket.Connectors]
+    if (noted !== count) wrong.push(`socket ${socket} counts ${noted} of ${count} waiting connects`)
+  }
+  return wrong
+}
+function auditCuts({ words, at }: World["kernel"]): readonly string[] {
+  const wrong: string[] = []
+  for (let slot = 0; slot < at.processes; slot++)
+    if (words[PROC_BASE + slot * P.WORDS + P.Cuts] !== 0)
+      wrong.push(`process ${slot} keeps a file that no call cuts`)
+  return wrong
 }
 function auditSignalFiles(words: Int32Array): readonly string[] {
   const wrong: string[] = []
@@ -62,13 +100,7 @@ export function dropOldNotes(words: Int32Array, processes: number): void {
   }
 }
 
-/** What `flock` can ask for. */
-export enum Flock {
-  SHARED = 1,
-  EXCLUSIVE = 2,
-  NONBLOCK = 4,
-  UNLOCK = 8,
-}
+export { Flock } from "../core.ts"
 /** What `fd_lock` can ask for: about the locks of a process, and about those of an open file. */
 export enum Command {
   GET = 0,

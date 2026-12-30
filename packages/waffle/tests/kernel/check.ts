@@ -1,4 +1,5 @@
 /** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
+import { countsOf } from "./audit/counts.ts"
 import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -6,20 +7,18 @@ import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
   type Around,
-  type BellOf,
   type CoreModules,
   RustCore,
-  SharedStore,
-  auditFiles,
   Files,
   Kernel,
-  type KernelLayout,
-  kernelLayout,
   newMemory,
-  newStat,
-  ROOT_INO,
   wordsOf,
+  formatFiles,
 } from "./core.ts"
+import type { BellOf } from "../../kernel/tables/process.ts"
+import { type KernelLayout, kernelLayout } from "../../kernel/tables/memory.ts"
+import { newStat, ROOT_INO } from "../../kernel/tables/files.ts"
+import { Durable } from "../../kernel/tables/store.ts"
 import { coreNamed, Core, modulesFor } from "./core/builds.ts"
 import { CheckedCore } from "./core/checked.ts"
 import { coreFile } from "./core/files.ts"
@@ -28,7 +27,7 @@ import type { Admit } from "../../kernel/worker/admission/admitted.ts"
 import { admit } from "../../kernel/worker/admission/admit.ts"
 import { type Admission, companionOf, compile } from "../../kernel/worker/compile.ts"
 import { forkInside, isPackedModule, packedOf } from "../../kernel/worker/packed.ts"
-import { sh } from "../../kernel/worker/driver.ts"
+import { sh } from "./worker/driver.ts"
 import { addFeatures } from "../../kernel/features.ts"
 import { nearDisk, openNear } from "./late/near-disk.ts"
 import { EXEC_CASES } from "./cases/exec-cases.ts"
@@ -42,6 +41,8 @@ import { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import { installImage, loadImage, SystemImage } from "../../kernel/late/system-image.ts"
 import type { ProgramRow } from "../../kernel/late/start-names.ts"
 import { VFORK_CASES } from "./cases/vfork-cases.ts"
+import { auditKernel } from "./audit/kernel.ts"
+import { auditFiles } from "./audit/files.ts"
 
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
@@ -102,7 +103,7 @@ const chosen = (name: string): number | undefined =>
   process.env[name] ? Number(process.env[name]) : undefined
 /** A file system without a disk: it holds what fits into the shared memory. */
 async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
 }
 /** From now on the program at `path` has the adapter with this number. */
 export function adapt(files: Files, { adapted }: SystemImage, path: string, adapter = 1): void {
@@ -207,7 +208,7 @@ export async function runCases(
     lines.length = 0
     const got = await sh(host, script)
     clearTimeout(hang)
-    const wrong = auditFiles(host.kernel, host.files).concat(host.kernel.audit())
+    const wrong = auditFiles(host.kernel, host.files).concat(auditKernel(host.kernel))
     if (out === undefined) console.log(JSON.stringify(got))
     if (wrong.length === 0 && (out === undefined || (got.out === out && got.status === status)))
       continue
@@ -229,7 +230,7 @@ export async function runCases(
   console.log(
     `${cases.length - bad} of ${cases.length} right`,
     JSON.stringify(host.counters),
-    JSON.stringify(host.kernel.counts()),
+    JSON.stringify(countsOf(host.kernel)),
   )
   return bad
 }

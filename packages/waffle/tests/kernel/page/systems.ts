@@ -5,7 +5,8 @@ import { AREAS, buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
 import { memories } from "../core/version.ts"
-import type { Kernel, KernelLayout } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Beside, workerOn } from "./beside.ts"
 
 const inRust = sourceOf(buildOf(Core.RUST, coreFile))
@@ -17,7 +18,7 @@ export const chosenCore: Pick<SystemOptions, "core"> = isInRust()
         async loadModules(moduleOf, at, areas, gates) {
           // Even a page with one real Worker needs room for the programs beside it.
           const workers = Math.max(areas.workers, AREAS.workers)
-          const modules = await inRust.loadModules(moduleOf, at, { workers }, gates)
+          const modules = await inRust.loadModules(moduleOf, at, { ...areas, workers }, gates)
           memories.set(wordsOf(modules), modules)
           return modules
         },

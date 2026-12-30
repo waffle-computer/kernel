@@ -2,10 +2,13 @@
  * The calls of a program at its terminal, on the kernel's core in Rust. A signal may stop or end that program between two tries of a
  * call, and it looks for that by itself. So these don't sleep, as those of `ProgramInRust` do: each makes one try.
  */
+import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer, NEEDS_MORE, Step } from "../../../kernel/core/shared-numbers.ts"
 import { ofShared } from "../../../store/clock.ts"
-import { Access, type Ioctl, type Kernel, PIPE_BUF, WOULD_BLOCK } from "../../kernel/core.ts"
+import { Access, PIPE_BUF, WOULD_BLOCK } from "../../../kernel/tables/layout.ts"
+import type { Ioctl } from "../../../kernel/tables/termios.ts"
+import type { Kernel } from "../../kernel/core.ts"
 import type { Got, TerminalCalls } from "../parts/terminal/calls.ts"
 import { AT_POSITION, type ProgramExports } from "./program.ts"
 
@@ -23,6 +26,7 @@ const IS_ON_THE_STAGE = 1
 
 export class AtTerminalInRust implements TerminalCalls {
   until = Infinity
+  private readonly core: HostCalls
   private readonly calls: TerminalExports
   private readonly stage: Uint8Array
   /** What the next try says about itself, in the bits of `Step`. */
@@ -35,12 +39,12 @@ export class AtTerminalInRust implements TerminalCalls {
     private readonly fd: number,
     private readonly again: () => void,
   ) {
-    const core = kernel.core!
-    this.calls = core.kernel as unknown as TerminalExports
-    this.stage = core.stage
+    this.core = kernel.core!
+    this.calls = this.core.kernel as unknown as TerminalExports
+    this.stage = this.core.stage
   }
   private get caller(): number {
-    return this.kernel.core!.caller(this.slot)
+    return this.core.caller(this.slot)
   }
   begin(bytes = 0): void {
     this.until = Infinity
@@ -48,7 +52,7 @@ export class AtTerminalInRust implements TerminalCalls {
     this.how = this.isKept ? Step.MORE : Step.WHOLE
   }
   end(): void {
-    if (this.isKept) this.kernel.releaseFiles(this.slot)
+    if (this.isKept) this.core.releaseFiles(this.slot)
     this.isKept = false
   }
   /** One try. Only for the lock it waits here, and `again` hears of that. */

@@ -1,10 +1,15 @@
 /** The page's descriptors: none is closed twice, because another command may have its number by then, and none is lost. */
+import { countsOf } from "../../../audit/counts.ts"
+import type { KernelTables } from "../../../audit/processes.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
-import { Kernel, PAGE_OWNER } from "../../../core.ts"
+import { Kernel } from "../../../core.ts"
+import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 import { chooseForFile } from "../../../scene.ts"
+import { Core } from "../../../core/builds.ts"
+import { ProcessInRust } from "../../../../../kernel/core/process-in-rust.ts"
 
-await chooseForFile(afterAll)
+const selected = await chooseForFile(afterAll)
 
 const HANG_MS = 90_000
 /** An end takes fewer turns of the page than this. */
@@ -23,9 +28,9 @@ const programs: Record<string, Behaviour> = {
 const endless = (): ReadableStream<Uint8Array> => new ReadableStream<Uint8Array>()
 
 const made: Made[] = []
-function make(onlooker?: (kernel: Kernel) => void): Made["runtime"] {
+function make(onlooker?: (kernel: KernelTables) => void): Made["runtime"] {
   const all = makeRuntime(programs, {}, (memory, at) => {
-    onlooker?.(new Kernel(memory, at, PAGE_OWNER))
+    onlooker?.({ words: new Int32Array(memory), at })
     return Promise.resolve()
   })
   made.push(all)
@@ -35,27 +40,63 @@ afterEach(async () => {
   for (const { runtime } of made.splice(0)) await runtime.dispose()
 })
 
+function recordCloses(closed: number[]) {
+  if (selected !== Core.TYPESCRIPT) {
+    const { close } = ProcessInRust.prototype
+    return spyOn(ProcessInRust.prototype, "close").mockImplementation(function (
+      this: ProcessInRust,
+      fd,
+    ) {
+      const errno = close.call(this, fd)
+      closed.push(errno)
+      return errno
+    })
+  }
+  const { close } = Kernel.prototype
+  return spyOn(Kernel.prototype, "close").mockImplementation(function (this: Kernel, slot, fd) {
+    const errno = close.call(this, slot, fd)
+    if (this.worker === PAGE_OWNER) closed.push(errno)
+    return errno
+  })
+}
+
+/** Start the second command in the very turn in which the page collected the first. */
+function afterWait(ended: () => void) {
+  if (selected !== Core.TYPESCRIPT) {
+    const { collect } = ProcessInRust.prototype
+    return spyOn(ProcessInRust.prototype, "collect").mockImplementation(function (
+      this: ProcessInRust,
+      status,
+    ) {
+      const collected = collect.call(this, status)
+      if (collected) ended()
+      return collected
+    })
+  }
+  const { wait } = Kernel.prototype
+  return spyOn(Kernel.prototype, "wait").mockImplementation(function (this: Kernel, ...given) {
+    const errno = wait.apply(this, given)
+    if (errno === 0 && given[4][0] !== 0) ended()
+    return errno
+  })
+}
+
 test.each([
   ["bytes", () => new Uint8Array(1)],
   ["a stream that never ends", endless],
 ])("no descriptor is closed twice when the input is %s", async (_, stdin) => {
   const runtime = make()
   await runtime.run("/bin/true")
-  const failed: number[] = []
-  const { close } = Kernel.prototype
-  const spy = spyOn(Kernel.prototype, "close").mockImplementation(function (
-    this: Kernel,
-    slot,
-    fd,
-  ) {
-    const errno = close.call(this, slot, fd)
-    if (this.worker === PAGE_OWNER && errno < 0) failed.push(fd)
-    return errno
-  })
-  await runtime.run("/bin/true", [], { stdin: stdin() })
-  await Bun.sleep(5)
-  spy.mockRestore()
-  expect(failed).toEqual([])
+  const closed: number[] = []
+  const spy = recordCloses(closed)
+  try {
+    await runtime.run("/bin/true", [], { stdin: stdin() })
+    await Bun.sleep(5)
+    expect(closed.length).toBeGreaterThan(0)
+    expect(closed.filter((errno) => errno < 0)).toEqual([])
+  } finally {
+    spy.mockRestore()
+  }
 })
 test(
   "a command that starts in any turn of another one's end keeps its pipes",
@@ -72,17 +113,14 @@ test(
         return [decoder.decode(stdout.bytes), exit?.kind]
       }
       let second: Promise<unknown> | undefined
-      const { wait } = Kernel.prototype
-      const spy = spyOn(Kernel.prototype, "wait").mockImplementation(function (
-        this: Kernel,
-        ...given
-      ) {
-        const errno = wait.apply(this, given)
-        if (errno === 0 && given[4][0] !== 0) second ??= begin()
-        return errno
+      const spy = afterWait(() => {
+        second ??= begin()
       })
-      await runtime.run("/bin/true", [], { stdin: endless() })
-      spy.mockRestore()
+      try {
+        await runtime.run("/bin/true", [], { stdin: endless() })
+      } finally {
+        spy.mockRestore()
+      }
       const answer = await second!.catch(String)
       if (!Bun.deepEquals(answer, [word, "exited"])) wrong.push([turns, answer])
       // A page has one runtime at a time.
@@ -95,20 +133,20 @@ test(
 test(
   "commands that find no room all say so, and leave nothing behind",
   async () => {
-    let look!: Kernel
+    let look!: KernelTables
     const runtime = make((kernel) => (look = kernel))
     await runtime.run("/bin/true")
     await Bun.sleep(20)
-    const before = look.counts()
+    const before = countsOf(look)
     const kinds = new Set<string | undefined>()
     for (let round = 0; round < 4; round++) {
       const all = Array.from({ length: MANY }, () => runtime.run("/bin/true"))
       for (const { exit } of await Promise.all(all))
         kinds.add(exit?.kind === "start-failed" ? exit.error : exit?.kind)
-      for (let i = 0; i < 200 && !Bun.deepEquals(look.counts(), before); i++) await Bun.sleep(5)
+      for (let i = 0; i < 200 && !Bun.deepEquals(countsOf(look), before); i++) await Bun.sleep(5)
     }
     expect(kinds).toEqual(new Set(["exited", "EAGAIN"]))
-    expect(look.counts()).toEqual(before)
+    expect(countsOf(look)).toEqual(before)
   },
   HANG_MS,
 )

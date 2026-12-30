@@ -1,5 +1,7 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
-import { FileType, Head, SharedLock } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
+import { FileType } from "../../../../../kernel/tables/files.ts"
+import { Head } from "../../../../../kernel/tables/store.ts"
 import { InterruptProfile } from "../../../../../core/interrupt-profile.ts"
 import {
   type PreparedReceipt,
@@ -9,6 +11,7 @@ import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import type { PlaceFiles } from "../../../../../kernel/page/api/catalog/places.ts"
 import type { Beside } from "../../beside.ts"
 import { type Behaviour, type FakeLanes, makeRuntime } from "../fake-worker.ts"
 
@@ -32,6 +35,25 @@ export async function receiptFor(bytes: Uint8Array): Promise<PreparedReceipt> {
   const identity = { bytes: bytes.length, sha256: digest.toHex() }
   const what = { source: identity, output: identity, profile: InterruptProfile.Ordinary }
   return { revision: WAFFLIFY_REVISION, ...what, fork: null, functions: [] }
+}
+
+/** `hear` learns what each file of an installed program is to come from, before the page makes it. For before the start is over. */
+export function hearFiles(files: PageFiles, hear: (source: Int32Array) => void): void {
+  const { inRust } = files
+  if (!inRust) return hearing(files, hear)
+  const placesOf = inRust.placesOf.bind(inRust)
+  inRust.placesOf = (patient) => {
+    const places = placesOf(patient)
+    hearing(places, hear)
+    return places
+  }
+}
+function hearing(places: Pick<PlaceFiles, "imageFile">, hear: (source: Int32Array) => void): void {
+  const { imageFile } = places
+  places.imageFile = (path, source, size) => {
+    hear(source)
+    return imageFile.call(places, path, source, size)
+  }
 }
 
 export class World {
@@ -61,6 +83,34 @@ export class World {
     this.sent = sent
     this.loseWorkspace = made.loseWorkspace
     worlds.push(this)
+  }
+  /** The same catalog operations as the installer, with a chance to act between them. */
+  placeFiles({
+    inspect,
+    install,
+  }: { inspect?: () => void; install?: () => void } = {}): PlaceFiles {
+    const files: PlaceFiles = this.files.inRust?.placesOf(this.files) ?? this.files
+    return {
+      actFor: (uid, gid) => files.actFor(uid, gid),
+      makeDirs: (path) => files.makeDirs(path),
+      patient: (work) => files.patient(work),
+      stat(...given) {
+        inspect?.()
+        return files.stat(...given)
+      },
+      isImageFile(path) {
+        inspect?.()
+        return files.isImageFile(path)
+      },
+      unlink(...given) {
+        inspect?.()
+        return files.unlink(...given)
+      },
+      imageFile(...given) {
+        install?.()
+        return files.imageFile(...given)
+      },
+    }
   }
   exit = async (path: string, args: readonly string[] = []) =>
     (await this.runtime.run(path, args)).exit
@@ -102,9 +152,10 @@ export function afterNextLook(files: PageFiles, then: () => unknown): void {
 const RIVAL = 7
 const CHANGE_MS = 20
 /** For a moment another Worker is in the middle of a change of names, as one that the system puts aside there. */
-export function changeNames({ w }: PageFiles): void {
-  const rival = new SharedLock(w, RIVAL)
-  if (!rival.tryTake()) throw new Error("the lock is taken")
+export function changeNames(files: PageFiles): void {
+  const { w } = files
+  const rival = new LockKeeper(files, RIVAL)
+  rival.take()
   Atomics.add(w, Head.NAMES, 1)
   setTimeout(() => {
     Atomics.add(w, Head.NAMES, 1)

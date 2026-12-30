@@ -5,9 +5,10 @@
  * `LAB_CORE=rust-loads bun packages/waffle/tests/kernel/core/mid-look.ts [TIMES]`, with `SEED`.
  */
 import { Doomed, inRust, inTypeScript } from "./lost.ts"
+import { positiveCount } from "./counts.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { Head } from "../core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { copyOf, restore, type Tables, tablesOf } from "../compared-tables.ts"
 import { broken, clock, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -32,7 +33,7 @@ import { chooseCore } from "./version.ts"
 
 const [TAKER, LATE] = [OTHER + 1, OTHER + 2]
 /** How often each change meets each look. */
-const TIMES = Number(process.argv[2] ?? 20)
+const TIMES = positiveCount(process.argv[2] ?? 20, "repetition count")
 /** One change in so many is over before anybody is lost. */
 const OVER_EVERY = 9
 /** Everything is looked through once in so many times. */

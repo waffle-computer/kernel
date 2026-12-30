@@ -2,24 +2,23 @@
  * What the joined kernel needs from the file store beyond its interface: positions that processes share,
  * devices, directories to work in, and waits that stop one program instead of a whole Worker.
  */
-import { BLOCK } from "../abi/calls.ts"
-import { Whence } from "../abi/wire.ts"
-import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../files/src/store.ts"
-import { Change } from "../files/src/shared/witness.ts"
-import {
-  COMPUTED, DentryField as D, DentryFlag, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField,
-  NAME_REMOVED, PAGE, ROOM_TRIES,
-} from "../files/src/shared/layout.ts"
-import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
-import { LockTaken } from "../files/src/shared/lock.ts"
-import { May, OUTSIDE, UNKNOWN, Who } from "../files/src/shared/lookup.ts"
+import { BLOCK } from "../../abi/calls.ts"
+import { Whence } from "../../abi/wire.ts"
+import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat, May, OUTSIDE } from "../../tables/files.ts"
+import { Change } from "../../tables/watches.ts"
+import { COMPUTED, DentryField as D, DentryFlag, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, NAME_REMOVED, PAGE, ROOM_TRIES } from "../../tables/store.ts"
+import { mountRow, volumesOf } from "../../tables/mounts.ts"
+import { LockTaken } from "../../tables/lock.ts"
+import { UNKNOWN, Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, isUnfinished, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
-import { Askings, Waiter } from "../late/askings.ts"
+import { Askings } from "../late/askings.ts"
+import { Waiter } from "../../worker/task/unfinished.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
 import { Questions } from "../late/questions.ts"
-import { Condemned, type Handles } from "./kernel/kernel.ts"
-import { MAX_FILES, USER } from "./kernel/layout.ts"
-import { FIRST_PROCESS_LOAD, type KernelLayout } from "./kernel/memory.ts"
+import { Condemned } from "../../tables/process.ts"
+import type { Handles } from "./kernel/kernel.ts"
+import { MAX_FILES, USER } from "../../tables/layout.ts"
+import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../tables/memory.ts"
 
 /** Set in a mode when anybody may start the file. */
 const STARTABLE = 0o111
@@ -60,8 +59,10 @@ export class Files extends SharedStore implements Handles {
   /** The process whose call may wait for the disk, or a `Waiter`. */
   waiter: number = Waiter.NOBODY
   private readonly askings: Askings
-  /** Notes that this process waits for the disk Worker. */
-  onWait: (slot: number) => void = () => {}
+  /** Notes that this process waits for the disk Worker and returns its wake word. */
+  onWait: (slot: number) => number = () => 0
+  private notified: number = Waiter.NOBODY
+  private wakeAt = 0
   /** What processes want from the page. */
   readonly questions: Questions
 
@@ -117,8 +118,7 @@ export class Files extends SharedStore implements Handles {
     this.asked++
     // Either `loseDisk` sees the question, or this sees that nobody will answer it.
     if (this.isLost) return -Errno.IO
-    this.wakeDisk()
-    if (this.isAsked(state) || this.waiter === Waiter.OWN) return BLOCK
+    if (this.isAsked(state, true) || this.waiter === Waiter.OWN) return BLOCK
     Atomics.store(w, state, LoadState.NONE)
     return w[at + LoadField.ERRNO]!
   }
@@ -140,17 +140,24 @@ export class Files extends SharedStore implements Handles {
     return this.askings
   }
   /** Notes who waits, and says whether the disk Worker has not answered yet. It may have before it could see who waits, and then it wakes nobody. */
-  private isAsked(state: number): boolean {
+  private isAsked(state: number, posted = false): boolean {
     this.askings.any[this.who] = 1
-    this.noteWait()
+    const wake = this.noteWait()
+    // A previous Worker may have stopped before the wake. Only a retry in the same wait can count on ours.
+    if (posted || wake === undefined || this.notified !== this.waiter || this.wakeAt !== wake) {
+      this.wakeDisk()
+      this.notified = this.waiter
+      this.wakeAt = wake ?? 0
+    }
     return Atomics.load(this.w, state) === LoadState.ASKED
   }
   private wakeDisk(): void {
     Atomics.add(this.w, Head.DISK_WAKE, 1)
     Atomics.notify(this.w, Head.DISK_WAKE)
   }
-  private noteWait(): void {
-    if (this.waiter >= 0) this.onWait(this.waiter)
+  private noteWait(): number | undefined {
+    if (this.waiter >= 0) return this.onWait(this.waiter)
+    return undefined
   }
   /** Changes that wait for the disk hold all pages. After a commit there is room again, or a reason why not. */
   private askRoom(): number {
@@ -275,6 +282,7 @@ export class Files extends SharedStore implements Handles {
   }
   /** What the disk has answered was for a call that is over. */
   private dropAnswer(waiter: number): void {
+    if (this.notified === waiter) this.notified = Waiter.NOBODY
     Atomics.compareExchange(this.w, this.loadRow(waiter) + LoadField.STATE, LoadState.DONE, LoadState.NONE)
   }
   private askName(slot: number): number {
@@ -410,7 +418,7 @@ export class Files extends SharedStore implements Handles {
       this.lock.drop()
       if (cold < 0) {
         if (this.hears(Change.READ) && n > 0) this.tellRead(handle, ino)
-        return this.stepAsideAfter(n)
+        return n
       }
       const errno = this.fetch(ino, Math.ceil((from + into.length) / PAGE) - cold)
       if (errno < 0) return errno
@@ -430,7 +438,7 @@ export class Files extends SharedStore implements Handles {
   writeNext(handle: number, from: Uint8Array, to = AT_POSITION): number {
     const most = stepPages(this.at) * PAGE
     const part = from.length > most ? from.subarray(0, most) : from
-    return this.stepAsideAfter(this.withRoom(this.handleInode(handle), this.writeOne, handle, part, to))
+    return this.withRoom(this.handleInode(handle), this.writeOne, handle, part, to)
   }
   /** The store's `writeStep`, with a position that is read and moved under the lock. */
   private writeOne(handle: number, all: Uint8Array, position: number): number {

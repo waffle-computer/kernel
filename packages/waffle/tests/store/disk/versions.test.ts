@@ -1,20 +1,17 @@
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
+import { check } from "../../kernel/audit/store.ts"
+import { checkDisk } from "../../kernel/audit/disk.ts"
+import { Head, InodeField, LAST_COOKIE, LAST_FILE } from "../../../kernel/tables/store.ts"
+import { Saved } from "../../../store/log/records.ts"
 import {
-  check,
-  checkDisk,
-  Head,
-  InodeField,
-  LAST_COOKIE,
-  LAST_FILE,
-  Saved,
-  StoreErrno as Errno,
+  Errno,
   FileType,
   newStat,
   OpenFlag,
   ROOT_INO,
-  type StoreStat as Stat,
+  type Stat,
   Time,
-} from "../../kernel/core.ts"
+} from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { Item } from "../../../store/disk/items.ts"
 import { nsAt, TIME_NOW } from "../../../store/time.ts"

@@ -10,7 +10,7 @@ import {
   MOST_TIMES,
 } from "../../../../kernel/core/memory-groups.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
-import { P, ProcState } from "../../core.ts"
+import { P, ProcState } from "../../../../kernel/tables/layout.ts"
 import { FAR, group, ONE, TWO, WORD } from "./cases.ts"
 import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
 import { brokenTable, memberAt, rowsOf, rowWord, slots } from "./table.ts"
@@ -61,8 +61,7 @@ export const STOPS: Readonly<Record<string, Stop>> = {
   "begin a memory group": {
     prepare(play) {
       play.start(ONE)
-      const [calls, caller] = play.workers.by(ONE)
-      calls.add_memory(caller, MEMORY_PAGES)
+      play.workers.giveMemory(ONE, MEMORY_PAGES)
     },
     call: (calls, caller) => calls.open_group(caller),
   },

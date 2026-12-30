@@ -4,10 +4,14 @@
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/disk-parts.ts [CASE...]`
  */
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { DiskCore, type Listed } from "../../../kernel/core/disk.ts"
-import { eachRecord } from "../../../kernel/core-ts/files/src/shared/records.ts"
-import { repair } from "../../../../../lab/combined/core/stops.ts"
-import { Changes, type Copy, DISK_OWNER, END, Head, PageField, PageState } from "../core.ts"
+import { DiskCore, type Listed } from "../../../kernel/core/disk/disk.ts"
+import { eachRecord } from "../../../store/log/records.ts"
+import { endDisk, repair } from "../../../../../lab/combined/core/stops.ts"
+import { Changes } from "../core.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
+import type { Copy } from "../../../kernel/tables/disk.ts"
+import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import { END, Head, PageField, PageState } from "../../../kernel/tables/store.ts"
 import {
   clearOldLinks,
   copyInto,
@@ -18,12 +22,12 @@ import {
   tablesOf,
 } from "../compared-tables.ts"
 import { broken, newWorker, OTHER, stopClock } from "../world.ts"
-import { clearSaved } from "./beside-disk.ts"
+import { clearSaved, foundIn } from "./beside-disk.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CREATE, differ, isSaved, lines, PAGE, Volume } from "./disk-volume.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, runCases, whileCopying } from "./findings.ts"
-import { bytesOf, fillAt, mkdir, readAt, rmdir, unlink } from "./programs.ts"
+import { bytesOf, fillAt, mkdir, readAt, resize, rmdir, unlink } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 /** After so many parts nobody else gets the lock until the last one is done. */
@@ -32,6 +36,8 @@ const PARTS = 10
 const CUTS = 60
 const OLD_NAMES = 20
 const TURNS = 4
+/** Any place and row will do. */
+const SOME_PLACE = 0x101
 /** A file, and where a long write begins and ends in it. */
 const [SIZE, FROM, TO] = [15 * PAGE, 100, 12 * PAGE + 5] as const
 
@@ -203,6 +209,55 @@ const cases: Cases = {
     isSaved(f, volume)
     f.isWhole(h)
   },
+  "a lost save releases pages cut before and after the disk Worker is gone"(f) {
+    const { h, core, disk } = new Volume()
+    const fd = h.open("/saving", CREATE)
+    f.equal("the previous save", disk.commit(), 0)
+    const free = h.head(Head.PAGES_LEFT)
+    f.equal("write", fillAt(h, fd, 0, 3 * PAGE), 0)
+    f.equal("pages in the save", takeAll(core).copies.length, 3)
+    f.equal("cut during the save", resize(h, fd, 2 * PAGE), 0)
+    f.equal("the disk still needs all three", h.head(Head.PAGES_LEFT), free - 3)
+    endDisk(h.world)
+    f.equal("one page back", h.head(Head.PAGES_LEFT), free - 2)
+    // Offset the read so the bytes left in the write buffer cannot pass for an answer.
+    f.equal("read past the cut", readAt(h, fd, 1, 2 * PAGE), 0)
+    const bytes = bytesOf(h)
+    f.equal("bytes left", bytes.length, 2 * PAGE - 1)
+    const wrong = bytes.findIndex((byte, i) => byte !== 1 + ((i + 1) % 251))
+    f.equal("first wrong byte", wrong, -1)
+    f.equal("cut after the loss", resize(h, fd, 0), 0)
+    f.equal("all pages back", h.head(Head.PAGES_LEFT), free)
+    f.isWhole(h)
+  },
+  "somebody finds a broken table between two parts of a save, and the disk keeps all of the last one"(
+    f,
+  ) {
+    const volume = new Volume().fill()
+    const { h, core, disk } = volume
+    f.equal("the save before", disk.commit(), 0)
+    const [saved, count] = [onDisk(volume), h.head(Head.COMMITS)]
+    volume.changeAll()
+    core.parts = 0
+    core.between = (parts) => {
+      if (parts === 2) noteBroken(volume)
+    }
+    f.isTrue("the save is cut off", isCutOff(volume))
+    f.equal("its parts", core.parts, 2)
+    f.isTrue("so is another one", isCutOff(volume))
+    f.equal("the lock", h.world.kernel.mutex.holder, 0)
+    f.equal("saves since then", h.head(Head.COMMITS) - count, 0)
+    f.equal("too much", differ(onDisk(volume), saved), "")
+    f.equal("missing", differ(saved, onDisk(volume)), "")
+  },
+  "somebody finds a broken table after the last part of a save, and the disk gets all of it"(f) {
+    const [whole, broken] = [new Volume().fill(), new Volume().fill()]
+    broken.core.after = () => noteBroken(broken)
+    for (const { disk } of [whole, broken]) f.equal("the save", disk.commit(), 0)
+    f.isTrue("somebody has found it", broken.h.world.words[G.Broken] === SOME_PLACE)
+    f.equal("too much", differ(onDisk(broken), onDisk(whole)), "")
+    f.equal("missing", differ(onDisk(whole), onDisk(broken)), "")
+  },
   "the disk Worker is lost in any part, at any step"(f) {
     const volume = new Volume().fill()
     const { h } = volume
@@ -224,6 +279,24 @@ const cases: Cases = {
       restore(volume.tables, before)
     }
   },
+}
+/** As the core does it before it traps, in any Worker. */
+function noteBroken({ h }: Volume): void {
+  h.world.words[G.Broken] = SOME_PLACE
+}
+/** What a crash leaves, whatever of the last writes has got to the disk. */
+const onDisk = ({ file }: Volume): string[] =>
+  [true, false].flatMap((isKept) =>
+    foundIn(file.crashed(() => isKept)).map((line) => `${isKept}: ${line}`),
+  )
+function isCutOff({ disk }: Volume): boolean {
+  try {
+    disk.commit()
+    return false
+  } catch (error) {
+    if (!(error instanceof Condemned)) throw error
+    return true
+  }
 }
 class Lost extends Error {}
 /** Takes this part and the one after it, and is lost after so many steps. Answers how many there were. */

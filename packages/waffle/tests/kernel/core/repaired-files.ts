@@ -1,9 +1,40 @@
 /** The cases of `repaired.ts` about files: how much room they take, and what a caller may ask about them. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Open } from "../../../kernel/abi/wire.ts"
-import { Errno } from "../core.ts"
-import { type Cases, ColdFile } from "./findings.ts"
-import { access, blocksOf, close, fillAt, fstat, open, resize, stat } from "./programs.ts"
+import { Clock, ENXIO, FdFlag, Open } from "../../../kernel/abi/wire.ts"
+import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
+import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
+import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
+import { expectProgramClosed, openedProgram } from "../program-files.ts"
+import { programsFor, Starting } from "../../../kernel/worker/starting.ts"
+import {
+  type OpenPrograms,
+  ProgramFile,
+  StoredContents,
+} from "../../../kernel/worker/program-file.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
+import { BUFFER, Program } from "./program.ts"
+import { FIFO, makeFifo } from "./added.ts"
+import { eventsOf } from "./eventful.ts"
+import { EventProgram } from "./eventful-program.ts"
+import { ColdFile } from "./cold-file.ts"
+import { type Cases, isInRust } from "./findings.ts"
+import {
+  access,
+  blocksOf,
+  close,
+  fillAt,
+  fstat,
+  moved,
+  open,
+  openAs,
+  Rights,
+  setTimesOpen,
+  unlink,
+  resize,
+  seek,
+  stat,
+} from "./programs.ts"
 
 const [PAGE, MEGABYTE] = [4096, 1024 * 1024]
 /** `stat` counts 512 bytes. */
@@ -14,7 +45,122 @@ const HOLES = "/open/holes"
 /** For `stat` of a link, and not of what it leads to. */
 const ITSELF = 0
 
+/** The close commits but control never returns to Starting. */
+function interruptedClose(files: OpenPrograms, interruption: Error): OpenPrograms {
+  let first = true
+  return {
+    now: files.now.bind(files),
+    read: files.read.bind(files),
+    keep: files.keep.bind(files),
+    close(slot, handle, by) {
+      files.close(slot, handle, by)
+      if (!first) return
+      first = false
+      throw interruption
+    },
+  }
+}
+
 export const fileCases: Cases = {
+  "a named FIFO keeps the mode and times set through its open ends"(f) {
+    const h = new Hand(false)
+    makeFifo(h.world)
+    const reader = openAs(h, FIFO, Rights.READ, FdFlag.NONBLOCK)
+    const writer = openAs(h, FIFO, Rights.WRITE)
+    f.isTrue("both ends opened", reader >= 0 && writer >= 0)
+    const program = new Program(h)
+    f.equal("fchmod", program.fchmod(reader, 0o640), 0)
+    f.equal("futimens", setTimesOpen(h, writer), 0)
+    f.equal("stat by name", program.stat(FIFO), 0)
+    f.equal("mode", program.facts.mode, 0o640)
+    f.equal("atime", program.fileTimes.accessed, 1_234_567_890_123n)
+    f.equal("mtime", program.fileTimes.modified, 9_876_543_210_987n)
+    f.equal("unlink", unlink(h, FIFO), 0)
+    makeFifo(h.world)
+    f.equal("change the old file", program.fchmod(writer, 0o610), 0)
+    f.equal("other end", program.fstat(reader), 0)
+    f.equal("mode of the old file", program.facts.mode, 0o610)
+    f.equal("stat the replacement", program.stat(FIFO), 0)
+    f.isTrue("the new file kept its own mode", program.facts.mode !== 0o610)
+    isInRust(f, h, "fd_filestat_set_mode", "fd_filestat_set_times")
+    f.isWhole(h)
+  },
+  "empty reads and positions on event and process descriptors"(f) {
+    const h = new Hand(false)
+    eventsOf(h.world)
+    const program = new EventProgram(h)
+    const epoll = program.epoll()!
+    const event = program.eventfd(1)!
+    const timer = program.timerfd(Clock.MONOTONIC)!
+    const process = program.pidfd(h.task.pid)!
+    for (const fd of [epoll, event, timer, process]) {
+      program.list([BUFFER, 0])
+      f.equal(`read no bytes from ${fd}`, program.read(fd), Errno.INVAL)
+      program.list()
+      f.equal(`readv with no buffers from ${fd}`, program.read(fd), 0)
+    }
+    const device = open(h, "/dev/null")
+    const invalidOrigin = 99
+    for (const fd of [epoll, event, timer, device]) {
+      f.equal(`seek on ${fd}`, seek(h, fd, 55), 0)
+      f.equal(`position of ${fd}`, moved(h), 0)
+      f.equal(`invalid seek origin on ${fd}`, seek(h, fd, 55, invalidOrigin), Errno.INVAL)
+    }
+    program.list([BUFFER, 8])
+    f.equal("pread on a pidfd", program.readAt(process, 0), Errno.INVAL)
+    f.equal("the event is still there", program.read(event), 0)
+    f.isWhole(h)
+  },
+  "retrying a program close leaves the next Worker's file open"(f) {
+    const h = new Hand(false)
+    const { task, world, other } = h
+    const executable = "/bin/tool"
+    const by = new Unfinished(task.slot)
+    const start = new Starting(
+      { executable, argv: NO_STRINGS, environ: NO_STRINGS },
+      [executable],
+      by,
+    )
+    const files = programsFor(world.calls)
+    const interruption = new Error("interrupted after close")
+    const opened = openedProgram(world.calls, files.open(task, executable, by))
+    const contents = new StoredContents(
+      interruptedClose(files, interruption),
+      task.slot,
+      opened,
+      by,
+    )
+    const budget = new MemoryBudget(world.kernel, () => {})
+    start.opens(new ProgramFile(contents, NO_ADAPTER, budget))
+    try {
+      start.close()
+      throw new Error("the program close was not interrupted")
+    } catch (error) {
+      if (error !== interruption) throw error
+    }
+    f.isTrue("the interrupted start still has the file", start.file !== undefined)
+    const next = programsFor(other.calls)
+    const theirs = other.tasks[1]!
+    const again = new Unfinished(theirs.slot)
+    const reused = openedProgram(other.calls, next.open(theirs, executable, again))
+    f.equal("the same handle", reused.handle, opened.handle)
+    start.close()
+    const now = next.now(theirs.slot, reused.handle)
+    f.equal("the other Worker's file", typeof now === "number" ? now : now.key, reused.key)
+    if (typeof now !== "number") next.close(theirs.slot, reused.handle, again)
+    expectProgramClosed(other.calls, reused.handle)
+    f.isWhole(h)
+  },
+  "an unsupported device has no driver to open"(f) {
+    // TypeScript treats an unknown device as a source of zeros.
+    const h = new Hand(false)
+    const program = new Program(h)
+    const path = "/open/unknown"
+    f.equal("device", h.world.files.device(path, 1 << 20), 0)
+    f.equal("open", program.open(path), ENXIO)
+    f.equal("only its name", program.open(path, 0, 0, Open.PATH), 0)
+    f.isWhole(h)
+  },
   "a hole takes no room"(f) {
     const h = new Hand(false)
     const fd = open(h, HOLES, Open.CREAT)

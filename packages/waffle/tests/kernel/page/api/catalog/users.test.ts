@@ -1,7 +1,7 @@
 /** Who still runs a program, when that changes between two looks at the tables. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { type UserTables, Users } from "../../../../../kernel/page/api/catalog/users.ts"
-import { P, ProcState } from "../../../core.ts"
+import { P, ProcState } from "../../../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { afterNextLook, changeNames, endWorlds, settle, World } from "./world.ts"
 
@@ -22,7 +22,7 @@ function tablesOf(looks: readonly boolean[]) {
         field === P.State && looks[seen.looks++] ? ProcState.Running : ProcState.Free,
       commands: { of: () => ({ path: PATH, args: PATH, name: PATH, started: 0 }) },
     },
-    files: { actFor: never, identityOf: never, pathNow: never, patient: never, stat: never },
+    files: { actFor: never, inRust: undefined, pathNow: never, patient: never, stat: never },
   }
   return { tables, seen }
 }

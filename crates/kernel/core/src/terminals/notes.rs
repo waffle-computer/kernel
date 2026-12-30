@@ -1,5 +1,5 @@
 //! What follows from a change of a terminal, and the notes that the page leaves.
-use super::line::{has_input, is_through};
+use super::line::{has_input, is_through, waiting};
 use super::screen::{is_stopped, room, shown_end, visible};
 use super::sessions::{Size, hang_up, resize};
 use crate::calls::begin;
@@ -59,22 +59,18 @@ pub fn show_page(locked: Locked, terminal: TerminalId) {
         locked.wake_screen();
     }
 }
-/// The same, also when the page should know it already.
-#[inline(always)]
-fn show_page_again(locked: Locked, terminal: TerminalId) {
-    if terminal.row().master().is(Master::Page) {
+/// A Worker can stop after unlocking but before waking the page about output or room
+/// for keys. The page can also leave work without taking the lock.
+pub fn recover_page(locked: Locked) {
+    for terminal in TerminalId::first(TerminalId::MOST) {
+        let row = terminal.row();
+        if !row.is_used().get() || !row.master().is(Master::Page) {
+            continue;
+        }
         terminal.show(locked);
         locked.wake_screen();
-    }
-}
-
-/// Whoever was looking after a terminal is gone, and nobody knows which one that was. The page looks too: it may not have heard of
-/// output, or of room for more keys.
-pub fn note_all(locked: Locked) {
-    for terminal in TerminalId::first(TerminalId::MOST) {
-        if terminal.row().is_used().get() {
+        if waiting(row) != 0 || row.asked_size().load() != 0 || row.asked_end().load() {
             terminal.note(locked);
-            show_page_again(locked, terminal);
         }
     }
 }
@@ -84,15 +80,19 @@ pub fn note_all(locked: Locked) {
 pub extern "C" fn look_after(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let noted = noted(locked);
-        for terminal in TerminalId::first(TerminalId::MOST) {
-            if noted.has(terminal) && terminal.row().is_used().get() {
-                serve(locked, terminal);
-            }
-        }
+        serve_all(locked);
         Ok::<_, Refusal>(())
     })
     .into()
+}
+/// One batch only. Notes left while serving this batch go to whoever drops the lock.
+pub(super) fn serve_all(locked: Locked) {
+    let noted = noted(locked);
+    for terminal in TerminalId::first(TerminalId::MOST) {
+        if noted.has(terminal) && terminal.row().is_used().get() {
+            serve(locked, terminal);
+        }
+    }
 }
 #[inline(always)]
 fn serve(locked: Locked, terminal: TerminalId) {

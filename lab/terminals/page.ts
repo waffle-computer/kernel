@@ -1,10 +1,11 @@
 /** The page of the prototype, with terminals. */
 import { addedTo, watchesFor } from "../../packages/waffle/kernel/core-install.ts"
 import { current, ops, type System } from "../combined/page.ts"
-import type { ExitStatus } from "../combined/driver.ts"
-import { newStat, ROOT_INO, type StoreStat as Stat, Time } from "../../packages/waffle/kernel/core.ts"
-import { W, WORKER_BASE } from "../../packages/waffle/tests/kernel/core.ts"
-import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
+import type { ExitStatus, Result } from "../combined/driver.ts"
+import { newStat, ROOT_INO } from "../../packages/waffle/kernel/tables/files.ts"
+import { W, WORKER_BASE } from "../../packages/waffle/kernel/tables/layout.ts"
+import { ownFacts } from "../../packages/waffle/tests/kernel/core/page-facts.ts"
+import { fileChecks } from "./file-checks.ts"
 import { type Place, runCases, type Verdict } from "./cases.ts"
 import { AsRoot } from "../../packages/waffle/kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../packages/waffle/kernel/page/own/name-files.ts"
@@ -16,6 +17,7 @@ import type { SessionPlan } from "./session.ts"
 import { PageWatches, WatchBatchKind } from "./page-watch.ts"
 import { commands, frames, hold, type KeyPlan, keys, release } from "./measures.ts"
 import { PROMPT, Talk } from "./talk.ts"
+import { auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 const screensOf = new WeakMap<System, Screens>()
 /** Settled when the files about names are there. */
@@ -37,18 +39,14 @@ export function screens(): Screens {
   screensOf.set(system, known)
   return known
 }
-async function told(files: System["files"], ask: (into: Stat) => number): Promise<string> {
+async function told(files: System["files"], path: string, follow: boolean): Promise<string> {
   const into = newStat()
   const errno = await files.patient(() => {
+    if (files.inRust) return files.inRust.sure(files.inRust.stat(path, follow, into))
     files.actFor(0, 0)
-    return ask(into)
+    return files.stat(ROOT_INO, path, follow, into)
   })
-  const { ino, volume, type, mode, uid, gid, nlink, size, times } = into
-  // The last time is the store's own version of the contents. No program learns that, so Rust doesn't tell it.
-  const known = times.subarray(0, Time.CONTENTS)
-  return errno < 0
-    ? `errno ${-errno}`
-    : [ino, volume, type, mode, uid, gid, nlink, size, ...known].join(" ")
+  return errno < 0 ? `errno ${-errno}` : ownFacts(into)
 }
 export const place: Place = {
   async open(argv, env = ENV, gateway = 0) {
@@ -69,19 +67,23 @@ export const place: Place = {
   },
   async sh(script) {
     await named.get(screens())
-    return (await current().call<{ out: string }>("sh", [script])).out
+    const { out, err, status } = await current().call<Result>("sh", [script])
+    if (status !== 0) throw new Error(`${script} exited with ${status}: ${err}`)
+    return out
   },
   watch: (path, options) => (screens(), pageWatches!).watch(path, options),
   outside: () => Outside.start(current().kernel),
+  async prepareLookups() {
+    await place.sh("mkdir -p /tmp/asked/busy && echo data >/tmp/asked/file")
+    const system = current()
+    await system.call("makeLinks", [])
+    return fileChecks(system.files, system.files.inRust !== undefined)
+  },
   async facts(path, follow) {
     const system = current()
-    const { files } = system
-    const typescript = await told(files, (into) => files.stat(ROOT_INO, path, follow, into))
-    if (!pageCore.core) return { typescript }
-    return {
-      typescript,
-      rust: await told(files, (into) => system.files.inRust!.stat(path, follow, into)!),
-    }
+    const page = await told(system.files, path, follow)
+    const expected = await system.call<string>("programFacts", [path, follow])
+    return { page, expected }
   },
 }
 const idle: Talk[] = []
@@ -176,5 +178,5 @@ Object.assign(ops, {
     return (await untilOver(program)).replace("open\r\n", "").replace("outside: right\r\n", "")
   },
   audits: async (): Promise<string[]> =>
-    (await current().audit()).concat(await current().call<string[]>("terminalAudit", [])),
+    (await auditSystem(current())).concat(await current().call<string[]>("terminalAudit", [])),
 })

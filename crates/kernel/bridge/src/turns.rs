@@ -117,7 +117,22 @@ fn units(path_bytes: u32) -> i32 {
 const BYTES_PER_CALL_BITS: u32 = 14;
 #[inline(always)]
 pub fn spend(bytes: u32) {
-    set_budget(budget() - (bytes >> BYTES_PER_CALL_BITS) as i32);
+    spend_between(0, bytes);
+}
+/// Many small arrivals in one WAITALL still count as a long read. Charge only the
+/// boundaries crossed in this step, even if a boundary falls between two wakes.
+#[inline(always)]
+pub fn spend_between(before: u32, after: u32) {
+    let used = (after >> BYTES_PER_CALL_BITS) - (before >> BYTES_PER_CALL_BITS);
+    set_budget(budget() - used as i32);
+}
+/// A step has copied so many bytes in vain, and the call makes it once more. That counts as a call, however few they are: others can
+/// bring it about each time, and a program that has ended would never get to look at the clock.
+#[inline(never)]
+pub fn begins_anew(bytes: u32) {
+    spend(bytes);
+    set_budget(budget() - units(0));
+    turns(0);
 }
 #[cfg(feature = "lane")]
 pub use stack::is_apart;

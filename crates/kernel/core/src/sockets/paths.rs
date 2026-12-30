@@ -3,15 +3,19 @@ use super::names::{NAME, set_name, staged};
 use super::{AT_ONCE, socket_of};
 use crate::attributes::may_use;
 use crate::calls::{Caller, Given};
-use crate::create::make_named;
-use crate::files::find_node;
-use crate::stat::Head64;
+use crate::create::{Maker, NewFile, make_named};
+use crate::files::find_goal;
+use crate::making::Finding;
+use crate::names::new_name_by;
+use crate::outside::not_there;
+use crate::path::{Ending, Who};
+use crate::stat::{Head64, Question};
 use abi::Refusal;
 use abi::layout::{Domain, Errno, FileType, may, store};
 use ground::bytes::Bytes;
-use ground::edit::edit;
+use ground::edit::{Edit, edit};
 use ground::host;
-use ground::ids::{Node, SocketId};
+use ground::ids::{InodeId, Node, SocketId};
 use ground::lock::{Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::Side;
@@ -21,8 +25,13 @@ use ground::word::Named;
 /// The name in the address goes where no walk writes, because the path lies over the address.
 #[inline(always)]
 fn put_aside(me: Caller, bytes: u32) -> &'static Bytes {
-    let name = me.area().aside().part(0, bytes - NAME);
-    name.take(staged(me.worker, NAME, bytes - NAME));
+    put_aside_from(me, NAME, bytes - NAME)
+}
+/// The same for a name that begins at `from` on the stage.
+#[inline(always)]
+fn put_aside_from(me: Caller, from: u32, bytes: u32) -> &'static Bytes {
+    let name = me.area().aside().part(0, bytes);
+    name.take(staged(me.worker, from, bytes));
     name
 }
 /// Puts the path where a walk reads it. It ends before the first zero. A relative one starts at `start`.
@@ -55,23 +64,16 @@ pub fn at_path(
     start: i32,
     bytes: u32,
 ) -> Packed<Result<SocketId, Refusal>> {
-    Packed::new(find_file(quiet, Caller::of(caller), start, bytes))
+    let found = find_file(quiet, Caller::of(caller), start, bytes);
+    Packed::new(found.map_err(not_there))
 }
 #[inline(always)]
 fn find_file(quiet: Quiet, me: Caller, start: i32, bytes: u32) -> Result<SocketId, Refusal> {
     let question = path_of(me, start, put_aside(me, bytes)).by(quiet, me)?;
-    let node = find_node(quiet, question)?;
-    may_use(
-        quiet,
-        me.number(),
-        question.who,
-        node,
-        question.follow,
-        may::WRITE,
-    )
-    .unpack()?;
+    let goal = find_goal(quiet, question)?;
+    may_use(quiet, me.number(), question.who, goal, may::WRITE).unpack()?;
     // Nobody listens at a file of `/proc`, and not at a socket that is open there either.
-    let Node::Stored(file) = node else {
+    let Ending::File(Node::Stored(file)) = goal.ending() else {
         return Err(Errno::ECONNREFUSED.into());
     };
     let file = file.row();
@@ -94,37 +96,91 @@ pub fn bind_to_path(
     start: i32,
     bytes: u32,
 ) -> Result<(), Refusal> {
-    const EVERYTHING: u32 = 0o777;
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
-        let (_, socket) = socket_of(me, fd, AT_ONCE)?;
-        let row = socket.row();
-        if !row.domain().is(Domain::Unix) {
-            return Err(Errno::EAFNOSUPPORT.into());
-        }
+        let socket = local_at(me, fd)?;
         let name = put_aside(me, bytes);
         let question = path_of(me, start, name).by(edit.quiet(), me)?;
-        let mode = EVERYTHING & !me.process.umask().get();
-        let file = make_named(
+        let made = make_named(
             edit,
             me.number(),
             question.who,
             question.start,
             question.bytes,
             FileType::Socket,
-            mode,
+            socket.row().mode().get().bits()
+                & store::PERMISSIONS as u32
+                & !me.process.umask().get(),
             socket.word() as u32,
             ms,
-        )
-        .unpack()
-        .map_err(is_taken)?;
-        if !row.name_length().is(0) {
-            return Err(Errno::EINVAL.into());
-        }
-        edit.set(row.inode(), number_of(file.row()));
-        set_name(*edit, row, name);
-        Ok(())
+        );
+        give_name(edit, socket, name, made.unpack()).map(|_| ())
     })
+    .map_err(not_there)
+}
+/// The same for a service of the page: the name on the stage is one in the directory that the page says beside the call. The file is
+/// `owner`'s, who must be allowed to make it. Answers its number. The page brings the names that programs still miss, so it doesn't ask
+/// for this one.
+#[inline(always)]
+pub fn bind_for(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    bytes: u32,
+    owner: Who,
+) -> Result<i32, Refusal> {
+    // Who may write to the file may connect.
+    const ITS_OWNER: u32 = 0o600;
+    /// No descriptor.
+    const AS_THE_PAGE_SAYS: i32 = -1;
+    let ms = host::now(outside);
+    edit(outside, me.worker, |edit| {
+        let socket = local_at(me, fd)?;
+        let name = put_aside_from(me, 0, bytes);
+        let question = path_of(me, AS_THE_PAGE_SAYS, name).by(edit.quiet(), me)?;
+        let question = Question {
+            who: owner,
+            ..question
+        };
+        let maker = Maker {
+            kind: FileType::Socket,
+            who: owner,
+            permissions: ITS_OWNER,
+            aux: socket.word(),
+            ms,
+        };
+        let made = new_name_by(Finding::Any, edit, question, false)
+            .and_then(|(parent, name)| NewFile::plan(edit, owner, parent, name, 0))
+            .map(|new| new.make(edit, maker).id());
+        give_name(edit, socket, name, made)
+    })
+}
+#[inline(always)]
+fn local_at(me: Caller, fd: i32) -> Result<SocketId, Refusal> {
+    let (_, socket) = socket_of(me, fd, AT_ONCE)?;
+    if socket.row().domain().is(Domain::Unix) {
+        Ok(socket)
+    } else {
+        Err(Errno::EAFNOSUPPORT.into())
+    }
+}
+/// Gives a socket the name of the file that was just made for it. Answers the number that both have then.
+#[inline(always)]
+fn give_name(
+    edit: Edit,
+    socket: SocketId,
+    name: &Bytes,
+    made: Result<InodeId, Refusal>,
+) -> Result<i32, Refusal> {
+    let row = socket.row();
+    let file = made.map_err(is_taken)?;
+    if !row.name_length().is(0) {
+        return Err(Errno::EINVAL.into());
+    }
+    let number = number_of(file.row());
+    edit.set(row.inode(), number);
+    set_name(*edit, row, name);
+    Ok(number)
 }
 #[inline(always)]
 fn is_taken(refusal: Refusal) -> Refusal {

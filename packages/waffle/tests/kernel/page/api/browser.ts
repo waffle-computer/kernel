@@ -20,16 +20,20 @@ import { imagesCases } from "./images/cases.ts"
 import { describeLastDisk, watchDisks } from "./last-disk.ts"
 import { terminalCases } from "./terminals/cases.ts"
 import { pageTests } from "./terminals/page-tests.ts"
+import { brokenCases } from "./life/broken-cases.ts"
 import { lifeCases } from "./life/cases.ts"
+import { diskCases } from "./life/linked-disk.ts"
 import { endCases } from "./life/end-cases.ts"
 import { leftCases } from "./life/left-cases.ts"
 import { lostCases } from "./life/lost-cases.ts"
 import { nameCases } from "./life/names-cases.ts"
 import { noteCases } from "./life/note-cases.ts"
+import { waitingCases } from "./life/waiting-cases.ts"
 import { mountCases } from "./mounts/cases.ts"
 import { networkCases } from "./network/cases.ts"
 import { outsideCases } from "../../../page/network/cases.ts"
 import { observeCases } from "./observe/cases.ts"
+import { refusedCases } from "./observe/refused-cases.ts"
 import { pageFilesCases } from "./page-files/cases.ts"
 import { signalCases } from "./page-files/signal-cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
@@ -41,6 +45,8 @@ import { programCases } from "../../../page/programs/cases.ts"
 import "./tabs/in-page.ts"
 // For the suite `page-life`.
 import "../../../page/page-life/cleared-end.ts"
+import "../../../page/page-life/disk.ts"
+import "../../../page/page-life/kept.ts"
 import "../../../page/page-life/stopped.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = {
@@ -54,11 +60,20 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   images: imagesCases,
   terminals: terminalCases.concat(pageTests),
   "start and end": startCases,
-  life: lifeCases.concat(endCases, leftCases, lostCases, nameCases, noteCases),
+  life: lifeCases.concat(
+    brokenCases,
+    diskCases,
+    endCases,
+    leftCases,
+    lostCases,
+    nameCases,
+    noteCases,
+    waitingCases,
+  ),
   mounts: mountCases,
   network: networkCases,
   outside: outsideCases,
-  observe: observeCases,
+  observe: observeCases.concat(refusedCases),
   "page files": pageFilesCases.concat(signalCases),
   programs: programCases,
   rooted: rootedCases,
@@ -96,9 +111,14 @@ async function locksNow() {
 }
 
 const pageCases = {
-  /** `fails` is the reason why the kernel fails it. */
   list: () =>
-    Array.from(all, ([name, { fails, isLarge = false }]) => ({ name, known: fails, isLarge })),
+    Array.from(all, ([name, { fails, failsInTypeScript, isLarge = false, limitMs }]) => ({
+      name,
+      fails,
+      failsInTypeScript,
+      isLarge,
+      limitMs,
+    })),
   /** Answers what is wrong, or nothing. The volumes that the case has made are gone then. */
   async run(name: string): Promise<string | undefined> {
     const { right, got } = all.get(name)!

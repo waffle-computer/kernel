@@ -1,12 +1,14 @@
 //! What the page does with its sockets and no program can. Connections to other computers go through a gateway, which is a socket
-//! of the page that listens. And a service of the page has a name in the file tree, whose file the page has made by itself.
+//! of the page that listens. And a service of the page has a name in the file tree.
 use super::connections::begin_listening;
 use super::datagrams::sender_of_first;
-use super::names::{set_name, staged};
-use super::{fail, wake_all, with_socket};
+use super::paths::bind_for;
+use super::{connected, fail, with_socket};
+use crate::calls::begin;
 use crate::groups::processes;
+use crate::path::Who;
 use crate::pipes::is_broken;
-use abi::layout::{Domain, Errno, SocketState, SocketType, socket_facts};
+use abi::layout::{Errno, SocketType, socket_facts};
 use abi::{Answer, Numbered, Small};
 use ground::ids::SocketId;
 use ground::lock::Locked;
@@ -54,24 +56,20 @@ fn settle_for(me: Locked, own: &Socket, program: &Socket, errno: i32) {
         let error = Errno::from_number(errno).unwrap_or(Errno::ECONNABORTED);
         return fail(me, program, error);
     }
-    me.set(program.state(), SocketState::Connected);
-    me.set(program.marks(), program.marks().get().and(Marks::FRESH));
-    wake_all(me, program);
+    connected(me, program);
 }
-/// The socket gets the name of a file that the page has made for it. The name is on the stage, and `inode` is the number that
-/// `at_path` finds the socket by.
+/// Makes a file with the name on the stage, in the directory that the page says beside the call, and gives the socket that name. The
+/// file belongs to this user, who must be allowed to make it. On the stage is its number then.
 #[unsafe(no_mangle)]
-pub extern "C" fn bind_to_file(caller: u32, fd: i32, inode: i32, bytes: u32) -> Answer {
-    with_socket(caller, fd, |me, _, socket| {
-        let row = socket.row();
-        if !row.domain().is(Domain::Unix) || !row.name_length().is(0) {
-            return Err(Errno::EINVAL.into());
-        }
-        me.set(row.inode(), inode);
-        set_name(me, row, staged(me.worker(), 0, bytes));
-        Ok(())
-    })
-    .into()
+pub extern "C" fn bind_to_file(caller: u32, fd: i32, bytes: u32, uid: i32, gid: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let owner = Who {
+        uid: Uid(uid),
+        gid: Gid(gid),
+    };
+    let made = bind_for(&mut outside, me, fd, bytes, owner);
+    made.map(|number| me.area().stage().put_word(0, number as u32))
+        .into()
 }
 /// Puts onto the stage what the page wants to know of one of its sockets, as `layout::socket_facts` says. For a connection the
 /// process there is the one at the other end, and for datagrams the one that has sent the first that waits.

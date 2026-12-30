@@ -9,9 +9,10 @@ import {
   type ProgramPackage,
 } from "../../../../../kernel/page/types/programs.ts"
 import {
-  endWorlds,
   bytesOf,
+  endWorlds,
   failureOf,
+  hearFiles,
   one,
   receiptFor,
   settle,
@@ -25,7 +26,8 @@ import {
   World,
 } from "./world.ts"
 import type { Behaviour } from "../fake-worker.ts"
-import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../../../core.ts"
+import { MAX_PROGRAMS, NONE } from "../../../../../kernel/tables/layout.ts"
+import { SOURCE_WORDS } from "../../../../../kernel/tables/files.ts"
 import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
 import { isSameSource, sourceOf } from "../../../../../kernel/late/source.ts"
 import { withSection } from "../../../../../kernel/worker/pack.ts"
@@ -75,6 +77,17 @@ test("a file in the way takes back all programs of the call", async () => {
   expect(programs.status()).toEqual([])
   expect(await world.mode("/bin/first")).toBeUndefined()
   expect(tool.disposals).toBe(1)
+})
+test("a computed file conflicts with a program and rolls back the other files", async () => {
+  const world = new World()
+  const { programs, filesystem } = world.runtime
+  const path = "/proc/uptime"
+  await world.runtime.mounts.mount({ at: "/proc", type: "procfs", createMountPoint: true })
+  const install = programs.onDemand(one("first"), one("uptime", { path }))
+  expect(await failureOf(install)).toBeInstanceOf(ProgramConflictError)
+  expect(programs.status()).toEqual([])
+  expect(await world.mode("/bin/first")).toBeUndefined()
+  expect((await filesystem.readText(path))?.length).toBeGreaterThan(0)
 })
 test("a handle tells what is wanted and what is", async () => {
   const tool = new Tool()
@@ -629,17 +642,15 @@ test("a program with a receipt is refused when the kernel can know no more", asy
   expect(await world.exit("/bin/late")).toMatchObject({ error: "EIO" })
 })
 test("the page vouches for a program with a receipt before its file has the bytes, and for no other one", async () => {
-  const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })
   const [good, plain, wrong] = [wasmOf(100), wasmOf(200), wasmOf(300)] as const
-  const { files, image } = world
   const real = await sourceOf(good)
+  const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })
+  const { files, image } = world
   const seen: Promise<number>[] = []
-  const { imageFile } = files
-  files.imageFile = (path, source, size) => {
+  hearFiles(files, (source) => {
     // Before, it awaits bytes that nobody knows, of the size that the receipt names.
     if (isSameSource(source, real)) seen.push(image.vouched.numberOf(good))
-    return imageFile.call(files, path, source, size)
-  }
+  })
   await installPrograms(world.runtime, [
     one("good", { source: async () => good, prepared: await receiptFor(good) }),
     one("plain", { source: async () => plain }),

@@ -1,7 +1,9 @@
 /** The next program begins with the signal mask of the thread that called exec, whatever the other threads and their Workers do meanwhile. */
+import { condemn } from "./children.ts"
 import { afterAll, expect, test } from "bun:test"
-import { Condemned, MaskChange, Signal } from "../core.ts"
-import { chooseForFile, testSteps } from "../scene.ts"
+import { Condemned, MaskChange } from "../../../kernel/tables/process.ts"
+import { Signal } from "../../../kernel/tables/layout.ts"
+import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../scene.ts"
 import {
   FIRST,
   LAST,
@@ -74,7 +76,8 @@ for (const [name, change] of Object.entries(CHANGES))
       maskAfter(order, change, true),
       maskAfter(order, change, false),
     ])
-    expect(seen).toEqual(seen.map(() => runs(bits(USR2), bits(USR2))))
+    expect(seen).toHaveLength(12)
+    for (const result of seen) expect(result).toBe(runs(bits(USR2), bits(USR2)))
   })
 
 /** The first thread changes its mask, and `happens` comes at the given step of that. False when there are fewer. */
@@ -121,7 +124,7 @@ for (const how of [MaskChange.Block, MaskChange.Unblock]) {
           exec(second)
           leave(second)
           leave(third)
-          page.condemn(FIRST)
+          condemn(page, FIRST)
         }
         isInside = false
         const stopInside = (): void => {
@@ -174,6 +177,7 @@ for (const { signal, expected } of [
           expect(step).toBeGreaterThan(5)
         }
     },
+    ALL_STEPS_HANG_MS,
   )
 
 testSteps(

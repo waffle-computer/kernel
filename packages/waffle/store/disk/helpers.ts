@@ -1,13 +1,7 @@
 /** What the disk Worker does in the tables that programs use too, in four parts that need each other. */
-import {
-  Changes,
-  type Layout,
-  MemoryPages,
-  MemoryPlaces,
-  NameCache,
-  PageCache,
-  type SharedLock,
-} from "../../kernel/core.ts"
+import { Changes, MemoryPages, NameCache, PageCache, type SharedLock } from "../../kernel/core.ts"
+import type { Layout } from "../../kernel/tables/store.ts"
+import { MemoryPlaces } from "../cache/memory-places.ts"
 import type { DiskFile } from "./disk-file.ts"
 import type { Index } from "./index.ts"
 
@@ -33,7 +27,7 @@ export interface Helpers {
   /** Pages that are saved can leave memory, and come back when a program needs them. */
   readonly cache: Readonly<Pick<PageCache, "makeRoom" | "hasRoom" | "load" | "evicted" | "loaded">>
   /** The pages of volumes in memory that are not in the cache. */
-  readonly memory: MemoryPages
+  readonly memory: Readonly<Pick<MemoryPages, "step" | "places">>
 }
 export type MakeHelpers = (given: Given) => Helpers
 

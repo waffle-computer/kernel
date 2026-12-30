@@ -2,13 +2,15 @@
  * What `stopped.ts` tries with the last use of a file that goes with it: nothing names it any more, or its names have left memory. The
  * call that closes it only puts it on a list, and what the file has is freed after that, in steps.
  */
+import { orphansOf } from "../audit/handles.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { Errno, G, Head, Job, NONE, P, Signal, THREAD_OVER } from "../core.ts"
+import { Errno, G, Job, NONE, P, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { forgetName, GONE, newWorker, opensProgram, OTHER, runsFile } from "../world.ts"
 import { Flock } from "./added.ts"
 import type { Case } from "./findings.ts"
@@ -84,7 +86,7 @@ export const LAST_CLOSES: Readonly<Record<string, Stop>> = {
   },
   "begin a program that a deleted file is closed for": {
     prepare: (h) => hasDeleted(h, FILE, Open.CLOEXEC),
-    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    call: (h) => h.world.programs.prepareExec(h.task.slot),
     several: true,
   },
   "chdir out of a directory that is gone": {
@@ -272,11 +274,11 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { kernel, files, at, tasks } = h.world
     hasLost(h)
-    opensProgram(newWorker(kernel.memory, at, GONE, tasks), "/bin/tool")
+    opensProgram(newWorker(kernel.memory, at, GONE, tasks), "/bin/tool", h.task)
     h.unlink("/bin/tool")
     await kernel.recover(GONE)
     f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)
-    f.equal("files of the lost Worker", files.orphansOf(GONE).length, 0)
+    f.equal("files of the lost Worker", orphansOf(files, GONE).length, 0)
     f.isWhole(h)
   },
   "a thread waits at a deleted FIFO that another one closes, and the end of its read frees it"(f) {

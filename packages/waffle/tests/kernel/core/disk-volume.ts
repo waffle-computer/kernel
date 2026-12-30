@@ -1,12 +1,16 @@
 /** A volume whose disk Worker is in the same thread, with more in it than one part of that Worker's stage can take. */
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { DiskCore, inRust, type Listed } from "../../../kernel/core/disk.ts"
+import { DiskCore, inRust, type Listed } from "../../../kernel/core/disk/disk.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { DISK_OWNER, Head, Kernel, type KernelLayout, LockTaken } from "../core.ts"
+import { DIRECT_PAGES, Head, InodeField, PAGE_WORDS } from "../../../kernel/tables/store.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { Kernel } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { StillWaits } from "../still-waits.ts"
 import { type Tables, tablesOf } from "../compared-tables.ts"
 import { LONG, newProgramMemory, newWorkerWith, OTHER, worldOn } from "../world.ts"
@@ -34,6 +38,8 @@ export class Interrupted extends DiskCore {
   /** Whether the lock is still this Worker's when a part is done. */
   readonly kept: boolean[] = []
   between: ((parts: number) => void) | undefined
+  /** After the last part of a save. */
+  after: (() => void) | undefined
   /** The pages that the last save had to write. */
   written: readonly number[] = []
   constructor(private readonly own: RustCore) {
@@ -44,7 +50,8 @@ export class Interrupted extends DiskCore {
     this.parts++
     const isKept = this.own.around.mutex.holder === this.own.worker + 1
     this.kept.push(isKept)
-    if (!part.isLast && !isKept) this.between?.(this.parts)
+    if (part.isLast) this.after?.()
+    else if (!isKept) this.between?.(this.parts)
     return part
   }
   override frozen(): ReturnType<DiskCore["frozen"]> {
@@ -178,6 +185,19 @@ export class Volume {
       rename(h, to, from)
     }
   }
+}
+
+/** The pages of a file that are in memory, in their order in the file. Those of its map are not among them. */
+export function pagesOf({ h }: Volume, path: string): number[] {
+  const { store, at } = h.world
+  const row = at.inode + h.world.rowOf(path) * InodeField.WORDS
+  const direct = store.subarray(row + InodeField.DIRECT, row + InodeField.DIRECT + DIRECT_PAGES)
+  const map = store[row + InodeField.INDIRECT]!
+  const names = at.page + map * PAGE_WORDS
+  const mapped = map > 0 ? store.subarray(names, names + PAGE_WORDS) : []
+  return Array.from(direct)
+    .concat(Array.from(mapped))
+    .filter((page) => page > 0)
 }
 
 /** The build that a page gets tells no steps, and only one build tells its loads too. */

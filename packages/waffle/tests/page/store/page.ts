@@ -9,25 +9,36 @@ import type { OwnerLossReason } from "../../../vfs/runtime-error.ts"
 import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { type Files, FileState, Head } from "../../kernel/core.ts"
+import type { Files } from "../../kernel/core.ts"
+import { FileState, Head } from "../../../kernel/tables/store.ts"
+import { type HeldSign, holdSign } from "./late-sign.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /** The runtime's files are at the root of this site. */
 const FILES = "/"
 const DISK_WORKER = new URL("/disk-worker.js", location.href).href
+const NEVER_CLOSES: ReadonlySet<Trouble> = new Set([Trouble.PAUSE_CLOSE, Trouble.LATE_SIGN])
 const PAUSES = new Set<Trouble>(PLACES)
+  .add(Trouble.PAUSE_OPENED)
+  .add(Trouble.PAUSE_OPENED_LATE)
   .add(Trouble.PAUSE_HELD)
   .add(Trouble.PAUSE_READ)
   .add(Trouble.PAUSE_SAVE)
   .add(Trouble.PAUSE_CLOSE)
+  .add(Trouble.SIGN_FOUND)
+  .add(Trouble.SIGN_AFTER_GO)
 let trouble: Trouble | undefined
 /** The names go into the tree on the disk soon after every commit, so that the next start has to read them there. */
 let areTreesWritten = false
 /** To the disk Worker that was started last, see `Gate`. */
 let gate: Gate | undefined
-let atGate = Promise.withResolvers<void>()
+let atGate = Promise.withResolvers<boolean | undefined>()
 /** This page's own connection to the site's sign, once it listens for a clear. */
 let sign: IDBDatabase | undefined
+/** This page's first look at it, when that is late. */
+let held: HeldSign | undefined
+/** When the last disk Worker was made. */
+let diskMadeAt = 0
 const signEnded = Promise.withResolvers<void>()
 const newCounter = (): Int32Array =>
   new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
@@ -39,13 +50,14 @@ class TestWorker extends Worker {
     const isDisk = String(address) === DISK_WORKER
     const own = trouble ? "/store-denied-worker.js" : "/store-disk-worker.js"
     super(isDisk ? own : address, { ...options, name: isDisk ? trouble : undefined })
+    if (isDisk) diskMadeAt = performance.now()
     if (isDisk && areTreesWritten) this.setup = { checkpointAt: 1 }
     if (!isDisk || !trouble) return
     const { port1, port2 } = new MessageChannel()
     const [room, reads] = [newCounter(), newCounter()]
     this.postMessage({ gate: port2, room, reads } satisfies Gate, [port2])
     gate = { gate: port1, room, reads }
-    port1.onmessage = () => atGate.resolve()
+    port1.onmessage = ({ data }: MessageEvent<boolean | undefined>) => atGate.resolve(data)
     // A start that hears of the clear tries again with another Worker, which stops nowhere.
     if (PAUSES.has(trouble)) trouble = undefined
   }
@@ -124,14 +136,20 @@ const start: StartMachine = async (...given) => {
 }
 const ops = {
   /** Without a volume, its files are in memory. */
-  start(volume?: string, wrong?: Trouble, hasTrees = false): Promise<Told | null> {
+  start(
+    volume?: string,
+    wrong?: Trouble,
+    hasTrees = false,
+    shutdownTimeoutMs?: number,
+  ): Promise<Told | null> {
     trouble = wrong
     areTreesWritten = hasTrees
     atGate = Promise.withResolvers()
     // Tabs share these volumes, and each waits until the one before it has ended.
     const saved = { storage: "opfs", onBusy: "wait" } as const
     // A runtime gives up a disk that doesn't answer once this is over, and says the same then as after a clear.
-    const patience = wrong === Trouble.PAUSE_CLOSE ? { shutdownTimeoutMs: NEVER_MS } : {}
+    if (wrong && NEVER_CLOSES.has(wrong)) shutdownTimeoutMs = NEVER_MS
+    const patience = shutdownTimeoutMs === undefined ? {} : { shutdownTimeoutMs }
     const filesystem = volume === undefined ? {} : { ...saved, ...patience, name: volume }
     const started = createRuntime({ files: FILES, filesystem }, start)
     runtime = started
@@ -140,11 +158,19 @@ const ops = {
     return told(() => started.filesystem.ready())
   },
   /** Until the disk Worker has stopped where `start` was told, or has saved the last words on a disk that was full. */
-  reached: (): Promise<void> => atGate.promise,
+  reached: (): Promise<boolean | undefined> => atGate.promise,
   async go(): Promise<void> {
     Atomics.store(gate!.room, 0, 1)
     gate!.gate.postMessage(undefined)
   },
+  /** The runtime that starts next gets no answer about the site's sign before `showSign`. */
+  async holdSign(prepare = false): Promise<void> {
+    if (prepare) (await openSign(indexedDB)).close()
+    held = holdSign()
+  },
+  showSign: async (): Promise<void> => held!.show(),
+  /** How long the page went on asking for the sign before it made its disk Worker. */
+  waitedForSign: async (): Promise<number> => diskMadeAt - held!.askedAt!,
   /** From now on `hearsClear` can tell. */
   async listen(): Promise<void> {
     sign = await openSign(indexedDB)
@@ -153,10 +179,15 @@ const ops = {
   /** Once the browser has ended this page's connection to the site's sign, as it does in a clear. */
   hearsClear: (): Promise<void> => signEnded.promise,
   async stop(): Promise<Told | null> {
+    if (trouble === Trouble.LATE_SIGN) gate!.gate.postMessage(undefined)
     return told(() => runtime!.dispose())
   },
   async write(path: string, text: string): Promise<void> {
     await runtime!.filesystem.writeFile(path, text)
+  },
+  /** Over once the browser has saved it. */
+  async save(path: string, text: string): Promise<void> {
+    await runtime!.filesystem.writeFileDurable(path, text)
   },
   /** The last thing that is written before the page is hidden, and gives its volume to others. */
   async writeAndHide(path: string, text: string): Promise<void> {
@@ -243,6 +274,23 @@ const ops = {
     const limit = end + READS_MOST_MS
     while (Atomics.load(reads, 0) < before + more && performance.now() < limit);
     return Atomics.load(reads, 0) - before
+  },
+  async eraseWithoutLocks(volume: string) {
+    const denied = new DOMException("no locks", "SecurityError")
+    const { request } = LockManager.prototype
+    let escaped = false
+    const notice = (event: PromiseRejectionEvent): void => {
+      if (event.reason === denied) escaped = true
+    }
+    addEventListener("unhandledrejection", notice)
+    LockManager.prototype.request = () => Promise.reject(denied)
+    try {
+      const error = await images.eraseCorrupt(volume, { files: FILES }).catch((why: unknown) => why)
+      return { received: error === denied, escaped }
+    } finally {
+      LockManager.prototype.request = request
+      removeEventListener("unhandledrejection", notice)
+    }
   },
   erase(volume: string, wrong?: Trouble): Promise<Told | null> {
     trouble = wrong

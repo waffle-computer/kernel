@@ -21,6 +21,7 @@ use crate::path::{
     size_of_link, walk_by,
 };
 use crate::proc;
+use crate::rooted::rooted;
 use crate::shares::{count_rows, may_have};
 use crate::stat::{Head64, Question};
 use crate::writes::{clear_pages, empty};
@@ -201,7 +202,11 @@ impl Order {
 
 /// How the page follows a path here. Where a name is missing it finds out which one, and in what directory.
 #[derive(Clone, Copy)]
-struct Finding;
+pub enum Finding {
+    Any,
+    /// A missing name can be created only when no path remains, including behind a link.
+    Last,
+}
 impl Rule for Finding {
     #[inline(always)]
     fn top(self, is_link: bool) -> Result<InodeId, Errno> {
@@ -229,18 +234,20 @@ impl Rule for Finding {
         }
     }
     #[inline(always)]
-    fn missing(self, area: &Area, directory: InodeId, name: Name) -> Refusal {
-        missing_here(area, directory, name)
+    fn missing(self, area: &Area, directory: InodeId, name: Name, last: bool) -> Refusal {
+        let why = missing_here(area, directory, name);
+        if matches!(self, Self::Last) && !last {
+            Missed::forget(area);
+        }
+        why
     }
 }
 /// The page looks from the root without borrowing a process identity. The path is already
 /// on the stage, where the first path of a walk begins.
 #[inline(always)]
 pub fn find_for_page(quiet: Quiet, me: Caller, bytes: u32, follow: bool) -> Result<Node, Refusal> {
-    let area = me.area();
-    Missed::forget(area);
-    count_links_anew(area);
-    find(quiet, area, me.thread.home().get(), bytes, follow).unpack()
+    let looks = me.thread.home().get();
+    find(quiet, me.area(), looks, bytes, follow, Finding::Any).unpack()
 }
 #[inline(never)]
 fn find(
@@ -249,10 +256,13 @@ fn find(
     looks: Slot,
     bytes: u32,
     follow: bool,
+    finding: Finding,
 ) -> Packed<Result<Node, Refusal>> {
+    Missed::forget(area);
+    count_links_anew(area);
     let start = Node::ROOT;
-    let goal = walk_by(Finding, quiet, area, looks, Who::ROOT, start, bytes, follow);
-    Packed::new(goal.map(Goal::node))
+    let goal = walk_by(finding, quiet, area, looks, Who::ROOT, start, bytes, follow);
+    Packed::new(goal.map(Goal::named))
 }
 /// The list is being made.
 #[derive(Clone, Copy)]
@@ -293,7 +303,7 @@ impl Work<'_> {
     /// The file with this name in a directory, if there is one.
     #[inline(always)]
     fn child(self, directory: InodeId, name: Name) -> Result<Option<InodeId>, Refusal> {
-        child_by(Finding, self.me.area(), directory, name)
+        child_by(Finding::Any, self.me.area(), directory, name)
     }
 
     // Directories
@@ -302,10 +312,16 @@ impl Work<'_> {
     fn make_directories(self, order: Order) -> Result<bool, Refusal> {
         /// So many in one hold of the lock.
         const MOST: u32 = 64;
+        if order.has(making_how::AS_SEEN) {
+            return self.settle_seen(order).map(|()| true);
+        }
         for _ in 0..MOST {
             self.lay_out(order.path);
             match self.walk(order.path.len()) {
-                Ok(node) => return self.settle(node, order).map(|()| true),
+                Ok(node) => {
+                    let question = self.question(order);
+                    return self.settle(node, order, question).map(|()| true);
+                }
                 Err(Refusal::Errno(Errno::ENOENT)) => self.make_missed(order)?,
                 Err(refusal) => return Err(refusal),
             }
@@ -342,7 +358,7 @@ impl Work<'_> {
     }
     /// Gives what is at the path the owner and the mode of the order. Nothing changes when it has them.
     #[inline(always)]
-    fn settle(self, node: Node, order: Order) -> Result<(), Refusal> {
+    fn settle(self, node: Node, order: Order, question: Question) -> Result<(), Refusal> {
         const GIVES: u32 =
             making_how::GIVES_OWNER | making_how::GIVES_MODE | making_how::NAMES_COME;
         if !order.has(GIVES) {
@@ -385,7 +401,7 @@ impl Work<'_> {
         // No program sees that names can come, so that alone is no change for them.
         if owner.is_some() || permitted != old {
             edit.set(row.changed(), Times::take(edit.quiet(), self.ms).latest);
-            tell_found(*edit, told::ATTRIBUTES, inode, self.question(order));
+            tell_found(*edit, told::ATTRIBUTES, inode, question);
         }
         Ok(())
     }
@@ -402,7 +418,34 @@ impl Work<'_> {
             bytes,
             follow: true,
             path: Head64::at(area.path(Side::First)).cut(bytes),
+            passed: 0,
         }
+    }
+
+    // What the page has looked at
+
+    /// The last name of a path that is laid out, in its directory. The page says beside the call where the path begins and what it has
+    /// seen there, see `rooted.rs`. Anything else is `EAGAIN`.
+    #[inline(always)]
+    fn seen(self, order: Order) -> Result<(InodeId, Last, Question), Refusal> {
+        let area = self.me.area();
+        count_links_anew(area);
+        let question = rooted(area, area.asked().at(0), self.question(order), false)?;
+        let Node::Stored(directory) = question.start else {
+            return Err(Refusal::NotHere);
+        };
+        let name = area.path(Side::First).part(0, question.bytes);
+        Ok((directory, Last::of(name), question))
+    }
+    #[inline(always)]
+    fn settle_seen(self, order: Order) -> Result<(), Refusal> {
+        self.lay_out(order.path);
+        let (directory, last, question) = self.seen(order)?;
+        let there = match last {
+            Last::Name(name) => self.child(directory, name)?.ok_or(Errno::ENOENT)?,
+            Last::Nothing | Last::Here | Last::Above => directory,
+        };
+        self.settle(Node::Stored(there), order, question)
     }
 
     // Mounts
@@ -443,40 +486,76 @@ impl Work<'_> {
     #[inline(always)]
     fn make_file(self, order: Order) -> Result<bool, Refusal> {
         let path = self.lay_out(order.path);
-        let end = without_slashes(path, order.path.len());
-        // A slash at the end asks for a directory, and this makes none. One that is there stays.
-        if end < order.path.len() {
-            return self.walk(order.path.len()).map(|_| true);
+        let is_seen = order.has(making_how::AS_SEEN);
+        let end = order.path.len();
+        // A trailing slash asks for a directory, even when replacing text. An existing directory stays.
+        if !is_seen && without_slashes(path, end) < end {
+            return self.walk(end).map(|_| true);
         }
-        let from = last_name(path, end);
-        let above = if from > 1 {
-            self.walk(from - 1)?
+        let (directory, last, by) = if is_seen {
+            let (directory, last, question) = self.seen(order)?;
+            (directory, last, question.who)
+        } else if order.kind == Making::Text && order.has(making_how::REPLACES) {
+            // Replacement follows the final link too. Only a missing final name may be created.
+            let area = self.me.area();
+            let looks = self.me.thread.home().get();
+            let found = find(self.edit.quiet(), area, looks, end, true, Finding::Last);
+            match found.unpack() {
+                Ok(Node::Stored(file)) => return self.rewrite(file, order),
+                Ok(Node::Computed(_)) => return Ok(true),
+                Err(Refusal::Errno(Errno::ENOENT)) => {}
+                Err(refusal) => return Err(refusal),
+            }
+            let missed = Missed::of(area).ok_or(Errno::ENOENT)?;
+            (missed.directory, Last::Name(missed.name), Who::ROOT)
         } else {
-            Node::ROOT
+            let from = last_name(path, end);
+            let above = if from > 1 {
+                self.walk(from - 1)?
+            } else {
+                Node::ROOT
+            };
+            let above = match above {
+                Node::Stored(directory) => searched(directory, Who::ROOT)?,
+                Node::Computed(_) => above,
+            };
+            // In `/proc` nobody can make anything. What is there stays as everywhere.
+            let Node::Stored(directory) = above else {
+                return self.walk_to(end, false).map(|_| true);
+            };
+            (directory, Last::of(path.part(from, end - from)), Who::ROOT)
         };
-        let above = match above {
-            Node::Stored(directory) => searched(directory, Who::ROOT)?,
-            Node::Computed(_) => above,
-        };
-        // In `/proc` nobody can make anything. What is there stays as everywhere.
-        let Node::Stored(directory) = above else {
-            return self.walk_to(end, false).map(|_| true);
-        };
-        // `/`, `.` and `..` are there.
-        let Last::Name(name) = Last::of(path.part(from, end - from)) else {
+        // `/`, `.` and `..` are already there.
+        let Last::Name(name) = last else {
+            if is_seen {
+                return Err(Errno::EEXIST.into());
+            }
             return Ok(true);
         };
+        // Both ways end in the same call, as with two of them this function would need a stack.
         match self.child(directory, name)? {
+            Some(_) if is_seen => Err(Errno::EEXIST.into()),
             Some(there) => self.keep(there, order),
-            None => self.make_new(directory, name, order).map(|()| true),
+            None => {
+                let owner = if is_seen {
+                    by
+                } else {
+                    order.owner().unwrap_or(owner_of(directory))
+                };
+                self.make_new(directory, name, order, by, owner)
+                    .map(|()| true)
+            }
         }
     }
+    /// `by` needs the right to make it, and then it is `owner`'s.
     #[inline(always)]
     fn make_new(
         self,
         directory: InodeId,
         name: Name<'static>,
         order: Order,
+        by: Who,
+        owner: Who,
     ) -> Result<(), Refusal> {
         let edit = self.edit;
         let (kind, rows, aux) = match order.kind {
@@ -485,7 +564,7 @@ impl Work<'_> {
             Making::Later => (FileType::File, order.text.len(), 0),
             _ => (FileType::File, 0, 0),
         };
-        let new = NewFile::plan_without_room(edit, Who::ROOT, directory, name, rows)?;
+        let new = NewFile::plan_without_room(edit, by, directory, name, rows)?;
         let flags = if order.has(making_how::OF_IMAGE) {
             mode_flag::OF_IMAGE as u32
         } else {
@@ -498,7 +577,7 @@ impl Work<'_> {
         };
         let maker = Maker {
             kind,
-            who: order.owner().unwrap_or(owner_of(directory)),
+            who: owner,
             permissions: permissions | flags,
             aux,
             ms: self.ms,
@@ -541,7 +620,6 @@ impl Work<'_> {
                 }
                 Ok(true)
             }
-            Making::Text if order.has(making_how::REPLACES) => self.rewrite(there, order),
             _ => Ok(true),
         }
     }
@@ -589,20 +667,15 @@ impl Work<'_> {
         dirty_inode(edit, link);
         Ok(())
     }
-    /// Gives a file the bytes of the order, unless it has them. Behind a link it is the file that this leads to. A directory stays,
-    /// and so does a link that leads nowhere.
+    /// Give an existing file the bytes of the order unless it has them. A device stays.
     #[inline(always)]
-    fn rewrite(self, there: InodeId, order: Order) -> Result<bool, Refusal> {
-        let mut file = there;
-        if there.row().mode().get().is(FileType::Link) {
-            file = match self.walk(order.path.len()) {
-                Ok(Node::Stored(file)) => file,
-                Ok(Node::Computed(_)) | Err(Refusal::Errno(_)) => return Ok(true),
-                Err(refusal) => return Err(refusal),
-            };
-        }
+    fn rewrite(self, file: InodeId, order: Order) -> Result<bool, Refusal> {
         let row = file.row();
-        if !row.mode().get().is(FileType::File) || self.has_bytes(file, order.text)? {
+        let mode = row.mode().get();
+        if mode.is(FileType::Dir) {
+            return Err(Errno::EISDIR.into());
+        }
+        if !mode.is(FileType::File) || self.has_bytes(file, order.text)? {
             return Ok(true);
         }
         let edit = self.edit;

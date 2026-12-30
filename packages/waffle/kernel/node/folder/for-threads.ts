@@ -1,11 +1,11 @@
 /** How the threads of a runtime get the table, and what the page does with it when one of them ends. */
 import type { MessagePort } from "node:worker_threads"
 import { receiveMessageOnPort } from "node:worker_threads"
-import { sleep } from "../../core.ts"
+import { sleep } from "../../tables/sleep.ts"
 import type { Computer } from "./computer.ts"
 import type { Shared } from "./open-files.ts"
 import { Table, TURNS } from "./table.ts"
-import { beginTurns, isOut, rowsIn, tellToStop, Turn, whenSo } from "./turn.ts"
+import { beginTurns, isOut, nextIn, rowsIn, tellToStop, Turn, whenSo } from "./turn.ts"
 
 /** What a thread gets. */
 export interface TableMessage {
@@ -38,7 +38,8 @@ export class ForThreads {
   /** The thread is gone. It can have been in a call that took too long, and that call is over now too. */
   ended(thread: number): void {
     const words = this.table.turnAt(thread)
-    for (const file of this.table.leftBy(thread, rowsIn(words))) this.computer.close(file)
+    const files = this.table.leftBy(thread, rowsIn(words)).concat(nextIn(words))
+    for (const file of files) this.computer.close(file)
     beginTurns(words)
   }
   /**

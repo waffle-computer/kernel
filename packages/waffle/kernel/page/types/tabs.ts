@@ -70,6 +70,8 @@ export interface LeaderRuntime {
 }
 
 export interface JoinWorkspaceOptions {
+  /** The emulator state this page can restore when it follows another page. */
+  readonly terminalFormat?: string
   /**
    * Start this page's runtime for the workspace, with `onBusy: "wait"`. Presence calls it when
    * no other page leads, and again after this page's runtime was superseded.
@@ -121,7 +123,44 @@ export interface ViewGrants {
   readonly terminals?: readonly TerminalGrant[]
 }
 
+/** The grid after applying this resize and before parsing output byte `at` (counted from zero). */
+export interface TerminalPosition {
+  readonly at: number
+  readonly cols: number
+  readonly rows: number
+  /** Starts at zero. Two changes at the same byte have different generations. */
+  readonly generation: number
+}
+
+/** An emulator and its history after parsing exactly `at` bytes of local output. */
+export interface TerminalCheckpoint extends TerminalPosition {
+  /** Opaque emulator state. At least one byte and at most the supplied maxBytes. */
+  readonly state: Uint8Array
+}
+
+export interface TerminalCheckpointProvider {
+  readonly format: string
+  /** Return undefined if the emulator cannot supply a consistent state within the limit. */
+  capture(options: {
+    readonly signal: AbortSignal
+    readonly maxBytes: number
+  }): TerminalCheckpoint | undefined | Promise<TerminalCheckpoint | undefined>
+}
+
+/** Start afresh on a cut, restore a state when present, otherwise apply the grid. Then write bytes once. */
+export type TerminalFrame = TerminalPosition & {
+  readonly bytes: Uint8Array
+  /** True on the last frame of an answer, after all bytes and resizes available at reply time. */
+  readonly isCurrent: boolean
+} & (
+    | { readonly isCut: true; readonly state?: never; readonly format?: never }
+    | { readonly isCut: false; readonly state: Uint8Array; readonly format: string }
+    | { readonly isCut: false; readonly state?: never; readonly format?: never }
+  )
+
 export interface ShareTerminalOptions {
+  /** Asked only on first read or after a gap, for a view that understands this format. */
+  readonly checkpoint?: TerminalCheckpointProvider
   /**
    * Bytes of recent output kept for a view that comes later. Defaults to 64 KiB. Once a view has
    * shown the terminal, at least 1 MiB is kept, so that it can be slow or hidden for a while.
@@ -138,6 +177,8 @@ export interface SurfaceView {
 
 /** @public The leader's endpoint for a shared terminal. */
 export interface SharedTerminalLocal extends BootedTerminal {
+  /** Every effective size, including those chosen by other typists. Apply it at this byte. */
+  onSize: ((position: TerminalPosition) => void) | undefined
   /**
    * Send a terminal emulator reply without taking size control. Returns the number of bytes
    * accepted. Retry the remainder after writable() if the terminal accepts zero bytes.
@@ -153,6 +194,12 @@ export interface SharedTerminal {
   readonly id: string
   readonly title: string
   /**
+   * Read local.output to EOF, cancel it to let Waffle drain it, or close local. The wait
+   * starts when local observes the end. Resolves when every view has queued its final
+   * frames or detached, or after ten seconds. Keep the grant until then. Never rejects.
+   */
+  readonly settled: Promise<void>
+  /**
    * The leader's own end of the terminal: attach the leader's UI to it in place of the terminal.
    * Its reads pace the terminal's output, its input and size count as the leader's, and closing
    * it closes the terminal.
@@ -166,20 +213,21 @@ export interface TerminalGrant {
   readonly writable: boolean
 }
 
-/**
- * @public A view's end of a shared terminal, shaped like the terminal a UI attaches to. Closing
- * it detaches this view only.
- */
+/** @public Closing a remote terminal detaches this view only. */
 export interface RemoteTerminal {
   readonly id: string
   readonly title: string
   /** The view may only watch: `write` accepts nothing. */
   readonly readOnly: boolean
   /**
-   * The terminal's output: first `ESC c` and what is kept of it, then live output. A view that has
-   * missed more than is kept starts anew in the same way.
+   * Ordered screen starts, size changes and output. A frame can have zero bytes.
+   * On terminal EOF or local close, keep reading queued frames until the stream closes.
+   * Revoked or changed grants fail with VfsErrnoError (EACCES), leader loss with EPIPE.
+   * Both discard unread frames and reject reader.closed even while the app applies a frame.
+   * A final answer sent before withdrawal or expiry still drains normally. A hidden view
+   * disconnected at EOF gets EACCES when shown again even if the grant was kept.
    */
-  readonly output: ReadableStream<Uint8Array>
+  readonly output: ReadableStream<TerminalFrame>
   /**
    * Queue input for the leader. Returns the bytes accepted, 0 while 16 KiB are on their way or this
    * page is hidden. Bytes accepted before the page hid still reach the terminal.
@@ -195,12 +243,18 @@ export interface RemoteTerminal {
 
 export interface RuntimeView {
   readonly filesystem?: RootedFilesystem
-  /** The terminals this view may use now. */
+  /**
+   * The terminals this view may use now. An ended terminal omitted from the leader's grants
+   * before the leader sends this view's final answer counts as revoked.
+   */
   readonly terminals: readonly RemoteTerminal[]
   readonly surfaces: readonly SurfaceView[]
   /** What the leader last published with `lease.publish`, for a follower's view. */
   readonly state: JsonValue | undefined
-  /** Called with the new list whenever a terminal is added or removed, or the view ends. */
+  /**
+   * Called after removed terminals have stopped accepting input and their streams have
+   * begun closing or failed. Let each reader drain or report its error after removal.
+   */
   onTerminalsChange: ((terminals: readonly RemoteTerminal[]) => void) | undefined
   /** Called with each state the leader publishes. */
   onStateChange: ((state: JsonValue) => void) | undefined

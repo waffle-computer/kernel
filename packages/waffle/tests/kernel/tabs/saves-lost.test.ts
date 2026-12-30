@@ -1,6 +1,6 @@
 /** Saved changes that are missing are found by the tab that leads, and every tab of the workspace tells its app. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { FileState } from "../../../kernel/core.ts"
+import { FileState } from "../../../kernel/tables/store.ts"
 import { SavesLost } from "../../../kernel/page/disk-errors.ts"
 import { DiskNews, type Lost } from "../../../kernel/tabs/news.ts"
 import { type Tab, TabState } from "../../../kernel/tabs/tab.ts"

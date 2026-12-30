@@ -1,7 +1,6 @@
 /** Whether the page hears that there is room for the rest of what it types. */
-import { RINGS } from "../../../kernel/core.ts"
-import type { Note, Rules } from "../../threads.ts"
-import { Happened } from "../../threads.ts"
+import { RINGS } from "../../../../kernel/tables/terminal.ts"
+import { type Note, type Rules, Happened } from "../../threads.ts"
 import { MICROSECONDS } from "../../lock/watch.ts"
 import { Called } from "../calls.ts"
 import { actorFor, N, PAGE, Saw } from "./plan.ts"

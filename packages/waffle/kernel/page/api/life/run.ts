@@ -7,7 +7,7 @@ import {
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-stage.ts"
-import { CountedMemory } from "../../counted-memory.ts"
+import { CountedMemory } from "../../memory/counted-memory.ts"
 import { hasLostVolume, lossOf, mustHaveVolume } from "../../loss.ts"
 import { Ending } from "../../own/ending.ts"
 import { LastCalls } from "../../own/last-calls.ts"
@@ -54,17 +54,30 @@ export function live(
   const memory = new CountedMemory(openLedger(options))
   const ending = new Ending()
   // Files in memory are of no use to anybody else.
-  const parking = view && plan.volume !== undefined ? new Parking(view, plan.park) : undefined
-  const waited = waitedFor(ending.signal, plan.signal, parking?.gaveUp)
+  const { volume, park } = plan
+  const parking = view && volume !== undefined ? new Parking(view, park, volume) : undefined
+  let waited: ReturnType<typeof waitedFor>
+  try {
+    waited = waitedFor(ending.signal, plan.signal, parking?.gaveUp)
+  } catch (error) {
+    parking?.stop()
+    memory.endUnused()
+    throw error
+  }
   const lastCalls = new LastCalls(plan.shutdownTimeoutMs, ending.signal, waited.signal)
   const life: Life = {
     name: `page-${crypto.randomUUID()}`,
     plan,
     ownership: new Ownership(),
-    ...stagesOf(options, ending.signal),
+    ...stagesOf(plan.onStartupStage, ending.signal),
     memory,
     lastCalls,
     ending: ending.signal,
+    onBroken(error) {
+      ending.failure = error
+      // The app has heard of it. Whoever calls it too gets the same promise.
+      api.dispose().catch(() => {})
+    },
     signal: waited.signal,
   }
   const supplies = new Supplies()
@@ -82,7 +95,6 @@ export function live(
   }
   const directories = sharedDirectories(afterFileCalls, ending)
   const page: Page = {
-    options,
     ending,
     started,
     life,
@@ -93,7 +105,8 @@ export function live(
     directories,
     installed: started,
   }
-  return { page, api: apiOf(page, leavePage, parking) }
+  const api = apiOf(page, leavePage, parking)
+  return { page, api }
 }
 
 /** The page's list of all shared memory, which outlives a runtime. */
@@ -139,15 +152,16 @@ async function begin(
 }
 /** What `work` answers. When it fails, the machine is stopped, and why it failed is what the calls tell. */
 async function orStopped<T>(
-  { files, stop }: Machine,
+  { kernel, files, stop }: Machine,
   { ending, life }: Pick<Page, "ending" | "life">,
   work: () => Promise<T>,
 ): Promise<T> {
   try {
     return await work()
   } catch (error) {
-    // The disk Worker marks its end before the page hears of it, and nobody tells the page any more once the machine stops.
-    if (hasLostVolume(files)) life.ownership.lose(lossOf(files.w))
+    // The disk Worker marks its end before the page hears of it, and nobody tells the page any more once the machine stops. When it has
+    // ended because of a broken table, the volume is not lost. It has noted that before its end, so this looks for the note last.
+    if (hasLostVolume(files) && !kernel.broken.found()) life.ownership.lose(lossOf(files.w))
     // What goes wrong here is for `dispose()`, which asks for that end again.
     await stop().catch(() => ending.onClose(async () => void (await stop())))
     throw error
@@ -163,13 +177,17 @@ function waitedFor(
   const all = signals.filter((signal) => signal !== undefined)
   const waited = new AbortController()
   const stop = (): void => waited.abort(all.find(({ aborted }) => aborted)?.reason)
-  for (const signal of all) signal.addEventListener("abort", stop)
-  if (all.some(({ aborted }) => aborted)) stop()
-  return {
-    signal: waited.signal,
-    leave: () => {
-      for (const signal of all) signal.removeEventListener("abort", stop)
-    },
+  const leave = (): void => {
+    for (const signal of all) signal.removeEventListener("abort", stop)
+  }
+  try {
+    for (const signal of all) signal.addEventListener("abort", stop)
+    const ended = all.find(({ aborted }) => aborted)
+    if (ended) waited.abort(ended.reason)
+    return { signal: waited.signal, leave }
+  } catch (error) {
+    leave()
+    throw error
   }
 }
 
@@ -202,5 +220,7 @@ async function save(started: Started | undefined, volume: string | undefined): P
   const { process, notices, stop } = started
   await process.stop()
   notices.stop()
-  if (!(await stop())) throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, notSaved(volume))
+  const saved = await stop()
+  if (saved !== true)
+    throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, `${notSaved(volume)}. ${saved}`)
 }

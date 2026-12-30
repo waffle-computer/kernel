@@ -1,10 +1,11 @@
 /** `filesystem.directoryHandle`: a number for a directory that stays the same one, whatever its name becomes. */
 import { afterAll, afterEach, expect, mock, test } from "bun:test"
+import { ActsAs } from "../../../../../kernel/core/shared-numbers.ts"
 import { sharedDirectories } from "../../../../../kernel/page/api/mounts/directories.ts"
 import { Directories } from "../../../../../kernel/page/own/directories.ts"
 import { Ending } from "../../../../../kernel/page/own/ending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
-import { newStat, StoreErrno } from "../../../core.ts"
+import { newStat, Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { failOnce, offline } from "../later-page.ts"
 import { endAll, start } from "../rooted/product.ts"
@@ -81,15 +82,26 @@ test.each([Disk.NONE, Disk.FORGETFUL])(
     const directories = new Directories(files)
     const number = await directories.hold("/work/old")
     const own = beside.world.rowOf("/work/old")
+    const child = beside.root.look("/work/old/file").ino
     await filesystem.move("/work/old", "/work/new")
     await filesystem.mkdirp("/work/old")
-    expect(
-      await files.patient(() => files.stat(directories.rowOf(number), "file", true, newStat())),
-    ).toBe(0)
+    const { inRust } = files
+    const found = newStat()
+    const look = (): number => {
+      const row = directories.rowOf(number)
+      if (inRust) return inRust.sure(inRust.stat("file", true, found, row))
+      return files.stat(row, "file", true, found)
+    }
+    expect(Math.abs(await files.patient(look))).toBe(0)
+    expect(found.ino).toBe(child)
     expect(directories.rowOf(number)).toBe(own)
     expect(beside.world.rowOf("/work/new")).toBe(own)
     await filesystem.remove("/work/new")
-    const make = (): number => files.mkdir(directories.rowOf(number), "late", 0o755)
+    const make = (): number => {
+      const from = directories.rowOf(number)
+      if (inRust) return inRust.sure(inRust.mkdir("late", 0o755, { from, acts: ActsAs.Itself }))
+      return files.mkdir(from, "late", 0o755)
+    }
     expect(await files.patient(make)).toBe(-StoreErrno.NOENT)
     await directories.release(number)
     for (const wrong of [number, 0, -1])

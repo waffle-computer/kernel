@@ -2,7 +2,7 @@
 import { AT } from "../lock/tables.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { LockRules } from "../lock/rules.ts"
-import { brokenRules, Files, Kernel, PAGE_OWNER } from "../../kernel/core.ts"
+import { brokenRulesIn } from "../../kernel/audit/rules.ts"
 import type { Note, Rules } from "../threads.ts"
 import { CALLED, Calls } from "./calls.ts"
 
@@ -38,8 +38,7 @@ export class PartRules {
   /** `more` is what is wrong in tables of the part itself. */
   end(memory: SharedArrayBuffer, more: readonly string[] = []): void {
     this.lock.end()
-    const tables = new Kernel(memory, AT, PAGE_OWNER)
-    const [wrong] = brokenRules(tables, new Files(memory, AT, PAGE_OWNER + 1)).concat(more)
+    const [wrong] = brokenRulesIn(memory, AT).concat(more)
     this.rules.always(TABLES, wrong === undefined, "the tables do not fit together", wrong)
   }
 }

@@ -1,17 +1,10 @@
 /** A terminal with a shell and its programs, before a run begins, whichever core the kernel has. */
 import { FdFlag } from "../../../../kernel/abi/wire.ts"
 import { Step } from "../../../../kernel/core/shared-numbers.ts"
-import {
-  Access,
-  FILE_ACCESS,
-  Ioctl,
-  KernelRows,
-  Master,
-  PtyFlag,
-  ROOT_UID,
-  Signal,
-  Terminals,
-} from "../../../kernel/core.ts"
+import { Access, FILE_ACCESS, ROOT_UID, Signal } from "../../../../kernel/tables/layout.ts"
+import { Ioctl, PtyFlag } from "../../../../kernel/tables/termios.ts"
+import { KernelRows, Terminals } from "../../../kernel/core.ts"
+import { Master } from "../../../../kernel/tables/terminal.ts"
 import { SceneInRust } from "../../rust/scene.ts"
 import type { WasmAlone } from "../../threads.ts"
 import { setWorkerOf, type Scene, SceneInTypeScript } from "../scene.ts"

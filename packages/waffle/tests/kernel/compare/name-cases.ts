@@ -1,5 +1,5 @@
 /** Calls that change names. */
-import { PAGE } from "../core.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { telling } from "../core/eventful.ts"
 import { LONG } from "../world.ts"
 import {
@@ -22,6 +22,9 @@ import {
   unlink,
 } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
+
+/** Why Linux answers otherwise. */
+const MOUNTED = "each device is a mount in the check"
 
 const mkdir = (p: Program, path: string, mode = 0o755, dir: number = CWD): Answer =>
   p.call("path_create_directory_mode", dir, path, mode)
@@ -139,7 +142,10 @@ export const NAME_CASES: Cases = {
     call: (p) => link(telling(p), "/open/a", "/open/d/a"),
   },
   "give a link another name": { call: (p) => link(p, "/l1", "/open/l1") },
-  "give a device another name": { call: (p) => link(p, "/dev/null", "/dev/zero") },
+  "give a device another name": {
+    unlikeLinux: MOUNTED,
+    call: (p) => link(p, "/dev/null", "/dev/zero"),
+  },
   "give a file another name in an empty directory": {
     call: (p) => link(p, "/open/a", "/open/e/a"),
   },
@@ -268,7 +274,7 @@ export const NAME_CASES: Cases = {
     prepare: (p) => symlink(p, "t".repeat(LONGEST_PATH), "/open/link"),
     call: (p) => unlink(p, "/open/link"),
   },
-  "remove a device": { call: (p) => unlink(p, "/dev/null") },
+  "remove a device": { unlikeLinux: MOUNTED, call: (p) => unlink(p, "/dev/null") },
   "remove a program of the image": { call: (p) => unlink(p, "/bin/tool") },
   "remove one of two names": {
     prepare: (p) => link(p, "/open/a", "/open/c"),

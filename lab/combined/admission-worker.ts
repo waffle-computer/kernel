@@ -1,1 +1,3 @@
-export * from "../../packages/waffle/kernel/worker/admission/worker.ts"
+import { receive } from "../../packages/waffle/kernel/worker/admission/receive.ts"
+
+onmessage = receive

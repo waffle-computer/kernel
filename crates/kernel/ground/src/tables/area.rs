@@ -2,19 +2,22 @@
 //! the paths it remembers. No other Worker reads or writes it, and no program can reach it. A call uses it from its start to its
 //! end and leaves nothing in it that a later one relies on, but for the paths, which say themselves how old they are.
 use crate::abi::layout::{
-    ActsAs, Errno, Wants, area, asked, facts, free_rows, kept, kernel, pages_expected, pages_gone,
-    program, taken_part, wanted,
+    ActsAs, Errno, Wants, area, asked, facts, free_rows, kept, kernel, left, outside_facts,
+    pages_expected, pages_gone, program, taken_part, wanted,
 };
 use crate::abi::stored::Stored;
 use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{EntryId, HandleId, InodeId, InotifyId, Node, Owner, PageId, ProgramId, Slot};
+use crate::ids::{
+    EntryId, FileId, HandleId, InodeId, InotifyId, Node, Owner, PageId, ProgramId, Slot,
+};
 use crate::rows::{piece, row, row_at};
+use crate::tables::files::FileFlags;
 use crate::tables::processes::{Gid, Uid};
 use crate::tables::store::OpenedBy;
-use crate::word::{Named, OrZero, Own};
+use crate::word::{Named, OrZero, Own, Word};
 
 pub const LONGEST_PATH: u32 = area::LONGEST_PATH;
 /// So many bytes there are for each of the two paths, with what may be read and written behind them.
@@ -95,6 +98,14 @@ row! {
         asker: Own<OrZero<Slot>> = ASKER;
         /// What comes with the answer `FROM_PAGE`.
         wanted: Wanted = WANTED;
+        /// The file in a folder of the computer that this Worker closed last and has not told the host. The other ones hang on it.
+        /// Changes write it down as they do a word of the tables, so one that is taken back leaves nothing to tell.
+        closed: Word<OrZero<FileId>> = CLOSED;
+        /// The errno when the computer has lost something of such a file while it closed it, or 0. Only `close` looks at it.
+        close_errno: Own<i32> = CLOSE_ERRNO;
+        /// Where the paths of the call have come into a folder of the computer.
+        left: [Left; area::LEFT_ROOM as usize] = LEFT;
+        outside: OutsideFacts = OUTSIDE;
         /// A bit for each process that has to be woken once the lock is given back, and whether there are any.
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         /// Who else has to be, in the bits of `lock::beside`, and which watchers of the page.
@@ -105,8 +116,6 @@ row! {
         named: [Own<OrZero<EntryId>>; area::NAMES_KEPT as usize] = NAMED;
         /// The process that was woken first when several were woken at once the last time.
         first_woken: Own<u32> = FIRST_WOKEN;
-        /// A call has found the lock taken. Its turn counts when it has given the lock back.
-        has_waited: Own<bool> = HAS_WAITED;
     }
 }
 impl Owner {
@@ -199,6 +208,48 @@ row! {
         changed: Own<i64> = CHANGED;
         /// The directory that the last name of a rooted path is in.
         led: Own<OrZero<InodeId>> = LED;
+        name_bytes: Own<u32> = NAME_BYTES;
+    }
+}
+impl Asked {
+    /// The name that the page has seen in the directory `parent`.
+    #[inline(always)]
+    pub fn name(&self) -> &Bytes {
+        piece(self, asked::NAME, asked::WORDS - asked::NAME).part(0, self.name_bytes().get())
+    }
+}
+
+row! {
+    /// Where a path has come into a folder of the computer, or has left it again.
+    Left at left, area::LEFT_BYTES, aligned 4 {
+        /// The one that stands for the folder. Nothing when the path stays in the tables.
+        directory: Own<OrZero<InodeId>> = DIRECTORY;
+        /// The file in the folder where the path begins there, or `ticket::NO_TICKET`.
+        from: Own<i32> = FROM;
+        /// How many bytes are left of it.
+        unread: Own<u32> = UNREAD;
+        /// Why the second of two paths leads nowhere, or 0.
+        errno: Own<i32> = ERRNO;
+        /// The call wants to know what the file at `from` is called.
+        wants_name: Own<bool> = WANTS_NAME;
+        /// How many links the path has gone through.
+        passed: Own<u32> = PASSED;
+    }
+}
+
+row! {
+    /// What the host asks about a call in a folder of the computer, or about a file that is open there.
+    OutsideFacts at outside_facts, outside_facts::WORDS, aligned 4 {
+        uid: Own<Uid> = UID;
+        gid: Own<Gid> = GID;
+        umask: Own<u32> = UMASK;
+        /// The number of the folder's file system for programs.
+        device: Own<i32> = DEVICE;
+        /// How the open file was opened, and its type as Preview 1 counts them.
+        flags: Own<FileFlags> = FILE_FLAGS;
+        kind: Own<i32> = FILE_TYPE;
+        /// The row of the file that a program has got last.
+        file: Own<u32> = FILE_ROW;
     }
 }
 

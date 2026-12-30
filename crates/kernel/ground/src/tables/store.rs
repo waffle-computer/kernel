@@ -351,8 +351,6 @@ row! {
         lock: Word<i32> = LOCK;
         /// Who is changing something under the lock. Only TypeScript says so, and only in tests.
         at_work: Word<i32> = AT_WORK;
-        /// How often somebody had the lock who had to wait for it. The lowest bit is for pages.
-        turns: Word<i32> = TURNS;
         /// How often a number was given to another Worker, and whether the one that has it now was told to stop.
         retired: [Word<i32>; store::MAX_WORKERS as usize] = RETIRED;
         /// Odd while a name changes, and while one is taken away or somebody may search less.
@@ -384,6 +382,8 @@ row! {
         disk_state: Word<DiskState> = DISK_IDLE;
         disk_wake: Word<i32> = DISK_WAKE;
         is_disk_gone: Word<bool> = DISK_GONE;
+        /// No further save can succeed, even if the disk Worker can still serve reads.
+        has_failed: Word<bool> = FAILED;
         /// How often somebody has asked for everything to be saved, and up to which of these the disk Worker has done that.
         sync_want: Word<i32> = SYNC_WANT;
         sync_done: Word<i32> = SYNC_DONE;

@@ -1,6 +1,9 @@
 /** Programs that go on while the disk refuses their changes, takes some, and refuses again. */
 import { afterAll, expect, test } from "bun:test"
-import { check, checkDisk, OpenFlag, PAGE, StoreErrno as Errno } from "../kernel/core.ts"
+import { check } from "../kernel/audit/store.ts"
+import { checkDisk } from "../kernel/audit/disk.ts"
+import { OpenFlag, Errno } from "../../kernel/tables/files.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { mounted, type Sizes } from "./mounted.ts"

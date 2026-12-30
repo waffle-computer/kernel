@@ -3,7 +3,7 @@ import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
 import type { Kernel } from "../../core.ts"
 import type { FolderOrder } from "../../page/api/mounts/options.ts"
 import type { HostFolders } from "../../page/api/page.ts"
-import type { CountedMemory } from "../../page/counted-memory.ts"
+import type { CountedMemory } from "../../page/memory/counted-memory.ts"
 import { toStore } from "../../page/own/files/paths.ts"
 import { failure, must } from "../../page/own/files/steps.ts"
 import type { Threads } from "../threads.ts"
@@ -84,11 +84,11 @@ export class Folders implements HostFolders {
     const { table } = shared
     // Nobody gets in from now on. But the page stays until all others are out, and closes itself what it has opened itself: when it
     // is a Worker of Node, that closes at its end each descriptor that it has opened and not closed, by its number.
-    table.dropFor(table.ticketOf(TOP), PAGE_TURN)
+    table.shut()
     await shared.whenClosed()
-    for (const top of table.leaveDropped(TOP)) this.computer.close(top)
+    for (const top of table.leave(TOP)) this.computer.close(top)
   }
-  /** All threads have ended, and nobody uses anything any more. */
+  /** The runtime is over. Its threads have ended, but for those that the computer still has in a call. */
   end(): void {
     for (const file of this.shared?.table.left() ?? []) this.computer.close(file)
     this.shared = undefined

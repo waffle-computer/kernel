@@ -9,6 +9,7 @@
  */
 import { EACCES, EINVAL, ELOOP, ENOENT, ENOTDIR } from "../../abi/wire.ts"
 import { type Computer, isSame, type Seen, Type, typeOf } from "./computer.ts"
+import { MOST_LINKS } from "./core.ts"
 import { isStorage } from "./systems.ts"
 
 /** What a mount has, as long as it is there. */
@@ -38,8 +39,6 @@ export interface Out {
 /** Whether the program may look up names in this directory, as far as the computer doesn't say so itself. */
 export type MaySearch = (directory: Seen) => boolean
 
-/** So many links of one path are followed, as in the kernel's own files. */
-export const MOST_LINKS = 40
 /** A walk has no more directories open than this. Above them it has to climb. */
 const MOST_OPEN = 64
 /** So often a climb is repeated when somebody moves directories meanwhile. */

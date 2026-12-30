@@ -1,10 +1,11 @@
 /** Programs that no compiler made: what the page counts for them is what they have, also while they are read and compiled. */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { afterAll, expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import type { Admission } from "../../../kernel/worker/compile.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { ENV, run, sh } from "./driver.ts"
 import { EMPTY_TABLE, ENTRY_BYTES, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import {
   type Held,
@@ -15,7 +16,9 @@ import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { type Kernel, NONE, Task } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { NONE, Signal } from "../../../kernel/tables/layout.ts"
+import { giveMemory, countPages } from "../given-memory.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
 import { chooseForFile, resize, sceneOf } from "../scene.ts"
 import { makeWorld } from "../world.ts"
@@ -162,18 +165,12 @@ test("a program that calls a function it does not have is refused, although the 
   ).toThrow("not a valid module")
 })
 
-/** `others` says how many pages the shared memories have. */
+/** `share` gives a program with threads a memory with so many pages. */
 const budget = (checked: boolean) => {
-  const others = { pages: 0 }
-  const { kernel } = makeWorld()
-  const limited = new MemoryBudget(
-    kernel,
-    () => others.pages,
-    () => {},
-    LIMITS,
-    checked,
-  )
-  return { kernel, budget: limited, others }
+  const { kernel, tasks } = makeWorld()
+  const limited = new MemoryBudget(kernel, () => {}, LIMITS, checked)
+  const share = (pages: number): number => giveMemory(kernel, tasks[0]!.slot, pages, pages)
+  return { kernel, budget: limited, share }
 }
 /** Answers how many pages the programs have, and how many memories. */
 const heldIn = (kernel: Kernel) => (): readonly number[] => [
@@ -199,7 +196,7 @@ test("an instance whose memory is not as large as it was counted is not used", (
   expect(held()).toEqual([0, 0])
 })
 test("an empty memory counts until its program is gone, and there is none without room", () => {
-  const { kernel, budget: counted, others } = budget(true)
+  const { kernel, budget: counted, share } = budget(true)
   const held = heldIn(kernel)
   const memory = counted.empty(100, 1)!
   expect(held()).toEqual([1, 1])
@@ -210,7 +207,7 @@ test("an empty memory counts until its program is gone, and there is none withou
   // An engine makes none that may grow so far.
   expect(counted.empty(PAGE + 1, 1)).toBeUndefined()
   // Those of programs with threads have taken everything.
-  others.pages = LIMITS.pages
+  share(LIMITS.pages)
   expect(counted.empty(100, 1)).toBeUndefined()
   expect(held()).toEqual([0, 0])
 })
@@ -248,7 +245,7 @@ test("the checked build notices when a Worker gives back more than it had", () =
 })
 test("what is held for a file counts until it is given back once", () => {
   const { kernel, budget: counted } = budget(true)
-  const hold = (bytes: number) => counted.hold(new Task(0, 1), { rounds: undefined }, bytes)
+  const hold = (bytes: number) => counted.hold(makeTask(0, 1), { rounds: undefined }, bytes)
   const held = hold(1000 * PAGE + 1) as Held
   expect(kernel.memoryHeld()).toBe(1000)
   expect(hold(LIMITS.pages * PAGE)).toBe(-ENOMEM)
@@ -302,9 +299,9 @@ testReleased(
 testReleased("a program gets its memory only when the page has counted it", async () => {
   const memory = { ...LIMITS, spare: 0 }
   const host = await bootReleased({ memory, checked: true })
-  const clear = async (): Promise<number> =>
-    (await sh(host, "", { argv: ["/usr/bin/clear"] })).status
-  expect(await clear()).toBe(0)
+  const clear = () =>
+    run(host, { argv: ["/usr/bin/clear"], env: ENV, cwd: "/work", stdout() {}, stderr() {} })
+  expect(await clear()).toEqual({ code: 0, signal: 0 })
   const program = host.programs.of(host.image.entries.findIndex(({ name }) => name === "clear"))
   const { initial, maximum } = program.outside!
   let made = 0
@@ -319,17 +316,17 @@ testReleased("a program gets its memory only when the page has counted it", asyn
   host.slots.makeRoom()
   // That can never be enough, so nobody is asked for room.
   memory.pages = initial - 1
-  expect(await clear()).not.toBe(0)
+  expect((await clear()).signal).toBe(Signal.KILL)
   expect(host.counters.starved).toBe(0)
   memory.pages = initial
   // Another program has one of these pages, and keeps it.
-  host.kernel.countMemory(1)
-  expect(await clear()).not.toBe(0)
+  countPages(host.kernel, 1)
+  expect((await clear()).signal).toBe(Signal.KILL)
   expect(host.counters.starved).toBeGreaterThan(0)
-  host.kernel.countMemory(-1)
+  countPages(host.kernel, -1)
   expect(made).toBe(0)
   isRight(host)
-  expect(await clear()).toBe(0)
+  expect(await clear()).toEqual({ code: 0, signal: 0 })
   expect(made).toBe(1)
   isRight(host)
 })

@@ -40,8 +40,15 @@ export interface CommandOptions {
   readonly args?: readonly string[]
   readonly cwd?: string
   readonly env?: Readonly<Record<string, string>>
-  /** A stream stays locked after the command ends, so each command needs its own. */
-  readonly stdin?: Uint8Array | ReadableStream<Uint8Array> | "closed"
+  /**
+   * A stream stays locked after the command ends, so each command needs its own.
+   * A factory opens the stream once, when a program first reads or checks the pipe for readable data.
+   */
+  readonly stdin?:
+    | Uint8Array
+    | ReadableStream<Uint8Array>
+    | (() => ReadableStream<Uint8Array>)
+    | "closed"
   readonly stdout?: CommandOutputOptions | "closed"
   readonly stderr?: CommandOutputOptions | "closed"
   readonly deadlineMs?: number
@@ -66,6 +73,11 @@ export type CommandResult = Readonly<{
   )
 
 export interface RunningCommand {
+  /**
+   * PID of the first process, or undefined if the command ended before it got one. The PID survives exec.
+   * A process can still fail to load its executable. See result for the outcome.
+   */
+  readonly pid: Promise<number | undefined>
   readonly result: Promise<CommandResult>
   signal(signal: ProcessSignal): Promise<void>
   kill(): Promise<CommandResult>

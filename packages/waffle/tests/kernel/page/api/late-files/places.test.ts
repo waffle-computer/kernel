@@ -6,7 +6,9 @@ import { Ending, type LastSteps } from "../../../../../kernel/page/own/ending.ts
 import { type Place, Places } from "../../../../../kernel/page/own/late/places.ts"
 import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import { nextTurn } from "../../../core.ts"
+import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
+import { isInRust } from "../../../core/files.ts"
 import { endAll, start } from "../rooted/product.ts"
 import { chooseForFile } from "../../../scene.ts"
 
@@ -103,4 +105,68 @@ test("looks at the same time all answer with what is there", async () => {
     ["/none/below", { directory: "/", missing: "none" }],
   ])
   expect(all).toEqual([wanted, wanted])
+})
+
+test("a prefix has its place where a link leads, and none when that is a file", async () => {
+  const { files, filesystem, beside } = await start()
+  await filesystem.writeFile("/work/file", "x")
+  beside.root.symlink("/work/file", "/to-file")
+  beside.root.symlink("/work", "/to-work")
+  const places = new Places(files, () => ["/work/file", "/to-file", "/to-work"])
+  expect(await places.look()).toEqual(new Map([["/to-work", { directory: "/work" }]]))
+})
+
+for (const errno of [StoreErrno.NOENT, StoreErrno.NOTDIR, StoreErrno.LOOP])
+  test.skipIf(!isInRust())(`a lost directory scan is not cached after errno ${errno}`, async () => {
+    const { files, filesystem } = await start()
+    await filesystem.mkdirp("/lib/deep")
+    const places = new Places(files, () => ["/lib"])
+    const rust = files.inRust!
+    spyOn(rust, "open").mockReturnValueOnce(-errno)
+    await places.look()
+    expect(rust.look("/lib/deep/file")).toMatchObject({ canComeLater: false })
+    places.changed()
+    await places.look()
+    expect(rust.look("/lib/deep/file")).toMatchObject({ canComeLater: true })
+  })
+
+/** `turn` comes right before the page opens a directory the next time, and once more right after that. */
+function aroundOpen(files: PageFiles, turn: () => void): void {
+  const turned = (open: () => number): number => {
+    turn()
+    const handle = open()
+    turn()
+    return handle
+  }
+  const { inRust } = files
+  if (inRust) {
+    const open = inRust.open.bind(inRust)
+    spyOn(inRust, "open").mockImplementationOnce((...given) => turned(() => open(...given)!))
+    return
+  }
+  const open = files.open.bind(files)
+  spyOn(files, "open").mockImplementationOnce((...given) => turned(() => open(...given)))
+}
+test("the names of another directory that was there for a moment are not taken for its own", async () => {
+  const { beside, files, filesystem } = await start()
+  await filesystem.mkdirp("/first/lib/deep")
+  await filesystem.mkdirp("/second/lib")
+  let turns = 0
+  aroundOpen(files, () => {
+    turns++
+    for (const [from, to] of [
+      ["/first", "/third"],
+      ["/second", "/first"],
+      ["/third", "/second"],
+    ] as const)
+      expect(beside.root.rename(from, to)).toBe(0)
+  })
+  const marks = files.inRust ? spyOn(files.inRust, "awaitNames") : spyOn(files, "awaitNames")
+  const marked = (): string[] => marks.mock.calls.map(([path]) => path)
+  const places = new Places(files, () => ["/first/lib"])
+  await places.look()
+  expect([turns, marked()]).toEqual([2, ["/first/lib"]])
+  places.changed()
+  await places.look()
+  expect(marked()).toContain("/first/lib/deep")
 })

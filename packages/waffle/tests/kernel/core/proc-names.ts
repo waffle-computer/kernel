@@ -1,21 +1,21 @@
 /**
- * Where paths through `/proc` lead, what its links say and its directories have, and what `open` and the calls that change files or
- * their names do there, in Rust and in TypeScript, on the same tables. The paths, the processes and who asks are random. In a process:
+ * Check paths, links, listings, open files and changes under /proc against the recorded two-core runs.
+ * For further seeds repeat the program on fresh tables with the other Rust build.
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/proc-names.ts [SEEDS]`.
  */
+import { Core, coreNamed } from "./builds.ts"
+import { History, type Proposal, RECORDED } from "./proc-history.ts"
+import { changes } from "./order-answers.ts"
+import { positiveCount } from "./counts.ts"
 import { parkPlacement } from "../../../kernel/abi/placement.ts"
-import { FdFlag, Open, SetTime, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, SetTime } from "../../../kernel/abi/wire.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
+import { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
-import { Errno as FileErrno } from "../../../kernel/core-ts/files/src/store.ts"
-import { COMPUTED } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
-import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { ENTRIES, Entry } from "../../../kernel/core-ts/late/proc.ts"
-import { correctBlocks } from "../blocks.ts"
-import { Errno, FOLLOW, Head, P, STAT_BYTES, type Task } from "../core.ts"
-import { clearOpenedNames, copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import { P, ProcState } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
+import { clearOpenedNames, copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, broken, clock, stopClock, type World } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
@@ -24,7 +24,6 @@ import { asText, NOBODY, Scene } from "./proc-scene.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
 
-const SEEDS = Number(process.argv[2] ?? 60)
 const PATHS = 200
 const LISTS = 10
 const OPENS = 20
@@ -87,232 +86,16 @@ const OPENED = ["/etc", "/open/a", "/homel", "/proc", "/proc/self", "/proc/uptim
 const LISTED = ["/proc", "/proc/self", "/proc/self/fd", "/proc/self/task", "/proc/sys/kernel"]
 const PLACES = ["/", "/etc", "/homel/pub", "/proc/self", "/proc/self/fd", "/proc"]
 
-/** What a call has answered, first in TypeScript and then in Rust. */
-interface Answers {
-  readonly want: string
-  readonly got: string
-  /** The numbers of all threads but the first of each process. */
-  readonly threads: ReadonlySet<string>
-  /** Those of the processes that have the user of whoever asks, and another group. */
-  readonly inOtherGroups: ReadonlySet<string>
-}
-/** How `readdir` counts `..`. What comes later has a higher number. */
-const DOTS = 2
-const errnoOf = (answer: string): number => Number.parseInt(answer)
-/** Those that a listing doesn't count as Linux does, or that nobody could write. */
-const MODES_AND_LINKS: ReadonlySet<number> = new Set([
-  Entry.TASKS,
-  Entry.SYS,
-  Entry.SYS_KERNEL,
-  Entry.PID_MAX,
-])
-type Part = readonly [from: number, to: number]
-/** Where `stat` tells the number of a file, how many names it has, its mode, and whose it is. */
-const [NUMBER, LINKS, MODE, OWNERS]: readonly Part[] = [
-  [8, 16],
-  [24, 32],
-  [68, 72],
-  [72, 80],
-]
-const STATS: ReadonlySet<Name> = new Set<Name>(["path_filestat_ext", "fd_filestat_ext"])
-const bytesOfStat = (answer: string): string => {
-  const [, text = '""'] = /^\d+ ("(?:[^"\\]|\\.)*")/.exec(answer) ?? []
-  return JSON.parse(text) as string
-}
-/** Which file of `/proc` that is. */
-function entryOf(answer: string): number {
-  const inode = Uint8Array.from(bytesOfStat(answer).slice(8, 12), (byte) => byte.charCodeAt(0))
-  return inode.length < 4
-    ? -1
-    : (new DataView(inode.buffer).getUint32(0, true) - COMPUTED) % ENTRIES
-}
-/** Whether `stat` tells the same in both, but for these parts. */
-function tellsSame({ got, want }: Answers, ...parts: readonly Part[]): boolean {
-  const [one, other] = [got, want].map((answer) =>
-    parts.reduce(
-      (bytes, [from, to]) => bytes.slice(0, from) + "_".repeat(to - from) + bytes.slice(to),
-      bytesOfStat(answer),
-    ),
-  )
-  return one !== "" && one === other
-}
-/** Whether a path of the call, or that by which its file was opened, goes through the directory of one of these. */
-const goesThrough = ({ paths = [], opened = "" }: Attempt, numbers: ReadonlySet<string>): boolean =>
-  paths.concat(opened).some((path) => path.split("/").some((part) => numbers.has(part)))
-const isOfThread = (attempt: Attempt, { threads }: Answers): boolean =>
-  goesThrough(attempt, threads)
-/** Whether a link would have said more, if there had been room. */
-function isCut(answer: string, room: number): boolean {
-  const [text = '""'] = /"(?:[^"\\]|\\.)*"$/.exec(answer) ?? []
-  return (JSON.parse(text) as string).length === room
-}
-const [ENTRY_BYTES, NUMBER_AT, NAME_BYTES_AT] = [24, 8, 16] as const
-const LAST_TEXT = /"(?:[^"\\]|\\.)*"$/
-/** What `readdir` has written. */
-function listIn(answer: string): Uint8Array {
-  const [text = '""'] = LAST_TEXT.exec(answer) ?? []
-  return Uint8Array.from(JSON.parse(text) as string, (byte) => byte.charCodeAt(0))
-}
-const wordAt = (list: Uint8Array, at: number): number =>
-  at + 4 <= list.length ? new DataView(list.buffer).getUint32(at, true) : 0
-/** Where each of its names begins, with what is told about it. */
-function* entriesOf(list: Uint8Array): Generator<number> {
-  for (let at = 0; at < list.length; at += ENTRY_BYTES + wordAt(list, at + NAME_BYTES_AT)) yield at
-}
-/** The same without the numbers of `.` and `..`. */
-function withoutDots(answer: string): string {
-  const list = listIn(answer)
-  for (const at of entriesOf(list))
-    if (wordAt(list, at) <= DOTS) list.fill(0, at + NUMBER_AT, at + NAME_BYTES_AT)
-  return answer.replace(LAST_TEXT, () => asText(list))
-}
-/** Its names. The last can be cut. */
-function namesIn(answer: string): string[] {
-  const list = listIn(answer)
-  return Array.from(entriesOf(list), (at) => {
-    const from = at + ENTRY_BYTES
-    return asText(list.subarray(from, from + wordAt(list, at + NAME_BYTES_AT)))
-  })
-}
-/** Whether a path is that of a link to an open file. */
-const IS_OPEN_FILE = /\/fd\/\d+$|\/std\w+$/
-/** Whether a path is that of a link to a file, a program or a directory. */
-const LEADS_ON = /\/fd\/\d+$|\/dev\/(?:fd|std\w+)$|\/(?:exe|cwd|root)$/
-const SETS_TIMES: ReadonlySet<Name> = new Set<Name>([
-  "path_filestat_set_times",
-  "fd_filestat_set_times",
-])
-/** Where Rust is right and TypeScript wasn't. */
-const REPAIRED: Readonly<Record<string, (attempt: Attempt, answers: Answers) => boolean>> = {
-  "a name behind a pipe": ({ paths = [] }) =>
-    paths.some((path) => /\/fd\/+(?:\.\/+)*\d+\/|\/std\w+\//.test(path)),
-  // Linux has that rule as `protected_hardlinks`.
-  "a second name for a file of somebody else": ({ name }, { got }) =>
-    name === "path_link" && errnoOf(got) === Errno.PERM,
-  // As the rules of `ptrace` say. TypeScript looks only at the user.
-  "a link of a process that has the same user and another group": (
-    attempt,
-    { got, inOtherGroups },
-  ) => errnoOf(got) === Errno.ACCES && goesThrough(attempt, inOtherGroups),
-  "a thread under its own number": (attempt, answers) => {
-    const errno = errnoOf(answers.want)
-    const isMissing = errno === Errno.NOENT
-    const isNoList =
-      errno === Errno.NOTDIR && (attempt.name === "fd_readdir" || attempt.name === "fchdir")
-    return (isMissing || isNoList) && isOfThread(attempt, answers)
-  },
-  "whose the directory of a thread is": (attempt, answers) =>
-    STATS.has(attempt.name) && isOfThread(attempt, answers) && tellsSame(answers, LINKS!, OWNERS!),
-  "a thread that was found under another one": (attempt, answers) =>
-    attempt.name === "fd_filestat_ext" &&
-    isOfThread(attempt, answers) &&
-    entryOf(answers.want) >= Entry.FD + MAX_FDS,
-  "the arguments of a process that has ended": ({ paths = [] }, { want }) =>
-    errnoOf(want) === Errno.NOENT && paths.some((path) => path.includes("/cmdline")),
-  "the arguments of a process that has ended, in a list": ({ name }, { got, want }) => {
-    if (name !== "fd_readdir") return false
-    const [more, less] = [namesIn(got), namesIn(want)]
-    const others = more.filter((one) => one !== "cmdline")
-    return others.length < more.length && less.join("/").startsWith(others.join("/"))
-  },
-  "how many names a directory has, and who may write a file": ({ name }, answers) =>
-    STATS.has(name) &&
-    MODES_AND_LINKS.has(entryOf(answers.want)) &&
-    tellsSame(answers, LINKS!, MODE!),
-  "the numbers of a mounted directory in a list, which are those that `stat` tells": (
-    { name },
-    { got, want },
-  ) => name === "fd_readdir" && withoutDots(got) === withoutDots(want),
-  // TypeScript only looks whether somebody could run it.
-  "who may read or write a file": ({ name }, { got, want }) =>
-    name === "path_access" && errnoOf(got) === Errno.ACCES && errnoOf(want) === 0,
-  // It looks at the link itself, which nobody can run.
-  "who may use what a link leads to": ({ name, paths = [] }, { got, want }) =>
-    name === "path_access" &&
-    LEADS_ON.test(paths[0]!) &&
-    errnoOf(got) === 0 &&
-    errnoOf(want) === Errno.ACCES,
-  "a descriptor that has only a name": ({ isNameOnly = false }, { got }) =>
-    isNameOnly && errnoOf(got) === Errno.BADF,
-  // TypeScript looks for it with the rights of whoever asks, and says that it is gone where those end.
-  "the program of a process, in a directory of somebody else": (
-    { name, paths = [], args },
-    { got, want },
-  ) =>
-    name === "path_readlink" &&
-    paths[0]!.includes("exe") &&
-    (/ \(d?e?l?e?t?e?d?\)?"$/.test(want) || isCut(want, Number(args[4]))) &&
-    errnoOf(got) === 0,
-  "no room for what a link says": ({ name, args }, { got }) =>
-    name === "path_readlink" && args[4] === 0 && errnoOf(got) === Errno.INVAL,
-  "a text that has no end": ({ name, args }, { got, want }) =>
-    name === "fd_seek" &&
-    args[2] === Whence.END &&
-    errnoOf(want) === 0 &&
-    errnoOf(got) === Errno.INVAL,
-  "the number of a pipe": ({ name }, { got, want }) =>
-    name === "path_readlink" &&
-    [got, want].every((answer) => /"pipe:(\[\d*\]?)?"$/.test(answer)) &&
-    errnoOf(got) === errnoOf(want),
-  "both ends of a pipe are one file": ({ name }, answers) =>
-    name === "fd_filestat_ext" &&
-    bytesOfStat(answers.got).charCodeAt(0) === FileSystem.PIPES &&
-    tellsSame(answers, NUMBER!),
-  // Linux says so before it asks who may change the directory, or work there.
-  "something that is no directory, where the caller may do nothing": (
-    { name, paths: [path = ""] = [] },
-    { got, want },
-  ) =>
-    ((name === "path_unlink_file" && path.endsWith("/")) ||
-      (name === "chdir" && IS_OPEN_FILE.test(path))) &&
-    errnoOf(got) === Errno.NOTDIR &&
-    errnoOf(want) === Errno.ACCES,
-  // Linux finds both directories first, and says when they are on two volumes. Then it looks at the last names.
-  "a last name that is too long, in a `rename` that can't be": ({ name }, { got, want }) =>
-    name === "path_rename" &&
-    errnoOf(want) === FileErrno.NAMETOOLONG &&
-    (errnoOf(got) === FileErrno.XDEV || errnoOf(got) === FileErrno.NOENT),
-  "a link that nobody follows is no directory": ({ name }, { got, want }) =>
-    name === "path_open_mode" && errnoOf(got) === Errno.NOTDIR && errnoOf(want) === Errno.LOOP,
-  "the mode of a link itself": ({ name, args }, { got }) =>
-    name === "path_filestat_set_mode" && args[3] === 0 && errnoOf(got) === FileErrno.NOTSUP,
-  // Whoever may write a file can only give it the time that it is.
-  "a time that somebody else gives": ({ name, args }, { got, want }) =>
-    name === "path_filestat_set_times" &&
-    args.at(-1) !== (SetTime.ATIME_NOW | SetTime.MTIME_NOW) &&
-    errnoOf(got) === Errno.PERM &&
-    errnoOf(want) === Errno.ACCES,
-  // Linux doesn't even look for the file then.
-  "a call that sets no time": ({ name, args }, { got }) =>
-    SETS_TIMES.has(name) && args.at(-1) === 0 && errnoOf(got) === 0,
-  "the size of a pipe": ({ name, paths = [] }, { got }) =>
-    name === "path_truncate" && IS_OPEN_FILE.test(paths[0]!) && errnoOf(got) === Errno.INVAL,
-  "through the directory of a process that is gone": (_attempt, { got, want }) =>
-    errnoOf(got) === Errno.SRCH && [0, Errno.NOENT, Errno.ACCES].includes(errnoOf(want)),
-  // As for a file of `/proc`. Here nobody can do that, and Linux lets the owner.
-  "the mode of a pipe": ({ name, paths = [] }, { got, want }) =>
-    name === "path_filestat_set_mode" &&
-    IS_OPEN_FILE.test(paths[0]!) &&
-    errnoOf(got) === Errno.PERM &&
-    errnoOf(want) === Errno.ACCES,
-  "root may write the highest number": ({ name, paths = [] }, { got, want }) =>
-    name === "path_open_mode" &&
-    paths[0]!.includes("pid_max") &&
-    errnoOf(want) === Errno.ACCES &&
-    errnoOf(got) === 0,
-}
-
 const wrong: string[] = []
 const seen = new Map<string, number>()
-let repaired = 0
 
-/** The calls of a program, with the core in Rust beside it or without. */
-class Side {
+/** Use the imports and memory of a program on the selected core. */
+class Program {
   private readonly place: Place
-  constructor(
-    private readonly world: World,
-    private readonly core?: RustCore,
-  ) {
+  constructor(world: World) {
+    const { core } = world.kernel
+    if (!(core instanceof RustCore))
+      throw new Error("choose a Rust build to check the /proc histories")
     const placement = parkPlacement(world.calls as Calls<Task>, () => {
       throw new Error("nothing has to wait here")
     })
@@ -326,14 +109,13 @@ class Side {
     const { place } = this
     const { bytes } = place.guest
     bytes.fill(UNTOUCHED, OUT_AT, BUFFER_AT + MOST_ROOM)
-    paths.forEach((path, i) => {
+    for (const [i, path] of paths.entries()) {
       for (let at = 0; at < path.length; at++) bytes[PATHS_AT[i]! + at] = path.charCodeAt(at)
-    })
+    }
     place.seat.proc = task
     place.beside?.enter(task.slot)
     const by = place.imports[MODULES[name]]![name] as unknown as (...args: readonly Arg[]) => number
     const errno = by(...args)
-    if (!this.core) correctBlocks(this.world.files, place.memory!, name, args, errno)
     return `${errno} ${this.written(OUT_AT, BUFFER_AT)} ${this.written(BUFFER_AT, BUFFER_AT + MOST_ROOM)}`
   }
   private written(from: number, to: number): string {
@@ -343,11 +125,9 @@ class Side {
     return JSON.stringify(asText(all.subarray(0, end)))
   }
 }
-/** A call that both sides make. */
+/** A call and the paths that gave it its descriptors. */
 interface Attempt {
   readonly name: Name
-  /** Its descriptor has only the name of a file, from an `open` with `O_PATH`. */
-  readonly isNameOnly?: boolean
   /** The path by which its file was opened. */
   readonly opened?: string
   readonly paths?: readonly string[]
@@ -355,23 +135,16 @@ interface Attempt {
 }
 const show = ({ name, paths = [], opened = "", args }: Attempt): string =>
   `${name}(${paths.concat(opened).join(" ")}; ${args.join()})`
-/** To set the times, TypeScript opens a file and closes it again, which changes the list of free handles. */
-const isOfHandles = ({ name }: Attempt, change: string): boolean =>
-  name === "path_filestat_set_times" &&
-  [Head.HANDLE_FREE, Head.HANDLE_HIGH].some((word) =>
-    change.startsWith(`store head 0, word ${word}:`),
-  )
 /** Where a path is, and how long it is. */
 const at = (path: string, index = 0): [number, number] => [PATHS_AT[index]!, path.length]
 
 class Names extends Scene {
-  private readonly typescript: Side
-  private readonly rust: Side
-  constructor(dice: Dice) {
+  private readonly program = new Program(this.h.world)
+  constructor(
+    dice: Dice,
+    private readonly history: History,
+  ) {
     super(dice)
-    const { world } = this.h
-    this.typescript = new Side(world)
-    this.rust = new Side(world, world.kernel.core as RustCore | undefined)
     for (const task of this.tasks) this.furnish(task)
   }
   /** Gives a process a program, a directory to work in and open files. */
@@ -388,8 +161,8 @@ class Names extends Scene {
       else h.open(dice.of(OPENED), { write: dice.rarely(5) })
   }
   private lives({ slot, pid }: Scene["tasks"][number]): boolean {
-    const { kernel, calls } = this.h.world
-    return kernel.proc(slot, P.Pid) === pid && !calls.proc.isZombie(slot)
+    const { kernel } = this.h.world
+    return kernel.proc(slot, P.Pid) === pid && kernel.proc(slot, P.State) !== ProcState.Zombie
   }
   private path(): string {
     const { dice } = this
@@ -509,72 +282,32 @@ class Names extends Scene {
     ])
   }
 
-  /** Makes a call in Rust, and notes whether that needed TypeScript. */
-  private inRust(attempt: Attempt, want: string): string {
+  private call(attempt: Attempt): string {
     const { core } = this.h.world.kernel
     const tally = core instanceof CheckedCore ? core.tally.calls[attempt.name] : undefined
     const missed = tally?.missed
-    const got = this.rust.call(this.h.task, attempt)
-    const by = tally && tally.missed === missed ? "in Rust" : "in TypeScript"
-    const kind = `${attempt.name} ${want.split(" ")[0]} ${by}`
+    const got = this.program.call(this.h.task, attempt)
+    if (tally && tally.missed !== missed) wrong.push(`unanswered: ${show(attempt)}`)
+    const kind = `${attempt.name} ${Number.parseInt(got)}`
     seen.set(kind, (seen.get(kind) ?? 0) + 1)
     return got
   }
-  private isRight(got: string, want: string, attempt: Attempt): boolean {
-    if (got === want) return true
-    const answers = { got, want, threads: this.threads, inOtherGroups: this.inOtherGroups }
-    if (Object.values(REPAIRED).some((is) => is(attempt, answers))) repaired++
-    else wrong.push(`${show(attempt)} for ${this.h.task.pid}:\n  ${got}\n  instead of\n  ${want}`)
-    return false
-  }
-  private get threads(): ReadonlySet<string> {
-    const { kernel } = this.h.world
-    const others = this.rows().filter((row) => kernel.proc(row, P.Home) !== row)
-    return new Set(others.map((row) => String(kernel.proc(row, P.Pid))))
-  }
-  private get inOtherGroups(): ReadonlySet<string> {
-    const { kernel } = this.h.world
-    const { slot } = this.h.task
-    const [user, group] = [kernel.proc(slot, P.Uid), kernel.proc(slot, P.Gid)]
-    const others = this.rows().filter(
-      (row) => kernel.proc(row, P.Uid) === user && kernel.proc(row, P.Gid) !== group,
-    )
-    return new Set(others.map((row) => String(kernel.proc(row, P.Pid))))
-  }
   private compare(attempt: Attempt): void {
-    const want = this.typescript.call(this.h.task, attempt)
-    this.isRight(this.inRust(attempt, want), want, attempt)
+    const answer = this.call(attempt)
+    if (this.history.check(this.h.task.pid, show(attempt), answer))
+      throw new Error(`read-only call with rollback: ${show(attempt)}`)
   }
-  /** Makes a call in both, each on the same tables, and compares what they have changed. */
   private act(attempt: Attempt): void {
-    const { h } = this
-    if (this.opensPipe(attempt)) {
-      this.inRust(attempt, "of a pipe")
-      repaired++
-      return
-    }
+    const { h, history } = this
     const live = tablesOf(h.world)
     const before = copyOf(live)
-    const want = this.typescript.call(h.task, attempt)
-    const after = copyOf(live)
-    restore(live, before)
-    const got = this.inRust(attempt, want)
-    if (!this.isRight(got, want, attempt)) return void restore(live, before)
+    const answer = this.call(attempt)
     const now = copyOf(live)
-    for (const tables of [after, now]) clearOpenedNames(tables)
-    const changes = differences(after, now, true).filter((text) => !isOfHandles(attempt, text))
-    if (changes.length > 0)
-      wrong.push(`${show(attempt)} for ${h.task.pid}: ${changes.slice(0, 5).join()}`)
-  }
-  /** TypeScript gives the same open file again then. What Rust does is in `proc-itself.ts`. */
-  private opensPipe({ name, paths: [path = ""] = [], args }: Attempt): boolean {
-    if (name !== "path_open_mode" || args[1] !== FOLLOW) return false
-    const told = this.rust.call(this.h.task, {
-      name: "path_filestat_ext",
-      paths: [path],
-      args: [AT_CWD, FOLLOW, ...at(path), OUT_AT, STAT_BYTES],
-    })
-    return bytesOfStat(told).charCodeAt(0) === FileSystem.PIPES
+    const previous = copyOf(before)
+    clearOpenedNames(previous)
+    clearOpenedNames(now)
+    if (history.check(h.task.pid, show(attempt), answer, changes(previous, now)))
+      restore(live, before)
   }
   private listSome(): void {
     const { dice, h } = this
@@ -591,9 +324,7 @@ class Names extends Scene {
     const how = { flags: dice.rarely(5) ? Open.PATH : 0, write: dice.rarely(2) }
     const fd = h.open(path, how)
     if (fd < 0) return
-    const isNameOnly = how.flags === Open.PATH
-    for (let count = 0; count < 3; count++)
-      this.act({ ...this.useOpen(fd), isNameOnly, opened: path })
+    for (let count = 0; count < 3; count++) this.act({ ...this.useOpen(fd), opened: path })
     h.world.by.close(h.task, fd)
   }
   private changeSome(): void {
@@ -615,28 +346,40 @@ class Names extends Scene {
     often(OPENS, () => this.useSome())
     often(CHANGES, () => this.changeSome())
     wrong.push(...broken(h.world))
+    this.history.end()
   }
 }
 
-stopClock()
-await chooseCore(process.env.LAB_CORE, coreFile)
-await checkStores(process.env.LAB_CORE)
-const begun = performance.now()
-for (let seed = 1; seed <= SEEDS; seed++) {
-  clock.now += seed
-  const before = wrong.length
-  new Names(new Dice(seed)).play()
-  if (wrong.length > before) wrong.push(`(seed ${seed})`)
+export async function runNames(proposal?: Proposal): Promise<void> {
+  const seeds = proposal ? RECORDED : positiveCount(process.argv[2] ?? RECORDED, "seed count")
+  stopClock()
+  const chosen = coreNamed(process.env.LAB_CORE)
+  await chooseCore(chosen, coreFile)
+  await checkStores(process.env.LAB_CORE)
+  const begun = performance.now()
+  for (let seed = 1; seed <= seeds; seed++) {
+    clock.now += seed
+    const before = wrong.length
+    const history = new History(seed, undefined, proposal)
+    new Names(new Dice(seed), history).play()
+    if (seed > RECORDED) {
+      await chooseCore(chosen === Core.RUST ? Core.CHECKED : Core.RUST, coreFile)
+      new Names(new Dice(seed), new History(seed, history.lines)).play()
+      await chooseCore(chosen, coreFile)
+    }
+    if (wrong.length > before) wrong.push(`(seed ${seed})`)
+  }
+  await saveReached()
+  const bad = wrong.concat(Array.from(strayStores))
+  const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
+    .toSorted()
+    .join("\n")
+  const took = Math.round(performance.now() - begun)
+  console.log(
+    bad.length === 0
+      ? `ok: ${seeds * PATHS} paths and ${seeds * CHANGES} changes, ${took} ms.\n${kinds}`
+      : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
+  )
+  if (bad.length) throw new Error("proc name checks failed")
 }
-await saveReached()
-const bad = wrong.concat(Array.from(strayStores))
-const kinds = Array.from(seen, ([kind, count]) => `${kind}: ${count}`)
-  .toSorted()
-  .join("\n")
-const took = Math.round(performance.now() - begun)
-console.log(
-  bad.length === 0
-    ? `ok: ${SEEDS * PATHS} paths and ${SEEDS * CHANGES} changes, ${repaired} better than in TypeScript, ${took} ms.\n${kinds}`
-    : `WRONG\n${bad.slice(0, 40).join("\n")}\n${kinds}`,
-)
-process.exit(bad.length === 0 ? 0 : 1)
+if (import.meta.main) await runNames()

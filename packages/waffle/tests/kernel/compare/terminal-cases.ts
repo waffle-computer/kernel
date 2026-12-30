@@ -5,26 +5,23 @@ import {
   CC_BYTE,
   FlowCall,
   Flush,
-  G,
   Iflag,
   Ioctl,
-  Job,
   Lflag,
-  LineWord as L,
   Oflag,
-  P,
-  PTY_MAJOR,
   PtyFlag,
-  Signal,
-  T,
-  TerminalRow as Y,
   TermiosWord,
-  THREAD_OVER,
-} from "../core.ts"
+} from "../../../kernel/tables/termios.ts"
+import { G, Job, P, Signal, T, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { L, PTY_MAJOR, Y } from "../../../kernel/tables/terminal.ts"
 import * as page from "../core/page-terminals.ts"
 import { GONE } from "../world.ts"
-import { as, type Cases, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
+import { as, type Cases, joined, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
 import type { Answer, At, Given, Program } from "./program.ts"
+
+/** Why Linux answers otherwise. */
+const SOME_LINES = "ab\ncd\nef\n"
+const OTHER_ROOM = "its terminals have room for other numbers of bytes"
 
 const [MASTER, SLAVE] = [0, 1] as const
 /** The number of the first terminal that somebody makes. */
@@ -46,9 +43,13 @@ const ioctl = (p: Program, fd: number, request: Ioctl, arg?: Given): Answer =>
 const openMaster = (p: Program, flags = 0, out?: Given): Answer => p.call("tty_openpt", flags, out)
 const openPeer = (p: Program, fd: number, flags = 0, out?: Given): Answer =>
   p.call("tty_open_peer", fd, flags, out)
+/** The caller leads a session of its own. Every user does from the beginning, and no child. */
+function lead(p: Program): void {
+  if (p.call("getsid", 0) !== p.task.pid) p.call("setsid")
+}
 /** The caller leads a session of its own, and the new terminal is its. */
 function terminal(p: Program, flags = 0): void {
-  p.call("setsid")
+  lead(p)
   openMaster(p)
   ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
   openPeer(p, MASTER, flags)
@@ -110,6 +111,10 @@ function withLittleRoom(p: Program): void {
   strangeAndRaw(p)
   p.write(SLAVE, OUT_RING - 5000)
 }
+/** Linux makes some room a moment after it was full, until nothing can go on to the master. */
+function staysFull(p: Program): void {
+  for (let i = 0; i < 6; i++) p.write(SLAVE, 40_000)
+}
 /** There is no room for any echo. */
 function fullOutput(p: Program): void {
   terminal(p)
@@ -134,7 +139,7 @@ const isOwn = (p: Program, signal: number, mode: SignalMode): unknown =>
 const end = (p: Program): void => p.kernel.end(p.task.slot, STATUS)
 /** The caller gets a terminal of the page as descriptor 0. */
 function ofPage(p: Program): void {
-  p.call("setsid")
+  lead(p)
   page.makeForPage(p.kernel, p.task.slot)
 }
 /** What the page does while somebody else has the lock: it changes a word, or types, and leaves a note. */
@@ -167,8 +172,12 @@ function waitsForNext(p: Program, task: Child): void {
   as(p, task, () => {
     const second = thread(p)
     const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-    kernel.replace(second, job, { path: "/bin/next", args: new Uint8Array(3), name: "next" })
-    kernel.setProc(task.slot, P.Worker, CONDEMNED)
+    p.world.programs.replace(second, job, {
+      path: "/bin/next",
+      args: new Uint8Array(3),
+      name: "next",
+    })
+    p.setProcessWord(task.slot, P.Worker, CONDEMNED)
     kernel.condemn(CONDEMNED)
     kernel.end(second, 0)
   })
@@ -179,7 +188,7 @@ function ledByChild(p: Program, leaves: (p: Program, task: Child) => void): void
   ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
   const leader = child(p)
   as(p, leader, () => {
-    p.call("setsid")
+    lead(p)
     openPeer(p, MASTER)
     close(p, MASTER)
   })
@@ -196,6 +205,7 @@ const OPENING: Cases = {
     call: (p) => openPeer(p, MASTER, 0, OUTSIDE),
   },
   "make a terminal, and all is taken": {
+    unlikeLinux: "there can be more terminals",
     prepare: (p) => {
       for (let made = 0; made < 40; made++) if (openMaster(p) !== 0) return
     },
@@ -207,7 +217,7 @@ const OPENING: Cases = {
   "make a terminal without a free descriptor": {
     prepare: (p) => {
       open(p, "/etc")
-      p.kernel.setProc(p.task.slot, P.FileLimit, 1)
+      p.setProcessWord(p.task.slot, P.FileLimit, 1)
     },
     call: (p) => openMaster(p),
   },
@@ -217,7 +227,7 @@ const OPENING: Cases = {
   },
   "open the other side, by a call": {
     prepare: (p) => {
-      p.call("setsid")
+      lead(p)
       openMaster(p)
       ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
     },
@@ -225,7 +235,7 @@ const OPENING: Cases = {
   },
   "open the other side, by a request": {
     prepare: (p) => {
-      p.call("setsid")
+      lead(p)
       openMaster(p)
       ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
     },
@@ -233,7 +243,7 @@ const OPENING: Cases = {
   },
   "open the other side, and it stays nobody's": {
     prepare: (p) => {
-      p.call("setsid")
+      lead(p)
       openMaster(p)
       ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
     },
@@ -243,7 +253,7 @@ const OPENING: Cases = {
     prepare: (p) => {
       terminal(p)
       p.as(child(p))
-      p.call("setsid")
+      lead(p)
     },
     call: (p) => openPeer(p, MASTER),
   },
@@ -276,13 +286,18 @@ const OPENING: Cases = {
     prepare: (p) => {
       openMaster(p)
       ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
-      p.kernel.setProc(p.task.slot, P.FileLimit, 1)
+      p.setProcessWord(p.task.slot, P.FileLimit, 1)
     },
     call: (p) => openPeer(p, MASTER),
   },
   "open the other side of a file": {
     prepare: (p) => open(p, "/open/a"),
     call: (p) => openPeer(p, 0),
+  },
+  "open the other side of what is no master": {
+    unlikeTypeScript: "it answers ENOTTY, as for a descriptor that is no terminal",
+    prepare: terminal,
+    call: (p) => openPeer(p, SLAVE),
   },
   "open the other side of nothing": { call: (p) => openPeer(p, 7) },
   "open /dev/tty": { prepare: terminal, call: (p) => open(p, "/dev/tty") },
@@ -405,6 +420,7 @@ const TYPING: Cases = {
     call: (p) => type(p, "0123456789\r"),
   },
   "type more than there is room for": {
+    unlikeLinux: OTHER_ROOM,
     prepare: (p) => {
       strange(p)
       neverWaits(p, MASTER)
@@ -584,6 +600,7 @@ const TYPING: Cases = {
     call: (p) => type(p, "a"),
   },
   "type into raw mode that is full": {
+    unlikeLinux: OTHER_ROOM,
     prepare: (p) => {
       strange(p)
       raw(p)
@@ -752,6 +769,7 @@ const READING: Cases = {
     call: (p) => p.read(SLAVE, 100),
   },
   "read much in raw mode, and let more in": {
+    unlikeLinux: OTHER_ROOM,
     prepare: (p) => {
       strange(p)
       raw(p)
@@ -813,6 +831,7 @@ const READING: Cases = {
   },
   "read the master when there is nothing": { prepare: terminal, call: (p) => p.read(MASTER, 10) },
   "read the master, and let somebody print": {
+    unlikeLinux: OTHER_ROOM,
     prepare: (p) => {
       strange(p)
       p.write(SLAVE, OUT_RING)
@@ -821,6 +840,7 @@ const READING: Cases = {
     call: (p) => p.read(MASTER, 8000),
   },
   "read the master, and let keys show": {
+    unlikeLinux: OTHER_ROOM,
     prepare: (p) => {
       strange(p)
       p.write(SLAVE, OUT_RING)
@@ -869,6 +889,8 @@ const PRINTING: Cases = {
     call: (p) => p.write(SLAVE, 8000),
   },
   "print more than there is room for, without waiting": {
+    unlikeLinux: OTHER_ROOM,
+    linuxVaries: { takesOf: 8000 },
     prepare: (p) => {
       withLittleRoom(p)
       neverWaits(p, SLAVE)
@@ -876,19 +898,21 @@ const PRINTING: Cases = {
     call: (p) => p.write(SLAVE, 8000),
   },
   "print lines where there is little room": {
+    unlikeLinux: OTHER_ROOM,
+    linuxVaries: { takesOf: SOME_LINES.length },
     prepare: (p) => {
       strangeAndRaw(p)
       neverWaits(p, SLAVE)
       p.write(SLAVE, OUT_RING - 11)
       set(p, { output: Oflag.OPOST })
     },
-    call: (p) => print(p, "ab\ncd\nef\n"),
+    call: (p) => print(p, SOME_LINES),
   },
   "print when it is full, without waiting": {
     prepare: (p) => {
       strange(p)
       neverWaits(p, SLAVE)
-      p.write(SLAVE, 40_000)
+      staysFull(p)
     },
     call: (p) => print(p, "no"),
   },
@@ -912,8 +936,11 @@ const PRINTING: Cases = {
     prepare: (p) => {
       strange(p)
       raw(p)
-      p.write(SLAVE, 30_000)
-      p.read(MASTER, 30_000)
+      // In pieces, since not every terminal has room for all of it.
+      for (let i = 0; i < 10; i++) {
+        p.write(SLAVE, 3000)
+        for (let got = 0; got < 3000; got += p.word()) p.read(MASTER, 3000)
+      }
     },
     call: (p) => p.write(SLAVE, 6000),
   },
@@ -1512,7 +1539,7 @@ function leaderInLost(p: Program): void {
   openMaster(p)
   ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
   as(p, childInLost(p), () => {
-    p.call("setsid")
+    lead(p)
     openPeer(p, MASTER)
     const other = child(p)
     p.write(SLAVE, 40_000)
@@ -1565,7 +1592,7 @@ const ENDS: Cases = {
   "end of the leader of a terminal's session": {
     isLost: true,
     prepare: (p) => {
-      p.call("setsid")
+      lead(p)
       terminal(p)
       child(p)
     },
@@ -1642,14 +1669,14 @@ const ENDS: Cases = {
     call: end,
   },
 }
-export const TERMINAL_CASES: Cases = {
-  ...OPENING,
-  ...TYPING,
-  ...READING,
-  ...PRINTING,
-  ...SETTING,
-  ...SESSIONS,
-  ...PAGE,
-  ...LOST,
-  ...ENDS,
-}
+export const TERMINAL_CASES: Cases = joined(
+  OPENING,
+  TYPING,
+  READING,
+  PRINTING,
+  SETTING,
+  SESSIONS,
+  PAGE,
+  LOST,
+  ENDS,
+)

@@ -27,11 +27,14 @@ pub enum Need {
     Pages(InodeId, u32, u32),
     /// So many free pages, or with 0 whatever rows it can get.
     Room(u32),
+    /// Wait for the previous user of the load row to get its answer.
+    Previous,
     /// The disk is full, so it has to be tried again.
     Save,
 }
 /// Beside the numbers for `Load::first`. No row ever has it.
 const SAVE: i32 = i32::MIN;
+const PREVIOUS: i32 = SAVE + 1;
 impl Need {
     /// Notes it, and says so.
     #[inline(always)]
@@ -41,6 +44,7 @@ impl Need {
             Need::Page(inode, page) => (Some(inode), page as i32, 1),
             Need::Pages(inode, first, count) => (Some(inode), first as i32, count),
             Need::Room(pages) => (None, store::LOAD_ROOM, pages),
+            Need::Previous => (None, PREVIOUS, 0),
             Need::Save => (None, SAVE, 0),
         };
         area.need_of().put(of);
@@ -57,20 +61,23 @@ const OWN: u64 = 0;
 const LEFT_OVER: u64 = 1;
 const SAVED: u64 = 1 << u32::BITS;
 
+enum Requester {
+    Thread,
+    Worker,
+}
+
 /// Asks for what the last call needed. `asked` is how often this one has done so. The answer is for [`is_brought`].
 #[unsafe(no_mangle)]
 pub extern "C" fn ask_disk(caller: u32, asked: u32) -> LongAnswer {
-    let me = Caller::of(caller);
-    ask(me, me.slot.load(), asked).into()
+    ask(Caller::of(caller), Requester::Thread, asked).into()
 }
 /// The same for what a Worker does for no process, as when it copies what the page has brought. It has a row of its own for that.
 #[unsafe(no_mangle)]
 pub extern "C" fn ask_disk_alone(caller: u32, asked: u32) -> LongAnswer {
-    let me = Caller::of(caller);
-    ask(me, me.worker.load(), asked).into()
+    ask(Caller::of(caller), Requester::Worker, asked).into()
 }
 #[inline(always)]
-fn ask(me: Caller, row: &Load, asked: u32) -> Result<u64, Refusal> {
+fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
     /// Each directory of a path may have to be brought. More means that they push each other out of memory.
     const MOST_NAMES: u32 = 4096;
     let area = me.area();
@@ -79,6 +86,10 @@ fn ask(me: Caller, row: &Load, asked: u32) -> Result<u64, Refusal> {
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
+    let row = match requester {
+        Requester::Thread => me.slot.load(),
+        Requester::Worker => me.worker.load(),
+    };
     let first = area.need_first().get();
     if let Some(what) = unanswered(me, row, area, first)? {
         return Ok(what);
@@ -105,15 +116,23 @@ fn ask(me: Caller, row: &Load, asked: u32) -> Result<u64, Refusal> {
         return Ok(saved(ticket));
     }
     let (of, first, count) = (area.need_of().get(), first as u32, area.need_count().get());
-    // The page doesn't wait here for the answer. It goes away, and makes its call from the start again.
-    refused(row, of, first)?;
+    // Only the page retries a thread's call from the start. Other threads and Worker requests consume their own replies
+    // in is_brought and is_brought_alone, so any completed reply here belongs to an earlier call.
+    if matches!(requester, Requester::Thread) && me.worker == Owner::PAGE {
+        refused(row, of, first)?;
+    }
     put_question(row, of, first, count);
     // Either whoever loses the disk sees the question, or this sees that nobody will answer it.
     if is_disk_gone() {
         return Err(Errno::EIO.into());
     }
-    head().disk_wake().without_lock().wake();
+    wake_disk();
     Ok(OWN)
+}
+/// The Worker that published a question can stop before waking the disk. Whoever waits for that row must wake it too.
+#[inline(always)]
+pub fn wake_disk() {
+    head().disk_wake().without_lock().wake();
 }
 #[inline(always)]
 fn saved(ticket: i32) -> u64 {
@@ -124,8 +143,12 @@ fn saved(ticket: i32) -> u64 {
 #[inline(always)]
 fn unanswered(me: Caller, row: &Load, area: &Area, first: i32) -> Result<Option<u64>, Refusal> {
     if first != SAVE {
-        let is_asked = row.state().load() == Some(LoadState::Asked);
-        return Ok(is_asked.then_some(LEFT_OVER));
+        if row.state().load() == Some(LoadState::Asked) {
+            wake_disk();
+            return Ok(Some(LEFT_OVER));
+        }
+        // The previous request finished between the read or write and this check.
+        return Ok((first == PREVIOUS).then_some(LEFT_OVER));
     }
     let ticket = area.asked_save().get();
     if me.worker != Owner::PAGE || ticket == 0 {
@@ -142,6 +165,9 @@ fn unanswered(me: Caller, row: &Load, area: &Area, first: i32) -> Result<Option<
 #[inline(always)]
 fn ask_full_disk() -> Result<i32, Refusal> {
     let head = head();
+    if head.has_failed().load() {
+        return Err(Errno::EIO.into());
+    }
     let errno = head.full().load();
     let is_still_full =
         errno != 0 && !head.is_committing().load() && head.full_at().is(head.changes().get());

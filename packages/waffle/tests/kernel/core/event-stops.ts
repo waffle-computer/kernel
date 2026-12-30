@@ -1,15 +1,14 @@
 /** The calls of `eventfd`, `timerfd`, `signalfd` and `epoll` for `stopped.ts`, which ends the Worker at each of their steps. */
+import { setProcessWord } from "../processes.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, FdFlag, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { BLOCK_BYTES } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { Flag, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { BLOCK_BYTES, P, Signal } from "../../../kernel/tables/layout.ts"
+import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
+import { Flag, TimerFlag, Ctl } from "../../../kernel/tables/events.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { P, Signal } from "../core.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { eventsOf } from "./eventful.ts"
 import { comesDue, EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
@@ -112,7 +111,7 @@ export const eventStops: Readonly<Record<string, Stop>> = {
   "make an epoll": { call: (h) => works(programOf(h).epoll(Flag.CLOEXEC)) },
   // The new object is given back.
   "make an eventfd without a descriptor": {
-    prepare: (h) => h.world.kernel.setProc(h.task.slot, P.FileLimit, 0),
+    prepare: (h) => setProcessWord(h.world.kernel, h.task.slot, P.FileLimit, 0),
     call: (h) => programOf(h).eventfd(3),
     quiet: true,
   },

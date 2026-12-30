@@ -27,7 +27,7 @@ export enum Restart {
 /** What `__waffle_signal_dispatch` returns. */
 const RAN = 1
 const SA_RESTART = 2
-const NO_RESTART = 4
+export const NO_RESTART = 4
 /** In place of that, for a program without a dispatcher. Its calls end for a signal, which stays until the program asks for it. */
 const NOBODY = 8
 /** The kernel adds this when the handler had no SA_RESTART and its signal asked the program to end. */
@@ -133,9 +133,15 @@ export interface BlockingImport {
   /** The result when a handler ended the wait. */
   readonly interrupted: SystemCall
   readonly restart: Restart
-  /** The result once the handlers that were due after the call have run. `restarts`: they let an interrupted call be made again. */
-  readonly settled?: (result: number, restarts: boolean, a: number, b: number) => number
-  /** With this first argument no handler runs before the call has returned, also when one is due and the call waits. */
+  /** A handler can decline a restart without cancelling the thread. Only cancellation prevents the next wait. */
+  readonly settled?: (
+    result: number,
+    restarts: boolean,
+    a: number,
+    b: number,
+    cancelled: boolean,
+  ) => number
+  /** Defer handlers at this check. The answer can change between a wait and the end of the call. */
   readonly isQuiet?: (a: number) => boolean
   /** How many i32 arguments the import has. */
   readonly arity: number
@@ -179,6 +185,8 @@ export interface Placement<P> {
   ): WebAssembly.ImportValue
   /** Count what an import has just done as so many calls. */
   charge(units: number): void
+  /** Refill an exhausted budget. The caller already owns the wait if this returns BLOCK. */
+  renew(seat: Seat<P>): number
   /** How many calls the programs of this Worker may still make before the next look at the clock. For calls that need no JavaScript. */
   readonly budget: WebAssembly.Global
   /** A Wasm function for a program that is in the middle of a long instruction. It gets the bytes that were moved since the last time. */
@@ -459,7 +467,9 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
         if (!(flags & RAN)) break
         ran = join(ran, flags)
       }
-      return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
+      return spec.settled
+        ? spec.settled(result, repeats(Restart.SYS, ran), a, b, (ran & NO_RESTART) !== 0)
+        : result
     } catch (error) {
       return endThrown(seat, error)
     }
@@ -528,6 +538,16 @@ function newWaiter(): Waiter {
   return { wait: suspended(suspending), handOver }
 }
 
+/** The meter and a transfer inside an existing promise use the same turn boundary. */
+function renewBudget<P>(calls: Calls<P>, budget: WebAssembly.Global, units: number) {
+  return (seat: Seat<P>): number => {
+    budget.value = units
+    const turn = calls.tick(seat.proc)
+    if (turn === GONE) throw LEAVE
+    return turn
+  }
+}
+
 /**
  * Suspend the guest's stack with JSPI. Each import tries its call as a plain one first, and only what is left of it goes to
  * the Worker's suspending function. So a call that is done at once creates no promise, and a loop check may run where the
@@ -561,18 +581,14 @@ export function jspiPlacement<P>(
     if (waits && result === BLOCK) return again(seat, waits)
     return rest(seat.proc).then(() => result)
   }
+  const renew = renewBudget(calls, budget, meteredCalls || ENDLESS)
   function metered(
     seat: Seat<P>,
     call: WebAssembly.ImportValue,
     signature: string,
     waits?: SeldomWaits,
   ): WebAssembly.ImportValue {
-    const isOver = (): number => {
-      budget.value = meteredCalls || ENDLESS
-      const turn = calls.tick(seat.proc)
-      if (turn === GONE) throw LEAVE
-      return turn
-    }
+    const isOver = (): number => renew(seat)
     return meter(signature, call, isOver, restOf(seat, waits), budget, seat.broken)
   }
   const charge = (units: number): void => void (budget.value -= units)
@@ -583,6 +599,7 @@ export function jspiPlacement<P>(
         ? metered(seat, call, signature, waits)
         : wrapped(signature, call, seat.broken),
     charge: isMetered ? charge : () => {},
+    renew,
     budget,
     pause: (seat) =>
       metered(
@@ -724,7 +741,13 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       rest(seat.proc)
       const ran = isDue(calls, seat, spec, a) ? handlers(seat) : 0
       return spec.settled
-        ? spec.settled(result, !(ran & RAN) || repeats(Restart.SYS, ran), a, b)
+        ? spec.settled(
+            result,
+            !(ran & RAN) || repeats(Restart.SYS, ran),
+            a,
+            b,
+            (ran & NO_RESTART) !== 0,
+          )
         : result
     } catch (error) {
       return endThrown(seat, error)
@@ -751,6 +774,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     }
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
+  const renew = renewBudget(calls, budget, ENDLESS)
   return {
     plain(seat, call, signature, waits) {
       if (!waits) return wrapped(signature, call, seat.broken)
@@ -762,15 +786,13 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       return meter(signature, call, () => 0, rest, budget, seat.broken)
     },
     charge() {},
+    renew,
     budget,
     pause: (seat) =>
       wrapped(
         "i",
         (() => {
-          budget.value = ENDLESS
-          const turn = calls.tick(seat.proc)
-          if (turn === GONE) throw LEAVE
-          if (turn === BLOCK) park(seat.proc)
+          if (renew(seat) === BLOCK) park(seat.proc)
           return 0
         }) as WebAssembly.ImportValue,
         seat.broken,

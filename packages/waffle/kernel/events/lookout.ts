@@ -1,4 +1,5 @@
 /** WebKit loses some wake-ups of `Atomics.waitAsync`, so the page also looks by itself, less and less often. */
+import { BrokenTable } from "../core.ts"
 import { lookLater, waitOnPage } from "./page-waits.ts"
 
 const FIRST_LOOK_MS = 4
@@ -48,7 +49,7 @@ export class Lookout {
     try {
       work()
     } catch (error) {
-      reportError(error)
+      if (!(error instanceof BrokenTable)) reportError(error)
     }
   }
   private lookLater(): void {

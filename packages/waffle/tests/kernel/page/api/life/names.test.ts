@@ -1,8 +1,11 @@
 /** `/etc/machine-id` and the time zones, as programs find them. */
+import { requiredVolumes } from "../../../core/volume-calls.ts"
 import { afterAll, expect, test } from "bun:test"
 import { readZoneTzif } from "../../../../../core/tz/loader.ts"
 import type { ZoneEntry } from "../../../../../core/tz/lookup.ts"
 import { BLOCK } from "../../../../../kernel/abi/calls.ts"
+import { KernelError } from "../../../../../kernel/page/own/kernel-error.ts"
+import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import { AsRoot } from "../../../../../kernel/page/own/as-root.ts"
 import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
 import { MACHINE_ID, nameMachine } from "../../../../../kernel/page/own/machine-id.ts"
@@ -10,9 +13,12 @@ import { addNameFiles } from "../../../../../kernel/page/own/name-files.ts"
 import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import { LOCALTIME, ZONES, Zones } from "../../../../../kernel/page/own/zones.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import { StoreErrno as Errno, Volumes } from "../../../core.ts"
+import { MountField } from "../../../../../kernel/tables/store.ts"
+import { mountRow } from "../../../../../kernel/tables/mounts.ts"
+import { Errno } from "../../../../../kernel/tables/files.ts"
 import type { Beside } from "../../beside.ts"
 import { machineOf } from "./machine.ts"
+import { PathRows } from "../../../core/path-rows.ts"
 import { chooseForFile } from "../../../scene.ts"
 
 await chooseForFile(afterAll)
@@ -52,6 +58,23 @@ test("the machine's name is written once, and again only when it is another one"
   await nameMachine(root, OTHER_ID)
   expect(readIn(beside, MACHINE_ID)).toBe(`${OTHER_ID}\n`)
 })
+test("a missing machine id is created at the end of a chain of links", async () => {
+  const { files, beside } = machineOf()
+  const { root } = beside
+  root.symlink("second", MACHINE_ID)
+  root.symlink("/etc/id", "/etc/second")
+  await nameMachine(new AsRoot(files), ID)
+  expect(root.readlink(MACHINE_ID)).toBe("second")
+  expect(root.readlink("/etc/second")).toBe("/etc/id")
+  expect(readIn(beside, "/etc/id")).toBe(`${ID}\n`)
+})
+test("a machine id never creates a missing parent of its target", async () => {
+  const { files, beside } = machineOf()
+  beside.root.symlink("via/id", MACHINE_ID)
+  beside.root.symlink("missing", "/etc/via")
+  await expect(nameMachine(new AsRoot(files), ID)).rejects.toMatchObject({ errno: Errno.NOENT })
+  expect(beside.root.isThere("/etc/missing")).toBe(false)
+})
 test("a machine's name that is a directory is an error, not a second name", async () => {
   const { files, beside } = machineOf()
   beside.root.mkdir(MACHINE_ID)
@@ -65,7 +88,8 @@ test("what the page writes for itself waits no longer than its runtime's end all
   const end = new AbortController()
   const { files } = machineOf(undefined, new LastCalls(0, end.signal))
   // As when the disk has to bring the directory, and never does.
-  files.open = () => BLOCK
+  const patient = files.patient.bind(files)
+  files.patient = () => patient(() => BLOCK)
   const naming = nameMachine(new AsRoot(files), ID).catch(String)
   await Bun.sleep(WAITS_MS)
   end.abort()
@@ -87,11 +111,13 @@ test("the files for names are there, and what somebody else has put in their pla
 })
 test("a start that was cut short leaves no half of a file for names", async () => {
   const { files, beside } = machineOf()
-  const { write } = files
-  files.write = () => -Errno.NOSPC
-  await expect(addNameFiles(new AsRoot(files))).rejects.toThrow()
+  const volume = requiredVolumes(beside.world).mount("/etc", { pages: 0 })
+  expect(volume).toBeGreaterThan(0)
+  const adding = addNameFiles(new AsRoot(files))
+  await expect(adding).rejects.toBeInstanceOf(KernelError)
+  await expect(adding).rejects.toMatchObject({ errno: Errno.NOSPC })
   expect(beside.root.isThere("/etc/hosts")).toBe(false)
-  files.write = write
+  files.w[mountRow(volume) + MountField.LIMIT] = 64
   await addNameFiles(new AsRoot(files))
   expect(readIn(beside, "/etc/hosts")).toStartWith("127.0.0.1\tlocalhost\n")
 })
@@ -106,10 +132,9 @@ test("the page's zone is a link, and nothing is loaded before somebody reads a z
   expect(read).toEqual([])
   const wanted = (await readZoneTzif(TOKYO))!
   expect(beside.root.look(LOCALTIME).size).toBe(wanted.length)
-  const row = beside.world.rowOf(LOCALTIME)
-  const source = files.sourceOf(row)!
+  const { row, source } = new PathRows(beside.world).look(LOCALTIME, true)
   const bytes = await supplies.bringOf(source)!(source, new AbortController().signal)
-  expect(files.fillContents(row, source, bytes)).toBe(0)
+  expect(await fillOnPage(files)(row, source, bytes)).toBe(0)
   expect(beside.root.read(LOCALTIME)).toEqual(new Uint8Array(wanted))
   expect(read).toEqual([TOKYO])
 })
@@ -146,7 +171,7 @@ test("a page in another zone changes the link that a page has made", async () =>
   const { files, beside } = machineOf()
   await zonesIn(files)
   // The next page has the same volume, but nothing of what was mounted in it.
-  expect(new Volumes(files).unmount(ZONES)).toBe(0)
+  expect(requiredVolumes(beside.world).unmount(ZONES)).toBe(0)
   await zonesIn(files, "Europe/Paris")
   expect(beside.root.readlink(LOCALTIME)).toBe(`${ZONES}/Europe/Paris`)
 })

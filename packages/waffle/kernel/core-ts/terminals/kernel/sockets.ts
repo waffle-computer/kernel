@@ -1,138 +1,53 @@
-/**
- * Sockets between programs of this computer: Unix sockets, and TCP and UDP on localhost. A connected stream is two
- * pipes, so its bytes go through no code of its own.
- */
 import { DNS_PORT } from "../../../../browser/net/net-constants.ts"
-import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FileKind, I, NONE, P, PIPE_BASE, WANT_END } from "../../combined/kernel/layout.ts"
+import type { FileType, Kernel } from "../../combined/kernel/kernel.ts"
+import { Ready } from "../../../tables/process.ts"
+import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FileKind, I, NONE, P, PIPE_BASE, WANT_END } from "../../../tables/layout.ts"
 import { newFileFor } from "./epoll.ts"
-import { Kind, NONBLOCK } from "./kinds.ts"
-import { Datagram, DATAGRAM_PID_BIT, DATAGRAM_PORT_BIT, FIRST_FREE_PORT, LAST_PORT, LONGEST_DATAGRAM, MAX_SOCKETS, Network, NETWORK_BASE, Socket as K, SOCKET_BASE } from "./rows.ts"
-
-export enum SocketState {
-  FREE = 0,
-  NEW = 1,
-  LISTENING = 2,
-  CONNECTED = 3,
-  /** A `connect` that did not wait was refused, and the program has not heard of it from another `connect` yet. */
-  REFUSED = 4,
-  /** `shutdown` in that state: it can never be connected. */
-  DEAD = 5,
-  /** It has its pipes, and whoever holds the way to other computers has not said yet whether it is connected. */
-  CONNECTING = 6,
-}
-export enum Domain {
-  INET4 = 1,
-  INET6 = 2,
-  UNIX = 3,
-}
-export enum SocketType {
-  STREAM = 1,
-  DGRAM = 2,
-}
-export enum Shut {
-  READ = 1,
-  WRITE = 2,
-  BOTH = 3,
-}
-/** WASI errno values that only sockets have. */
-export enum NetErrno {
-  ADDRINUSE = 3,
-  ADDRNOTAVAIL = 4,
-  AFNOSUPPORT = 5,
-  ALREADY = 7,
-  CONNABORTED = 13,
-  CONNREFUSED = 14,
-  CONNRESET = 15,
-  DESTADDRREQ = 17,
-  INPROGRESS = 26,
-  ISCONN = 30,
-  MSGSIZE = 35,
-  NETUNREACH = 40,
-  NOTCONN = 53,
-  NOTSOCK = 57,
-  OPNOTSUPP = 58,
-  PROTONOSUPPORT = 66,
-  PROTOTYPE = 67,
-}
-/** Where a call wants to go. */
-export interface Address {
-  domain: Domain
-  port: number
-  /** Whether it is this computer, by name or as a wildcard. */
-  isLocal: boolean
-  /** Whether it stands for every address of this computer. */
-  isAny: boolean
-  /** Without the port, as it was given: 4 or 16 bytes. */
-  host: Uint8Array
-  /** Of a Unix socket. */
-  name: Uint8Array
-  /** For a name in the file system: the number of its file, and the socket plus one that the file names. */
-  inode: number
-  named: number
-}
-export const newAddress = (): Address => ({ domain: Domain.INET4, port: 0, isLocal: true, isAny: false, host: new Uint8Array(0), name: new Uint8Array(0), inode: 0, named: 0 })
-/** What a socket remembers for its program. The first ones change nothing. */
-export enum Option {
-  REUSEADDR = 1,
-  KEEPALIVE = 2,
-  NODELAY = 4,
-  V6ONLY = 8,
-  BROADCAST = 16,
-  /** `SO_LINGER` without any time: closing it is a reset. */
-  RESET = 32,
-  /** It was bound to every address. */
-  ANY = 1 << 8,
-  /** Its connection to another computer is made, and no `connect` has said so yet. */
-  FRESH = 1 << 9,
-  /** A listener for connections to other computers. */
-  GATEWAY = 1 << 10,
-  /** Who finds it by its port or its name: those who speak IPv4 and IPv6, and those on this computer who know a name. */
-  HEARS_IPV4 = 1 << 11,
-  HEARS_IPV6 = 1 << 12,
-  HEARS_LOCAL = 1 << 13,
-  /** It talks to its peer by IPv4. */
-  PEER_IPV4 = 1 << 14,
-}
+import { Kind, NONBLOCK } from "../../../tables/kinds.ts"
+import { Datagram, DATAGRAM_PID_BIT, DATAGRAM_PORT_BIT, FIRST_FREE_PORT, LAST_PORT, LONGEST_DATAGRAM, MAX_SOCKETS, Network, NETWORK_BASE, Socket as K, SOCKET_BASE } from "../../../tables/rows.ts"
+import { SocketState, Domain, SocketType, Shut, NetErrno, type Address, newAddress, Option, type Received, newReceived } from "../../../tables/sockets.ts"
 const HEARD: Readonly<Record<Domain, number>> = {
   [Domain.INET4]: Option.HEARS_IPV4,
   [Domain.INET6]: Option.HEARS_IPV4 | Option.HEARS_IPV6,
   [Domain.UNIX]: Option.HEARS_LOCAL,
 }
+
 const ANYBODY = Option.HEARS_IPV4 | Option.HEARS_IPV6 | Option.HEARS_LOCAL
+
 /** What the socket of a new connection doesn't get from its listener. Its name is the listener's, so nobody finds it by that. */
 const OF_LISTENER = Option.ANY | Option.GATEWAY | Option.HEARS_LOCAL
+
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
+
 const RECORD_BYTES = Datagram.WORDS * 4
+
 const EVEN = 3
+
 export const LONGEST_NAME = 108
 
+
 const rowOf = (socket: number): number => SOCKET_BASE + socket * K.WORDS
+
 const isInternet = (domain: number): boolean => domain !== (Domain.UNIX as number)
+
 /** Whether whoever uses this address speaks IPv4. A socket for IPv6 can have one too: `::ffff:127.0.0.1`. */
 const isIpv4 = ({ domain, host }: Address): boolean => domain === Domain.INET4 || (domain === Domain.INET6 && host[10] === 0xff && host[11] === 0xff && host.subarray(0, 10).every((byte) => byte === 0))
+
 const withBit = (options: number, bit: Option, on: boolean): number => (on ? options | bit : options & ~bit)
+
 /** Which sockets hear whoever uses this address. */
 function heardBy(address: Address): Option {
   if (!isInternet(address.domain)) return Option.HEARS_LOCAL
   return isIpv4(address) ? Option.HEARS_IPV4 : Option.HEARS_IPV6
 }
+
 /** The bits of a socket that gets this address. `::` is for both families, and any other one leaves its own. */
 function bitsAt(options: number, address: Address): number {
   if (!isInternet(address.domain) || (address.isAny && !isIpv4(address))) return withBit(options, Option.ANY, address.isAny)
   const other = isIpv4(address) ? Option.HEARS_IPV6 : Option.HEARS_IPV4
   return withBit(options & ~other, Option.ANY, address.isAny)
 }
-export interface Received {
-  /** Of the whole datagram. */
-  length: number
-  domain: Domain
-  port: number
-  /** Who sent it. A program is not told. */
-  pid: number
-}
 
-export const newReceived = (): Received => ({ length: 0, domain: Domain.INET4, port: 0, pid: 0 })
 
 export class Sockets implements FileType {
   private readonly to = newAddress()
@@ -249,15 +164,6 @@ export class Sockets implements FileType {
     // Nobody else has the other end of a datagram socket's pipe.
     if (pipe && this.get(socket, K.Type) === SocketType.DGRAM) this.kernel.closeEnd(pipe - 1, FileKind.PipeWrite)
     if (this.get(socket, K.Out)) this.kernel.closeEnd(this.get(socket, K.Out) - 1, FileKind.PipeWrite)
-  }
-  countEnds(readers: Int32Array, writers: Int32Array): void {
-    for (let socket = 0; socket < MAX_SOCKETS; socket++) {
-      if (!this.get(socket, K.State)) continue
-      const [from, to] = [this.get(socket, K.In), this.get(socket, K.Out)]
-      if (from) readers[from - 1]!++
-      if (from && this.get(socket, K.Type) === SocketType.DGRAM) writers[from - 1]!++
-      if (to) writers[to - 1]!++
-    }
   }
 
   // Names
@@ -718,5 +624,7 @@ export class Sockets implements FileType {
     if (want & Access.Write && to >= 0) this.kernel.watchRoom(to, on)
   }
 }
+
 const record = new Int32Array(RECORD_BYTES / 4)
+
 const unasked = newReceived()

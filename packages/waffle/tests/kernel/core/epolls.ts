@@ -3,28 +3,27 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/epolls.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
+import { ChildCode, Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import {
   FD_CLOEXEC,
   FILE_BASE,
   FileKind,
   PROC_BASE,
-} from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import {
-  Domain,
-  NetErrno,
-  Shut,
-  SocketType,
-} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Disposition, Errno, F, P, Signal } from "../core.ts"
-import { OTHER, stopClock } from "../world.ts"
+  Errno,
+  F,
+  G,
+  P,
+  Signal,
+} from "../../../kernel/tables/layout.ts"
+import { MaskChange, Ready, Disposition } from "../../../kernel/tables/process.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
+import { Flag, Ctl, EpollBit } from "../../../kernel/tables/events.ts"
+import * as rows from "../../../kernel/tables/rows.ts"
+import { Ioctl, Lflag, PtyFlag } from "../../../kernel/tables/termios.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -32,6 +31,7 @@ import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { reachesOthersBy, settle } from "./gateways.ts"
+import { makeTerminal, openSide, typesUnseen } from "./page-terminals.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
 import { kill, openAs, Rights } from "./programs.ts"
@@ -40,6 +40,7 @@ import { inet, unix } from "./socket-steps.ts"
 import { onWakes, Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
 import { raw } from "./with-terminals.ts"
+import { auditEpolls } from "../audit/epolls.ts"
 
 const PIPE_BYTES = 65536
 const PORT = 5000
@@ -48,10 +49,18 @@ const FAR = inet(PORT, [10, 0, 0, 1])
 /** Of the watches of one socket so many move in a change. */
 const MOST_MOVED = 256
 const NO_SUCH_FD = 40
+/** A write to a terminal has more steps than this. */
+const FEWEST_STEPS = 10
 const [SHORT_MS, LONG_MS] = [20, 100_000]
 const RAN_AND_RESTARTS = 1 | 2
+const LONG_LINE = `${"x".repeat(600)}\n`
 /** The TypeScript core tells the same room at each wait, for as long as there is some. */
 const ROOM_ON_TERMINAL = "room on a terminal is told once for each change"
+const LOST_NOTE = "a terminal key survives a Worker lost while serving the input note"
+const LOST_LINE =
+  "a long line survives a Worker lost while serving the note of a program's terminal"
+const CUT_PRINT = "output is told of when its write is cut off and the Worker goes on"
+const BROADCAST = "a signalfd gets one edge per pending signal from a broadcast or a child"
 const CALLS = ["epoll_create1", "epoll_ctl", "epoll_pwait"] as const
 
 function programOf(): readonly [h: Hand, program: EventProgram] {
@@ -61,8 +70,41 @@ function programOf(): readonly [h: Hand, program: EventProgram] {
 }
 function isGood(f: Findings, h: Hand): void {
   f.isWhole(h)
-  f.equal("the rows of epoll", eventsOf(h.world).epolls.audit().join("; "), "")
+  f.equal("the rows of epoll", auditEpolls(h.world.kernel).join("; "), "")
   isInRust(f, h, ...CALLS, "fd_close")
+}
+/** Cuts a write to a terminal off at this step, as a full stack does. False when it is over before that. */
+function printsUntil(f: Findings, step: number): boolean {
+  const [h, program] = programOf()
+  const { world } = h
+  const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+  const epoll = program.epoll()!
+  program.watch(epoll, master, Ready.In | EDGE)
+  tells(f, program, epoll, "nothing printed yet", "")
+  let left = Infinity
+  let isCut = false
+  const { kernel, at, tasks } = world
+  const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {
+    if (isCut || left-- > 0) return
+    isCut = true
+    throw new RangeError("Maximum call stack size exceeded.")
+  })
+  doomed.seat.proc = h.task
+  const writer = new EventProgram(h.with(doomed))
+  left = step
+  try {
+    writer.writeText(slave, "last!")
+  } catch (error) {
+    if (!isCut) throw error
+  }
+  if (!isCut) return false
+  abandonCall(doomed)
+  h.with(world)
+  f.equal(`epoll_wait after step ${step}`, program.wait(epoll, 0), 0)
+  const { told } = program
+  const isPrinted = program.readText(master) === "last!"
+  f.equal(`the events after step ${step}`, told, isPrinted ? `${master} in` : "")
+  return true
 }
 /** What an `epoll` tells now. */
 function tells(
@@ -288,7 +330,7 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, epoll, "nothing", "")
     isGood(f, h)
   },
-  [ROOM_ON_TERMINAL](f) {
+  async [ROOM_ON_TERMINAL](f) {
     const [h, program] = programOf()
     const [master, slave] = program.terminal(PtyFlag.NOCTTY)
     f.equal("no lines and no echo", program.ioctl(slave, Ioctl.TCSETS, raw(1, 0)), 0)
@@ -308,9 +350,61 @@ const cases: Readonly<Record<string, Case>> = {
     tellsOnce("it was taken", "out")
     program.writeText(master, "x")
     tellsOnce("a key", "in+out")
+    await h.world.kernel.recover(OTHER)
+    for (const epoll of [both, room]) tells(f, program, epoll, "an unrelated Worker ends", "")
+    program.writeText(master, "z")
+    tellsOnce("another key before the first was read", "in+out")
     program.close(master)
     tellsOnce("nobody looks any more", "in+out+err+hup", `${slave} out+err+hup`)
     isGood(f, h)
+  },
+  async [LOST_NOTE](f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const terminal = makeTerminal(kernel)
+    const slave = openSide(kernel, h.task.slot, terminal, false)
+    const epoll = program.epoll()!
+    f.equal("no lines and no echo", program.ioctl(slave, Ioctl.TCSETS, raw(1, 0)), 0)
+    program.watch(epoll, slave, Ready.In | EDGE)
+    tells(f, program, epoll, "no key yet", "")
+    h.other.kernel.mutex.take()
+    typesUnseen(kernel, terminal, Uint8Array.of(65))
+    // The lost Worker took the batch under the lock and never processed the key.
+    f.equal("a note for this terminal", Atomics.exchange(kernel.words, G.Notes, 0), 1 << terminal)
+    const { heldLock } = await kernel.recover(OTHER)
+    f.isTrue("the Worker held the lock", heldLock)
+    tells(f, program, epoll, "the pending key", `${slave} in`)
+    reads(f, program, slave, 1)
+    isGood(f, h)
+  },
+  async [LOST_LINE](f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const [master, slave] = program.terminal(PtyFlag.NOCTTY)
+    f.equal("lines and no echo", program.ioctl(slave, Ioctl.TCSETS, raw(1, 0, Lflag.ICANON)), 0)
+    const epoll = program.epoll()!
+    program.watch(epoll, slave, Ready.In | EDGE)
+    tells(f, program, epoll, "no line yet", "")
+    // One call takes only the first of these keys. Another Worker has the lock before this one can take the rest.
+    const rust = kernel.core!
+    const whole = rust.whole.bind(rust)
+    rust.whole = (work) => {
+      rust.whole = whole
+      h.other.kernel.mutex.take()
+      return whole(work)
+    }
+    f.equal("a long line", program.writeText(master, LONG_LINE), 0)
+    f.isTrue("a note for the rest", Atomics.exchange(kernel.words, G.Notes, 0) !== 0)
+    const { heldLock } = await kernel.recover(OTHER)
+    f.isTrue("the Worker held the lock", heldLock)
+    tells(f, program, epoll, "the line is through", `${slave} in`)
+    f.equal("the whole line", program.readText(slave), LONG_LINE)
+    isGood(f, h)
+  },
+  [CUT_PRINT](f) {
+    let step = 0
+    while (f.wrong.length === 0 && printsUntil(f, step)) step++
+    f.isTrue(`the write is over after ${step} steps`, step > FEWEST_STEPS)
   },
   "room in a pipe"(f) {
     const [h, program] = programOf()
@@ -615,23 +709,59 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the signal", program.told, "3 in")
     isGood(f, h)
   },
-  // TypeScript still sends some of them, as when it ends a child, and tells no `epoll`. Whoever asks again and again hears of it.
-  "a signal that the core in TypeScript sends"(f) {
+  "a signal from the host reaches a signalfd"(f) {
     const [h, program] = programOf()
     const { kernel } = h.world
     const epoll = program.epoll()!
     const signals = program.signalfd(-1, setOf(Signal.INT))!
     kernel.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
-    program.watch(epoll, signals)
+    // The TypeScript sender never records the edge. Its level watch still sees the signal.
+    const edge = kernel.core ? EDGE : 0
+    program.watch(epoll, signals, Ready.In | edge)
     tells(f, program, epoll, "nothing", "")
-    kernel.kill(h.task.pid, Signal.INT)
+    const absent = 30_000
+    f.equal("no such process", kernel.kill(absent, Signal.INT), -Errno.SRCH)
+    if (kernel.core) {
+      const stale = kernel.core.signalProcess(h.task.pid, Signal.INT, h.task.slot + 1)
+      f.equal("a reused pid", stale, -Errno.SRCH)
+      tells(f, program, epoll, "nothing for the new process", "")
+    }
+    f.equal("send", kernel.kill(h.task.pid, Signal.INT), 0)
     tells(f, program, epoll, "a signal", "1 in")
-    tells(f, program, epoll, "as long as it waits", "1 in")
+    tells(f, program, epoll, "only level repeats", edge ? "" : "1 in")
     f.equal("read it", program.takeSignals(signals), "2 0 0 0")
     tells(f, program, epoll, "it is taken", "")
     onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
     f.equal("a wait for a signal", program.wait(epoll, -1), 0)
     f.equal("the signal", program.told, "1 in")
+    isGood(f, h)
+  },
+  [BROADCAST](f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const sender = h.task.slot
+    h.world.programs.beFirst(sender)
+    h.as(1)
+    const epoll = program.epoll()!
+    const signals = program.signalfd(-1, setOf(Signal.INT, Signal.CHLD), Flag.NONBLOCK)!
+    kernel.changeMask(h.task.slot, MaskChange.Block, (1 << Signal.INT) | (1 << Signal.CHLD))
+    f.equal("watch", program.watch(epoll, signals, Ready.In | EDGE), 0)
+    tells(f, program, epoll, "nothing pending", "")
+    const everybody = -1
+    f.equal("broadcast", kernel.kill(everybody, Signal.INT, sender), 0)
+    tells(f, program, epoll, "the broadcast", "1 in")
+    f.equal("broadcast again", kernel.kill(everybody, Signal.INT, sender), 0)
+    tells(f, program, epoll, "the same signal is still pending", "")
+    const child = childOf(h, h.task)
+    kernel.end(child.slot, 0)
+    tells(f, program, epoll, "a different signal while still readable", "1 in")
+    tells(f, program, epoll, "no repeat", "")
+    f.equal(
+      "both signals",
+      program.takeSignals(signals),
+      `2 0 0 0, 17 ${ChildCode.EXITED} ${child.pid} 0`,
+    )
+    tells(f, program, epoll, "drained", "")
     isGood(f, h)
   },
   "a timer is due again while its watch changes"(f) {
@@ -748,7 +878,7 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, other, "the other one", "3 out+err, 5 in+out")
     for (const fd of [write, timer, event]) f.equal(`close ${fd}`, program.close(fd), 0)
     tells(f, program, other, "nothing is left", "")
-    f.equal("its watches", eventsOf(h.world).epolls.audit().length, 0)
+    f.equal("its watches", auditEpolls(h.world.kernel).length, 0)
     f.isWhole(h)
   },
   "a copy takes the place of a watched file"(f) {
@@ -852,4 +982,12 @@ const cases: Readonly<Record<string, Case>> = {
 stopClock()
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
-await runCases(cases, (name) => core === Core.TYPESCRIPT && name === ROOM_ON_TERMINAL)
+// The TypeScript sender cannot broadcast to all other processes.
+const onlyInRust = new Set([ROOM_ON_TERMINAL, LOST_NOTE, LOST_LINE, BROADCAST])
+await runCases(
+  cases,
+  (name) =>
+    (core === Core.TYPESCRIPT && onlyInRust.has(name)) ||
+    // Only the build for tests can be cut off at any step.
+    (core !== Core.CHECKED && name === CUT_PRINT),
+)

@@ -1,8 +1,10 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
-use crate::attributes::tell_linked;
+use crate::attributes::tell_nameless;
 use crate::calls::{Caller, Given};
 use crate::filled::{counted, pages_or_later};
-use crate::path::{Everywhere, Goal, Miss, Walk, Who, charge_links, count_links_anew, walk_all};
+use crate::path::{
+    Ending, Everywhere, Goal, Miss, Nameless, Walk, Who, charge_links, count_links_from, walk_all,
+};
 use crate::proc;
 use crate::terminals::{self, TerminalName};
 use abi::Refusal;
@@ -87,6 +89,8 @@ pub struct Question {
     pub bytes: u32,
     pub follow: bool,
     pub path: Head64,
+    /// How many links it has gone through before, when it goes on where it has left a folder of the computer. Otherwise 0.
+    pub passed: u32,
 }
 impl Question {
     /// Where this Worker remembers the answer, if it does.
@@ -147,7 +151,7 @@ impl Question {
         if self.bytes <= PIECE_BYTES {
             self.path.put(self.area.path(Side::First));
         }
-        count_links_anew(self.area);
+        count_links_from(self.area, self.passed);
     }
 }
 /// A path that led somewhere still does while nothing moved. One that led nowhere may do so once there is a new name, or once
@@ -175,6 +179,8 @@ fn is_current(entry: &Kept, led: Led) -> bool {
 /// What `stat` tells, in the area.
 #[inline(always)]
 pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static Found, Refusal> {
+    // Only once, because a try without the lock may write over it.
+    let given = given.loaded(me);
     if let Some(question) = given.alone(me)
         && let Some(found) = without_lock(outside, question?)
     {
@@ -218,15 +224,10 @@ fn without_lock(outside: &Outside, question: Question) -> Option<Result<&'static
 #[inline(always)]
 fn look_locked(quiet: Quiet, me: Caller, question: Question) -> Result<&'static Found, Refusal> {
     question.lay_out();
-    let Question {
-        area,
-        thread,
-        follow,
-        ..
-    } = question;
+    let Question { area, thread, .. } = question;
     let out = area.out();
-    match question.walk(quiet, question.follow)?.node() {
-        Node::Stored(inode) => {
+    match question.walk(quiet, question.follow)?.ending() {
+        Ending::File(Node::Stored(inode)) => {
             let row = inode.row();
             if !read_row(area, out, inode, row.seq().get()) {
                 return Err(Refusal::NotHere);
@@ -239,11 +240,12 @@ fn look_locked(quiet: Quiet, me: Caller, question: Question) -> Result<&'static 
                 terminals::tell_named(out, name);
             }
         }
-        // The link of a pipe or a terminal, which leads to that itself.
-        Node::Computed(link) if follow && proc::is_link(link) => {
-            tell_linked(quiet, me.number(), link).unpack()?;
+        Ending::File(Node::Computed(file)) => {
+            proc::stat(quiet, file, thread.home().get(), out)?;
         }
-        Node::Computed(file) => proc::stat(quiet, file, thread.home().get(), out)?,
+        Ending::Nameless(Nameless { file, .. }) => {
+            tell_nameless(quiet, me.number(), file).unpack()?;
+        }
     }
     Ok(out)
 }
@@ -322,7 +324,9 @@ fn stat_by_name(
     }
     // What the page has answered holds only for the call that has asked.
     let has_asked = area.asker().get().is_some();
-    let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0 && !has_asked;
+    // One that has gone through links before may be too long for that, and right without them.
+    let is_whole = area.links().is(0);
+    let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0 && !has_asked && is_whole;
     let path = Head64::at(area.path(Side::First));
     let mut walk = Walk::new(area, Who { uid, gid }, Everywhere);
     let walked = walk.follow_stored(start, bytes, follow);

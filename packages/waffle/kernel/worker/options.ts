@@ -1,5 +1,6 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
-import type { Around, CombinedCalls, CoreModules, Question, RustCore } from "../core.ts"
+import type { Around, CombinedCalls, CoreModules, RustCore } from "../core.ts"
+import type { Question } from "./task/questions.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission/admitted.ts"
 import type { MemoryLimits } from "./instances/memory-budget.ts"
@@ -68,9 +69,8 @@ export interface HostOptions {
   readonly share?: (compiled: Compiled) => void
   /** The same for a program in a file, which has no number: one that was compiled before anybody started it, or that has threads. */
   readonly shareFile?: (file: CompiledFile) => void
-  /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
+  /** Tell them about a shared memory that this one made. */
   readonly shareMemory?: (known: KnownMemory) => void
-  readonly mostPages?: number
   /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
   readonly askTurn?: (turn: () => void) => void
   /**

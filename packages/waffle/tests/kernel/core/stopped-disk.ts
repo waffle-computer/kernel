@@ -1,9 +1,12 @@
 /** What the disk Worker does in the tables, for `stopped.ts`, which ends it at each of the steps. Only with the core in Rust. */
+import { setProcessWord } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { DiskCore, type PagesExpected } from "../../../kernel/core/disk.ts"
-import { putGiven, rowsOf, type SavedEntry } from "../../../kernel/core/disk-names.ts"
+import { DiskCore, type PagesExpected } from "../../../kernel/core/disk/disk.ts"
+import { Making } from "../../../kernel/core/making.ts"
+import { putGiven, rowsOf } from "../../../kernel/core/disk/names.ts"
+import type { SavedEntry } from "../../../store/disk/saved-names.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Leaving } from "../../../kernel/core/shared-numbers.ts"
 import {
@@ -15,9 +18,12 @@ import {
   PAGE,
   PAGE_WORDS,
   PageField,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { eachRecord, Saved, SavedName } from "../../../kernel/core-ts/files/src/shared/records.ts"
-import { type Copy, DISK_OWNER, Head, P } from "../core.ts"
+  Head,
+} from "../../../kernel/tables/store.ts"
+import { eachRecord, Saved, SavedName } from "../../../store/log/records.ts"
+import type { Copy } from "../../../kernel/tables/disk.ts"
+import { DISK_OWNER, P } from "../../../kernel/tables/layout.ts"
+import type { Tables } from "../compared-tables.ts"
 import { LONG, newWorker, OTHER, type World } from "../world.ts"
 import {
   fillAt,
@@ -290,6 +296,58 @@ export function awaitDisk(h: Hand): void {
   waits(() => read(h, 0, 100))
 }
 
+const IN_MEMORY = "/open/memory"
+/** Pages of a file in memory, and those of them that are on their way out of the cache or into it. */
+let leaving: Int32Array
+function inMemory(h: Hand): number {
+  mkdir(h, IN_MEMORY)
+  h.world.root.make({ kind: Making.MOUNT, path: IN_MEMORY, mode: 0o755, pages: 2 * PAGES })
+  const fd = h.open(`${IN_MEMORY}/file`, CREATE)
+  fillAt(h, fd, 0, PAGES * PAGE)
+  return fd
+}
+const inodeInMemory = (h: Hand): number => h.world.rowOf(`${IN_MEMORY}/file`)
+/** All of them are to leave. Those of files that the disk has may leave with them. */
+const leaves = (disk: DiskCore, h: Hand): Int32Array =>
+  disk.letPagesGo(0, h.head(Head.PAGE_HIGH) - 1, h.world.at.pages).aside
+/** Somebody copies the bytes of all of them, and the file has lost the last one meanwhile. */
+function beingCopied(h: Hand): void {
+  const fd = inMemory(h)
+  leaving = leaves(beside(h), h)
+  expect("pages that are to leave", leaving.length, PAGES)
+  resize(h, fd, (PAGES - 1) * PAGE)
+}
+function awayInMemory(h: Hand): number {
+  const fd = inMemory(h)
+  const disk = beside(h)
+  disk.settleAside(placesOf(leaves(disk, h)))
+  return fd
+}
+const placesOf = (pages: Int32Array): Int32Array => pages.map((_, i) => FIRST_PLACE + i)
+const comesBack = (disk: DiskCore, h: Hand): void => {
+  const pages = disk.expectAside(inodeInMemory(h), 0, PAGES)
+  expect("pages to come", typeof pages === "number" ? pages : pages.length, PAGES)
+}
+/** The bytes are there, and the file has lost its last page meanwhile. */
+function comingBack(h: Hand): void {
+  const fd = awayInMemory(h)
+  comesBack(beside(h), h)
+  resize(h, fd, (PAGES - 1) * PAGE)
+}
+
+/** A deleted file can leave its number in a free row. An interrupted load must restore whatever was there. */
+function freeNumbers({ store, at }: World, before: Tables): string[] {
+  const wrong: string[] = []
+  for (let inode = 1; inode < at.inodes; inode++) {
+    const row = at.inode + inode * InodeField.WORDS
+    if (before.store[row + InodeField.MODE] !== 0 || store[row + InodeField.MODE] !== 0) continue
+    const file = row + InodeField.FILE
+    if (store[file] !== before.store[file])
+      wrong.push(`free inode ${inode} has file ${store[file]} instead of ${before.store[file]}`)
+  }
+  return wrong
+}
+
 const worker = DISK_OWNER
 export const DISK_STOPS: Readonly<Record<string, Stop>> = {
   "take what has changed": {
@@ -338,6 +396,44 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
     call: (h) => coreOf(h.world).pagesArrived(expected, 0),
     worker,
   },
+  "pages of a file in memory are to leave the cache": {
+    prepare: (h) => void inMemory(h),
+    call: (h) => expect("pages", leaves(coreOf(h.world), h).length, PAGES),
+    halfway: true,
+    several: true,
+    worker,
+  },
+  "somebody has the bytes of pages of a file in memory": {
+    prepare: beingCopied,
+    call: (h) => coreOf(h.world).settleAside(placesOf(leaving)),
+    halfway: true,
+    several: true,
+    worker,
+  },
+  "nobody has room for pages of a file in memory": {
+    prepare: beingCopied,
+    call: (h) => coreOf(h.world).settleAside(new Int32Array(leaving.length)),
+    halfway: true,
+    several: true,
+    worker,
+  },
+  "take pages for those of a file in memory that are elsewhere": {
+    prepare: (h) => void awayInMemory(h),
+    call: (h) => comesBack(coreOf(h.world), h),
+    several: true,
+    worker,
+  },
+  "pages of a file in memory have come back": {
+    prepare: comingBack,
+    call: (h) => coreOf(h.world).asideArrived(inodeInMemory(h)),
+    inPlace: true,
+    worker,
+  },
+  "look which places no file names": {
+    prepare: (h) => void comingBack(h),
+    call: (h) => coreOf(h.world).whichAreLost([], true),
+    worker,
+  },
   "a page of a file's map has come from the disk": {
     prepare: mapBeingRead,
     call: (h) => coreOf(h.world).putMap(expected, entriesOf(FIRST_PLACE)),
@@ -347,24 +443,29 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
   "saved names leave memory": {
     prepare: (h) => void (cold = savedCold(h)),
     call: (h) => goes(coreOf(h.world), cold, Leaving.Gone),
+    halfway: true,
     several: true,
     worker,
   },
   "names have come from the disk": {
     prepare: (h) => void (cold = awayCold(h)),
     call: (h) => expect("they are there", comes(coreOf(h.world), cold), true),
+    afterStop: freeNumbers,
+    halfway: true,
     several: true,
     worker,
   },
   "nobody needs the names that have come": {
     prepare: (h) => void (cold = awayCold(h)),
     call: (h) => expect("they are there", comes(coreOf(h.world), cold, cold.file + 1), false),
+    halfway: true,
     several: true,
     worker,
   },
   "nobody needs the names that have come, and a file with pages in memory has no other": {
     prepare: awayLoose,
     call: (h) => expect("they are there", comes(coreOf(h.world), cold, cold.file + 1), false),
+    halfway: true,
     several: true,
     worker,
   },
@@ -372,6 +473,7 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
     prepare: awayLoose,
     call: (h) =>
       expect("the file", coreOf(h.world).letFileGo(shared.inode, shared.file), Leaving.Gone),
+    halfway: true,
     several: true,
     worker,
   },
@@ -383,7 +485,7 @@ export const DISK_STOPS: Readonly<Record<string, Stop>> = {
   "the disk has answered": {
     prepare: (h) => {
       awaitDisk(h)
-      h.world.kernel.setProc(h.task.slot, P.Worker, OTHER)
+      setProcessWord(h.world.kernel, h.task.slot, P.Worker, OTHER)
     },
     call: (h) => coreOf(h.world).answered(),
     wakes: true,

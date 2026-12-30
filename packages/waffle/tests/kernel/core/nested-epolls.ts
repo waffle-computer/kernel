@@ -4,9 +4,9 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Errno } from "../core.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -19,6 +19,7 @@ import { secondThread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
+import { auditEpolls } from "../audit/epolls.ts"
 
 const PORT = 5000
 const PIPE_BYTES = 65536
@@ -45,7 +46,7 @@ function threadOf(h: Hand): EventProgram {
 }
 function isGood(f: Findings, h: Hand): void {
   f.isWhole(h)
-  f.equal("the rows of epoll", eventsOf(h.world).epolls.audit().join("; "), "")
+  f.equal("the rows of epoll", auditEpolls(h.world.kernel).join("; "), "")
   isInRust(f, h, "epoll_ctl", "epoll_pwait", "poll_oneoff")
 }
 /** What an `epoll` tells now. */
@@ -177,7 +178,6 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "very many watches lose their news in one change"(f) {
     const [h, program] = programOf()
-    const { epolls } = eventsOf(h.world)
     const [counters, copies] = [8, 124]
     const inner = [program.epoll()!, program.epoll()!]
     const events = Array.from({ length: counters }, () => program.eventfd(0)!)
@@ -198,7 +198,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("times that it slept", waits(), 1)
       f.equal("take", program.take(event), 1n)
     }
-    f.equal("the rows of epoll", epolls.audit().join("; "), "")
+    f.equal("the rows of epoll", auditEpolls(h.world.kernel).join("; "), "")
     isGood(f, h)
   },
   "a timer comes due for an epoll that doesn't want to hear of it"(f) {

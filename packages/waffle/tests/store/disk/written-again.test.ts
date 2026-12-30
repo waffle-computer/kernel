@@ -1,8 +1,11 @@
 import { afterAll, expect, test } from "bun:test"
-import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
+import { newStat, OpenFlag, Errno } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"
 import { NO_ERROR } from "../../../store/disk/head-values.ts"
+import { R, readRoots } from "../../../store/disk/root.ts"
+import { SEGMENT } from "../../../store/disk/space.ts"
 import { msAt } from "../../../store/time.ts"
 import { BadFile } from "../bad-file.ts"
 import { type Mounted, mounted, type Sizes } from "../mounted.ts"
@@ -21,11 +24,21 @@ const [PAGES, MIDDLE] = [3, 1]
 const [OLD, NEW] = [1, 2]
 const LOOKS_MOST = 3
 
+interface Piece {
+  readonly block: number
+  readonly bytes: number
+}
 class Hesitating extends BadFile {
   /** So often the device does not give the block `bad`, and then it does. */
   misses = Infinity
   /** What the next flush throws. The system forgets the bytes then. */
   failure: Error | undefined
+  /** Since this was last emptied. */
+  readonly pieces: Piece[] = []
+  override write(from: Uint8Array, options: { at: number }): number {
+    this.pieces.push({ block: options.at / PAGE, bytes: from.length })
+    return super.write(from, options)
+  }
   override read(into: Uint8Array, options: { at: number }): number {
     try {
       return super.read(into, options)
@@ -75,6 +88,8 @@ interface Next extends Mounted {
   readonly blocks: readonly number[]
   /** What the page has heard: since when something may be missing. Without what the mount says itself. */
   readonly doubts: number[]
+  /** When the last change was made before that commit. */
+  readonly savedAt: number
 }
 /** The last commit has a second file behind `/a`, whose contents are elsewhere. `beforeMount` can make a place bad. */
 function afterFailedFlush(pages = PAGES, beforeMount = (_file: Hesitating): void => {}): Next {
@@ -82,6 +97,9 @@ function afterFailedFlush(pages = PAGES, beforeMount = (_file: Hesitating): void
   const first = mounted(file, SIZES)
   for (const path of ["/a", "/c"]) put(first.store, path, OLD, pages)
   expect(first.store.sync()).toBe(0)
+  const savedAt = msAt(first.disk.index.latest, 0)
+  // Then the changes of the two commits have different times.
+  while (Date.now() <= savedAt + 1);
   for (const path of ["/c", "/a"]) put(first.store, path, NEW, pages)
   file.failure = new DOMException("the device fails", "UnknownError")
   expect(first.store.sync()).toBe(-Errno.IO)
@@ -90,7 +108,7 @@ function afterFailedFlush(pages = PAGES, beforeMount = (_file: Hesitating): void
   const blocks = blocksOf({ store, disk }, pages)
   const doubts: number[] = []
   disk.onDoubt = () => void doubts.push(lostSince(store.w)!)
-  return { file, store, disk, blocks, doubts }
+  return { file, store, disk, blocks, doubts, savedAt }
 }
 const afterPowerCut = ({ file }: Next): Mounted =>
   mounted(
@@ -115,17 +133,20 @@ test.each([1, PAGES])(
 
 test("when a block of that commit stays unreadable, the page hears once that something may be missing, and all the rest is saved", () => {
   const next = afterFailedFlush()
-  const { file, store, disk, blocks, doubts } = next
+  const { file, store, disk, blocks, doubts, savedAt } = next
   file.bad = blocks[MIDDLE]!
   expect(store.sync()).toBe(0)
-  const since = msAt(disk.index.latest, 0)
-  expect([doubts, lostSince(store.w)]).toEqual([[since], since])
+  // Not since the last change: that one is missing.
+  expect([doubts, lostSince(store.w)]).toEqual([[savedAt], savedAt])
+  // The same after a power cut. Then a root record says that the commit counts, and the block is wrong.
+  const cut = afterPowerCut(next)
+  expect([cut.disk.volume.hasGap, lostSince(cut.store.w)]).toEqual([true, savedAt])
   // The page has seen it, and the file is opened again.
   disk.forgetLoss()
   expect(disk.isStillMine()).toBe(true)
   put(store, "/b", 5)
   expect(store.sync()).toBe(0)
-  expect([doubts, lostSince(store.w)]).toEqual([[since], undefined])
+  expect([doubts, lostSince(store.w)]).toEqual([[savedAt], undefined])
   const after = afterPowerCut(next)
   expect(pagesOf(after.store)).toEqual([NEW, -Errno.IO, NEW])
 })
@@ -144,10 +165,14 @@ test("nobody hears of a doubt when the file ends before that flush returns, and 
   expect(pagesOf(afterPowerCut(next).store)).toEqual(filled(NEW))
 })
 
-test("a page that has heard of a doubt when the volume opened does not hear of a second one", () => {
-  const { file, store, blocks, doubts } = afterFailedFlush(PAGES, (file) => (file.bad = 0))
+test("a block that becomes unreadable only after startup does not trigger a second warning", () => {
+  // The older root record. With the newest one, which the device gives again later, the first save would end this mount.
+  const { file, store, disk, blocks, doubts } = afterFailedFlush(PAGES, (file) => {
+    const [, older] = readRoots(file)
+    file.bad = older![R.GENERATION]! & 1
+  })
   const told = lostSince(store.w)
-  expect(told).toBeDefined()
+  expect(told).toBe(msAt(disk.index.latest, 0))
   file.bad = blocks[MIDDLE]!
   expect(store.sync()).toBe(0)
   expect([doubts, lostSince(store.w)]).toEqual([[], told])
@@ -184,7 +209,7 @@ test.each([
 )
 
 /** What this mount has written for `/a` when its file ends, and no flush has covered. */
-const OWN: Record<string, (next: Next) => void> = {
+const OWN: Record<string, (next: Pick<Next, "file" | "disk">) => void> = {
   "a commit": ({ file, disk }) => {
     file.failure = new HandleLost("ended")
     disk.save()
@@ -213,5 +238,45 @@ test.each(Object.entries(OWN))(
     put(store, "/b", 9)
     expect(store.sync()).toBe(0)
     expect(pagesOf(afterPowerCut(next).store)).toEqual(filled(7))
+  },
+)
+
+/** More than two of the longest writes that a save makes. */
+const [MANY, LONGEST] = [600, SEGMENT]
+const ROOMY: Sizes = { inodes: 64, pages: 2 * MANY }
+/** Turns the order of the pages round, so that each lies on the disk before the one that comes before it in the file. */
+function putFromEnd(store: Programs, path: string, value: number): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  for (let page = MANY - 1; page >= 0; page--)
+    expect(store.write(h, new Uint8Array(PAGE).fill(value), page * PAGE)).toBe(PAGE)
+  store.close(h)
+}
+test.each(Object.entries(OWN))(
+  "pages that a program wrote from the last to the first go to the disk again in its order, in no more pieces than at first, and in none longer than those of a save: %s",
+  (_, write) => {
+    const file = new Hesitating()
+    const next = { file, ...mounted(file, ROOMY) }
+    const { store, disk } = next
+    saveOften(store)
+    putFromEnd(store, "/a", 7)
+    file.pieces.length = 0
+    write(next)
+    const first = file.pieces.splice(0)
+    expect(disk.isStillMine()).toBe(true)
+    expect(store.sync()).toBe(0)
+    const isOfFile = new Set(blocksOf(next, MANY))
+    const contents = (pieces: readonly Piece[]): Piece[] =>
+      pieces.filter(({ block }) => isOfFile.has(block))
+    const again = contents(file.pieces)
+    const [lengths, places] = [again.map(({ bytes }) => bytes), again.map(({ block }) => block)]
+    expect(lengths.reduce((sum, bytes) => sum + bytes)).toBe(MANY * PAGE)
+    expect(again.length).toBeLessThanOrEqual(contents(first).length)
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(LONGEST)
+    expect(places).toEqual(places.toSorted((a, b) => a - b))
+    const after = mounted(
+      file.crashed(() => false),
+      ROOMY,
+    )
+    expect(pagesOf(after.store, MANY)).toEqual(filled(7, MANY))
   },
 )

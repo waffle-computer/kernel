@@ -1,7 +1,7 @@
 /** Calling whoever brings files for a product: they can be told to stop, and what they throw is what a program gets. */
 import * as programErrnos from "../../../../core/control/errno.ts"
 import { Errno, isVfsErrnoError } from "../../../../vfs/errno.ts"
-import { StoreErrno } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../tables/files.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import { unlessAborted } from "../../../late/aborts.ts"
 
@@ -19,9 +19,9 @@ const FOR_PROGRAMS: ReadonlyMap<number, number> = new Map(
   Object.entries(Errno).map(([name, errno]) => [errno, NUMBERS[name] ?? StoreErrno.IO]),
 )
 /** What went wrong, for a program. An error that names no errno is a broken download. */
-function errnoOf(error: unknown): number {
+export function cannotBring(error: unknown): never {
   const errno = isVfsErrnoError(error) ? FOR_PROGRAMS.get(error.errno) : undefined
-  return errno ?? StoreErrno.IO
+  throw new CannotBring(errno ?? StoreErrno.IO)
 }
 
 /**
@@ -39,7 +39,7 @@ export async function calling(
     // What it throws at once counts too.
     await unlessAborted((async () => work(stop.signal))(), stop.signal)
   } catch (error) {
-    throw new CannotBring(errnoOf(error))
+    cannotBring(error)
   } finally {
     leave()
   }

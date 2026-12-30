@@ -3,18 +3,11 @@
  * descriptor of the listener. So it is right after a fork, after the first owner has ended, and when a Worker was ended in
  * the middle of something.
  */
-import {
-  App,
-  APP_BASE,
-  Domain,
-  F,
-  Kind,
-  type Kernel,
-  P,
-  ProcState,
-  Socket,
-  type Sockets,
-} from "../core.ts"
+import { App, APP_BASE, Socket } from "../tables/rows.ts"
+import { Domain } from "../tables/sockets.ts"
+import { F, P, ProcState } from "../tables/layout.ts"
+import { Kind } from "../tables/kinds.ts"
+import type { Kernel, Sockets } from "../core.ts"
 import { addedTo } from "../core-install.ts"
 import type { RuntimeNetworkListenerOwner } from "../page/types/network.ts"
 

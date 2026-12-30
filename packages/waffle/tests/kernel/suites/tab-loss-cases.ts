@@ -106,11 +106,19 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       await t.until(tab, "away")
       const note = await t.noteSoon(tab)
       const { story } = await loadAgain(t, tab, volume)
+      const cleared = await t.note(tab)
+      // A reload can give up on this page's own last save and leave a fresh loss for the next page.
+      const saved = await t.inTime("close", tab.call<boolean>("close"))
       const again = await loadAgain(t, tab, volume)
       t.check(
         "a page that ends while it is hidden says what was changed after it had given its file up, and only then",
-        early === "" && note.includes("lost") && tellsLoss(story) && again.story.length === 0,
-        { early, note, story, again: again.story },
+        early === "" &&
+          note.includes("lost") &&
+          tellsLoss(story) &&
+          cleared === "" &&
+          saved &&
+          again.story.length === 0,
+        { early, note, story, cleared, saved, again: again.story },
       )
       await tab.page.close()
     },

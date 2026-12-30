@@ -1,15 +1,14 @@
-/** A terminal of the leader, as another tab has it. It has the same shape as a terminal of its own. */
+/** A terminal of the leader, as another tab has it. */
 import { outletOf, type Outlet } from "../../../../../core/control/outlet.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import type { Size } from "../../../own/terminals.ts"
-import type { RemoteTerminal } from "../../../types/tabs.ts"
+import type { RemoteTerminal, TerminalFrame } from "../../../types/tabs.ts"
 import { checked } from "../../terminals/size.ts"
 import { NOTHING_YET } from "./kept-output.ts"
-import { type Ended, type FromViewer, type Granted, type Output, ViewerSays } from "./messages.ts"
+import { type Frames, type FromViewer, type Granted, ViewerSays } from "./messages.ts"
 import { ownBytes } from "../../../../../core/own-bytes.ts"
 
-/** `ESC c`: a screen starts anew. */
-const RESET = Uint8Array.of(0x1b, 0x63)
+const CAPTURE_MS = 2000
 /** So many bytes may be on their way to the terminal. Whoever pastes more has to come back with the rest. */
 const MOST_KEYS = 16 * 1024
 const CLOSED = "The view of this terminal is closed"
@@ -21,20 +20,23 @@ export class Remote implements RemoteTerminal {
   readonly id: string
   readonly title: string
   readonly readOnly: boolean
-  readonly output: ReadableStream<Uint8Array>
-  private readonly outlet: Outlet
+  readonly output: ReadableStream<TerminalFrame>
+  private readonly outlet: Outlet<TerminalFrame>
   /** Its number in the messages. None without a channel to the leader. */
   copy: number | undefined
   /** Nobody looks at the tab. */
   private isPaused = false
   /** How many of the terminal's bytes were seen here. */
   private at = NOTHING_YET
+  private generation = 0
+  private request = 0
+  private timer: ReturnType<typeof setTimeout> | undefined
   /** Somebody waits for output. */
   private isWanted = false
   /** The leader has not answered yet. */
   private isAsked = false
   /** As long as the output has neither ended nor been cancelled. */
-  private controller: ReadableStreamDefaultController<Uint8Array> | undefined
+  private controller: ReadableStreamDefaultController<TerminalFrame> | undefined
   private size: Size | undefined
   /** Typed bytes that are on their way. */
   private keys = 0
@@ -43,14 +45,14 @@ export class Remote implements RemoteTerminal {
 
   constructor(
     { id, title, isWritable }: Granted,
+    private readonly format: string | undefined,
     private readonly say: (message: FromViewer) => void,
-    /** The app closes it, and it had this number. */
-    private readonly onClose: (copy: number | undefined) => void,
+    private readonly onClose: () => void,
   ) {
     this.id = id
     this.title = title
     this.readOnly = !isWritable
-    this.outlet = outletOf(
+    this.outlet = outletOf<TerminalFrame>(
       {
         start: (controller) => void (this.controller = controller),
         pull: () => {
@@ -70,32 +72,54 @@ export class Remote implements RemoteTerminal {
   // Output
 
   /** One question at a time, however many read. Two would get the same bytes twice. */
-  private ask(): void {
-    const { copy, at } = this
-    if (!this.isWanted || this.isAsked || this.isPaused || copy === undefined) return
+  private ask(draining = false): void {
+    const { copy } = this
+    if (!this.isWanted || this.isAsked || (this.isPaused && !draining) || copy === undefined) return
     this.isAsked = true
-    this.say({ kind: ViewerSays.Want, copy, at })
+    this.want(copy, this.format)
   }
-  /** Whoever reads asks for more when it is through with this. */
-  take({ from, bytes, isFresh }: Output): void {
-    this.isWanted = this.isAsked = false
-    this.at = from + bytes.length
-    this.controller?.enqueue(isFresh ? onEmptyScreen(bytes) : bytes)
+  private want(copy: number, format: string | undefined): void {
+    this.say({
+      kind: ViewerSays.Want,
+      copy,
+      request: ++this.request,
+      at: this.at,
+      generation: this.generation,
+      format,
+    })
   }
-  /** The terminal is over. Whoever reads still gets the rest. */
-  finish({ from, start, bytes }: Ended): void {
-    const isFresh = this.at < from
-    const rest = bytes.subarray((isFresh ? start : this.at) - from)
-    if (isFresh) this.controller?.enqueue(onEmptyScreen(rest))
-    else if (rest.length > 0) this.controller?.enqueue(rest)
-    this.end()
+  capturing(request: number): void {
+    const { copy } = this
+    if (copy === undefined || request !== this.request) return
+    this.timer = setTimeout(() => this.want(copy, undefined), CAPTURE_MS)
   }
-  end(): void {
+  take({ frames, request, final }: Frames): void {
+    if (request !== this.request) return
+    clearTimeout(this.timer)
+    this.isWanted = false
+    this.isAsked = final
+    this.enqueue(frames)
+    if (final) this.close()
+  }
+  private enqueue(frames: readonly TerminalFrame[]): void {
+    const last = frames.at(-1)
+    if (!last) return
+    // Enqueuing can trigger another pull when several reads are outstanding.
+    this.at = last.at + last.bytes.length
+    this.generation = last.generation
+    for (const frame of frames) this.controller?.enqueue(frame)
+  }
+  drain(): void {
+    this.isWanted = true
+    this.ask(true)
+  }
+  end(error?: VfsErrnoError): void {
     if (this.isOver) return
     this.isOver = true
-    this.copy = undefined
+    this.letGo()
     this.outlet.letGo()
-    this.controller?.close()
+    if (error) this.controller?.error(error)
+    else this.controller?.close()
     this.controller = undefined
     this.room?.reject(closed())
   }
@@ -110,6 +134,7 @@ export class Remote implements RemoteTerminal {
   }
   /** The leader doesn't hear it any more. */
   letGo(): void {
+    clearTimeout(this.timer)
     this.copy = undefined
   }
   /** Takes no keys and asks for nothing. Keys that are on their way go on. */
@@ -178,7 +203,7 @@ export class Remote implements RemoteTerminal {
     const { copy } = this
     if (copy !== undefined) this.say({ kind: ViewerSays.Leave, copy })
     this.end()
-    this.onClose(copy)
+    this.onClose()
   }
   async closeAndDrain(): Promise<void> {
     this.close()
@@ -186,9 +211,3 @@ export class Remote implements RemoteTerminal {
 }
 
 const closed = (): VfsErrnoError => new VfsErrnoError(Errno.EPIPE, CLOSED)
-function onEmptyScreen(bytes: Uint8Array): Uint8Array {
-  const all = new Uint8Array(RESET.length + bytes.length)
-  all.set(RESET)
-  all.set(bytes, RESET.length)
-  return all
-}

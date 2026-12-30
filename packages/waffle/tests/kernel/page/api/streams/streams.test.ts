@@ -1,9 +1,12 @@
 /** The streams of a command on real pipes. The test is the program at their other ends. */
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import type { StreamOptions, Streams } from "../../../../../kernel/page/api/streams.ts"
-import { openStreams } from "../../../../../kernel/page/api/streams.ts"
+import {
+  type StreamOptions,
+  type Streams,
+  openStreams,
+} from "../../../../../kernel/page/api/streams.ts"
 import type { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import { Kernel, nextTurn } from "../../../core.ts"
+import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
 import { EventsInRust } from "../../../../../kernel/core/events-in-rust.ts"
 import { type OwnPage, openPage } from "./page-process.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -64,13 +67,8 @@ function scripted(chunks: readonly unknown[], isEnding: boolean) {
 }
 /** Counts how often the page asks whether anybody still reads, with whichever core. */
 function looksForReaders() {
-  const looks = [spyOn(Kernel.prototype, "poll"), spyOn(EventsInRust.prototype, "hasEnded")]
-  return {
-    count: () => looks.reduce((sum, { mock }) => sum + mock.calls.length, 0),
-    stop: () => {
-      for (const look of looks) look.mockRestore()
-    },
-  }
+  const look = page.core ? spyOn(EventsInRust.prototype, "hasEnded") : spyOn(page.kernel, "poll")
+  return { count: () => look.mock.calls.length, stop: () => look.mockRestore() }
 }
 /** How much `count` grows between two turns of the test, at most. */
 async function mostInATurn(count: () => number): Promise<number> {
@@ -103,6 +101,36 @@ test.each([65_536, 65_537, 69_622, 69_632, 69_633, 135_168, 200_000])(
     await carried
   },
 )
+test("a deferred input stays unopened if the program never asks for data", async () => {
+  let opened = 0
+  const stdin = () => {
+    opened++
+    return scripted([], true).stream
+  }
+  const { streams, end, carried } = await play({ stdin })
+  await end()
+  await carried
+  await streams.close()
+  expect(opened).toBe(0)
+})
+
+test("the first request for input opens one stream for the command", async () => {
+  let opened = 0
+  const stdin = () => {
+    opened++
+    return scripted([encoder.encode("abc")], true).stream
+  }
+  const { streams, end, carried, fds } = await play({ stdin })
+  expect(opened).toBe(0)
+  expect(textOf((await process.take(fds[0], 1))!)).toBe("a")
+  expect(textOf((await process.take(fds[0], 2))!)).toBe("bc")
+  expect(await process.take(fds[0], 1)).toBeUndefined()
+  await end()
+  await carried
+  await streams.close()
+  expect(opened).toBe(1)
+})
+
 test("a stream is read to its end, stays locked and is never cancelled", async () => {
   const { stream, seen } = scripted([encoder.encode("hi")], true)
   const { streams, fds, carried, end } = await play({ stdin: stream })

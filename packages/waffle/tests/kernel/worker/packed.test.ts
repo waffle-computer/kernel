@@ -17,7 +17,7 @@ import {
 import { undone, UNDO_SECTION, undoOf } from "../../../kernel/worker/undo.ts"
 import { wantedBy } from "../../../kernel/abi/wanted.ts"
 import { HAS_MAXIMUM, joined, Kind, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
-import { NONE } from "../core.ts"
+import { NONE } from "../../../kernel/tables/layout.ts"
 import { APART, sha256Of, type ForkList, packed } from "../packed.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"

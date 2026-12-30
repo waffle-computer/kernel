@@ -1,13 +1,14 @@
 /** Kills Workers at random moments while shells run commands and change files, and checks everything afterwards. */
-import { check } from "../files/src/shared/check.ts"
+import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
+import { check } from "../../packages/waffle/tests/kernel/audit/store.ts"
 import type { Burial } from "./burial.ts"
 import { Mishap, stuckAt } from "./core/mishap.ts"
 import type { Result } from "./driver.ts"
 import type { Script } from "./file-cases.ts"
-import { W, WORKER_BASE } from "../../packages/waffle/tests/kernel/core.ts"
-import { Doing, HOME, P, ProcState } from "../../packages/waffle/kernel/core.ts"
+import { W, WORKER_BASE, Doing, HOME, P, ProcState } from "../../packages/waffle/kernel/tables/layout.ts"
 import type { System } from "./page.ts"
 import { whoWaits } from "../../packages/waffle/tests/kernel/who-waits.ts"
+import { auditLive, auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 export interface StormPlan {
   readonly seconds: number
@@ -68,7 +69,7 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
   const end = performance.now() + seconds * 1000
   for (let i = 0; i < COPIES; i++) await system.call("put", [`/tree/d${i % 5}/f${i}`, new TextEncoder().encode(`file ${i}\n`.repeat(200 + i * 7))])
   await system.call("sh", ["clear >/dev/null; seq 1 3 | sort | cat | head -n 1 | wc -l; find / -name x; rm -f x; mkdir -p x; rm -r x; cp /tree/d0/f0 y; rm y; files append y x 1; rm y"])
-  const before = system.kernel.counts()
+  const before = countsOf(system.kernel)
 
   const note = ({ held, undone, overMs: over, goneMs: gone }: Burial): void => {
     counts.held += Number(held)
@@ -92,7 +93,7 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
     const began = performance.now()
     note(await system.kill(number, marked))
     console.log(`kill ${counts.kills} took ${(performance.now() - began).toFixed(1)} ms`)
-    for (const wrong of await system.kernel.auditLive()) failures.push(`after kill ${counts.kills}: ${wrong}`)
+    for (const wrong of await auditLive(system.kernel)) failures.push(`after kill ${counts.kills}: ${wrong}`)
     // The page may have started one for somebody who needed it.
     if (!system.remotes.has(number)) await system.start(number)
   }
@@ -114,14 +115,14 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
     }
   }
   await Promise.all(Array.from({ length: side }, (_, i) => shell(i)).concat(killing))
-  for (let i = 0; i < 200 && system.kernel.counts().processes > 0; i++) await sleep(10)
+  for (let i = 0; i < 200 && countsOf(system.kernel).processes > before.processes; i++) await sleep(10)
   // What a killed command left behind goes, and with it the last open files.
   const last = await Promise.race([system.call<Result>("sh", ["rm -r /work/*; ls /work; clear >/dev/null; echo ok"]), sleep(HANG_MS)])
   if (!last || last.out !== "ok\n") failures.push(`afterwards: ${JSON.stringify(last)}`)
   await sleep(50)
-  const after = system.kernel.counts()
+  const after = countsOf(system.kernel)
   if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)
-  failures.push(...(await system.audit()))
+  failures.push(...(await auditSystem(system)))
   failures.push(...((await system.files.whenTaken(() => check(system.files), 1000)) ?? ["the lock stays taken"]))
   const at = (list: number[], share: number): number => Number((list.toSorted((a, b) => a - b)[Math.floor(list.length * share)] ?? NaN).toFixed(2))
   return { ...counts, overMs: [at(overMs, 0.5), at(overMs, 0.95), at(overMs, 1 - 1e-9)], goneMs: [at(goneMs, 0.5), at(goneMs, 0.95), at(goneMs, 1 - 1e-9)], failures: failures.slice(0, 12) }

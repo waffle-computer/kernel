@@ -9,7 +9,7 @@
 import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
-import { PAGE } from "../../core.ts"
+import { PAGE } from "../../tables/store.ts"
 import type { Supplier } from "../../late/pending.ts"
 import { SystemImage } from "../../late/system-image.ts"
 import { packedProblem } from "../../worker/packed.ts"
@@ -59,7 +59,7 @@ export async function startSystem(
     await furnish(new AsRoot(files), { zones, machineId: plan.machineId, signal, onError })
   } catch (error) {
     lostChanges?.end()
-    await system.stop().catch(onError)
+    await system.stopFailedStart()
     throw error
   }
   return {
@@ -80,23 +80,36 @@ export async function startSystem(
     stop: async () => {
       lostChanges?.end()
       // Whoever has lost the volume was told of it, and has nothing left to save.
-      return (await system.stop()) || system.loss !== undefined
+      if ((await system.stop()) || system.loss !== undefined) return true
+      return system.saveFailure
     },
   }
 }
 /** Only a saved volume can have less than its last page. */
 function lostChangesOf(
   { files, found }: System,
-  { name: life, plan: { volume } }: Life,
+  { name: life, plan: { volume }, ownership: { lost: told } }: Life,
   onError: (error: unknown) => void,
 ): LostChanges | undefined {
   if (!found || volume === undefined) return undefined
-  return new LostChanges({ files, found, volume, life, onError })
+  return new LostChanges({ files, found, volume, life, told, onError })
 }
 async function boot(
   given: Surroundings & Pick<SystemOptions, "supplier">,
   onError: (error: unknown) => void,
-  { name, plan, ownership, tellStage, memory, signal, lastCalls, makeWorker, getModule }: Life,
+  {
+    name,
+    plan,
+    ownership,
+    tellStage,
+    memory,
+    signal,
+    lastCalls,
+    makeWorker,
+    getModule,
+    getManifest,
+    onBroken,
+  }: Life,
 ): Promise<System> {
   try {
     return await System.boot({
@@ -111,9 +124,11 @@ async function boot(
       signal,
       makeWorker,
       getModule,
+      getManifest,
       counted: memory,
       onLost: (loss) => ownership.lose(loss),
       onError,
+      onBroken,
       onNeedsReload: onError,
     })
   } catch (cause) {

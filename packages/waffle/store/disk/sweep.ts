@@ -1,5 +1,6 @@
 /** Frees what no name leads to any more, with all that is in it, some names at a time. */
-import { FileType, Record, Saved, SavedName, TYPE_SHIFT, Words } from "../../kernel/core.ts"
+import { FileType } from "../../kernel/tables/files.ts"
+import { Record, Saved, SavedName, TYPE_SHIFT, Words } from "../log/records.ts"
 import { isMissing } from "./disk-file.ts"
 import { putInode, withoutName } from "./emptied.ts"
 import { type Index, readInode } from "./index.ts"
@@ -97,8 +98,8 @@ export class Sweep {
   private read(folder: number, most: number): Batch {
     const found: { file: number; cookie: number }[] = []
     const isWhole = this.unlessMissing(() => {
-      this.index.tree.scan(folder, Item.NAME, this.from, (file, kind, cookie, words, at) => {
-        if (file !== folder || kind !== Item.NAME) return false
+      this.index.tree.scanFile(folder, Item.NAME, this.from, (_, kind, cookie, words, at) => {
+        if (kind !== Item.NAME) return false
         found.push({ file: words[at + SavedName.CHILD]!, cookie })
         return found.length < most
       })
@@ -118,7 +119,7 @@ export class Sweep {
   /** The inode of a file. Fails when the disk does not have something else of it, so that nothing fails in the middle of a change. */
   private readAll(file: number): Int32Array | undefined {
     const { tree } = this.index
-    tree.scan(file, Item.INODE, 0, (other, kind) => other === file && kind < Item.NAME)
+    tree.scanFile(file, Item.INODE, 0, (_, kind) => kind < Item.NAME)
     return readInode(tree, file)
   }
   private unlessMissing<T>(work: () => T): T | undefined {

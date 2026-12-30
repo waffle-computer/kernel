@@ -1,4 +1,6 @@
 /** The servers of programs, as `network()` shows them: a list that says whose they are, news of it, and a way to each. */
+import { socketField } from "../../../audit/sockets.ts"
+import { setProcessWord } from "../../../processes.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type {
   RuntimeNetwork,
@@ -7,16 +9,10 @@ import type {
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { listeningIn } from "../../../../../kernel/sockets/listening.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
-import {
-  APP_BASE,
-  App,
-  Domain,
-  Kernel,
-  MAX_SOCKETS,
-  P,
-  Socket,
-  SocketState,
-} from "../../../core.ts"
+import { APP_BASE, App, MAX_SOCKETS, Socket } from "../../../../../kernel/tables/rows.ts"
+import { Domain, SocketState } from "../../../../../kernel/tables/sockets.ts"
+import type { Kernel } from "../../../core.ts"
+import { P } from "../../../../../kernel/tables/layout.ts"
 import { bytesOf, Process, textOf, until } from "../../../preview/place.ts"
 import { inet, inet6, unix } from "../../../core/socket-steps.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
@@ -64,7 +60,7 @@ test("the list says which program has a port and which command that belongs to",
   expect(network.getListenerSnapshot()).toEqual([])
   const server = program()
   const app = 3
-  worker.setProc(server.slot, P.App, app + 1)
+  setProcessWord(worker, server.slot, P.App, app + 1)
   worker.words[APP_BASE + app * App.WORDS + App.First] = 77
   const { listener } = server.listen(PORT)
   expect(network.getListenerSnapshot()).toEqual([
@@ -104,23 +100,24 @@ test("a child that keeps the port of a server is the owner after the server's en
   expect(network.getListenerSnapshot()[0]!.route).toBe(before!.route)
 })
 test("a server that changes hands during a look stays in the list", async () => {
-  const { network, program, ports } = await world()
+  const { network, program, ports, kernel } = await world()
   const [gone, server] = [program(), program()]
   server.listen(PORT)
   // The look comes to its row first, which the child gets then.
   gone.end()
   const before = network.getListenerSnapshot()
-  const { fdHigh } = Kernel.prototype
+  const fdHigh = kernel.fdHigh.bind(kernel)
   let child: Process | undefined
-  const spy = spyOn(Kernel.prototype, "fdHigh").mockImplementation(function (this: Kernel, slot) {
+  const spy = spyOn(kernel, "fdHigh").mockImplementation((slot) => {
     if (slot === server.slot && !child) {
       child = server.fork()
       server.end()
     }
-    return fdHigh.call(this, slot)
+    return fdHigh(slot)
   })
   const during = network.getListenerSnapshot()
   spy.mockRestore()
+  expect(child).toBeDefined()
   expect(child!.slot).toBeLessThan(server.slot)
   expect(during).toBe(before)
   expect(ports()).toEqual([[PORT, child!.pid]])
@@ -291,8 +288,8 @@ test("a listener has the address and the family that reach it, and one without a
   // And in its own family: of two connections with IPv6, both ends have it. The server at port 6 has a socket for IPv6 too.
   const withIpv6 = Array.from({ length: MAX_SOCKETS }, (_, socket) => socket).filter(
     (socket) =>
-      sockets.get(socket, Socket.State) === SocketState.CONNECTED &&
-      sockets.get(socket, Socket.Domain) === Domain.INET6,
+      socketField(worker, socket, Socket.State) === SocketState.CONNECTED &&
+      socketField(worker, socket, Socket.Domain) === Domain.INET6,
   )
   expect(withIpv6.length).toBe(5)
 })

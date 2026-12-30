@@ -1,5 +1,5 @@
 /** The new kernel in a page. */
-import type { ExitStatus, Result } from "../../../kernel/worker/driver.ts"
+import type { ExitStatus, Result } from "../worker/driver.ts"
 import { current, ops } from "../../../../../lab/combined/page.ts"
 import { CASES, runCases } from "../../../../../lab/terminals/cases.ts"
 import { place, screens } from "../../../../../lab/terminals/page.ts"
@@ -22,6 +22,7 @@ import {
 import { fetchedPrograms } from "./programs.ts"
 import { pythonModules } from "./python.ts"
 import { Talk } from "./talk.ts"
+import { auditSystem } from "../audit/kernel.ts"
 
 const statusOf = ({ code, signal }: ExitStatus): number => (signal ? SIGNALLED + signal : code)
 /** What the kernel's Worker answers about a new terminal. */
@@ -74,10 +75,10 @@ class NewMachine implements Machine {
     return talk
   }
   async left(): Promise<readonly string[]> {
-    const { processes } = await current().call<{ processes: number }>("counts", [])
+    const processes = await ops.processesLeft!()
     return processes === 0 ? [] : [`${processes} processes go on`]
   }
-  audit = (): Promise<readonly string[]> => current().audit()
+  audit = (): Promise<readonly string[]> => auditSystem(current())
   /** The runner looks at the browser's threads before anything is ended. */
   async describe(): Promise<string> {
     const where = String(await ops.whereabouts!())

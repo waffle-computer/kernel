@@ -66,8 +66,8 @@ export const faults = [
     "number-without-its-count",
     ALONE,
     LAYOUT,
-    "=> ((life >>> 1) << TURN_SHIFT | number) & LOCK_OWNER",
-    "=> (life & 0) | number",
+    "(((life >>> 1) << TURN_SHIFT) | number) & LOCK_OWNER",
+    "(life & 0) | number",
   ),
   fault(
     "system-given-up-without-the-lock",
@@ -90,7 +90,8 @@ export const faults = [
     "    for (let worker = 0; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)\n",
     "    for (let worker = 2; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)\n",
   ),
-  // Beside the exception for a system that was given up: there only one that is gone may leave the lock taken.
+  // Beside the exception for a system that was given up. There the lock may stay taken only by a Worker that was told to stop before it
+  // won, and that is gone or whose call was cut off with the lock. Nobody has told the page to stop.
   fault(
     "page-gives-up-and-keeps-the-lock",
     FREE,
@@ -138,9 +139,9 @@ export const faults = [
   fault(
     "others-who-sleep-forgotten",
     WOKEN,
-    LOCK,
-    "if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) !== seen)",
-    "if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine) !== seen)",
+    Source.WAIT,
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, worker.mine | LOCK_WAITERS) !== seen)",
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, worker.mine) !== seen)",
   ),
   // Beside the exception for whoever was told to stop and sleeps on without waking the next one.
   fault(
@@ -149,6 +150,13 @@ export const faults = [
     LOCK,
     "  if (seen !== 0) Atomics.notify(w, Head.LOCK, 1)\n",
     "",
+  ),
+  fault(
+    "freed-for-a-stopped-one-and-nobody-woken",
+    WOKEN,
+    LOCK,
+    "  if (seen !== 0) Atomics.notify(w, Head.LOCK, 1)\n",
+    "  if (seen !== 0) Atomics.notify(w, Head.LOCK, 0)\n",
   ),
   // One that was told to stop looks at its mark wherever it gets the lock: in a promise, after a broken call, and when it still has it.
   fault(

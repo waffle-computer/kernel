@@ -1,4 +1,7 @@
 /** A runtime on real tables, whose Worker is played by this thread. Its programs are functions. */
+import { makeTask, type Task } from "../../../../kernel/worker/task/task.ts"
+import { endProcess, forkProcess } from "../../processes.ts"
+import { fillOnPage } from "../../../../kernel/page/own/fill-on-page.ts"
 import { unpackStart } from "../../../../kernel/worker/start-request.ts"
 import { BLOCK, type ExecRequest, type StringBlock } from "../../../../kernel/abi/calls.ts"
 import { HEAD_BYTES, interpreterOf } from "../../../../kernel/abi/exec-request.ts"
@@ -9,28 +12,20 @@ import type { PageAdapter } from "../../../../kernel/lane/adapters.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { PageView } from "../../../../kernel/page/api/life/parking.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
+import { brokenTable } from "../../../../kernel/page/own/broken-table.ts"
 import { Making, type Order } from "../../../../kernel/core/making.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
-import {
-  Errno,
-  exited,
-  hasBegun,
-  Kernel,
-  type KernelLayout,
-  kernelLayout,
-  NONE,
-  notStarted,
-  P,
-  PAGE_OWNER,
-  ProgramFiles,
-  SharedStore,
-  signaled,
-  Task,
-  Unfinished,
-} from "../../core.ts"
+import { Durable } from "../../../../kernel/tables/store.ts"
+import { Errno, exited, NONE, P, PAGE_OWNER, signaled } from "../../../../kernel/tables/layout.ts"
+import { expectProgramClosed } from "../../program-files.ts"
+import { programsFor } from "../../../../kernel/worker/starting.ts"
+import { formatFiles, hasBegun, Kernel } from "../../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
+import { notStarted } from "../../../../kernel/abi/child-status.ts"
+import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
 import type { World } from "../../world.ts"
 import { askThrough, Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
@@ -75,21 +70,22 @@ class Killed extends Error {}
 class FakeWorker {
   private isOver = false
   readonly started: string[] = []
+  forkAnswer: number | undefined
   /** Puts the contents into a file that waits for them. A real Worker asks the page for that. */
   bring: Machine["bring"] = () => Promise.resolve(-Errno.IO)
   private readonly kernel: Kernel
-  private readonly files: ProgramFiles
+  private readonly files: ReturnType<typeof programsFor>
   private constructor(
     private readonly world: World,
     private readonly programs: Readonly<Record<string, Behaviour>>,
   ) {
     this.kernel = world.kernel
-    this.files = new ProgramFiles(world.calls)
+    this.files = programsFor(world.calls)
   }
 
   static start(world: World, programs: Readonly<Record<string, Behaviour>>): FakeWorker {
     const worker = new FakeWorker(world, programs)
-    world.kernel.begin()
+    world.jobs.begin()
     void worker.work()
     return worker
   }
@@ -98,7 +94,7 @@ class FakeWorker {
   }
   private async work(): Promise<void> {
     while (!this.isOver) {
-      for (let slot = this.kernel.nextJob(); slot !== NONE; slot = this.kernel.nextJob())
+      for (let slot = this.world.jobs.nextJob(); slot !== NONE; slot = this.world.jobs.nextJob())
         void this.live(slot)
       await Bun.sleep(1)
     }
@@ -107,20 +103,24 @@ class FakeWorker {
     const { kernel } = this
     const { block, bytes } = kernel.takeJob(slot)
     const { cwd, request } = unpackStart(kernel.data(block, bytes).slice())
-    kernel.finishJob(slot)
+    this.world.jobs.finishJob(slot)
     await this.play(slot, async () => {
       const found = await this.find(slot, cwd, request)
       if (typeof found === "number") return notStarted(-found)
       hasBegun(kernel, slot)
       const program = this.programOf(slot, found, linesOf(request.environ))
       const path = found[0]!
-      kernel.runs(slot, { path, args: encoder.encode(`${found.join("\0")}\0`), name: path })
+      this.world.programs.runs(slot, {
+        path,
+        args: encoder.encode(`${found.join("\0")}\0`),
+        name: path,
+      })
       this.started.push(path)
       return exited(await this.programs[path]!(program))
     })
   }
   private taskOf(slot: number): Task {
-    return new Task(slot, this.kernel.proc(slot, P.Pid))
+    return makeTask(slot, this.kernel.proc(slot, P.Pid))
   }
   /** Does `work` again while it has to wait. A program that hasn't begun yet learns first why it can't start, and then that it was killed. */
   private async again<T>(work: () => T, check = (): void => this.checkOver()): Promise<T> {
@@ -166,9 +166,12 @@ class FakeWorker {
       const facts = await this.again(() => files.open(this.taskOf(slot), path, by))
       if (typeof facts === "number") return facts
       const { handle, row, source } = facts
-      const head = source ?? (await this.readHead(slot, handle, by))
-      files.close(slot, handle)
-      if (!source) return head as Uint8Array | number
+      try {
+        if (!source) return await this.readHead(slot, handle, by)
+      } finally {
+        files.close(slot, handle, by)
+        expectProgramClosed(this.world.calls, handle)
+      }
       const errno = await this.brought(slot, row, source)
       if (errno < 0) return errno
     }
@@ -180,6 +183,8 @@ class FakeWorker {
   ): Promise<Uint8Array | number> {
     const head = new Uint8Array(HEAD_BYTES)
     const length = await this.again(() => this.files.read(slot, handle, head, 0, by))
+    if (!Number.isInteger(length) || length > head.length)
+      throw new Error(`invalid program header length: ${length}`)
     return length < 0 ? length : head.subarray(0, length)
   }
   /** Brings the contents of a file. 0, or why they do not come. */
@@ -198,11 +203,11 @@ class FakeWorker {
   private async play(slot: number, behaviour: () => Promise<number>): Promise<void> {
     const { kernel } = this
     try {
-      kernel.end(slot, await behaviour())
+      endProcess(kernel, slot, await behaviour())
     } catch (error) {
       // The second one comes from a call that a program makes without waiting for its answer.
       if (!(error instanceof Killed || isLeaving(error))) throw error
-      if (!this.isOver) kernel.end(slot, signaled(kernel.proc(slot, P.Kill)))
+      if (!this.isOver) endProcess(kernel, slot, signaled(kernel.proc(slot, P.Kill)))
     }
   }
   private programOf(slot: number, argv: readonly string[], env: readonly string[]): FakeProgram {
@@ -238,7 +243,8 @@ class FakeWorker {
         try {
           return await this.sleep(slot)
         } finally {
-          const child = kernel.fork(slot)
+          const child = forkProcess(kernel, slot)
+          this.forkAnswer = child
           if (child >= 0) void this.play(child, () => this.sleep(child))
         }
       },
@@ -284,6 +290,7 @@ export interface Made {
   readonly remembered: readonly string[]
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
+  readonly forkAnswer: number | undefined
   readonly lanes: FakeLanes
   /** For a test that keeps the lock for good. A real Worker would sleep then, and this one is on the thread of the test. */
   stopWorker(): void
@@ -334,25 +341,27 @@ export function makeRuntime(
 ): Made {
   const at = kernelLayout(SIZES)
   const { memory, core: modules } = memoryFor(at)
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
   const core = pageCore(kernel, modules)
   const files = new PageFiles(memory, at, lastCalls, core?.files)
   const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
-  // As in `System`: a page may not sleep.
+  // As in `System`: a page may not sleep, and it says which table is broken.
   kernel.mutex.mayPark = false
+  kernel.broken.errorOf = brokenTable
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, { ...programs, ...later })
   const sent: number[] = []
+  const fill = fillOnPage(files)
   const pending = new Pending(
     kernel,
     files,
     supplies,
     (ino, source, bytes) => {
       sent.push(bytes.buffer.byteLength)
-      return files.patient(() => files.fillContents(ino, source, bytes))
+      return fill(ino, source, bytes)
     },
     core?.questions,
   )
@@ -399,6 +408,9 @@ export function makeRuntime(
     placed,
     remembered,
     started: worker.started,
+    get forkAnswer() {
+      return worker.forkAnswer
+    },
     lanes,
     stopWorker: () => worker.stop(),
     loseWorkspace: () =>

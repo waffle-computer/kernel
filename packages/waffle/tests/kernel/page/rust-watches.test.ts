@@ -1,6 +1,11 @@
 /** A selected Rust core must never leave an inotify queue or terminal owned by the other core. */
+import { tryCreateHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { Errno, G, PageInRust, PAGE_OWNER } from "../core.ts"
+import { PathRows } from "../core/path-rows.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
+import { PageInRust } from "../core.ts"
+import { Errno, G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { ModeFlag } from "../../../kernel/tables/store.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { addConsole } from "../../../kernel/devices/console.ts"
@@ -42,7 +47,7 @@ inRust("a missing instance cannot open a watch in the other core", async () => {
 
 inRust("a page without a free process reports which watch failed", async () => {
   const { page, watches } = pageStore()
-  while (page.createHost(PAGE_OWNER) >= 0);
+  while (tryCreateHost(page, PAGE_OWNER) >= 0);
   try {
     await expect(watches.watch("/", listener)).rejects.toMatchObject({ errno: Vfs.EAGAIN })
   } finally {
@@ -108,6 +113,7 @@ inRust("terminal creation cannot switch cores on a missing instance", async () =
 
 inRust("the host installs no second open or stat for the console", () => {
   const { calls } = pageStore().beside.world
+  expect(calls.kernel.core).toBeDefined()
   addConsole(calls)
   expect(calls.devices.has(CONSOLE)).toBe(false)
   expect(calls.deviceStats.has(CONSOLE)).toBe(false)
@@ -219,10 +225,11 @@ inRust("the page still closes files of mounted folders after releasing the lock"
 })
 
 test("a watch cannot ask the page to supply its own missing name", async () => {
-  const { files, watches, beside } = pageStore()
-  expect(beside.system.mkdir("/late")).toBe(0)
-  expect(files.awaitNames("/late")).toBe(0)
+  const { watches, beside } = pageStore()
   try {
+    beside.root.awaitNames("/late")
+    const row = beside.world.rowOf("/late")
+    expect(new PathRows(beside.world).hasFlag(row, ModeFlag.NAMES_COME)).toBe(true)
     await expect(watches.watch("/late/x", listener)).rejects.toThrow(
       `cannot watch /late/x: ${-Errno.NOENT}`,
     )
@@ -252,8 +259,10 @@ for (const operation of ["watch", "terminal"] as const)
     const before = page.words[G.Marks]!
     // The test deliberately leaves the lock across turns.
     page.mutex.onMisused = () => {}
-    page.mutex.take()
-    page.set(G.Marks, before + 1)
+    const lock = new LockKeeper(page, PAGE_OWNER)
+    lock.take()
+    lock.cutOff(G.Marks, before + 1)
+    expect(page.words[G.Marks]).toBe(before + 1)
     try {
       if (operation === "watch") await watches.watch("/", listener)
       else {
@@ -262,7 +271,7 @@ for (const operation of ["watch", "terminal"] as const)
         core!.terminals.askEnd(number!)
       }
       expect(page.words[G.Marks]).toBe(before)
-      expect(page.mutex.held()).toBe(false)
+      expect(holderOf(page)).toBe(0)
     } finally {
       watches.stop()
     }

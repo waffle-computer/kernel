@@ -1,13 +1,15 @@
 /** The kernel's real tables, as small as they can be, because every run begins with all of them. */
-import { G, HandleField, Head, kernelLayout, SharedStore, WORD_BYTES } from "../../kernel/core.ts"
+import { Durable, Head } from "../../../kernel/tables/store.ts"
+import { formatFiles, HandleField } from "../../kernel/core.ts"
+import { G, WORD_BYTES } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
 
 export const AT = kernelLayout({ pages: 64, processes: 32, pipes: 16, blocks: 32, rows: 64 })
 export const TABLES_BYTES = AT.base * WORD_BYTES + AT.bytes
 /** The words from which `Head` counts. The lock is among them. */
 export const storeWords = (memory: SharedArrayBuffer): Int32Array =>
   new Int32Array(memory, AT.base * WORD_BYTES)
-export const formatTables = (memory: SharedArrayBuffer): void =>
-  SharedStore.format(memory, AT, false)
+export const formatTables = (memory: SharedArrayBuffer): void => formatFiles(memory, AT, Durable.NO)
 
 /** Of an open file. Its position takes two words. */
 const HANDLE_FIELDS: Readonly<Record<number, string>> = {

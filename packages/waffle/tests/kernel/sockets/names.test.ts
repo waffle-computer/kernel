@@ -14,13 +14,17 @@ import {
 } from "../../../browser/net/outbound.ts"
 import { answer, type Table } from "../../../../waffle-relay/conformance/lab/dns.ts"
 import { inet } from "../core/socket-steps.ts"
-import { Domain, Errno, kernelLayout, NetErrno, nextTurn, SocketType } from "../core.ts"
+import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { nextTurn } from "../../../kernel/tables/sleep.ts"
 import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import type { Beside } from "../page/beside.ts"
 import { Names } from "../page/api/network/names.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 await chooseForFile(afterAll)
 
@@ -347,5 +351,5 @@ test("no program gets the port, whichever address it asks for", () => {
     }),
   )
   expect(bound).toEqual(bound.map(() => -Errno.ACCES))
-  expect(kernel.audit()).toEqual([])
+  expect(auditKernel(kernel)).toEqual([])
 })

@@ -1,8 +1,8 @@
 //! `statfs` and `fstatfs`: the kind of file system that a file is on, and its room.
-use crate::program::{Path, Span, bad_address};
-use crate::starts::Starts;
+use crate::onward::through;
+use crate::program::Span;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::{Here, errno_of, once_free, registers};
+use crate::{errno_of, once_free, registers, with_path};
 use abi::layout::{Errno, wire};
 
 mod kernel {
@@ -50,35 +50,26 @@ pub extern "C" fn path_statfs(
     out: u32,
     size: u32,
 ) -> Done {
-    const CALL: Call = Call::Room;
-    turns(bytes);
-    match tell_room(directory, flags, path, bytes, room_for(out, size)) {
-        Some(told) => finish(CALL, bytes, errno_of(told)),
-        None => elsewhere(CALL, path, bytes, || {
-            slow::path_statfs(directory, flags, path, bytes, out, size)
-        }),
-    }
-}
-#[inline(always)]
-fn tell_room(
-    directory: i32,
-    flags: i32,
-    path: u32,
-    bytes: u32,
-    out: Result<Span, Errno>,
-) -> Here<()> {
-    let out = match out {
-        Ok(out) => out,
-        Err(errno) => return Some(Err(errno.into())),
+    let room = match room_for(out, size) {
+        Ok(room) => room,
+        Err(errno) => {
+            turns(bytes);
+            return finish(Call::Room, bytes, errno as i32);
+        }
     };
-    let Some(path) = Path::of(path, bytes) else {
-        return bad_address();
-    };
-    let told = Starts::at(directory).find(|directory, _| {
-        path.send();
-        registers::statfs(directory, flags & wire::FOLLOW, path).result()
-    })?;
-    Some(told.map(|_| out.fill_from_stage()))
+    through(
+        Call::Room,
+        path,
+        bytes,
+        0,
+        |led, path| {
+            let told = with_path(led, directory, path, |directory, path| {
+                registers::statfs(directory, flags & wire::FOLLOW, path)
+            });
+            Some(errno_of(told?.map(|_| room.fill_from_stage())))
+        },
+        || slow::path_statfs(directory, flags, path, bytes, out, size),
+    )
 }
 #[unsafe(export_name = "runtime_fs.fd_statfs")]
 pub extern "C" fn fd_statfs(fd: i32, out: u32, size: u32) -> Done {
@@ -88,7 +79,7 @@ pub extern "C" fn fd_statfs(fd: i32, out: u32, size: u32) -> Done {
         Ok(out) => out,
         Err(errno) => return finish(CALL, 0, errno as i32),
     };
-    match once_free(|| kernel::fstatfs(caller(), fd)) {
+    match once_free(|| crate::onward::on_file(fd, kernel::fstatfs(caller(), fd))) {
         Some(told) => finish(CALL, 0, errno_of(told.map(|_| out_there.fill_from_stage()))),
         None => elsewhere(CALL, 0, 0, || slow::fd_statfs(fd, out, size)),
     }

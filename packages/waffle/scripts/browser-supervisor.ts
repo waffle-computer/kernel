@@ -1,6 +1,6 @@
 import { dlopen, FFIType } from "bun:ffi"
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs"
-import { dirname } from "node:path"
+import { basename, dirname } from "node:path"
 import {
   BROWSER_TMPDIR_MAX_BYTES,
   checkBrowserTmpdir,
@@ -99,10 +99,24 @@ function requestStop(stopped: Stop, reason: string): void {
   stopped.reason = reason
 }
 
+/** Report a launcher exit only while the guard is still our parent. */
+export function parentExit(
+  guard: number,
+  launcher: number,
+  readParent = parentOf,
+): string | undefined {
+  const guardExited = "its guard exited"
+  if (readParent(process.pid) !== guard) return guardExited
+  if (readParent(guard) === launcher) return undefined
+  // The guard may have disappeared between the two reads.
+  return readParent(process.pid) === guard ? "its launcher exited" : guardExited
+}
+
 function monitorSuite(
   pid: number,
   command: readonly string[],
-  parent: number,
+  guard: number,
+  launcher: number,
   graceMs: number,
   stopped: Stop,
 ): ReturnType<typeof setInterval> {
@@ -111,7 +125,8 @@ function monitorSuite(
   let forwarded = false
   let expired = false
   return setInterval(() => {
-    if (parentOf(process.pid) !== parent) requestStop(stopped, "its launcher exited")
+    const reason = parentExit(guard, launcher)
+    if (reason) requestStop(stopped, reason)
     if (Date.now() - started >= budget) requestStop(stopped, `its ${budget} ms deadline passed`)
     if (stopped.at === undefined) return
     if (!forwarded) {
@@ -131,16 +146,64 @@ function monitorSuite(
   }, 20)
 }
 
-/** Subreaping catches even detached grandchildren whose parent exits before our first poll. */
-async function supervise(command: string[], graceMs: number): Promise<number> {
-  if (!command.length) throw Error("Missing browser suite command")
-  if (libc.symbols.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) !== 0)
-    throw Error("Cannot own detached browser descendants")
+const MONITOR = "--monitor"
+
+/** The suite's immediate parent handles deadlines and graceful shutdown. */
+async function supervise(
+  command: string[],
+  graceMs: number,
+  guard: number,
+  launcher: number,
+): Promise<number> {
+  const scratch = process.env.STORAGE_SCRATCH_ROOT
+  const shm = process.env.WAFFLE_BROWSER_SHM_ROOT
+  if (
+    !scratch ||
+    !/^wb-[a-zA-Z0-9]{6}$/.test(basename(scratch)) ||
+    !shm ||
+    !/^\/dev\/shm\/wb-[a-zA-Z0-9]{6}$/.test(shm)
+  )
+    throw Error("Missing browser guard directories")
   const stopped: Stop = { at: undefined, reason: "" }
   const stop = (signal: NodeJS.Signals) => requestStop(stopped, `it received ${signal}`)
   process.on("SIGTERM", stop)
   process.on("SIGINT", stop)
-  const parent = Number(process.env.WAFFLE_BROWSER_PARENT ?? process.ppid)
+  const child = Bun.spawn(command, { detached: true, stdout: "inherit", stderr: "inherit" })
+  const poll = monitorSuite(child.pid, command, guard, launcher, graceMs, stopped)
+  const code = await child.exited
+  clearInterval(poll)
+  // Keep ownership through the last reap, even if the guard dies during teardown.
+  await retireChildren()
+  if (parentOf(process.pid) !== guard) removeScratch(scratch, shm)
+  return stopped.at === undefined ? code : 1
+}
+
+function removeScratch(scratch: string | undefined, shm: string | undefined): void {
+  if (scratch) rmSync(scratch, { recursive: true, force: true })
+  if (shm) rmSync(shm, { recursive: true, force: true })
+}
+
+/**
+ * Keep the subreaper that owns scratch outside the process the suite can kill.
+ * A guard has just one run, so it can reap every orphan, even after setsid or exec.
+ */
+async function guardRun(args: string[]): Promise<number> {
+  const launcher = process.env.WAFFLE_BROWSER_PARENT ?? String(process.ppid)
+  const command = [
+    process.execPath,
+    import.meta.path,
+    MONITOR,
+    String(process.pid),
+    launcher,
+  ].concat(args)
+  let child: Bun.Subprocess | undefined
+  let interrupted = false
+  const stop = (signal: NodeJS.Signals) => {
+    interrupted = true
+    child?.kill(signal)
+  }
+  process.on("SIGTERM", stop)
+  process.on("SIGINT", stop)
   const root = process.env.STORAGE_SCRATCH_ROOT ?? process.env.PROCESS_SCRATCH_ROOT
   // The suite's runners make their own browser TMPDIRs under our scratch, as deep as this layout.
   const template = scratchTemplate(SUPERVISOR_TMP_PREFIX, { layout: SUITE_TMPDIR_LAYOUT, root })
@@ -148,7 +211,6 @@ async function supervise(command: string[], graceMs: number): Promise<number> {
   let scratch: string | undefined
   let shm: string | undefined
   let retired = true
-  let poll: ReturnType<typeof setInterval> | undefined
   try {
     scratch = mkdtempSync(template)
     shm = mkdtempSync("/dev/shm/wb-")
@@ -161,7 +223,8 @@ async function supervise(command: string[], graceMs: number): Promise<number> {
         : undefined
     if (!dispatcherTmp)
       await checkBrowserTmpdir(scratch, root, SUPERVISOR_TMP_PREFIX, SUITE_TMPDIR_LAYOUT)
-    const child = Bun.spawn(command, {
+    if (interrupted) return 1
+    child = Bun.spawn(command, {
       env: {
         ...process.env,
         TMPDIR: dispatcherTmp ?? scratch,
@@ -175,24 +238,36 @@ async function supervise(command: string[], graceMs: number): Promise<number> {
       stderr: "inherit",
     })
     retired = false
-    poll = monitorSuite(child.pid, command, parent, graceMs, stopped)
     const code = await child.exited
-    clearInterval(poll)
-    await retireChildren()
+    const killed = child.signalCode !== null
+    child = undefined
+    // A killed monitor cannot reap. A monitor that reported a retirement
+    // failure has already spent its deadline, so do not start a second one.
+    if (killed) await retireChildren()
+    else if (children().length) throw Error("Browser supervisor left descendants")
     retired = true
-    return stopped.at === undefined ? code : 1
+    return interrupted ? 1 : code
   } finally {
-    if (poll) clearInterval(poll)
     process.removeListener("SIGTERM", stop)
     process.removeListener("SIGINT", stop)
-    if (retired) {
-      if (scratch) rmSync(scratch, { recursive: true, force: true })
-      if (shm) rmSync(shm, { recursive: true, force: true })
-    } else console.error(`Retained browser scratch until descendants retire: ${scratch}, ${shm}`)
+    if (retired) removeScratch(scratch, shm)
+    else console.error(`Retained browser scratch until descendants retire: ${scratch}, ${shm}`)
   }
 }
 
-const graceMs = Number(process.argv[2])
-if (!Number.isFinite(graceMs) || graceMs <= 0)
-  throw Error("Expected positive browser cleanup grace in milliseconds")
-process.exitCode = await supervise(process.argv.slice(3), graceMs)
+if (import.meta.main) {
+  // Both generations register before spawning. Linux does not inherit this flag.
+  if (libc.symbols.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) !== 0)
+    throw Error("Cannot own detached browser descendants")
+  const args = process.argv.slice(2)
+  if (args[0] === MONITOR) {
+    const [, guard, launcher, grace, ...command] = args
+    process.exitCode = await supervise(command, Number(grace), Number(guard), Number(launcher))
+  } else {
+    const graceMs = Number(args[0])
+    if (!Number.isFinite(graceMs) || graceMs <= 0)
+      throw Error("Expected positive browser cleanup grace in milliseconds")
+    if (args.length < 2) throw Error("Missing browser suite command")
+    process.exitCode = await guardRun(args)
+  }
+}

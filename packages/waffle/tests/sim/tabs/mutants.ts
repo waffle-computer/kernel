@@ -140,23 +140,23 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "closes-the-file-of-a-tab-that-is-seen-again",
     file: storeFile("disk-hold.ts"),
-    find: "  Atomics.load(w, Head.DISK_HOLD) === DiskHold.HEARD || isOnceSaved(w)\n",
+    find: "  Atomics.load(w, Head.DISK_HOLD) === heard\n",
     replace: "  w !== undefined\n",
     caughtBy: Rule.LEADS_WITH_VOLUME,
   },
   {
     name: "starts-on-in-a-page-that-is-left",
     file: PARKING,
-    find: "    if (!this.w) return this.giveUp()\n    this.isAway = true\n    leaveVolume",
-    replace: "    if (!this.w) return\n    this.isAway = true\n    leaveVolume",
+    find: "    if (!this.w) return this.giveUp()\n    this.isAway = true\n    const note",
+    replace: "    if (!this.w) return\n    this.isAway = true\n    const note",
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
     // Not in the last save, which would be excused.
     name: "parks-with-the-volume",
     file: PARKING,
-    find: "    letGo(this.w)\n    if (!this.isEnding)",
-    replace: "    if (!this.isEnding)",
+    find: "    letGo(this.w)\n",
+    replace: "",
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
@@ -170,8 +170,8 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "left-page-keeps-the-volume",
     file: PARKING,
-    find: "    leaveVolume(this.w, this.view.lastSaveMs)\n",
-    replace: "    if (this.isOver) leaveVolume(this.w, this.view.lastSaveMs)\n",
+    find: "    leaveVolume(this.w, note, this.view.lastSaveMs)\n",
+    replace: "    if (this.isOver) leaveVolume(this.w, note, this.view.lastSaveMs)\n",
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
@@ -347,7 +347,9 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "ends-without-its-last-save",
     file: OWN_DISK,
-    find: "    await this.saveAndClose(w, limitMs)\n    const isSavedNow = isAllSaved(store)\n",
+    find: `    if (!returning(state)) await this.saveAndClose(w, limitMs)
+    const isSavedNow = isAllSaved(store)
+`,
     replace: "    const isSavedNow = true\n",
     caughtBy: Rule.SAVES_ALL,
   },
@@ -378,7 +380,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "reports-a-loss-that-is-none",
     file: OWN_DISK,
-    find: "  if (fileState(store.w) === FileState.CHANGED) return !hasUnsaved(store)\n",
+    find: "  if (state === FileState.CHANGED) return !hasUnsaved(store)\n",
     replace: "",
     caughtBy: Rule.SAVES_ALL,
   },
@@ -460,8 +462,8 @@ export const mutants: readonly SuiteMutant[] = [
     // Beside a page that has waited for its last save as long as it may.
     name: "closed-page-does-not-wait-for-its-save",
     file: PARKING,
-    find: "    leaveVolume(this.w, this.view.lastSaveMs)\n",
-    replace: "    leaveVolume(this.w, 0)\n",
+    find: "    leaveVolume(this.w, note, this.view.lastSaveMs)\n",
+    replace: "    leaveVolume(this.w, note, 0)\n",
     caughtBy: Rule.SAVES_ALL,
   },
   {

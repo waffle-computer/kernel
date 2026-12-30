@@ -19,26 +19,24 @@ import { Folder } from "../../../kernel/page/own/rooted/folder.ts"
 import { Removal } from "../../../kernel/page/own/rooted/removal.ts"
 import { entryVersion } from "../../../kernel/page/own/rooted/versions.ts"
 import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/walk.ts"
+import { WalkInRust } from "../../../kernel/page/own/rooted/walk-in-rust.ts"
 import type { EntryVersion } from "../../../kernel/page/types/rooted.ts"
 import { Errno as PageError, isVfsErrnoError } from "../../../vfs/errno.ts"
+import { Access, Errno, PAGE_OWNER, USER } from "../../../kernel/tables/layout.ts"
 import {
-  Errno,
   FileType,
-  type Files,
-  InodeField,
   newStat,
-  OpenFlag,
-  PAGE_OWNER,
   ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-  USER,
-} from "../core.ts"
-import { answering, newWorker, OTHER } from "../world.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
+import { Head, InodeField } from "../../../kernel/tables/store.ts"
+import { answering, AT_CWD, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { grow, type Growth, pathBy, TOP } from "./grown-tree.ts"
 import { howOf, mountIn, startAt } from "./rooted-starts.ts"
+import { PathRows } from "./path-rows.ts"
 import { OwnPage } from "./own-page.ts"
 import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
@@ -77,10 +75,14 @@ interface Calls extends PageCalls {
   }
 }
 type Acts = (typeof ActsAs)[keyof typeof ActsAs]
+type SeenEnd = NonNullable<NonNullable<AskedPath["rooted"]>["end"]>
 
 /** For whom the page acts where a path leads, and to what, as each version says it. */
 class Both extends OwnPage {
-  readonly walk = new Walk(this.files)
+  readonly rows = new PathRows(this.world)
+  readonly walk = new Walk(this.rows)
+  /** What the page looks with when it has Rust make its changes. */
+  readonly walkInRust = new WalkInRust(this.rust)
   private readonly words: Int32Array
 
   constructor(h: Hand, step?: () => void) {
@@ -89,16 +91,9 @@ class Both extends OwnPage {
     const area = areaOf(modules, h.world.at, PAGE_OWNER)
     this.words = new Int32Array(area.buffer, area.byteOffset, area.length / 4)
   }
-  /** Follows the path in TypeScript, and then does something in the same hold. */
-  follow<T>(start: Start, path: string, end: End, then: (user: number) => T): T {
-    const { files, walk } = this
-    files.begin()
-    try {
-      files.actFor(0, 0)
-      return then(walk.to(start, path, end))
-    } finally {
-      files.abort(0)
-    }
+  /** The page's look in Rust, which `again` goes by. */
+  look(start: Start, path: string, end: End): number {
+    return this.walkInRust.to({ ...start, moved: this.world.store[Head.MOVED]! }, path, end)
   }
   /** What the walk has found. */
   seen(user: number): string {
@@ -110,17 +105,11 @@ class Both extends OwnPage {
   }
   /** Whether the programs' user may search the directory where the walk has ended. */
   isOpen(): boolean {
-    const { files, walk } = this
-    const [OWNERS, GROUPS, OTHERS] = [0o100, 0o010, 0o001]
-    const directory = newStat()
-    files.stat(walk.directory, ".", false, directory)
-    const { uid, gid, mode } = directory
-    if (uid === USER) return (mode & OWNERS) !== 0
-    return (mode & (gid === USER ? GROUPS : OTHERS)) !== 0
+    return this.rows.maySearch(this.walk.directory, USER)
   }
   /** What `access` answers when nobody has seen anything there before. */
   inRust(start: Start, path: string, end: End): string {
-    const rooted = { how: howOf(start, end), parent: 0, moved: 0 }
+    const rooted = { how: howOf(start, end), moved: 0 }
     const asked = { from: start.row, rooted }
     this.words[AREA.ASKED / 4 + ASKED.LED] = 0
     const first = this.access(path || ".", ActsAs.Name, asked)
@@ -140,18 +129,16 @@ class Both extends OwnPage {
   }
   /** The walk's path once more, when that found something. */
   again(acts: Acts, isUnchanged = false, change = (asked: AskedPath) => asked): number | undefined {
-    return this.walk.again((path, asked) => this.access(path, acts, change(asked)), isUnchanged)
+    const { walkInRust } = this
+    return walkInRust.again((path, asked) => this.access(path, acts, change(asked)), isUnchanged)
   }
   /** `chown` would follow a link. */
   giveLink(path: string): void {
-    const { files } = this
-    files.w[files.at.inode + this.stat(path).row * InodeField.WORDS + InodeField.UID] = USER
+    const { store, at } = this.world
+    store[at.inode + this.stat(path).row * InodeField.WORDS + InodeField.UID] = USER
   }
   stat(path: string): StoreStat {
-    const stat = newStat()
-    this.files.actFor(0, 0)
-    if (this.files.stat(ROOT_INO, path, false, stat) !== 0) throw new Error(`${path} isn't there`)
-    return stat
+    return this.rows.look(path, false)
   }
 }
 const errno = (number: number): string => `errno ${number}`
@@ -169,27 +156,31 @@ function compare(
   const count = (what: string): void => void said.set(what, (said.get(what) ?? 0) + 1)
   for (let i = 0; i < PATHS; i++) {
     const top = newStat()
-    both.files.actFor(0, 0)
-    both.files.stat(ROOT_INO, dice.below(3) === 0 ? `${TOP}/${pathBy(dice, 2)}` : TOP, true, top)
-    if (top.type !== FileType.DIR || both.files.paths.isComputed(top.row)) continue
+    both.rows.asRoot.stat(
+      ROOT_INO,
+      dice.below(3) === 0 ? `${TOP}/${pathBy(dice, 2)}` : TOP,
+      true,
+      top,
+    )
+    if (top.type !== FileType.DIR || both.rows.paths.isComputed(top.row)) continue
     const links = dice.of([Links.FOLLOWED, Links.FOLLOWED, Links.RELATIVE, Links.NONE])
     const start = { ...startAt(top, links), user: dice.of([0, 0, 0, USER]) }
     const end = dice.of([End.FILE, End.ITSELF, End.NAME])
     const path = `${dice.of(["", "", "/"])}${pathBy(dice, 7, growth)}`
-    const what = `${path} from ${both.files.pathOf(top.row)}, ${links}, ${end}, ${start.user}`
-    const { user, seen, owner, mayChange, isOpen } = both.follow(start, path, end, (to) => ({
-      user: to,
-      seen: both.seen(to),
-      owner: to < 0 || !both.walk.isThere ? to : both.walk.owner(),
-      mayChange: to < 0 ? to : both.walk.mayChangeNames(),
-      isOpen: to < 0 || both.isOpen(),
-    }))
+    const what = `${path} from ${both.rows.pathOf(top.row)}, ${links}, ${end}, ${start.user}`
+    const user = both.walk.to(start, path, end)
+    const seen = both.seen(user)
+    const isOpen = user < 0 || both.isOpen()
     // As on Linux, only who may search a directory comes to what `.` is there. The page finds that out in its next call.
     const isShut = user === USER && both.walk.name === "" && !isOpen
     const want = isShut ? errno(Errno.ACCES) : seen
     f.equal(what, both.inRust(start, path, end), want)
     count(want.startsWith("errno") ? want : want.replace(/ in \d+/, ""))
-    if (user >= 0 && !isShut) again(f, both, what, { user, owner, mayChange, isOpen })
+    if (user < 0 || isShut) continue
+    f.equal(`${what}: the page's look`, both.look(start, path, end), user)
+    const owner = both.walk.isThere ? both.walk.owner() : user
+    const mayChange = both.walk.mayChangeNames()
+    again(f, both, what, { user, owner, mayChange, isOpen })
   }
 }
 interface Allowed {
@@ -212,11 +203,21 @@ function again(f: Findings, both: Both, what: string, allowed: Allowed): void {
   f.equal(`${what}: as the user`, both.again(ActsAs.User), isOpen ? found : Errno.ACCES)
   const forUser = mayChange === 0 ? found : -mayChange
   f.equal(`${what}: for the user`, both.again(ActsAs.ForUser), user === 0 ? Errno.AGAIN : forUser)
-  const elsewhere = (asked: AskedPath): AskedPath => ({
+  const endsAt = (change: (end: SeenEnd) => SeenEnd) => (asked: AskedPath) => ({
     ...asked,
-    rooted: { ...asked.rooted!, parent: asked.rooted!.parent + 1 },
+    rooted: { ...asked.rooted!, end: change(asked.rooted!.end!) },
   })
+  const elsewhere = endsAt(({ directory, name }) => ({ directory: directory + 1, name }))
   f.equal(`${what}: elsewhere`, both.again(ActsAs.User, false, elsewhere), Errno.AGAIN)
+  const renamed = [
+    endsAt(({ directory, name }) => ({ directory, name: `${name}x` })),
+    endsAt(({ directory, name }) => ({
+      directory,
+      name: name === "" ? "." : `x${name.slice(1)}y`,
+    })),
+  ]
+  for (const change of renamed)
+    f.equal(`${what}: another name`, both.again(ActsAs.User, false, change), Errno.AGAIN)
   const other = (asked: AskedPath): AskedPath => ({
     ...asked,
     expected: { volume: both.walk.found.volume, ino: both.walk.found.ino + 1 },
@@ -255,76 +256,60 @@ class Rival {
   now: Place = Place.DIRECTORY
   constructor(
     private readonly f: Findings,
-    readonly files: Files,
+    readonly world: World,
   ) {
-    files.actFor(0, 0)
-    for (const at of ["/work", SYSTEM, `${SYSTEM}/empty`, `${SYSTEM}/tree`]) this.make(at, 0)
-    for (const name of ["git", "tree/file"]) this.put(`${SYSTEM}/${name}`, SECRET, 0)
-    for (const at of [OWN, `${OWN}/empty`, `${OWN}/tree`]) this.make(at, USER)
-    for (const name of ["git", "tree/file"]) this.put(`${OWN}/${name}`, MODE, USER)
-    f.equal("the user's folder", files.chown(ROOT_INO, "/work", USER, USER), 0)
-    f.equal("the system's folder", files.chmod(ROOT_INO, SYSTEM, SECRET), 0)
-  }
-  private make(path: string, user: number): void {
-    this.f.equal(`making ${path}`, this.files.mkdir(ROOT_INO, path, MODE), 0)
-    this.give(path, user)
-  }
-  private give(path: string, user: number): void {
-    this.f.equal(`giving ${path}`, this.files.chown(ROOT_INO, path, user, user), 0)
-  }
-  private put(path: string, mode: number, user: number): void {
-    this.files.putNow(path, TEXT, mode)
-    // That has acted for the owner of the directory.
-    this.files.actFor(0, 0)
-    this.give(path, user)
+    const { root } = world
+    for (const path of ["/work", SYSTEM, `${SYSTEM}/empty`, `${SYSTEM}/tree`])
+      root.mkdir(path, MODE)
+    for (const name of ["git", "tree/file"]) root.put(`${SYSTEM}/${name}`, TEXT, SECRET)
+    const owner = { uid: USER, gid: USER }
+    for (const path of [OWN, `${OWN}/empty`, `${OWN}/tree`]) root.mkdir(path, MODE, owner)
+    for (const name of ["git", "tree/file"]) {
+      root.put(`${OWN}/${name}`, TEXT, MODE)
+      root.give(`${OWN}/${name}`, owner)
+    }
+    root.give("/work", owner)
+    f.equal("the system's folder", root.chmod(SYSTEM, SECRET), 0)
   }
   become(next: Place): void {
-    const { files, now } = this
-    files.actFor(0, 0)
-    if (now === Place.LINK) {
-      files.unlink(ROOT_INO, OWN)
-      files.rename(ROOT_INO, `${OWN}.aside`, ROOT_INO, OWN)
+    const { root } = this.world
+    if (this.now === Place.LINK) {
+      root.unlink(OWN)
+      root.rename(`${OWN}.aside`, OWN)
     }
-    if (now === Place.SECOND_NAME) files.unlink(ROOT_INO, `${OWN}/git`)
+    if (this.now === Place.SECOND_NAME) root.unlink(`${OWN}/git`)
     if (next === Place.LINK) {
-      files.rename(ROOT_INO, OWN, ROOT_INO, `${OWN}.aside`)
-      files.symlink(SYSTEM, ROOT_INO, OWN)
+      root.rename(OWN, `${OWN}.aside`)
+      root.symlink(SYSTEM, OWN)
     }
     if (next === Place.SECOND_NAME) {
-      files.unlink(ROOT_INO, `${OWN}/git`)
-      files.link(ROOT_INO, `${SYSTEM}/git`, ROOT_INO, `${OWN}/git`)
+      root.unlink(`${OWN}/git`)
+      root.link(`${SYSTEM}/git`, `${OWN}/git`)
     }
     this.now = next
   }
   /** Whether that was so since somebody has set this, and the file still had its first mode. */
   hasWritten = false
   write(path: string): void {
-    const { files } = this
-    files.actFor(0, 0)
-    const stat = newStat()
-    const handle = files.open(ROOT_INO, path, OpenFlag.WRITE, 0)
-    if (handle < 0) return
-    files.fstat(handle, stat)
-    const isWritten = files.write(handle, Uint8Array.of(9), 0) === 1
-    this.hasWritten = isWritten && (stat.mode & PERMISSIONS) === MODE
-    files.close(handle)
+    const { by, tasks } = this.world
+    const task = tasks[0]!
+    const fd = by.open(task, AT_CWD, path, true, 0, Access.Write, 0, 0)
+    if (fd < 0) return
+    const stat = by.fstat(task, fd)
+    const written = by.write(task, fd, Uint8Array.of(9))
+    this.hasWritten =
+      written === 1 && typeof stat !== "number" && (stat.mode & PERMISSIONS) === MODE
+    this.f.equal("close after writing", by.close(task, fd), 0)
   }
   /** Everything in the system, but not how many names it has. */
   system(): string {
-    const { files } = this
-    files.actFor(0, 0)
+    const { root } = this.world
     const all: string[] = []
     const visit = (path: string): void => {
-      const stat = newStat()
-      if (files.stat(ROOT_INO, path, false, stat) !== 0) return
-      const { type, uid, gid, mode, size } = stat
+      const { type, uid, gid, mode, size } = root.look(path, false)
       all.push([path, type, uid, gid, mode, size].join(" "))
       if (type !== FileType.DIR) return
-      const handle = files.open(ROOT_INO, path, OpenFlag.DIRECTORY | OpenFlag.READ, 0)
-      const names: string[] = []
-      files.readdir(handle, 0, (name) => names.push(name) > 0)
-      files.close(handle)
-      for (const name of names.filter((each) => !each.startsWith("."))) visit(`${path}/${name}`)
+      for (const { name } of root.names(path)) visit(`${path}/${name}`)
     }
     visit(SYSTEM)
     return all.toSorted().join("\n")
@@ -375,21 +360,15 @@ async function disturbed(
   const h = new Hand(false)
   let left = Infinity
   const come = (): void => {
-    if (left === Infinity || left < 0 || rival.files.lock.holder !== 0 || left-- > 0) return
+    if (left === Infinity || left < 0 || rival.world.lockHolder !== 0 || left-- > 0) return
     act(rival)
   }
   const both = new Both(h, come)
   const { files } = both
-  const others = newWorker(h.world.kernel.memory, h.world.at, OTHER, h.world.tasks).files
+  const others = newWorker(h.world.kernel.memory, h.world.at, OTHER, h.world.tasks)
   const rival = new Rival(f, others)
   rival.become(before)
-  const begin = files.begin.bind(files)
-  Object.assign(files, {
-    begin: () => {
-      come()
-      begin()
-    },
-  })
+  files.beforeHold = come
   const steps = new Steps(files)
   const folder = await Folder.open(steps, "/", { links: Links.FOLLOWED, keepsName: false })
   const system = rival.system()
@@ -410,7 +389,7 @@ async function disturbed(
 }
 
 const cases: Cases = {
-  "Rust and TypeScript lead the same path to the same place"(f) {
+  "the page and a walk through the directory rows find the same place"(f) {
     const dice = new Dice(Number(process.env.SEED ?? 1))
     const said = new Map<string, number>()
     for (let i = 0; i < TREES; i++) {
@@ -435,9 +414,9 @@ const cases: Cases = {
   "to search a directory is a right, also for `.` and `..`"(f) {
     const h = new Hand(false)
     const both = new Both(h)
-    const { files } = both
-    for (const path of [TOP, `${TOP}/closed`, `${TOP}/open`]) files.mkdir(ROOT_INO, path, MODE)
-    files.chmod(ROOT_INO, `${TOP}/closed`, SECRET)
+    const { root } = h.world
+    for (const path of [TOP, `${TOP}/closed`, `${TOP}/open`]) root.mkdir(path, MODE)
+    root.chmod(`${TOP}/closed`, SECRET)
     const start = { ...startAt(both.stat(TOP)), user: USER }
     const inside = both.stat(`${TOP}/open`).row
     for (const path of ["closed/.", "closed/..", "closed/../open", "closed/./x"])
@@ -449,10 +428,10 @@ const cases: Cases = {
   "a path may lead through forty links and not one more"(f) {
     const h = new Hand(false)
     const both = new Both(h)
-    const { files } = both
-    files.mkdir(ROOT_INO, TOP, MODE)
-    files.mkdir(ROOT_INO, `${TOP}/0`, MODE)
-    for (let i = 1; i <= MOST_LINKS + 1; i++) files.symlink(`/${i - 1}`, ROOT_INO, `${TOP}/${i}`)
+    const { root } = h.world
+    root.mkdir(TOP, MODE)
+    root.mkdir(`${TOP}/0`, MODE)
+    for (let i = 1; i <= MOST_LINKS + 1; i++) root.symlink(`/${i - 1}`, `${TOP}/${i}`)
     const start = startAt(both.stat(TOP))
     const inside = both.stat(`${TOP}/0`).row
     for (const end of [End.FILE, End.NAME]) {
@@ -462,30 +441,37 @@ const cases: Cases = {
     }
   },
   "a change is made only while the path leads to what the page has seen"(f) {
-    const moves: Readonly<Record<string, (files: Files) => number>> = {
+    const moves: Readonly<Record<string, (world: World) => number>> = {
       nothing: () => 0,
-      "another directory has the name": (files) => {
-        files.rename(ROOT_INO, `${TOP}/a`, ROOT_INO, `${TOP}/b`)
-        files.mkdir(ROOT_INO, `${TOP}/a`, MODE)
-        return files.link(ROOT_INO, `${TOP}/b/file`, ROOT_INO, `${TOP}/a/file`)
+      "another directory has the name": ({ root }) => {
+        root.rename(`${TOP}/a`, `${TOP}/b`)
+        root.mkdir(`${TOP}/a`, MODE)
+        return root.link(`${TOP}/b/file`, `${TOP}/a/file`)
       },
-      "another file has the name": (files) => {
-        files.unlink(ROOT_INO, `${TOP}/a/file`)
-        files.putNow(`${TOP}/a/file`, TEXT, MODE)
+      "another file has the name": ({ root }) => {
+        root.unlink(`${TOP}/a/file`)
+        root.put(`${TOP}/a/file`, TEXT, MODE)
         return 0
       },
-      "nobody has the name": (files) => files.unlink(ROOT_INO, `${TOP}/a/file`),
-      "other contents": (files) => {
-        const handle = files.open(ROOT_INO, `${TOP}/a/file`, OpenFlag.WRITE, 0)
-        files.write(handle, Uint8Array.of(9), 0)
-        return files.close(handle)
+      "nobody has the name": ({ root }) => root.unlink(`${TOP}/a/file`),
+      "other contents": ({ by, tasks }) => {
+        const task = tasks[0]!
+        const fd = by.open(task, AT_CWD, `${TOP}/a/file`, true, 0, Access.Write, 0, 0)
+        if (fd < 0) return fd
+        const count = by.write(task, fd, Uint8Array.of(9))
+        f.equal("write one byte", count, 1)
+        return by.close(task, fd)
       },
-      "another mode": (files) => files.chmod(ROOT_INO, `${TOP}/a/file`, 0o600),
-      "a second name": (files) =>
-        files.link(ROOT_INO, `${TOP}/a/file`, ROOT_INO, `${TOP}/a/second`),
-      "the new name is there": (files) => files.mkdir(ROOT_INO, `${TOP}/a/new`, MODE),
-      "something else has moved": (files) =>
-        files.rename(ROOT_INO, "/elsewhere", ROOT_INO, "/there"),
+      "another mode": ({ root }) => root.chmod(`${TOP}/a/file`, 0o600),
+      "a second name": ({ root }) => root.link(`${TOP}/a/file`, `${TOP}/a/second`),
+      "the new name is there": ({ by, tasks }) => by.mkdir(tasks[0]!, AT_CWD, `${TOP}/a/new`, MODE),
+      "something else has moved": ({ root }) => root.rename("/elsewhere", "/there"),
+      "the directory has gone": ({ root }) => root.rename(`${TOP}/a`, `${TOP}/b`),
+      "a file has the directory's name": ({ root }) => {
+        root.rename(`${TOP}/a`, `${TOP}/b`)
+        root.put(`${TOP}/a`, TEXT, MODE)
+        return 0
+      },
     }
     const all = ["file", "file unchanged", "new", "file in its folder"]
     const wrongFor: Readonly<Record<string, readonly string[]>> = {
@@ -497,21 +483,23 @@ const cases: Cases = {
       "a second name": ["file unchanged"],
       "the new name is there": ["new"],
       "something else has moved": ["file in its folder"],
+      "the directory has gone": all,
+      "a file has the directory's name": all,
     }
     for (const [what, move] of Object.entries(moves)) {
       for (const how of all) {
         const h = new Hand(false)
         const both = new Both(h)
-        const { files } = both
-        files.actFor(0, 0)
-        for (const path of [TOP, `${TOP}/a`, "/elsewhere"]) files.mkdir(ROOT_INO, path, MODE)
-        files.putNow(`${TOP}/a/file`, TEXT, MODE)
+        const { root } = h.world
+        for (const path of [TOP, `${TOP}/a`, "/elsewhere"]) root.mkdir(path, MODE)
+        root.put(`${TOP}/a/file`, TEXT, MODE)
         const isNew = how === "new"
         const start = { ...startAt(both.stat(TOP)), keepsName: how === "file in its folder" }
-        const user = both.follow(start, isNew ? "a/new" : "a/file", End.NAME, (to) => to)
+        const user = both.walk.to(start, isNew ? "a/new" : "a/file", End.NAME)
         f.equal(`${what}, ${how}: whom the page acts for`, user, 0)
-        files.actFor(0, 0)
-        f.equal(`${what}, ${how}: that itself`, move(files), 0)
+        const seen = both.look(start, isNew ? "a/new" : "a/file", End.NAME)
+        f.equal(`${what}, ${how}: the same in Rust`, seen, 0)
+        f.equal(`${what}, ${how}: that itself`, move(h.world), 0)
         const isWrong = wrongFor[what]?.includes(how) ?? false
         const found = isNew ? Errno.NOENT : 0
         const got = both.again(ActsAs.Name, how === "file unchanged")
@@ -520,23 +508,50 @@ const cases: Cases = {
       }
     }
   },
-  "a path that is too long for a call is for TypeScript"(f) {
+  "a link that leads to another name is news, also for the same file or for none"(f) {
+    /** Where the link leads for the look, and where it leads then. */
+    const turns = [
+      ["one", "second"],
+      ["second", "one"],
+      ["missing", "gone"],
+      ["one", "longer than one"],
+      [".", "../a/."],
+    ] as const
+    for (const [before, after] of turns) {
+      const h = new Hand(false)
+      const both = new Both(h)
+      const { root } = h.world
+      for (const path of [TOP, `${TOP}/a`]) root.mkdir(path, MODE)
+      root.put(`${TOP}/a/one`, TEXT, MODE)
+      for (const name of ["second", "longer than one"])
+        root.link(`${TOP}/a/one`, `${TOP}/a/${name}`)
+      root.symlink(before, `${TOP}/a/link`)
+      const start = startAt(both.stat(TOP))
+      both.look(start, "a/link", End.FILE)
+      const found = before === "missing" ? Errno.NOENT : 0
+      f.equal(`${before}, as seen`, both.again(ActsAs.Name), found)
+      root.unlink(`${TOP}/a/link`)
+      root.symlink(after, `${TOP}/a/link`)
+      // A directory without a name is only itself, however the path comes there.
+      const isSame = before === "."
+      f.equal(`${before} to ${after}`, both.again(ActsAs.Name), isSame ? 0 : Errno.AGAIN)
+      f.isWhole(h)
+    }
+  },
+  "a path that is too long for a call is too long for the page"(f) {
     const h = new Hand(false)
     const both = new Both(h)
-    both.files.mkdir(ROOT_INO, TOP, MODE)
+    h.world.root.mkdir(TOP, MODE)
     const start = startAt(both.stat(TOP))
-    for (const [bytes, want] of [
-      [AREA.PATH_BYTES - 1, Errno.NOENT],
-      [AREA.PATH_BYTES, undefined],
+    for (const [bytes, want, again] of [
+      [AREA.PATH_BYTES - 1, 0, Errno.NOENT],
+      // The look has found nothing, so nothing is asked again.
+      [AREA.PATH_BYTES, -StoreErrno.NAMETOOLONG, -Errno.NOENT],
     ] as const) {
       const path = "./".repeat(bytes).slice(-bytes + 1) + "a"
       f.equal(`${bytes} bytes`, path.length, bytes)
-      f.equal(
-        "a look",
-        both.follow(start, path, End.NAME, (to) => to),
-        0,
-      )
-      f.equal(`${bytes} bytes again`, both.again(ActsAs.Name), want)
+      f.equal(`a look with ${bytes} bytes`, both.look(start, path, End.NAME), want)
+      f.equal(`${bytes} bytes again`, both.again(ActsAs.Name), again)
     }
   },
   async "whatever a program puts in the place of a directory or file, the system stays as it is"(
@@ -597,25 +612,23 @@ const cases: Cases = {
   "what the page made for a user gets a name only where that user could make one"(f) {
     const h = new Hand(false)
     const both = new Both(h)
-    const { files, rust, walk } = both
+    const { rust, walkInRust } = both
+    const { root } = h.world
     const own = "/own"
-    files.actFor(0, 0)
-    for (const path of [own, TOP, `${TOP}/theirs`, `${TOP}/system`])
-      files.mkdir(ROOT_INO, path, MODE)
-    files.chown(ROOT_INO, `${TOP}/theirs`, USER, USER)
+    for (const path of [own, TOP, `${TOP}/theirs`, `${TOP}/system`]) root.mkdir(path, MODE)
+    root.give(`${TOP}/theirs`, { uid: USER, gid: USER })
     for (const name of ["theirs", "system"]) {
-      files.symlink(name, ROOT_INO, `${TOP}/to-${name}`)
+      root.symlink(name, `${TOP}/to-${name}`)
       both.giveLink(`${TOP}/to-${name}`)
     }
     const from = both.stat(own).row
     const top = startAt(both.stat(TOP))
     const move = (name: string, to: string, acts: Acts): number | undefined => {
-      files.actFor(0, 0)
-      files.putNow(`${own}/${name}`, TEXT, MODE)
+      root.put(`${own}/${name}`, TEXT, MODE)
       const seen = both.stat(`${own}/${name}`)
       const beside = { acts, from, expected: seen, unchanged: seen, changed: seen }
-      both.follow(top, to, End.NAME, (user) => user)
-      return walk.again((path, other) => rust.rename(name, path, { ...beside, other }))
+      both.look(top, to, End.NAME)
+      return walkInRust.again((path, other) => rust.rename(name, path, { ...beside, other }))
     }
     const { Itself, ForUser } = ActsAs
     f.equal("where the user may", move("a", "to-theirs/a", ForUser), 0)
@@ -625,19 +638,16 @@ const cases: Cases = {
     f.equal("as root behind a link of the user", move("e", "to-theirs/e", Itself), -Errno.AGAIN)
     f.equal("what has moved", both.stat(`${TOP}/theirs/a`).size, TEXT.length)
     // As in `/tmp`: everybody can make names there, and only the owner of a file takes one away.
-    files.actFor(0, 0)
-    f.equal("mkdir", files.mkdir(ROOT_INO, `${TOP}/shared`, MODE), 0)
-    f.equal("chmod", files.chmod(ROOT_INO, `${TOP}/shared`, 0o1777), 0)
-    files.symlink("shared", ROOT_INO, `${TOP}/to-shared`)
+    root.mkdir(`${TOP}/shared`, MODE)
+    f.equal("chmod", root.chmod(`${TOP}/shared`, 0o1777), 0)
+    root.symlink("shared", `${TOP}/to-shared`)
     both.giveLink(`${TOP}/to-shared`)
     f.equal("a new name", move("f", "to-shared/f", ForUser), 0)
     f.equal("in the place of root's file", move("g", "to-shared/f", ForUser), -Errno.PERM)
-    files.actFor(0, 0)
-    f.equal("chown", files.chown(ROOT_INO, `${TOP}/shared/f`, USER, USER), 0)
+    root.give(`${TOP}/shared/f`, { uid: USER, gid: USER })
     f.equal("in the place of their own", move("h", "to-shared/f", ForUser), 0)
     f.equal("of root's again, as root", move("i", "shared/f", Itself), 0)
-    files.actFor(0, 0)
-    f.equal("chown of the directory", files.chown(ROOT_INO, `${TOP}/shared`, USER, USER), 0)
+    root.give(`${TOP}/shared`, { uid: USER, gid: USER })
     f.equal("in a directory of their own", move("j", "to-shared/f", ForUser), 0)
     f.isWhole(h)
   },

@@ -1,7 +1,7 @@
 /** What each instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
-import { MASK_WORDS } from "../core-ts/combined/kernel/layout.ts"
-import { SOURCE_WORDS } from "../core-ts/files/src/store.ts"
-import { MAX_INOTIFY } from "../core-ts/terminals/kernel/rows.ts"
+import { MASK_WORDS } from "../tables/layout.ts"
+import { SOURCE_WORDS } from "../tables/files.ts"
+import { MAX_INOTIFY } from "../tables/rows.ts"
 
 const ALIGNED = 64
 /** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */
@@ -15,6 +15,10 @@ const CHILD_TIME = OUT + 16
 const FENCE = 56
 /** Bytes on their way between a program and the tables, in the place of the paths: no call has both. */
 const STAGE_BYTES = 8192
+/** A page datagram must fit on the stage in a single call. */
+export const PAGE_DATAGRAM_BYTES = STAGE_BYTES
+/** How many socket events the page takes from epoll at a time. */
+export const MOST_NEWS = 64
 /** The path of a call, and what a link on the way says. */
 const PATHS = ALIGNED
 const KEPT_AT = PATHS + 2 * PATH_ROOM
@@ -52,10 +56,8 @@ const ANY_WAKES = WAKES_WATCHERS + (MAX_INOTIFY / 32) * 4
 const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 /** How long the text on the stage is. */
 const TEXT_END = POSITION + 8
-/** Whether a call has found the lock taken. */
-const HAS_WAITED = TEXT_END + 4
 /** How much text of links was read that no program has paid for yet. */
-const LINKED = HAS_WAITED + 4
+const LINKED = TEXT_END + 4
 /** How many links the path of a call has led through. */
 const LINKS = LINKED + 4
 /** The texts that wait while a link behind which they go on is read, two words each. No path follows more than 40 links. */
@@ -103,7 +105,7 @@ export const ASKED = {
   /** Which file the last name has to be, or 0. */
   INO: 2,
   VOLUME: 3,
-  /** The number of the directory that it has to be in, or 0. */
+  /** The number of the directory that it has to be in, or 0. Then the name has to be `NAME`, too. */
   PARENT: 4,
   /** What `Head.MOVED` was when the page saw where the directory `FROM` is. */
   MOVED: 5,
@@ -116,7 +118,11 @@ export const ASKED = {
   CHANGED: 10,
   /** The core answers here: the directory that a path with `IS_ROOTED` has led to. */
   LED: 12,
-  WORDS: 14,
+  /** How long that name is. It is empty for a directory that has no name there, as with dots. */
+  NAME_BYTES: 14,
+  /** With room for the longest one. */
+  NAME: 16,
+  WORDS: 80,
 } as const
 const ASKED_BYTES = ASKED.WORDS * 4
 /** What a start learns about the file of a program, from the start of the stage on, in words. */
@@ -219,8 +225,56 @@ export const WANTED_NAME = {
   SOURCE: 7,
   WORDS: 7 + SOURCE_WORDS,
 } as const
+/**
+ * The open file of a folder of the computer that this Worker closed last and has not told the host yet, or 0. The row of each such file
+ * says which one comes after it.
+ */
+const CLOSED = WANTED + WANTED_NAME.WORDS * 4
+/** The errno when the computer has lost something of a file that this Worker has told of, for the program's `close`, or 0. */
+const CLOSE_ERRNO = CLOSED + 4
+/**
+ * Where a path has come into a folder of the computer, a word each. The answer `OUTSIDE` comes with one for each path of the call. When a
+ * path leaves the folder again, the host writes here how it goes on, and the call is made once more.
+ */
+export const LEFT = {
+  /** The row of the directory that stands for the folder, or 0 when this path stays in the tables. */
+  DIRECTORY: 0,
+  /** The ticket of the open file in the folder where the path begins there, or `NO_TICKET` when it came in at the folder itself. */
+  FROM: 1,
+  /**
+   * How many bytes are left of the path. They are in the second place for paths, but for the first of two they are beside the stage. The
+   * host puts them where the bridge puts a path of the program.
+   */
+  UNREAD: 2,
+  /** Of the second path when it leads nowhere. It counts only when the first one is right, and the host finds that out. */
+  ERRNO: 3,
+  /** 1 when no path goes on there, and the call wants to know what the file at `FROM` is called, for a link of `/proc`. */
+  WANTS_NAME: 4,
+  /** How many links the path has gone through, wherever they were. To leave the folder counts as one more. */
+  PASSED: 5,
+  WORDS: 6,
+} as const
+/** One for each path that a call can have. */
+const LEFT_AT = CLOSE_ERRNO + 4
+const LEFT_ROOM = 2
+/** What the host asks about a call in a folder of the computer, or about a file that is open there, a word each. */
+export const OUTSIDE_FACTS = {
+  /** Who makes the call, and what the process takes from the modes of new files. */
+  UID: 0,
+  GID: 1,
+  UMASK: 2,
+  /** The number of the folder's file system for programs. */
+  DEVICE: 3,
+  /** Of an open file: the word `F.Flags` of its row, and its type as Preview 1 counts them. */
+  FILE_FLAGS: 4,
+  FILE_TYPE: 5,
+  /** The row of the file that a program has got last. */
+  FILE_ROW: 6,
+  WORDS: 7,
+} as const
+const OUTSIDE_AT = LEFT_AT + LEFT_ROOM * LEFT.WORDS * 4
 /** The second text of a call that has two, while the first path is followed. */
-const ASIDE = Math.ceil((WANTED + WANTED_NAME.WORDS * 4) / ALIGNED) * ALIGNED
+const ASIDE = Math.ceil((OUTSIDE_AT + OUTSIDE_FACTS.WORDS * 4) / ALIGNED) * ALIGNED
 /** Hints: under which name a directory was found the last time. */
 const NAMED = ASIDE + PATH_ROOM
 const NAMES_KEPT = 256
@@ -237,7 +291,6 @@ export const AREA = {
   ANY_WAKES,
   POSITION,
   TEXT_END,
-  HAS_WAITED,
   LINKED,
   LINKS,
   TRAIL,
@@ -270,6 +323,12 @@ export const AREA = {
   EPOLLS_WITH_NEWS,
   ASKER,
   WANTED,
+  CLOSED,
+  CLOSE_ERRNO,
+  LEFT: LEFT_AT,
+  LEFT_BYTES: LEFT.WORDS * 4,
+  LEFT_ROOM,
+  OUTSIDE: OUTSIDE_AT,
   ASIDE,
   NAMED,
   NAMES_KEPT,

@@ -3,14 +3,15 @@ import { Notices } from "../../../../kernel/page/own/notices.ts"
 import { type Mortal, Undertaker } from "../../../../kernel/page/burial.ts"
 import { type Screen, Screens } from "../../../../kernel/terminals/screen.ts"
 import { Typed as Keys } from "../../../../kernel/terminals/typed.ts"
-import { KernelRows, P, ProcState } from "../../../kernel/core.ts"
-import { terminalsOfPage, useRustInPage } from "../../rust/core.ts"
+import { type Kernel, KernelRows } from "../../../kernel/core.ts"
+import { P, ProcState } from "../../../../kernel/tables/layout.ts"
+import { type Look, lookInRust, terminalsOfPage } from "../../rust/core.ts"
 import type { Context } from "../../threads.ts"
-import { PAGES_WORKER, processWord } from "../tables.ts"
+import { type HasWords, PAGES_WORKER, processWord } from "../tables.ts"
 import { keysOf } from "./letters.ts"
 import { actorFor, type Ended, N, numberOf, sizeOf, type TerminalPlan, workersOf } from "./plan.ts"
 import { tell } from "./programs.ts"
-import { LEADER, modeOf, ROW, slotOf, type Tables, tablesOfPage, TERMINAL } from "./tables.ts"
+import { LEADER, modeOf, ROW, slotOf, tablesOfPage, TERMINAL } from "./tables.ts"
 
 const { G, T } = KernelRows
 /** Nobody has to see to anything for the page. */
@@ -24,7 +25,9 @@ const GIVES_UP_MS = 15_000
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 
 export class Page {
-  private readonly tables: Tables
+  private readonly kernel: Kernel
+  /** With the core in Rust. */
+  private readonly look: Look | undefined
   private readonly undertaker: Undertaker
   private readonly notices: Notices
   private readonly screens: Screens
@@ -40,16 +43,14 @@ export class Page {
 
   constructor(private readonly context: Context<TerminalPlan>) {
     context.beMainThread()
-    this.tables = tablesOfPage(context.memories[0]!)
-    const { kernel, files, terminals } = this.tables
+    const { kernel, files, terminals } = tablesOfPage(context)
     const { wasm } = context
-    if (wasm) {
-      useRustInPage(kernel, wasm)
-      context.note(N.IN_RUST)
-    }
+    if (wasm) context.note(N.IN_RUST)
+    this.kernel = kernel
+    this.look = wasm && lookInRust(kernel, wasm)
     this.undertaker = new Undertaker(kernel, files)
     this.notices = new Notices(kernel.words)
-    this.screens = new Screens(wasm ? terminalsOfPage(kernel) : terminals, this.notices)
+    this.screens = new Screens(terminals ?? terminalsOfPage(kernel), this.notices)
     this.screen = this.screens.attach(TERMINAL, this.keys, true)
     this.shown = this.later(this.show())
     for (let number = 0; number < workersOf(context.plan); number++) this.settle(number)
@@ -158,21 +159,27 @@ export class Page {
    * gets the lock first, it does so itself. Each Worker may come in between once more.
    */
   private async notesAreDone(): Promise<void> {
-    const { kernel } = this.tables
+    const { kernel } = this
     for (let i = 0; i <= workersOf(this.context.plan); i++) {
       if (Atomics.load(kernel.words, G.Notes) === NO_NOTES) return
-      await kernel.whenTaken(() => {})
+      await this.withRow(() => {})
     }
+  }
+  /** Reads the terminal's row, which begins at `row` in these words, when nobody is in the middle of a change. */
+  private async withRow(read: (tables: HasWords, row: number) => void): Promise<void> {
+    const { kernel, look } = this
+    if (!look) return void (await kernel.whenTaken(() => read(kernel, ROW)))
+    const words = await kernel.whenFree(() => look(ROW, T.Rules))
+    read({ words }, 0)
   }
   /** What the terminal says in the end. With the lock, or somebody may be about to change it. */
   private async looksAtTheEnd(): Promise<void> {
-    const { kernel } = this.tables
     const { plan, note } = this.context
     await this.notesAreDone()
-    await kernel.whenTaken(() => {
-      note(N.SIZE, kernel.words[ROW + T.Rows], kernel.words[ROW + T.Columns])
-      note(N.MODE, modeOf(kernel, plan))
-      note(N.FRONT, kernel.words[ROW + T.Foreground])
+    await this.withRow(({ words }, row) => {
+      note(N.SIZE, words[row + T.Rows], words[row + T.Columns])
+      note(N.MODE, modeOf({ words }, row, plan))
+      note(N.FRONT, words[row + T.Foreground])
     })
     this.screens.look()
   }
@@ -187,7 +194,7 @@ export class Page {
   }
   /** Waits until no process of the shell or its programs is left, or for as long as that may take. */
   private async areOver(): Promise<boolean> {
-    const { kernel } = this.tables
+    const { kernel } = this
     const slots = this.context.plan.groups.map((_, program) => slotOf(program)).concat(LEADER)
     const isOver = (slot: number): boolean =>
       processWord(kernel, slot, P.State) !== (ProcState.Running as number)

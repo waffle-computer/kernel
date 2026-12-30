@@ -1,11 +1,13 @@
 /** What a page's call answers that is under way when the workspace is lost, what a start tells that has lost it, and what goes on. */
+import { diskLost } from "../../../audit/handles.ts"
 import { afterAll, expect, onTestFinished, test } from "bun:test"
 import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
 import { PageStore } from "../../../../../kernel/page/own/store.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { OwnerLossReason, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
-import { DISK_OWNER, loseDisk } from "../../../core.ts"
+import { DISK_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { loseDisk } from "../../../core.ts"
 import { machineOf } from "../life/machine.ts"
 import { startLater } from "../start-later.ts"
 import { Disk, errnoOf, type FileRuntime, fileRuntime } from "./file-runtime.ts"
@@ -29,7 +31,7 @@ function loseAfterOneStep({ files, life }: Pick<FileRuntime, "files" | "life">):
   const patient = files.patient.bind(files)
   files.patient = async (work) => {
     const result = await patient(work)
-    if (!files.isLost) {
+    if (!diskLost(files)) {
       loseDisk(files.w, files.at, DISK_OWNER + 1)
       life!.ownership.lose(LOSS)
     }

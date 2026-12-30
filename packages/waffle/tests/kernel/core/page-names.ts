@@ -3,7 +3,9 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-names.ts [CASE...]`.
  */
 import { Open } from "../../../kernel/abi/wire.ts"
-import { Disposition, Errno, type Question, Signal } from "../core.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import { Errno, Signal } from "../../../kernel/tables/layout.ts"
+import type { Question } from "../../../kernel/worker/task/questions.ts"
 import { AT_CWD, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, Findings, runCases } from "./findings.ts"

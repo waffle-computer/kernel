@@ -6,27 +6,30 @@
  * link that nobody follows, because a link and its text are made in one change too. So the directory tells after a crash how
  * far the page came: when a record's file still waits here, nothing has happened, and when it is gone, all has.
  */
+import { Errno } from "../../../../vfs/errno.ts"
+import { ActsAs, type Files, type PageFilesInRust } from "../../../core.ts"
+import { FIRST_VOLUME, MountField } from "../../../tables/store.ts"
 import {
-  FIRST_VOLUME,
-  type Files,
   FileType,
-  MountField,
-  mountRow,
   newStat,
   OpenFlag,
   ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-} from "../../../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
+import { mountRow } from "../../../tables/mounts.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
-import { failure, must, type Steps } from "../files/steps.ts"
+import { failure, isErrno, must, type Steps } from "../files/steps.ts"
+import { byName } from "./folder.ts"
+import { End, Links } from "./walk.ts"
+import { walkerOf } from "./walker.ts"
 
 const NAME = ".waffle-replace"
 const Kind = { FILE: "s", RECORD: "r" } as const
 /** Says that there have been more records than are here. */
 const FORGOTTEN = "forgotten"
-/** The oldest record goes when there is another one. */
+/** Only files that got their names count. */
 const MOST_RECORDS = 256
 const Mode = { OWN: 0o700, OTHERS: 0o077, CREATED: 0o777, REST: 0o7000 } as const
 const DIRECTORY = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
@@ -70,27 +73,44 @@ const rootOf = (files: Files, volume: number): number =>
 /** Opens the directory, which it makes when there is none. Nothing when the name belongs to somebody else. */
 async function openAt(steps: Steps, root: number, name: string): Promise<number | undefined> {
   const { files } = steps
-  const found = newStat()
-  let isMissing = false
+  const walk = walkerOf(files)
+  const start = { row: root, ino: 0, links: Links.NONE, user: ROOT }
   const look = (): number => {
-    files.actFor(ROOT, ROOT)
-    const errno = files.stat(root, name, false, found)
-    isMissing = errno === -StoreErrno.NOENT
-    if (isMissing) return ROOT
-    return errno < 0 || isOwn(found) ? errno : -StoreErrno.EXIST
+    const user = walk.to(start, name, End.ITSELF)
+    return user < 0 || !walk.isThere || isOwn(walk.found) ? user : -StoreErrno.EXIST
   }
   const change = (): number =>
-    isMissing ? files.mkdir(root, name, Mode.OWN) : files.open(root, name, DIRECTORY, 0)
-  const handle = await steps.inOneHold(look, change)
+    walk.isThere ? files.open(root, name, DIRECTORY, 0) : files.mkdir(root, name, Mode.OWN)
+  const inRust = (rust: PageFilesInRust): number | undefined =>
+    walk.again((path, asked) =>
+      walk.isThere
+        ? rust.open(path, DIRECTORY, 0, byName(asked))
+        : rust.mkdir(path, Mode.OWN, byName(asked)),
+    )
+  const handle = await steps.lookAndChange(look, change, inRust)
   if (handle === -StoreErrno.EXIST) return undefined
   return must(handle, name) || openAt(steps, root, name)
 }
 
+/** One record can remain after a failed cleanup. A refused stage still belongs to its caller. */
+type Refused = { readonly id: string; readonly file: string }
+
 export class Area {
   private readonly records = new Map<string, Receipt>()
   private last = 0
-  /** Whether there may have been a record that is not here. */
-  hasForgotten = false
+  private marked = false
+  /** The ID of an expired receipt, or a refused request whose record must go before its file. */
+  private cleanup: string | Refused | undefined
+
+  /** A batch can leave several files if both the save and the subsequent unlinks fail. */
+  private readonly abandoned = new Set<string>()
+
+  get needsCleanup(): boolean {
+    return this.cleanup !== undefined || this.abandoned.size > 0
+  }
+  get hasForgotten(): boolean {
+    return this.marked || typeof this.cleanup === "string"
+  }
 
   private constructor(
     private readonly steps: Steps,
@@ -102,7 +122,7 @@ export class Area {
   static async open(steps: Steps, volume: number): Promise<Area> {
     const root = rootOf(steps.files, volume)
     // What the kernel makes up has no room for anybody's files.
-    if (steps.files.paths.isComputed(root)) throw failure(StoreErrno.NOTSUP, NAME)
+    if (steps.files.isComputed(root)) throw failure(StoreErrno.NOTSUP, NAME)
     // Programs may change the root of some volumes, such as `/tmp`. None of those is there after the page.
     const handle =
       (await openAt(steps, root, NAME)) ?? (await openAt(steps, root, `${NAME}-${anyName()}`))
@@ -140,9 +160,16 @@ export class Area {
     }
     for (const name of waiting) await this.remove(name)
     done.sort(([, one], [, other]) => one.order - other.order)
-    for (const [id, receipt] of done) this.records.set(id, receipt)
-    this.last = done.at(-1)?.[1].order ?? 0
-    this.hasForgotten = names.includes(FORGOTTEN)
+    this.marked = names.includes(FORGOTTEN)
+    for (const [id, receipt] of done) {
+      if (this.cleanup) await this.clean()
+      this.keep(id, receipt)
+    }
+    // If the first expiration marker doesn't fit, the extra record proves the move until there is room.
+    if (this.cleanup)
+      await this.clean().catch((error) => {
+        if (!isErrno(error, Errno.ENOSPC)) throw error
+      })
   }
   private async names(): Promise<string[]> {
     const { files } = this.steps
@@ -154,14 +181,40 @@ export class Area {
     return names
   }
   private async read(name: string): Promise<Receipt | undefined> {
+    const { row, steps } = this
     let text = ""
-    await this.steps.step(name, () => {
-      const target = this.steps.files.readlink(this.row, name)
-      if (typeof target === "number") return target
+    const keep = <T>(target: string | T): T | 0 => {
+      if (typeof target !== "string") return target
       text = target
       return 0
-    })
+    }
+    await steps.step(
+      name,
+      () => keep(steps.files.readlink(row, name)),
+      ROOT,
+      (rust) => keep(rust.readlink(name, row)),
+    )
     return receiptOf(text)
+  }
+  /** What waits here, or an errno. For a step of the page as root. */
+  look(name: string): StoreStat | number {
+    const { files } = this.steps
+    const { inRust } = files
+    const found = newStat()
+    if (!inRust) {
+      const errno = files.stat(this.row, name, false, found)
+      return errno < 0 ? errno : found
+    }
+    const facts = inRust.look(name, { from: this.row })
+    if (typeof facts !== "object") return inRust.sure(facts)
+    return facts.stat ?? -StoreErrno.NOENT
+  }
+  /** Makes a link here, in a step of the page as root. */
+  private symlink(text: string, name: string): number {
+    const { files } = this.steps
+    const { inRust } = files
+    if (!inRust) return files.symlink(text, this.row, name)
+    return inRust.sure(inRust.symlink(text, name, { acts: ActsAs.Itself, from: this.row }))
   }
 
   // New files
@@ -170,11 +223,16 @@ export class Area {
     const { row, steps } = this
     const { files } = steps
     const name = Kind.FILE + anyName()
-    const handle = await steps.step(name, () =>
-      files.open(row, name, NEW_FILE, mode & Mode.CREATED),
+    const handle = await steps.step(
+      name,
+      () => files.open(row, name, NEW_FILE, mode & Mode.CREATED),
+      ROOT,
+      (rust, acts) => rust.open(name, NEW_FILE, mode, { acts, from: row }),
     )
+    // Rust gives a new file all of them.
+    const isBare = (mode & Mode.REST) !== 0 && !files.inRust
     try {
-      if ((mode & Mode.REST) !== 0) await steps.step(name, () => files.chmodOpen(handle, mode))
+      if (isBare) await steps.step(name, () => files.chmodOpen(handle, mode))
     } catch (error) {
       // What went wrong first is what the caller hears of.
       await steps.attempt(() => files.close(handle))
@@ -185,16 +243,11 @@ export class Area {
   }
   async createLink(target: string): Promise<string> {
     const name = Kind.FILE + anyName()
-    await this.steps.step(
-      target,
-      () => this.steps.files.symlink(target, this.row, name),
-      ROOT,
-      (rust, acts) => rust.symlink(target, name, { acts, from: this.row }),
-    )
+    await this.steps.step(target, () => this.symlink(target, name))
     return name
   }
   /** Nothing happens when it is not here any more. */
-  async remove(name: string): Promise<void> {
+  private async remove(name: string): Promise<void> {
     const errno = await this.steps.attempt(
       () => this.steps.files.unlink(this.row, name),
       ROOT,
@@ -208,30 +261,56 @@ export class Area {
   get(id: string): Receipt | undefined {
     return this.records.get(id)
   }
-  /** One for which there is room. It counts once it is written and its file has moved. */
-  async newReceipt(request: string, file: string): Promise<Omit<Receipt, "version">> {
-    if (this.records.size >= MOST_RECORDS) await this.forgetOldest()
-    return { order: ++this.last, request, file }
-  }
-  private async forgetOldest(): Promise<void> {
-    const { files } = this.steps
-    const [oldest] = this.records.keys()
-    if (!this.hasForgotten)
-      await this.steps.step(FORGOTTEN, () => files.symlink(FORGOTTEN, this.row, FORGOTTEN))
-    this.hasForgotten = true
-    this.records.delete(oldest!)
-    await this.remove(Kind.RECORD + oldest!)
+  /** Only one replacement in this volume can be between its record and its move. */
+  newReceipt(request: string, file: string): Omit<Receipt, "version"> {
+    return { order: this.last + 1, request, file }
   }
   /** Inside a hold of the lock, as root. */
   write(id: string, receipt: Receipt): number {
-    return this.steps.files.symlink(textOf(receipt), this.row, Kind.RECORD + id)
+    return this.symlink(textOf(receipt), Kind.RECORD + id)
   }
   /** Nothing has come of it. */
   async takeBack(id: string): Promise<void> {
     await this.remove(Kind.RECORD + id)
   }
-  /** Its file has the name. */
+  /** The move commits the answer, even if removing the oldest record has to wait. */
   keep(id: string, receipt: Receipt): void {
+    this.last = receipt.order
     this.records.set(id, receipt)
+    if (this.records.size <= MOST_RECORDS) return
+    const [oldest] = this.records.keys()
+    this.records.delete(oldest!)
+    this.cleanup = oldest
+  }
+  refuse(id: string, file: string): void {
+    this.cleanup = { id, file }
+  }
+  /** An abandoned file may still be the evidence that its move failed. */
+  async release(file: string): Promise<void> {
+    const pending = this.cleanup
+    if (typeof pending === "object" && pending.file === file) {
+      this.abandoned.add(file)
+      return
+    }
+    try {
+      await this.remove(file)
+    } catch (error) {
+      this.abandoned.add(file)
+      throw error
+    }
+  }
+  /** Finish this before admitting another record. A crash before the unlink must still report expiration. */
+  async clean(): Promise<void> {
+    const pending = this.cleanup
+    if (typeof pending === "string") {
+      if (!this.marked) await this.steps.step(FORGOTTEN, () => this.symlink(FORGOTTEN, FORGOTTEN))
+      this.marked = true
+      await this.remove(Kind.RECORD + pending)
+    } else if (pending) await this.takeBack(pending.id)
+    this.cleanup = undefined
+    for (const file of this.abandoned) {
+      await this.remove(file)
+      this.abandoned.delete(file)
+    }
   }
 }

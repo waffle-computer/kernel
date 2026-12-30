@@ -3,23 +3,14 @@
  * it. Each Worker counts its own in the tables, so the count is right when a Worker lives longer than its programs, and
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
-import { ForRoom, type Kernel, type Rounds, type Task } from "../../core.ts"
+import { ForRoom, type Rounds, type Task } from "../task/task.ts"
+import type { Kernel } from "../../core.ts"
+import type { MemoryLimits, MemoryRoom } from "../../tables/process.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
-import { isExhausted, mayPass, NoRoom, reasonOf } from "./refusal.ts"
+import { isExhausted, mayPass, NoRoom, NotHeardYet, reasonOf } from "./refusal.ts"
 
-/** In pages of 64 KiB. */
-export interface MemoryLimits {
-  readonly pages: number
-  /** What only small programs get, so that a shell and its commands still work when a large one has taken the rest. */
-  readonly spare: number
-  /** The most that a small program has. */
-  readonly small: number
-  /**
-   * For all memories that threads share, together. An engine may never give one back, so the kernel keeps them for later
-   * programs, and what one program made it grow to is gone for programs with a memory of their own.
-   */
-  readonly shared: number
-}
+export type { MemoryLimits } from "../../tables/process.ts"
+
 /** 8 GiB, and 256 MiB of it for programs of up to 16 MiB. */
 export const MEMORY: MemoryLimits = {
   pages: 1 << 17,
@@ -51,15 +42,13 @@ export type Attempt = () => unknown
 
 export class MemoryBudget {
   /**
-   * `shared` answers how many pages the memories have that threads share. They belong to no Worker, so none counts them, and
-   * nobody can give them up. `giveUp` drops what this Worker only keeps, and hears whether the engine had no memory. With
-   * `checked` it throws when a Worker has given back more than it had.
+   * `giveUp` drops what this Worker only keeps, and hears whether the engine had no memory. With `checked` it throws when a Worker
+   * has given back more than it had.
    */
   constructor(
     private readonly kernel: Kernel,
-    private readonly shared: () => number,
     private readonly giveUp: (isExhausted: boolean) => void,
-    private readonly limits: MemoryLimits = MEMORY,
+    readonly limits: MemoryLimits = MEMORY,
     private readonly checked = false,
   ) {}
 
@@ -81,8 +70,7 @@ export class MemoryBudget {
    * have `most` memories or more, or no room.
    */
   empty(maximum: number | undefined, most: number): WebAssembly.Memory | undefined {
-    const own = this.mostFor(1) - this.shared()
-    if (this.memories >= most || !this.reserveIn(own, 1)) return undefined
+    if (this.memories >= most || !this.reserveIn(this.mostFor(1), 1)) return undefined
     try {
       const limits = maximum === undefined ? { initial: 1 } : { initial: 1, maximum }
       const memory = new WebAssembly.Memory(limits)
@@ -109,13 +97,19 @@ export class MemoryBudget {
       throw error
     }
   }
-  /** The same for one on a shared memory, which has only its tables for itself. */
-  madeOnShared({ tables }: Program, make: () => Image): Image {
-    return tables === 0 ? make() : this.counted(tables, make)
+  /** The same for one on a shared memory, which has only its tables for itself. With `isKept` there is surely room for those. */
+  madeOnShared({ tables }: Program, isKept: boolean, make: () => Image): Image {
+    if (tables === 0) return make()
+    if (!isKept) return this.counted(tables, make)
+    this.count(tables)
+    return this.making(tables, make)
   }
   /** `make` it with `pages` more. `all` is what it has then. */
   private counted(pages: number, make: () => Image, all = pages): Image {
     this.need(pages, this.mostFor(all))
+    return this.making(pages, make)
+  }
+  private making(pages: number, make: () => Image): Image {
     try {
       return make()
     } catch (error) {
@@ -172,21 +166,9 @@ export class MemoryBudget {
     const ahead = (sizeOf(image) + missing - image.program.first.pages) >> 1
     return this.add(image, missing + ahead) || this.add(image, missing)
   }
-  /** `make` a shared memory larger by `missing` pages, up to `pages`. */
-  share<Made>(missing: number, pages: number, make: () => Made): Made {
-    const why = this.refusalToShare(missing)
-    if (why) throw why
-    this.need(missing, this.mostFor(pages))
-    try {
-      return make()
-    } finally {
-      // From here on `shared` has them, or nobody.
-      this.count(-missing)
-    }
-  }
-  /** Why threads can't share `missing` pages more, or undefined when they can. No engine gives such a memory back. */
-  refusalToShare(missing: number): NoRoom | undefined {
-    return this.shared() + missing > this.limits.shared ? new NoRoom(true) : undefined
+  /** How much there may be of all shared memories, and of all that programs have, when one of them gets this large. */
+  roomFor(pages: number): MemoryRoom {
+    return { shared: this.limits.shared, all: this.mostFor(pages) }
   }
   /** Make it `pages` large, for a saved program that comes in. That was let in before, so it may have everything. */
   fit(image: Image, pages: number): void {
@@ -228,7 +210,8 @@ export class MemoryBudget {
     return this.refusalWithin(this.limits.pages, pages, already)
   }
   private refusalWithin(most: number, pages: number, leaving = 0): NoRoom | undefined {
-    const fits = (): boolean => this.kernel.memoryHeld() + this.shared() + pages - leaving <= most
+    const { kernel } = this
+    const fits = (): boolean => kernel.memoryHeld() + kernel.sharedHeld() + pages - leaving <= most
     return fits() || (dropLarge() && fits()) ? undefined : this.tooMuch(pages, most)
   }
   /**
@@ -258,8 +241,9 @@ export class MemoryBudget {
     const isOver = rounds && (rounds.left === 0 || kernel.memoryHeld() >= rounds.held)
     if (isOver || !mayPass(why)) return -reasonOf(why)
     kernel.starve(isExhausted(why))
+    const canChange = isLast || isExhausted(why) || why instanceof NotHeardYet
     const next = {
-      held: isLast || isExhausted(why) ? Infinity : kernel.memoryHeld(),
+      held: canChange ? Infinity : kernel.memoryHeld(),
       until: performance.now() + (isLast ? LAST_WAIT_MS : ROOM_WAIT_MS),
       left: (rounds?.left ?? (isLast ? LAST_TRIES : ROOM_TRIES)) - 1,
     }
@@ -271,9 +255,9 @@ export class MemoryBudget {
     p.deadline = rounds.until
     return this.kernel.blockUntil(p.slot)
   }
-  /** `isForGood` when they don't fit even when no program has a memory of its own. */
+  /** `isForGood` when they don't fit even when no program has a memory of its own, and none is kept. */
   private tooMuch(pages: number, most: number): NoRoom {
-    return new NoRoom(pages + this.shared() > most)
+    return new NoRoom(pages + this.kernel.sharedMade() > most)
   }
   private need(pages: number, most: number): void {
     const why = this.claim(pages, most)
@@ -285,16 +269,16 @@ export class MemoryBudget {
   }
   /** What this Worker only keeps for its next fork goes first. */
   private reserve(pages: number, most: number): boolean {
-    const own = most - this.shared()
-    return this.reserveIn(own, pages) || (dropLarge() && this.reserveIn(own, pages))
+    return this.reserveIn(most, pages) || (dropLarge() && this.reserveIn(most, pages))
   }
   /**
    * It looks first, because `reserveMemory` counts the pages before it knows whether they fit. Beside a program that keeps asking
    * for too much, others would be refused what is there. Two that fit alone but not together may still both be refused when they
    * ask at the same moment.
    */
-  private reserveIn(own: number, pages: number): boolean {
+  private reserveIn(most: number, pages: number): boolean {
     const { kernel } = this
-    return kernel.memoryHeld() + pages <= own && kernel.reserveMemory(pages, own)
+    const has = kernel.memoryHeld() + kernel.sharedHeld()
+    return has + pages <= most && kernel.reserveMemory(pages, most)
   }
 }

@@ -123,7 +123,10 @@ await mounts.unmount(cache.id)
   have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB. Without a saved
   root, the files of the root count too, see [Without storage](storage.md#without-storage). A file of more than 28 KiB also
   takes pages that say where its contents are, about one for each 4 MiB. The time zones in `/usr/share/zoneinfo` don't count.
-- **How many files.** All mounts in memory together may have 2,048 files, folders and links, and 4,096
+- **How many files.** A page can keep 8,192 files, directories and links in memory at once, with 16,384 rows for names.
+  Saved directories can leave memory to make room. An open file keeps the names in its directory and every parent directory
+  in memory together. If they don't fit, opening a saved file can fail with `ENOMEM` and creating one can fail with `ENOSPC`.
+- **Memory mounts.** With a saved root, all memory mounts together can use 4,096 files, directories and links and 8,192 rows for
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
   their room. Deleting files makes room again. `statfs` tells how many still fit.
@@ -158,7 +161,8 @@ it is moved. Calls after `close()` fail with `EBADF`. Files that were opened bel
 `rm -rf`, but it never follows a link. A link inside the tree is removed and its target is left
 alone, and a link earlier in `path` fails with `ELOOP`. It returns `false` when nothing is there,
 including when a parent is missing, and fails with `EBUSY`, before removing anything, when a mount
-sits anywhere inside the tree. A large tree goes in several steps, so another error can leave a part of it.
+sits anywhere inside the tree. A large tree goes in several steps, so another error can leave a part of it. So can a volume
+that is mounted in the tree meanwhile: the call fails with `EBUSY` then too, and nothing in the volume is removed.
 
 ### Programs that change the tree meanwhile
 
@@ -256,14 +260,18 @@ A replacement can have conditions, which are checked in the same step:
 | `ifSingleLink` | `EAGAIN`   | The file has a second name, which would keep the old contents. |
 
 With `durability: "durable"` the call is done when the disk has the change. Files in memory fail with `ENOTSUP`.
+While the disk saves a staged file, another operation can publish first. If the order matters, await one replacement
+before starting the next.
 
-`operation` is a name that the caller makes up for the request. A caller that does not know whether a request got through, for
-example after a crash, makes it again with the same `operation`. Each volume remembers its last 256 operations. For those, the
-request is done once and gets the first answer, and another request with that `operation` fails with `EINVAL`.
+`operation` names a request. If the page closes before you get an answer, repeat the request with the same `operation`.
+Each volume remembers the last 256 replacements that gave a file or symlink its new name, in the order of those moves.
+A refused request takes no slot. A repeat returns the recorded version without changing the file or renewing the slot.
+You can ask for durability on a repeat. Changing the destination, contents or conditions for a remembered
+`operation` fails with `EINVAL`.
 
-A request with an older `operation` counts as a new one. It is done again, without an error, and puts its old contents back over
-newer ones. Conditions prevent that: with `ifVersion` such a request fails with `ESTALE`, and with `exclusive` it fails with
-`EEXIST` as long as the name is taken.
+A replacement counts once the move succeeds, even if the final save fails. After a crash, the volume remembers the
+moves that reached disk. Once an operation expires, repeating it runs the request again and can overwrite newer contents.
+Use `ifVersion` to reject a changed file with `ESTALE`, or `exclusive` to reject a name that is taken with `EEXIST`.
 
 `reconcile(operation)` only asks. It answers `committed` with a receipt, `not-committed`, or `unknown` when the volume may have
 forgotten the operation. Files in memory remember their operations only until the runtime ends, and `reconcile` answers
@@ -533,9 +541,12 @@ files and nodes of the tree of names, or a part of the log.
 
 - **A save** writes what the files got, adds one group to the log, and flushes the file once. A group
   counts only when all of it is there.
-- **A start** reads the tree that a root record names, and repeats the groups that came after it. If the two
-  records name different trees, it takes the older one, which has been on the disk for longer, and the newer
-  one only if a group is missing in between. The tree is written anew every few MiB of log.
+- **A start** reads the tree that a root record names, and repeats the groups that came after it. The tree is
+  written anew every few MiB of log, and for a few saves after that the two records name different trees. Then a
+  start takes the older one, which has been on the disk for longer. It takes the newer one when the older one
+  lacks a group or a part of its tree, or can't be opened. When both have damage, it takes the one that has what
+  a start needs, and if both do, the one that lacks less. When that depends on something that can't be read just
+  now, the start looks again.
 - **Blocks that were given up** wait for four more flushes before anything is written over them. Some
   browsers don't say in which order a disk writes flushes, so a power cut can undo the last few.
 - **The first save of a tab** also waits for five flushes, because a power cut could still undo what the tab has

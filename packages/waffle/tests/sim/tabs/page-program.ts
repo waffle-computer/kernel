@@ -10,7 +10,7 @@ import { live } from "../../../kernel/page/api/life/run.ts"
 import { joinWorkspace } from "../../../kernel/page/api/tabs.ts"
 import { Busy } from "../../../kernel/page/disk-messages.ts"
 import { errorOf } from "../../../kernel/page/disk-errors.ts"
-import { lossOf } from "../../../kernel/page/loss.ts"
+import { lossOf, type mustHaveVolume } from "../../../kernel/page/loss.ts"
 import { NeedsReload } from "../../../kernel/page/needs-reload.ts"
 import { diskEnded, type OwnDisk } from "../../../kernel/page/own-disk.ts"
 import { startOwnDisk } from "../../../kernel/page/start-own.ts"
@@ -89,6 +89,8 @@ async function start(setup: PageSetup, startup: PresenceStartup): Promise<Leader
   return api
 }
 
+/** What the runtime asks of its files before it uses them. */
+type PlayedFiles = Parameters<typeof mustHaveVolume>[0]
 /** All that a runtime has beside its files, see `LEFT_OUT` in `suite.ts`. */
 const NO_PROGRAMS = {
   process: { stop: async () => {}, endPrograms: async () => {} },
@@ -117,7 +119,7 @@ async function startMachine(
   const watchEnd = new AbortController()
   let isLost = false
   let isStopped = false
-  const stop = async (own: OwnDisk, gone: Promise<void>): Promise<boolean> => {
+  const stop = async (own: OwnDisk, gone: Promise<void>): Promise<true | string> => {
     isStopped = true
     // Its programs have ended.
     words = undefined
@@ -126,7 +128,7 @@ async function startMachine(
     const isFree = own.end()
     pageLock.release()
     await isFree
-    return isKept || isLost
+    return isKept || isLost || "The disk did not save the files."
   }
   try {
     await unlessAborted(pageLock.held, signal)
@@ -158,7 +160,8 @@ async function startMachine(
       await stop(own, gone)
       throw error
     }
-    const files = { w, isLost: false, isDurable: true }
+    // No kernel looks at tables here, so nothing finds them broken.
+    const files: PlayedFiles = { w, isLost: false, isDurable: true, mustBeWhole: () => {} }
     return { ...NO_PROGRAMS, files, stop: () => stop(own, gone) } as unknown as Machine
   } catch (cause) {
     pageLock.release()

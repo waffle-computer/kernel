@@ -12,8 +12,18 @@ unsafe extern "C" {
     safe fn wait_and_end(seen: Seen, until: f64, is_for_child: bool, is_again: bool) -> i32;
     #[link_name = "wait_on"]
     safe fn wait_and_go_on(seen: Seen, until: f64, is_for_child: bool, is_again: bool) -> i32;
+    #[cfg(not(feature = "lane"))]
+    pub safe fn transfer(fd: i32, at: u32, left: u32, how: u32, socket: bool) -> i32;
+    #[cfg(not(feature = "lane"))]
+    pub safe fn wait_again(seen: Seen, until: f64);
+    /// Refill the turn budget without suspending a second Wasm stack. True when the promise should yield.
+    #[cfg(not(feature = "lane"))]
+    pub safe fn renew() -> bool;
     #[link_name = "called"]
     safe fn run_due_handlers() -> i32;
+    /// A lane runs a handler before changing its mask, then restores the room on the waiting stack.
+    #[cfg(feature = "lane")]
+    pub safe fn before_mask() -> i32;
     /// The clock of all time limits, in milliseconds.
     pub safe fn now() -> f64;
     /// A moment of the clock that all Workers share, on the clock of `now`.
@@ -63,30 +73,18 @@ pub fn wait(
     is_again: bool,
     handled: Handled,
 ) -> Result<(), Failure> {
-    Failure::from_wait(errno_of_wait(seen, until, is_for_child, is_again, handled))
-}
-/// Not inlined, because every call that can wait has this. A `Result` would need a stack here.
-#[inline(never)]
-fn errno_of_wait(
-    seen: Seen,
-    until: f64,
-    is_for_child: bool,
-    is_again: bool,
-    handled: Handled,
-) -> i32 {
-    match handled {
+    Failure::from_wait(match handled {
         Handled::Restarts => wait_and_restart(seen, until, is_for_child, is_again),
         Handled::Ends => wait_and_end(seen, until, is_for_child, is_again),
         Handled::GoesOn => wait_and_go_on(seen, until, is_for_child, is_again),
-    }
+    })
 }
 /// Runs the signal handlers that are due. A program that is stopped goes on after this when it is continued, and one that has ended
 /// does not. `returns` in `turns.rs` calls it at the end of every call, and besides that only `signals.rs` before a call that would
 /// hold signals back.
 #[inline(always)]
-pub fn run_handlers() {
-    // It never waits for anything that a handler could cut short, so there is no errno.
-    run_due_handlers();
+pub fn run_handlers() -> i32 {
+    run_due_handlers()
 }
 /// Nobody can read what the caller writes. The errno, once its handler has run.
 #[inline(always)]

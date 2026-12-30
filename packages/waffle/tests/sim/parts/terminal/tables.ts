@@ -4,19 +4,26 @@ import {
   CC_BYTE,
   defaultTermios,
   Iflag,
-  type Kernel,
-  KernelRows,
   Lflag,
-  Terminals,
   TermiosWord,
-} from "../../../kernel/core.ts"
-import { type Tables as OfPart, tablesFor, tablesForPage } from "../tables.ts"
+} from "../../../../kernel/tables/termios.ts"
+import { KernelRows, Terminals } from "../../../kernel/core.ts"
+import type { Context } from "../../threads.ts"
+import {
+  type HasWords,
+  type Tables as OfPart,
+  tablesFor,
+  tablesForPage,
+  type WithFiles,
+} from "../tables.ts"
 import { Mode, SHELLS_GROUP, type TerminalPlan } from "./plan.ts"
 
 const { T, TERMINAL_BASE } = KernelRows
-export interface Tables extends OfPart {
-  readonly terminals: Terminals
+/** With terminals in TypeScript, but only when the core is the one in that. */
+interface WithTerminals {
+  readonly terminals?: Terminals | undefined
 }
+export interface Tables extends OfPart, WithTerminals {}
 /** The only one. */
 export const TERMINAL = 0
 export const ROW = TERMINAL_BASE + TERMINAL * T.WORDS
@@ -28,14 +35,14 @@ export const [PAGES_OWN, LEADER] = [0, 1] as const
 export const slotOf = (program: number): number => LEADER + 1 + program
 export const programIn = (slot: number): number => slot - slotOf(0)
 
-const withTerminals = (tables: OfPart): Tables => ({
-  ...tables,
-  terminals: new Terminals(tables.kernel),
-})
-export const tablesOf = (memory: SharedArrayBuffer, number: number): Tables =>
-  withTerminals(tablesFor(memory, number))
-export const tablesOfPage = (memory: SharedArrayBuffer): Tables =>
-  withTerminals(tablesForPage(memory))
+const withTerminals = <T extends OfPart>(
+  tables: T,
+  { wasm }: Context<TerminalPlan>,
+): T & WithTerminals => (wasm ? tables : { ...tables, terminals: new Terminals(tables.kernel) })
+export const tablesOf = (context: Context<TerminalPlan>, number: number): Tables =>
+  withTerminals(tablesFor(context, number), context)
+export const tablesOfPage = (context: Context<TerminalPlan>): WithFiles & WithTerminals =>
+  withTerminals(tablesForPage(context), context)
 
 /** With `TIMED`: so many keys, or those of a tenth of a second. */
 export const [LEAST_KEYS, TENTHS] = [5, 1] as const
@@ -53,9 +60,9 @@ export function settingsOf(mode: Mode, holdsBack: boolean): Int32Array {
   return words
 }
 const NO_MODE = -1
-/** Which of the modes the terminal is in. */
-export function modeOf({ words }: Kernel, { holdsBack }: TerminalPlan): number {
-  const at = ROW + T.Termios
+/** Which of the modes the terminal is in. Its row begins at `row`. */
+export function modeOf({ words }: HasWords, row: number, { holdsBack }: TerminalPlan): number {
+  const at = row + T.Termios
   const modes = [Mode.LINES, Mode.SILENT, Mode.KEYS, Mode.TIMED]
   const isIn = (mode: Mode): boolean =>
     settingsOf(mode, holdsBack).every((word, i) => words[at + i] === word)

@@ -2,8 +2,10 @@
  * Chromium stops the Workers of a page wherever they are, and what one of them writes after that can come too late: the page may have
  * ended, and another tab may have the volume. So nothing may reach the file from when the page says that it is stopped until it goes on.
  */
-import { expect, test } from "bun:test"
-import { FileState, Head, layoutOf, PAGE, ROOT_INO, SharedStore } from "../../kernel/core.ts"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { DiskHold, FileState, Head, PAGE } from "../../../kernel/tables/store.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
+import { isAllSaved } from "../../../kernel/page/own-disk.ts"
 import { ToldFile } from "../../../kernel/page/disk-progress.ts"
 import { type DiskFile, HandleLost, VolumeFile } from "../../../store/disk/disk-file.ts"
 import {
@@ -15,14 +17,16 @@ import {
   tellStopped,
 } from "../../../store/disk/disk-hold.ts"
 import { LOSSES_MOST, runDisk } from "../../../store/disk/disk-loop.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { FakeStorage } from "../fake-storage.ts"
-import { mounted, put, valueOf } from "../in-typescript.ts"
+import { mounted } from "../mounted.ts"
+import { put, valueOf } from "../one-value.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import type { Programs } from "../programs.ts"
 
-const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 2048 }
-const DISK = 9
-const PROGRAM = 1
+await chooseForFile(afterAll)
+
+const SIZES = { inodes: 256, pages: 2048 }
 /** Together 3 MiB, which go to the file in more than one piece. */
 const paths = Array.from({ length: 12 }, (_, i) => `/file${i}`)
 const PAGES = 64
@@ -64,7 +68,7 @@ async function openFile() {
   const file = await VolumeFile.open("main", await VolumeFile.root(storage), storage)
   return { storage, data, file }
 }
-function writeAll(store: SharedStore, value: number): void {
+function writeAll(store: Programs, value: number): void {
   for (const path of paths) expect(put(store, path, value, PAGES)).toBe(PAGES * PAGE)
 }
 /** What a tab that opens the volume after a crash finds in each file, if that is the same everywhere. */
@@ -88,19 +92,20 @@ class Scene {
   private constructor(
     readonly storage: WatchedStorage,
     readonly data: MemoryFile,
-    readonly store: SharedStore,
+    readonly store: Programs,
     private readonly run: (program: Generator<void>, locks: string[]) => Promise<string>,
   ) {}
   static async open(): Promise<Scene> {
     const { storage, data, file: opened } = await openFile()
     // As the disk Worker has it.
     const file = new ToldFile(opened, () => {})
-    const at = layoutOf(SIZES)
-    const memory = new SharedArrayBuffer(at.bytes)
-    const disk = openVolume(memory, at, DISK, file)
-    disk.loader.names(ROOT_INO)
-    const store = new SharedStore(memory, at, PROGRAM)
-    const { w } = store
+    const { store, disk } = mounted(file, SIZES)
+    const { w, at } = store
+    expect(disk.loader.names(ROOT_INO)).toBe(0)
+    store.loader = undefined
+    store.onSync = () => {
+      throw new Error("the disk is busy")
+    }
     opened.isStopped = () => isStopped(w)
     const run = (program: Generator<void>, locks: string[]): Promise<string> => {
       const sleep = (): void => {
@@ -108,7 +113,7 @@ class Scene {
       }
       const takeLock = async (): Promise<void> => void locks.push("taken")
       const giveLockBack = async (): Promise<void> => void locks.push("given")
-      const job = { w, at, owner: DISK, disk, file, sleep, takeLock, giveLockBack }
+      const job = { w, at, owner: disk.lock.owner, disk, file, sleep, takeLock, giveLockBack }
       return runDisk(job).catch((error: Error) => error.message)
     }
     return new Scene(storage, data, store, run)
@@ -295,6 +300,48 @@ test("a page that comes back while its file is being closed keeps the lock, and 
   expect({ how, locks: scene.locks }).toEqual({ how: FINISHED, locks: [] })
   expect(foundIn(scene.data)).toBe(Value.NEW)
 })
+/** Resume on either side of the Worker's acknowledgement of the earlier request to let go. */
+function resumeAtClose({ w, store }: Scene, before: boolean) {
+  const exchange = Atomics.compareExchange.bind(Atomics)
+  const resume = (): void => {
+    tellStopped(w, false)
+    takeBack(w)
+    writeAll(store, Value.OTHERS)
+    letGoOnceSaved(w)
+  }
+  const hear = (words: Int32Array, at: number, expected: number, next: number): number => {
+    if (words !== w || at !== Head.DISK_HOLD || next !== DiskHold.HEARD || !isStopped(w))
+      return exchange(words, at, expected, next)
+    spy.mockRestore()
+    if (before) resume()
+    const seen = exchange(words, at, expected, next)
+    if (!before) resume()
+    return seen
+  }
+  const spy = spyOn(Atomics, "compareExchange").mockImplementation(
+    hear as typeof Atomics.compareExchange,
+  )
+  return () => spy.mockRestore()
+}
+test.each([true, false])(
+  "a stopped page that resumes, writes and ends gets a new save even just before acknowledgement: %p",
+  async (before) => {
+    const scene = await Scene.open()
+    const restore = resumeAtClose(scene, before)
+    let saved = false
+    try {
+      const how = await scene.play(1, leave, function* (at) {
+        while (fileState(at.w) !== FileState.CLOSED) yield
+        saved = isAllSaved(at.store)
+      })
+      expect(how).toBe(FINISHED)
+    } finally {
+      restore()
+    }
+    expect([saved, foundIn(scene.data), scene.locks]).toEqual([true, Value.OTHERS, ["given"]])
+  },
+)
+
 const oftenStopped = [
   { who: "a tab that keeps its volume", isLeft: false },
   { who: "a page that is left and gone back to", isLeft: true },

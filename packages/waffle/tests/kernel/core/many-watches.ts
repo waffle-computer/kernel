@@ -3,13 +3,12 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/many-watches.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { G } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { G } from "../../../kernel/tables/layout.ts"
+import { Change, Bit } from "../../../kernel/tables/watches.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { MAX_INOTIFY, WATCH_LISTS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import { MAX_INOTIFY, WATCH_LISTS } from "../../../kernel/tables/rows.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
@@ -18,6 +17,7 @@ import { BUFFER } from "./program.ts"
 import { mkdir } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
+import { auditWatches } from "../audit/watches.ts"
 
 const OVERFLOW = `-1:${Bit.OVERFLOW.toString(16)}`
 const LONGEST_READ = 8192
@@ -29,7 +29,7 @@ function programOf(): readonly [h: Hand, program: WatchProgram] {
 }
 function isGood(f: Findings, h: Hand): void {
   f.isWhole(h)
-  f.equal("the rows of inotify", eventsOf(h.world).files.audit().join("; "), "")
+  f.equal("the rows of inotify", auditWatches(h.world.kernel).join("; "), "")
   isInRust(f, h, "inotify_init1", "inotify_add_watch", "fd_read", "fd_close")
 }
 /** How many files have to stay in memory, although nobody may have them open. */

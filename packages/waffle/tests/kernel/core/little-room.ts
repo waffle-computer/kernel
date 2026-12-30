@@ -3,6 +3,7 @@
  * volume that has as many pages as it may, and then the part that fits is written, as on Linux. All of it in Rust, and in a
  * process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/little-room.ts [CASE...]`.
  */
+import { requiredVolumes } from "./volume-calls.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
@@ -12,21 +13,27 @@ import {
   FIRST_VOLUME,
   HandleField,
   InodeField,
+  LOAD_ROOM,
+  LoadField,
   MountField,
   PAGE,
   ROOM_TRIES,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+  DIRECT_PAGES as DIRECT,
+  Head,
+} from "../../../kernel/tables/store.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { DIRECT_PAGES as DIRECT, Errno, F, Head, mountRow, OpenFlag } from "../core.ts"
+import { Errno, F } from "../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { newWorker, OTHER, stopClock, WORKER, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { answerAll, type Cases, type Findings, isInRust, runCases } from "./findings.ts"
+import { answerAll, askedFor, type Cases, type Findings, isInRust, runCases } from "./findings.ts"
 import { OwnPage } from "./own-page.ts"
 import { BUFFER, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -64,7 +71,7 @@ class Scene {
   model = new Uint8Array(0)
   private readonly memory: number
   private readonly volume: number
-  private readonly fds: Readonly<Record<Way, number>>
+  readonly fds: Readonly<Record<Way, number>>
   private salt = 0
   constructor(
     private readonly f: Findings,
@@ -78,8 +85,7 @@ class Scene {
     this.near = disks[0]!
     this.h = new Hand(false).with(world)
     this.volume =
-      limit === undefined ? FIRST_VOLUME : new Volumes(world.files).mount("/open", { pages: limit })
-    f.isTrue(`a volume: ${this.volume}`, this.volume >= FIRST_VOLUME)
+      limit === undefined ? FIRST_VOLUME : requiredVolumes(world).mount("/open", { pages: limit })
     this.memory = Math.ceil(bytes / WASM_PAGE) + 1
     this.program = this.programIn(this.h)
     const open = (appends: boolean): number =>
@@ -356,7 +362,131 @@ function fillsUp(f: Findings, way: Way, size: number, left: number): void {
   }
 }
 
+/** Other users hold the free pages. At each wait they release only what the disk was asked to make available. */
+function withRequestedRoom(scene: Scene, write: () => number): number {
+  const { h, program } = scene
+  const { store } = h.world
+  const load = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
+  const serve = program.onPark
+  let held = store[Head.PAGES_LEFT]!
+  store[Head.PAGES_LEFT] = 0
+  program.onPark = () => {
+    if (askedFor(h) !== LOAD_ROOM) throw new Error("expected a request for room")
+    if (++scene.parks > MOST_PARKS) throw new Error("it asks for ever")
+    const more = Math.max(0, store[load + LoadField.COUNT]! - store[Head.PAGES_LEFT]!)
+    if (more > held) throw new Error("the cache cannot hold the requested pages")
+    held -= more
+    store[Head.PAGES_LEFT]! += more
+    answerAll(h)
+  }
+  try {
+    const count = write()
+    if (scene.parks === 0) throw new Error("the write never asked for room")
+    return count
+  } finally {
+    store[Head.PAGES_LEFT]! += held
+    program.onPark = serve
+  }
+}
+
+/** Fill the saved volume with dirty pages the disk cannot take. The memory mount
+ * must finish with just the space the saved writer leaves for it. */
+function withFullDisk(scene: Scene, write: () => number): number {
+  const { h, program, disk, near } = scene
+  const filler = h.open("/home/u/pub/filler", { flags: Open.CREAT, write: true })
+  if (filler < 0) throw new Error(`open filler: ${filler}`)
+  near.forget()
+  disk.isDiskFull = true
+  program.list([BUFFER, PAGE])
+  let errno = program.write(filler)
+  for (let n = 1; n < h.world.at.pages && errno === 0; n++) errno = program.write(filler)
+  if (errno !== Errno.NOSPC) throw new Error(`fill the disk: ${errno}`)
+  // Four pages for loads, eight for other writers, then eight for data and three for maps.
+  const reserve = 4 + 8
+  const left = h.head(Head.PAGES_LEFT)
+  if (left !== reserve + 8 + 3) throw new Error(`the saved writer left ${left} pages`)
+  const count = write()
+  if (h.head(Head.PAGES_LEFT) < reserve) throw new Error("the write spent the reserve")
+  return count
+}
+
+/** The movement pages come out of the smallest step. Check that a short write
+ * has not committed a prefix when it waits. */
+function writeStep(scene: Scene, way: Way, place: number, bytes: Uint8Array): number {
+  const { h, program } = scene
+  const moving = way === Way.PLACE ? 0 : 2
+  const short = h.world.at.pages / 16 - moving
+  const { at, store } = h.world
+  const version = at.inode + h.world.rowOf(PATH) * InodeField.WORDS + InodeField.CONTENTS
+  const contents = () => store.subarray(version, version + 2).join()
+  const before = contents()
+  const serve = program.onPark
+  program.onPark = () => {
+    if (bytes.length <= short * PAGE && contents() !== before)
+      throw new Error("a partial write was visible during the wait")
+    serve()
+  }
+  try {
+    return scene.call(program, way, place, bytes)
+  } finally {
+    program.onPark = serve
+  }
+}
+
+function writeAcrossMap(
+  f: Findings,
+  sizes: Sizes,
+  way: Way,
+  first: number,
+  pages: number,
+  withRoom = withRequestedRoom,
+): void {
+  const scene = new Scene(f, sizes)
+  const { program, fds, h } = scene
+  const fd = fds[way]
+  const place = first * PAGE
+  const bytes = scene.bytes(pages * PAGE)
+  const where = sizes.limit === undefined ? "saved" : "memory"
+  const what = `${where}, ${pages} pages ${way}, first ${first}`
+  try {
+    f.equal("extend without allocating pages", program.resize(fd, place), 0)
+    if (way === Way.POSITION) f.equal("share the position", program.dup(fd, 9), 9)
+    const count = withRoom(scene, () => writeStep(scene, way, place, bytes))
+    f.equal(`${what}: count after ${scene.parks} waits`, count, bytes.length)
+    if (count !== bytes.length) return
+    f.equal(`${what}: size`, h.look(PATH).size, place + count)
+    program.bytes.fill(0, BUFFER, BUFFER + count)
+    program.list([BUFFER, count])
+    f.equal(`${what}: read`, program.readAt(fd, place), 0)
+    f.equal(`${what}: read count`, program.moved, count)
+    f.equal(`${what}: bytes`, firstWrong(program.bytes.subarray(BUFFER, BUFFER + count), bytes), -1)
+    f.isWhole(h)
+  } finally {
+    scene.end()
+  }
+}
+
 const cases: Cases = {
+  "the requested room covers the copy and all new map pages"(f) {
+    const cache = 128
+    // One indirect page, a double map and its leaf, or three pages across a boundary.
+    const branch = DIRECT + IN_MAP
+    const starts = [DIRECT, branch, branch - 1, branch + IN_MAP - 1]
+    const ranges = starts.flatMap((first) => [7, 8, 9].map((pages) => ({ first, pages })))
+    for (const sizes of [{ cache }, { cache, limit: cache }])
+      for (const way of Object.values(Way))
+        for (const { first, pages } of ranges) writeAcrossMap(f, sizes, way, first, pages)
+  },
+  "a full disk need not reserve the same map again on the next step"(f) {
+    writeAcrossMap(f, { cache: 128, limit: 128 }, Way.PLACE, DIRECT, 16, withFullDisk)
+  },
+  "a full disk leaves room for the memory mount to grow its map"(f) {
+    const sizes = { cache: 128, limit: 128 }
+    const branch = DIRECT + IN_MAP
+    for (const way of Object.values(Way))
+      for (const first of [DIRECT, branch, branch - 1, branch + IN_MAP - 1])
+        for (const pages of [6, 8]) writeAcrossMap(f, sizes, way, first, pages, withFullDisk)
+  },
   "long writes into a cache that is full wait for the disk, one after the other"(f) {
     const [WRITES, LENGTH, PLACES] = [40, 60_000, 30]
     const WAYS = [Way.PLACE, Way.POSITION, Way.END]
