@@ -783,9 +783,22 @@ does. A failed event is marked too: a closed descriptor is `NVAL` and one withou
   read of `SO_ERROR`. It neither binds the socket nor consumes the refusal. An intervening shutdown
   returns `ENOTCONN`, preserves the pending error and makes later connects and listens fail with
   `EINVAL`, as in `inet_shutdown`.
-  A blocking connect returns the refusal directly and leaves the socket unconnected. A full
-  loopback backlog refuses immediately without a pending error. A retry can connect as soon as
-  the listener has room.
+  A blocking connect returns the refusal directly and leaves the socket unconnected.
+  In the Rust core, a full loopback TCP backlog leaves the connection pending. A nonblocking
+  connect or the first send timeout returns `EINPROGRESS`. A later nonblocking connect or a
+  later call that reaches its send timeout returns `EALREADY`, even if a signal interrupted
+  the original call. The socket becomes writable when the listener has room. All connects
+  already waiting on that socket succeed if it stays connected. A reset after admission but
+  before `connect` returns gives `ECONNRESET`, or `ECONNABORTED` if `SO_ERROR` already took
+  the reset. Closing the listener refuses a pending connection with `ECONNREFUSED`.
+  Shutting down either direction of the pending client cancels its connection and
+  reports `OUT | ERR | HUP` until a waiting call or `SO_ERROR` takes `ECONNRESET`.
+  The first waiting call to resume after a failure gets the error, or `ECONNABORTED`
+  if it was already taken. The other waiting calls get `EPIPE`. A new attempt also
+  ends any outstanding calls on the canceled connection with `EPIPE`, preserving
+  the new attempt's error for its own callers.
+  A full Unix socket backlog still gives a nonblocking caller `EAGAIN`.
+  The TypeScript core also returns `EAGAIN` on a full TCP backlog or a send timeout there.
   A connecting socket reports nothing, and a listening socket only `IN`, while a connection waits.
   A datagram socket is `IN` while a datagram waits or once its receives are shut, `OUT` while it
   can send, `HUP` once both directions are shut, and `ERR` while an error waits, which does not
@@ -2558,6 +2571,7 @@ stop cancel every active timer handle.
   for `ADD`/`MOD` (`DEL` requires only descriptor hold).
   In the new kernel all programs together have room for 2,048 watches. `connect` returns `ENOBUFS`
   and changes nothing when more than 256 of them are for the socket that connects.
+  Watches added while that call waits do not prevent `shutdown` from canceling it.
   An `epoll` can itself be watched at most 32 times, by whichever other instances, and `ADD` returns
   `EINVAL` for the next one. This doesn't limit how many files an `epoll` watches. Linux has limits
   for `epoll` in `epoll` too.
@@ -4410,6 +4424,12 @@ is `1` (`STREAM`) or `2` (`DGRAM`) with optional `SOCK_CLOEXEC` (`0x2000`) and `
 (`1`), `MSG_WAITALL` (`2`), `MSG_TRUNC` (`0x20`, datagram receives only), `MSG_DONTWAIT` (`0x40`),
 and `MSG_NOSIGNAL` (`0x4000`). Unsupported flags return `EOPNOTSUPP`. `AF_UNIX` datagram sockets
 and `socketpair(AF_UNIX, SOCK_DGRAM)` return `EOPNOTSUPP`.
+
+In the Rust core, `fstat` on a socket starts with mode `0777` and zero access, modification and
+change times. Duplicates and inherited descriptors share changes made with `fchmod` and
+`futimens`. A Unix socket path starts with the socket's mode filtered by the process umask.
+Subsequent changes to the path and the socket are independent. An accepted socket gets its
+own initial mode and times.
 
 The message imports use the address and length rules of `sendto` and `recvfrom`.
 `fds_ptr` addresses an array of little-endian u32 descriptors. Counts and capacities
