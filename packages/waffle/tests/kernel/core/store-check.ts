@@ -11,6 +11,8 @@ import {
   MAX_MEMORY_OBJECTS,
   MEMORY_OBJECT_BASE,
   MemoryObject,
+  MemoryObjectKind,
+  MemoryPart,
 } from "../../../kernel/core/regions.ts"
 import {
   F,
@@ -321,6 +323,21 @@ export const readSites = async (module = "kernel"): Promise<readonly Site[]> =>
     new TextDecoder().decode(await coreFile(`checked/${module}-sites.json`)),
   ) as readonly Site[]
 
+/** Busy is a separate lock. Its owner can return it without the kernel
+ * lock. Burial also returns it after committing Torn. Undo cannot put a
+ * dead owner back once a waiter has been notified. Check the exact field
+ * and atomic instruction, including the row kind shared with file rows. */
+function partLock(site: Site, word: number, words: Int32Array): boolean {
+  if (word < MEMORY_OBJECT_BASE || word >= MEMORY_MAP_BASE) return false
+  if ((word - MEMORY_OBJECT_BASE) % MemoryPart.WORDS !== MemoryPart.Busy) return false
+  if (site.op !== "I32AtomicRmwCmpxchg") return false
+  if (words[word - MemoryPart.Busy + MemoryPart.Kind] !== MemoryObjectKind.Part) return false
+  return (
+    site.within.includes("mappings::turns::unlock") ||
+    site.within.includes("mappings::turns::mapping_busy")
+  )
+}
+
 /** Only the build for tests can be asked. */
 export async function checkStores(core: string | undefined): Promise<void> {
   if (core !== Core.CHECKED) return
@@ -360,6 +377,7 @@ export async function checkStores(core: string | undefined): Promise<void> {
       const word = address >> 2
       const say = (what: string): void =>
         void strayStores.add(`${site.line} stores ${what}, in ${site.within.join(" < ")}`)
+      if (partLock(site, word, words)) return
       if (!isMine()) {
         if (!isIn(WITHOUT_LOCK, site)) say("without the lock")
         return

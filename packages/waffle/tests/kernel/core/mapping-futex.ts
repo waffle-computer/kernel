@@ -376,6 +376,18 @@ const cases: Record<string, (s: Scene) => void> = {
     s.enter(A, AT, -Errno.AGAIN)
     s.clear()
   },
+  "a stopped holder releases its own part and the last wait together"(s) {
+    s.enter(A, AT, PART)
+    s.unmap()
+    s.part[Part.Busy] = FIRST + 1
+    s.part[Part.Known] = (1 << FIRST) | (1 << SECOND)
+    s.workers.repair(FIRST)
+    equal(s.workers.bury(FIRST), 0)
+    equal(s.part[Part.Busy], 0)
+    equal(s.part[Part.Known], 1 << SECOND)
+    equal(s.file[File.Waiters], 0)
+    equal(s.workers.of(A, P.FutexIn), 0)
+  },
   "loss of the only thread releases a wait after unmap"(s) {
     s.enter(A, AT, PART)
     s.unmap()
