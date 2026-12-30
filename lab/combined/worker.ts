@@ -25,6 +25,7 @@ import { Making, type Order, partsOf } from "../../packages/waffle/kernel/core/m
 import { makePart } from "../../packages/waffle/kernel/core/making-in-rust.ts"
 import { Answer } from "../../packages/waffle/kernel/core/shared-numbers.ts"
 import { HOME } from "../../packages/waffle/kernel/tables/layout.ts"
+import { Head, LoadField, LoadState } from "../../packages/waffle/kernel/tables/store.ts"
 
 const { ops, receive, running, serve } = workerWith(bind)
 export { ops, running }
@@ -48,6 +49,8 @@ export interface LoopTime {
   readonly batches: readonly number[]
 }
 
+/** `ask_disk_alone` answers this for a question of its own, which stays in the row until `is_brought_alone` takes the answer. */
+const OWN_QUESTION = 0n
 /** The Worker makes one order for the page. It uses its own disk request row, never that of a program. */
 export function make(core: RustCore, order: Order): Promise<number> {
   const { files } = running()
@@ -56,6 +59,7 @@ export function make(core: RustCore, order: Order): Promise<number> {
   const caller = core.caller(HOME)
   const ask = core.kernel.ask_disk_alone
   if (typeof ask !== "function") throw new Error("no disk requests for the Worker")
+  const row = Head.LOADS + files.lock.owner * LoadField.WORDS
   let asked = 0
   let waiting: bigint | undefined
   return files.patient(() => {
@@ -71,6 +75,8 @@ export function make(core: RustCore, order: Order): Promise<number> {
     const ticket: unknown = ask(caller, asked++)
     if (typeof ticket !== "bigint") throw new Error("invalid disk request")
     if (ticket < 0n) return Number(ticket)
+    if (ticket === OWN_QUESTION && Atomics.load(files.w, row + LoadField.STATE) === LoadState.NONE)
+      throw new Error("the disk request is not in the row of this Worker")
     waiting = ticket
     return BLOCK
   })
