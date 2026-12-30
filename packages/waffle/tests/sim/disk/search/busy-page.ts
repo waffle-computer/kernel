@@ -94,7 +94,7 @@ async function busyRound({ pages, pauseMs }: Round): Promise<void> {
         yield LOOK_MS
       if (file.hasGrown) fails(FixedCheck.SOON, "the disk Worker waits for the page")
       if (ms >= PATIENCE_MS) return false
-      const errno = store.waitSync(ticket)
+      const errno = store.saved(ticket)
       if (errno !== 0) fails(FixedCheck.ROOM, "a program cannot save", `${errno}`)
       if (file.answerMs > TRUSTED_MS + LOOK_MS)
         fails(FixedCheck.TRUST, "a sync is answered on an old answer", `${file.answerMs} ms`)

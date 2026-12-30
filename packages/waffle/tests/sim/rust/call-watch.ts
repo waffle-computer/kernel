@@ -2,7 +2,7 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { DiskState, Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
 import { isDirty } from "../../../kernel/tables/disk.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
-import { stepPages } from "../../kernel/core.ts"
+import { pagesPerWrite } from "../disk/sizes.ts"
 import { Errno } from "../../../kernel/tables/files.ts"
 import { Ended, type Tables } from "../disk/calls.ts"
 
@@ -30,7 +30,10 @@ const MAPS_AT_ONCE = 2
  * the same sum, but for the last part.
  */
 const pagesForLongWrite = (at: KernelLayout): number =>
-  Math.max(4, at.pages >> 6) + (at.pages >> 4) + 2 * (stepPages(at) + MAPS_OF_STEP) + MAPS_AT_ONCE
+  Math.max(4, at.pages >> 6) +
+  (at.pages >> 4) +
+  2 * (pagesPerWrite(at) + MAPS_OF_STEP) +
+  MAPS_AT_ONCE
 
 /** What the tables say that a call can change. */
 interface Seen {

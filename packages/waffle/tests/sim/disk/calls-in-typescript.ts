@@ -196,7 +196,13 @@ export const coreInTypescript: ProgramCore = (pages) => {
   const tables = { memory: new SharedArrayBuffer(at.bytes), at }
   return {
     ...tables,
-    diskParts: () => ({ make: inTypeScript, answered: () => {} }),
+    diskParts: (pause) => ({
+      make(given) {
+        given.lock.onDropped = pause
+        return inTypeScript(given)
+      },
+      answered: () => {},
+    }),
     callsWith: (disk) => new CallsInTypescript(tables, disk),
   }
 }

@@ -21,7 +21,7 @@ const TRUSTED_UNTIL = "    const trustedUntil = this.askedAt + ASK_EVERY_MS\n"
 const IS_THERE = "    const isThere = isThereFrom(1)\n"
 
 /** Every page that is read loses its last word. */
-const LAST_WORD_LOST: SuiteMutant = {
+export const LAST_WORD_LOST: SuiteMutant = {
   name: "last-word-of-a-page-is-lost",
   file: tableFile("page-cache.ts"),
   find: "    return true\n  }\n\n  private arrive(",
