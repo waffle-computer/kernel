@@ -8,7 +8,7 @@ import { tellFailures } from "../worker/failures.ts"
 import { takeForkFile } from "../worker/fork-files.ts"
 import { bind, join, Refusal, type WorkerSetup } from "../worker/join.ts"
 import { SystemImage } from "../late/system-image.ts"
-import { LaneHost } from "./lane-host.ts"
+import { LaneHost, type LaneOptions } from "./lane-host.ts"
 import type { FromLaneWorker, LaneSetup, ToLaneWorker } from "./messages.ts"
 
 const post = (message: FromLaneWorker, moved: Transferable[] = []): void =>
@@ -25,7 +25,7 @@ async function start(
   if (joined === Refusal.OtherLocks) return post({ otherLocks: true })
   if (joined === Refusal.Ended) return
   const admission = admissionBy(setup.admission)
-  host = new LaneHost(joined, new SystemImage(setup.image), {
+  const options: LaneOptions = {
     ...setup.options,
     core: undefined,
     LaneCore,
@@ -45,7 +45,14 @@ async function start(
     onSpent: (spent) => post({ spent }),
     onRefused: (refused) => post({ refused }),
     onUnneeded: (unneeded) => post({ unneeded }),
-  })
+  }
+  try {
+    host = new LaneHost(joined, new SystemImage(setup.image), options)
+  } catch (error) {
+    // The page has the module, and gets another one.
+    if (error instanceof WebAssembly.LinkError) return post({ notLinked: error.message })
+    throw error
+  }
   for (const compiled of setup.known) host.learn(compiled)
   for (const adapter of adapters) host.hearOf(adapter)
   for (const file of setup.knownFiles) host.learnFile(file)

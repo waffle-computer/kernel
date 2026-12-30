@@ -44,7 +44,7 @@ import {
   unsigned,
 } from "../lane/room.ts"
 import { SHAPES } from "../lane/shapes.ts"
-import { type Imports, offeredBy, type RustCore } from "./core.ts"
+import { type Imports, linked, offeredBy, type RustCore } from "./core.ts"
 import { handles } from "../abi/handling.ts"
 import { Answer } from "./shared-numbers.ts"
 import { laneRoomOf } from "./tables.ts"
@@ -180,7 +180,7 @@ export class LaneCore {
     this.view = new DataView(tables.buffer, start, WINDOW_BYTES)
     this.soonest = core.kernel.look_at as LaneImport
     const offered = offeredBy(module)
-    const { exports } = new WebAssembly.Instance(module, {
+    const exports = linked(module, {
       program: { memory: tables },
       room: { start },
       kernel: core.kernel,
@@ -189,8 +189,12 @@ export class LaneCore {
       // TypeScript makes such a call when the module is through with it.
       slow: Object.fromEntries(offered.map(({ whole }) => [whole, as(() => Answer.NOT_HERE)])),
     })
-    this.current = exports.current as WebAssembly.Global<"i32">
-    this.apart = exports.apart as WebAssembly.Global<"i32">
+    const { current, apart } = exports
+    // A module that wants nothing links with anything.
+    if (!(current instanceof WebAssembly.Global && apart instanceof WebAssembly.Global))
+      throw new WebAssembly.LinkError("the module has no calls for programs behind lanes")
+    this.current = current as WebAssembly.Global<"i32">
+    this.apart = apart as WebAssembly.Global<"i32">
     this.offered = new Map(
       offered.flatMap(({ whole, name }): [string, Offered][] => {
         const shape = SHAPES.get(whole)

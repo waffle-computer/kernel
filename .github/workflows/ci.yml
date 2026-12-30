@@ -531,6 +531,8 @@ jobs:
               - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/{kernel,sim}/**"
               - "lab/**"
+              - ".github/actions/kernel-wasm/**"
+              - ".github/actions/playwright-browsers/**"
               - "packages/waffle/scripts/{build-kernel,build-kernel-files,kernel-module}.ts"
               - "packages/waffle/tooling/{built-wasm,kernel-numbers,kernel-tables,program-tools-package}.ts"
               - "packages/waffle/tests/fixtures/compile-wat.ts"
@@ -544,7 +546,7 @@ jobs:
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command,runtime-archive}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{helpers,page,store}/**/*.ts"
-              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps}.ts"
+              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps,weak-map-entries}.ts"
               # What the graphics fixtures use.
               - "packages/waffle/tests/fixtures/{display,gpu}/**/*.ts"
               - "packages/waffle/tests/fixtures/stack-depths.ts"
@@ -1730,6 +1732,8 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - uses: ./.github/actions/wafflify-wasm
+      # Beside the builds for tests, much here opens the one that the package ships.
+      - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Format and lint the core
         if: matrix.half == 'programs'
@@ -1783,9 +1787,33 @@ jobs:
         run: |
           LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps \
             ./tests/kernel/abi/emptied-file.test.ts ./tests/kernel/compare/written.test.ts ./tests/kernel/core/recorded-steps.test.ts \
-            ./tests/kernel/page/retired-lock.test.ts ./tests/kernel/page/selected-owner.test.ts \
+            ./tests/kernel/page/lock-recovery.test.ts ./tests/kernel/page/retired-lock.test.ts \
+            ./tests/kernel/page/selected-owner.test.ts ./tests/kernel/page/table-owner.test.ts \
             ./tests/kernel/page/api/node/folder/retries.test.ts ./tests/kernel/page/api/node/folder/stopped.test.ts \
             ./tests/store/memory-stops.test.ts --parallel=4
+      # The one suite for browsers that needs a build with steps. It comes after all others: some tests start each browser that is there.
+      - name: Resolve the Playwright browser cache key
+        id: playwright-cache
+        if: matrix.half == 'programs'
+        run: |
+          browsers=$(bun --no-install -e 'const { createRequire } = require("node:module"); const { dirname, join } = require("node:path"); const local = createRequire(require.resolve("playwright/package.json")); console.log(join(dirname(local.resolve("playwright-core/package.json")), "browsers.json"))')
+          test -s "$browsers"
+          . /etc/os-release
+          echo "key=${RUNNER_OS:?}-${RUNNER_ARCH:?}-${ID:?}${VERSION_ID:?}-playwright-v1-$(sha256sum "$browsers" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        if: matrix.half == 'programs'
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright-cache.outputs.key }}
+      - name: Install Playwright browsers and system dependencies
+        if: matrix.half == 'programs'
+        uses: ./.github/actions/playwright-browsers
+        with:
+          browsers: chromium firefox webkit
+      - name: Break a call of the checked core down in each browser
+        if: matrix.half == 'programs'
+        working-directory: packages/waffle
+        run: bun tests/kernel/run.ts broken-call browsers new --side-by-side 2
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 

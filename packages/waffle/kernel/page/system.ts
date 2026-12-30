@@ -8,7 +8,13 @@ import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import type { CoreModules } from "../core/core.ts"
 import { RuntimeFileError, RuntimeFileFailure } from "../../core/control/runtime-file-error.ts"
-import { CORE_FILE, type CoreSource, type GetModule, type ModuleOf } from "../core/source.ts"
+import {
+  CORE_FILE,
+  type CoreSource,
+  type GetModule,
+  LANES_FILE,
+  type ModuleOf,
+} from "../core/source.ts"
 import type { Areas } from "../core/tables.ts"
 import { compileForLanes, type Gates, loadModules } from "../core/load.ts"
 import { fetchModule } from "./first-core.ts"
@@ -233,10 +239,10 @@ export function coreIn(
     PageInRust,
   }
 }
-function loadFailure(source: CoreSource, cause: unknown): unknown {
+function loadFailure(source: CoreSource, cause: unknown, file = CORE_FILE): unknown {
   if (!(cause instanceof WebAssembly.LinkError || cause instanceof WebAssembly.CompileError))
     return cause
-  const url = urlOf(source.addressOf(CORE_FILE))
+  const url = urlOf(source.addressOf(file))
   return new RuntimeFileError(url, RuntimeFileFailure.OTHER_VERSION, { cause })
 }
 function linkPage(core: PageInRust, source: CoreSource): void {
@@ -376,6 +382,8 @@ export class System {
   /** Only once a program with an adapter was loaded. */
   lanes: Lanes | undefined
   private opening: Promise<Lanes> | undefined
+  /** How the browser gets their module. Its own cache may still have one from another build. */
+  private laneCache: RequestCache | undefined
   readonly forkFiles: ForkFiles
   /** Only a page with a volume has them, because only a volume has copies from earlier pages. */
   remembered: Remembered | undefined
@@ -702,6 +710,7 @@ export class System {
       else if (isRunnerNews(data)) this.hearAboutRunner(remote, data)
       else if ("otherLocks" in data) settle(false)
       else if ("otherBuild" in data) giveUp(new OtherBuild(`Worker ${number}`))
+      else if ("notLinked" in data) giveUp(new WebAssembly.LinkError(data.notLinked))
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
       else if ("asked" in data) this.pending.ask(data.asked)
@@ -977,17 +986,27 @@ export class System {
     try {
       await this.startNeeded(LANES)
     } catch (error) {
-      if (!this.isEnding) this.tellFailedStart(error)
-      throw error
+      const failure = this.withoutLanes(error)
+      if (!this.isEnding) this.tellFailedStart(failure)
+      throw failure
     }
     if (this.isEnding) throw this.givenUp
     return this.lanes
+  }
+  /** A module from another build is of no use to the next start either, and only the server can have the right one. */
+  private withoutLanes(error: unknown): unknown {
+    const { core } = this.options
+    if (!core || !(error instanceof WebAssembly.LinkError)) return error
+    this.lanes = undefined
+    this.laneCache = "reload"
+    return loadFailure(core, error, LANES_FILE)
   }
   /** No Worker has failed when a file is missing, so the others start without a pause. */
   private async loadLanes(): Promise<Lanes> {
     const { kernel, bell, options, startLimit, locks, pageLock } = this
     const { core, counted, runners: spare, laneSpins: spins, onError = console.error } = options
     const { adapted } = new SystemImage(this.image)
+    const cache = this.laneCache
     const own = {
       source: options.sources.runner,
       counted,
@@ -999,17 +1018,21 @@ export class System {
     }
     try {
       const get = () => import("./lanes.ts")
+      const getModule: GetModule = (address, signal, onPiece) =>
+        core!.getModule(address, signal, onPiece, cache)
       const [{ Lanes }, module] = await Promise.all([
         loadScript(get, import.meta.url, { startLimit }),
         core &&
-          loading((load) => core.compileForLanes(modulesOf(core, load)), {
+          loading((load) => core.compileForLanes(modulesOf(core, load, getModule)), {
             startLimit,
           }),
       ])
       return new Lanes({ ...own, kernel, bell, adapted, module, spare, spins, onError })
     } catch (error) {
-      if (!this.isEnding) this.tellFailure(error)
-      throw error
+      // Outside a page the file was there, and only its compile failed.
+      const failure = core ? loadFailure(core, error, LANES_FILE) : error
+      if (!this.isEnding) this.tellFailure(failure)
+      throw failure
     }
   }
   /** False when it could not be started. Whoever needs it still does after the pause. */
@@ -1026,7 +1049,8 @@ export class System {
     }
   }
   private tellFailedStart(error: unknown): void {
-    if (error instanceof NeedsReload) this.tellFailure(error)
+    // A file from another build says nothing about the next Worker, as one that is missing doesn't.
+    if (error instanceof NeedsReload || error instanceof RuntimeFileError) this.tellFailure(error)
     else this.tellSetback(this.starts.failed(error))
   }
   private tellSetback(news: unknown): void {

@@ -4,7 +4,9 @@
  */
 import { isDeepStrictEqual } from "node:util"
 import { type Endless, endlessModule, endlessPage } from "../endless.ts"
+import type { Ended, KernelPage } from "../runner/kernel-page.ts"
 import { FOR_SUBSTITUTION, TWO_WAYS, TWO_WAYS_THREADS } from "../packed.ts"
+import { fromAll } from "./all-workers.ts"
 import { type Answer, Files, type ForkPage, give, Needed, Program } from "./fork-page.ts"
 
 export interface ForkCase {
@@ -52,7 +54,8 @@ function taken(program: Program, what: string, isLate: boolean): ForkCase["work"
     const expected = await forks.usually(program)
     await forks.begin({ [program]: what }, { isLate })
     const got = await forks.outputs(program)
-    const { unforeseen } = await forks.page.call<{ unforeseen: number }>("counters")
+    const counted = await fromAll<{ unforeseen: number }>(forks.page, "counters")
+    const unforeseen = counted.reduce((sum, each) => sum + each.unforeseen, 0)
     const { rest, tool } = forks.asked
     const wrong = got.filter((line, at) => line !== expected[at])
     return wrongs({
@@ -201,6 +204,10 @@ function signalled(program: Program, name: "TERM" | "KILL", isLate: boolean): Fo
     })
   }
 }
+/** The last of three Workers starts the shell, so that this one goes on when the one ends that the other shell waits in. */
+const [WAITS_IN, STARTS_IN] = [1, 2]
+const pidOf = async (page: KernelPage): Promise<number> =>
+  Number((await page.call<Ended>("on", STARTS_IN, "sh", "cat pid", {})).out)
 function ended(program: Program, isMarked: boolean, isLate: boolean): ForkCase["work"] {
   return async (forks) => {
     const { page } = forks
@@ -211,25 +218,22 @@ function ended(program: Program, isMarked: boolean, isLate: boolean): ForkCase["
     const many = `for i in 1 2 3 4 5 6; do ${program} -c 'sleep 0.1; :' & done; wait`
     await forks.sh(many, OTHER[program])
     const script = `${waits(program)} wait $!; echo ended with $?; ${program} -c '(echo b); :'`
-    await page.call("begin", script)
-    await isAsked
+    // Whoever starts a command gives it to the first idle Worker. So this shell is in Worker 0, and the one that it starts in Worker 1.
+    const running = page.call<Ended>("on", STARTS_IN, "sh", script, {})
+    // A shell that ends without asking is wrong too, and nobody has to wait for it.
+    await Promise.race([isAsked, running])
     await Bun.sleep(100)
-    await Promise.all([1, 2].map((number) => page.call("kill", number, isMarked)))
-    const text = await printed(forks)
+    const waiting = await page.call<number>("workerOf", await pidOf(page))
+    if (waiting === WAITS_IN) await page.call("kill", waiting, isMarked)
+    else open()
+    const { out, status } = await running
     open()
     return wrongs({
-      output: [text.startsWith(`ended with ${Killed.Kill}\nb\nstatus 0`), text],
+      "the Worker that ended": [waiting === WAITS_IN, waiting],
+      output: [out === `ended with ${Killed.Kill}\nb\n` && status === 0, { out, status }],
       "the next one": await next(forks, program),
       tables: await sound(forks),
     })
-  }
-}
-async function printed({ page }: ForkPage): Promise<string> {
-  const until = performance.now() + ENDED_MS
-  for (;;) {
-    const text = await page.call<string>("printed")
-    if (text.includes("status 0") || performance.now() > until) return text
-    await Bun.sleep(LOOK_MS)
   }
 }
 /**

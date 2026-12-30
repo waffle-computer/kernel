@@ -14,6 +14,7 @@ import type {
   RunnerSetup,
   ToLaneWorker,
 } from "../../../kernel/lane/messages.ts"
+import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import {
   LANES,
@@ -28,6 +29,7 @@ import {
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { urlOf } from "../../../kernel/page/runtime-files.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
@@ -60,6 +62,8 @@ const BASH: PageAdapter = { name: "bash", url: "https://site.example/bash.js" }
 /** Each is ready at once, unless a test wants that the next one for lanes fails. */
 const workers: SiteWorker[] = []
 let failure: string | undefined
+/** The module for lanes is from another build, as the next Worker for them says. */
+let notLinked: string | undefined
 /** From now on Workers have other Web Locks than the page. */
 let isCleared = false
 /** From now on Workers for lanes don't say that they are ready. */
@@ -84,6 +88,7 @@ class SiteWorker extends PlayedWorker {
     if (this.url !== LANE_WORKER) return this.say({ ready: true })
     if (isSlow) return
     if (failure !== undefined) return this.onerror!({ message: failure })
+    if (notLinked !== undefined) return this.say({ notLinked })
     this.say(isCleared ? { otherLocks: true } : { ready: true })
   }
   say(data: FromLaneWorker | RunnerLives): void {
@@ -107,7 +112,7 @@ let restore = (): void => {}
 let system: System | undefined
 beforeEach(() => {
   workers.length = 0
-  failure = undefined
+  failure = notLinked = undefined
   isCleared = isSlow = isMute = false
   restore = playNoPrograms()
   swapGlobalWorker(SiteWorker)
@@ -116,7 +121,7 @@ afterEach(async () => {
   await system?.stop()
   restore()
 })
-async function boot(options: Pick<SystemOptions, "core"> = {}) {
+async function boot(options: Pick<SystemOptions, "core" | "onError"> = {}) {
   const platform = declareSharedMemoryPlatform({ kind: "unbounded" })
   const ledger = new SharedMemoryLedger(platform)
   const errors: string[] = []
@@ -235,6 +240,40 @@ test("when it can't start, whoever needs it and `onError` hear why, and the next
   failure = undefined
   await system.openLanes()
   expect(those(LANE_WORKER).length).toBe(2)
+})
+test("a module for lanes from another build is dropped, and the next program asks past the browser's cache", async () => {
+  const caches: (RequestCache | undefined)[] = []
+  const errors: unknown[] = []
+  const source = sourceOf(buildOf(Core.RUST, coreFile))
+  const { system } = await boot({
+    core: {
+      ...source,
+      getModule(address, signal, onPiece, cache) {
+        if (address === LANES_FILE) caches.push(cache)
+        return source.getModule(address, signal, onPiece, cache)
+      },
+    },
+    onError: (error) => void errors.push(error),
+  })
+  notLinked = "room.start is not there"
+  const tries = [system.openLanes(), system.openLanes()]
+  const failures = await Promise.all(tries.map((each) => each.catch((error: unknown) => error)))
+  // Both waited for the same try.
+  expect(caches).toEqual([undefined])
+  expect(failures[0]).toBeInstanceOf(RuntimeFileError)
+  expect(failures[0]).toMatchObject({
+    url: urlOf(LANES_FILE).href,
+    reason: RuntimeFileFailure.OTHER_VERSION,
+    cause: { message: notLinked },
+  })
+  expect(failures[1]).toBe(failures[0])
+  expect(errors).toEqual([failures[0]])
+  notLinked = undefined
+  const [one, other] = await Promise.all([system.openLanes(), system.openLanes()])
+  expect(other).toBe(one)
+  expect(caches).toEqual([undefined, "reload"])
+  expect(those(LANE_WORKER).length).toBe(2)
+  expect(errors.length).toBe(1)
 })
 test.skipIf(!isInRust())(
   "a page with the core in Rust loads what makes their calls with the first program that needs it, and gives it to that Worker",

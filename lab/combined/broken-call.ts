@@ -116,10 +116,13 @@ function inTypeScript({ calls }: SuspendHost): Target {
   }
 }
 
-/** Keeps the lock until somebody else wants it. */
+/** Keeps the lock until somebody else wants it, from now on. */
 function untilAwaited({ words, at, worker }: Tables): boolean {
   const lock = at.base + Head.LOCK
   const isAwaited = (): boolean => (Atomics.load(words, lock) & LOCK_WAITERS) !== 0
+  // Whoever has waited for the lock sets this too when it gets it. One that sleeps looks again, and says anew that it waits.
+  Atomics.and(words, lock, ~LOCK_WAITERS)
+  Atomics.notify(words, lock)
   const doing = stuckAt(worker)
   const before = Atomics.exchange(words, doing, Doing.Stuck)
   const end = performance.now() + HANG_MS

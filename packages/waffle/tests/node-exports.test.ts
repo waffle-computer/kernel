@@ -2,7 +2,10 @@ import { expect, test } from "bun:test"
 import { BRIDGE_SECTION } from "../kernel/abi/module-shape.ts"
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { kernelWithOtherImports } from "./kernel/page/old-kernel.ts"
 import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
 
 test(
@@ -141,6 +144,55 @@ test.each(["bun", "node"])(
       timeout: CHILD_LIMIT_MS,
     })
     expect(result).toBe("done\n")
+  },
+  testCap(),
+)
+
+const HOSTS = ["bun", "node"] as const
+const STORAGES = ["memory", "disk"] as const
+test.each(HOSTS.flatMap((host) => STORAGES.map((storage) => [host, storage] as const)))(
+  "in %s, files in %s name a kernel that wants other imports, and the next try reads the file again",
+  async (host, storage) => {
+    const folder = await mkdtemp(join(tmpdir(), "waffle-other-kernel-"))
+    const other = join(folder, "kernel.wasm")
+    await Bun.write(other, await kernelWithOtherImports())
+    const script = `
+      import assert from "node:assert/strict"
+      import files from "node:fs/promises"
+      const read = files.readFile
+      let reads = 0
+      files.readFile = (url, ...options) => {
+        if (!(url instanceof URL && url.pathname.endsWith("/kernel.wasm"))) return read(url, ...options)
+        return ++reads === 1 ? read(${JSON.stringify(other)}, ...options) : read(url, ...options)
+      }
+      const { createTestFilesystem } = await import("@waffle-os/runtime/testing/filesystem")
+      const start = () => createTestFilesystem({ storage: "${storage}" })
+      await assert.rejects(start(), error => {
+        assert.equal(error.name, "RuntimeFileError")
+        assert.equal(error.reason, "other-version")
+        assert.ok(error.url.endsWith("/kernel/core/kernel.wasm"), error.url)
+        assert.ok(error.cause instanceof WebAssembly.LinkError, String(error.cause))
+        return true
+      })
+      const fs = await start()
+      try {
+        await (await fs.root("/")).mkdir("src")
+      } finally {
+        await fs.dispose()
+      }
+      assert.equal(reads, 2)
+      console.log("done")`
+    const flags = host === "node" ? ["--input-type=module"] : []
+    try {
+      const result = execFileSync(host, flags.concat("--eval", script), {
+        cwd: import.meta.dir,
+        encoding: "utf8",
+        timeout: CHILD_LIMIT_MS,
+      })
+      expect(result).toBe("done\n")
+    } finally {
+      await rm(folder, { recursive: true })
+    }
   },
   testCap(),
 )
