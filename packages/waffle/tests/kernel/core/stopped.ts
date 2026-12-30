@@ -183,7 +183,8 @@ import {
   SOCKETS_KEEP_FIRST,
   SOCKETS_ONLY_IN_RUST,
 } from "./stopped-sockets.ts"
-import { awaitDisk, DISK_STOPS } from "./stopped-disk.ts"
+import { askDisk, DiskLoss, readsFromDisk } from "./disk-loss.ts"
+import { DISK_STOPS } from "./stopped-disk.ts"
 import { EDGE, EventProgram, setOf } from "./eventful-program.ts"
 import { GATEWAY_STOPS } from "./stopped-gateways.ts"
 import { Timing } from "./timers.ts"
@@ -401,14 +402,6 @@ function aColdDirectory(h: Hand): void {
   files.w[row + InodeField.ABSENT] = 1
   files.w[row + InodeField.COUNT] = 1
 }
-/** The first process waits for the disk, and is woken without what it needs. */
-function askDisk(h: Hand): void {
-  awaitDisk(h)
-  h.world.wakes.diskAnswered()
-}
-/** Whether this process or thread is on the list of those who wait for the disk. */
-const waitsForDisk = ({ world: { words } }: Hand, slot: number): boolean =>
-  (words[G.DiskWait + (slot >>> 5)]! & (1 << (slot % 32))) !== 0
 /** It changes when somebody wakes this process. */
 const wakeWord = ({ world: { kernel } }: Hand, slot: number): number => kernel.proc(slot, P.Wake)
 /** One of its two threads makes the next call, in a directory whose names the page brings. */
@@ -566,12 +559,13 @@ const SECOND_MAPPED = (7 + 1024) * 4096
 const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
 const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 /** The thread or the process that a case has made. */
-const LAST: { at: number; pid: number; files: readonly number[]; wake: number } = {
+const LAST: { at: number; pid: number; files: readonly number[] } = {
   at: NONE,
   pid: 0,
   files: [],
-  wake: 0,
 }
+/** Who waited for the disk when its Worker was lost. */
+let diskLoss: DiskLoss | undefined
 function aChild(h: Hand): void {
   const { slot, pid } = child(h)
   LAST.at = slot
@@ -2106,18 +2100,17 @@ const ends: Readonly<Record<string, End>> = {
   "say that the disk Worker is gone, and be lost": {
     prepare(h) {
       askDisk(h)
-      const reader = makeTask(thread(h, true), h.task.pid, h.task.slot)
-      going(h, () => waits(() => read(h, 0, 100)), reader)
-      if (!waitsForDisk(h, reader.slot)) throw new Error("the reader does not wait for the disk")
-      LAST.at = reader.slot
-      LAST.wake = wakeWord(h, reader.slot)
+      const reader = (): Task => {
+        const task = makeTask(thread(h, true), h.task.pid, h.task.slot)
+        readsFromDisk(h, task)
+        return task
+      }
+      diskLoss = new DiskLoss(h, reader(), reader())
     },
     call: (h) => h.world.kernel.endDiskWaits(),
-    notDone: (h) => {
-      const bad: string[] = []
-      if (waitsForDisk(h, LAST.at)) bad.push("the reader still waits for the disk")
-      if (wakeWord(h, LAST.at) === LAST.wake) bad.push("nobody has woken the reader")
-      return bad
+    notDone(h) {
+      if (!diskLoss) throw new Error("nobody waited for the disk")
+      return diskLoss.notDone(h)
     },
   },
   "copy a file onto the last end of a pipe, and be lost": {

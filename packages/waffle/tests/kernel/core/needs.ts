@@ -97,6 +97,7 @@ import {
 } from "./programs.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
 import { childOf, secondThread } from "./relatives.ts"
+import { askDisk, DiskLoss, readsFromDisk } from "./disk-loss.ts"
 import { ADDRESS, inet, LENGTH, putAddress, unix } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
@@ -1188,6 +1189,18 @@ const cases: Cases = {
       f.isTrue("it asked for its own", cold.parks > 1)
     }
     f.isWhole(cold.h)
+  },
+  async "everybody looks again when the disk Worker is gone, also one that it has taken off the list"(
+    f,
+  ) {
+    const h = new Hand(false)
+    askDisk(h)
+    const [listed, taken] = [secondThread(h), secondThread(h)]
+    for (const task of [listed, taken]) readsFromDisk(h, task)
+    const loss = new DiskLoss(h, listed, taken)
+    await h.world.kernel.endDiskWaits()
+    f.equal("what is not done", loss.notDone(h).join("; "), "")
+    f.isWhole(h)
   },
   "a thread gets no answer that was for the one that had its number before"(f) {
     const PAGES = 4
