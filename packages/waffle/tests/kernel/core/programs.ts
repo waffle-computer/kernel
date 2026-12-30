@@ -66,6 +66,7 @@ const WANTED = [
   [FS, "path_open_mode"],
   [FS, "path_truncate"],
   [FS, "sync"],
+  [FS, "memfd_create"],
   [WASI, "fd_allocate"],
   [WASI, "fd_filestat_set_size"],
   [WASI, "fd_filestat_set_times"],
@@ -341,6 +342,12 @@ export function openAs(h: Hand, path: string, rights: Rights, fdFlags = 0): numb
   const how = [0, BigInt(rights), 0n, fdFlags, 0o666] as const
   const errno = made(h, FS, "path_open_mode", AT_CWD, FOLLOW, PATH, length, ...how, OUT)
   return errno === 0 ? view.getInt32(OUT, true) : -errno
+}
+export function newMemfd(h: Hand): number {
+  const size = fillText(h, "waiting for a row")
+  wordAt(h, OUT, -1)
+  const errno = made(h, FS, "memfd_create", BUFFER, size, 0, OUT)
+  return errno === 0 ? wordAt(h, OUT) : -errno
 }
 export const flock = (h: Hand, fd: number, operation: number): number =>
   made(h, FS, "fd_flock", fd, operation)
