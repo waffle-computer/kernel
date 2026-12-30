@@ -23,19 +23,24 @@ export interface StoreWords {
  *
  * It takes no lock. While programs or a save go on, the answer is that of one moment or of the next. What is unsaved stays so at each
  * step of the changes that follow: a change that takes a file's last name puts the directory into the list first.
+ *
+ * A save takes everything out of the list, and what programs change meanwhile comes into it again. So "nothing" is only said of a list
+ * that no save has touched during the look. A save says that it goes on before it touches the list, and counts itself before it says
+ * that it is over. So one that ends in the middle of the look, begins there or does both is always seen.
  */
 export function hasUnsaved(store: StoreWords): boolean {
   const { w } = store
-  let first = Atomics.load(w, Head.DIRTY_INODES)
   for (;;) {
+    const saves = Atomics.load(w, Head.COMMITS)
+    if (isOnItsWay(w)) return true
+    const first = Atomics.load(w, Head.DIRTY_INODES)
     if (isAnyNamed(store, first)) return true
-    // Once more if the list has got another one in front meanwhile. It can be the directory of a file that has just lost its name.
-    const now = Atomics.load(w, Head.DIRTY_INODES)
-    if (now === first) break
-    first = now
+    // Another one in front can be the directory of a file that has just lost its name.
+    const isSameList = Atomics.load(w, Head.DIRTY_INODES) === first
+    // A save that was refused still says that it goes on when the mount is over.
+    if (isOnItsWay(w) || isCommitInDoubt(w)) return true
+    if (isSameList && Atomics.load(w, Head.COMMITS) === saves) return false
   }
-  // Last, because a save says that it goes on before it empties the list. One that was refused still says so when the mount is over.
-  return isOnItsWay(w) || isCommitInDoubt(w)
 }
 /** Whether any file in the list from `first` on has a name. */
 function isAnyNamed({ w, at }: StoreWords, first: number): boolean {

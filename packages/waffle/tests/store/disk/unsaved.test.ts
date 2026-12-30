@@ -1,5 +1,5 @@
 /** What counts as lost when a store's memory goes right after a save. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { Head, InodeField } from "../../../kernel/tables/store.ts"
 import { isDirty } from "../../../kernel/tables/disk.ts"
 import { OpenFlag } from "../../../kernel/tables/files.ts"
@@ -86,6 +86,82 @@ test.each<[string, (store: Programs) => number]>([
     expect(looks).toBeGreaterThan(0)
   },
 )
+/**
+ * What the words of a store say one moment after the other, while two saves come and go. Something is unsaved at each of them. The deleted
+ * file is always the last that changes, so the list begins with the same file again and again.
+ */
+function momentsOfTwoSaves() {
+  const { store, disk, nameless, file } = saved()
+  const { w, at } = store
+  for (const path of ["/first", "/second", "/third"]) store.close(put(store, path))
+  expect(store.sync()).toBe(0)
+  const moments: Int32Array[] = []
+  const add = Atomics.add.bind(Atomics)
+  const change = (path: string): void => {
+    expect(store.chmod(path, 0o600)).toBe(0)
+    expect(store.write(nameless, ONE, 0)).toBe(1)
+  }
+  const saveWhile = (path: string): void => {
+    const write = file.write.bind(file)
+    file.write = (from, to) => {
+      file.write = write
+      // The save has taken everything.
+      expect(isDirty(w)).toBe(false)
+      moments.push(w.slice())
+      change(path)
+      moments.push(w.slice())
+      return write(from, to)
+    }
+    const counts = spyOn(Atomics, "add").mockImplementation(((words: Int32Array, index, more) => {
+      const before = add(words, index, more)
+      // The save is about to say that it is over.
+      if (words.buffer === w.buffer && index === Head.COMMITS) moments.push(w.slice())
+      return before
+    }) as typeof Atomics.add)
+    expect(disk.commit()).toBe(0)
+    counts.mockRestore()
+    moments.push(w.slice())
+  }
+  change("/first")
+  saveWhile("/second")
+  expect(store.unlink("/second")).toBe(0)
+  moments.push(w.slice())
+  saveWhile("/third")
+  return { moments, at }
+}
+/** What a look loads that goes through a list of two files, when nothing happens meanwhile. */
+const LOADS = 11
+/** All ways in which so many things can happen one after the other during a look. Each number says before which load one does. */
+function* waysToHappen(count: number, from = 0): Generator<number[]> {
+  if (count === 0) return yield []
+  for (let load = from; load <= LOADS; load++)
+    for (const later of waysToHappen(count - 1, load)) yield [load].concat(later)
+}
+test("something is always unsaved, and no look says otherwise, whenever saves begin and end in the middle of it", () => {
+  const { moments, at } = momentsOfTwoSaves()
+  expect(moments).toHaveLength(9)
+  expect(moments.map((w) => hasUnsaved({ w, at }))).not.toContain(false)
+  const w = moments[0]!.slice()
+  const load = Atomics.load.bind(Atomics)
+  let happens: readonly number[] = []
+  let loads = 0
+  let moment = 0
+  const loadThen = (words: Int32Array, index: number): number => {
+    if (words !== w) return load(words, index)
+    while (happens[moment]! <= loads) moment++
+    loads++
+    return load(moments[moment]!, index)
+  }
+  using spy = spyOn(Atomics, "load").mockImplementation(loadThen as typeof Atomics.load)
+  const missed: (readonly number[])[] = []
+  for (happens of waysToHappen(moments.length - 1)) {
+    loads = moment = 0
+    if (!hasUnsaved({ w, at })) missed.push(happens)
+    // It keeps all calls otherwise.
+    spy.mockClear()
+  }
+  expect(missed).toEqual([])
+})
 test("what the disk has refused is unsaved, though it is in no list any more", () => {
   const { store, file } = saved()
   const { w, at } = store

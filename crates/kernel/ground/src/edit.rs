@@ -194,6 +194,12 @@ impl Edit<'_> {
         bump(seq);
         settle(seq);
     }
+    /// Whoever sees without the lock what this change stores from here on also sees what this word says, and what was stored before it.
+    /// Only for a word that nobody changes without the lock.
+    #[inline(always)]
+    pub fn settle(self, word: &Word<i32>) {
+        settle(word);
+    }
     /// The same for names, and for two inodes, which may be one.
     #[inline(never)]
     pub fn open_names(self, names: Names, one: InodeId, two: InodeId) {
@@ -297,7 +303,7 @@ fn is_even(word: &Word<i32>) -> bool {
 fn bump(word: &Word<i32>) {
     word.put(word.get().wrapping_add(1));
 }
-/// Nothing of the change is seen before the odd numbers are. On ARM a plain store may move above an atomic one, but not above the
+/// Nothing that is stored after this is seen before the word is. On ARM a plain store may move above an atomic one, but not above the
 /// atomic load behind it.
 #[inline(always)]
 fn settle(word: &Word<i32>) {
