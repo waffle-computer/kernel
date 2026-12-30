@@ -1,4 +1,5 @@
 /** File calls on the real Rust core, with a controlled part list between retries. */
+import { FileTransfer } from "../../../kernel/shared-memory/transfer.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
@@ -140,6 +141,52 @@ function moved(f: Findings, reply: bigint, count: number): void {
 }
 
 const cases: Cases = {
+  "only a matching retry transfers home bytes and publishes each touched piece"(f) {
+    const a = new File(f, 17)
+    a.attach()
+    const transfer = new FileTransfer(a.core.stage)
+    const buffer = new SharedArrayBuffer(PART + (PART / PIECE) * BigUint64Array.BYTES_PER_ELEMENT)
+    const data = new Uint8Array(buffer, 0, PART).fill(37)
+    const marks = new BigUint64Array(buffer, PART)
+    const file = { buffer, brings: 0n, raise: () => ++file.brings }
+    const retry = a.write(PIECE - 1, 4)
+    f.equal("wait on this part", transfer.needed(answerOf(retry)), FIRST)
+    transfer.finish(answerOf(retry), FIRST, file, true)
+    f.equal("no early write", file.brings, 0n)
+    a.hold()
+    const cut = a.cut(9)
+    moved(f, cut, 0)
+    transfer.finish(answerOf(cut), FIRST, file, true)
+    f.equal("only the truncated bytes changed", data.slice(8, 18).join(), "37,0,0,0,0,0,0,0,0,37")
+    f.equal("only one dirty piece", marks.join(), "1,0,0,0")
+    a.core.stage.set([8, 7, 6, 5])
+    const written = a.write(PIECE - 1, 4)
+    moved(f, written, 4)
+    transfer.finish(-Errno.BADF, FIRST, file, true)
+    f.equal("an error never uses a stale transfer", file.brings, 1n)
+    let mismatch = false
+    try {
+      transfer.finish(answerOf(written), SECOND, file, true)
+    } catch (error) {
+      mismatch = error instanceof Error && error.message.includes("held part")
+    }
+    f.isTrue("a different held part cannot receive this write", mismatch)
+    f.equal("wrong part stays clean", file.brings, 1n)
+    transfer.finish(answerOf(written), FIRST, file, true)
+    f.equal("one stamp for both pieces", marks.join(), "2,2,0,0")
+    f.isTrue(
+      "the whole gap is clear",
+      data.subarray(9, PIECE - 1).every((byte) => byte === 0),
+    )
+    f.equal("only four payload bytes", data.slice(PIECE - 1, PIECE + 4).join(), "8,7,6,5,37")
+    a.core.stage.fill(99)
+    const read = a.read(PIECE - 2, 8)
+    moved(f, read, 5)
+    transfer.finish(answerOf(read), FIRST, file, false)
+    f.equal("short read through EOF", a.core.stage.subarray(0, 6).join(), "0,8,7,6,5,99")
+    f.equal("read leaves the stamp", file.brings, 2n)
+    a.finish()
+  },
   "a second owner cannot borrow Busy and a retry may find a different part"(f) {
     const a = new File(f)
     a.attach()
