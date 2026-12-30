@@ -36,7 +36,7 @@ import {
 import { FileRows } from "../disk/file-rows.ts"
 import { HANDLES, joinedLayout } from "../disk/sizes.ts"
 import { CallWatch, type Check } from "./call-watch.ts"
-import { leave, onlyWaits } from "./core.ts"
+import { leave, makingAll, onlyWaits } from "./core.ts"
 import { completed } from "./same-file.ts"
 
 /** The compiled core, and the number of the planted fault that counts in it, or 0. */
@@ -123,7 +123,7 @@ class SteppedCore extends RustCore {
       if (this.endsAfterStep && isStep) throw new Ended()
       return reply
     }
-    this.kernel = { ...this.kernel, truncate, make_all: makeAll }
+    this.kernel = makingAll({ ...this.kernel, truncate, make_all: makeAll })
   }
   /** It is there already. */
   override createHost(): number {

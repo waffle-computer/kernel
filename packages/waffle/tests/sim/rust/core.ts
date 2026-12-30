@@ -51,27 +51,38 @@ const isOneOf = (answers: ReadonlySet<unknown>, answer: unknown): boolean =>
   typeof answer === "bigint"
     ? answers.has(answerOf(answer)) || answers.has(Number(answer))
     : answers.has(answer)
-/** Nothing is open under that number. */
-const NOTHING_OPEN: ReadonlySet<unknown> = new Set([-Errno.BADF])
-/**
- * What the module offers. Every way to it goes through these. When the page ends a program, its Worker may still run for a while, and
- * has no open files any more. In the system that program hears so, and its next change says that it has to stop. Here `heed` does at
- * once, or the rules would take it for a call that fails.
- */
-const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Exports =>
+/** What the module offers. Every way to it goes through these, and `look` answers for it. */
+const through = (
+  offered: WebAssembly.Exports,
+  look: (name: string, answer: unknown) => unknown,
+): WebAssembly.Exports =>
   Object.fromEntries(
     Object.entries(offered).map(([name, value]) => {
       if (typeof value !== "function" || MAY_ANSWER_SO.has(name)) return [name, value]
-      const call: Call = value as Call
-      const watchedCall: Call = (...given) => {
-        const answer = call(...given)
-        const isLeft = isOneOf(FOR_TYPESCRIPT, answer)
-        if (isLeft || isOneOf(NOTHING_OPEN, answer)) heed()
-        return isLeft ? leave(name) : answer
-      }
-      return [name, watchedCall]
+      const call = value as Call
+      const looked: Call = (...given) => look(name, call(...given))
+      return [name, looked]
     }),
   )
+const NOT_MADE: ReadonlySet<unknown> = new Set([Answer.NOT_HERE])
+/**
+ * For the disk suites. A program there hears `EIO` for a call that the module doesn't make, and for a disk that fails too, so only
+ * the module's own answer can tell. The page may have to bring names and contents, which is no failure.
+ */
+export const makingAll = (offered: WebAssembly.Exports): WebAssembly.Exports =>
+  through(offered, (name, answer) => (isOneOf(NOT_MADE, answer) ? leave(name) : answer))
+/** Nothing is open under that number. */
+const NOTHING_OPEN: ReadonlySet<unknown> = new Set([-Errno.BADF])
+/**
+ * When the page ends a program, its Worker may still run for a while, and has no open files any more. In the system that program
+ * hears so, and its next change says that it has to stop. Here `heed` does at once, or the rules would take it for a call that fails.
+ */
+const watched = (offered: WebAssembly.Exports, heed: () => void): WebAssembly.Exports =>
+  through(offered, (name, answer) => {
+    const isLeft = isOneOf(FOR_TYPESCRIPT, answer)
+    if (isLeft || isOneOf(NOTHING_OPEN, answer)) heed()
+    return isLeft ? leave(name) : answer
+  })
 class OnlyRust extends RustCore {
   declare readonly kernel: WebAssembly.Exports
   /** The functions of the module itself. Another module can only call these with a vector. */
