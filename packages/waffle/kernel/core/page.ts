@@ -555,7 +555,7 @@ export class PageCore {
   }
   /** A change has committed. Without an instance, the next holder or the next screen look with one serves the note. */
   afterDrop(): void {
-    if (!this.kernel.broken.found()) this.instance?.core.lookAfter()
+    this.instance?.core.lookAfter()
   }
   /** Terminal rings and notes need no lock. They can be used even while the page has it. */
   get forNotes(): RustCore | undefined {
