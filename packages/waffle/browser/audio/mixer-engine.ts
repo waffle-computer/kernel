@@ -305,6 +305,9 @@ function processCaptureSlot(
   quantum: number,
 ): void {
   const header = slot.header
+  // A recording that has ended stays attached until its detach, and the input can already be another
+  // microphone by then. The page records the end before it connects one.
+  if (Atomics.load(header, AudioHeaderWord.TERMINAL_ERRNO) !== AudioAtomicValue.ZERO) return
   const capacity = Atomics.load(header, AudioHeaderWord.CAPACITY_FRAMES) >>> 0
   const channels = Atomics.load(header, AudioHeaderWord.CHANNELS) >>> 0
   if (capacity === 0 || channels === 0) return
