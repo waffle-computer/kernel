@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, expect, type Mock, spyOn, test } from 
 import { createModuleWorker, type WorkerSource } from "../../../browser/worker/source.ts"
 import type { DiskSetup, MemorySetup } from "../../../kernel/page/disk-messages.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { TableHolders } from "../../../kernel/page/memory/table-holders.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import {
   bytes,
@@ -20,6 +21,7 @@ import { isLetGo, setFileState } from "../../../store/disk/disk-hold.ts"
 import { whenReleased } from "../../../store/disk/web-locks.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { Durable, FileState, formatFiles, G, Head, HOME, LANES } from "../core.ts"
+import { isInRust } from "../core/files.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile } from "../scene.ts"
 import { uncaughtIn } from "./broken-note.ts"
@@ -79,6 +81,8 @@ class SavingDisk extends PlayedWorker {
   }
   override postMessage(message?: unknown): void {
     if (hasKey(message, "goAhead")) return this.mount()
+    // It may answer when it has let go.
+    if (hasKey(message, "drop") && this.setup) return
     if (this.onSetup === OnSetup.Throw) throw new RangeError(NO_MEMORY)
     this.setup = message as DiskSetup | MemorySetup
     super.postMessage({ setup: { lockName: lifeLock(this.setup.life) } })
@@ -357,6 +361,23 @@ test("a silent Worker takes its lock just after the page has found it free: the 
   await until(() => reserved() === 0)
 })
 
+test("the page looks for the end of a silent Worker only once it was told to end, however early the system is over", async () => {
+  const holders = new TableHolders(locks)
+  const late = new LingeringWorker(OnSetup.Late)
+  late.lockName = "late"
+  holders.add(late.lockName)
+  let areGone: boolean | undefined
+  const looking = holders.allGone().then((answer) => (areGone = answer))
+  await Bun.sleep(QUIET_MS)
+  late.takeLock()
+  await until(() => locks.held.has(late.lockName))
+  holders.ended(late.lockName)
+  await Bun.sleep(QUIET_MS)
+  expect(areGone).toBeUndefined()
+  late.vanish()
+  expect(await looking).toBe(true)
+})
+
 test("the first one to hear that a Worker has ended by itself ends the system: the page has its proof, and needs no other answer", async () => {
   const heard: string[] = []
   await boot({
@@ -442,9 +463,12 @@ test("a disk that may be there without an answer keeps the memory counted for go
   const before = reserved()
   const names = [HOME, SECOND].map(lockOf)
   const uncaught = await uncaughtIn(async () => {
-    const stopping = system.stop()
+    let isOver = false
+    const stopping = system.stop().finally(() => (isOver = true))
     refuse()
     await Bun.sleep(QUIET_MS)
+    // The disk still saves, for all that the page knows.
+    expect(isOver).toBe(false)
     finishSave()
     await stopping
     await gone(...names)
@@ -575,15 +599,16 @@ async function killSecond(left: System): Promise<void> {
   void left.kill(SECOND)
   await until(() => workers.at(-1)!.isEnded)
 }
-/** Somebody has the kernel's lock until the system stops, so the page never gets it for this. */
+/** Somebody has the kernel's lock until the page has given up on it, so it only waits for the browser's proof. */
 async function killInVain(left: System): Promise<void> {
   const holder = new LockKeeper(left, LANES)
   holder.take()
   void left.kill(SECOND)
   await Bun.sleep(QUIET_MS)
   expect(workers.at(-1)!.isEnded).toBe(false)
-  holder.drop()
   void left.stop()
+  await until(() => workers.at(-1)!.isEnded)
+  holder.drop()
 }
 /** The disk Worker for files in memory says that it is over, and its lock never comes free. */
 async function loseKeeper(left: System): Promise<void> {
@@ -646,6 +671,25 @@ test("a start that can't send the tables to its first Worker gives them back, al
   await expect(start(UNMOUNTED)).rejects.toThrow(NO_MEMORY)
   await until(() => reserved() === 0)
 })
+
+// In TypeScript nothing counts for a disk Worker before its system is there.
+test.skipIf(!isInRust())(
+  "a start that is given up while its volume's disk Worker is silent keeps the memory counted until that one has let go",
+  async () => {
+    onDiskSetup = OnSetup.Silent
+    locks.willRefuse(lifeLock(NAME))()
+    const stop = new AbortController()
+    const starting = start({ ...MOUNTED, signal: stop.signal }).catch(String)
+    await until(() => locks.held.has(lifeLock(NAME)))
+    const before = reserved()
+    stop.abort("not now")
+    expect(await starting).toBe("not now")
+    await Bun.sleep(QUIET_MS)
+    expect(reserved()).toBe(before)
+    disks[0]!.onmessage!({ data: { dropped: true } })
+    await until(() => reserved() === 0)
+  },
+)
 
 test.each([
   { which: "never had the tables gives them back", isPrepared: false },
