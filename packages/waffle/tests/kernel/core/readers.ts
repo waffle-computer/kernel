@@ -95,7 +95,6 @@ else {
     return words
   }
 }
-const plain = { ...answering }
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
   const known = places.get(world)
@@ -184,12 +183,9 @@ const LOOKS = (PATHS as readonly (string | number)[]).concat(
 const live = tablesOf(hand.world)
 const before = copyOf(live)
 clock.now = THEN + 1_000_000_001
-const doomed = new Doomed(live, (step) => {
-  Object.assign(answering, stepped)
-  const world = newWorker(memory, at, WORKER, tasks, step)
-  Object.assign(answering, plain)
-  return world
-})
+const doomed = new Doomed(live, (step) =>
+  newWorker(memory, at, WORKER, tasks, step, undefined, undefined, stepped),
+)
 
 /** What happened during one kind of change. A test in which one of these is 0 is none. */
 interface Result {
