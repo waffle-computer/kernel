@@ -3,6 +3,7 @@ import { isDirty, isInDoubt } from "../../kernel/tables/disk.ts"
 import type { PageLoader } from "../../kernel/core.ts"
 import { loseDisk } from "./answers.ts"
 import {
+  DiskHold,
   DiskState,
   FileState,
   Head,
@@ -18,6 +19,7 @@ import { Outdated } from "./damage.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import {
+  type Heard,
   hearLetGo,
   isClosed,
   isHeard,
@@ -190,9 +192,10 @@ class DiskLoop {
    */
   private async waitStopped(wake: number): Promise<void> {
     const { w } = this.job
-    if (!isLetGo(w) || isOnceSaved(w)) return void (await this.wokenOrLate(wake))
-    hearLetGo(w)
-    await this.stayAway()
+    // A shutdown requested after a resume needs its own save. This stopped file cannot have made it.
+    const heard = hearLetGo(w)
+    if (heard !== DiskHold.HEARD) return void (await this.wokenOrLate(wake))
+    await this.stayAway(heard)
   }
 
   /** Until there is an answer about the room, this Worker sleeps in a way that lets it hear one. Nobody waits for it. */
@@ -433,7 +436,8 @@ class DiskLoop {
    */
   private async letGo(wake: number): Promise<void> {
     const { w, disk, file } = this.job
-    hearLetGo(w)
+    const heard = hearLetGo(w)
+    if (heard === undefined) return
     const began = performance.now()
     await this.commit(true)
     if (file.isLost) return
@@ -451,21 +455,21 @@ class DiskLoop {
     if (file.signComing && this.hasTime)
       return void (await this.answerUnless(() => !this.hasTime, this.askOnceSigned()))
     // A page that is left lets go once more for that.
-    if (!isHeard(w)) return
+    if (!isHeard(w, heard)) return
     // One that says nothing more gets one more save, and never a third one: a program may go on writing for ever, and others wait for
     // the file.
     if (this.isWorthAnother(began)) await this.commit(true)
-    if (file.isLost || !isHeard(w)) return
-    await this.stayAway()
+    if (file.isLost || !isHeard(w, heard)) return
+    await this.stayAway(heard)
   }
   /** Closes the file and gives the lock back until the page wants both. */
-  private async stayAway(): Promise<void> {
+  private async stayAway(heard: Heard): Promise<void> {
     const { w, disk, file, giveLockBack } = this.job
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
     setFileState(w, FileState.CLOSING)
     // Said first, looked second. A page that wants the file back asks for it first and looks second. So either it sees that it has
     // to wait, or this Worker sees that the file has to stay.
-    if (!isHeard(w)) return setFileState(w, FileState.OPEN)
+    if (!isHeard(w, heard)) return setFileState(w, FileState.OPEN)
     file.close()
     await giveLockBack()
     setFileState(w, FileState.CLOSED)

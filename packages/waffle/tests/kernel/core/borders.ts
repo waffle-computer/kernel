@@ -1139,12 +1139,12 @@ const cases: Readonly<Record<string, Case>> = {
     const lock = at.base + Head.LOCK
     words[lock] = OTHER + 1
     // JavaScript waits for the lock there, and meanwhile the other one gives it back.
-    const update = kernel.update.bind(kernel)
+    const awaitLock = kernel.awaitLock.bind(kernel)
     let waits = 0
-    kernel.update = (change) => {
+    kernel.awaitLock = () => {
       words[lock] = 0
       waits++
-      return update(change)
+      awaitLock()
     }
     f.equal("read", program.read(fd), 0)
     f.equal("its count", program.moved, 200)
@@ -1162,12 +1162,11 @@ const cases: Readonly<Record<string, Case>> = {
     // Who has the lock was told to stop. JavaScript finds that out only after it has tried to get the lock like any other.
     words[lock] = OTHER + 1
     words[retired]! |= IS_RETIRED
-    const update = kernel.update.bind(kernel)
+    const awaitLock = kernel.awaitLock.bind(kernel)
     let waits = 0
-    kernel.update = (change) => {
-      const result = update(change)
+    kernel.awaitLock = () => {
+      awaitLock()
       waits++
-      return result
     }
     f.equal("write", program.write(1), 0)
     f.equal("waits for the lock", waits, 1)
@@ -1190,12 +1189,12 @@ const cases: Readonly<Record<string, Case>> = {
       if (locks === 2) words[lock] = OTHER + 1
     }
     h.world.meanwhile = come
-    const update = kernel.update.bind(kernel)
+    const awaitLock = kernel.awaitLock.bind(kernel)
     let waits = 0
-    kernel.update = (change) => {
+    kernel.awaitLock = () => {
       words[lock] = 0
       waits++
-      return update(change)
+      awaitLock()
     }
     reader.list([BUFFER, LONG])
     f.equal("read", reader.read(0), 0)

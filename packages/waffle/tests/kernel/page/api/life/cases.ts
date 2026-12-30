@@ -9,6 +9,8 @@ import {
   encoder,
   Eyes,
   hangingDisk,
+  hangingFlush,
+  whenDiskHangs,
   inVolume,
   isVolumeFree,
   leftBy,
@@ -240,27 +242,15 @@ export const lifeCases: readonly PageCase[] = [
   },
   {
     name: "a disk that hangs is given up, its runtime says so, and the next one has all that was saved",
-    right: ["OWNER_LOST", "saved\n", {}],
+    right: [["OWNER_LOST", true, "saved"], ["OWNER_LOST", true, "saved"], {}],
     async got(place) {
       await place.runtime.dispose()
-      let said = ""
-      let failure: unknown
+      const said: unknown[] = []
       const left = await leftBy(async () => {
-        const stuck = createRuntime(
-          inVolume("life-stuck", {
-            filesystem: { shutdownTimeoutMs: 300 },
-            workers: { disk: hangingDisk },
-          }),
-        )
-        await sh(stuck, "echo saved >/work/first; sync")
-        await stuck.filesystem.writeFile("/work/second", encoder.encode(MARK))
-        failure = await codeOf(stuck.dispose())
-        // Chromium goes on with a Worker that hangs for two seconds. This start waits for its file, and nobody told it to.
-        await withRuntime(inVolume("life-stuck"), async (next) => {
-          said = await sh(next, "cat /work/first")
-        })
+        said.push(await stalledSave("life-stuck", hangingDisk, "writing the volume"))
+        said.push(await stalledSave("life-flush", hangingFlush, "waiting for a disk flush"))
       })
-      return [failure, said, left]
+      return said.concat(left)
     },
   },
   {
@@ -530,3 +520,24 @@ export const lifeCases: readonly PageCase[] = [
     },
   })),
 ]
+
+/** Keep the same call pending through a hide, a return and shutdown. Only the first file has a durability promise. */
+async function stalledSave(volume: string, disk: () => Worker, step: string): Promise<unknown[]> {
+  const eyes = new Eyes()
+  const options = inVolume(volume, { filesystem: { shutdownTimeoutMs: 300 }, workers: { disk } })
+  const stuck = createRuntime(options, undefined, eyes)
+  await stuck.filesystem.writeFileDurable("/work/first", "saved")
+  const hangs = whenDiskHangs()
+  await stuck.filesystem.writeFile("/work/second", encoder.encode(MARK))
+  await hangs
+  eyes.see(Sight.Hidden)
+  eyes.see(Sight.Visible)
+  const ending = stuck.dispose()
+  const code = await codeOf(ending)
+  const reason = await ending.catch(String)
+  // Chromium may take two seconds to end the Worker. The next start has to wait for its file.
+  const saved = await withRuntime(inVolume(volume), (next) =>
+    next.filesystem.readText("/work/first"),
+  )
+  return [code, reason?.includes(step) ? true : reason, saved]
+}

@@ -122,7 +122,7 @@ async function serveVolume(
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   opened.isStopped = () => isStopped(w)
   const tellMoved = progressTeller(w, () => post({ moved: true }))
-  const file = new ToldFile(opened, tellMoved)
+  const file = new ToldFile(opened, tellMoved, kernel)
   const started = performance.now()
   const disk = await mountVolume(memory, at, file, programs, memoryPages, make)
   if (checkpointAt) disk.checkpointAt = checkpointAt
