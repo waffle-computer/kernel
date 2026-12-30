@@ -3,7 +3,7 @@
  * variable or a file, because pages load it too.
  */
 import type { CoreModules, BytesOf, KernelLayout } from "../core.ts"
-import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { CORE_FILE, EXCHANGE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import type { Areas } from "../../../kernel/core/tables.ts"
 
@@ -47,7 +47,7 @@ export const buildOf =
 /** What a page loads, below the folder with all builds. */
 export const FOLDER_FOR_PAGES = FOLDERS[Core.RUST]
 export const FILES: readonly string[] = Object.values(FOLDERS).flatMap((folder) =>
-  [CORE_FILE, LANES_FILE].map((file) => `${folder}/${file}`),
+  [CORE_FILE, LANES_FILE, EXCHANGE_FILE].map((file) => `${folder}/${file}`),
 )
 /** No test has a Worker for programs with a higher number than 7. */
 export const AREAS: Areas = { workers: 8, hasDisk: true }

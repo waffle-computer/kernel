@@ -5,7 +5,7 @@ import {
   type ExchangeImports,
 } from "../../../kernel/shared-memory/exchange/contract.ts"
 import type { FileAtomic } from "../../../kernel/shared-memory/exchange/exchange.ts"
-import { copy, fileOf, page, piece, scene, wasm } from "./fixture.ts"
+import { copy, fileOf, page, piece, scene } from "./fixture.ts"
 
 const word = 8
 const vector = word * 2
@@ -135,7 +135,7 @@ test("the borrow ends on a throw and a second part uses only its own file", () =
   expect(file.data[0]).toBe(0)
 })
 
-test("a low-word collision preserves just the competing byte at each position", () => {
+test("a low-word collision preserves just the competing byte at each position", async () => {
   const { guest, data, room } = scene()
   const unexpected = () => {
     throw new Error("merge called home")
@@ -146,7 +146,9 @@ test("a low-word collision preserves just the competing byte at each position", 
   } satisfies ExchangeImports
   // Only this direct call may alias the twin. Its high word overwrites the low
   // word of the copy between the sample and the compare-exchange.
-  const { exports } = new WebAssembly.Instance(wasm, imports)
+  const file = Bun.file(new URL("../../../kernel/core/exchange.wasm", import.meta.url))
+  const { instance } = await WebAssembly.instantiate(await file.bytes(), imports)
+  const { exports } = instance
   const merge = exports.merge as Exchange["merge"]
   const stage = room + StoreNotes.staged
   const incoming = Uint8Array.of(3, 5, 7, 9, 11, 13, 15, 17)
