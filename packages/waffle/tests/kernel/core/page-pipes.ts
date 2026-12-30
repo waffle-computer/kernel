@@ -50,12 +50,19 @@ class Ends {
     const { kernel } = h.world
     return kernel.fileWord(kernel.file(slot, this.from), F.Target)
   }
-  /** Another process takes so many bytes out of the pipe. */
-  loses(most: number): Uint8Array {
+  /** A competing reader may receive just one stage while our long read is outstanding. */
+  readElsewhere(expected: Uint8Array): void {
     const { h, slot } = this.meeting
-    const read = new PipesInRust(coreOf(h.other), slot).read(this.from, most)
-    if (!(read instanceof Uint8Array)) throw new Error(`no bytes from the other reader: ${read}`)
-    return read
+    const reader = new PipesInRust(coreOf(h.other), slot)
+    let at = 0
+    while (at < expected.length) {
+      const part = reader.read(this.from, expected.length - at)
+      if (!(part instanceof Uint8Array) || part.length === 0)
+        throw new Error(`the other reader stopped after ${at} bytes: ${part}`)
+      if (!isSame(part, expected.subarray(at, at + part.length)))
+        throw new Error(`the other reader got different bytes at ${at}`)
+      at += part.length
+    }
   }
   isWhole(): void {
     this.f.isWhole(this.meeting.h)
@@ -129,7 +136,7 @@ export const PAGE_PIPE_CASES: Cases = {
     ends.writes(pattern(LONG))
     page.between = () => {
       page.between = () => {}
-      f.isTrue("what the other one reads", isSame(ends.loses(LITTLE), pattern(LITTLE)))
+      ends.readElsewhere(pattern(LITTLE))
     }
     ends.reads(pattern(LONG).subarray(LITTLE, LITTLE + BYTES_AT_ONCE))
     ends.reads(pattern(LONG).subarray(LITTLE + BYTES_AT_ONCE))
@@ -139,13 +146,13 @@ export const PAGE_PIPE_CASES: Cases = {
     const ends = new Ends(f)
     const { page } = ends
     ends.writes(pattern(LONG))
-    page.between = () => void ends.loses(LONG)
+    page.between = () => ends.readElsewhere(pattern(LONG))
     f.equal("the read", lengthOf(page.read(ends.from, TOO_MUCH)), String(BLOCK))
     // As many have come again, so only their place in the stream is another one.
     ends.writes(pattern(LONG))
     page.between = () => {
       page.between = () => {}
-      ends.loses(LONG)
+      ends.readElsewhere(pattern(LONG))
       ends.writes(pattern(LONG + 1).subarray(1))
     }
     ends.reads(pattern(LONG + 1).subarray(1, 1 + BYTES_AT_ONCE))
