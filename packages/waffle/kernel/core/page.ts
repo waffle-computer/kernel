@@ -714,6 +714,8 @@ export class PageCore {
   private giveBack(): void {
     const { borrower, instance } = this
     if (borrower === undefined || !instance || this.kernel.broken.found()) return
+    // A change was cut off and could not be undone. Before that no other call can be made.
+    if (this.kernel.mutex.held()) return
     try {
       instance.core.locked("give_pages_back", borrower)
       this.borrower = undefined

@@ -273,6 +273,7 @@ inRust("a turn that ends without its long write gives the pages back", () => {
   const write = () => p.page.writeLong(p.slot, p.fd, bytes, 0, AS_ITSELF)
   expect(write).toThrow(LockTaken)
   p.beforeGet = () => {}
+  p.page.over()
   expect(h.head(Head.PAGES_LEFT)).toBeLessThan(free)
   mutex.drop()
   p.page.over()
