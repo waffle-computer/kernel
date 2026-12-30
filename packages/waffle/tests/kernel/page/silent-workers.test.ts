@@ -258,7 +258,7 @@ test("a disk Worker that stays silent is replaced, and never hears that it may t
   await system.stop()
 })
 /** A system without a volume whose files need the disk Worker. */
-async function needingDisk(options: SystemOptions = {}): Promise<System> {
+async function needingDisk(options: Partial<SystemOptions> = {}): Promise<System> {
   const booting = boot({ pages: PAGES, ...options })
   ;(await started(workers, 1)).says(READY)
   const system = await booting

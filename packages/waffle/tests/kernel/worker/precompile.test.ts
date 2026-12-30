@@ -111,7 +111,7 @@ test("a hint drops a busy open or version check inside the reader", async () => 
 test("a hint never asks the page for contents replaced after the open", async () => {
   const { host, scene, before } = await ready()
   const core = host.core!
-  const { root, files, kernel } = scene
+  const { root, files } = scene
   const image = new Image([PROGRAM, program(2)])
   root.unlink(PATH)
   image.install(scene, PATH, 0)

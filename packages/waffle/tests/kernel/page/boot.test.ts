@@ -145,7 +145,7 @@ test.each([
 )
 
 /** A page without a volume that needs its disk Worker, which has not answered yet. */
-async function needingWorker(options: SystemOptions = {}): Promise<System> {
+async function needingWorker(options: Partial<SystemOptions> = {}): Promise<System> {
   const booting = System.boot({ ...chosenCore, locks: new PlayedLocks(), pages: PAGES, ...options })
   while (workers.length === 0) await Bun.sleep(1)
   workers[0]!.onmessage!({ data: { ready: true } })
@@ -260,7 +260,7 @@ test("a start whose locks the browser refuses says so once, and gives its memory
 })
 
 /** One whose first Worker is there. */
-async function startedSystem(options: SystemOptions = {}): Promise<System> {
+async function startedSystem(options: Partial<SystemOptions> = {}): Promise<System> {
   const booting = System.boot({ ...chosenCore, locks: new PlayedLocks(), ...options })
   await until(() => workers.length > 0)
   workers[0]!.onmessage!({ data: { ready: true } })

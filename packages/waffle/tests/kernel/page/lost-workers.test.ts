@@ -364,7 +364,7 @@ test("an error in a Worker that goes on is reported", async () => {
 })
 
 /** Only the first Worker for programs, and beside it perhaps the one that answers lanes. */
-const FEWEST: SystemOptions = { warm: 1, workers: 1 }
+const FEWEST: Partial<SystemOptions> = { warm: 1, workers: 1 }
 const KINDS: readonly [string, number, Start][] = [
   ["only Worker for programs", HOME, FEWEST],
   ["Worker that answers lanes", LANES, { ...FEWEST, withLanes: true }],
@@ -497,7 +497,7 @@ test.each([
   }
 })
 const LATE = { bytes: new Uint8Array([1]), source: new Int32Array(8).fill(1) }
-const WITH_LATE: SystemOptions = { supplier: { contents: async () => LATE.bytes } }
+const WITH_LATE: Partial<SystemOptions> = { supplier: { contents: async () => LATE.bytes } }
 /** Somebody wants a file whose contents have just come. */
 async function bringLate(
   signal = new AbortController().signal,

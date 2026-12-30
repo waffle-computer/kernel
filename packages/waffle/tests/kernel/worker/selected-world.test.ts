@@ -141,13 +141,10 @@ test("later Workers and the disk use their own world's build after another selec
   }
 })
 
-test("a scene rejects a missing or foreign host before opening the seat", async () => {
+test("a scene rejects a foreign host before opening the seat", async () => {
   const { binding } = makeWorld()
   const { kernel } = binding
   const foreign = makeWorld().binding
-  await expect(besideHost({ kernel, core: undefined })).rejects.toThrow(
-    "another build owns these tables",
-  )
   await expect(besideHost({ kernel, core: foreign.core })).rejects.toThrow(
     "wrong tables for the host core",
   )
@@ -157,13 +154,14 @@ test("a scene rejects a missing or foreign host before opening the seat", async 
   expect(other.kernel.core instanceof CheckedCore).toBe(checked)
 })
 
-test("a missing host cannot replace the modules registered before the first seat", async () => {
+test("a foreign host cannot replace the modules registered before the first seat", async () => {
   const { at, kernel: owner } = makeWorld()
   const modules = await modulesFor(chosen, coreFile, at)
   const memory = wordsOf(modules)
   const kernel = new WorkerInRust(memory, at, owner.worker)
-  await expect(besideHost({ kernel, core: undefined })).rejects.toThrow(
-    "another build owns these tables",
+  const foreign = makeWorld().binding
+  await expect(besideHost({ kernel, core: foreign.core })).rejects.toThrow(
+    "wrong tables for the host core",
   )
   const next = newWorkerWith(newProgramMemory(), memory, at, OTHER, [])
   expect(next.binding.core?.modules.kernel).toBe(modules.kernel)

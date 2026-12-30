@@ -288,7 +288,6 @@ test("without a disk its pages and its row are free as soon as somebody goes on 
  */
 async function systemOn({ page, owner }: Scene) {
   const ended = new AbortController()
-  const { memory, at } = owner
   const files = new PageFiles(page.rust, new LastCalls(LIMIT_MS, ended.signal))
   const over = (): AbortController => new AbortController()
   const system = Object.assign(Object.create(System.prototype) as object, {

@@ -78,12 +78,7 @@ function addToHost(core: RustCore, folder: Folder): void {
   }
   const chdir = core.chdir.bind(core)
   core.chdir = (slot, path, by) =>
-    paths.through<number>(
-      slot,
-      path,
-      (next) => chdir(slot, next, by),
-      opening.directory,
-    )
+    paths.through<number>(slot, path, (next) => chdir(slot, next, by), opening.directory)
   const fchdir = core.fchdir.bind(core)
   core.fchdir = (slot, fd) => {
     for (;;) {

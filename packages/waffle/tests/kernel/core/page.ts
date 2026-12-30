@@ -2157,7 +2157,6 @@ const cases: Readonly<Record<string, Case>> = {
   async "a step of the page hears what the disk can't bring, whichever of its calls has asked"(f) {
     const cold = new ColdPage()
     const { files: rust, core } = cold.page
-    const { kernel, at } = cold.h.world
     const files = new PageFiles(rust, new LastCalls(0))
     // Nobody has anything in these directories in use, so their names can leave.
     const [FIRST, DIRECTORY] = ["/home/u/pub/deep", "/home/u/pub/more"]

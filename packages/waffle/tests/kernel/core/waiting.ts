@@ -3,6 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { HostSignals } from "../host-signals.ts"
+import { selectedCore } from "../host-reply.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -1713,7 +1714,7 @@ const cases: Readonly<Record<string, Case>> = {
     let transfer = 0
     const sleeps = onFirstWait(first, () => {
       send(h)
-      host.endWaitAt = (slot) => {
+      host.endWaitAt = (slot: number) => {
         host.endWaitAt = leave
         f.equal("thread leaving its wait", slot, h.task.slot)
         transfer = second.wakeAt(OUTER, ALL) ?? 0

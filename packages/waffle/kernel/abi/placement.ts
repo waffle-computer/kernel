@@ -576,7 +576,7 @@ export function jspiPlacement<P>(
   meteredCalls = 0,
 ): Placement<P> {
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls || ENDLESS)
-  const { rest, finish, whole, again } = promisedWaits(calls, wait)
+  const { rest, finish, again } = promisedWaits(calls, wait)
   const waiter = newWaiter()
   /** One for all calls of a seat that have the same `waits`. */
   const rests = new WeakMap<Seat<P>, Map<SeldomWaits | undefined, WebAssembly.ImportValue>>()

@@ -100,13 +100,12 @@ function hasModules(tables: Tables): tables is CoreModules {
 }
 
 /** A host has already selected and compiled the modules for this memory. */
-export function besideCore(memory: SharedArrayBuffer, core: RustCore | undefined): void {
-  if (core && wordsOf(core.modules) !== memory) throw new Error("wrong tables for the host core")
+export function besideCore(memory: SharedArrayBuffer, core: RustCore): void {
+  if (wordsOf(core.modules) !== memory) throw new Error("wrong tables for the host core")
   const known = registeredChoice(memory)
-  if (known && known.modules?.kernel !== core?.modules.kernel)
+  if (known && known.modules?.kernel !== core.modules.kernel)
     throw new Error("another build owns these tables")
   if (known) return
-  if (!core) throw new Error("this host has no core")
   memories.set(memory, core.modules)
   choices.set(memory, rust(core.modules, core instanceof CheckedCore))
 }
