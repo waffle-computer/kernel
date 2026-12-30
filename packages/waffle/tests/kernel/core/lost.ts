@@ -1,5 +1,6 @@
 /** A Worker is lost in the middle of a change, and another one takes that back. Import it before the core, see `between-stores.ts`. */
 import { beforeStores } from "./between-stores.ts"
+import { comparisonFiles } from "../in-typescript.ts"
 import { addressesOf } from "../../../kernel/core/tables.ts"
 import { copyOf, type Tables } from "../compared-tables.ts"
 import { clock, type World } from "../world.ts"
@@ -76,7 +77,7 @@ export const inRust: TakeOver = ({ kernel, at }, gone, before = nothing) => {
 }
 export const inTypeScript: TakeOver = ({ files }, gone, before = nothing) => {
   if (!files.lock.takeOver(gone + 1)) return 0
-  const undone = beforeStores(before, () => files.mend())
+  const undone = beforeStores(before, () => comparisonFiles(files).mend())
   files.lock.drop()
   return undone
 }

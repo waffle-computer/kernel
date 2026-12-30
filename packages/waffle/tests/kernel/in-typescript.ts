@@ -7,10 +7,11 @@ import { LockKind, LockMode, NO_END } from "../../kernel/tables/file-locks.ts"
 import { OpenFlag, ROOT_INO } from "../../kernel/tables/files.ts"
 import type { World } from "./world.ts"
 import { comparisonKernel } from "./processes.ts"
+import type { WorkerCalls } from "../../kernel/worker/task/binding.ts"
 import type { WorkerSeat, Stops } from "./selected-world.ts"
 
 type Store = Pick<World, "files">
-export function comparisonFiles(files: World["files"]): Files {
+export function comparisonFiles(files: WorkerCalls["files"]): Files {
   if (files instanceof Files) return files
   throw new Error("no TypeScript file store in this Worker")
 }

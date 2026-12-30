@@ -19,7 +19,7 @@ import {
 import { type Page, pageOn } from "../../../../apps/page.ts"
 import type { Root } from "../../../../callers.ts"
 import { FOLDER, mountOutside } from "../../../../core/outside.ts"
-import type { Kernel } from "../../../../core.ts"
+import type { WorkerKernel } from "../../../../../../kernel/worker/task/binding.ts"
 import { G, Signal, signaled } from "../../../../../../kernel/tables/layout.ts"
 import { startErrnoOf } from "../../../../../../kernel/abi/child-status.ts"
 import { besideHost, sceneOf } from "../../../../scene.ts"
@@ -47,7 +47,7 @@ interface Scene {
   readonly hosts: readonly SuspendHost[]
   readonly root: Root
   /** What the programs of another Worker have. */
-  readonly others: Kernel
+  readonly others: WorkerKernel
   charged: number
 }
 /** One Worker, or two that give each other every program. `next` is the program in the folder. */
@@ -89,7 +89,7 @@ function whenWaiting({ hosts }: Scene, work: () => void): void {
     }
   }
 }
-function watchPressure(kernel: Kernel, work: () => void): void {
+function watchPressure(kernel: WorkerKernel, work: () => void): void {
   const starve = kernel.starve.bind(kernel)
   kernel.starve = (exhausted) => {
     starve(exhausted)

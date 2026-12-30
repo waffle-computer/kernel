@@ -1,9 +1,10 @@
 /** What the page does before mounting a volume, and on either side of unmounting one. */
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { FIRST_VOLUME, MountField, MountState } from "../../../kernel/tables/store.ts"
+import { FIRST_VOLUME, ModeFlag, MountField, MountState } from "../../../kernel/tables/store.ts"
 import { mountRow, volumeIn, volumesOf } from "../../../kernel/tables/mounts.ts"
 import { Volumes } from "../core.ts"
-import type { World } from "../world.ts"
+import { comparisonFiles } from "../in-typescript.ts"
+import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 
 export function sweep(core: HostCalls): number {
   const answer = core.sweep()
@@ -25,21 +26,23 @@ export function unmount(core: HostCalls, path: string): number {
 }
 
 /** Keep the host's mount options and sweep order, but insist that the selected core answers. */
-export function volumesFor({ files, kernel }: Owner): Volumes {
+export function volumesFor({ files, kernel }: Owner): Mounts {
   const { core } = kernel
-  if (!core) return new Volumes(files)
-  return new Volumes(files, {
-    mount(path, mode, pages, hasOwnRoom) {
-      const answer = core.mount(path, mode, pages, hasOwnRoom)
+  if (!core) return new Volumes(comparisonFiles(files))
+  return {
+    mount(path, { pages, mode = 0o755, computed, outside, hasOwnRoom } = {}) {
+      sweep(core)
+      const limit = computed || outside ? 0 : (pages ?? files.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]!)
+      const flags = mode | (computed ? ModeFlag.NAMES_COMPUTED : 0) | (outside ? ModeFlag.OUTSIDE : 0)
+      const answer = core.mount(path, flags, limit, hasOwnRoom)
       if (answer === undefined) throw new Error(`the core did not mount ${path}`)
       return answer
     },
-    unmount: (path) => remove(core, path),
-    sweep: () => sweep(core),
-  })
+    unmount: (path) => unmount(core, path),
+  }
 }
 
-type Owner = Pick<World, "files" | "kernel">
+type Owner = Pick<WorkerCalls, "files" | "kernel">
 export type Mounts = Pick<Volumes, "mount" | "unmount">
 
 /** A fixture that needs a volume to appear or disappear before the next step. */

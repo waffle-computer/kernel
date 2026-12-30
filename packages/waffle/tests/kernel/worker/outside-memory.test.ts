@@ -16,7 +16,7 @@ import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import type { Kernel } from "../core.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { NONE, Signal } from "../../../kernel/tables/layout.ts"
 import { giveMemory, countPages } from "../given-memory.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
@@ -173,7 +173,7 @@ const budget = (checked: boolean) => {
   return { kernel, budget: limited, share }
 }
 /** Answers how many pages the programs have, and how many memories. */
-const heldIn = (kernel: Kernel) => (): readonly number[] => [
+const heldIn = (kernel: WorkerKernel) => (): readonly number[] => [
   kernel.memoryHeld(),
   kernel.memoriesHeld(),
 ]

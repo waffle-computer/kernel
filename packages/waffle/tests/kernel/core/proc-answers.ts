@@ -16,7 +16,9 @@ import {
   WORKER_BASE,
 } from "../../../kernel/tables/layout.ts"
 import { C, NAME_BYTES, Entry } from "../../../kernel/tables/commands.ts"
-import { type Kernel, TERMINAL_BASE } from "../core.ts"
+import { beganIn } from "../../../kernel/tables/memory.ts"
+import type { Tables } from "../../../kernel/tables/readers.ts"
+import { TERMINAL_BASE } from "../core.ts"
 import { processors } from "../../../kernel/abi/processors.ts"
 import { asText } from "./proc-scene.ts"
 
@@ -37,7 +39,7 @@ const STATES = {
   [State.RUNNING]: "running",
 } as const
 
-function state(kernel: Kernel, home: number, row: number): keyof typeof STATES {
+function state(kernel: Tables, home: number, row: number): keyof typeof STATES {
   if (kernel.proc(home, P.State) === ProcState.Zombie) return State.ZOMBIE
   if (kernel.proc(home, P.Stopped) && kernel.proc(home, P.News) !== ChildNews.STOPPING)
     return State.STOPPED
@@ -48,7 +50,7 @@ function state(kernel: Kernel, home: number, row: number): keyof typeof STATES {
 
 /** These fixtures have no CPU counter wrap and keep the original parent or init. */
 export function processText(
-  kernel: Kernel,
+  kernel: Tables,
   rows: readonly number[],
   row: number,
   entry: Entry,
@@ -126,7 +128,7 @@ export function processText(
       0,
       threads.length,
       0,
-      ticksOf(Math.max(0, started - kernel.began)),
+      ticksOf(Math.max(0, started - beganIn(kernel.memory)[0]!)),
       pages * WASM_PAGE,
       pages,
       "18446744073709551615",
@@ -143,7 +145,7 @@ export function processText(
 
 /** The wall clock can jump after the mount. Only btime uses it. */
 export function machineAnswer(
-  kernel: Kernel,
+  kernel: Tables,
   rows: readonly number[],
   entry: Entry,
   up: number,
