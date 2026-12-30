@@ -17,8 +17,8 @@ import {
 import { bytes } from "../../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../../memory/reservations.ts"
 import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../abi/wire.ts"
-import { appOf } from "../../../tables/apps.ts"
 import { NONE, P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
+import { App, APP_BASE } from "../../../tables/rows.ts"
 import {
   type Answer,
   Ask,
@@ -89,13 +89,19 @@ export class GraphicsDesk implements Desk {
    */
   isEligible(peer: Image): boolean {
     if (peer.image === NO_PROGRAM) return false
-    const { kernel } = this.machine
-    const slot = kernel.find(peer.pid)
+    const slot = this.machine.kernel.find(peer.pid)
     if (slot === NONE) return false
-    const session = this.sessions.get(appOf(kernel, slot))
+    const session = this.sessionIn(slot)
     if (!session || isRevoked(session)) return false
-    // Last, because the row may have become another process's while the page read it.
+    // Behind all that was read of the row, because it may be another process's by now.
     return this.runs({ ...peer, slot })
+  }
+  /** The session of the app that a process belongs to. It never moves to another app. No read here may come after a later one. */
+  private sessionIn(slot: number): GraphicsSession | undefined {
+    const { words } = this.machine.kernel
+    const app = Atomics.load(words, PROC_BASE + slot * P.WORDS + P.App) - 1
+    if (app === NONE) return undefined
+    return this.sessions.get(Atomics.load(words, APP_BASE + app * App.WORDS + App.First))
   }
 
   answer(question: Question): Answer {
@@ -138,13 +144,16 @@ export class GraphicsDesk implements Desk {
   /**
    * Whether the process still runs this program. The tables say so, because the browser doesn't promise the order in which messages
    * of several Workers come: a question may come after the end of the program that asks, and nobody would ever close the connection.
+   *
+   * The page has no lock here, so the number of the process comes last. Nobody else gets it meanwhile. When it is still there, all
+   * that was read before is of this process too, and not of the next one in the row.
    */
   private runs({ slot, pid, image }: Row): boolean {
     const { words } = this.machine.kernel
     const read = (field: P): number => Atomics.load(words, PROC_BASE + slot * P.WORDS + field)
+    if (read(P.Executed) !== image) return false
     const state = read(P.State)
-    if (state === ProcState.Free || state === ProcState.Zombie) return false
-    return read(P.Pid) === pid && read(P.Executed) === image
+    return state !== ProcState.Free && state !== ProcState.Zombie && read(P.Pid) === pid
   }
   /** Without what the last program of the same process had. */
   private userOf({ pid, image, slot }: Row): User {

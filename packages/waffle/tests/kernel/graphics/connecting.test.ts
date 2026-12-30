@@ -1,5 +1,5 @@
 /** Whether a program that connects to a service of the page may use the graphics card, on real tables. A test plays the programs. */
-import { afterAll, afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, type Mock, spyOn, test } from "bun:test"
 import { createDisplayOwner, type GraphicsSession } from "../../../browser/display/owner.ts"
 import { Ask, type Image, Tell } from "../../../kernel/graphics/messages.ts"
 import { GraphicsDesk } from "../../../kernel/page/api/windows/desk.ts"
@@ -257,4 +257,83 @@ test("the next process with the same number has nothing to do with the one that 
   expect(desk.isEligible(who)).toBe(false)
   connect(third.task)
   expect(desk.isEligible(await peer())).toBe(true)
+})
+
+/** Runs `act` right before the page's read number `step` in `look`. Answers what `look` says, and whether it came so far. */
+function meanwhile<T>(step: number, act: () => void, look: () => T): readonly [T, boolean] {
+  const load = Atomics.load.bind(Atomics) as (words: Int32Array, at: number) => number
+  let left = step
+  const reads = spyOn(Atomics, "load") as unknown as Mock<typeof load>
+  reads.mockImplementation((words, at) => {
+    if (--left === 0) act()
+    return load(words, at)
+  })
+  try {
+    const said = look()
+    return [said, left <= 0]
+  } finally {
+    reads.mockRestore()
+  }
+}
+
+test("a look without the lock never takes a part of the next process for the one that has connected", async () => {
+  const { beside, desk, end, execute, imageOf, kernel, newSession, start } = await world()
+  const allowed = await start(newSession())
+  const stranger = await start()
+  // Their children are gone at once when they end.
+  for (const { task } of [allowed, stranger])
+    setProcessWord(kernel, task.slot, P.NoChildWait, Number(true))
+  /** A child that has begun so many programs. */
+  const childOf = ({ task }: Started, programs: number): Task => {
+    const child = beside.fork(task)
+    for (let begun = 0; begun < programs; begun++) execute(child)
+    return child
+  }
+  // It has gone on with another program, or nobody has allowed it the card. The next one in its row has what it lacks.
+  const cases = [
+    { from: allowed, programs: 2 },
+    { from: stranger, programs: 1 },
+  ]
+  for (const { from, programs } of cases) {
+    let step = 0
+    for (let isInside = true; isInside;) {
+      const child = childOf(from, programs)
+      const who = { pid: child.pid, image: 1 }
+      let next: Task | undefined
+      const replace = (): void => {
+        end(child)
+        next = childOf(allowed, 1)
+      }
+      const [said, wasInside] = meanwhile(++step, replace, () => desk.isEligible(who))
+      expect([step, said]).toEqual([step, false])
+      isInside = wasInside
+      if (next) expect([next.slot, imageOf(next).image]).toEqual([child.slot, 1])
+      end(next ?? child)
+    }
+    // The state, the number and the app, at least.
+    expect(step).toBeGreaterThan(3)
+  }
+})
+
+test("a program that goes on with another one or ends during the look is not eligible afterwards", async () => {
+  const { beside, desk, end, execute, kernel, newSession, start } = await world()
+  const { task } = await start(newSession())
+  setProcessWord(kernel, task.slot, P.NoChildWait, Number(true))
+  for (const change of [execute, end]) {
+    let step = 0
+    for (let isInside = true; isInside;) {
+      const child = beside.fork(task)
+      execute(child)
+      const who = { pid: child.pid, image: 1 }
+      const [said, wasInside] = meanwhile(
+        ++step,
+        () => change(child),
+        () => desk.isEligible(who),
+      )
+      isInside = wasInside
+      expect(isInside || said).toBe(true)
+      expect(desk.isEligible(who)).toBe(!isInside)
+      if (change !== end || !isInside) end(child)
+    }
+  }
 })
