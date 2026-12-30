@@ -105,7 +105,7 @@ function readOn(wanted: number): Act {
   return {
     wanted,
     prepare: (h) => {
-      const slot = h.world.kernel.fork(h.task.slot)
+      const slot = h.world.processes.fork(h.task.slot)
       return makeTask(slot, h.world.kernel.proc(slot, P.Pid))
     },
     act: (other, child) => {
@@ -447,8 +447,8 @@ function closeTogether(bad: string[]): string[] {
     h.open("/etc")
     const helper = secondThread(h)
     let theirs: number | undefined
-    const act = ({ world: { kernel } }: Hand): void =>
-      void (theirs = kernel.close(helper.slot, closes))
+    const act = ({ world }: Hand): void =>
+      void (theirs = world.processes.tryClose(helper.slot, closes))
     return atEachStep(name, h, OWN, act, (step) => {
       const answer = call(h)
       if (!isRight(answer, theirs)) bad.push(`${name}, at step ${step}: ${answer} and ${theirs}`)
@@ -561,7 +561,7 @@ function readWhileReplaced(
   const helper = secondThread(h)
   const act = (other: Hand): void => {
     if (other.world.by.dup(helper, theirs, own, true, false) !== own) throw new Error("it stays")
-    if (after === After.Ends) other.world.kernel.end(helper.slot, THREAD_OVER)
+    if (after === After.Ends) other.world.processes.end(helper.slot, THREAD_OVER)
     if (after === After.Reused && other.open(THIRD) < 0) throw new Error("nobody opens it")
   }
   const label = cold ? `${name} with a cold page` : name
@@ -725,7 +725,7 @@ function lookWhileClosed(bad: string[]): string {
   unlink(h, PATH)
   const helper = secondThread(h)
   const act = (other: Hand): void => {
-    if (other.world.kernel.close(helper.home, OWN) < 0) throw new Error("it stays open")
+    other.world.processes.close(helper.home, OWN)
     fill(other, HOLLOW, new Uint8Array())
     if (truncate(other, HOLLOW, LENGTH) !== 0) throw new Error("it stays empty")
   }
@@ -866,7 +866,7 @@ function seekTogether(bad: string[]): string {
   const h = new Hand(false)
   fill(h, PATH, text(Kind.Old))
   h.open(PATH)
-  const slot = h.world.kernel.fork(h.task.slot)
+  const slot = h.world.processes.fork(h.task.slot)
   const child = makeTask(slot, h.world.kernel.proc(slot, P.Pid))
   let moves = 0
   const move = (other: Hand): void => {

@@ -1,7 +1,7 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
-import { comparison } from "../../../kernel/worker/comparison.ts"
+import { comparison } from "../../../kernel/worker/task/binding.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
 import type {
   FromLaneWorker,

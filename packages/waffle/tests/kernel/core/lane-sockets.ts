@@ -551,14 +551,13 @@ const cases: Cases = {
   },
   async "a program in the background changes the terminal when its handler says so"(f) {
     const lanes = new Lanes()
-    const { kernel } = lanes.h.world
-    const { slot } = lanes.h.task
-    kernel.setsid(slot)
+    const { by } = lanes.h.world
+    by.expectSessionLeader(lanes.h.task)
     const shell = new Talker(f, lanes, lanes.program())
     const [, slave] = shell.terminal()
     const job = new Talker(f, lanes, lanes.child())
     const { pid } = job.behind
-    kernel.setpgid(slot, job.behind.seat.proc.slot, pid)
+    by.setGroup(lanes.h.task, pid, pid)
     let ran = 0
     const settings = raw(7, 0)
     job.behind.handle(Signal.TTOU, () => void ran++)

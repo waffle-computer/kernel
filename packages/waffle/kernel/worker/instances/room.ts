@@ -5,7 +5,7 @@
 import { PROGRAM_MAX_MEMORY_PAGES } from "../../../memory/shared-memory-limits.ts"
 import { BLOCK } from "../../abi/calls.ts"
 import { ENOMEM } from "../../abi/wire.ts"
-import type { WorkerKernel as Kernel } from "../binding.ts"
+import type { WorkerKernel as Kernel } from "../task/binding.ts"
 import { NONE, THREAD_OVER } from "../../tables/layout.ts"
 import type { Task } from "../task/task.ts"
 import { type Image, pagesOf, type Program, sizeOf, type Snapshot, weightOf } from "../program.ts"

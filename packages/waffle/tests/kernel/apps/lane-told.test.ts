@@ -1,4 +1,5 @@
 /** The Worker for lanes is told to stop just when the wait of a program there is over, and its call wants the lock again. */
+import { wakeProcess } from "../wakes.ts"
 import { condemn } from "../worker/children.ts"
 import { afterEach, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
@@ -48,7 +49,7 @@ test(
       Atomics.and(kernel.words, lock, ~LOCK_WAITERS)
       // For a signal with a handler the call wants the lock, and it can only wait for that.
       kernel.words[PROC_BASE + slot * P.WORDS + P.Pending]! |= 1 << USR1
-      kernel.wakeProcess(slot)
+      wakeProcess(kernel, slot)
       for (const end = performance.now() + NEVER_MS; performance.now() < end && !isWaiting;)
         isWaiting = (Atomics.load(kernel.words, lock) & LOCK_WAITERS) !== 0
       waitThen = wait()

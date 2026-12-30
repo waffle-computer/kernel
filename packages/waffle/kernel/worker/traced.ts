@@ -1,5 +1,5 @@
 /** Prints every call of the programs of a Worker, with its arguments and its result. */
-import type { WorkerCalls } from "./binding.ts"
+import type { WorkerCalls } from "./task/binding.ts"
 import type { Task } from "./task/task.ts"
 
 function brief(value: unknown): string {

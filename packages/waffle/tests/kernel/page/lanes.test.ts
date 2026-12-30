@@ -1,9 +1,8 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
-import { StartingInRust } from "../../../kernel/core/starting-in-rust.ts"
-import { inTypeScript } from "../../../kernel/page/own/page-in-typescript.ts"
+import { HostSignals } from "../host-signals.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
-import { createHost, startFor, setProcessWord } from "../processes.ts"
+import { comparisonKernel, createHost, startFor, setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
@@ -282,7 +281,7 @@ test.skipIf(!isInRust())(
   },
 )
 /** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it has to. */
-function giveAndKill({ kernel, memory, at, core }: System): boolean {
+function giveAndKill({ kernel, memory, at }: System): boolean {
   const first = workerOf({ memory, at }, HOME)
   const jobs = new WorkerJobs(first)
   jobs.begin()
@@ -295,17 +294,13 @@ function giveAndKill({ kernel, memory, at, core }: System): boolean {
     gid: 0,
     descriptors: [NONE, NONE, NONE],
   })
-  const host = core ? core.newProcess() : createHost(inTypeScript(kernel), PAGE_OWNER)
-  expect(host).toBeGreaterThanOrEqual(0)
-  const pid = core
-    ? new StartingInRust(core, host, start, false).begin()
-    : startFor(inTypeScript(kernel), host, start)
+  const pid = startFor(kernel, createHost(kernel, PAGE_OWNER), start)
   expect(pid).toBeGreaterThan(0)
   const slot = jobs.nextJob()
   expect(slot).toBeGreaterThanOrEqual(0)
   jobs.giveJob(slot, LANES, first.takeJob(slot))
-  if (core) expect(core.needed.signalProcess(pid, Signal.KILL)).toBe(0)
-  else inTypeScript(kernel).kill(pid, Signal.KILL)
+  if (kernel.core) expect(kernel.core.signalProcess(pid, Signal.KILL)).toBe(0)
+  else new HostSignals(comparisonKernel(kernel)).kill(pid, Signal.KILL)
   return kernel.dyingIn(LANES) === pid
 }
 /** After this time, the page looks at what it has to do. */
@@ -416,19 +411,12 @@ async function connecting(more: (program: ConnectedProgram) => void = () => {}) 
   lanes.adapt(file(1), BASH)
   lanes.adapt(file(2), { ...BUN, connect })
 
-  const { kernel, core } = booted.system
-  const host = core ? core.newProcess() : createHost(inTypeScript(kernel), PAGE_OWNER)
-  expect(host).toBeGreaterThanOrEqual(0)
+  const { kernel } = booted.system
+  const host = createHost(kernel, PAGE_OWNER)
   // Its children leave no zombies.
   setProcessWord(kernel, host, P.NoChildWait, 1)
   /** A process goes on until somebody ends it. Which Worker has its program is all the same here. */
-  const spawn = (parent = host): number => {
-    const child = core ? core.needed.fork(parent) : inTypeScript(kernel).fork(parent)
-    if (child === undefined || child < 0) throw new Error(`cannot fork: ${child}`)
-    const pid = kernel.proc(child, P.Pid)
-    expect(pid).toBeGreaterThan(0)
-    return pid
-  }
+  const spawn = (parent = host): number => kernel.proc(forkChild(kernel, parent), P.Pid)
   const pid = spawn()
   const slot = kernel.find(pid)
 
@@ -451,7 +439,7 @@ async function connecting(more: (program: ConnectedProgram) => void = () => {}) 
     lastOf(LANE_WORKER).say({ spent: runner })
     await settle()
   }
-  return { ...booted, lanes, programs, kernel, core, host, pid, slot, spawn, give, begin, spend }
+  return { ...booted, lanes, programs, kernel, host, pid, slot, spawn, give, begin, spend }
 }
 /** What the Worker heard after its lane. */
 const answerTo = (worker: SiteWorker): Connection | undefined =>
@@ -538,18 +526,17 @@ test("the port of a program that has ended by itself stays open until the page c
   expect(await hears(programs[0]!, portOf(worker))).toBe(false)
 })
 test("a page that ends process number 1, which no signal ends, ends the system with it", async () => {
-  const { programs, kernel, core, slot, spawn, begin } = await connecting()
-  const first = kernel.find(spawn())
-  expect(first).toBeGreaterThanOrEqual(0)
-  if (core) expect(core.needed.beFirst(first)).toBe(0)
-  else new ProgramStarts(inTypeScript(kernel)).beFirst(first)
+  const { programs, kernel, host, slot, spawn, begin } = await connecting()
+  const first = forkChild(kernel, host)
+  if (kernel.core) expect(kernel.core.beFirst(first)).toBe(0)
+  else new ProgramStarts(comparisonKernel(kernel)).beFirst(first)
   expect(kernel.words[G.First]).toBe(first + 1)
   const pid = kernel.proc(first, P.Pid)
   const { die } = await begin(0, pid)
   await begin(1, spawn(first))
   const killed = (): number[] => [first, slot].map((slot) => kernel.proc(slot, P.Kill))
-  if (core) expect(core.needed.signalProcess(pid, Signal.KILL)).toBe(0)
-  else inTypeScript(kernel).kill(pid, Signal.KILL)
+  if (kernel.core) expect(kernel.core.signalProcess(pid, Signal.KILL)).toBe(0)
+  else new HostSignals(comparisonKernel(kernel)).kill(pid, Signal.KILL)
   expect([killed(), kernel.words[G.Over]]).toEqual([[0, 0], Over.NO])
   programs[1]!.kill()
   await settle()
@@ -636,7 +623,7 @@ test("a later process with the same number is another one, for `kill` and for wh
     await begin(1, child)
     await spend(0)
     await die()
-    kernel.end(slot, 0)
+    endProcess(kernel, slot, 0)
     expect(kernel.proc(slot, P.State)).toBe(ProcState.Free)
     await pass(system, clock, LOOK_MS)
     kernel.words[G.NextPid] = pid

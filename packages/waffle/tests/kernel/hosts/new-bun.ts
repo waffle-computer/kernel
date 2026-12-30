@@ -1,4 +1,5 @@
 /** The new kernel in Bun: its tables, its files and all programs in one thread. It has no disk. */
+import { stopSystem } from "../processes.ts"
 import { countsOf } from "../audit/counts.ts"
 import { bootWith } from "../check.ts"
 import { type ExitStatus, sh } from "../worker/driver.ts"
@@ -97,7 +98,7 @@ export class NewInBun implements Machine {
     if (this.hasPython) await this.addPython()
   }
   private async endPrograms(kernel: Kernel): Promise<void> {
-    await kernel.whenTaken(() => (kernel.forceStop(), true), ENDING_MS)
+    await kernel.mutex.whenFree(() => stopSystem(kernel), ENDING_MS)
     const until = performance.now() + ENDING_MS
     while (programsLeft(kernel) > 0 && performance.now() < until) await Bun.sleep(LOOK_MS)
     if (programsLeft(kernel) > 0) this.unended.push(kernel)

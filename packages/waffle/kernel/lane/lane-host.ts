@@ -18,7 +18,7 @@ import {
   type Seat,
   type SeldomWaits,
 } from "../abi/placement.ts"
-import type { Binding } from "../worker/binding.ts"
+import type { Binding } from "../worker/task/binding.ts"
 import type { LanesInRust } from "../core.ts"
 import { Doing, exited, NONE, P, signaled } from "../tables/layout.ts"
 import { isBeginning } from "../tables/apps.ts"

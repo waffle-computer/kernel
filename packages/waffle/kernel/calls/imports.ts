@@ -3,7 +3,7 @@
  * pipe in several pieces is one write, directories are listed straight into the guest, and files can be synced.
  * Five calls come from `core/`.
  */
-import type { WorkerCalls } from "../worker/binding.ts"
+import type { WorkerCalls } from "../worker/task/binding.ts"
 import { writeEnds, type Task } from "../worker/task/task.ts"
 import { BLOCK, type Calls, FdStat, GONE } from "../abi/calls.ts"
 import { follow, SLOW } from "../abi/gate.ts"
