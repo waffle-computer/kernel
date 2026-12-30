@@ -27,8 +27,6 @@ import {
   type CombinedCalls,
   type Files,
   type Kernel,
-  freeSlot,
-  leftInMemory,
   formatFiles,
 } from "./core.ts"
 import {
@@ -583,7 +581,16 @@ export function keepInMemory({ files }: World, pages: number): void {
   if (w[Head.DURABLE] === Durable.NO) return
   w[Head.DURABLE] = Durable.WORKER
   w[Head.DISK_BLOCKS] = w[Head.DISK_FREE]! + KEPT
-  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += pages - leftInMemory(w)
+  const mount = mountRow(FIRST_VOLUME)
+  w[mount + MountField.LIMIT] = pages + KEPT + w[Head.DIRTY_PAGE_COUNT]! + w[mount + MountField.PAGES]!
+}
+
+/** Stage a saved, detached directory entry on the free list while all Workers are idle. */
+function releaseName(w: Int32Array, at: KernelLayout, name: number): void {
+  const row = at.dentry + name * D.WORDS
+  w[row + D.PARENT] = 0
+  w[row + D.NEXT] = w[Head.DENTRY_FREE]!
+  w[Head.DENTRY_FREE] = name
 }
 /**
  * As right after a commit: nothing is on the lists of what the disk lacks, and the slot of a name that was removed is free. Only
@@ -610,7 +617,7 @@ export function allWritten({ words, at }: World): void {
   empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
   empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY, (name) => {
     const isGone = (w[at.dentry + name * D.WORDS + D.LENGTH]! & DentryFlag.GONE) !== 0
-    if (isGone) freeSlot(w, at, name)
+    if (isGone) releaseName(w, at, name)
   })
 }
 /** The only name in `directory` leaves memory, as when the disk Worker needs its place. */
@@ -626,5 +633,5 @@ export function forgetName(world: World, directory: string): void {
   w[at.inode + w[entry + D.CHILD]! * I.WORDS + I.NAMED]!--
   w[row + I.FIRST] = w[row + I.LAST] = 0
   w[row + I.ABSENT] = 1
-  freeSlot(w, at, name)
+  releaseName(w, at, name)
 }
