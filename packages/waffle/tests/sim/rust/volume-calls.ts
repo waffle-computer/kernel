@@ -11,6 +11,7 @@ import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
 import { type LaterOrder, Making } from "../../../kernel/core/making.ts"
 import { type Beside, PageCore } from "../../../kernel/core/page.ts"
+import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kernel/core/tables.ts"
@@ -18,6 +19,8 @@ import { DISK_OWNER, PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.
 import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Head, LoadField, PAGE } from "../../../kernel/tables/store.ts"
+import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
+import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { Kernel } from "../../kernel/core.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import {
@@ -169,6 +172,7 @@ class CallsInRust implements Calls {
   private readonly kernel: Kernel
   private readonly core: SteppedCore
   private readonly page: PageCore
+  readonly pageFiles: PageFiles
   private readonly files: FilesInRust
   private readonly lists: ListsInRust
   private readonly rows: FileRows
@@ -198,6 +202,8 @@ class CallsInRust implements Calls {
     const question = Head.LOADS + (FIRST_PROCESS_LOAD + this.slot) * LoadField.WORDS
     this.watch = new CallWatch(tables, question, check)
     this.page = new PageAlone(this.watch, kernel, modules, fail, () => this.core)
+    const owned = new PageFilesInRust(this.page, this.slot)
+    this.pageFiles = pageFiles(memory, at, new LastCalls(Infinity), owned)
     this.files = new FilesInRust(this.page, this.slot)
     this.lists = new ListsInRust(this.page)
     this.rows = new FileRows(tables)

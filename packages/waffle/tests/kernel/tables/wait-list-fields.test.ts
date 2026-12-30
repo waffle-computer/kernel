@@ -16,6 +16,10 @@ const IMPORT = /\buse [^;]*?\bWaitList\b(?! as\b)[^;]*;/g
 const REFERENCE = /&(?:'\w+ )?WaitList\b/g
 const PARAMETER = /\b\w+: &WaitList(?=[,)])/g
 const FIELD = /\b(\w+): WaitList = (\w+);/g
+/** A field of any type, and the name of its place. */
+const PLACED = /\b(\w+): (?:[^;=[]|\[[^\]]*\])+ = (\w+);/g
+/** The end of a row. What comes behind it up to the next one is code. */
+const ROW_END = /^\}/m
 const MENTION = /^.*\bWaitList\b.*$/gm
 /** Where the rows and the global words begin. What follows is about them up to the next of these. */
 const NEXT_ROW = /\b(?=(?:row|globals)! \{)/
@@ -89,7 +93,16 @@ function listsIn(part: string): readonly WaitList[] {
   })
 }
 const isTable = ([path]: Source): boolean => path.startsWith(TABLES)
-const lists = sources.filter(isTable).flatMap(([, code]) => code.split(NEXT_ROW).flatMap(listsIn))
+const parts = sources.filter(isTable).flatMap(([, code]) => code.split(NEXT_ROW))
+const lists = parts.flatMap(listsIn)
+
+/** The fields of the rows that have a wait list, each with the name of its place. */
+function placedIn(part: string): readonly (readonly [field: string, place: string])[] {
+  if (listsIn(part).length === 0) return []
+  const [row, places] = rowOf(part)
+  const fields = part.slice(0, part.search(ROW_END)).matchAll(PLACED)
+  return Array.from(fields, ([, field, place]) => [`${row}.${field}`, `${places}::${place}`])
+}
 
 /** How many bytes there are from the start of a list to the next field, or to the end of the row. */
 function roomOf({ places, place, end }: WaitList): number {
@@ -99,16 +112,26 @@ function roomOf({ places, place, end }: WaitList): number {
     .map(([, at]) => at)
   return Math.min(numberOf(end), ...others) - start
 }
-/** Only the tables make a reference to a list. Everybody else gets one and passes it on. */
+/** Only the tables make a reference to a list. Everybody else gets one and passes it on. A field elsewhere is not in `lists`, so it stays. */
 function mentionsIn(source: Source): readonly string[] {
-  const code = source[1].replace(IMPORT, "").replace(FIELD, "")
-  const rest = code.replace(isTable(source) ? PARAMETER : REFERENCE, "")
+  const code = source[1].replace(IMPORT, "")
+  const rest = isTable(source)
+    ? code.replace(FIELD, "").replace(PARAMETER, "")
+    : code.replace(REFERENCE, "")
   return Array.from(rest.matchAll(MENTION), ([line]) => line.trim())
 }
 
 test("each wait list of a row is known here", () => {
   expect(lists.length).toBeGreaterThan(0)
   expect(sources.flatMap(mentionsIn).toSorted()).toEqual(OTHER_MENTIONS.toSorted())
+})
+
+test("no wait list has the place of another field of its row", () => {
+  const placed = parts.flatMap(placedIn)
+  const withPlaceOf = lists.map((list) =>
+    placed.filter(([, place]) => place === list.place).map(([field]) => field),
+  )
+  expect(withPlaceOf).toEqual(lists.map(({ name }) => [name]))
 })
 
 test("each wait list ends before the next field and the end of its row", () => {

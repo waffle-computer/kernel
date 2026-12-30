@@ -835,7 +835,9 @@ function cutWhileReplaced(
   if (new EventProgram(h).pipe() !== 0) bad.push("there is no pipe")
   const file = h.open(PATH, { flags: Open.CREAT, write: true })
   if (fillAt(h, file, STEP_PAGES * PAGE, 1) !== 0) bad.push("the file is not long")
-  const { ino } = h.look(PATH)
+  // The Worker of the call stops at each step. A look from there could let the file be replaced after the call.
+  const unstopped = new Hand(false).with(h.world)
+  const { ino } = unstopped.look(PATH)
   let isReplaced = false
   const act = (other: Hand): void => {
     if (unlink(other, PATH) !== 0) throw new Error("it keeps its name")
@@ -849,7 +851,7 @@ function cutWhileReplaced(
     programs.giveTo(h.world)
     isReplaced = false
     const errno = truncate(h, PATH, size)
-    if (!isReplaced && (errno !== 0 || h.look(PATH).size !== size))
+    if (!isReplaced && (errno !== 0 || unstopped.look(PATH).size !== size))
       bad.push(`${what}, at step ${step}: errno ${errno} with the file still there`)
     if (errno !== 0 && errno !== Errno.INVAL) bad.push(`${what}, at step ${step}: ${errno}`)
     if (tallies.at(-1)?.calls.path_truncate?.missed !== 0)

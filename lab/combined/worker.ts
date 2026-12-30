@@ -53,19 +53,25 @@ export interface LoopTime {
 
 /** `ask_disk_alone` answers this for a question of its own, which stays in the row until `is_brought_alone` takes the answer. */
 const OWN_QUESTION = 0n
-/** The Worker makes one order for the page. It uses its own disk request row, never that of a program. */
-export function make(core: RustCore, order: Order): Promise<number> {
+/** Where this Worker asks the disk Worker for itself. */
+export const ownRequest = (): number => Head.LOADS + running().files.lock.owner * LoadField.WORDS
+/**
+ * The Worker makes one order for the page. It uses its own disk request row, never that of a program. `look` comes right before
+ * each look at the answer in that row.
+ */
+export function make(core: RustCore, order: Order, look = (): void => {}): Promise<number> {
   const { files } = running()
   const [part] = partsOf([order])
   if (!part) throw new Error(`no order for ${order.path}`)
   const caller = core.caller(HOME)
   const ask = core.kernel.ask_disk_alone
   if (typeof ask !== "function") throw new Error("no disk requests for the Worker")
-  const row = Head.LOADS + files.lock.owner * LoadField.WORDS
+  const row = ownRequest()
   let asked = 0
   let waiting: bigint | undefined
   return files.patient(() => {
     if (waiting !== undefined) {
+      look()
       const ready = core.withoutLock("is_brought_alone", caller, waiting)
       if (ready === undefined) throw new Error("missing disk reply")
       if (ready <= 0) return ready || BLOCK
