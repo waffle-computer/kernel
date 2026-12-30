@@ -64,6 +64,29 @@ test("a backup with fewer or more bytes than it says restores nothing", async ()
   await restore(to, backup)
   expect(new TextDecoder().decode((await to.readFile("file")).bytes)).toBe("abc")
 })
+test("a backup with a size that no file has restores nothing", async () => {
+  const [, to] = await start()
+  const empty = await describeTree(to)
+  const withSizes = (...sizes: readonly number[]): Blob => {
+    const times = { atimeNs: "0", mtimeNs: "0" }
+    const entries = sizes.map((size, i) => ({
+      path: `${i}`,
+      kind: "file",
+      mode: 0o644,
+      size,
+      ...times,
+    }))
+    const list = new TextEncoder().encode(JSON.stringify(entries))
+    const backup = new Blob([new Uint32Array([list.length]), list, "abc"])
+    // Nobody has to make gigabytes for this: it says that it is as long as its list says.
+    const size = backup.size - 3 + sizes.reduce((sum, one) => sum + one, 0)
+    return { size, slice: (from, to) => backup.slice(from, to) } as Blob
+  }
+  for (const backup of [withSizes(-1, 4), withSizes(1.5, 1.5), withSizes(SIZE_MOST + 1)]) {
+    await expect(restore(to, backup)).rejects.toThrow("The backup isn't complete")
+    expect(await describeTree(to)).toEqual([...empty])
+  }
+})
 test("a file that the new version can't store is refused before it is read", async () => {
   const [from] = await start()
   await put(from, "file", "abc")

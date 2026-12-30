@@ -28,7 +28,7 @@ const TOP = "."
 /** A file is read and written in parts, because one call can't read a large one, and it may not fit into memory. */
 const PART_BYTES = 4 * 1024 * 1024
 /** The new version has no larger files. */
-const LARGEST_FILE_BYTES = 4_299_190_272n
+const LARGEST_FILE_BYTES = 4_299_190_272
 /** Fails for a name that isn't UTF-8 and keeps a byte order mark, so that no name changes without a word. */
 const names = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
@@ -100,6 +100,9 @@ export async function backUp(root: RootedFilesystem): Promise<Blob> {
   return new Blob([length, list, ...backup.contents])
 }
 
+const isFileSize = (size: number): boolean =>
+  Number.isSafeInteger(size) && size >= 0 && size <= LARGEST_FILE_BYTES
+
 /** The entries of a backup, and where the bytes of the files begin. Rejects when it is shorter or longer than its list says. */
 async function openBackup(backup: Blob): Promise<{ entries: readonly Entry[]; start: number }> {
   const incomplete = (): Error => new Error("The backup isn't complete, so nothing was restored")
@@ -108,7 +111,9 @@ async function openBackup(backup: Blob): Promise<{ entries: readonly Entry[]; st
   const start = LENGTH_BYTES + length
   if (backup.size < start) throw incomplete()
   const entries: readonly Entry[] = JSON.parse(await backup.slice(LENGTH_BYTES, start).text())
-  const end = entries.reduce((sum, { size = 0 }) => sum + size, start)
+  const sizes = entries.map(({ size = 0 }) => size)
+  if (!sizes.every(isFileSize)) throw incomplete()
+  const end = sizes.reduce((sum, size) => sum + size, start)
   if (backup.size !== end) throw incomplete()
   return { entries, start }
 }
