@@ -2,28 +2,40 @@
 import { afterEach, expect, test } from "bun:test"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { wantedBy } from "../../../kernel/abi/wanted.ts"
 import { Guest } from "../../../kernel/abi/wire.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
 import type { ToWaiting } from "../../../kernel/lane/lane-host.ts"
-import { Errno, exited } from "../../../kernel/tables/layout.ts"
+import { ALWAYS } from "../../../kernel/lane/shapes.ts"
+import { Errno, exited, Signal, signaled } from "../../../kernel/tables/layout.ts"
 import { FlowCall, Flush, Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
+import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { build } from "../worker/module.ts"
 import { type Lanes, openLanes } from "./lane-page.ts"
 
 const HANG_MS = 20_000
 const LANE = "/usr/bin/lane"
-const NOTHING = build({ imports: [], functions: [{ code: [], export: "_start" }] })
 /** How the program ends when nothing has ended it before. */
 const SEVEN = 7
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
-const WANTED = [
-  { module: WASI, name: "fd_close" },
-  { module: WASI, name: "fd_write" },
-  { module: PROC, name: "tty_ioctl" },
-  { module: PROC, name: "tty_openpt" },
-]
+const imported = (module: string, name: string, count: number) => ({
+  module,
+  name,
+  params: Array.from({ length: count }, () => I32),
+  results: [I32],
+})
+/** Both ends of a lane count its calls by what the file imports, so it has these although this thread makes them. */
+const PROGRAM = build({
+  imports: [
+    imported(WASI, "fd_close", 1),
+    imported(WASI, "fd_write", 4),
+    imported(PROC, "tty_ioctl", 3),
+    imported(PROC, "tty_openpt", 2),
+  ],
+  functions: [{ code: [], export: "_start" }],
+})
 const PAGE_BYTES = 65536
 /** Places in the program's memory. */
 const [OUT, LIST, TEXT] = [64, 72, 128]
@@ -39,9 +51,10 @@ class Program {
   constructor(
     readonly guest: Guest,
     caller: Caller,
+    module: WebAssembly.Module,
   ) {
     guest.bind(new WebAssembly.Memory({ initial: 1 }))
-    this.imports = caller.imports(WANTED, NO_STRINGS, NO_STRINGS)
+    this.imports = caller.imports(wantedBy(module).concat(ALWAYS), NO_STRINGS, NO_STRINGS)
   }
   private call(module: string, name: string, ...args: number[]): number {
     return (this.imports[module]![name] as unknown as (...args: number[]) => number)(...args)
@@ -77,16 +90,16 @@ class Program {
     return [master, end]
   }
 }
-/** A page starts a program behind a lane, whose Worker this thread plays. Answers how it has ended, and what it found wrong. */
-async function played(run: (program: Program) => void): Promise<void> {
+/** A page starts a program behind a lane, whose Worker this thread plays. It leads a session, and ends with `status`. */
+async function played(run: (program: Program) => void, status = exited(SEVEN)): Promise<void> {
   let wrong: unknown
-  lanes = await openLanes({ lane: NOTHING }, ["lane"], {
+  lanes = await openLanes({ lane: PROGRAM }, ["lane"], {
     wanted: (_, _number, { lane, port }) => {
       port.onmessage = ({ data }: MessageEvent<ToWaiting>) => {
         if ("ahead" in data) return
         const guest = new Guest()
         const caller = new Caller(lane, guest)
-        const program = new Program(guest, caller)
+        const program = new Program(guest, caller, data.module)
         try {
           caller.begins()
           run(program)
@@ -102,7 +115,7 @@ async function played(run: (program: Program) => void): Promise<void> {
   const pid = lanes.start(LANE)
   const ended = await lanes.ended()
   if (wrong) throw wrong
-  expect(ended).toEqual([pid, exited(SEVEN)])
+  expect(ended).toEqual([pid, status])
   expect(auditKernel(lanes.kernel)).toEqual([])
 }
 /** It has found something wrong, and its command still has to end. */
@@ -128,16 +141,15 @@ test(
   HANG_MS,
 )
 test(
-  "a leader that asks for the other end without O_NOCTTY has it as its terminal",
+  "a leader that opens the other end without O_NOCTTY has it as its terminal, and is hung up with it",
   () =>
     played((program) => {
       const [master, end] = program.openpty()
       expect(program.close(end)).toBe(0)
       const other = program.ioctl(master, Ioctl.TIOCGPTPEER, 0)
       expect(program.ioctl(other, Ioctl.TIOCGSID, OUT)).toBe(0)
-      expect(program.ioctl(other, Ioctl.TIOCNOTTY, 0)).toBe(0)
-      expect(program.ioctl(other, Ioctl.TIOCGSID, OUT)).toBe(-Errno.NOTTY)
-    }),
+      program.close(master)
+    }, signaled(Signal.HUP)),
   HANG_MS,
 )
 test(
