@@ -1,6 +1,6 @@
 /** The first program of a command, started by a real Worker: what it finds, and why it could not begin. */
 import { appCount, endApp } from "./trees.ts"
-import { afterAll, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import type { StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
@@ -75,6 +75,11 @@ const folder = await mkdtemp(`${SCRATCH}/kernel-apps-`)
 afterAll(() => rm(folder, { recursive: true }))
 await Bun.write(`${folder}/count.wasm`, COUNT)
 
+const opened: SuspendHost[] = []
+afterEach(() => {
+  for (const host of opened.splice(0)) host.stop()
+})
+
 async function open(options: Parameters<typeof bootWith>[3] = {}): Promise<Page> {
   const host = await bootWith(
     [{ id: "count", path: "/usr/bin/count", aliases: [] }],
@@ -82,6 +87,7 @@ async function open(options: Parameters<typeof bootWith>[3] = {}): Promise<Page>
     undefined,
     { diagnostic: () => {}, ...options },
   )
+  opened.push(host)
   const scene = await sceneOf(host)
   const { root } = scene
   root.mkdir("/work/deep")
