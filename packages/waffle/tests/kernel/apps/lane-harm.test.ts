@@ -1,9 +1,9 @@
 /** What one program behind a lane can do to the Worker that answers all of them. The test plays the programs. */
 import { afterEach, expect, test } from "bun:test"
-import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Bell, Handled, Reply, Special } from "../../../kernel/lane/layout.ts"
 import { INIT_PID, Over } from "../../../kernel/tables/apps.ts"
-import { exited, G, signaled } from "../../../kernel/tables/layout.ts"
+import { exited, G, Signal, signaled } from "../../../kernel/tables/layout.ts"
 import type { Writes } from "./bell-writer.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import {
