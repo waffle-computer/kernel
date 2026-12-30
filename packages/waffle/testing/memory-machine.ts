@@ -97,6 +97,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
   return {
     kernel,
     files,
+    core: undefined,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
     serveGraphics: () => {},
