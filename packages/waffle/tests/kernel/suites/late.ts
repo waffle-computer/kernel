@@ -1,5 +1,6 @@
 /** Files that the page brings only when a program asks for them, mounted volumes, and Workers that end meanwhile. */
 import { Errno } from "../../../kernel/tables/files.ts"
+import { isInRust } from "../core/files.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -47,10 +48,12 @@ async function late(run: TestRun): Promise<void> {
     VOLUME_CASES.map(([name]) => inPage(part, "volumes", name)),
   )
   if (part === "opfs")
-    all.push(
-      { name: `${part}: a save with a mount in it`, work: (page) => saveWithMount(page, way) },
-      { name: `${part}: the disk refuses once`, work: (page) => refusedOnce(page, way) },
-    )
+    all.push({
+      name: `${part}: a save with a mount in it`,
+      work: (page) => saveWithMount(page, way),
+    })
+  if (part === "opfs" && isInRust())
+    all.push({ name: `${part}: the disk refuses once`, work: (page) => refusedOnce(page, way) })
   all.push({ name: `${part}: Workers end meanwhile`, work: (page) => storm(run, page, way) })
   const chosen = run.choose(all)
   if (chosen.length === 0) return

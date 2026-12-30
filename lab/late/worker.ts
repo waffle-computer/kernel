@@ -46,12 +46,8 @@ Object.assign(ops, {
   },
   /** The same, and the disk refuses the first thing that this needs. */
   giveDirRefused(path: string, errno: number): Promise<number> {
-    const { files, host: { core } } = running()
-    const refuse = refuseOnce(errno)
-    if (core) return make(core, isDirectory(path), refuse)
-    return files.patient(() => {
-      refuse()
-      return comparisonFiles(files).giveDir(path)
-    })
+    const { host: { core } } = running()
+    if (!core) throw new Error("this Worker orders nothing without the core in Rust")
+    return make(core, isDirectory(path), refuseOnce(errno))
   },
 })
