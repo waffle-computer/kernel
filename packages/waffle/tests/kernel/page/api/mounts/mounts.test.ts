@@ -37,7 +37,8 @@ const saved = (more: RuntimeOptions = {}): RuntimeOptions => ({
   filesystem: { storage: "opfs" },
 })
 /** Of all that is in memory. */
-const pagesIn = ({ w }: Pick<PageFiles, "w">): number => w[mountRow(FIRST_VOLUME) + MountField.PAGES]!
+const pagesIn = ({ w }: Pick<PageFiles, "w">): number =>
+  w[mountRow(FIRST_VOLUME) + MountField.PAGES]!
 const placeOf = ({ at }: MountInfo): string => String.fromCharCode(...at)
 const inShort = (mounts: readonly MountInfo[]): string[] =>
   mounts.map((mount) => `${placeOf(mount)} ${mount.type}`)

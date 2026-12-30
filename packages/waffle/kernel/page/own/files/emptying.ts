@@ -167,7 +167,8 @@ export class Emptying {
     const row = files.inoOf(from.at as number)
     const isDirectory = type === FileType.DIR
     return this.steps.attempt(
-      () => (isDirectory ? inTypeScript(files).rmdir(row, name) : inTypeScript(files).unlink(row, name)),
+      () =>
+        isDirectory ? inTypeScript(files).rmdir(row, name) : inTypeScript(files).unlink(row, name),
       this.top.user,
       (rust, acts) => {
         const beside = { acts, from: row }

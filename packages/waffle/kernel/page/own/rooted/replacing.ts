@@ -226,7 +226,9 @@ export class Replacing {
       return ROOT
     }
     const change = (): number =>
-      receipt ? area.write(id, receipt) : inTypeScript(files).chown(area.row, file, walk.user, walk.user)
+      receipt
+        ? area.write(id, receipt)
+        : inTypeScript(files).chown(area.row, file, walk.user, walk.user)
     const inRust = (rust: PageFilesInRust): number =>
       receipt
         ? area.write(id, receipt)
