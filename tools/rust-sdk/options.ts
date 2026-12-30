@@ -1,4 +1,5 @@
-import { DEFAULT_WASI_TARGET, WASI_TARGETS } from "../wasi-libc-install.ts"
+import { PAGE_BYTES, WASM32_MAX_PAGES } from "../../packages/waffle/memory/wasm-pages.ts"
+import { DEFAULT_WASI_TARGET, WASI_TARGETS, type WasiTarget } from "../wasi-libc-install.ts"
 import { profiles } from "./target.ts"
 
 const format = {
@@ -26,9 +27,13 @@ function diagnostics(values: string[]) {
 
 const option = {
   target: "--target",
+  maxMemory: "--max-memory",
+  stackSize: "--stack-size",
+  cpp: "--cpp",
   message: "--message-format",
   config: "--config",
   manifest: "--manifest-path",
+  edges: "--edges",
   package: "--package",
   features: "--features",
   exclude: "--exclude",
@@ -40,6 +45,8 @@ const option = {
 const aliases = new Map([
   ["-p", option.package],
   ["-F", option.features],
+  ["-e", option.edges],
+  ["-m", option.manifest],
   ["--all", option.workspace],
 ])
 const metadata = new Set([
@@ -58,11 +65,17 @@ const dev = new Set([
   "--benches",
   "--all-targets",
 ])
-const takesValue = new Set<string>([
+const sdkValues = new Set<string>([
   option.target,
   option.message,
+  option.maxMemory,
+  option.stackSize,
+])
+const takesValue = new Set<string>([
+  ...sdkValues,
   option.config,
   option.manifest,
+  option.edges,
   option.package,
   option.features,
   option.exclude,
@@ -71,7 +84,7 @@ const takesValue = new Set<string>([
 const reserved = /^build-std(?:-features)?(?:=|$)/
 
 function parseFlag(arg: string) {
-  const short = /^(-[pFZ])=?(.+)$/.exec(arg)
+  const short = /^(-[pFZem])=?(.+)$/.exec(arg)
   if (short) return [aliases.get(short[1]) ?? short[1], short[2]] as const
   const [flag, value] = arg.split(/=(.*)/s, 2)
   return [aliases.get(flag) ?? flag, value] as const
@@ -85,6 +98,7 @@ function scan(args: readonly string[]) {
   const values = new Map<string, string[]>()
   let workspace = false
   let development = false
+  let cpp = false
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--") {
       build.push(...args.slice(i))
@@ -92,6 +106,11 @@ function scan(args: readonly string[]) {
     }
     const start = i
     const [flag, inline] = parseFlag(args[i])
+    if (flag === option.cpp) {
+      if (cpp || inline !== undefined) throw new Error("Use --cpp once without a value")
+      cpp = true
+      continue
+    }
     development ||= dev.has(flag)
     workspace ||= flag === option.workspace
     if (metadata.has(flag)) common.push(flag)
@@ -106,13 +125,43 @@ function scan(args: readonly string[]) {
     const list = values.get(flag) ?? []
     list.push(value)
     values.set(flag, list)
-    if (flag !== option.target && flag !== option.message) build.push(...args.slice(start, i + 1))
+    if (!sdkValues.has(flag)) build.push(...args.slice(start, i + 1))
   }
-  return { build, common, workspace, development, get: (key: string) => values.get(key) ?? [] }
+  return { build, common, workspace, development, cpp, get: (key: string) => values.get(key) ?? [] }
+}
+
+const STACK_ALIGNMENT = 16
+const DEFAULT_STACK_BYTES = 1024 * 1024
+
+function bytes(flag: string, values: readonly string[], fallback: number, alignment: number) {
+  if (!values.length) return fallback
+  if (values.length !== 1) throw new Error(`Use ${flag} only once`)
+  const value = Number(values[0])
+  if (
+    !/^\d+$/.test(values[0]) ||
+    value <= 0 ||
+    value > WASM32_MAX_PAGES * PAGE_BYTES ||
+    value % alignment
+  )
+    throw new Error(`${flag} requires a positive wasm32 byte count aligned to ${alignment} bytes`)
+  return value
+}
+
+function privateMemory(target: WasiTarget, maximum: readonly string[], stack: readonly string[]) {
+  if (target !== DEFAULT_WASI_TARGET) {
+    if (maximum.length || stack.length)
+      throw new Error("--max-memory and --stack-size require a private target")
+    return
+  }
+  const maxBytes = bytes(option.maxMemory, maximum, profiles[target].maxBytes, PAGE_BYTES)
+  const stackBytes = bytes(option.stackSize, stack, DEFAULT_STACK_BYTES, STACK_ALIGNMENT)
+  if (stackBytes >= maxBytes)
+    throw new Error("--stack-size must leave room for data below --max-memory")
+  return { maxBytes, stackBytes }
 }
 
 export function selection(args: readonly string[]) {
-  const { get, build, common, workspace, development } = scan(args)
+  const { get, build, common, workspace, development, cpp } = scan(args)
   const targets = get(option.target)
   const stem = targets[0] ?? profiles[DEFAULT_WASI_TARGET].stem
   const target = WASI_TARGETS.find((item) => profiles[item].stem === stem)
@@ -123,12 +172,15 @@ export function selection(args: readonly string[]) {
   return {
     target,
     stem,
+    cpp,
+    privateMemory: privateMemory(target, get(option.maxMemory), get(option.stackSize)),
     offline: common.includes(option.offline) || common.includes(option.frozen),
     build,
     config,
     common: common.concat(manifest, config),
     packages: get(option.package),
     exclude: get(option.exclude),
+    edges: get(option.edges).flatMap((value) => value.split(",")),
     features: get(option.features).flatMap((value) => value.split(/[,\s]+/).filter(Boolean)),
     workspace,
     development,
