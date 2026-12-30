@@ -1921,34 +1921,18 @@ test("wafflify checks both targets and compares the shared module with the nativ
     for (const step of steps) expect(stringField(step.run), label).not.toContain("-p wafflify")
 })
 
-test("the Rust job runs just the store files that choose a core", () => {
-  const step = record(
-    kernelCoreSteps.find((item) => stringField(item.run).includes("./tests/store")),
-  )
-  expect(step.if).toBe("matrix.half == 'calls'")
-  expect(step["working-directory"]).toBe("packages/waffle")
-  expect(step["continue-on-error"]).toBeUndefined()
-  const run = stringField(step.run)
-  const capture = 'bun() { printf "%s\\n" "$LAB_CORE" "$@"; }'
-  const result = Bun.spawnSync(["bash", "-ec", `${capture}\n${run}`], { cwd: runtimeSource })
-  expect(result.exitCode).toBe(0)
-  const args = result.stdout.toString().trim().split("\n")
-  expect(args.splice(0, 2)).toEqual(["rust", "tooling/test-stall/reporter.ts"])
-  expect(args.pop()).toBe("--parallel=4")
-  const store = new Glob("tests/store/**/*.test.ts")
-  const chosen = Array.from(store.scanSync(runtimeSource))
-    .filter((path) => readFileSync(join(runtimeSource, path), "utf8").includes("chooseForFile"))
-    .map((path) => `./${path}`)
-  expect(chosen.length).toBeGreaterThan(0)
-  expect(args).toHaveLength(chosen.length)
-  expect(new Set(args)).toEqual(new Set(chosen))
-  const inputs = importClosure(args.map((path) => join("packages/waffle", path)))
-  expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
+test("the package job exercises the full test tree once with the packaged core", () => {
+  const step = record(coreSteps.find((step) => step.name === packageTestsStepName))
+  expect(stringField(step.run)).toContain("./tests --parallel=")
+  expect(record(step.env).LAB_CORE).toBeUndefined()
+  expect(record(step.env).LAB_CORE_MODULES).toBeUndefined()
+  // The kernel job repeats none of it: what it takes from this tree runs on the checked core.
+  for (const { run } of kernelCoreSteps) expect(stringField(run)).not.toMatch(/LAB_CORE=rust\s/)
 })
 
-test("the kernel's tests have the programs that they start, with both cores", () => {
+test("the kernel's tests have the programs that they start, on the packaged and checked builds", () => {
   const get = 'bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"'
-  const tests = "Run the tests with real programs on both builds of the core"
+  const tests = "Run the tests with real programs on the checked core"
   for (const [steps, name] of [
     [coreSteps, packageTestsStepName],
     [kernelCoreSteps, tests],
@@ -1958,10 +1942,24 @@ test("the kernel's tests have the programs that they start, with both cores", ()
     expect(steps.findIndex((step) => step.name === name)).toBeGreaterThan(programs)
   }
   const run = stringField(kernelCoreSteps.find((step) => step.name === tests)?.run)
-  expect(Array.from(run.matchAll(/LAB_CORE=(\S+)/g), (match) => match[1])).toEqual([
-    "rust",
-    "rust-checked",
-  ])
+  expect(Array.from(run.matchAll(/LAB_CORE=(\S+)/g), (match) => match[1])).toEqual(["rust-checked"])
+})
+
+test("the checked core gets every test file with steps that the packaged core leaves out", () => {
+  const run = stringField(
+    kernelCoreSteps.find((step) => stringField(step.run).includes("LAB_CORE=rust-checked "))?.run,
+  )
+  const given = Array.from(run.matchAll(/\.\/(tests\/\S+)/g), (match) => match[1]!)
+  for (const path of given) expect(existsSync(join(runtimeSource, path)), path).toBe(true)
+  // How a file says that it needs a build with steps, or makes one itself.
+  const needsSteps = /\btestSteps\b|\bCore\.(?:CHECKED|LOADS)\b|[!=]== Core\.RUST\b/
+  const stepped = Array.from(new Glob("tests/**/*.test.ts").scanSync(runtimeSource)).filter(
+    (path) => needsSteps.test(readFileSync(join(runtimeSource, path), "utf8")),
+  )
+  expect(stepped).toContain("tests/store/memory-stops.test.ts")
+  const isGiven = (path: string): boolean =>
+    given.some((entry) => path === entry || path.startsWith(`${entry}/`))
+  expect(stepped.filter((path) => !isGiven(path))).toEqual([])
 })
 
 const tryCalls =
@@ -1986,49 +1984,16 @@ test("both halves of the job for the kernel's core build it, and each of its che
     "cargo fmt",
     "cargo clippy",
     "bun run test:sim:rust",
-    "LAB_CORE=rust ",
     "LAB_CORE=rust-checked ",
   ])
     expect(programs, check).toContain(check)
 })
 
-test("the job for the kernel's core runs the cases of programs in Rust, in Bun and in one browser", () => {
-  const isHere = "matrix.half == 'programs'"
-  const at = kernelCoreSteps.findIndex(
-    (step) => step.name === "Run the cases of programs with the core in Rust",
-  )
-  const step = record(kernelCoreSteps[at])
-  expect(step.run).toBe(
-    "bun tests/kernel/run.ts programs,c-programs,scripts,threads,terminals,lanes,late chromium,bun new --side-by-side 3 --known-seconds 5",
-  )
-  expect(step.if).toBe(isHere)
-  expect(step["working-directory"]).toBe("packages/waffle")
-  expect(step["continue-on-error"]).toBeUndefined()
-  // A second invocation would build the same site again.
-  const runs = kernelCoreSteps.filter(
-    (item) => item.if === isHere && stringField(item.run).includes("tests/kernel/run.ts"),
-  )
-  expect(runs).toEqual([step])
-  const before = kernelCoreSteps.slice(0, at)
-  const sdk = record(before.find((item) => item.id === "sdk"))
-  // Without `LAB_CORE` all of them would run in TypeScript, and be right.
-  expect(step.env).toEqual({ LAB_CORE: "rust", WASI_SDK_PATH: record(sdk.with).path })
-  expect(before.some((item) => stringField(item.run).includes("scripts/build-kernel.ts"))).toBe(
-    true,
-  )
-  for (const action of ["wasi-libc-cache", "kernel-test-sources", "playwright-browsers"])
-    expect(before.find((item) => item.uses === `./.github/actions/${action}`)?.if, action).toBe(
-      isHere,
-    )
-  // The same key as in the browsers' jobs, so that the download is shared.
-  const keyOf = (steps: readonly Record<string, unknown>[]) =>
-    steps.find((item) => item.id === "playwright-cache")?.run
-  expect(keyOf(before)).toBe(keyOf(browserParallelSteps))
-  // Package tests start any browser that is there, so they come before it.
-  const browser = before.findIndex((item) => item.uses === "./.github/actions/playwright-browsers")
-  const tests = before.findIndex((item) => stringField(item.run).includes("reporter.ts"))
-  expect(tests).toBeGreaterThan(-1)
-  expect(tests).toBeLessThan(browser)
+test("the kernel job leaves program and browser runs to the regular jobs", () => {
+  for (const step of kernelCoreSteps) {
+    expect(stringField(step.run)).not.toContain(" chromium,bun new")
+    expect(step.uses).not.toBe("./.github/actions/playwright-browsers")
+  }
 })
 
 /** One pattern at a time, because Bun finds nothing for braces that have a slash in them. */
@@ -2062,8 +2027,7 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     ),
   )
   expect(commands).toContain("bun run test:sim:rust")
-  // What a page promises an app holds with this core too.
-  expect(commands).toMatch(/LAB_CORE=rust bun \S+reporter\.ts .*\.\/tests\/page /)
+  expect(commands).toContain("LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts")
   expect(commands).toContain(tryCalls)
   const crates = [
     "core/src/lib.rs",
@@ -2086,19 +2050,27 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     "packages/waffle/tooling/test-stall/reporter.ts",
     "packages/waffle/tooling/kernel-tables.ts",
     "packages/waffle/tooling/kernel-numbers.ts",
-    ".github/actions/playwright-browsers/action.yml",
-    ".github/actions/wasi-libc-cache/action.yml",
-    ".github/actions/kernel-test-sources/action.yml",
-    "packages/waffle/scripts/build-wasi-libc.sh",
-    "packages/waffle/scripts/wasi-libc.json",
-    "packages/waffle/tests/kernel/guests/threads/threads.c",
-    ["programs/**/*", "fixtures/*.{c,expected}", "pthread-conformance/vendor/**/*"].flatMap(
-      (files) => Array.from(new Glob(`packages/waffle/tests/${files}`).scanSync(repositoryRoot)),
-    ),
+    ".github/actions/ubuntu-main-archive/action.yml",
   )
   for (const path of inputs) expect(existsSync(join(repositoryRoot, path)), path).toBe(true)
   expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
   expect(selected("kernel_core", "docs/concepts.md")).toBe(false)
+  // The regular jobs run the programs in Bun and the browsers with the packaged core, so what only those need starts them alone.
+  const ofPrograms = [
+    ".github/actions/playwright-browsers/action.yml",
+    ".github/actions/kernel-test-sources/action.yml",
+    ".github/actions/wasi-libc-cache/action.yml",
+    "packages/waffle/cmake/waffle-toolchain.cmake",
+    "packages/waffle/scripts/build-wasi-libc.sh",
+    "packages/waffle/scripts/wasi-libc.json",
+    "packages/waffle/tests/kernel/guests/threads/threads.c",
+  ].concat(
+    ["programs/**/*.c", "fixtures/*.{c,expected}", "pthread-conformance/vendor/**/*"].flatMap(
+      (files) => Array.from(new Glob(`packages/waffle/tests/${files}`).scanSync(repositoryRoot)),
+    ),
+  )
+  for (const path of ofPrograms) expect(existsSync(join(repositoryRoot, path)), path).toBe(true)
+  expect(ofPrograms.filter((path) => !selected("browser", path))).toEqual([])
   // The Core job always runs the package tests and checks the archive.
   expect(selected("browser", "crates/kernel/core/src/lib.rs")).toBe(true)
   expect(record(coreSteps.find((step) => step.name === packageTestsStepName)).if).toBeUndefined()
