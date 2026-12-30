@@ -4,7 +4,17 @@ import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Bell } from "../../../kernel/lane/layout.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
-import { G, HOME, LANES, NO_BIRTH, NONE, PAGE_OWNER, W, WORKER_BASE, WorkerState } from "../../../kernel/tables/layout.ts"
+import {
+  G,
+  HOME,
+  LANES,
+  NO_BIRTH,
+  NONE,
+  PAGE_OWNER,
+  W,
+  WORKER_BASE,
+  WorkerState,
+} from "../../../kernel/tables/layout.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
@@ -43,7 +53,10 @@ async function start() {
     workers: 1,
     locks,
     counted,
-    firstPrograms: async () => ({ rows: [], image: { entries: [], bytes: new SharedArrayBuffer(0) } }),
+    firstPrograms: async () => ({
+      rows: [],
+      image: { entries: [], bytes: new SharedArrayBuffer(0) },
+    }),
     makeWorker() {
       const worker = new PlayedWorker()
       workers.push(worker)
@@ -56,7 +69,11 @@ async function start() {
   return { system, workers, locks, ledger, errors, broken }
 }
 
-async function released({ workers, locks, ledger }: Awaited<ReturnType<typeof start>>): Promise<void> {
+async function released({
+  workers,
+  locks,
+  ledger,
+}: Awaited<ReturnType<typeof start>>): Promise<void> {
   while (ledger.snapshot().reservedBytes || locks.held.size) await Bun.sleep(1)
   expect(workers.every((worker) => worker.isEnded)).toBe(true)
   expect(ledger.snapshot().reservedBytes).toBe(0)
@@ -180,7 +197,11 @@ test.skipIf(selected === Core.TYPESCRIPT)(
       expect(kernel.retire(HOME, stamp + 1)).toBe(false)
       expect(kernel.retire(HOME, stamp)).toBe(true)
       expect(kernel.words[WORKER_BASE + HOME * W.WORDS + W.State]).toBe(WorkerState.Dead)
-      expect(retire.mock.calls).toEqual([[HOME, stamp], [HOME, stamp + 1], [HOME, stamp]])
+      expect(retire.mock.calls).toEqual([
+        [HOME, stamp],
+        [HOME, stamp + 1],
+        [HOME, stamp],
+      ])
     } finally {
       retire.mockRestore()
       await run.system.stop()

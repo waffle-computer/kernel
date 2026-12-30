@@ -442,7 +442,7 @@ export class System {
           (adapted?.byteLength ?? 0) +
           (inRust ? 0 : bell.words.byteLength),
       )
-      const allowance = new PageAllowance(counted, page.core === undefined ? page.kernel : page.core)
+      const allowance = new PageAllowance(counted, "modules" in page ? page.core : page.kernel)
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }
