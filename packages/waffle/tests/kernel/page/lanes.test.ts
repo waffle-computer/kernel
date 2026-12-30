@@ -755,11 +755,12 @@ test("a program that ends its own Worker is over, and `ended` says so", async ()
 })
 test("the page takes the turn only from a Worker that it ends itself, which may sleep until it has it", async () => {
   const { system, programs, spawn, begin, spend } = await connecting()
-  /** The program of the newest Worker has asked something. */
+  /** The program of the newest Worker has asked something, and sleeps until it has the turn. */
   const asks = (): Int32Array => {
     const { lane } = lastOf(RUNNER).heard[0] as RunnerSetup
     const words = new Int32Array(lane.control)
     words[L.Turn] = Turn.Kernel
+    expect(Atomics.waitAsync(words, L.Turn, Turn.Kernel).async).toBe(true)
     return words
   }
   const { die } = await begin(0, spawn())
@@ -781,10 +782,12 @@ test("the page takes the turn only from a Worker that it ends itself, which may 
     what,
     words[L.Turn],
     words[L.Reply],
+    // So many still sleep.
+    Atomics.notify(words, L.Turn),
   ])
-  const taken = [Turn.Program, Reply.Gone]
+  const taken = [Turn.Program, Reply.Gone, 0]
   expect(seen).toEqual([
-    ["lost", Turn.Kernel, Reply.Done],
+    ["lost", Turn.Kernel, Reply.Done, 1],
     ["spent", ...taken],
     ["killed", ...taken],
     ["failed", ...taken],
