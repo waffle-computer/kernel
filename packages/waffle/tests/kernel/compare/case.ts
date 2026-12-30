@@ -19,7 +19,7 @@ import {
   STEP_LOOKS,
 } from "../../../kernel/tables/store.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
-import { freePage, type Kernel } from "../core.ts"
+import type { Kernel } from "../core.ts"
 import { comparisonKernel, completed } from "../host-reply.ts"
 import { Job, Kept, NONE, P, PROC_BASE, ProcState } from "../../../kernel/tables/layout.ts"
 import { LIBC_CANCEL } from "../../../kernel/abi/process.ts"
@@ -251,13 +251,19 @@ export function thread({ world, task }: Pick<Program, "world" | "task">, isBegun
 /** Files in this directory are only in memory. */
 export const MEMORY = "/open/d"
 export const mountMemory = ({ world: { root } }: Program): void => root.mount(MEMORY)
+/** Nobody needs what this page holds, so it is the first of those that are free. */
+function givePageBack(w: Int32Array, row: number, page: number): void {
+  w[row + PageField.STATE] = w[row + PageField.PLACE] = 0
+  w[row + PageField.NEXT] = w[Head.PAGE_FREE]!
+  w[Head.PAGE_FREE] = page
+  w[Head.PAGES_LEFT]!++
+}
 /** The disk Worker copies all pages that have changed, so they are off the list and no write may touch them. */
 export function freezePages({ world: { at, store: w } }: Pick<Program, "world">): void {
   for (let page = w[Head.DIRTY_PAGES]!; page !== END;) {
     const row = at.pageTable + page * PageField.WORDS
     const next = w[row + PageField.NEXT]!
-    // Nobody needs its bytes any more.
-    if ((w[row + PageField.STATE]! & PageState.DROPPED) !== 0) freePage(w, row, page)
+    if ((w[row + PageField.STATE]! & PageState.DROPPED) !== 0) givePageBack(w, row, page)
     else w[row + PageField.STATE] = PageState.FROZEN
     page = next
   }
