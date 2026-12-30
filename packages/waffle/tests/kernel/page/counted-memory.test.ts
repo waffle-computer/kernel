@@ -12,7 +12,7 @@ import {
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
-import { G, NONE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { G, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedWorker } from "./played.ts"
 import { pageStore } from "./page-store.ts"
@@ -161,10 +161,11 @@ function workers() {
       const isKept = memoryCalls(kernel).keepMemory(slot, needs({ most }), ALL_ROOM)
       expect(typeof isKept).toBe("boolean")
       if (!isKept) return undefined
-      expect(kernel.keptFor(slot)).toBeGreaterThanOrEqual(0)
+      const home = kernel.proc(slot, P.Home)
+      expect(kernel.proc(home, P.KeptMemory)).toBeGreaterThan(0)
       return () => {
         memoryCalls(kernel).giveUpMemory(slot)
-        expect(kernel.keptFor(slot)).toBe(NONE)
+        expect(kernel.proc(home, P.KeptMemory)).toBe(0)
       }
     },
   }
