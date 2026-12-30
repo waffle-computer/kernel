@@ -66,7 +66,9 @@ export function rewriteAccesses(text: string): string {
     for (const { node, isCalled } of spineOf(chain.expression as Any).toReversed()) {
       isReached &&= node.optional !== true
       if (isReached || isCalled || !elementOf(node)) continue
-      if (node !== chain.expression || node.optional !== true) cannot(chain)
+      if (node !== chain.expression) cannot(chain)
+      const member = node.object as Any
+      if (!node.optional && !(member.optional && member.type === "MemberExpression" && !member.computed)) cannot(chain)
       optional.add(node)
     }
   }
@@ -120,6 +122,12 @@ export function rewriteAccesses(text: string): string {
       )
     }
     const element = kept.has(node) ? undefined : elementOf(node)
+    if (element && optional.has(node) && !node.optional) {
+      const member = element.object
+      const before = render(member.object as Any)
+      const field = render(member.property as Any)
+      return `$maybe((${before}), () => (${render(element.property)}), ($base) => $base.${field})`
+    }
     if (element && optional.has(node))
       return `$maybe((${render(element.object)}), () => (${render(element.property)}))`
     return element && `$get(${pair(element)})`

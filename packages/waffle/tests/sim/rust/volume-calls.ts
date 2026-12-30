@@ -195,7 +195,9 @@ class CallsInRust implements Calls {
       const core = new SteppedCore(modules, owner, planted)
       const question = Head.LOADS + (FIRST_PROCESS_LOAD + core.slot) * LoadField.WORDS
       const watch = new CallWatch(tables, question, check)
-      const fail = (error: unknown): never => { throw error }
+      const fail = (error: unknown): never => {
+        throw error
+      }
       return new PageAlone(watch, core, owner, modules, fail, () => core)
     })
     const { page } = this.kernel

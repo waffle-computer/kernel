@@ -3,13 +3,20 @@
 /** Each of the forms touches this word once. */
 export const TOUCHED = 5
 interface Holder {
+  readonly missing?: Holder
   readonly words?: Int32Array
   readonly read?: number
   readonly write?: () => void
 }
 export const forms: readonly ((words: Int32Array, holder: Holder) => unknown)[] = [
   (words) => words[TOUCHED],
-  (words) => new DataView(words.buffer, words.BYTES_PER_ELEMENT).getUint32((TOUCHED - 1) * words.BYTES_PER_ELEMENT, true),
+  (_, holder) => holder?.words![TOUCHED],
+  (words, holder) => holder.missing?.words![words[TOUCHED]!] ?? words[TOUCHED],
+  (words) =>
+    new DataView(words.buffer, words.BYTES_PER_ELEMENT).getUint32(
+      (TOUCHED - 1) * words.BYTES_PER_ELEMENT,
+      true,
+    ),
   (words) => (words[TOUCHED] = 1),
   (_, holder) => holder.words?.[TOUCHED],
   (words, holder) => {

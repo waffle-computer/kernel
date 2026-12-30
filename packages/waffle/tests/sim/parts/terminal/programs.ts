@@ -156,7 +156,12 @@ function read({ me, plan, note }: Context<TerminalPlan>, tables: Tables): void {
   note(N.DONE)
 }
 /** What a program does in its Worker, until it is through or a signal ends it. */
-function live({ note }: Context<TerminalPlan>, kernel: WorkerKernel, slot: number, run: () => void) {
+function live(
+  { note }: Context<TerminalPlan>,
+  kernel: WorkerKernel,
+  slot: number,
+  run: () => void,
+) {
   const host = hostOf(kernel)
   host.begin()
   note(N.BEGINS, processWord(kernel, slot, P.Group))
@@ -246,8 +251,7 @@ export function runShell(context: Context<TerminalPlan>, tables: Tables): void {
 export function runSender({ plan, note }: Context<TerminalPlan>, { kernel }: Tables): void {
   hostOf(kernel).begin()
   const sender = kernel instanceof Kernel ? kernel : new ProgramInRust(kernel, PAGES_OWN)
-  const kill = (pid: number, signal: number): number =>
-    sender.kill(pid, signal)
+  const kill = (pid: number, signal: number): number => sender.kill(pid, signal)
   const pids = plan.groups.map((_, program) => processWord(kernel, slotOf(program), P.Pid))
   for (const { to, afterMs, signal } of plan.sends) {
     for (const end = performance.now() + afterMs; performance.now() < end;)

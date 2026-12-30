@@ -5,7 +5,7 @@ import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { HostCalls, Waited } from "../../../kernel/core/host-calls.ts"
 import { PageInRust, RustPageOwner } from "../../../kernel/core/page-in-rust.ts"
 import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
-import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
+import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { addressesOf, type Tables } from "../../../kernel/core/tables.ts"
 import { Errno, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
@@ -128,11 +128,22 @@ export function useRust(kernel: WorkerInRust, wasm: WasmContext): void {
   kernel.attach(newCore(kernel, wasm, modulesWith(wasm.codes.core!.module, wasm)))
 }
 
-export function pageInRust(memory: SharedArrayBuffer, at: KernelLayout, wasm: WasmContext): RustPageOwner {
+export function pageInRust(
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  wasm: WasmContext,
+): RustPageOwner {
   const modules = modulesWith(wasm.codes.core!.module, wasm)
   return new RustPageOwner(memory, at, undefined, (owner) => {
     onlyWaits(owner)
-    return new PageInRust(owner, modules, (error) => { throw error }, () => newCore(owner, wasm, modules))
+    return new PageInRust(
+      owner,
+      modules,
+      (error) => {
+        throw error
+      },
+      () => newCore(owner, wasm, modules),
+    )
   })
 }
 

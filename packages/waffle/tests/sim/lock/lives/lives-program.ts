@@ -22,13 +22,7 @@ import { Files, Kernel } from "../../../kernel/core.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
 import { nextTurn } from "../../../../kernel/tables/sleep.ts"
 import { hostOf } from "../../parts/host.ts"
-import {
-  freeDeleted,
-  onlyWaits,
-  PairInRust,
-  useRust,
-  pageInRust,
-} from "../../rust/core.ts"
+import { freeDeleted, onlyWaits, PairInRust, useRust, pageInRust } from "../../rust/core.ts"
 import { FilesInRust } from "../../rust/worker-files.ts"
 import type { Context, Subject, WasmContext } from "../../threads.ts"
 import { FIRST, foundAt, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
@@ -232,7 +226,11 @@ function inTypeScript(kernel: Kernel, { memories, atRisk }: Context<LivesPlan>):
   return new FilesInTypeScript(files)
 }
 /** Says when a call hears that this Worker has to stop. `heed` only asks that, and what tidies up after a call may still have the lock. */
-function listen(kernel: TableOwner, files: Files | undefined, note: Context<LivesPlan>["note"]): void {
+function listen(
+  kernel: TableOwner,
+  files: Files | undefined,
+  note: Context<LivesPlan>["note"],
+): void {
   let isAsking = false
   const heed = kernel.heed.bind(kernel)
   kernel.heed = () => {
@@ -258,12 +256,15 @@ async function work(context: Context<LivesPlan>): Promise<void> {
     receive((_, data) => resolve(data as Letter)),
   )
   const life = plan.lives[number - 1]![me - actorOf(plan, number, 0)]!
-  const kernel = wasm ? new WorkerInRust(memories[0]!, AT, number) : new Kernel(memories[0]!, AT, number)
+  const kernel = wasm
+    ? new WorkerInRust(memories[0]!, AT, number)
+    : new Kernel(memories[0]!, AT, number)
   kernel.mutex.chaos = atRisk
   if (!kernel.isAllowed(birth)) return note(N.REFUSED)
-  const tables: Tables = kernel instanceof Kernel
-    ? { kernel, files: inTypeScript(kernel, context) }
-    : { kernel, rust: inRust(kernel, wasm!) }
+  const tables: Tables =
+    kernel instanceof Kernel
+      ? { kernel, files: inTypeScript(kernel, context) }
+      : { kernel, rust: inRust(kernel, wasm!) }
   listen(kernel, tables.files?.files, note)
   hostOf(kernel).begin()
   // Both at once, so that somebody waits for either when it fails. Bun's test runner ends a thread for an error that nobody hears.
@@ -432,7 +433,8 @@ class Page {
       throw new Halfway()
     }
     try {
-      if (kernel instanceof Kernel) await kernel.whenTaken(() => half(kernel), Infinity, isPointless)
+      if (kernel instanceof Kernel)
+        await kernel.whenTaken(() => half(kernel), Infinity, isPointless)
       else await kernel.whenFree(() => pair!.breakOff(() => note(N.THROWS)), Infinity, isPointless)
     } catch (error) {
       if (!(error instanceof Halfway || error instanceof WebAssembly.RuntimeError)) throw error

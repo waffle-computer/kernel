@@ -94,4 +94,5 @@ class InRust implements Host {
   }
 }
 /** The kernel's tables in TypeScript offer the same by themselves. */
-export const hostOf = (kernel: WorkerKernel | PageOwner): Host => kernel instanceof Kernel ? kernel : new InRust(kernel)
+export const hostOf = (kernel: WorkerKernel | PageOwner): Host =>
+  kernel instanceof Kernel ? kernel : new InRust(kernel)
