@@ -175,7 +175,7 @@ export const faults = [
   fault(
     "wait-noted-after-letting-others-in",
     ThreadProperty.PROGRESS,
-    KERNEL,
+    Source.SCHEDULER,
     "this.parkedAt = Atomics.load(this.words, PROC_BASE + slot * P.WORDS + P.Wake)\n    return WOULD_BLOCK",
     "this.commit()\n    this.parkedAt = Atomics.load(this.words, PROC_BASE + slot * P.WORDS + P.Wake)\n    this.mutex.take()\n    return WOULD_BLOCK",
   ),
