@@ -6,7 +6,7 @@ import { Pending } from "../../../../../kernel/late/pending.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { formatInMemory } from "../../../../../kernel/page/memory-files.ts"
-import { PageFiles } from "../../../../../kernel/page/page-files.ts"
+import { pageFiles, type PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Life } from "../../../../../kernel/page/api/page.ts"
 import { brokenTable } from "../../../../../kernel/page/own/broken-table.ts"
 import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
@@ -124,7 +124,7 @@ export async function fileRuntime({
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve } = startLater(options)
   const core = pageCore(kernel, modules)
-  const files = new PageFiles(memory, at, lastCalls, core?.files)
+  const files = pageFiles(memory, at, lastCalls, core?.files)
   const watches = watchesFor(kernel, files)
   // As in `System`: a page may not sleep, and it says which table is broken.
   kernel.mutex.mayPark = false
