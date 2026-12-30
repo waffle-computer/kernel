@@ -1,5 +1,5 @@
 /** The page can use the rings and leave notes even while somebody holds the lock. */
-import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
+import type { TableOwner } from "../tables/owner.ts"
 import { Errno } from "../tables/layout.ts"
 import { PtyFlag } from "../tables/termios.ts"
 import { KernelError } from "../page/own/kernel-error.ts"
@@ -11,7 +11,7 @@ const PIECE_BYTES = 32_768
 
 export class TerminalsInRust {
   constructor(private readonly core: Pick<PageCore, "kernel" | "forNotes">) {}
-  get kernel(): Kernel {
+  get kernel(): TableOwner {
     return this.core.kernel
   }
 

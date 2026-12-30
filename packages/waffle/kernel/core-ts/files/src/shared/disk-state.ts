@@ -1,8 +1,8 @@
 import { Errno, ROOT_INO } from "../../../../tables/files.ts"
 import { Durable, FIRST_VOLUME, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_NUMBER, ModeFlag, MountField } from "../../../../tables/store.ts"
-import { freeFor } from "./lock.ts"
+import { freeFor } from "../../../../tables/shared-lock.ts"
 import { hasOwnRoom, type MemoryCount, mostInMemory, mountRow } from "../../../../tables/mounts.ts"
-import { settle } from "./undo.ts"
+import { settle } from "../../../../tables/undo.ts"
 import { RoomKind, type Room } from "../../../../tables/disk.ts"
 /** The room that a volume has. What programs have changed and nobody has saved yet takes its room already. */
 export function roomOf(w: Int32Array, at: Layout, volume: number, out: Room): void {

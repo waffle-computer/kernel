@@ -5,8 +5,9 @@ import { coreFile, kernelFile, tableFile } from "../disk/sources.ts"
 
 const PACKAGE = join(import.meta.dir, "..", "..", "..")
 export const Source = {
-  LOCK: tableFile("lock.ts"),
+  LOCK: kernelFile("tables", "shared-lock.ts"),
   LAYOUT: kernelFile("tables", "store.ts"),
+  OWNER: kernelFile("tables", "owner.ts"),
   WAIT: kernelFile("tables", "lock.ts"),
   DISK_STATE: tableFile("disk-state.ts"),
   STORE: tableFile("shared-store.ts"),

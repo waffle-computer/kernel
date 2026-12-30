@@ -1,6 +1,6 @@
-import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS, ownerWord } from "../../../../tables/store.ts"
-import { sleep } from "../../../../tables/sleep.ts"
-import { LockTaken, type UnderLock, holderOf, isRetired, whenFree, again, nextLook, noteWaiter, park, takenFrom } from "../../../../tables/lock.ts"
+import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS, ownerWord } from "./store.ts"
+import { sleep } from "./sleep.ts"
+import { LockTaken, type UnderLock, holderOf, isRetired, whenFree, again, nextLook, noteWaiter, park, takenFrom } from "./lock.ts"
 const SPINS = 200
 
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})

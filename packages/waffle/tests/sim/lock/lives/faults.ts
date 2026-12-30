@@ -222,7 +222,7 @@ export const faults = [
   fault(
     "asks-and-goes-on",
     STOPPED,
-    KERNEL,
+    Source.OWNER,
     "  heed(): void {\n    if (this.mutex.isRetired) this.mutex.onRetired()\n",
     "  heed(): void {\n    if (this.mutex.isRetired) return\n",
   ),
