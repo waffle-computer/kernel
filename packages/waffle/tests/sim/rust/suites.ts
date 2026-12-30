@@ -1,5 +1,6 @@
 /** The suites and lists of orders that also run on the kernel's core in Rust. */
 import type { AnySuite, SuiteMutant, ThreadSuite } from "../engine.ts"
+import { Source } from "../lock/changes.ts"
 import { livesSearchesOf, livesSearchesOfRust } from "../lock/lives/orders.ts"
 import { lockLives, planInRust } from "../lock/lives/suite.ts"
 import type { Search } from "../lock/scripted.ts"
@@ -68,6 +69,7 @@ export const lockLivesInRust = {
       ),
     ),
   ),
+  program: Source.LIVES,
   plan: planInRust,
 } satisfies typeof lockLives
 /** Writers and waiters both use Rust to change the pair. JavaScript parks them on a busy lock. */

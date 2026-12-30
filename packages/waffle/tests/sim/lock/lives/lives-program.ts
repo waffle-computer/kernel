@@ -2,8 +2,6 @@
  * The kernel's lock and its undo log, with the page's own way to end Workers. Numbers are given away again and again, somebody
  * ends or breaks down at any step, and the disk Worker wants the lock too. There are no programs: Workers only change two words together.
  */
-import { watchesFor } from "../../../../kernel/core-install.ts"
-import { addFeatures } from "../../../../kernel/features.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
@@ -83,6 +81,14 @@ const DELETED = 3
 const SAVE_LIMIT_MS = 10_000
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
+
+/** Installed only by the TypeScript entry point, before the first Kernel is made. */
+let addFeatures: () => void
+let watchesFor: (kernel: Kernel, files: Files) => void
+export function useFeatures(add: typeof addFeatures, watch: typeof watchesFor): void {
+  addFeatures = add
+  watchesFor = watch
+}
 
 /** What a Worker works with. */
 interface Tables {
