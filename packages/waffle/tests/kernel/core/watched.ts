@@ -698,7 +698,8 @@ const cases: Readonly<Record<string, Case>> = {
     const file = h.open("/open/a")
     readsFile(f, program, file)
     f.equal("the first change wakes it", wakes(), before + 1)
-    readsFile(f, program, file)
+    // Of another file, because the same news twice in a row are one record and would wake nobody anyway.
+    readsFile(f, program, h.open("/open/b"))
     f.equal("the next one doesn't", wakes(), before + 1)
     // The page may not sleep. It asks again, and nothing is lost meanwhile. The comparison host would wait here for ever.
     if (kernel.core) {
@@ -707,10 +708,15 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("another Worker has the lock", take(), undefined)
       lock.drop()
     }
-    f.equal("one record", take(), EVENT_BYTES + 16)
-    const [watch, change] = new Int32Array(into.buffer)
-    f.equal("whose it is", watch, added)
-    f.equal("what it says", change, Change.READ)
+    const bytes = EVENT_BYTES + 16
+    f.equal("two records", take(), 2 * bytes)
+    for (const [index, name] of ["a", "b"].entries()) {
+      const at = index * bytes
+      const [watch, change] = new Int32Array(into.buffer, at)
+      f.equal(`whose the one of ${name} is`, watch, added)
+      f.equal(`what the one of ${name} says`, change, Change.READ)
+      f.equal("its name", String.fromCharCode(into[at + EVENT_BYTES]!), name)
+    }
     f.equal("then nothing is left", take(), 0)
     readsFile(f, program, file)
     f.equal("a change after that wakes it again", wakes(), before + 2)
