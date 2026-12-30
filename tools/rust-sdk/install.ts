@@ -12,9 +12,15 @@ const crate = "tools/rust-sdk/cargo-waffle"
 const host = { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: ".build/cargo-waffle" } }
 const offline = ["--locked", "--offline"]
 /** The suites `test:rust-sdk` runs. */
-export const RUST_SDK_SUITES = ["target", "mixed", "abi", "external", "linux-parity"].map(
-  (suite) => `tools/rust-sdk/${suite}.test.ts`,
-)
+export const RUST_SDK_SUITES = [
+  "target",
+  "mixed",
+  "abi",
+  "external",
+  "linux-parity",
+  "getrandom",
+  "dependencies",
+].map((suite) => `tools/rust-sdk/${suite}.test.ts`)
 
 export async function install(directory: string, signal: AbortSignal) {
   await runOwned(["cargo", "install", "--path", crate, "--root", directory].concat(offline), {
@@ -77,7 +83,7 @@ export async function runReported(
       // Nowhere is left to say it, and a rejection here would exit before the run is stopped.
     }
   }
-  const timer = setTimeout(stopHung, capMs)
+  const timer = setTimeout(() => void stopHung(), capMs)
   try {
     const { exitCode, stopped } = await running.result
     if (exitCode !== 0 || stopped)
