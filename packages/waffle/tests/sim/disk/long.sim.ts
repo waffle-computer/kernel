@@ -18,12 +18,30 @@ test.each([
   ["main.ts", Outcome.COMPLETE],
   // Each process finds it, and then ends with an error of its own.
   ["bad-exit.ts", Outcome.FAILED],
+  // Only the process that repeats what they have found does.
+  ["bad-replay.ts", Outcome.FAILED],
 ])("a long run looks for a fault with %s, and the answer is %p", async (program, outcome) => {
   const out = await mkdtemp(join(tmpdir(), "waffle-long-"))
   try {
     const part = faultIn(tally as Suite, FAULT, 20, join(SUITES, program))
     expect(await part.run({ seed: 0n, jobs: 2, seconds: Infinity, out })).toBe(outcome)
   } finally {
+    await rm(out, { recursive: true, force: true })
+  }
+})
+
+test("a long run goes on after seeds that do not find the fault", async () => {
+  const out = await mkdtemp(join(tmpdir(), "waffle-long-"))
+  const log = spyOn(console, "log").mockImplementation(() => {})
+  try {
+    const part = faultIn(tally as Suite, "rare-loss", 2_000, join(SUITES, "main.ts"))
+    expect(await part.run({ seed: 0n, jobs: 1, seconds: Infinity, out })).toBe(Outcome.COMPLETE)
+    const said = log.mock.calls.flat().join("\n")
+    const seed = BigInt(/first with seed (0x[\da-f]+)/.exec(said)![1]!)
+    // The first ten are the first batch.
+    expect(seed).toBeGreaterThanOrEqual(10n)
+  } finally {
+    log.mockRestore()
     await rm(out, { recursive: true, force: true })
   }
 })
