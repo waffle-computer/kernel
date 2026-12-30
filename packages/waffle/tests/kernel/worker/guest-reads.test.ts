@@ -59,7 +59,7 @@ const INFO_BYTES = 24
 const LOCK_BYTES = 24
 const LONG = 5000
 const [FILE_MODE, DIRECTORY_MODE] = [0o644, 0o755]
-/** `setitimer`'s clock of the wall, and `RLIMIT_NOFILE` for the caller itself. */
+/** `setitimer`'s clock of the wall, and the process for `prlimit` that makes the call. */
 const [REAL_TIMER, ITSELF] = [0, 0]
 const PORT = 8193
 
@@ -481,7 +481,7 @@ const RIGHT: Readonly<Record<string, Right | readonly Right[]>> = {
   ]),
   [`${PROC}.prlimit`]: as("prlimit", (s) => [
     ITSELF,
-    Resource.NOFILE,
+    Resource.DESCRIPTORS,
     s.args.longs("limits", 20n, 64n),
     s.out("old", 16),
   ]),
