@@ -470,43 +470,47 @@ inRust(
   },
 )
 
-inRust("an open that empties a long file in steps waits between them with its descriptor", async () => {
-  const { h, fd } = longFile()
-  // More places than one step looks at, with a page in each map of them.
-  const size = 2 * STEP_LOOKS * PAGE
-  expect(resize(h, fd, size)).toBe(0)
-  for (let at = size - PAGE; at > SIZE; at -= PAGE_WORDS * PAGE)
-    expect(writeAt(h, fd, at, fillText(h, REST))).toBe(0)
-  const p = new Program(new File(h, fd))
-  const { file, core, by } = p
-  file.run(Pages.Load)
-  file.home.fill(HOME)
-  const { slot } = h.task
-  const next = h.open(PATH)
-  expect(h.world.five.close(next)).toBe(0)
-  const { kernel } = core
-  const { mapping_busy } = kernel as Record<string, (...words: number[]) => number>
-  // Somebody else gets the part as soon as the first step has given it back.
-  const taken = (...words: number[]): number => {
-    Object.assign(core, { kernel })
-    const answer = mapping_busy!(...words)
-    file.busy(Busy.Take, file.page)
-    return answer
-  }
-  Object.assign(core, { kernel: { ...kernel, mapping_busy: taken } })
-  const open = (): number | undefined => core.open(slot, PATH, { ...OPENS, flags: Open.TRUNC }, by)
-  expect(open()).toBe(BLOCK)
-  const left = h.look(PATH).size
-  expect(left).toBeGreaterThan(PART)
-  expect(left).toBeLessThan(size)
-  expect(file.home[0]).toBe(HOME)
-  setTimeout(() => file.busy(Busy.Release, file.page), 5)
-  expect(await p.until(() => open()!)).toBe(next)
-  expect(h.look(PATH).size).toBe(0)
-  expect(file.home.every((byte) => byte === 0)).toBe(true)
-  file.free()
-  expect(h.open(PATH)).toBe(next + 1)
-})
+inRust(
+  "an open that empties a long file in steps waits between them with its descriptor",
+  async () => {
+    const { h, fd } = longFile()
+    // More places than one step looks at, with a page in each map of them.
+    const size = 2 * STEP_LOOKS * PAGE
+    expect(resize(h, fd, size)).toBe(0)
+    for (let at = size - PAGE; at > SIZE; at -= PAGE_WORDS * PAGE)
+      expect(writeAt(h, fd, at, fillText(h, REST))).toBe(0)
+    const p = new Program(new File(h, fd))
+    const { file, core, by } = p
+    file.run(Pages.Load)
+    file.home.fill(HOME)
+    const { slot } = h.task
+    const next = h.open(PATH)
+    expect(h.world.five.close(next)).toBe(0)
+    const { kernel } = core
+    const { mapping_busy } = kernel as Record<string, (...words: number[]) => number>
+    // Somebody else gets the part as soon as the first step has given it back.
+    const taken = (...words: number[]): number => {
+      Object.assign(core, { kernel })
+      const answer = mapping_busy!(...words)
+      file.busy(Busy.Take, file.page)
+      return answer
+    }
+    Object.assign(core, { kernel: { ...kernel, mapping_busy: taken } })
+    const open = (): number | undefined =>
+      core.open(slot, PATH, { ...OPENS, flags: Open.TRUNC }, by)
+    expect(open()).toBe(BLOCK)
+    const left = h.look(PATH).size
+    expect(left).toBeGreaterThan(PART)
+    expect(left).toBeLessThan(size)
+    expect(file.home[0]).toBe(HOME)
+    setTimeout(() => file.busy(Busy.Release, file.page), 5)
+    expect(await p.until(() => open()!)).toBe(next)
+    expect(h.look(PATH).size).toBe(0)
+    expect(file.home.every((byte) => byte === 0)).toBe(true)
+    file.free()
+    expect(h.open(PATH)).toBe(next + 1)
+  },
+)
 
 inRust("a wait that nobody goes on with holds nothing and does nothing", async () => {
   const p = new Program()
