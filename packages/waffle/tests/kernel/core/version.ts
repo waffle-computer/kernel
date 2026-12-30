@@ -9,7 +9,7 @@ import { wordsOf, type BytesOf } from "../../../kernel/core/source.ts"
 import type { Binding, WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { MakeHelpers } from "../../../store/disk/helpers.ts"
-import { type CombinedCalls, fiveCalls, newMemory } from "../core.ts"
+import { fiveCalls, newMemory } from "../core.ts"
 import type { FiveCalls } from "../../../kernel/abi/file-calls.ts"
 import { G } from "../../../kernel/tables/layout.ts"
 import { makerInTypeScript, takeOverInTypeScript, workerInTypeScript } from "../in-typescript.ts"
@@ -34,7 +34,7 @@ type Compiled = Awaited<ReturnType<typeof compileCore>>
 export interface Answering {
   modules: Compiled | undefined
   tables: (at: KernelLayout) => SharedArrayBuffer
-  five: (calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
+  five: (calls: WorkerCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
   isStepped: boolean
   isRepaired: boolean
   isChosen: boolean
@@ -72,7 +72,7 @@ const choices = new WeakMap<SharedArrayBuffer, Answering>()
 const unchosen: Answering = {
   modules: undefined,
   tables: newMemory,
-  five: (calls: WorkerCalls, seat, guest) =>
+  five: (calls, seat, guest) =>
     "fast" in calls ? fiveCalls(calls, seat, guest) : fiveInRust(calls, seat, guest),
   isStepped: true,
   isRepaired: false,
@@ -82,17 +82,22 @@ const unchosen: Answering = {
 }
 export const answering = { ...unchosen }
 
-/** Remember a snapshot, as comparison runs alternate the active build between two live worlds. */
-export function choiceFor(memory: SharedArrayBuffer): Answering {
+/** A host can register its modules before any fixture seat or disk has been opened. */
+function registeredChoice(memory: SharedArrayBuffer): Answering | undefined {
   const known = choices.get(memory)
   if (known) return known
   const tables = memories.get(memory)
-  if (tables && hasModules(tables)) {
-    const checked = WebAssembly.Module.imports(tables.kernel).some(({ module }) => module === "sim")
-    const supplied = rust(tables, checked)
-    choices.set(memory, supplied)
-    return supplied
-  }
+  if (!tables || !hasModules(tables)) return undefined
+  const checked = WebAssembly.Module.imports(tables.kernel).some(({ module }) => module === "sim")
+  const supplied = rust(tables, checked)
+  choices.set(memory, supplied)
+  return supplied
+}
+
+/** Remember a snapshot, as comparison runs alternate the active build between two live worlds. */
+export function choiceFor(memory: SharedArrayBuffer): Answering {
+  const known = registeredChoice(memory)
+  if (known) return known
   requireChoice()
   const choice = { ...answering }
   choices.set(memory, choice)
@@ -119,7 +124,7 @@ export function requireChoice(): void {
 /** A host has already selected and compiled the modules for this memory. */
 export function besideCore(memory: SharedArrayBuffer, core: RustCore | undefined): void {
   if (core && wordsOf(core.modules) !== memory) throw new Error("wrong tables for the host core")
-  const known = choices.get(memory)
+  const known = registeredChoice(memory)
   if (known && known.modules?.kernel !== core?.modules.kernel)
     throw new Error("another build owns these tables")
   if (known) return

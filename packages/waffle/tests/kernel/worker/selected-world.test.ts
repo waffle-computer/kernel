@@ -4,7 +4,7 @@ import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { wordsOf } from "../../../kernel/core/source.ts"
 import { DISK_OWNER, Errno, P, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { DiskCore } from "../../../kernel/core/disk/disk.ts"
-import { Core } from "../core/builds.ts"
+import { Core, modulesFor } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore, diskCore, diskWorker, forgetCore, prepareCore } from "../core/version.ts"
@@ -143,6 +143,20 @@ inRust("a scene rejects a missing or foreign host before opening the seat", asyn
   expect(other.kernel.memory).toBe(kernel.memory)
   expect(other.kernel.core).not.toBe(binding.core)
   expect(other.kernel.core instanceof CheckedCore).toBe(checked)
+})
+
+inRust("a missing host cannot replace the modules registered before the first seat", async () => {
+  const { at, kernel: owner } = makeWorld()
+  const modules = await modulesFor(chosen, coreFile, at)
+  if (!modules) throw new Error("expected Rust modules")
+  const memory = wordsOf(modules)
+  const kernel = new WorkerInRust(memory, at, owner.worker)
+  await expect(besideHost({ kernel, core: undefined })).rejects.toThrow(
+    "another build owns these tables",
+  )
+  const next = newWorkerWith(newProgramMemory(), memory, at, OTHER, [])
+  expect(next.kernel.core?.modules.kernel).toBe(modules.kernel)
+  expect(next.kernel.core instanceof CheckedCore).toBe(checked)
 })
 
 function refusedCount({ kernel }: World): string {

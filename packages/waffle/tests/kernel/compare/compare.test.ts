@@ -21,6 +21,7 @@ const planted = (plant: (calls: CombinedCalls) => void): Version => ({
   core: {
     ...measure.core,
     five: (calls, ...rest) => {
+      if (!("fast" in calls)) throw new Error("these faults need comparison calls")
       plant(calls)
       return measure.core.five(calls, ...rest)
     },
