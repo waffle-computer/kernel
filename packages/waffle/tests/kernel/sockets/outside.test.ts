@@ -328,7 +328,7 @@ test.each(Object.entries(HOLDERS))(
     const letGo = await holds(tables)
     const outside = await Outside.start(page, { core })
     await expect(outside.gateway(namesOnly)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
-    endProcess(one, slot, 0)
+    await letGo()
     expect(await outside.gateway(namesOnly)).toBeGreaterThan(0)
     await outside.stop()
   },
@@ -376,7 +376,7 @@ test("a listener goes on after its process had no descriptor left, and answers t
   await outside.stop()
 })
 test("a connection that nobody would hear of is closed, and the listener goes on", async () => {
-  const { page, outside, listener, dial } = await serving()
+  const { outside, listener, dial } = await serving()
   let taken = 0
   void outside.acceptAll(listener, () => void taken++).catch(ignore)
   const full = spyOn(EventsInRust.prototype, "control").mockReturnValue(-Errno.NOSPC)
@@ -534,7 +534,7 @@ test.each([1, BYTES_AT_ONCE, BYTES_AT_ONCE + 1, 60_000])(
   },
 )
 test("so is a long one when somebody else takes the lock in the middle of it", async () => {
-  const { core, outside, listener, dial, keepLock } = await serving()
+  const { outside, listener, dial, keepLock } = await serving()
   const closed = dial()
   const connection = await outside.accept(listener)
   closed.close()
@@ -544,7 +544,7 @@ test("so is a long one when somebody else takes the lock in the middle of it", a
   await outside.stop()
 })
 test("a write whose other side closes in the middle of it is over, and only the next one says so", async () => {
-  const { core, outside, listener, dial } = await serving()
+  const { outside, listener, dial } = await serving()
   const other = dial()
   const connection = await outside.accept(listener)
   afterOneStep(() => {
@@ -556,7 +556,7 @@ test("a write whose other side closes in the middle of it is over, and only the 
   await outside.stop()
 })
 test("a reset in the middle of a write leaves what had come before it, and is told after that", async () => {
-  const { core, outside, listener, dial } = await serving()
+  const { outside, listener, dial } = await serving()
   const early = pattern(500)
   const other = dial()
   const connection = await outside.accept(listener)
@@ -572,7 +572,7 @@ test("a reset in the middle of a write leaves what had come before it, and is to
   await outside.stop()
 })
 test("bytes come once and in their order when somebody else takes the lock in the middle of a call", async () => {
-  const { core, outside, listener, dial, keepLock } = await serving()
+  const { outside, listener, dial, keepLock } = await serving()
   const other = dial()
   const connection = await outside.accept(listener)
   const bytes = pattern(3 * BYTES_AT_ONCE)
@@ -595,7 +595,7 @@ test("bytes come once and in their order when somebody else takes the lock in th
   await outside.stop()
 })
 test("a call that Rust can't go on with says first what it has moved", async () => {
-  const { page, core, outside, listener, dial } = await serving()
+  const { page, outside, listener, dial } = await serving()
   dial()
   const connection = await outside.accept(listener)
   afterOneStep(() => new ProcessCalls(page).close(outside.slot, connection.fd))

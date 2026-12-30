@@ -41,7 +41,7 @@ async function withLate(): Promise<Reader & { readonly root: RootedFilesystem }>
 }
 
 test("the page makes late files and names, fills them, and gives up the ones that go away", async () => {
-  const { filesystem, program, pageFiles, root } = await withLate()
+  const { filesystem, program, root } = await withLate()
   await root.createPending("emptied", await optionsFor(TEXT, FOR_ALL))
   const answers = spyOn(Questions.prototype, "answer")
   const asked: string[] = []

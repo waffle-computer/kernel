@@ -1,4 +1,5 @@
 /** A fork that fails halfway ends only the program that asked for it: the others in its Worker go on, and so does the Worker. */
+import { selectedCore } from "../host-reply.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { ContinuationAbi } from "../../../interrupt/continuation-abi.ts"
@@ -159,7 +160,7 @@ class Counting extends SuspendHost {
 async function exhausted(host: SuspendHost, worker: number): Promise<void> {
   const { kernel } = await besideHost(host, worker)
   const before = kernel.words[G.Exhausted]!
-  expect(kernel.core.starve(true)).toBe((before + 1) | 0)
+  expect(selectedCore(kernel).starve(true)).toBe((before + 1) | 0)
   expect(kernel.words[G.Exhausted]).toBe((before + 1) | 0)
 }
 /** From the call of the answer on, the first Worker has nothing to do, and can go on with a saved shell. */

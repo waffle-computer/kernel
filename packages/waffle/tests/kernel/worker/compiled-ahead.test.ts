@@ -109,8 +109,7 @@ testReleased("nor does it read one that the page vouches for", async () => {
   await first.host.compileAhead(PATH)
   const [{ compiled }] = first.told as [CompiledFile]
   other.host.learnFile({ key: await keyIn(other.host), compiled })
-  const { core } = other.host
-  const reads = spyOn(core, "readProgram")
+  const reads = spyOn(other.host.core!, "readProgram")
   expect(await other.run(`echo alpha | ${PATH} a`)).toEqual({ out: "alpha\n", status: 0 })
   expect([other.compiled, reads.mock.calls]).toEqual([[], []])
 })

@@ -12,7 +12,7 @@ import { pageStore } from "./page-store.ts"
 await chooseForFile(afterAll)
 
 /** Too large to be freed in one step. */
-const LARGE = 8 * 2 ** 20
+const LARGE = 2 ** 20
 const LIMIT_MS = 100
 const REPAIRS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
 

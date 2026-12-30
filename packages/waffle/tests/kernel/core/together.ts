@@ -33,7 +33,7 @@ import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
-import { Core } from "./builds.ts"
+import { Core, rustNamed } from "./builds.ts"
 import { prepareCore } from "./version.ts"
 import { endProcess, forkProcess } from "../processes.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
@@ -1342,7 +1342,8 @@ interface Builds {
 
 type MakeSides = (habits: Habits, move: Subject["move"]) => readonly [Side, Side]
 
-async function prepareSides({ core, bytesOf }: Builds): Promise<MakeSides> {
+async function prepareSides({ core: named, bytesOf }: Builds): Promise<MakeSides> {
+  const core = rustNamed(named)
   const reference = core === Core.RUST ? Core.CHECKED : Core.RUST
   const selectReference = await prepareCore(reference, bytesOf)
   const selectCore = await prepareCore(core, bytesOf)

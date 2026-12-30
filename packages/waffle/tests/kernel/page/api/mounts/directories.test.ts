@@ -90,7 +90,6 @@ test.each([Disk.NONE, Disk.FORGETFUL])(
     const look = (): number => {
       const row = directories.rowOf(number)
       return inRust.sure(inRust.stat("file", true, found, row))
-      return files.stat(row, "file", true, found)
     }
     expect(Math.abs(await files.patient(look))).toBe(0)
     expect(found.ino).toBe(child)
@@ -100,7 +99,6 @@ test.each([Disk.NONE, Disk.FORGETFUL])(
     const make = (): number => {
       const from = directories.rowOf(number)
       return inRust.sure(inRust.mkdir("late", 0o755, { from, acts: ActsAs.Itself }))
-      return files.mkdir(from, "late", 0o755)
     }
     expect(await files.patient(make)).toBe(-StoreErrno.NOENT)
     await directories.release(number)

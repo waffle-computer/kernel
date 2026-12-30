@@ -69,7 +69,7 @@ export class NewInBun implements Machine {
       pages: PAGES,
       fileRows: FILE_ROWS,
     })
-    const { page, files, core } = pageFor(this.host.files)
+    const { files, core } = pageFor(this.host.files)
     await addNameFiles(new AsRoot(files))
     this.screens = new Screens(core!.terminals)
     this.kept = countsOf(this.host.kernel).processes

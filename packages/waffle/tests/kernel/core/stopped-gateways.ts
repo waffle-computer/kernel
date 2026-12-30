@@ -25,7 +25,7 @@ const socket = (h: Hand): number => net(h, "socket", Domain.INET4, SocketType.ST
 const accept = (h: Hand): number => net(h, "accept4", 0, 0, 0, 0, RESULT)
 /** Makes a call of the page. */
 function call(h: Hand, make: (core: RustCore, slot: number) => number | undefined): number {
-  const answer = make(selectedCore(h.world.kernel), h.task.slot)
+  const answer = make(selectedCore(h.world.kernel) as RustCore, h.task.slot)
   if (answer === undefined) throw new Error("the page's call is not over")
   return answer
 }

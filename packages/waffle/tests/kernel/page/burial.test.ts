@@ -1,4 +1,5 @@
 /** How the page ends a Worker. One thread plays all Workers. */
+import { selectedCore } from "../host-reply.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { orphansOf } from "../audit/handles.ts"
 import { createHost } from "../processes.ts"
@@ -67,7 +68,7 @@ function withOpenFile(lastCalls?: LastCalls) {
   const orphans = orphansOf(files, OTHER)
   expect(orphans).toHaveLength(1)
   const holder = new LockKeeper(page, OTHER + 1)
-  const { core } = page
+  const core = selectedCore(page)
   // The file closes in bury, right after takeOver has put the tables in order.
   const takeOver = core.takeOver.bind(core)
   spyOn(core, "takeOver").mockImplementationOnce((worker) => {

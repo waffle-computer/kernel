@@ -20,7 +20,6 @@ import { StartingInRust } from "../../../kernel/core/starting-in-rust.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { hasBegun, ringAlarm } from "../core.ts"
 import {
   F,
   FileKind,

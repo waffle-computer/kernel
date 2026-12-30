@@ -183,7 +183,7 @@ function resumeDuringLook(all: Scene): void {
 }
 test("a pending signal is seen across a stop and resume", () => {
   const all = caught()
-  const { page, second } = all
+  const { second } = all
   send(all, USR1)
   send(all, STOP)
   expect(all.second.kernel.isStopped(all.second.slot)).toBe(true)

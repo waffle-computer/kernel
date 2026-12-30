@@ -140,7 +140,6 @@ export function adapt(
   const { files } = pageFor(worker)
   const places = files.inRust!.placesOf(files)
   const stat = newStat()
-  places.actFor(0, 0)
   if (places.stat(ROOT_INO, path, true, stat) !== 0 || !adapted.add(stat, adapter))
     throw new Error(path)
 }

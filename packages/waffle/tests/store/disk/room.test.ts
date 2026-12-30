@@ -65,7 +65,13 @@ function crowded(
   }
   const write = (path: string, pages: number, value: number): number => {
     const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
-    expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
+    const bytes = new Uint8Array(pages * PAGE).fill(value)
+    // A write of many pages may stop for room, and a program then goes on with the rest.
+    for (let at = 0; at < bytes.length;) {
+      const written = store.write(h, bytes.subarray(at), at)
+      expect(written).toBeGreaterThan(0)
+      at += written
+    }
     return h
   }
   return {

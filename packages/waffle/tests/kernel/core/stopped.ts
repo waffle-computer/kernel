@@ -2075,7 +2075,6 @@ const ends: Readonly<Record<string, End>> = {
       makeFifo(h.world)
       h.open(FIFO, { write: true })
       h.open("/etc")
-      const { kernel } = h.world
       locksAll(h, 0)
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, 0)

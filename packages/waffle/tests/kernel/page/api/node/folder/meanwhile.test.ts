@@ -34,7 +34,7 @@ import { mountIn } from "./in-world.ts"
 import { INSIDE, openIn, Tree } from "./tree.ts"
 import { auditKernel } from "../../../../audit/kernel.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 const PATH_BYTES = 4096
 /** More than there are free rows before that of the folder. */
 const MOST_NEW = 100

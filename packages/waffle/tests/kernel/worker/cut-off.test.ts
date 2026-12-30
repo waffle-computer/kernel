@@ -289,9 +289,6 @@ test("a program that breaks down while it starts another one leaves those alone 
   await untilLeft(host, count)
   expect(auditKernel(kernel)).toEqual([])
 })
-/** So many words a program writes that makes a directory, removes it, and begins again. */
-const WORDS = 30
-
 /** The one that has started the program, the program and its child. */
 const WITH_CHILD = 3
 /** Whether the child has its row, from now on. */

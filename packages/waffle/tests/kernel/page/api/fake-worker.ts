@@ -20,7 +20,7 @@ import { Durable } from "../../../../kernel/tables/store.ts"
 import { Errno, exited, NONE, P, signaled } from "../../../../kernel/tables/layout.ts"
 import { expectProgramClosed } from "../../program-files.ts"
 import { programsFor } from "../../../../kernel/worker/starting.ts"
-import { formatFiles, hasBegun, type Kernel } from "../../core.ts"
+import { formatFiles, type Kernel } from "../../core.ts"
 import { completed, selectedCore } from "../../host-reply.ts"
 import { isBeginning } from "../../../../kernel/tables/apps.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
@@ -353,7 +353,7 @@ export function makeRuntime(
   const { memory } = tables
   formatFiles(memory, at, Durable.NO)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
-  const { page, files, core, beside, tables: watches } = pageTables(at, tables, lastCalls)
+  const { page, files, core, beside } = pageTables(at, tables, lastCalls)
   const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
@@ -382,7 +382,7 @@ export function makeRuntime(
     files,
     core,
     image,
-    watches: () => watches,
+    watches: () => undefined,
     bring,
     serveGraphics: () => {},
     dropGraphics: () => {},

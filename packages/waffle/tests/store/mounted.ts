@@ -64,7 +64,7 @@ export function rescued(file: DiskFile, sizes: Sizes): Rescued & { readonly stor
 }
 /** Programs in another Worker, on the same tables. No disk answers them. */
 export const beside = ({ memory, at }: Programs): Programs =>
-  new Programs(newWorker(memory, at, OTHER, []), undefined, OTHER)
+  new Programs(newWorker(memory, at, OTHER, []))
 /** Files that are only in memory. */
 export function inMemory(sizes: Sizes): Programs {
   const at = layoutFor(sizes)

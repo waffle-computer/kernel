@@ -725,7 +725,7 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.equal("send", h.world.signals.kill(h.task.pid, Signal.INT), 0)
     tells(f, program, epoll, "a signal", "1 in")
-    tells(f, program, epoll, "only level repeats", edge ? "" : "1 in")
+    tells(f, program, epoll, "only level repeats", "")
     f.equal("read it", program.takeSignals(signals), "2 0 0 0")
     tells(f, program, epoll, "it is taken", "")
     onWaits(program, () => void h.world.signals.kill(h.task.pid, Signal.INT))

@@ -13,7 +13,7 @@ import { endProcess, setProcessWord } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 
 /** The page brings the names in here. */
 const FOLDER = "/brought"
@@ -34,7 +34,7 @@ interface Asking {
   readonly questions: PendingQuestions
 }
 /** The page answers with a core of its own. */
-function answersOf({ world, questions }: Omit<Asking, "task">, isReady: () => boolean) {
+function answersOf({ world }: Pick<Asking, "world">, isReady: () => boolean) {
   const page = new OwnPage(world).core
   const ask: PageCore["ask"] = (call) => (isReady() ? page.ask(call) : undefined)
   return new QuestionsInRust({ ask, kernel: page.kernel })
@@ -50,7 +50,7 @@ function scene({ isReady = () => true }: Scene = {}) {
     proc: (slot: number, field: P) => kernel.proc(slot, field),
     wakeProcess: (slot: number) => world.wakes.wakeProcess(slot),
   }
-  const answers = answersOf({ world, questions }, isReady)
+  const answers = answersOf({ world }, isReady)
   const waiting = new Waiting(seen, answers)
   const waiters = new Map<string, Waiter>()
   questions.tell = (question) => void waiters.set(question.name!, waiting.of(question))

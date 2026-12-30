@@ -102,7 +102,7 @@ const onePipe = async (): Promise<readonly [number, number]> => (await page.proc
 
 test("the page's programs and pipes come and go", async () => {
   const { process } = page
-  const starts = spyOn(page.core.needed, "startFor")
+  const starts = spyOn(page.core!.needed, "startFor")
   const [read, write] = await onePipe()
   await process.give(write, bytesOf(100))
   await process.take(read, ROOM)
@@ -158,7 +158,7 @@ test("an end that is not there, and one that nobody has the other end of", async
   expect(await process.give(write, bytesOf(1))).toBe(-8)
 })
 test("somebody has the lock in the middle of a long write and a long read: what went through counts once", async () => {
-  const { process, core } = page
+  const { process } = page
   const [read, write] = await onePipe()
   const sent = bytesOf(30_000)
   await afterSteps(async (rival) => {
@@ -190,7 +190,7 @@ test("somebody has the lock between two steps of a start: it goes on, and leaves
   expect(page.counts()).toEqual(before)
 })
 test("a start that nobody wants any more between two steps leaves nothing behind", async () => {
-  const { process, core } = page
+  const { process } = page
   const before = page.counts()
   const rival = afterReserving()
   const stop = new AbortController()
@@ -255,7 +255,7 @@ test("a start of process number 1 that is refused leaves the number free, and no
   expect((await process.startFirst(PLAN, goesOn))!.pid).toBe(1)
 })
 test("somebody has the lock between two steps of the start of process number 1", async () => {
-  const { process, core } = page
+  const { process } = page
   const rival = afterReserving()
   const starting = process.startFirst(PLAN, goesOn)
   await Bun.sleep(5)
@@ -266,8 +266,7 @@ test("the page gives everything up: every Worker is told to stop, and whoever sl
   const { kernel } = page
   const wakeAt = PROC_BASE + createHost(other) * P.WORDS + P.Wake
   const before = kernel.words[wakeAt]
-  if (page.core) expect(page.core.needed.dismissAll()).toBe(true)
-  else kernel.dismissAll()
+  expect(page.core!.needed.dismissAll()).toBe(true)
   expect(kernel.words[wakeAt]).not.toBe(before)
   expect(lock.tryTake()).toBe(false)
 })

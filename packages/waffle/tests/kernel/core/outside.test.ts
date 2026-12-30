@@ -15,7 +15,8 @@ import {
   ESPIPE,
 } from "../../../core/control/errno.ts"
 import { FT_DIR, FT_FILE, FT_SYMLINK, Open, Whence } from "../../../kernel/abi/wire.ts"
-import { Arrived } from "../../../kernel/node/folder/core.ts"
+import type { RustCore } from "../core.ts"
+import type { Arrived } from "../../../kernel/node/folder/core.ts"
 import { type Computer, computer } from "../../../kernel/node/folder/computer.ts"
 import { addCalls } from "../../../kernel/node/folder/in-rust/install.ts"
 import { OpenFiles } from "../../../kernel/node/folder/open-files.ts"
@@ -88,16 +89,10 @@ function refuses(): void {
   world.by.beginAnew()
 }
 /** Makes a call that has to come into the folder and is refused there. Answers where it has come in. */
-function arrivedBy(call: () => unknown, { slot }: Task = world.seat.proc): readonly Arrived[] {
+function arrivedBy(call: () => unknown): readonly Arrived[] {
   came.length = 0
-  let answer: unknown
-  const asked = (): number => {
-    answer = call()
-    return answer as number
-  }
-  const at = asked()
-  expect(answer).toBe(-ENOTSUP)
-  return at instanceof Arrived ? [at] : came.slice()
+  expect(call()).toBe(-ENOTSUP)
+  return came.slice()
 }
 /** The open file in the folder where a path begins, and what is left of its text. */
 function said({ where, from, rest }: Arrived): string {
@@ -148,14 +143,14 @@ test("nothing else is outside, and a link to it is still a link", () => {
   expect(came).toEqual([])
   // Nobody remembers this path for the next time.
   const path = `${FOLDER}/a`
-  const twice = [path, path].map((each) => arrivedBy(() => root.stat(each), world.tasks[0]))
+  const twice = [path, path].map((each) => arrivedBy(() => root.stat(each)))
   expect(twice.map((all) => all.map(said))).toEqual([[`${NO_TICKET} /a`], [`${NO_TICKET} /a`]])
 })
 test("whoever looks for a directory with another user's rights gets there too, as that user", () => {
   refuses()
   const { by, tasks } = world
   const stranger = tasks[STRANGER]!
-  const at = arrivedBy(() => by.stat(stranger, AT_CWD, `${FOLDER}/a`, true), stranger)
+  const at = arrivedBy(() => by.stat(stranger, AT_CWD, `${FOLDER}/a`, true))
   expect(at.map(said)).toEqual([`${NO_TICKET} /a`])
   expect(at.map(({ where }) => where.caller)).toEqual([USERS[STRANGER]!])
 })
@@ -233,7 +228,10 @@ function opensMoving(calls: WorkerCalls, fd: number, access: number, moves: Move
   const [thread, turn] = [0, new Turn(new Int32Array(TURN_WORDS))]
   const row = table.take(thread)
   table.set(row, { file: COMPUTERS, seen: undefined as never, isShut: false })
-  addCalls(selectedCore(calls.kernel), new OpenFiles(() => ({ table, turn, thread }), own))
+  addCalls(
+    selectedCore(calls.kernel) as RustCore,
+    new OpenFiles(() => ({ table, turn, thread }), own),
+  )
   openInFolder(world, folder, { fd, access, type: FT_FILE, ticket: table.ticketOf(row) })
 }
 test("a read at a place asks whoever knows the file, once nothing else is wrong", () => {

@@ -33,7 +33,7 @@ import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Command } from "../core/added.ts"
-import { buildOf } from "../core/builds.ts"
+import { buildOf, rustNamed } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { type Asked, putQuestions, toRead, toWrite } from "../core/polling.ts"
 import { inet } from "../core/socket-steps.ts"
@@ -858,7 +858,7 @@ test("a signal for a thread reads nothing, and tells whether the thread is there
 
 // Programs behind lanes
 
-const forLanes = (await buildOf(core, coreFile)(LANES_FILE)) as Uint8Array
+const forLanes = (await buildOf(rustNamed(core), coreFile)(LANES_FILE)) as Uint8Array
 test("behind a lane, a call reads each argument once in the window or once in the room", async () => {
   const wrong: object[] = []
   let made = 0

@@ -1,4 +1,5 @@
 /** Programs in a folder of the computer, when there is little memory left. They wait for it like programs of the store. */
+import { selectedCore } from "../../../../host-reply.ts"
 import { countPages } from "../../../../given-memory.ts"
 import { endApp } from "../../../../apps/trees.ts"
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
@@ -73,7 +74,8 @@ async function scene(next: Uint8Array, isApart = false): Promise<Scene> {
 /** Does something each time that a program has just begun to wait for memory. */
 function whenWaiting({ hosts }: Scene, work: () => void): void {
   for (const { kernel } of hosts) {
-    const { core, words } = kernel
+    const { words } = kernel
+    const core = selectedCore(kernel)
     const starve = core.starve.bind(core)
     core.starve = (exhausted) => {
       const counter = exhausted ? G.Exhausted : G.Starving

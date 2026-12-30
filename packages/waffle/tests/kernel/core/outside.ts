@@ -128,7 +128,8 @@ interface Inside {
   readonly type?: number
 }
 /** What the folder asks of the core that this Worker has. */
-export const folderCoreOf = (calls: WorkerCalls): Core => new CoreInRust(selectedCore(calls.kernel))
+export const folderCoreOf = (calls: WorkerCalls): Core =>
+  new CoreInRust(selectedCore(calls.kernel) as RustCore)
 
 /** Opens something in the folder, as whoever knows the folder has the kernel do it. Answers its row. */
 export function openInFolder(world: World, folder: number, inside: Inside = {}): number {

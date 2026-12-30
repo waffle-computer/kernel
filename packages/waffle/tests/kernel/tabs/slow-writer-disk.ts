@@ -47,7 +47,7 @@ function memoryOf(volume: Tables): SharedArrayBuffer {
 }
 /** The programs of a Worker in the thread that asks. It has chosen its core. */
 export function programsOf(volume: Tables, worker: number): Programs {
-  return new Programs(newWorker(memoryOf(volume), volume.at, worker, []), undefined, worker)
+  return new Programs(newWorker(memoryOf(volume), volume.at, worker, []))
 }
 
 function openNew(store: Programs, path: string): number {

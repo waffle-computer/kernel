@@ -455,11 +455,11 @@ export function runsFile(world: World, slot: number): void {
   setProcessWord(kernel, slot, P.Uses, 0)
 }
 /**
- * The mask as a program gets it: the quick way first. In TypeScript that one answers only when nothing is left to do. Rust makes the
- * whole change, and leaves what its host does at the end of every call.
+ * The mask as a program gets it: the quick way first. It makes the whole change, and leaves what the host does at the end of every
+ * call.
  */
 export function maskIn(
-  { five, calls, seat, kernel }: World,
+  { five, calls, seat }: World,
   how: number,
   set: number,
   old: number,
@@ -468,9 +468,6 @@ export function maskIn(
   if (first === SLOW) return five.mask(how, set, old)
   const isGone = calls.gone(seat.proc)
   return isGone && first === 0 && set !== 0 ? HAS_LEFT : first
-  if (first === 0 && (isGone || kernel.deliverable(seat.proc.slot)))
-    throw new Error("the quick answer was not all there was to do")
-  return first
 }
 
 const [SYSTEM, U, V] = USERS

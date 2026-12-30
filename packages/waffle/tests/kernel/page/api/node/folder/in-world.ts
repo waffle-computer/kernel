@@ -1,4 +1,5 @@
 /** The folder of a tree in the tables of a test, without a runtime or threads. */
+import { selectedCore } from "../../../../host-reply.ts"
 import type { WorkerCalls, WorkerKernel } from "../../../../../../kernel/worker/task/binding.ts"
 import type { Computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { Folders } from "../../../../../../kernel/node/folder/folders.ts"
@@ -33,7 +34,7 @@ class InOrder extends Table {
     private readonly kernel: WorkerKernel,
   ) {
     super(buffer)
-    const { core, mutex } = kernel
+    const core = selectedCore(kernel)
     // Every call of the core in Rust that may take the lock says first who makes it.
     const caller = core.caller.bind(core)
     core.caller = (slot) => this.withoutTurn(() => caller(slot))

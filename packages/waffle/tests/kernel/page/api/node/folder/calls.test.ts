@@ -37,7 +37,7 @@ import { AT_CWD, makeWorld, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
 import { Tree } from "./tree.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 const TEXT = "0123456789"
 const FOLLOW = 1
 /** Behind the program's memory, however large that is. */

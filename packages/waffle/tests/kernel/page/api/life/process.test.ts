@@ -1,4 +1,5 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
+import type { HostCalls } from "../../../../../kernel/core/host-calls.ts"
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"

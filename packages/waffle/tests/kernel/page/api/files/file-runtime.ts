@@ -1,7 +1,6 @@
 /** A runtime with the directories, devices and mounts of a real one, and no Worker: nothing but its files. */
 import { diskLost, handlesOf } from "../../../audit/handles.ts"
 import type { PageOwner } from "../../../../../kernel/core/page-in-rust.ts"
-import type { FileWatches } from "../../../../../kernel/core.ts"
 import { Pending } from "../../../../../kernel/late/pending.ts"
 import type { ProgramRow } from "../../../../../kernel/late/start-names.ts"
 import { installImage, loadImage, SystemImage } from "../../../../../kernel/late/system-image.ts"
@@ -58,7 +57,6 @@ export interface FileRuntime {
   /** Other programs, and root. */
   readonly beside: Beside
   /** What the page asks for changes. */
-  readonly watches: FileWatches | undefined
   /** Nothing when all of it is in TypeScript. */
   readonly core: PageInRust | undefined
   readonly image: SystemImage
@@ -122,13 +120,7 @@ export async function fileRuntime({
   const { memory, core: modules } = memoryFor(at)
   const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const { runtime, life, lastCalls, supplies, resolve } = startLater(options)
-  const {
-    page: kernel,
-    files,
-    core,
-    beside,
-    tables: watches,
-  } = pageTables(at, { memory, core: modules }, lastCalls)
+  const { page: kernel, files, core, beside } = pageTables(at, { memory, core: modules }, lastCalls)
   const image = await toolImage(tool)
   await installImage(files, image)
   const pending = new Pending(kernel, files, supplies, fillOnPage(files))
@@ -137,7 +129,7 @@ export async function fileRuntime({
     files,
     core,
     image,
-    watches: () => watches,
+    watches: () => undefined,
     bring: (...file) => pending.bringContents(...file),
     serveGraphics: () => {},
     dropGraphics: () => {},
@@ -164,7 +156,6 @@ export async function fileRuntime({
     files,
     beside,
     core,
-    watches,
     image,
     memory,
     at,
