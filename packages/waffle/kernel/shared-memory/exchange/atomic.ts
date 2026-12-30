@@ -22,52 +22,23 @@ type Word = Uint8Array | Uint16Array | Uint32Array
 /** Convert before crossing into Number so an i64 operand retains all its low bits. */
 const low = (operand: bigint): number => Number(BigInt.asUintN(32, operand))
 
-function narrow(op: Operation, words: Word, first: number, second: number): number {
-  switch (op) {
-    case Operation.Load:
-      return Atomics.load(words, 0)
-    case Operation.Store:
-      Atomics.store(words, 0, first)
-      return 0
-    case Operation.Add:
-      return Atomics.add(words, 0, first)
-    case Operation.Sub:
-      return Atomics.sub(words, 0, first)
-    case Operation.And:
-      return Atomics.and(words, 0, first)
-    case Operation.Or:
-      return Atomics.or(words, 0, first)
-    case Operation.Xor:
-      return Atomics.xor(words, 0, first)
-    case Operation.Exchange:
-      return Atomics.exchange(words, 0, first)
-    case Operation.CompareExchange:
-      return Atomics.compareExchange(words, 0, first, second)
-  }
+/** The call all nine Atomics methods accept. Load uses neither operand, and only
+ * compare-exchange uses the second. A view decides between numbers and bigints. */
+interface Action {
+  (words: Word, index: number, first: number, second: number): number
+  (words: BigUint64Array, index: number, first: bigint, second: bigint): bigint
 }
 
-function wide(op: Operation, words: BigUint64Array, first: bigint, second: bigint): bigint {
-  switch (op) {
-    case Operation.Load:
-      return Atomics.load(words, 0)
-    case Operation.Store:
-      Atomics.store(words, 0, first)
-      return 0n
-    case Operation.Add:
-      return Atomics.add(words, 0, first)
-    case Operation.Sub:
-      return Atomics.sub(words, 0, first)
-    case Operation.And:
-      return Atomics.and(words, 0, first)
-    case Operation.Or:
-      return Atomics.or(words, 0, first)
-    case Operation.Xor:
-      return Atomics.xor(words, 0, first)
-    case Operation.Exchange:
-      return Atomics.exchange(words, 0, first)
-    case Operation.CompareExchange:
-      return Atomics.compareExchange(words, 0, first, second)
-  }
+const ACTIONS: Readonly<Record<Operation, Action>> = {
+  [Operation.Load]: Atomics.load,
+  [Operation.Store]: Atomics.store,
+  [Operation.Add]: Atomics.add,
+  [Operation.Sub]: Atomics.sub,
+  [Operation.And]: Atomics.and,
+  [Operation.Or]: Atomics.or,
+  [Operation.Xor]: Atomics.xor,
+  [Operation.Exchange]: Atomics.exchange,
+  [Operation.CompareExchange]: Atomics.compareExchange,
 }
 
 function wordAt(width: number, buffer: SharedArrayBuffer, offset: number): Word {
@@ -80,17 +51,22 @@ function wordAt(width: number, buffer: SharedArrayBuffer, offset: number): Word 
  * The fence and wait instructions have their own paths. */
 export function atomicInstruction(opcode: number, address: number, first: bigint, second: bigint) {
   const index = opcode - FIRST_LOAD
-  const op = Math.floor(index / WIDTHS.length)
+  const op: Operation = Math.floor(index / WIDTHS.length)
   if (!Number.isInteger(opcode) || op < Operation.Load || op > Operation.CompareExchange)
     throw new WebAssembly.RuntimeError("Unknown atomic instruction")
   const width = WIDTHS[index % WIDTHS.length]!
   const at = address >>> 0
   if (at % width !== 0) throw new WebAssembly.RuntimeError("Unaligned atomic access")
   const canStore = op !== Operation.Load
+  const action = ACTIONS[op]
 
   function apply(buffer: SharedArrayBuffer, offset: number): bigint {
-    if (width === 8) return wide(op, new BigUint64Array(buffer, offset, 1), first, second)
-    return BigInt(narrow(op, wordAt(width, buffer, offset), low(first), low(second)))
+    const value =
+      width === 8
+        ? action(new BigUint64Array(buffer, offset, 1), 0, first, second)
+        : BigInt(action(wordAt(width, buffer, offset), 0, low(first), low(second)))
+    // Atomics.store answers with its operand, the Wasm instruction with nothing.
+    return op === Operation.Store ? 0n : value
   }
 
   function onFile(buffer: SharedArrayBuffer): FileAtomic {
