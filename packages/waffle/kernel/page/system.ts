@@ -733,10 +733,18 @@ export class System {
         if (!this.stopped && this.remotes.get(number) === remote) this.welcome(remote)
         return true
       }
-      await excuse(pageLock, changes)
+      await this.excuse(changes)
       return this.remotes.get(number) !== remote
     } finally {
       if (!isReady) this.drop(remote)
+    }
+  }
+  /** As the function of that name. Once the system stops nobody waits for the browser's word about the page's lock. */
+  private async excuse(changes: number): Promise<void> {
+    try {
+      await unlessAborted(excuse(this.pageLock, changes), this.ended.signal)
+    } catch (error) {
+      if (!this.stopped) throw error
     }
   }
   /** From now on they count until this lock is free. */
