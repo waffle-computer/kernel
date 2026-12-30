@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** The Worker of the browser runners: the kernel's own, and what only tests ask of it. */
+import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import { type Launch, type Result, sh } from "./driver.ts"
 import { ops, receive, running, serve } from "../../packages/waffle/kernel/worker/receive.ts"
 import type { ToWorker } from "../../packages/waffle/kernel/worker/messages.ts"
@@ -52,7 +53,7 @@ Object.assign(ops, {
   put: (path: string, bytes: ArrayLike<number>, mode?: number) =>
     running().files.put(path, Uint8Array.from(bytes), mode),
   counters: () => ({ ...running().host.counters }),
-  counts: () => running().kernel.counts(),
+  counts: () => countsOf(running().kernel),
   audit() {
     const { kernel, files } = running()
     return auditNow(kernel).concat(auditFiles(kernel, files))
