@@ -37,6 +37,7 @@ import {
   PROC_BASE,
   Errno,
   F,
+  Futex,
   G,
   Job,
   NONE,
@@ -171,6 +172,17 @@ function handles(h: Hand, program: Program, answer: number, act = (): void => {}
   }
   return () => handled
 }
+/** Another thread takes the signal before the handler of this one runs. Tells how often this one looked for its handler. */
+function losesSignal(f: Findings, h: Hand, program: Program): () => number {
+  handles(h, program, RAN)
+  let looks = 0
+  program.place.seat.dispatch = () => {
+    looks++
+    f.equal("the signal", h.world.signals.claimSignal(h.task.slot), Signal.INT)
+    return 0
+  }
+  return () => looks
+}
 /** The first wait runs `act`, which has to end it, and the program is not there to wait for more. */
 const onFirstWait = (program: Program, act: () => void): (() => number) => onWaits(program, act)
 /** A signal in a mask of the program. */
@@ -282,6 +294,11 @@ function twoThreads(h: Hand): { first: Program; second: Program } {
   return { first, second }
 }
 const waitersOf = ({ task, world: { kernel } }: Hand): number => kernel.proc(task.slot, P.Waiters)
+/** Nobody waits for a word any more, and the wait that ended has used up its wake. */
+function nobodyWaits(f: Findings, h: Hand): void {
+  f.equal("threads that wait", waitersOf(h), 0)
+  f.equal("what is left of the wait", h.world.kernel.proc(h.task.slot, P.Futex), Futex.None)
+}
 const setWord = ({ view }: Program, address: number, value: number): void =>
   view.setInt32(address, value, true)
 /**
@@ -308,7 +325,7 @@ function waitsInHandler(f: Findings, isWokenBefore: boolean): void {
   f.equal("the wait in the handler", inner, WaitResult.Woken)
   f.equal("handlers that ran", handled(), 1)
   f.equal("times that it slept", sleeps(), 2)
-  f.equal("threads that wait", waitersOf(h), 0)
+  nobodyWaits(f, h)
   f.isWhole(h)
   isInRust(f, h, WAIT)
 }
@@ -1661,7 +1678,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
     f.equal("waits", waits(), 2)
     f.equal("a wait after that", first.waitAt(OUTER), WaitResult.Changed)
-    f.equal("threads that wait", waitersOf(h), 0)
+    nobodyWaits(f, h)
     f.isWhole(h)
     isInRust(f, h, WAIT)
     isInRust(f, h, "wake")
@@ -1678,7 +1695,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a short time", first.waitAt(OUTER, 0, time), WaitResult.Late)
     f.isTrue("it was over too soon", performance.now() - begin >= SHORT_SLEEP_MS)
     f.isTrue("it did not wait", waits > 0)
-    f.equal("threads that wait", waitersOf(h), 0)
+    nobodyWaits(f, h)
     f.isWhole(h)
     isInRust(f, h, WAIT)
   },
@@ -1718,21 +1735,17 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the inner wait", inner, WaitResult.Changed)
     f.equal("handlers", handled(), 1)
     f.equal("sleeps", sleeps(), 1)
-    f.equal("waiters left", waitersOf(h), 0)
+    nobodyWaits(f, h)
     f.isWhole(h)
     isInRust(f, h, WAIT)
   },
   "a wake while the thread leaves its wait for a handler survives a signal taken elsewhere"(f) {
     const h = new Hand(false)
     const { first, second } = twoThreads(h)
-    const { kernel, signals } = h.world
+    const { kernel } = h.world
     const host = kernel.core ?? kernel
     const leave = host.endWaitAt
-    handles(h, first, RAN)
-    first.place.seat.dispatch = () => {
-      f.equal("the signal", signals.claimSignal(h.task.slot), Signal.INT)
-      return 0
-    }
+    const looks = losesSignal(f, h, first)
     let transfer = 0
     const sleeps = onFirstWait(first, () => {
       send(h)
@@ -1748,9 +1761,10 @@ const cases: Readonly<Record<string, Case>> = {
     } finally {
       host.endWaitAt = leave
     }
+    f.equal("looks for the handler", looks(), 1)
     f.equal("woken during the transfer", transfer, 1)
     f.equal("sleeps", sleeps(), 1)
-    f.equal("waiters left", waitersOf(h), 0)
+    nobodyWaits(f, h)
     f.isWhole(h)
     isInRust(f, h, WAIT)
   },
@@ -1764,26 +1778,22 @@ const cases: Readonly<Record<string, Case>> = {
     })
     f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
     f.equal("handlers that ran", handled(), 0)
-    f.equal("threads that wait", waitersOf(h), 0)
+    nobodyWaits(f, h)
     f.isWhole(h)
     isInRust(f, h, WAIT)
   },
   "a thread keeps a wake that came before a signal whose handler doesn't run"(f) {
     const h = new Hand(false)
     const { first, second } = twoThreads(h)
-    handles(h, first, RAN)
-    // Another thread takes the signal first.
-    first.place.seat.dispatch = () => {
-      f.equal("the signal", h.world.signals.claimSignal(h.task.slot), Signal.INT)
-      return 0
-    }
+    const looks = losesSignal(f, h, first)
     onFirstWait(first, () => {
       f.equal("threads woken", second.wakeAt(OUTER, ALL), 1)
       send(h)
     })
     // Nobody wakes it a second time.
     f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
-    f.equal("threads that wait", waitersOf(h), 0)
+    f.equal("looks for the handler", looks(), 1)
+    nobodyWaits(f, h)
     f.isWhole(h)
     isInRust(f, h, WAIT)
   },
@@ -1796,7 +1806,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("threads that wait for the new one", second.wakeAt(INNER, ALL), 1)
     })
     f.equal("the wait", first.waitAt(INNER), WaitResult.Woken)
-    f.equal("threads that wait", waitersOf(h), 0)
+    nobodyWaits(f, h)
     f.isWhole(h)
   },
   "a sleep is over with its time"(f) {
