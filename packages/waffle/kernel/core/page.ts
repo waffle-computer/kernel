@@ -288,6 +288,14 @@ interface Instance {
 const FIRST_PAUSE_MS = 1000
 const LONGEST_PAUSE_MS = 60_000
 
+/** An open file gets this many bytes. The same call goes on with it when the step that makes it comes again. */
+interface Resizing {
+  readonly slot: number
+  readonly fd: number
+  readonly bytes: number
+  readonly resize: SteppedResize
+}
+
 /** The system makes one and keeps it, for every part of the page that has calls in Rust. */
 export class PageCore {
   /** All of the memory with the tables. What a call takes and answers is at the addresses below, and nothing else is the page's here. */
@@ -331,8 +339,10 @@ export class PageCore {
 
   /** Who has pages for a long write that didn't use them. */
   private borrower: number | undefined
-  /** A change of size that ended before its last step. */
-  private halfDone: SteppedResize | undefined
+  /** Changes of size that ended before their last step. */
+  private readonly halfDone: SteppedResize[] = []
+  /** The change of size with which this step of the page goes on when it comes again. */
+  private resizing: Resizing | undefined
 
   /** `onError` hears why there is no instance. Each caller handles that failure. `now` is the clock of the pauses. */
   constructor(
@@ -467,7 +477,7 @@ export class PageCore {
   private prepared(slot: number, beside: Beside): number | undefined {
     if (!this.current()) return undefined
     // Before the descriptor that it is about can become another one.
-    if (this.halfDone) this.undo()
+    if (this.halfDone.length > 0) this.undo()
     const process = slot === PAGE_ITSELF ? this.ownProcess() : slot
     if (process !== undefined) this.say(beside)
     return process
@@ -500,15 +510,24 @@ export class PageCore {
     return this.askedBefore[0]!
   }
   /**
-   * Whether the last call has to wait for a mapped part that somebody else uses, or for its buffer. It has done nothing and has
-   * asked the disk for nothing, so other steps can come first.
+   * Whether the last call has to wait for a mapped part that somebody else uses, or for its buffer. It has nothing to do before that,
+   * so other steps can come first.
    */
   get waitsForOthers(): boolean {
     return this.parts?.parts.waitsForOthers ?? false
   }
-  /** For a step that comes again after others. Answers what lets it go on with what it waits for, such as a buffer it has asked for. */
+  /**
+   * For a step that comes again after others. Answers what lets it go on with what it waits for, such as a buffer it has asked for, and
+   * with a change of size that others see already.
+   */
   putAside(): () => void {
-    return this.parts?.putAllAside() ?? (() => {})
+    const { resizing } = this
+    this.resizing = undefined
+    const comeBack = this.parts?.putAllAside()
+    return () => {
+      this.resizing = resizing
+      comeBack?.()
+    }
   }
   /**
    * A step of the page is over, which may have made several calls. It makes all of them again until none has to wait. So what the
@@ -519,7 +538,13 @@ export class PageCore {
     this.waiting.clear()
     this.parts?.forgetAll()
     this.owed = undefined
+    this.endResizing()
     this.giveBack()
+  }
+  /** The step doesn't go on with it. */
+  private endResizing(): void {
+    if (this.resizing) this.halfDone.push(this.resizing.resize)
+    this.resizing = undefined
   }
   /** Whether the last call has opened a file that wasn't there before. */
   get hasMade(): boolean {
@@ -736,14 +761,18 @@ export class PageCore {
     }
   }
   private undo(): void {
-    const { borrower, halfDone, instance } = this
+    const { borrower, instance } = this
     if (!instance || this.kernel.broken.found()) return
     // A change was cut off and could not be undone. Before that no other call can be made.
     if (this.kernel.mutex.held()) return
     if (borrower !== undefined) instance.core.locked("give_pages_back", borrower)
     this.borrower = undefined
-    halfDone?.abandon()
-    this.halfDone = undefined
+    for (;;) {
+      const last = this.halfDone.at(-1)
+      if (!last) return
+      last.abandon()
+      this.halfDone.pop()
+    }
   }
   /**
    * The same for up to `BYTES_AT_ONCE`, which go over the stage. It is one step of the kernel: with a lock that is taken, or with
@@ -798,21 +827,27 @@ export class PageCore {
     const step = (): bigint => replyOf(resize.step())
     for (;;) {
       const more = this.move(slot, beside, step, Moves.WRITES_ALONE)
-      if (more !== 1) return more
+      if (more === undefined || more <= 0) return more
     }
   }
   /** The page doesn't sleep between two steps. When it has to wait, it undoes them and begins with the first one again. */
   private wholly<T>(resize: SteppedResize, work: () => T): T {
-    this.halfDone = undefined
     try {
       return work()
     } finally {
-      this.halfDone = resize
+      this.halfDone.push(resize)
       this.giveBack()
     }
   }
-  /** Gives an open file another size. A long one gets shorter in steps. When one has to wait, the page begins with the first again. */
+  /**
+   * Gives an open file another size. A long one gets shorter in steps. When one has to wait, the page makes the same call again. That
+   * begins with the first step, or goes on where it was if others can see a shorter length already.
+   */
   truncate(slot: number, fd: number, bytes: number, beside: Beside): number | undefined {
+    const { resizing } = this
+    const isSame = resizing?.slot === slot && resizing.fd === fd && resizing.bytes === bytes
+    if (resizing && isSame) return this.makeRest(resizing, beside)
+    this.endResizing()
     let how: number = Step.MORE
     for (;;) {
       const cut = (calls: ByteCalls, caller: number): bigint =>
@@ -820,14 +855,24 @@ export class PageCore {
       const more = this.move(slot, beside, cut, Moves.WRITES_ALONE)
       if (more === undefined || more <= 0) return more
       const resize = this.resizeOf(slot, fd)
-      if (resize) return this.wholly(resize, () => this.finishResize(resize, slot, beside))
+      if (resize) return this.makeRest({ slot, fd, bytes, resize }, beside)
       how = Step.MORE | Step.LATER
     }
   }
-  private finishResize(resize: SteppedResize, slot: number, beside: Beside): number | undefined {
-    const errno = this.makeSteps(resize, slot, beside)
-    if (errno === 0) resize.end()
-    return errno
+  /** Makes the steps of it that are left. */
+  private makeRest(change: Resizing, beside: Beside): number | undefined {
+    const { resize, slot } = change
+    // An exception leaves it so. After one for the lock the step comes again, and after any other it is over.
+    let answer: number | undefined = BLOCK
+    try {
+      answer = this.makeSteps(resize, slot, beside)
+      if (answer === 0) resize.end()
+      return answer
+    } finally {
+      this.resizing = change
+      if (!resize.isPublished || answer !== BLOCK) this.endResizing()
+      this.giveBack()
+    }
   }
   /** When somebody has the lock, the page comes here again with the same write, which is done already. */
   private goBack({ fd, caller, bytes, count }: NonNullable<PageCore["owed"]>): number {

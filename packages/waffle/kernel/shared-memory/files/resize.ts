@@ -5,6 +5,11 @@ import type { FileCore } from "./contract.ts"
 const STATE_BYTES = 64
 /** `Resize` in `crates/kernel/abi/src/mappings.rs`. */
 const Action = { Begin: 1, Continue: 2, Ready: 3, Abandon: 4 } as const
+/**
+ * `Progress` there. A step with others behind it answers `More`, and more than that once a shorter length of the file is there for all
+ * to see: `Shorter` for one in between, and `Published` for the last one.
+ */
+const Progress = { More: 1 } as const
 
 /**
  * A file gets another length where programs have mapped it. The kernel does that in steps, because each of them can have one part
@@ -16,6 +21,11 @@ export class SteppedResize {
   private action: number = Action.Begin
   /** The file may have pages that it needs only when this goes on. */
   private isOpen = false
+  /**
+   * Others see a shorter length already. They can go on from that, so the call must not begin again. It has to make its other steps,
+   * however long that takes.
+   */
+  isPublished = false
 
   constructor(
     private readonly core: FileCore,
@@ -23,7 +33,7 @@ export class SteppedResize {
     private readonly fd: number,
   ) {}
 
-  /** Makes a step once, as an attempt of `FileParts.through`. 1 when others have to follow, and 0 after the last one. */
+  /** Makes a step once, as an attempt of `FileParts.through`. Above 0 when others have to follow, and 0 after the last one. */
   readonly step = (): number => {
     const answer = this.action === Action.Begin ? this.call(this.action) : this.goOn(this.action)
     if (answer < 0) {
@@ -35,6 +45,7 @@ export class SteppedResize {
     this.state.set(this.core.stage.subarray(0, STATE_BYTES))
     this.action = Action.Continue
     this.isOpen = true
+    this.isPublished ||= answer > Progress.More
     return answer
   }
   /** Directly before each attempt of the write whose gap is ready. That puts its bytes on the stage only after this. */
