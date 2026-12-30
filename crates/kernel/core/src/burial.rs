@@ -6,7 +6,7 @@ use crate::calls::begin;
 use crate::ends::{
     close_orphan, give_up_blocks, go_on_after_cut, hand_over, leave, let_go, release_handle,
 };
-use crate::jobs::running_in;
+use crate::jobs::{forget_wish, running_in};
 use crate::long_writes::free_held;
 use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
@@ -89,6 +89,7 @@ pub extern "C" fn revive(caller: u32, gone: u32) -> Answer {
         for programs in [known.start(), known.forks(), known.all_forks()] {
             forget(locked, programs);
         }
+        forget_wish(locked, gone);
         locked.admit(gone);
         Ok::<_, Refusal>(())
     })

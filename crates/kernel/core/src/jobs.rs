@@ -4,6 +4,7 @@ use crate::calls::begin;
 use crate::ends::drop_from;
 use crate::memories::{has_bit, has_memory, memory_of, put_bit};
 use crate::pipes::allocate;
+use crate::signals::rows_in_use;
 use abi::layout::{Errno, Job, ProcessState, WorkerState, job_for};
 use abi::times::Moment;
 use abi::{Answer, Numbered, Refusal};
@@ -163,15 +164,33 @@ fn place_job(me: Locked, slot: Slot, now: Moment, found: Option<WorkerId>) {
     me.set(row.worker(), Lives::Nowhere);
     me.add(global::queued(), 1);
 }
-/// Gives it to `only`, or else to any that can start it. One that is gone, or whose successor has not begun yet, takes nothing, and
-/// whoever buries it would end this with the programs that it had. A program that only one Worker should start is compiled there and
-/// has kept its file, so every other one can read it from that.
+/// Gives it to `only`, or else to any that can start it. One that is gone takes nothing, and whoever buries it would end this with the
+/// programs that it had. A program that only one Worker should start is compiled there and has kept its file, so every other one can
+/// read it from that.
+///
+/// A program with an adapter is different: only the Worker for lanes can start it, whether that is there or not. It goes there as any
+/// other start of such a program does. After its burial the next one takes what it finds.
 pub fn place_there(me: Locked, slot: Slot, only: Option<WorkerId>, now: Moment) {
-    match only.filter(|only| is_there(*only)) {
+    match only.filter(|&only| only == WorkerId::LANES || !only.row().state().is(WorkerState::Dead))
+    {
         Some(only) => place_in(me, slot, only),
         None => place(me, slot, now),
     }
 }
+/// Nobody waits for this Worker any more with the program that comes after its threads. Whoever gets its number may never begin, or
+/// know nothing of that program. Only the Worker for lanes stays the one for its programs.
+pub fn forget_wish(me: Locked, gone: WorkerId) {
+    if gone == WorkerId::LANES {
+        return;
+    }
+    for slot in rows_in_use(me.quiet()) {
+        let wish = slot.row().after_in();
+        if wish.is(Some(gone)) {
+            me.set(wish, None);
+        }
+    }
+}
+/// Whether it takes programs from the queue. The one for lanes never does, so it stays `Off`.
 #[inline(always)]
 fn is_there(worker: WorkerId) -> bool {
     matches!(

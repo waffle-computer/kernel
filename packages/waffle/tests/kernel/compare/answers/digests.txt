@@ -1922,7 +1922,7 @@ the last thread leaves for a program that somebody can start
 
 the last thread leaves for a program that one Worker can start
   stopped between: not compared
-  before: memory #ee8595d2, files #c4482318, processes #7e635459, pipes #c1e037bb, rest #fa216e0f
+  before: memory #ee8595d2, files #c4482318, processes #b8f72be7, pipes #c1e037bb, rest #fa216e0f
   after: calls #74df5a58, files #70ec287a, processes #e669d96c, pipes #c840e46a, woken #faebc92d, rest #055f4c23
 
 the last thread leaves a program that was a file
