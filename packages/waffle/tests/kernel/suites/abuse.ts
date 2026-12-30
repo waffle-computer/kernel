@@ -324,31 +324,32 @@ async function crowd(page: KernelPage): Promise<string | undefined> {
   return `not all got on before the first was through: ${JSON.stringify({ out, err })}`
 }
 /**
- * Short commands beside many programs that never stop. Whoever has waited, or has just begun, goes before those that have used up a
- * slice, but not in every turn: four of the many have a slice in one turn, and in the next one four of the others go on. So no more
- * than `PER_TURN` slices begin before one that has no more than three such programs ahead of it. Behind all of the many it is 16.
+ * Short commands beside many programs that never stop. A program that has waited, or has just begun, goes before those that have
+ * used up a slice, but not in every turn: four of the many have a slice in one turn, and four of the others go on in the next one.
+ * So `PER_TURN` slices may begin before the first four in the line of the others, and twice as many before the next four. This
+ * asks only for the waits whose place in that line is sure, see `passed-over.ts`.
  *
- * How far the many come meanwhile says less. On a slow computer a short command can use up a slice too, and stands behind them then.
+ * It says nothing about how much the many get altogether. A short command that uses up a slice stands behind all of them.
  */
 const MANY = 16
 const PER_TURN = 4
 const [LOOPS, COMMANDS_EACH] = [4, 100]
-/** The first line comes when all of the many compute, and the last one after the commands. */
+/** Prints how far the many came meanwhile, and the numbers of their processes. */
 const SHORT = `for n in $(seq ${MANY}); do (
 i=0; while :; do i=$((i+1)); [ $((i%1000)) -ne 0 ] || echo >>on; done) & crowd="$crowd $!"; done
-/usr/bin/echo >o; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; from=$(wc -l <on); echo begins
+/usr/bin/echo >o; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; from=$(wc -l <on)
 for n in $(seq ${LOOPS}); do (
 i=0; while [ $i -lt ${COMMANDS_EACH} ]; do /usr/bin/echo >o; i=$((i+1)); done) & loops="$loops $!"; done
-wait $loops; to=$(wc -l <on); echo $((to-from)); kill -9 $crowd; wait; rm on o`
+wait $loops; to=$(wc -l <on); kill -9 $crowd; wait; rm on o; echo $((to-from)) $crowd`
 async function shortBesideMany(page: KernelPage, run: TestRun): Promise<string | undefined> {
   const ended = await page.call<Ended & PassedOver>("passedOver", SHORT, PER_TURN)
-  const { out, stood, most, slices } = ended
-  const lines = /^begins\n(\d+)\n$/.exec(out)?.[1]
+  const { known, unsure, most, wrong, computed } = ended
+  const [lines, ...crowd] = ended.out.trim().split(" ").map(Number)
   run.note(
-    `${stood} times somebody stood in line, at most ${most} of ${slices} slices of the others went first, which came ${lines} lines further`,
+    `${known} waits with a sure place and ${unsure} without, at most ${most.slices} slices before one with ${most.ahead} ahead, ${wrong.length} too late. The many came ${lines} lines further`,
   )
-  const isTried = stood >= LOOPS && slices >= MANY
-  const isRight = lines !== undefined && isTried && most <= PER_TURN
+  const haveComputed = crowd.length === MANY && crowd.every((pid) => (computed[pid] ?? 0) > 0)
+  const isRight = haveComputed && known >= LOOPS && wrong.length === 0
   return isRight ? undefined : JSON.stringify(ended)
 }
 async function afterwards(page: KernelPage): Promise<string> {
@@ -395,7 +396,7 @@ async function abuse(run: TestRun): Promise<void> {
     // With more Workers it would also be up to the computer.
     ...(part === "one" && {
       "many programs that compute": crowd,
-      "short commands beside many programs that compute": (page) => shortBesideMany(page, run),
+      "programs that wait go before many that compute": (page) => shortBesideMany(page, run),
     }),
   }
   const tests = {
