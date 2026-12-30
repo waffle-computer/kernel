@@ -19,7 +19,7 @@ interface Request extends Link {
   diagnostics?: (text: string) => void
 }
 
-export async function build(request: Request) {
+export async function resolveProject(request: Request) {
   const { cwd, signal, diagnostics, targetDirectory } = request
   const options = selection(request.args)
   const sdk = request.sdk ?? (await stageLibrary(options.offline, signal))
@@ -37,7 +37,8 @@ export async function build(request: Request) {
     platforms: platforms(sdk, env, spec, options),
   }
   await validateConfig(project)
-  project.env = await linkEnvironment(project, request)
+  const { environment, inputs } = await linkEnvironment(project, request)
+  project.env = environment
   const override = await libcOverride(project)
   const library =
     request.profile === Profile.Std
@@ -52,5 +53,10 @@ export async function build(request: Request) {
     `--message-format=${options.diagnostics.value}`,
     options.build,
   )
+  return { project, args, inputs }
+}
+
+export async function build(request: Request) {
+  const { project, args } = await resolveProject(request)
   return compile(project, args, request.requiredImports)
 }

@@ -1,10 +1,12 @@
-import { build } from "./build.ts"
+import { build, resolveProject } from "./build.ts"
 import { CargoFailure } from "./cargo.ts"
 import { Profile } from "./link.ts"
 import { withStopSignal } from "./stop-signal.ts"
 import { RUST_NIGHTLY } from "./target.ts"
 
-const usage = `Usage: cargo waffle build [--target wasm32-unknown-waffle[-threads]] [Cargo build options]
+const config = "config"
+const usage = `Usage: cargo waffle build [--max-memory BYTES] [--stack-size BYTES] [--cpp] [Cargo build options]
+       cargo waffle config [same options] (print resolved SDK inputs as JSON)
 Build a Waffle command in the current Cargo project. The default target uses private memory.`
 const [executable, command, ...args] = process.argv.slice(2)
 
@@ -14,13 +16,18 @@ async function main() {
   if (
     !command ||
     ["help", "--help", "-h"].includes(command) ||
-    (command === "build" && ["--help", "-h"].includes(args[0]))
+    ((command === "build" || command === config) && ["--help", "-h"].includes(args[0]))
   )
     return console.log(usage)
-  if (command !== "build") throw new Error(usage)
-  await withStopSignal((signal) =>
-    build({ executable, args, cwd: process.cwd(), profile: Profile.Std, signal }),
-  )
+  if (command !== "build" && command !== config) throw new Error(usage)
+  await withStopSignal(async (signal) => {
+    const request = { executable, args, cwd: process.cwd(), profile: Profile.Std, signal }
+    if (command === config) {
+      const { inputs } = await resolveProject(request)
+      return console.log(JSON.stringify(inputs()))
+    }
+    await build(request)
+  })
 }
 
 try {

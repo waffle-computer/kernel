@@ -1,3 +1,4 @@
+import { checkPrebuild } from "./prebuild.ts"
 import { checkLimits } from "./external-limits.ts"
 import { checkCache } from "./external-cache.ts"
 import assert from "node:assert/strict"
@@ -495,5 +496,11 @@ test("option forwarding stops at the Cargo separator and keeps the order of repe
 test(
   "private limits relink, survive fresh hits and reject stale commands and competing flags",
   () => checkLimits(input("limits")),
+  TEST_CAP_MS,
+)
+
+test(
+  "a CMake prebuild uses the resolved SDK config and links into a Rust command",
+  () => checkPrebuild(input("prebuild")),
   TEST_CAP_MS,
 )

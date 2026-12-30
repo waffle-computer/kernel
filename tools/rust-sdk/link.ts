@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync } from "node:fs"
 import { access, constants, copyFile, realpath } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import {
@@ -15,6 +15,7 @@ import {
 import { readWasiLibcPin, WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { fingerprint, inventory, publish, root } from "./cache.ts"
 import type { Project } from "./cargo.ts"
+import { buildInputs, cmakeToolchain } from "./inputs.ts"
 import { cppVariables } from "./config.ts"
 
 export const Profile = { Std: "std", Core: "core", Mixed: "mixed" } as const
@@ -72,7 +73,7 @@ async function linker(project: Project, link: Link, identity: unknown, files: st
       assert.ok(readFileSync(path(dir)).equals(readFileSync(link.executable)), "stale linker")
     },
   })
-  return path(destination)
+  return { key, path: path(destination) }
 }
 
 function escapeFlag(flag: string) {
@@ -92,17 +93,18 @@ export async function linkEnvironment(project: Project, link: Link) {
     )
   const lib = join(config.sysroot, "lib", target)
   const common = [`--target=${target}`, sysrootFlag]
-  const tools = [config.linker]
+  const ranlib = join(config.sdk, "bin/llvm-ranlib")
+  let cxxflags: string[] | undefined
   const companion: Record<string, string> = {}
   if (target !== WASI_THREADS_TARGET) args.push(join(lib, "waffle-continuation-fork.o"))
   if (cpp) {
     const keys = cppVariables(stem.replaceAll("-", "_"))
     common.push("-D_WASI_EMULATED_PROCESS_CLOCKS")
     companion[keys.cxx] = config.cxx
-    companion[keys.flags] = common.concat(config.cxxFlags).map(escapeFlag).join(" ")
+    cxxflags = common.concat(config.cxxFlags)
+    companion[keys.flags] = cxxflags.map(escapeFlag).join(" ")
     companion[keys.stdlib] = ""
-    companion[keys.ranlib] = join(config.sdk, "bin/llvm-ranlib")
-    tools.push(config.cxx, companion[keys.ranlib])
+    companion[keys.ranlib] = ranlib
     args.push(
       join(lib, "noeh/libc++.a"),
       join(lib, "noeh/libc++abi.a"),
@@ -118,9 +120,15 @@ export async function linkEnvironment(project: Project, link: Link) {
   const names = cargoTargetVariables(stem)
   const archiver = env[names.ar]
   assert.ok(archiver, `Missing ${names.ar}`)
-  tools.push(archiver)
-  const cflags = common.concat(config.cFlags).map(escapeFlag).join(" ")
-  env[names.cflags] = cflags
+  const tools = {
+    cc: config.linker,
+    cxx: cpp ? config.cxx : undefined,
+    ar: archiver,
+    ranlib,
+    ld: join(config.sdk, "bin/wasm-ld"),
+  }
+  const cflags = common.concat(config.cFlags)
+  env[names.cflags] = cflags.map(escapeFlag).join(" ")
   env.CC_SHELL_ESCAPED_FLAGS = "1"
   const identity = {
     sysroot: installed.identity,
@@ -131,8 +139,13 @@ export async function linkEnvironment(project: Project, link: Link) {
     cflags,
     files,
   }
-  env[names.linker] = await linker(project, link, identity, files.concat(tools))
-  return {
+  // In wasi-sdk the C and C++ drivers share a binary, as do ar and ranlib.
+  const binaries = new Set<string>()
+  for (const path of Object.values(tools)) if (path) binaries.add(realpathSync(path))
+  if (cpp) binaries.add(cmakeToolchain)
+  const driver = await linker(project, link, identity, files.concat(Array.from(binaries)))
+  env[names.linker] = driver.path
+  const environment = {
     ...env,
     ...companion,
     WAFFLE_CPP: String(cpp),
@@ -141,5 +154,18 @@ export async function linkEnvironment(project: Project, link: Link) {
     WAFFLE_C_TARGET: target,
     WAFFLE_LINK_PROFILE: link.profile,
     WAFFLE_LIBC_SOURCE: project.sdk.libc,
+  }
+  return {
+    environment,
+    inputs: () =>
+      buildInputs(project, {
+        config,
+        installed,
+        linker: driver,
+        tools,
+        rustflags,
+        cflags,
+        cxxflags,
+      }),
   }
 }
