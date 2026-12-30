@@ -268,7 +268,8 @@ test("the page gives everything up: every Worker is told to stop, and whoever sl
   const { kernel } = page
   const wakeAt = PROC_BASE + createHost(other, OTHER) * P.WORDS + P.Wake
   const before = kernel.words[wakeAt]
-  kernel.dismissAll()
+  if (page.core) expect(page.core.needed.dismissAll()).toBe(true)
+  else kernel.dismissAll()
   expect(kernel.words[wakeAt]).not.toBe(before)
   expect(lock.tryTake()).toBe(false)
 })
