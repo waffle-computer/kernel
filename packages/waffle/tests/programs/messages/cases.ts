@@ -396,8 +396,16 @@ const cases: readonly ScriptCase[] = [
       "the connection comes from: its child, user 1000, group 1000",
       "it exited with 0",
       "and still does: its child, user 1000, group 1000",
+      "the listener: its child, user 1000, group 1000",
+      "before accept: its child, user 1000, group 1000",
+      "after accept: its child, user 1000, group 1000",
+      "accepted after listening again: the first process, user 1000, group 1000",
+      "the next connection: the first process, user 1000, group 1000",
+      "unconnected: nobody, user -1, group -1",
+      "TCP client: nobody, user -1, group -1",
+      "TCP server: nobody, user -1, group -1",
     ),
-    fails: { new: "user and group are 0, and a client is told process 0" },
+    fails: { typescript: "user and group are 0, and a client is told process 0" },
   },
   // Other computers, and both families on this one.
   {
