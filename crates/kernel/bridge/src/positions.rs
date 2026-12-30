@@ -88,7 +88,8 @@ pub fn empty(fd: i32) {
 #[inline(always)]
 fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
     loop {
-        let reply = homes::changing(tries.how(), |how| kernel::truncate(caller(), fd, size, how));
+        let how = tries.how();
+        let reply = homes::changing(how, || kernel::truncate(caller(), fd, size, how));
         match tries.after(crate::onward::on_file(fd, reply)) {
             // It moves no bytes.
             Tried::Done(MORE) => tries.goes_on(0),

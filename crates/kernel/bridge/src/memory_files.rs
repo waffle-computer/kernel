@@ -130,7 +130,8 @@ fn allocate(fd: i32, offset: i64, length: i64) -> Result<(), Failure> {
     let mut added = 0;
     let mut maps = 0;
     let failure = loop {
-        let reply = homes::changing(tries.how(), |how| next.make(how));
+        let how = tries.how();
+        let reply = homes::changing(how, || next.make(how));
         match tries.after(reply) {
             Tried::Done(0) => return Ok(()),
             Tried::Done(before) => {

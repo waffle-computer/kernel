@@ -63,23 +63,23 @@ pub fn waits_for_part(reply: Reply) -> bool {
     needs(reply.words().0) && matches!(Lack::of(reply), Lack::Part(_))
 }
 
-/// Makes a step that reads. The answer is for `Tries::after`, which waits when the part is in use.
+/// Makes a step that reads. `how` is what it says about itself, also when it is made again: the thread keeps the open file by then.
+/// The answer is for `Tries::after`, which waits when the part is in use.
 #[inline(always)]
-pub fn reading(how: u32, call: impl FnMut(u32) -> Reply) -> Reply {
+pub fn reading(how: u32, call: impl FnMut() -> Reply) -> Reply {
     through(Way::Out, how, call)
 }
 /// The same for one that changes the file.
 #[inline(always)]
-pub fn changing(how: u32, call: impl FnMut(u32) -> Reply) -> Reply {
+pub fn changing(how: u32, call: impl FnMut() -> Reply) -> Reply {
     through(Way::In, how, call)
 }
 /// `call` stands here once. Where a closure is called twice, the compiler makes a function of it, and what that borrows needs a stack.
 #[inline(always)]
-fn through(way: Way, how: u32, mut call: impl FnMut(u32) -> Reply) -> Reply {
+fn through(way: Way, how: u32, mut call: impl FnMut() -> Reply) -> Reply {
     let mut part = NO_PART;
-    let mut now = how;
     loop {
-        let reply = call(now);
+        let reply = call();
         if part != NO_PART {
             end(part, reply.words().0, way);
         }
@@ -91,8 +91,6 @@ fn through(way: Way, how: u32, mut call: impl FnMut(u32) -> Reply) -> Reply {
             return turn;
         }
         part = turn.words().1;
-        // The thread has kept the open file, so this is a step of the same call.
-        now = how | step::AGAIN;
     }
 }
 /// The last try needs something. Done with the part that this Worker has now, or what the call has to wait for. `before` is the one

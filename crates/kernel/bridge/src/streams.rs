@@ -239,7 +239,7 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
             if let Some(taken) = taken {
                 return taken.read(fd, done, how);
             }
-            let reply = homes::reading(how, |how| kernel::read(caller(), fd, wanted, how));
+            let reply = homes::reading(how, || kernel::read(caller(), fd, wanted, how));
             let reply = crate::onward::on_file(fd, reply);
             if done == 0 && (wanted > area::STAGE_BYTES || needs_more(reply)) {
                 taken = Taken::by(reply);
@@ -338,7 +338,7 @@ impl Taken {
     fn read(self, fd: i32, done: u32, how: u32) -> Reply {
         match self.bytes - done {
             0 => Reply::with(Answer::DONE, 0),
-            left => homes::reading(how, |how| {
+            left => homes::reading(how, || {
                 kernel::read_at(caller(), fd, self.at + done as f64, left, how)
             }),
         }
@@ -371,7 +371,7 @@ pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out:
         total,
         EndsWith::Less,
         |done, wanted, how| {
-            let reply = homes::reading(how, |how| {
+            let reply = homes::reading(how, || {
                 kernel::read_at(caller(), fd, from + done as f64, wanted, how)
             });
             crate::onward::on_file(fd, reply)
@@ -609,7 +609,7 @@ fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> 
         }
     }
     write_pieces(tries, None, list, total, |done, wanted, how| {
-        let reply = homes::changing(how, |how| {
+        let reply = homes::changing(how, || {
             kernel::write(caller(), fd, from + done as f64, wanted, how)
         });
         crate::onward::on_file(fd, reply)
@@ -634,7 +634,7 @@ fn write_at_position(tries: &mut Tries, fd: i32, pieces: Pieces, total: u32) -> 
         is_socket: false,
     });
     write_pieces(tries, stream, pieces, total, |_, wanted, how| {
-        let reply = homes::changing(how, |how| {
+        let reply = homes::changing(how, || {
             kernel::write(caller(), fd, AT_POSITION, wanted, how)
         });
         crate::onward::on_file(fd, reply)
@@ -722,9 +722,7 @@ fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32) -> Tried {
     loop {
         // The first half has kept the open file.
         let how = tries.how() | step::AGAIN;
-        let reply = homes::changing(how, |how| {
-            kernel::write_pages(caller(), fd, at, wanted, how)
-        });
+        let reply = homes::changing(how, || kernel::write_pages(caller(), fd, at, wanted, how));
         let begins_anew = homes::waits_for_part(reply);
         if begins_anew {
             give_pages_back();

@@ -194,6 +194,34 @@ inRust(
   },
 )
 
+inRust("a call goes on in its file when the descriptor changes just before the second try", () => {
+  const homes = mapped(PART)
+  const { program, file } = homes
+  const { h, fd } = file
+  const other = h.open(OTHER_PATH, CREATE)
+  const second = secondThread(h)
+  const own = h.open(PATH, { flags: 0, write: true })
+  const change = (to: number) => () => {
+    expect(h.world.by.dup(second, to, fd, true, false)).toBe(fd)
+  }
+  homes.onTake = change(other)
+  toWrite(homes, 4)
+  expect(program.writeAt(fd, 10)).toBe(0)
+  expect(file.home.slice(10, 14)).toEqual(filled(4, NEW))
+  expect(h.look(OTHER_PATH).size).toBe(0)
+  change(own)()
+  homes.onTake = change(other)
+  toRead(homes, 4)
+  expect(program.readAt(fd, 11)).toBe(0)
+  expect(homes.bytes(4)).toEqual(Uint8Array.of(NEW, NEW, NEW, HOME))
+  change(own)()
+  homes.onTake = change(other)
+  expect(program.resize(fd, 20)).toBe(0)
+  expect(sizeOf(homes)).toBe(20)
+  expect(h.look(OTHER_PATH).size).toBe(0)
+  homes.over()
+})
+
 inRust("an append goes to the end that the file has after the wait", () => {
   const homes = mapped(100)
   const { program, file } = homes
