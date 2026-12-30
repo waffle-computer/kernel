@@ -647,8 +647,10 @@ const cases: Cases = {
           () => {
             copies++
             if (isDisturbed) appends(FdFlag.APPEND)
-            if (copies === killedAt)
-              f.equal("the kill", h.other.calls.kill(two.by!, victim.pid, Signal.KILL), 0)
+            if (copies !== killedAt) return
+            h.other.signals.kill(victim.pid, Signal.KILL, two.by!.home)
+            if (h.world.kernel.proc(victim.slot, P.Kill) !== Signal.KILL)
+              throw new Error("the writer did not receive SIGKILL")
           },
         )
       } catch (error) {

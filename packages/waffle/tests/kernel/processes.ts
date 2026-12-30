@@ -7,6 +7,7 @@ import { Kernel, startLocked } from "../../kernel/core.ts"
 import { Over } from "../../kernel/tables/apps.ts"
 import { G, NONE, P, PROC_BASE, ProcState, ROOT_UID } from "../../kernel/tables/layout.ts"
 import { completed } from "./host-reply.ts"
+import { WorkerJobs } from "./worker-jobs.ts"
 import { required, StartingInRust } from "../../kernel/core/starting-in-rust.ts"
 import { startFirst } from "../../kernel/page/own/first.ts"
 
@@ -120,7 +121,7 @@ export function endProcess(kernel: Scheduler, slot: number, status: number): voi
   if (!core) return comparisonKernel(kernel).end(slot, status)
   const unplaced = core.end(slot, status)
   if (typeof unplaced !== "boolean") throw new Error("the core left an exit unfinished")
-  if (unplaced) completed(core.demandWorker(), "request a Worker after exit")
+  if (unplaced) new WorkerJobs(kernel).demandWorker()
 }
 
 /** Only setup that needs a live child takes fork(). A caller testing an errno takes tryFork(). */

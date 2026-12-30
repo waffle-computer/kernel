@@ -1027,7 +1027,8 @@ const cases: Readonly<Record<string, Case>> = {
     let threw = false
     try {
       endProcess(kernel, second, THREAD_OVER)
-    } catch {
+    } catch (error) {
+      if (kernel.core && !(error instanceof WebAssembly.RuntimeError)) throw error
       threw = true
     }
     f.isTrue("its end throws, and nobody looks for it for ever", threw)

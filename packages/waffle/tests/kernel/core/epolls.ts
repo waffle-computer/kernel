@@ -916,8 +916,7 @@ const cases: Readonly<Record<string, Case>> = {
     program.watch(second, 1, Ready.Out)
     program.watch(second, program.eventfd(3)!)
     program.watch(second, program.signalfd(-1, 1n)!)
-    if (kernel.core) f.isTrue("it ends in Rust", kernel.core.end(child.slot, 0) !== undefined)
-    else endProcess(kernel, child.slot, 0)
+    endProcess(kernel, child.slot, 0)
     const used = (first: number, words: number, count: number): number =>
       Array.from({ length: count }, (_, i) => h.world.words[first + i * words]!).filter(Boolean)
         .length
