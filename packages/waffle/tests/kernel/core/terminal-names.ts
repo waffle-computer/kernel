@@ -299,7 +299,7 @@ const cases: Readonly<Record<string, Case>> = {
     const side = makeForPage(kernel, slot)
     f.isTrue(`the page's terminal: ${side}`, side >= 0)
     has(f, program, CONSOLE_NAME, usual)
-    kernel.beFirst(slot)
+    h.world.programs.beFirst(slot)
     const console = opens(f, program, CONSOLE_NAME)
     has(f, program, CONSOLE_NAME, { mode: ITS_OWN, owner: `0:${TTY}`, device: CONSOLE })
     const file = agree(f, program, CONSOLE_NAME, console)

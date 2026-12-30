@@ -414,7 +414,7 @@ export const TOLD_STOPS: Readonly<Record<string, Stop>> = {
   },
   "begin a program that files in a folder of the computer are closed for": {
     prepare: (h) => isInFolder(h, FD_CLOEXEC),
-    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    call: (h) => h.world.programs.prepareExec(h.task.slot),
     several: true,
   },
 }

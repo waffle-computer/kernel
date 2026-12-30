@@ -208,18 +208,17 @@ function child(h: Hand, worker: number = OTHER): Task {
   return task
 }
 function thread(h: Hand, runs: boolean): number {
-  const { kernel } = h.world
-  kernel.addModule(0, Job.Thread)
-  kernel.begin()
-  kernel.setIdle(false)
+  h.world.jobs.addModule(0, Job.Thread)
+  h.world.jobs.begin()
+  h.world.jobs.setIdle(false)
   const { slot } = h.task
-  const number = kernel.spawnThread(slot, 0, 0)
+  const number = h.world.programs.spawnThread(slot, 0, 0)
   if (number < 0) throw new Error(`a thread: ${number}`)
   h.task.threaded = true
   if (!runs) return NONE
-  const at = kernel.nextJob()
+  const at = h.world.jobs.nextJob()
   if (at === NONE) throw new Error("nobody took the thread")
-  kernel.finishJob(at)
+  h.world.jobs.finishJob(at)
   return at
 }
 function as(h: Hand, task: Task): Hand {
@@ -1535,11 +1534,11 @@ const single: Readonly<Record<string, Stop>> = {
       for (const fd of files) kernel.useFile(h.task.slot, fd)
       for (const fd of files) by.close(h.task, fd)
     },
-    call: (h) => h.world.kernel.releaseFiles(h.task.slot),
+    call: (h) => h.world.programs.releaseFiles(h.task.slot),
   },
   "close the program that was read": {
     prepare: (h) => runsFile(h.world, h.task.slot),
-    call: (h) => h.world.kernel.closeProgram(h.task.slot),
+    call: (h) => h.world.programs.closeProgram(h.task.slot),
   },
   "close a file at exec": { prepare: (h) => void h.open("/etc"), call: (h) => closeAtExec(h, 0) },
   "ask in a thread whether a file closes at exec": {
@@ -1591,7 +1590,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "begin a program that a pipe is closed for": {
     prepare: (h) => void pipe(h, 1),
-    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    call: (h) => h.world.programs.prepareExec(h.task.slot),
     several: true,
   },
   chdir: { call: (h) => chdir(h, "/homel") },
@@ -1641,7 +1640,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "give a process to another Worker": {
     prepare: aChild,
-    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    call: (h) => h.world.jobs.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
   "give a process whose program was a file to another Worker": {
@@ -1649,27 +1648,37 @@ const single: Readonly<Record<string, Stop>> = {
       aChild(h)
       runsFile(h.world, LAST.at)
     },
-    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    call: (h) => h.world.jobs.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
   "take a process": {
     prepare: (h) => {
       aChild(h)
-      h.world.kernel.begin()
-      h.world.kernel.giveJob(LAST.at, WORKER, START)
+      h.world.jobs.begin()
+      h.world.jobs.giveJob(LAST.at, WORKER, START)
     },
-    call: (h) => h.world.kernel.nextJob(),
+    call: (h) => {
+      const taken = h.world.jobs.nextJob()
+      if (taken !== LAST.at) throw new Error(`took job ${taken} instead of ${LAST.at}`)
+    },
   },
   "finish a job": {
     prepare: (h) => {
       const { kernel } = h.world
       aChild(h)
-      const [block, bytes] = [kernel.reserve(LAST.at, 2 * BLOCK_BYTES), 2 * BLOCK_BYTES]
-      kernel.giveJob(LAST.at, WORKER, { ...START, block, bytes })
+      const bytes = 2 * BLOCK_BYTES
+      const block = kernel.reserve(LAST.at, bytes)
+      if (block === NONE) throw new Error("no blocks for the job")
+      h.world.jobs.giveJob(LAST.at, WORKER, { ...START, block, bytes })
     },
-    call: (h) => h.world.kernel.finishJob(LAST.at),
+    call: (h) => {
+      const { kernel } = h.world
+      const before = kernel.words[G.Blocks]!
+      h.world.jobs.finishJob(LAST.at)
+      if (before - kernel.words[G.Blocks]! !== 2) throw new Error("the job kept its blocks")
+    },
   },
-  "learn a program": { call: (h) => h.world.kernel.addModule(77, Job.Exec) },
+  "learn a program": { call: (h) => h.world.jobs.addModule(77, Job.Exec) },
   "reserve blocks": { call: (h) => h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES) },
   "give blocks back": {
     prepare: (h) => void h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES),
@@ -1682,7 +1691,7 @@ const single: Readonly<Record<string, Stop>> = {
     },
     // It may close many files, each for itself.
     several: true,
-    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    call: (h) => h.world.programs.prepareExec(h.task.slot),
   },
   // Whoever writes something down for readers that take no lock can't take it back, in this case and in the next two: what a
   // process runs, the program of a thread, and the size of a memory.
@@ -1691,12 +1700,12 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       LAST.at = thread(h, true)
     },
-    call: (h) => h.world.kernel.replace(LAST.at, START, NEXT),
+    call: (h) => h.world.programs.replace(LAST.at, START, NEXT),
     wakes: true,
   },
   "another thread": {
     several: true,
-    call: (h) => h.world.kernel.spawnThread(h.task.slot, 0, 0),
+    call: (h) => h.world.programs.spawnThread(h.task.slot, 0, 0),
   },
   "hold the other threads": {
     prepare: (h) => void thread(h, true),
@@ -1833,7 +1842,7 @@ function goesOn(h: Hand, task: Task): void {
   const { kernel } = h.world
   let left: number = NONE
   going(h, () => (left = thread(h, true)), task)
-  kernel.replace(left, START, NEXT)
+  h.world.programs.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
 /**
@@ -1861,7 +1870,7 @@ function hasAnother(h: Hand): void {
   )
   kernel.close(h.task.slot, 1)
   const theirs = newWorker(kernel.memory, at, GONE, tasks)
-  opensProgram(theirs, "/bin/tool")
+  opensProgram(theirs, "/bin/tool", h.task)
   h.unlink("/bin/tool")
   takesPages(theirs, GONE, 3)
   going(h, () => waits(() => read(h, 0, 100)), h.task)
@@ -2095,7 +2104,7 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       const { kernel } = h.world
       LAST.at = grandchild(h, Signal.TSTP)
-      kernel.setRunning(kernel.proc(LAST.at, P.Parent), true)
+      h.world.programs.setRunning(kernel.proc(LAST.at, P.Parent), true)
     },
     slot: () => LAST.at,
   },
@@ -2172,7 +2181,7 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       const { kernel } = h.world
       LAST.at = thread(h, true)
-      kernel.setRunning(LAST.at, true)
+      h.world.programs.setRunning(LAST.at, true)
       kernel.kill(h.task.pid, Signal.STOP)
     },
     slot: () => LAST.at,
@@ -2280,7 +2289,7 @@ async function tryEnd(
     at,
     tasks,
   } = hand.world
-  kernel.beFirst(0)
+  hand.world.programs.beFirst(0)
   for (const { slot } of tasks) setProcessWord(kernel, slot, P.Worker, OTHER)
   const me = child(hand, WORKER)
   tasks.push(me)

@@ -1,6 +1,6 @@
 /** A thread that is stopped by force in the middle of what a program does with a folder: the others get what it had. */
 // Locks are part of the whole kernel only.
-import { setProcessWord } from "../../../../processes.ts"
+import { endProcess, setProcessWord } from "../../../../processes.ts"
 import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { Open } from "../../../../../../kernel/abi/wire.ts"
@@ -38,8 +38,8 @@ type Call = (world: World, caller: Task, fd: number) => unknown
 /** Each is the call of a program that has `file` open and locked, and works in `a`. */
 const CALLS: Readonly<Record<string, Call>> = {
   "closes a file": ({ by }, caller, fd) => by.close(caller, fd),
-  ends: ({ kernel }, { slot }) => kernel.end(slot, 0),
-  "starts another program": ({ kernel }, { slot }) => kernel.prepareExec(slot),
+  ends: ({ kernel }, { slot }) => endProcess(kernel, slot, 0),
+  "starts another program": ({ programs }, { slot }) => programs.prepareExec(slot),
   "opens a file": (world, caller) => openFile(world, caller, "a/file"),
   "makes a file": (world, caller) => openFile(world, caller, "new", Open.CREAT),
   "goes to another directory of the folder": ({ by }, caller) => by.chdir(caller, `${FOLDER}/a/b`),
@@ -101,7 +101,8 @@ class Scene {
     setProcessWord(kernel, owner.slot, P.Worker, GONE)
     setProcessWord(kernel, waiter.slot, P.Worker, OTHER)
     this.fd = openFile(world, owner, "file", Open.CLOEXEC)
-    world.by.chdir(owner, `${FOLDER}/a`)
+    expect(this.fd).toBeGreaterThanOrEqual(0)
+    expect(world.by.chdir(owner, `${FOLDER}/a`)).toBe(0)
     world.seat.proc = owner
     expect(new Program(world, false).call("fd_flock", this.fd, EXCLUSIVE)).toBe(0)
     this.other.seat.proc = waiter
@@ -140,7 +141,7 @@ class Scene {
       if (isStopped) this.stop()
     }
     expect(this.stops(CALLS["starts another program"]!, Infinity, After.KERNEL)).toBe(isStopped)
-    if (!isStopped) world.kernel.end(owner.slot, 0)
+    if (!isStopped) endProcess(world.kernel, owner.slot, 0)
     return opened
   }
   /** Each file that is opened takes the next free row. After all of them it is any row. */
@@ -219,14 +220,15 @@ class Scene {
     const lock = this.waitersLock()
     if (lock !== 0) said.push(`the lock of the one who waits: ${String(lock)}`)
     waiter.goOn()
-    by.close(seat.proc, waitersFd)
+    expect(by.close(seat.proc, waitersFd)).toBe(0)
     const left = openIn(tree).join()
     if (left !== tree.top || table.hasFiles) said.push(`left: ${left}`)
     return said.concat(auditKernel(kernel))
   }
   closeOther(fd: number): void {
     const { by, seat } = this.other
-    by.close(seat.proc, fd)
+    expect(fd).toBeGreaterThanOrEqual(0)
+    expect(by.close(seat.proc, fd)).toBe(0)
   }
   get wakes(): number {
     const { kernel, seat } = this.other
