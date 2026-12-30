@@ -13,6 +13,7 @@
  */
 import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
+import { Whence } from "../abi/wire.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
 import { LockTaken } from "../core-ts/files/src/shared/lock.ts"
@@ -28,6 +29,7 @@ import { type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
 import type { Contents } from "./host-calls.ts"
+import type { FileImports } from "../shared-memory/files/imports.ts"
 import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
 import { areaOf, pagesIn, roomOf } from "./tables.ts"
@@ -199,7 +201,14 @@ interface ByteCalls {
   read_at(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  seek(caller: number, fd: number, offset: bigint, whence: number): bigint
 }
+/** Imports of the bridge for the bytes of mapped files, see `FileImports`. */
+type PartImports = Readonly<
+  Record<"file_need" | "file_take" | "file_wait" | "file_finish", WebAssembly.ImportValue>
+>
+/** In the place of the rest of a write that goes to the end of the file each time. */
+const NO_REST = 2 ** 32 - 1
 /** In the place of a place: where the open file is. That moves on with what is written. */
 export const AT_POSITION = -1
 /** Above them is `TO_SAVE`, which is for a file that was opened with `O_SYNC`. The page saves by itself. */
@@ -297,6 +306,18 @@ export class PageCore {
   private moved = 0
   /** Processes with a call that would have waited, in a step of the page that is not over. */
   private readonly waiting = new Set<number>()
+  /** For files that programs have mapped, once the page has the buffers of these. */
+  parts: FileImports | undefined
+  private makeParts: ((core: RustCore) => FileImports) | undefined
+  /** A long write at the position is part of the file, but the position is still behind bytes that it has left out. */
+  private owed:
+    | {
+        readonly fd: number
+        readonly caller: number
+        readonly bytes: number
+        readonly count: number
+      }
+    | undefined
 
   /** `onError` hears why there is no instance. Each caller handles that failure. `now` is the clock of the pauses. */
   constructor(
@@ -317,9 +338,15 @@ export class PageCore {
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
     this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
   }
+  /** From now on, its calls reach the bytes of mapped files. */
+  serveParts(make: (core: RustCore) => FileImports): void {
+    this.makeParts = make
+    if (this.instance) this.parts = make(this.instance.core)
+  }
   private begin(): Instance {
     const { modules } = this
     const core = this.makeCore()
+    this.parts = this.makeParts?.(core)
     const imports: Imports = {}
     for (const { module, name } of core.offered) (imports[module] ??= {})[name] = notHere
     const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
@@ -363,12 +390,26 @@ export class PageCore {
   newProcess(): number {
     return this.needed.createHost(ROOT_UID, ROOT_UID, NO_MASK)
   }
-  private waits(core: RustCore): Waits {
-    const wait = ((): never => {
+  private waits(core: RustCore): Waits & PartImports {
+    const block = (): never => {
       this.waiting.add(this.slot)
       throw new WouldWait("the page may not wait")
-    }) as WebAssembly.ImportValue
+    }
+    const wait = block as WebAssembly.ImportValue
+    const parts = (): FileImports => {
+      if (!this.parts) throw new Error("the page has no shared file buffers")
+      return this.parts
+    }
     return {
+      file_need: ((caller: number) => this.parts?.need(caller) ?? 0) as WebAssembly.ImportValue,
+      file_take: ((caller: number, part: number) =>
+        parts().take(caller, part)) as WebAssembly.ImportValue,
+      file_wait: ((caller: number, part: number) => {
+        const why = parts().wait(caller, part)
+        return why === BLOCK ? block() : why
+      }) as WebAssembly.ImportValue,
+      file_finish: ((caller: number, part: number, answer: number, write: number) =>
+        parts().finish(caller, part, answer, write)) as WebAssembly.ImportValue,
       wait,
       wait_once: wait,
       transfer: never,
@@ -448,6 +489,8 @@ export class PageCore {
   over(): void {
     for (const process of this.waiting) this.instance?.core.fileOver(process)
     this.waiting.clear()
+    this.parts?.forgetAll()
+    this.owed = undefined
   }
   /** Whether the last call has opened a file that wasn't there before. */
   get hasMade(): boolean {
@@ -458,7 +501,7 @@ export class PageCore {
     const { kernel } = this
     return kernel.handleOf(kernel.file(this.processOf(slot), fd))
   }
-  private processOf(slot: number): number {
+  processOf(slot: number): number {
     return slot === PAGE_ITSELF ? this.itself! : slot
   }
   /**
@@ -503,7 +546,7 @@ export class PageCore {
    * Asks the disk Worker for what the last call has needed, directly after that. `BLOCK` until it is there, and then the page makes the
    * call again. Otherwise why it can't be.
    */
-  private askFor(process: number): number {
+  askFor(process: number): number {
     return this.asDisk(process, this.instance!.core.askOnce(process))
   }
   /** A call that can need the disk and that nothing else can make. `call` answers with a number of `Answer` or an errno. */
@@ -601,8 +644,9 @@ export class PageCore {
       const count = came & ~NEEDS_MORE
       into.set(this.instance!.core.stage.subarray(0, count), done)
       done += count
-      // It is over also when it would wait for the next page.
-      if (count < Math.min(left, AREA.STAGE_BYTES)) break
+      // A step also ends where the bytes are kept in another way.
+      const isPart = (came & NEEDS_MORE) !== 0 && count > 0
+      if (!isPart && count < Math.min(left, AREA.STAGE_BYTES)) break
     }
     return done
   }
@@ -617,35 +661,68 @@ export class PageCore {
     place: number,
     beside: Beside,
   ): number | undefined {
+    if (this.owed) return this.goBack(this.owed)
     const room = this.move(slot, beside, (calls, caller) =>
       calls.take_pages(caller, fd, place, from.length, Step.WHOLE),
     )
     if (room === undefined || room < 0) return room
-    this.instance!.core.held.add(from.subarray(0, room))
-    // The page writes the rest in a new call. Reserving its position here would leave a gap.
-    return this.move(slot, beside, (calls, caller) =>
-      calls.write_pages(caller, fd, place, room, Step.WHOLE),
+    const { core } = this.instance!
+    core.held.add(from.subarray(0, room))
+    const count = this.move(
+      slot,
+      beside,
+      (calls, caller) => calls.write_pages(caller, fd, place, room, Step.WHOLE),
+      true,
     )
+    const caller = core.caller(this.processOf(slot))
+    if (count === undefined || count === BLOCK) {
+      // Others can need the pages meanwhile. The page makes both calls again.
+      core.locked("give_pages_back", caller)
+      return count
+    }
+    if (place !== AT_POSITION || count <= 0 || count === room) return count
+    // The kernel has kept the place for the rest, but the page writes that in a new call, which begins at the position.
+    const bytes = this.view.getUint32(core.stage.byteOffset - AREA.STAGE + AREA.REST, true)
+    if (bytes === NO_REST || bytes === 0) return count
+    this.owed = { fd, caller, bytes, count }
+    return this.goBack(this.owed)
+  }
+  /** When somebody has the lock, the page comes here again with the same write, which is done already. */
+  private goBack({ fd, caller, bytes, count }: NonNullable<PageCore["owed"]>): number {
+    const { core } = this.instance!
+    const calls = core.kernel as unknown as ByteCalls
+    const seek = (): bigint => calls.seek(caller, fd, BigInt(-bytes), Whence.CUR)
+    // One number, which is below 0 for an answer without a position.
+    while (Number(core.whole(seek)) === Answer.BUSY) core.around.awaitLock()
+    this.owed = undefined
+    return count
   }
   /** Makes one of the calls about bytes, as `make`. */
   private move(
     slot: number,
     beside: Beside,
     call: (calls: ByteCalls, caller: number) => bigint,
+    write = false,
   ): number | undefined {
     const process = this.prepared(slot, beside)
     if (process === undefined) return undefined
     const { core } = this.instance!
     const caller = core.caller(process)
+    let reply = 0n
+    const attempt = (): number => {
+      reply = call(core.kernel as unknown as ByteCalls, caller)
+      return answerOf(reply)
+    }
+    const { parts } = this
+    const by = parts?.callOf(process)
     for (;;) {
-      const reply = core.whole(() => call(core.kernel as unknown as ByteCalls, caller))
-      const answer = answerOf(reply)
+      const answer = core.whole(() => (by ? parts!.parts.through(by, attempt, write) : attempt()))
       if (answer === Answer.BUSY) {
         this.waiting.add(process)
         core.around.awaitLock()
         continue
       }
-      if (answer === Answer.FROM_DISK) {
+      if (answer === Answer.FROM_DISK || answer === BLOCK) {
         this.waiting.add(process)
         return BLOCK
       }
