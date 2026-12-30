@@ -4,6 +4,7 @@
 #include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
+#include <termios.h>
 
 static const char *const LOCKED = "locked", *const FIFO = "fifo";
 
@@ -97,7 +98,13 @@ static void terminals(void) {
   if (write(master, "line\n", 5) != 5) say("write", -1);
   say("read", read(end, word, sizeof word));
   printf("session of its own: %d\n", getsid(0) == getpid());
+  /* What openpty opens is not the terminal of the session, and can be written too. */
+  say("the terminal of the session", open("/dev/tty", O_RDWR));
+  say("write", write(end, "x", 1));
+  for (int what = TCIFLUSH; what <= TCIOFLUSH + 1; what++) say("tcflush", tcflush(end, what));
+  for (int what = TCOOFF; what <= TCION + 1; what++) say("tcflow", tcflow(end, what));
   close(master), close(end);
+  printf("no signal has come\n");
 }
 
 int main(int count, char **arguments) {
