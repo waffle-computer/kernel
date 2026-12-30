@@ -93,10 +93,8 @@ export interface FileParts {
   finish(caller: number, part: number, answer: number, write: number): void
   /** 0, an errno, or `BLOCK` when the wake word of the thread will move. */
   wait(caller: number, part: number): number
-  /** The call of this thread is over, however it has ended. */
+  /** Before the first look of a call. What an earlier one of this thread has left is over, however that ended. */
   forget(slot: number): void
-  /** Before signal handlers. The answer brings the wait back. */
-  putAside(slot: number): () => void
 }
 
 /** What decides whether a program can map files. */

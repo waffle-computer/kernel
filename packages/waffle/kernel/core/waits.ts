@@ -110,47 +110,46 @@ const NO_FILES = {
   file_finish: unmapped,
 } as const
 
+/**
+ * Until a part of a file is free. As on Linux no handler runs inside a read or a write of a file: it could put another file where the
+ * descriptor is, and the rest of the call would go there. Those that are due run at the end of the program's call, see `called`.
+ */
+function fileWait(seat: Seat<Task>, files: FileParts): BlockingImport {
+  /** Whose last look has found nothing. After a kill nobody says that its call is over, and the next process can have its slot. */
+  let waiting: Task | undefined
+  return {
+    arity: 2,
+    restart: Restart.NOINTR,
+    isQuiet: () => true,
+    interrupted() {
+      waiting = undefined
+      return EINTR
+    },
+    call(caller, part) {
+      const { proc } = seat
+      if (waiting !== proc) files.forget(proc.slot)
+      waiting = undefined
+      const answer = files.wait(caller, part)
+      if (answer !== BLOCK) return answer
+      waiting = proc
+      // An earlier wait of this program can have left others.
+      proc.deadline = Infinity
+      proc.forChild = false
+      return BLOCK
+    },
+  }
+}
 /** The calls of a file that somebody has mapped. They are for every program, also for one that maps nothing itself. */
-function fileCalls(
+const fileCalls = (
   seat: Seat<Task>,
   placement: Placement<Task>,
   files: FileParts,
-): Pick<Waits, keyof typeof NO_FILES> {
-  const left = { isLeft: false }
-  seat.notes.push({
-    putAside() {
-      const { isLeft } = left
-      left.isLeft = false
-      const bringBack = files.putAside(seat.proc.slot)
-      return () => {
-        left.isLeft = isLeft
-        bringBack()
-      }
-    },
-    forget() {
-      left.isLeft = false
-      files.forget(seat.proc.slot)
-    },
-  })
-  const wait = (caller: number, part: number): number => {
-    const answer = files.wait(caller, part)
-    if (answer !== BLOCK) return answer
-    // An earlier wait of this program can have left others.
-    seat.proc.deadline = Infinity
-    seat.proc.forChild = false
-    return BLOCK
-  }
-  return {
-    file_need: files.need as WebAssembly.ImportValue,
-    file_take: files.take as WebAssembly.ImportValue,
-    file_finish: files.finish as WebAssembly.ImportValue,
-    file_wait: placement.plain(seat, wait as WebAssembly.ImportValue, "ii", {
-      restart: Restart.NOINTR,
-      interrupted,
-      left,
-    }),
-  }
-}
+): Pick<Waits, keyof typeof NO_FILES> => ({
+  file_need: files.need as WebAssembly.ImportValue,
+  file_take: files.take as WebAssembly.ImportValue,
+  file_finish: files.finish as WebAssembly.ImportValue,
+  file_wait: placement.blocking(seat, fileWait(seat, files)),
+})
 
 export function waitsOf(
   seat: Seat<Task>,

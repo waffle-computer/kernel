@@ -1,9 +1,11 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { BLOCK, SignalInfo } from "../../../../kernel/abi/calls.ts"
+import { LEAVE } from "../../../../kernel/abi/trap.ts"
+import { EINTR } from "../../../../kernel/abi/wire.ts"
 import { waitsOf } from "../../../../kernel/core/waits.ts"
 import type { FileParts, MappedImports } from "../../../../kernel/shared-memory/entry/contract.ts"
-import { P, Signal } from "../../core.ts"
+import { P, Signal, Task } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Rig } from "./fixture.ts"
@@ -37,22 +39,17 @@ function parts(rig: Rig, sleeps: number, answer = 0) {
       return BLOCK
     },
     forget: () => void said.push("forget"),
-    putAside: () => {
-      said.push("aside")
-      return () => void said.push("back")
-    },
   }
   return { said, files }
 }
 
-/** A wait that sleeps `sleeps` times, in a program whose handler also does what `then` says. */
-function handled(sleeps: number, then: () => void = () => {}) {
+/** A wait that sleeps `sleeps` times, in a program that has a handler. */
+function handled(sleeps: number) {
   const rig = new Rig({ canMap: false })
   const { said, files } = parts(rig, sleeps, 29)
   rig.place.seat.dispatch = async () => {
     rig.world.calls.claim(rig.task, new SignalInfo())
     said.push("handler")
-    then()
     return 1
   }
   return { rig, said, file_wait: importsOf(rig, { files, work: undefined }).file_wait }
@@ -86,36 +83,55 @@ inRust("a program that maps nothing has the calls for files that others have map
   expect(rig.take()).toEqual(["sleep", "sleep"])
 })
 
-inRust(
-  "a wait for a file keeps its place while a handler runs, and its errno ends the call",
-  async () => {
-    const { said, rig, file_wait } = handled(1)
-    rig.send(Signal.INT)
-    expect(await rig.run("ii", file_wait, [0, PART])).toBe(29)
-    expect(said).toEqual([`wait ${PART}`, "aside", "handler", "back", `wait ${PART}`])
-    expect(rig.take()).toEqual([])
-  },
-)
-
-inRust(
-  "a wait that was woken looks again before the handler of a signal that came meanwhile",
-  async () => {
-    const { said, rig, file_wait } = handled(1)
+for (const [when, isDue] of [
+  ["is due before it sleeps", true],
+  ["comes while it sleeps", false],
+] as const)
+  inRust(`a wait for a file runs no handler of a signal that ${when}`, async () => {
+    const { said, rig, file_wait } = handled(2)
+    const { kernel } = rig.world
+    rig.isPatient = true
+    let sleeps = 0
     rig.onSleep = () => {
-      rig.onSleep = undefined
-      rig.send(Signal.INT)
+      sleeps++
+      if (!isDue && sleeps === 1) return rig.send(Signal.INT)
+      // A signal that is due already is no wake, and the wait may not miss this one.
+      setTimeout(() => kernel.wakeProcess(rig.task.slot), 1)
     }
+    if (isDue) rig.send(Signal.INT)
     expect(await rig.run("ii", file_wait, [0, PART])).toBe(29)
-    expect(said).toEqual([`wait ${PART}`, `wait ${PART}`])
+    expect(sleeps).toBe(2)
+    expect(said).toEqual(["forget", `wait ${PART}`, `wait ${PART}`, `wait ${PART}`])
+    expect(await rig.call("sched_yield")).toBe(0)
+    expect(said.at(-1)).toBe("handler")
+  })
+
+inRust("a kill ends a wait for a file, and the next one in its place begins anew", async () => {
+  const { said, rig, file_wait } = handled(2)
+  const { place, task, world } = rig
+  rig.isPatient = true
+  rig.onSleep = () => world.kernel.kill(task.pid, Signal.KILL)
+  await expect(rig.run("ii", file_wait, [0, PART])).rejects.toBe(LEAVE)
+  expect(said.splice(0)).toEqual(["forget", `wait ${PART}`])
+  expect(world.kernel.proc(task.slot, P.Kill)).toBe(Signal.KILL)
+  // As one that has got the slot of the first.
+  place.seat.proc = new Task(task.slot, task.pid)
+  await expect(rig.run("ii", file_wait, [0, PART])).rejects.toBe(LEAVE)
+  expect(said).toEqual(["forget", `wait ${PART}`])
+})
+
+inRust(
+  "a program without handlers can be asked to end while the page brings a file, and its next wait begins anew",
+  async () => {
+    const rig = new Rig({ canMap: false })
+    const { said, files } = parts(rig, 1)
+    const { file_wait } = importsOf(rig, { files, work: undefined })
+    const { calls } = rig.world
+    calls.takeAskedPage = () => true
+    rig.send(Signal.INT)
+    expect(await rig.run("ii", file_wait, [0, PART])).toBe(EINTR)
+    calls.takeAskedPage = () => false
+    expect(await rig.run("ii", file_wait, [0, PART])).toBe(0)
+    expect(said).toEqual(["forget", `wait ${PART}`, "forget", `wait ${PART}`])
   },
 )
-
-inRust("a handler that jumps out of a wait for a file leaves nothing of it behind", async () => {
-  const jump = new Error("siglongjmp")
-  const { said, rig, file_wait } = handled(1, () => {
-    throw jump
-  })
-  rig.send(Signal.INT)
-  await expect(rig.run("ii", file_wait, [0, PART])).rejects.toBe(jump)
-  expect(said).toEqual([`wait ${PART}`, "aside", "handler", "back", "forget"])
-})
