@@ -9,27 +9,17 @@ import {
 import { handling, isAskedToEnd } from "../../abi/handling.ts"
 import { BYTES_PER_CALL, type Note, type Seat } from "../../abi/placement.ts"
 import { EPIPE, Signal } from "../../abi/wire.ts"
-import type { Kernel } from "../../core.ts"
-import type { Scheduler } from "../../core/host/scheduler.ts"
+import type { RustCore } from "../../core.ts"
+import type { WorkerFiles } from "../../core/host/worker-files.ts"
+import { required, type WorkerInRust } from "../../core/host/worker-in-rust.ts"
 import type { SystemImage } from "../../late/system-image.ts"
-import { parentPid } from "../../tables/apps.ts"
+import { alarmOf } from "../../tables/alarms.ts"
 import { exited, FD_PREOPEN, P } from "../../tables/layout.ts"
 import { host } from "./host-calls.ts"
-import type { PendingQuestions } from "./questions.ts"
 import { type Lifecycle, spawnChild } from "./spawn.ts"
 import { ForRoom, type Task } from "./task.ts"
 
-type TaskKernel = Scheduler & {
-  releaseFiles(slot: number): void
-  readonly changes: Pick<Kernel, "endWaitAt" | "wakeAgain" | "tell" | "spawnChild" | "setSuspended">
-}
-
-interface TaskFiles {
-  readonly questions: PendingQuestions
-  callOver(slot: number): void
-}
-
-export class TaskCalls<K extends TaskKernel, S extends TaskFiles> {
+export class TaskCalls {
   /** Calls and data that may still pass before the next look at the clock. */
   protected credit = 0
   /** Count a call that takes long as so many. The host sets it. */
@@ -41,11 +31,11 @@ export class TaskCalls<K extends TaskKernel, S extends TaskFiles> {
   caller: Task | undefined
 
   constructor(
-    readonly kernel: K,
-    readonly files: S,
+    readonly kernel: WorkerInRust,
+    readonly files: WorkerFiles,
     readonly image: SystemImage,
     protected readonly lifecycle: Lifecycle,
-    private readonly ringAlarm: (kernel: K, slot: number) => number,
+    readonly core: RustCore,
   ) {}
 
   // Turns
@@ -58,10 +48,9 @@ export class TaskCalls<K extends TaskKernel, S extends TaskFiles> {
   }
   /** Every wait and every loop check asks `gone` first, so an alarm needs no timer of its own. */
   private ring(p: Task): void {
-    if (performance.now() >= p.alarm) p.alarm = this.ringAlarm(this.kernel, p.slot)
-  }
-  inherited(p: Task): readonly number[] {
-    return p.inherited
+    if (performance.now() < p.alarm) return
+    required(this.core.ringAlarm(p.slot))
+    p.alarm = alarmOf(this.kernel, p.slot)
   }
   /** Never while the kernel calls a program's helpers: no handler may run there, and nothing can suspend. */
   deliverable(p: Task): boolean {
@@ -70,9 +59,8 @@ export class TaskCalls<K extends TaskKernel, S extends TaskFiles> {
   isStopped(p: Task): boolean {
     return this.kernel.isStopped(p.slot)
   }
-  /** With the TypeScript core a call that was stopped while it slept looks again before any handler runs, as it always did. */
   stops(p: Task): number {
-    return this.kernel.core ? this.kernel.proc(p.home, P.Stops) : 0
+    return this.kernel.proc(p.home, P.Stops)
   }
   /** Moving many bytes costs as much of a program's turn as many calls. */
   moves(bytes: number): void {
@@ -167,12 +155,6 @@ export class TaskCalls<K extends TaskKernel, S extends TaskFiles> {
   }
   environ(p: Task): StringBlock {
     return p.environ
-  }
-  pid(p: Task): number {
-    return p.pid
-  }
-  ppid(p: Task): number {
-    return parentPid(this.kernel, p.home)
   }
   exit(p: Task, code: number): number {
     p.over ??= exited(code)

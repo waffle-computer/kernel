@@ -27,7 +27,6 @@ async function start(
   const admission = admissionBy(setup.admission)
   const options: LaneOptions = {
     ...setup.options,
-    core: undefined,
     LaneCore,
     spare,
     awaitsFirst,

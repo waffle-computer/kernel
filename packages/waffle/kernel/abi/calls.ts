@@ -1,16 +1,15 @@
 /**
- * The system call core. A kernel implements `Calls`, and `imports.ts` turns it into guest imports.
+ * The calls of a program that the host answers around the core. A Worker implements `Calls`, `placement.ts` waits by it, and
+ * `imports.ts` turns it into guest imports.
  *
  * Every call takes the calling process and plain values, and returns at once:
  * - a result of zero or more;
  * - a negative errno;
- * - `BLOCK`: it cannot finish now. The kernel has noted on `proc` what it waits for. The caller waits
+ * - `BLOCK`: it cannot finish now. It is noted on `proc` what it waits for. The caller waits
  *   however its placement does, then makes the same call again with the same arguments;
  * - `GONE`: the calling program is over (it exited, was killed, or replaced itself). The import
  *   leaves the guest.
  */
-import type { LentBytes, LentView } from "./guest.ts"
-
 export const BLOCK = -0x10000
 export const GONE = -0x10001
 /** `AT_FDCWD` in Waffle's libc. */
@@ -18,7 +17,7 @@ export const AT_CWD = -2
 /** `RLIM_INFINITY`. */
 export const NO_LIMIT = 0xffffffffffffffffn
 
-/** Filled in by `stat` and `fstat`. One record is reused for every call. */
+/** What a call says of a file that isn't in the tables. One record is reused for every call. */
 export class Stat {
   dev = 0
   ino = 0
@@ -34,42 +33,11 @@ export class Stat {
   /** Read, contents changed, status changed: nanoseconds since 1970, two words each, the low half first. */
   readonly times = new Int32Array(6)
 }
-/** Filled in by `readdir`. */
-export class DirEntry {
-  name = ""
-  ino = 0
-  type = 0
-  /** The cookie that continues after this entry. */
-  next = 0
-}
-/** Filled in by `waitid`. `pid` is 0 when WNOHANG found nothing. */
+/** How a child has ended. `pid` is 0 when nothing was there yet. */
 export class ChildEvent {
   pid = 0
   code = 0
   status = 0
-}
-/** Filled in by `fdstat`. */
-export class FdStat {
-  type = 0
-  flags = 0
-  access = 0
-  /** A pipe, a socket or a terminal has no position. `isatty` looks for that. */
-  hasPosition = true
-}
-/** Filled in by `claim`. */
-export class SignalInfo {
-  code = 0
-  pid = 0
-  status = 0
-}
-export interface PollEntry {
-  readonly fd: number
-  /** `Access.READ`, `Access.WRITE`, `WANT_END`, or 0 to watch for errors only. */
-  readonly want: number
-  /** Linux `poll` bits, set by the call. Zero means not ready. */
-  revents: number
-  bytes: number
-  errno: number
 }
 /** Argument or environment strings: each one NUL-terminated, back to back. */
 export interface StringBlock {
@@ -148,93 +116,20 @@ export interface Calls<P> {
   environ(p: P): StringBlock
   exit(p: P, code: number): number
 
-  read(p: P, fd: number, into: LentBytes): number
-  /** May write a part. A caller that must write everything calls again with the rest. With `goesOn` more comes right after it. */
-  write(p: P, fd: number, from: LentBytes, goesOn?: boolean): number
-  close(p: P, fd: number): number
-  seek(p: P, fd: number, offset: number, whence: number): number
-  fstat(p: P, fd: number, out: Stat): number
-  fdstat(p: P, fd: number, out: FdStat): number
-  setFlags(p: P, fd: number, flags: number): number
-  truncate(p: P, fd: number, size: number): number
-  /** Nanoseconds since 1970, or `TIME_NOW`. `undefined` leaves a time alone. */
-  setTimes(p: P, fd: number, atime: bigint | undefined, mtime: bigint | undefined): number
-  /** 1 when `out` holds an entry, 0 at the end. */
-  readdir(p: P, fd: number, cookie: number, out: DirEntry): number
   /** The name of a preopened directory, or undefined. */
   preopen(p: P, fd: number): string | undefined
-  /** The descriptors its program started with, without preopened directories. Only released programs ask. */
-  inherited?(p: P): readonly number[]
-  dup(p: P, fd: number, target: number, exact: boolean, cloexec: boolean): number
-  cloexec(p: P, fd: number, mode: number): number
-  /** The reading end in the low 16 bits, the writing end above. */
-  pipe(p: P, flags: number): number
-  ioctl(p: P, fd: number, request: number, arg: number, view: LentView): number
-  /** With `isMasked` a signal that is due goes before the clock. */
-  poll(p: P, entries: readonly PollEntry[], deadlineMs: number, isMasked: boolean): number
-
-  open(
-    p: P,
-    dirfd: number,
-    path: string,
-    follow: boolean,
-    oflags: number,
-    access: number,
-    fdflags: number,
-    mode: number,
-  ): number
-  stat(p: P, dirfd: number, path: string, follow: boolean, out: Stat): number
-  access(p: P, dirfd: number, path: string, mode: number, follow: boolean): number
-  mkdir(p: P, dirfd: number, path: string, mode: number): number
-  rmdir(p: P, dirfd: number, path: string): number
-  unlink(p: P, dirfd: number, path: string): number
-  rename(p: P, fromFd: number, from: string, toFd: number, to: string): number
-  link(p: P, fromFd: number, from: string, follow: boolean, toFd: number, to: string): number
-  symlink(p: P, target: string, dirfd: number, path: string): number
-  readlink(p: P, dirfd: number, path: string): string | number
-  chmod(p: P, dirfd: number, path: string, follow: boolean, mode: number): number
-  chdir(p: P, path: string): number
-  getcwd(p: P): string | number
-  umask(p: P, mask: number): number
-
-  pid(p: P): number
-  ppid(p: P): number
-  getpgid(p: P, pid: number): number
-  setpgid(p: P, pid: number, pgid: number): number
-  setsid?(p: P): number
   /**
    * Something comes before a call with this mask, or with one of all signals. Handlers are due, and it would hold all of
    * them back. When it lets one through, that one ends the wait. Or the program is stopped, and runs its handlers when it goes on.
    */
   wouldHoldBack?(p: P, mask?: bigint): boolean
-  /** Another signal mask for as long as a call waits. `endSuspend` puts the old one back. */
-  maskDuring?(p: P, set: bigint): void
   /** Before a handler runs, which may wait with a mask of its own. Call the answer after it. */
   putMaskAside?(p: P): (() => void) | undefined
-  getsid?(p: P, pid: number): number
-  kill(p: P, pid: number, signal: number): number
-  killGroup(p: P, pgid: number, signal: number): number
-  /** Ends the whole system, if it has a process number 1. */
-  reboot?(p: P, command: number): number
-  waitid(p: P, idtype: number, id: number, options: number, out: ChildEvent): number
-  /** Absolute time on the `performance.now()` clock. */
-  sleep(p: P, deadlineMs: number): number
   exec(p: P, request: ExecRequest): number
   /** Start a program as a child without a fork. Returns its pid. */
   spawn(p: P, request: SpawnRequest): number
   /** 0 when the program may unwind for `fork`, which the kernel then finds as it returns. */
   forkReserve(p: P): number
   forkResume(p: P): number
-  /** `which` is a Linux resource. Answers its soft and its hard limit, each with all of its 64 bits. See `NO_LIMIT`. */
-  getLimit(p: P, which: number): readonly [bigint, bigint]
-  setLimit(p: P, which: number, soft: bigint, hard: bigint): number
-
   signal(p: P, signal: number, mode: number): number
-  signalMask(p: P): bigint
-  setSignalMask(p: P, how: number, set: bigint): number
-  /** Replace the mask until a handler has run, and wait for one. */
-  suspendSignals(p: P, set: bigint | undefined): number
-  /** A handler has run: put the mask back. Returns -EINTR. */
-  endSuspend(p: P): number
-  claim(p: P, out: SignalInfo): number
 }

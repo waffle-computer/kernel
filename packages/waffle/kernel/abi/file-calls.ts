@@ -26,8 +26,6 @@ export interface FiveCalls {
   ): number
   /** `runtime_proc.signal_mask`. `set` and `old` are addresses of 64-bit masks, or 0. It may answer `GONE`. */
   mask(how: number, set: number, old: number): number
-  /** `mask` where that is all there is to it: no handler is due and the process lives on. Otherwise it does nothing and answers `SLOW`. */
-  quickMask(how: number, set: number, old: number): number
 }
 
 /** Argument types, see `gate.ts`. Of the rights only the low half says something, and what a directory hands on nothing. */
@@ -37,7 +35,7 @@ export const SIGNATURES = {
   close: "i",
   stat: "iiiiii",
   mask: "iii",
-} as const satisfies Record<Exclude<keyof FiveCalls, "quickMask">, string>
+} as const satisfies Record<keyof FiveCalls, string>
 
 export const FOLLOW = 1
 

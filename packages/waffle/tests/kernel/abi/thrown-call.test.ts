@@ -49,21 +49,15 @@ function programWith(call: WebAssembly.ImportValue): () => number {
   return new WebAssembly.Instance(module, { g: { p: call } }).exports.f as () => number
 }
 
-/** How a program waits, how it is entered, and what else its call has. */
+/** How a program waits, and how it is entered. */
 interface Way {
   readonly placement: (calls: Calls<Nobody>) => Placement<Nobody>
   readonly enter: (program: () => number) => Promise<number>
-  readonly more?: Partial<BlockingImport>
 }
 const WAYS: Readonly<Record<string, Way>> = {
   "a stack that is put aside": {
     placement: (calls) => jspiPlacement(calls, async () => {}),
     enter: (program) => Jspi.promising(program)(),
-  },
-  "a stack that is put aside, after a quick try": {
-    placement: (calls) => jspiPlacement(calls, async () => {}),
-    enter: (program) => Jspi.promising(program)(),
-    more: { quick: () => SLOW },
   },
   "a Worker that stops": {
     placement: (calls) => parkPlacement(calls, () => {}),
@@ -92,7 +86,7 @@ async function run(way: Way, tries: number, end: (seat: Seat<Nobody>) => number)
     seat.progress += 9000
     return ++asked === tries ? end(seat) : BLOCK
   }
-  const spec = { arity: 0, restart: Restart.SYS, interrupted: () => 0, call, ...way.more }
+  const spec = { arity: 0, restart: Restart.SYS, interrupted: () => 0, call }
   const placement = way.placement(callsWith(() => seat.dispatch !== undefined))
   const program = programWith(placement.blocking(seat, spec))
   const out = await way.enter(program).catch((caught: unknown) => caught)

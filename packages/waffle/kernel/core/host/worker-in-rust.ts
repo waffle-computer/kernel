@@ -6,7 +6,7 @@ import type { RustCore } from "../core.ts"
 import { JobFor } from "../shared-numbers.ts"
 import { Scheduler } from "./scheduler.ts"
 
-/** No comparison core can finish a call in this Worker. */
+/** A call that the core of this Worker leaves has nobody else to make it. */
 export function required<T>(answer: T | undefined): T {
   if (answer === undefined) throw new Error("missing Worker core reply")
   return answer
