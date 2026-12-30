@@ -1,3 +1,4 @@
+export { useRust } from "./mounted.ts"
 import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import {

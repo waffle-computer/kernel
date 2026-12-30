@@ -2,6 +2,7 @@
  * How the calls on terminals wait: what ends a wait, time limits, handlers in the middle of a call, and who may print.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/terminal-waits.ts [CASE...]`.
  */
+import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Cc,
@@ -13,7 +14,7 @@ import {
   PtyFlag,
 } from "../../../kernel/tables/termios.ts"
 import { L, Y, PTMX, PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
-import { ENXIO, Open, FdFlag } from "../../../kernel/abi/wire.ts"
+import { ENXIO, Open, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
 import {
   FD_CLOEXEC,
   G,
@@ -25,7 +26,6 @@ import {
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { TERMINAL_BASE } from "../core.ts"
 import { jumpOut } from "../still-waits.ts"
@@ -94,12 +94,11 @@ function jobInBackground(
   f: Findings,
   h: Hand,
 ): { shell: Program; slave: number; job: Task; program: Program } {
-  const { kernel } = h.world
   const [shell, program] = [new Program(h), new Program(h)]
-  kernel.setsid(h.task.slot)
+  h.world.by.expectSessionLeader(h.task)
   const [master, slave] = shell.terminal()
   const job = childOf(h, h.task, WORKER)
-  kernel.setpgid(h.task.slot, job.slot, job.pid)
+  h.world.by.setGroup(h.task, job.pid, job.pid)
   program.by = job
   f.equal("type", shell.writeText(master, "for the job\r"), 0)
   return { shell, slave, job, program }
@@ -112,12 +111,11 @@ function handles(
   answer: number,
   act = (): void => {},
 ): () => number {
-  const { kernel } = h.world
   const { slot } = program.by ?? h.task
-  kernel.dispose(slot, signal, Disposition.Handle, false)
+  h.world.by.setSignal(program.by ?? h.task, signal, SignalMode.HANDLE)
   let handled = 0
   program.place.seat.dispatch = () => {
-    if (kernel.claimSignal(slot) !== signal) return 0
+    if (h.world.signals.claimSignal(slot) !== signal) return 0
     handled++
     act()
     return answer
@@ -137,7 +135,7 @@ function endsAtOnce(f: Findings, h: Hand): void {
   f.equal("open", program.open("/open/a", Rights.READ), 0)
   h.unlink("/open/a")
   thread(h, task, true)
-  kernel.end(task.slot, THREAD_OVER)
+  endProcess(kernel, task.slot, THREAD_OVER)
 }
 type Four = [Program, Program, Program, Program]
 /** What a new terminal has. */
@@ -294,7 +292,7 @@ const cases: Readonly<Record<string, Case>> = {
     })
     onWaits(
       program,
-      () => void h.world.kernel.kill(h.task.pid, USR1),
+      () => void h.world.signals.kill(h.task.pid, USR1),
       () => {
         f.equal("until when the read waits after the handler", h.task.deadline, Infinity)
         typist.writeText(master, "after")
@@ -315,7 +313,7 @@ const cases: Readonly<Record<string, Case>> = {
     onWaits(
       program,
       () => void typist.writeText(master, "ab"),
-      () => void h.world.kernel.kill(h.task.pid, USR1),
+      () => void h.world.signals.kill(h.task.pid, USR1),
     )
     f.equal("read", program.readText(slave), "ab")
     f.equal("handlers that ran", handled(), 1)
@@ -327,14 +325,13 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a stopped process begins a read without bytes anew, and one with bytes ends"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const [program, other] = [new Program(h), new Program(h)]
     const [master, slave] = other.terminal(PtyFlag.NOCTTY)
     const child = byChild(h, program)
     const stops = (then: () => void) => () => {
-      kernel.kill(child.pid, Signal.STOP)
+      h.world.signals.kill(child.pid, Signal.STOP)
       then()
-      kernel.kill(child.pid, Signal.CONT)
+      h.world.signals.kill(child.pid, Signal.CONT)
     }
     other.ioctl(slave, Ioctl.TCSETS, raw(4, 0))
     onWaits(
@@ -427,7 +424,7 @@ const cases: Readonly<Record<string, Case>> = {
     const handled = handles(h, reader, USR1, RAN_AND_RESTARTS, () =>
       setsFlagLate(f, h, other, slave),
     )
-    onWaits(reader, () => void h.world.kernel.kill(h.task.pid, USR1))
+    onWaits(reader, () => void h.world.signals.kill(h.task.pid, USR1))
     f.equal("read", reader.readText(slave), `errno ${Errno.AGAIN}`)
     f.equal("handlers that ran", handled(), 1)
     f.equal("what the call leaves", left(h, h.task), NOTHING_LEFT)
@@ -496,15 +493,15 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { kernel } = h.world
     const shell = new Program(h)
-    kernel.setsid(h.task.slot)
+    h.world.by.expectSessionLeader(h.task)
     const [master, slave] = shell.terminal()
     const job = childOf(h, h.task, WORKER)
-    kernel.setpgid(h.task.slot, job.slot, job.pid)
+    h.world.by.setGroup(h.task, job.pid, job.pid)
     const program = new Program(h)
     program.by = job
     f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
     // The shell takes the foreground back from the background, where that would stop it.
-    kernel.dispose(h.task.slot, Signal.TTOU, Disposition.Ignore, false)
+    h.world.by.setSignal(h.task, Signal.TTOU, SignalMode.IGNORE)
     onWaits(program, () => {
       f.equal("back", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(h.task.pid)), 0)
       f.equal("type", shell.writeText(master, "one\r"), 0)
@@ -760,7 +757,7 @@ const cases: Readonly<Record<string, Case>> = {
     )
     onWaits(one, () => {
       f.equal("who prints while it waits", writer(), h.task.slot + 1)
-      kernel.kill(h.task.pid, USR1)
+      h.world.signals.kill(h.task.pid, USR1)
     })
     one.list([BUFFER, OUT_RING + 100])
     f.equal("write", one.write(slave), 0)
@@ -774,12 +771,11 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a stop in the middle of a write lets others print"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const [one, two] = [new Program(h), new Program(h)]
     const [master, slave] = one.terminal(PtyFlag.NOCTTY)
     const child = (one.by = childOf(h, h.task, WORKER))
     onWaits(one, () => {
-      kernel.kill(child.pid, Signal.STOP)
+      h.world.signals.kill(child.pid, Signal.STOP)
       two.readText(master, 20_000)
       f.equal("the other one", two.writeText(slave, "b"), 0)
       throw new Asleep("it is stopped")
@@ -796,7 +792,7 @@ const cases: Readonly<Record<string, Case>> = {
     onWaits(program, () => {
       f.isTrue("the job is not stopped", kernel.isStopped(job.slot))
       f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
-      kernel.kill(job.pid, Signal.CONT)
+      h.world.signals.kill(job.pid, Signal.CONT)
     })
     f.equal("read", program.readText(slave), "for the job\n")
     f.isWhole(h)
@@ -811,7 +807,7 @@ const cases: Readonly<Record<string, Case>> = {
       onWaits(program, () => {
         f.isTrue("the job is not stopped", kernel.isStopped(job.slot))
         f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
-        kernel.kill(job.pid, Signal.CONT)
+        h.world.signals.kill(job.pid, Signal.CONT)
       })
       if (!restarts) f.equal("read", program.readText(slave), `errno ${Errno.INTR}`)
       f.equal("the next read", program.readText(slave), "for the job\n")
@@ -828,7 +824,7 @@ const cases: Readonly<Record<string, Case>> = {
     root.device(NO_SIDE, PTY_MAJOR + FIRST + 1)
     const program = new Program(h)
     program.by = childOf(h, h.task, WORKER)
-    kernel.setsid(program.by.slot)
+    h.world.by.beginSession(program.by)
     const { BOTH } = Rights
     const open = (path: string, flags = 0): number | undefined => program.open(path, BOTH, 0, flags)
     f.equal("its own terminal, when it has none", open("/dev/tty"), ENXIO)
@@ -859,16 +855,16 @@ const cases: Readonly<Record<string, Case>> = {
     const child = childOf(h, h.task, WORKER)
     const program = new Program(h)
     program.by = child
-    kernel.setsid(child.slot)
+    h.world.by.beginSession(child)
     program.terminal()
     const grandchild = childOf(h, child, WORKER)
-    kernel.setpgid(child.slot, grandchild.slot, grandchild.pid)
+    h.world.by.setGroup(child, grandchild.pid, grandchild.pid)
     // It has the terminal too, but not the master.
     h.world.by.close(grandchild, 0)
-    kernel.end(child.slot, 0)
+    endProcess(kernel, child.slot, 0)
     f.isWhole(h)
     f.equal("the terminals that are left", isOpen(kernel, FIRST), true)
-    kernel.end(grandchild.slot, 0)
+    endProcess(kernel, grandchild.slot, 0)
     f.equal("the terminals that are left at last", isOpen(kernel, FIRST), false)
     f.isWhole(h)
   },
@@ -880,15 +876,15 @@ const cases: Readonly<Record<string, Case>> = {
     const leader = childOf(h, h.task, WORKER)
     const shell = new Program(h)
     shell.by = leader
-    kernel.setsid(leader.slot)
+    h.world.by.beginSession(leader)
     const [, slave] = shell.terminal()
     // The parent of the job stays in the session, so nothing else lets the job go on.
     const parent = childOf(h, leader, WORKER)
     const job = childOf(h, parent, WORKER)
-    for (const { slot, pid } of [parent, job]) kernel.setpgid(slot, slot, pid)
+    for (const task of [parent, job]) h.world.by.setGroup(task, task.pid, task.pid)
     f.equal("tcsetpgrp", shell.ioctl(slave, Ioctl.TIOCSPGRP, word(job.pid)), 0)
     kill(h, job.pid, Signal.STOP)
-    kernel.end(leader.slot, 0)
+    endProcess(kernel, leader.slot, 0)
     f.isTrue("the job goes on", kernel.isStopped(job.slot))
     f.equal("what ends it while it is stopped", kernel.proc(job.slot, P.Kill), 0)
     kill(h, job.pid, Signal.CONT)
@@ -902,7 +898,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [master, slave] = program.terminal(PtyFlag.NOCTTY)
     const leader = childOf(h, h.task, WORKER)
     shell.by = leader
-    kernel.setsid(leader.slot)
+    h.world.by.beginSession(leader)
     f.equal("TIOCSCTTY", shell.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
     shell.close(master)
     const { task } = h
@@ -912,7 +908,7 @@ const cases: Readonly<Record<string, Case>> = {
     h.unlink("/open/a")
     // Its first thread has left and nobody begins the other one, so a signal ends it at once.
     thread(h, leader, false)
-    kernel.end(leader.slot, THREAD_OVER)
+    endProcess(kernel, leader.slot, THREAD_OVER)
     f.equal("close", program.close(master), 0)
     f.equal("the leader", kernel.proc(leader.slot, P.State), ProcState.Zombie)
     f.isWhole(h)
@@ -930,7 +926,7 @@ const cases: Readonly<Record<string, Case>> = {
       const [master, slave] = shell.terminal(PtyFlag.NOCTTY)
       const leader = byChild(h, starter)
       program.by = leader
-      h.world.kernel.setsid(leader.slot)
+      h.world.by.beginSession(leader)
       f.equal("TIOCSCTTY", starter.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
       starter.close(master)
       f.equal("type", shell.writeText(master, "ab\r"), 0)
@@ -997,15 +993,15 @@ const cases: Readonly<Record<string, Case>> = {
       const h = new Hand(false)
       const { kernel } = h.world
       const program = new Program(h)
-      kernel.setsid(h.task.slot)
+      h.world.by.expectSessionLeader(h.task)
       const fd = pageTerminal(h, true)
-      kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+      h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
       // The page types without the lock, so nobody has looked at these keys when the call begins.
       const keys = new TextEncoder().encode("lost\x03kept?")
       typesUnseen(kernel, FIRST, keys)
       const arg = request === Ioctl.TCSETSF ? settings() : Flush.INPUT
       f.equal("ioctl", program.ioctl(fd, request, arg), 0)
-      f.equal("the signal", kernel.claimSignal(h.task.slot), Signal.INT)
+      f.equal("the signal", h.world.signals.claimSignal(h.task.slot), Signal.INT)
       program.ioctl(fd, Ioctl.TCSETS, raw(0, 0))
       f.equal("what is left of the input", program.readText(fd), "")
       f.isWhole(h)

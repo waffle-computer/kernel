@@ -2,6 +2,7 @@
  * What a program with threads hears when it forks. Its child has its memory, and as soon as that waits the parent needs another one.
  * It can hear that there is none only before, so what it needs is kept until then.
  */
+import { endProcess } from "../processes.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
@@ -126,7 +127,7 @@ test("a thread that exits leaves the memory kept for another thread's fork", () 
   expect(room.toFork(parent, image, true)).toBe(FORKED)
   thread.over = THREAD_OVER
   room.drop(thread)
-  kernel.end(thread.slot, THREAD_OVER)
+  endProcess(kernel, thread.slot, THREAD_OVER)
   greedy.isAwake = true
   greedy.takeAll()
   expect(room.toCopy(parent, child, image.program, PAGES)).toBeDefined()

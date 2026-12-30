@@ -12,6 +12,7 @@ import {
   type WasiTarget,
 } from "../wasi-libc-install.ts"
 import { PROBE, TEST_CAP_MS } from "./caps.ts"
+import { selection } from "./options.ts"
 import { assertTargetSchema, RUST_NIGHTLY, writeWaffleTarget } from "./target.ts"
 
 type Spec = Record<string, unknown>
@@ -31,9 +32,11 @@ function assertAllowedDiff(base: Spec, spec: Spec, cTarget: WasiTarget, stem: st
     ([key, value]) => !isDeepStrictEqual(value, base[key]),
   )
   const threaded = cTarget === WASI_THREADS_TARGET
-  const args = ["-z", "stack-size=1048576", "--stack-first", "--no-demangle"]
-  if (threaded) args.push("--import-memory", "--export-memory", "--shared-memory")
-  args.push(threaded ? "--max-memory=33554432" : "--max-memory=268435456")
+  const args = ["--stack-first", "--no-demangle"]
+  if (threaded) {
+    args.unshift("-z", "stack-size=1048576")
+    args.push("--import-memory", "--export-memory", "--shared-memory", "--max-memory=33554432")
+  }
   assert.deepEqual(Object.fromEntries(changes), {
     "crt-objects-fallback": "false",
     "crt-static-allows-dylibs": false,
@@ -164,3 +167,38 @@ test(
     }
   },
 )
+
+test("private limits and C++ selection stop at the SDK boundary", () => {
+  const defaults = selection([])
+  assert.deepEqual(defaults.privateMemory, { maxBytes: 268435456, stackBytes: 1048576 })
+  assert.equal(defaults.cpp, false)
+  const forwarded = ["--release", "--", "--cpp", "--max-memory", "bad"]
+  const args = ["--max-memory=1073741824", "--cpp", "--stack-size", "8388608"].concat(forwarded)
+  const selected = selection(args)
+  assert.deepEqual(selected.privateMemory, { maxBytes: 1073741824, stackBytes: 8388608 })
+  assert.equal(selected.cpp, true)
+  assert.deepEqual(selected.build, forwarded)
+  assert.deepEqual(selected.common, [])
+  const boundary = selection(["--max-memory", "4294967296", "--stack-size=1048592"])
+  assert.deepEqual(boundary.privateMemory, { maxBytes: 4294967296, stackBytes: 1048592 })
+  assert.equal(selection(["--target=wasm32-unknown-waffle-threads"]).privateMemory, undefined)
+})
+
+test("private link settings reject ambiguous, unaligned and impossible requests", () => {
+  for (const flag of ["--max-memory", "--stack-size"]) {
+    for (const value of ["", "0", "-65536", "1.5", "0x1000000", "1e6", "4295032832", "123"])
+      assert.throws(() => selection([`${flag}=${value}`]), new RegExp(flag))
+    assert.throws(() => selection([flag]), /Missing value/)
+    assert.throws(() => selection([flag, "4194304", `${flag}=4194304`]), /only once/)
+    assert.throws(() => selection([flag, "4194304", `${flag}=8388608`]), /only once/)
+    assert.throws(
+      () => selection([flag, "4194304", "--target", "wasm32-unknown-waffle-threads"]),
+      /private target/,
+    )
+  }
+  assert.throws(() => selection(["--max-memory=2097168"]), /65536/)
+  assert.throws(() => selection(["--max-memory=1048576"]), /leave room/)
+  assert.throws(() => selection(["--stack-size=536870912"]), /leave room/)
+  for (const flags of [["--cpp", "--cpp"], ["--cpp=true"], ["--cpp="]])
+    assert.throws(() => selection(flags), /--cpp/)
+})

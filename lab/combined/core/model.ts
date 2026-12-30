@@ -79,7 +79,7 @@ export class Model {
   readonly root: Node
   /** Of the last change. No two have the same, even within one millisecond of `now`. */
   private time: bigint
-  /** With `isRepaired`, `open` and `stat` answer as Linux where the calls in TypeScript don't. */
+  /** With `isRepaired`, file calls and signal dispositions follow the corrected Linux behaviour. */
   constructor(private readonly now: () => number, public isRepaired = false) {
     this.time = BigInt(now()) * NS_PER_MS
     this.root = this.node(FileType.DIR, 0o755, SYSTEM)
@@ -514,8 +514,11 @@ export class Model {
     p.ignored.delete(signal)
     if (how === Disposition.Handle) p.caught.add(signal)
     if (how === Disposition.Ignore) p.ignored.add(signal)
+    // Changing the action to ignore drops an already pending signal even while it is blocked.
+    const discarded = how === Disposition.Ignore || (how === Disposition.Default && DISCARDED.includes(signal))
+    if (this.isRepaired && discarded) p.pending.delete(signal)
     this.settle(p)
-    return 0
+    return p.end === 0 ? 0 : GONE
   }
 
   // ---- What the page makes when a system begins ----

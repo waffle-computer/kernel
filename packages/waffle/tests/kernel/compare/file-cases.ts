@@ -17,6 +17,7 @@ import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {
+  childOf,
   allSaved,
   type Cases,
   close,
@@ -257,7 +258,7 @@ export const FILE_CASES: Cases = {
   "read a file that another process has too": {
     prepare: (p) => {
       open(p, "/etc/passwd")
-      p.fork()
+      childOf(p)
     },
     call: (p) => p.read(0, 5000),
   },

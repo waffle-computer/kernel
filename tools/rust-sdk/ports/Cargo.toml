@@ -1,0 +1,13 @@
+[workspace]
+
+[package]
+name = "waffle-ports"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+filetime = "=0.2.29"
+random02 = { package = "getrandom", version = "=0.2.17" }
+random03 = { package = "getrandom", version = "=0.3.4" }
+random04 = { package = "getrandom", version = "=0.4.3" }

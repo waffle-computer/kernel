@@ -70,7 +70,7 @@ function hasDoomed(h: Hand): void {
   const task = childOf(h, h.task, OTHER)
   as(h, task, () => hasDeleted(h))
   thread(h, task, false)
-  h.world.kernel.end(task.slot, THREAD_OVER)
+  h.world.processes.end(task.slot, THREAD_OVER)
   doomed.pid = task.pid
 }
 export const LAST_CLOSES: Readonly<Record<string, Stop>> = {
