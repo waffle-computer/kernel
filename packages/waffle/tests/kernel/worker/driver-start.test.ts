@@ -2,7 +2,15 @@
 import { expect, spyOn, test } from "bun:test"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
-import { Errno, FD_PREOPEN, G, NO_BIRTH, P, ROOT_UID, Signal } from "../../../kernel/tables/layout.ts"
+import {
+  Errno,
+  FD_PREOPEN,
+  G,
+  NO_BIRTH,
+  P,
+  ROOT_UID,
+  Signal,
+} from "../../../kernel/tables/layout.ts"
 import { formatFiles, Files, Kernel } from "../core.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
@@ -143,7 +151,11 @@ testReleased("a pipe that fills many times delivers the last byte and EOF", asyn
     const stdin = new TextEncoder().encode(text)
     expect(await sh(host, "cat", { stdin })).toMatchObject({ out: text, err: "", status: 0 })
     clean()
-    expect(await sh(host, "echo done", { stdin })).toMatchObject({ out: "done\n", err: "", status: 0 })
+    expect(await sh(host, "echo done", { stdin })).toMatchObject({
+      out: "done\n",
+      err: "",
+      status: 0,
+    })
     clean()
   } finally {
     host.stop()

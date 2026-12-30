@@ -41,6 +41,7 @@ export function fixtureBinding(
   }
   addFeatures()
   const kernel = new Kernel(memory, at, number, bell)
-  if (birth === NO_BIRTH || !kernel.isAllowed(birth)) throw new Condemned("the Worker lost its start")
+  if (birth === NO_BIRTH || !kernel.isAllowed(birth))
+    throw new Condemned("the Worker lost its start")
   return comparison(kernel, files(kernel))
 }
