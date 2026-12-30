@@ -119,3 +119,10 @@ The suite reports pending operations separately. The kernel returns
 mappings. Sending a file descriptor over a Unix socket with `SCM_RIGHTS`
 returns `ENOTSUP`. The test checks that the socket received no data and
 continues with the remaining ABI checks.
+
+On Linux, the [parity test](../../tools/rust-sdk/linux-parity.test.ts)
+runs the same eight cases natively and in Waffle. It prints known differences
+for the filesystem type of `/dev/pts`, queued signals, the origin of the
+uptime clock and descriptor limits. It checks the exact output and exit
+status in each case. If a difference disappears, the test fails so the
+expectation can be removed.
