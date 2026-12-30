@@ -148,6 +148,8 @@ static void renamed_folder(void) {
   type("../../new/inner/file");
   TRY(rename("../../../../missing", "../../../../old"));
   where();
+  TRY(rename("../inner", "../../file"));
+  where();
   TRY(unlink("file"));
   go_in_top("");
   TRY(rmdir("near/new/inner"));
