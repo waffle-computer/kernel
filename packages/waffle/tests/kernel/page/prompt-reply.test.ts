@@ -18,7 +18,8 @@ await chooseForFile(afterAll)
 
 const testInRust = test.skipIf(!isInRust())
 const AT = kernelLayout({ pages: 512, processes: 32 })
-const PATH = "/a/b/file"
+const FOLDER = "/a/b"
+const PATH = `${FOLDER}/file`
 const BYTES = new Uint8Array(3)
 /** No program runs here, so nobody else has this number. */
 const KEEPER = 0
@@ -36,6 +37,7 @@ function coldPage() {
   const { page, files, beside } = pageTables(AT, tables)
   const { inRust } = files
   if (!inRust) throw new Error("the page has no files in Rust")
+  beside.root.mkdir(FOLDER)
   beside.root.put(PATH, BYTES)
   near.forget()
   const { w } = files

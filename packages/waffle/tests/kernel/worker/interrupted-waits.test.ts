@@ -9,19 +9,16 @@ import { Clock, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
 import { WaitResult } from "../../../kernel/tables/process.ts"
 import { sharedNow, setShared, toShared } from "../../../store/clock.ts"
-import { MemoryFile } from "../../store/memory-file.ts"
 import { CheckedCore, TimedCore } from "../core/checked.ts"
 import { EventProgram, inMs } from "../core/eventful-program.ts"
 import { eventsOf } from "../core/eventful.ts"
 import { isInRust } from "../core/files.ts"
 import { Findings, isInRust as neededNoTypeScript } from "../core/findings.ts"
-import { ELSEWHERE, FOLDER, Page, PATH, RAN, USR1 } from "../core/late-page.ts"
+import { ELSEWHERE, Page, PATH, RAN, USR1 } from "../core/late-page.ts"
 import { BUFFER, Program, threadsMemory } from "../core/program.ts"
 import { makeFarApart } from "../core/programs.ts"
 import { secondThread } from "../core/relatives.ts"
-import { NearDisk } from "../late/near-disk.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
-import { newWorker, OTHER, worldOn } from "../world.ts"
 
 await chooseForFile(afterAll)
 
@@ -86,15 +83,26 @@ function callerOf(page: Page, place: Place): Program {
   program.onPark = page.program.onPark
   return program
 }
-/** `signal` comes in the first wait of the program, whose handler answers `flags`. Answers how many handlers ran. */
-function interrupts(page: Page, program: Program, signal: number, flags: number): () => number {
+const brings = (page: Page): void => {
+  page.put()
+  page.answer(page.questions.at(-1)!)
+}
+/** The program has a handler for `signal` that answers `flags` and does `act`. Answers how often it ran. */
+function handles(
+  { world, task }: Hand,
+  program: Program,
+  signal: number,
+  flags: number,
+  act = (): void => {},
+): () => number {
   let handled = 0
-  const brings = (): void => {
-    page.put()
-    page.answer(page.questions.at(-1)!)
+  world.by.setSignal(task, signal, SignalMode.HANDLE)
+  program.place.seat.dispatch = () => {
+    if (world.signals.claimSignal(task.slot) !== signal) return 0
+    handled++
+    act()
+    return flags
   }
-  page.interrupt(() => void handled++, brings, signal, flags)
-  program.place.seat.dispatch = page.program.place.seat.dispatch
   return () => handled
 }
 
@@ -123,13 +131,18 @@ testInRust.each(pageWaits)(
     ] as const) {
       const page = new Page()
       const program = callerOf(page, place)
-      const handled = interrupts(page, program, Signal[name], flags)
+      const { h } = page
+      const handled = handles(h, program, Signal[name], flags)
+      page.act = () => {
+        if (page.waits > 1) return brings(page)
+        h.world.signals.kill(h.task.pid, Signal[name])
+      }
       expect(await resultOf(program, () => program.stat(PATH))).toBe(answer)
       expect(handled()).toBe(1)
       expect(page.waits).toBe(answer === 0 ? 2 : 1)
       expect(page.questions.length).toBe(1)
       expect(page.state).toBe(0)
-      expectWhole(page.h, STAT)
+      expectWhole(h, STAT)
     }
   },
 )
@@ -182,26 +195,22 @@ testInRust.each(nextWaits)(
       const page = new Page()
       const { h } = page
       const program = callerOf(page, place)
-      const bring = (): void => {
-        page.put()
-        page.answer(page.questions.at(-1)!)
-      }
       if (isPrompt)
         page.hears((question) => {
           page.questions.push(question)
-          bring()
+          brings(page)
         })
-      else page.act = bring
+      else page.act = () => brings(page)
       expect(await resultOf(program, () => program.stat(PATH))).toBe(0)
       expect(page.questions.length).toBe(1)
 
       const other = new Program(h)
       expect(other.pipe()).toBe(0)
-      const handled = interrupts(page, program, Signal.CHLD, flags)
+      const handled = handles(h, program, Signal.CHLD, flags)
       let waits = 0
       program.onPark = () => {
         waits++
-        if (waits === 1) return void page.own.signals.kill(h.task.pid, Signal.CHLD)
+        if (waits === 1) return void h.world.signals.kill(h.task.pid, Signal.CHLD)
         if (waits > 2) throw new Error("it waits again")
         other.list([BUFFER, 1])
         expect(other.write(1)).toBe(0)
@@ -343,69 +352,48 @@ testInRust(
 // A call that has done some of its work
 
 testInRust.each([
-  ["another thread goes", false],
-  ["a handler of its own goes", true],
-] as const)(
-  "a truncate goes on with its file after the first step, when %s to another directory",
-  async (_, isHandler) => {
-    const [NAME, SIZE] = ["long", 3]
-    const disks: NearDisk[] = []
-    const world = worldOn((memory, at) => {
-      disks.push(new NearDisk(memory, at, false, new MemoryFile()))
-    })
-    const [near] = disks
-    near!.end()
-    const h = newHand().with(world)
-    const own = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
-    const { core } = world.kernel
-    if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
-    for (const folder of [FOLDER, ELSEWHERE]) {
-      own.root.mkdir(folder)
-      makeFarApart(h, `${folder}/${NAME}`)
-    }
-    const program = new Program(h)
-    program.onPark = () => {
-      near!.disk.serveLoads()
-      near!.disk.commit()
-    }
-    const sizeIn = (folder: string): number | undefined => {
-      expect(program.stat(`${folder}/${NAME}`)).toBe(0)
-      return program.size
-    }
-    const long = sizeIn(ELSEWHERE)
-    expect(sizeIn(FOLDER)).toBe(long)
-    expect(own.by.chdir(h.task, FOLDER)).toBe(0)
-    secondThread(h)
-    let moves = 0
-    const goes = (): void => {
-      moves++
-      expect(world.kernel.proc(h.task.slot, P.Cuts)).not.toBe(0)
-      expect(own.by.chdir(h.task, ELSEWHERE)).toBe(0)
-    }
-    own.by.setSignal(h.task, USR1, SignalMode.HANDLE)
-    program.place.seat.dispatch = () => {
-      if (own.signals.claimSignal(h.task.slot) !== USR1) return 0
-      goes()
-      return RAN
-    }
-    core.afterFirstStep(() => {
-      if (!isHandler) return goes()
-      // The second step has to wait for the disk, and there the handler runs.
-      near!.forget()
-      own.signals.kill(h.task.pid, USR1)
-    })
-    expect(program.truncate(NAME, SIZE)).toBe(0)
-    expect(moves).toBe(1)
-    expect([sizeIn(FOLDER), sizeIn(ELSEWHERE)]).toEqual([SIZE, long])
-    // The path of the next call begins where the process is by now.
-    expect(program.stat(NAME)).toBe(0)
-    expect(program.size).toBe(long)
-    expect([P.Uses, P.UsesToo, P.Cuts].map((use) => world.kernel.proc(h.task.slot, use))).toEqual([
-      0, 0, 0,
-    ])
-    expectWhole(h, "path_truncate")
-  },
-)
+  ["another thread goes to another directory", false],
+  // No later step waits, so the handler runs when the call is over.
+  ["a signal comes whose handler goes to another directory", true],
+] as const)("a truncate goes on with its file when %s after the first step", (_, isHandler) => {
+  const [HERE, NAME, SIZE] = ["/open/here", "long", 3]
+  const h = newHand()
+  const { kernel, root, by, signals } = h.world
+  if (!(kernel.core instanceof TimedCore)) throw new Error("no clock for the cut")
+  for (const folder of [HERE, ELSEWHERE]) {
+    root.mkdir(folder)
+    makeFarApart(h, `${folder}/${NAME}`)
+  }
+  const program = new Program(h)
+  const sizeIn = (folder: string): number | undefined => {
+    expect(program.stat(`${folder}/${NAME}`)).toBe(0)
+    return program.size
+  }
+  const long = sizeIn(ELSEWHERE)
+  expect(sizeIn(HERE)).toBe(long)
+  expect(by.chdir(h.task, HERE)).toBe(0)
+  secondThread(h)
+  const word = (which: number): number => kernel.proc(h.task.slot, which)
+  const hasFile: boolean[] = []
+  const goes = (): void => {
+    hasFile.push(word(P.Cuts) !== 0)
+    expect(by.chdir(h.task, ELSEWHERE)).toBe(0)
+  }
+  handles(h, program, USR1, RAN, goes)
+  kernel.core.afterFirstStep(() => {
+    expect(word(P.Cuts)).not.toBe(0)
+    if (isHandler) signals.kill(h.task.pid, USR1)
+    else goes()
+  })
+  expect(program.truncate(NAME, SIZE)).toBe(0)
+  expect(hasFile).toEqual([!isHandler])
+  expect([sizeIn(HERE), sizeIn(ELSEWHERE)]).toEqual([SIZE, long])
+  // The path of the next call begins where the process is by now.
+  expect(program.stat(NAME)).toBe(0)
+  expect(program.size).toBe(long)
+  expect([P.Uses, P.UsesToo, P.Cuts].map(word)).toEqual([0, 0, 0])
+  expectWhole(h, "path_truncate")
+})
 
 // A timer with a period
 
