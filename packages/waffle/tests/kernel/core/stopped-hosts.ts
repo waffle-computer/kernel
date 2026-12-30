@@ -4,6 +4,7 @@ import { closePreparedProgram, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { endApp } from "../apps/trees.ts"
+import { orphansOf } from "../audit/handles.ts"
 import { comparisonKernel, completed } from "../host-reply.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
@@ -15,6 +16,7 @@ import { type AlarmSetting, alarmOf } from "../../../kernel/tables/alarms.ts"
 import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import type { PipePair } from "../../../kernel/core/host-calls.ts"
 import { InputDemand } from "../../../kernel/core/shared-numbers.ts"
+import { StartingInRust } from "../../../kernel/core/starting-in-rust.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
@@ -36,7 +38,7 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
-import { AT_CWD, newWorker, OTHER, WORKER } from "../world.ts"
+import { AT_CWD, newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { makeTerminal } from "./page-terminals.ts"
 import { pageBeside, pageProcess } from "./page-world.ts"
@@ -124,9 +126,25 @@ function keepProgram(h: Hand): void {
   if (answer !== 0 || h.world.kernel.proc(slot, P.Uses) === 0)
     throw new Error(`the process did not keep its program: ${answer}`)
 }
+/**
+ * Only the lost Worker has the file of a program that it was about to start. Whoever buries it closes that, and nobody does so here.
+ * In Rust only a Worker with its number may.
+ */
+function closesProgram({ kernel, files, at, tasks }: World): readonly string[] {
+  if (!kernel.core) return []
+  const { core } = newWorker(kernel.memory, at, WORKER, tasks).kernel
+  return orphansOf(files, WORKER)
+    .map((handle) => core?.forgetProgram(tasks[0]!.slot, handle))
+    .filter((answer) => answer !== 0)
+    .map((answer) => `the program of the lost Worker did not close: ${answer}`)
+}
 /** What a start does with the file of its program. */
 const SEARCHES: Readonly<Record<string, Stop>> = {
-  "open the file of a program": { prepare: putProgram, call: openProgram },
+  "open the file of a program": {
+    prepare: putProgram,
+    call: openProgram,
+    afterStop: closesProgram,
+  },
   "keep the open file of a program": {
     // Another Worker keeps the original handle even when the caller is lost.
     prepare: (h) => hasOpen(h, OTHER),
@@ -135,6 +153,7 @@ const SEARCHES: Readonly<Record<string, Stop>> = {
   "close the open file of a program": {
     prepare: (h) => hasOpen(h, WORKER),
     call: (h) => closePreparedProgram(h.world.calls, h.task.slot, opened),
+    afterStop: closesProgram,
   },
 }
 const MASKS: Readonly<Record<string, Stop>> = {
@@ -321,10 +340,21 @@ function settleIn({ world: { kernel } }: Hand): void {
   if (kernel.file(host, FIRST_FREE) === NONE) throw new Error("nobody finds the root directory")
 }
 const FIRST_FREE = 3
+/** Whoever is stopped in a change still has the lock, and gives nothing back. Any other start that failed gives its blocks back. */
+function tryStart(kernel: Scheduler, slot: number, request: Uint8Array, isFirst: boolean): number {
+  const { core } = kernel
+  if (!core) return startFor(kernel, slot, request, isFirst)
+  const starting = new StartingInRust({ kernel, forNotes: core }, slot, request, isFirst)
+  try {
+    return starting.begin()
+  } finally {
+    if (!kernel.mutex.held()) starting.giveUp()
+  }
+}
 /** The program must begin as a child of the caller. An errno would leave changes behind that look like a start. */
 function start(h: Hand, request: Uint8Array, isFirst = false): void {
   const { kernel } = h.world
-  const pid = startFor(kernel, h.task.slot, request, isFirst)
+  const pid = tryStart(kernel, h.task.slot, request, isFirst)
   const slot = pid > 0 ? kernel.find(pid) : NONE
   if (slot === NONE || kernel.proc(slot, P.Parent) !== h.task.slot)
     throw new Error(`the program was not started: ${pid}`)
