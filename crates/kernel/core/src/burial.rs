@@ -10,7 +10,7 @@ use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
 use crate::waits::wake_waiters;
 use crate::workers::demand_worker;
-use abi::layout::{FileKind, WorkerState, taken_over};
+use abi::layout::{FileKind, WorkerState, caller, taken_over};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
 use ground::held_pages::has_held;
@@ -33,6 +33,14 @@ pub extern "C" fn condemn(caller: u32, gone: u32, now: Moment) -> Answer {
         Ok(())
     })
 }
+/// The page has condemned this Worker and is waiting for proof that it stopped. Check
+/// the caller before decoding it, because an unknown owner would become the page.
+#[unsafe(no_mangle)]
+pub extern "C" fn release_retired(caller: u32, gone: u32) {
+    if caller == Owner::PAGE.index() << caller::SLOT_BITS && gone < WorkerId::MOST {
+        lock::release_retired(WorkerId::at(gone));
+    }
+}
 /// If the Worker `gone` had the lock, what it had half done is undone or finished, and others can have the lock. Answers how many
 /// words were put back, minus the number of a finished change, or `taken_over::NOT_THEIRS` when it didn't have the lock.
 ///
@@ -53,8 +61,7 @@ pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
     for_everybody(caller, |locked| {
         close_orphans(locked, gone);
-        // The one that it was looking after may not be in order, and the note about that is gone.
-        terminals::note_all(locked);
+        terminals::recover_page(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
         end_programs(locked, gone, false, now);
         release_rows(locked, gone, now);

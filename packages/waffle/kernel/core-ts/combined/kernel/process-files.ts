@@ -1,5 +1,5 @@
 /** Who has a descriptor for a process hears of its end. The descriptors are in `terminals/kernel/process-files.ts`. */
-import { type Life, MAX_PROCESS_FILES, PROCESS_FILE_BASE, PROCESS_FILES_OPEN, ProcessFile as R } from "../../terminals/kernel/rows.ts"
+import { type Life, MAX_PROCESS_FILES, PROCESS_FILE_BASE, PROCESS_FILES_OPEN, ProcessFile as R } from "../../../tables/rows.ts"
 import type { Kernel } from "./kernel.ts"
 
 /** The process with this number has ended, or nobody can ask for its status any more. The lock is held. */

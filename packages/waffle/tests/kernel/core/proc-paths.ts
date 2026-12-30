@@ -1,6 +1,7 @@
 /** Examples for the recorded path histories. Keep the expected answers visible here. */
 import { Open } from "../../../kernel/abi/wire.ts"
-import { Errno, P, StoreErrno } from "../core.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { AT_CWD, USERS } from "../world.ts"
 import type { Cases } from "./findings.ts"
 import { LOOK, Look } from "./proc-look.ts"
@@ -65,8 +66,85 @@ export const pathCases: Cases = {
     f.equal("pipe", program.pipe(), 0)
     const path = `${PROC_FD}/${program.view.getInt32(OUT, true)}`
     f.equal("child", program.stat(`${path}/x`), Errno.NOTDIR)
-    for (const link of ["/dev/stdin/", "/dev/fd/"])
+    for (const link of ["/dev/stdin/", "/dev/fd/", `${path}/`])
       f.equal(link, h.world.by.unlink(h.task, AT_CWD, link), -Errno.NOTDIR)
+    f.isWhole(h)
+  },
+  "rmdir sees the descriptor link itself, even for an open directory"(f) {
+    const look = new Look(f)
+    const { h } = look
+    const path = `${PROC_FD}/${look.open("/open")}`
+    const rmdir = (name: string) => h.world.by.rmdir(h.task, AT_CWD, name)
+    f.equal("without slash", rmdir(path), -Errno.NOTDIR)
+    f.equal("with slash", rmdir(`${path}/`), -Errno.NOTDIR)
+    f.equal("unlink the link", h.world.by.unlink(h.task, AT_CWD, `${path}/`), -Errno.NOTDIR)
+    f.equal("unlink the directory", h.world.by.unlink(h.task, AT_CWD, `${PROC_FD}/`), -Errno.ISDIR)
+    f.equal("missing", rmdir(`${PROC_FD}/missing/`), -Errno.NOENT)
+    f.isWhole(h)
+  },
+  "rmdir checks permission before the type of a descriptor link in another process"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    h.as(OWNER)
+    f.equal("pipe", program.pipe(), 0)
+    const fd = program.view.getInt32(OUT, true)
+    const child = look.child()
+    const path = `/proc/${child.pid}/fd/${fd}/`
+    f.equal("child", h.world.by.rmdir(h.task, AT_CWD, path), -Errno.ACCES)
+    f.equal("own", h.world.by.rmdir(h.task, AT_CWD, `${PROC_FD}/${fd}/`), -Errno.NOTDIR)
+    look.ends(child)
+    f.isWhole(h)
+  },
+  "rename checks ancestry before slashes on either proc name"(f) {
+    const { h, program } = new Look(f)
+    h.as(OWNER)
+    f.equal("pipe", program.pipe(), 0)
+    const link = `${PROC_FD}/${program.view.getInt32(OUT, true)}`
+    const rename = (a: string, b: string) => program.rename(AT_CWD, a, AT_CWD, b)
+    for (const parent of [PROC_FD, `/proc/${h.task.pid}`]) {
+      f.equal("over ancestor", rename(link, parent), StoreErrno.NOTEMPTY)
+      f.equal("source slash", rename(`${link}/`, parent), StoreErrno.NOTEMPTY)
+      f.equal("target slash", rename(link, `${parent}/`), StoreErrno.NOTEMPTY)
+      f.equal("both slashes", rename(`${link}/`, `${parent}/`), StoreErrno.NOTEMPTY)
+      f.equal("into descendant", rename(parent, link), Errno.INVAL)
+      f.equal("missing descendant", rename(parent, `${PROC_FD}/missing`), Errno.NOENT)
+    }
+    f.equal("same link", rename(link, link), 0)
+    f.equal("same link with slash", rename(link, `${link}/`), Errno.NOTDIR)
+    f.equal("same directory", rename(PROC_FD, `${PROC_FD}/`), 0)
+    f.isWhole(h)
+  },
+  "permission to change proc names depends on the parent directory"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    h.as(OWNER)
+    f.equal("pipe", program.pipe(), 0)
+    const fd = program.view.getInt32(OUT, true)
+    const child = look.child()
+    const own = `${PROC_FD}/${fd}`
+    const other = `/proc/${child.pid}/fd/${fd}`
+    const rename = (a: string, b: string) => program.rename(AT_CWD, a, AT_CWD, b)
+    f.equal("into child", rename(own, other), Errno.ACCES)
+    f.equal("from child", rename(other, own), Errno.ACCES)
+    f.equal("same child link", rename(other, other), 0)
+    f.equal("slash before permission", rename(own, `${other}/`), Errno.NOTDIR)
+    for (const path of ["/proc/self", `/proc/${h.task.pid}`])
+      f.equal(path, h.world.by.rmdir(h.task, AT_CWD, path), -Errno.ACCES)
+    look.ends(child)
+    f.isWhole(h)
+  },
+  "rename checks the mounts before a slash on either descriptor link"(f) {
+    const { h, program } = new Look(f)
+    f.equal("pipe", program.pipe(), 0)
+    const from = `${PROC_FD}/${program.view.getInt32(OUT, true)}`
+    const to = `${PROC_FD}/${program.view.getInt32(OUT + 4, true)}`
+    const rename = (a: string, b: string) => program.rename(AT_CWD, a, AT_CWD, b)
+    f.equal("source slash", rename(`${from}/`, to), Errno.NOTDIR)
+    f.equal("target slash", rename(from, `${to}/`), Errno.NOTDIR)
+    f.equal("missing target", rename(`${from}/`, `${PROC_FD}/missing`), Errno.NOENT)
+    f.equal("another mount", rename(`${from}/`, "/open/new"), StoreErrno.XDEV)
+    f.equal("link from", program.link(`${from}/`, "/open/new"), Errno.NOTDIR)
+    f.equal("link to", program.link("/open/a", `${to}/`), Errno.EXIST)
     f.isWhole(h)
   },
   "an O_PATH proc descriptor gives metadata but cannot read or change the file"(f) {

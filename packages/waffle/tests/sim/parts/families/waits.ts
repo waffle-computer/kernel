@@ -1,14 +1,7 @@
 /** The tree is fixed at birth. Nobody forks again or changes group. */
-import {
-  CONTINUED,
-  Errno,
-  ProcState,
-  Signal,
-  stoppedBy,
-  WaitEvent,
-  WaitFor,
-  WOULD_BLOCK,
-} from "../../../kernel/core.ts"
+import { CONTINUED, stoppedBy } from "../../../../kernel/abi/child-status.ts"
+import { Errno, ProcState, Signal, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
+import { WaitEvent, WaitFor } from "../../../../kernel/tables/process.ts"
 import { Sleeps } from "./sleeps.ts"
 import { FamilyKnown } from "./known.ts"
 import type { Note, Rules } from "../../threads.ts"

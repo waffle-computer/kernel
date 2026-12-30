@@ -1,12 +1,8 @@
 /** Small volumes and the programs that use them. A test file chooses its core first, see `chooseForFile` in `../kernel/scene.ts`. */
-import {
-  DISK_OWNER,
-  Durable,
-  formatFiles,
-  type KernelLayout,
-  kernelLayout,
-  type StoreSizes,
-} from "../kernel/core.ts"
+import { DISK_OWNER } from "../../kernel/tables/layout.ts"
+import { Durable, type Sizes as StoreSizes } from "../../kernel/tables/store.ts"
+import { formatFiles } from "../kernel/core.ts"
+import { type KernelLayout, kernelLayout } from "../../kernel/tables/memory.ts"
 import type { SharedDisk, Volume } from "../../store/disk/disk.ts"
 import type { DiskFile } from "../../store/disk/disk-file.ts"
 import type { Emptied } from "../../store/disk/emptied.ts"
@@ -31,11 +27,16 @@ export interface Mounted {
   readonly disk: SharedDisk
 }
 /** The volume in `file` as a new page has it, with the disk Worker's part in the same thread. `emptied` and `needs` as for `openVolume`. */
-export function mounted(file: DiskFile, sizes: Sizes, emptied?: Emptied, needs?: Needs): Mounted {
+export function mounted(
+  file: DiskFile,
+  sizes: Sizes & { readonly memoryPages?: number },
+  emptied?: Emptied,
+  needs?: Needs,
+): Mounted {
   const at = layoutFor(sizes)
   const memory = tablesFor(at)
   const { make } = diskSide(memory, at)
-  const disk = openVolume(memory, at, DISK, file, undefined, emptied, make, needs)
+  const disk = openVolume(memory, at, DISK, file, sizes.memoryPages, emptied, make, needs)
   return { store: new Programs(newWorker(memory, at, WORKER, []), disk), disk }
 }
 /**
@@ -56,7 +57,7 @@ export function looksWith(sizes: Sizes, emptied?: Emptied): (file: DiskFile) => 
 export function rescued(file: DiskFile, sizes: Sizes): Rescued & { readonly store: Programs } {
   const at = layoutFor(sizes)
   const memory = tablesFor(at)
-  const volume = rescueVolume(memory, at, DISK, file)
+  const volume = rescueVolume(memory, at, DISK, file, diskSide(memory, at).make)
   return { ...volume, store: new Programs(newWorker(memory, at, WORKER, []), volume.disk) }
 }
 /** Programs in another Worker, on the same tables. No disk answers them. */

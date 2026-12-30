@@ -8,8 +8,10 @@ import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { ending } from "../apps/one-file/programs.ts"
 import { AT_CWD } from "../callers.ts"
+import { Program } from "../compare/program.ts"
 import { thread } from "../compare/case.ts"
-import { F, HandleField, NONE, P, type RustCore } from "../core.ts"
+import { F, P } from "../../../kernel/tables/layout.ts"
+import { HandleField, RustCore } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -31,23 +33,23 @@ test(
     const row = world.rowOf(path)
     const nothing = { entries: [], bytes: new SharedArrayBuffer(0) }
     // A host that isn't given one takes it away from its kernel.
-    const core = kernel.core as RustCore | undefined
+    const { core } = kernel
+    if (core && !(core instanceof RustCore)) throw new Error("expected the program Worker core")
     const host = new SuspendHost(kernel, files, new SystemImage(nothing), {
       core: core && (() => core),
       compile: (id, source, checked, signal) => compile(id, source, ADMISSION, checked, signal),
       companion: () => Promise.reject(new Error("nobody forks")),
     })
-    thread({ kernel, task } as Parameters<typeof thread>[0])
+    thread(new Program(world, false, world.guest.memory))
     const request = { executable: NAME, argv: NO_STRINGS, environ: NO_STRINGS }
-    const ask = (): number => host.calls.letGo(task, host.exec(task, request))
-    let answer = ask()
+    let answer = host.exec(task, request)
     while (answer === BLOCK) {
       await Bun.sleep(1)
-      answer = ask()
+      answer = host.exec(task, request)
     }
     expect(answer).toBe(GONE)
     const file = kernel.proc(task.slot, P.Program) - 1
-    expect(file).not.toBe(NONE)
+    expect(file).toBeGreaterThanOrEqual(0)
     const handle = at.handle + kernel.fileWord(file, F.Target) * HandleField.WORDS
     expect(store[handle + HandleField.INODE]).toBe(row)
     // Whoever called has left its program, so somebody else looks at the path.

@@ -3,7 +3,10 @@
  * step and somebody else goes on, the same with the page itself going on, and calls that would have to wait. In a process of its
  * own: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/page.ts [CASE...]`.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { still } from "./still-clock.ts"
+import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
+import { sharedNow } from "../../../store/clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
@@ -26,53 +29,50 @@ import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
 import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
 import { LocksInRust } from "../../../kernel/core/locks-in-rust.ts"
 import { QuestionsInRust } from "../../../kernel/core/questions-in-rust.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
 import { CONSOLE_TERMINAL } from "../../../kernel/devices/number.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
-import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { FD_CLOEXEC, Kept } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { INOTIFY_BASE, Inotify } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { ALL_CHANGES, Bit, InotifyState } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Questions } from "../../../kernel/core-ts/late/questions.ts"
-import { type VolumeCore, Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { Steps } from "../../../kernel/page/own/files/steps.ts"
-import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
 import {
+  FD_CLOEXEC,
+  Kept,
   Access,
   Errno,
   F,
   G,
-  Head,
   I as Pipe,
-  InodeField,
-  leftInMemory,
-  LoadField,
-  LoadState,
-  LOCK_WAITERS,
-  LockErrno,
-  LockKind,
-  LockMode,
   MAX_TERMINALS,
-  newStat,
-  NO_END,
-  OpenFlag,
   P,
   PAGE_OWNER,
   PIPE_BASE,
   PIPE_BUF,
-  type Question,
-  ROOM_TRIES,
-  ROOT_INO,
   T,
-  Task,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { PtyFlag } from "../../../kernel/tables/termios.ts"
+import {
+  COLD_MAP,
+  Head,
+  InodeField,
+  LoadField,
+  LoadState,
+  LOCK_WAITERS,
+  ROOM_TRIES,
+} from "../../../kernel/tables/store.ts"
+import { Ctl, EpollBit, Flag } from "../../../kernel/tables/events.ts"
+import { INOTIFY_BASE, Inotify } from "../../../kernel/tables/rows.ts"
+import { ALL_CHANGES, Bit, InotifyState } from "../../../kernel/tables/watches.ts"
+import {
+  PendingQuestions as Questions,
+  type Question,
+} from "../../../kernel/worker/task/questions.ts"
+import { type VolumeCore, Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { Steps } from "../../../kernel/page/own/files/steps.ts"
+import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { leftInMemory } from "../core.ts"
+import { LockErrno, LockKind, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
+import { newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { Program } from "../compare/program.ts"
@@ -287,28 +287,43 @@ const pageOf = (world: World, slot: number, step?: () => void): Page =>
   new Page(pageBeside(world, step), slot)
 
 type Range = readonly [start: number, end: number]
-const [LOCKED, ALL_BYTES] = ["/open/a", [0, NO_END] as const]
+const ALL_BYTES = [0, NO_END] as const
 /** The first descriptor of a process is this file, so that it can have locks there. */
-const openLocked = (page: Page): number => page.open(LOCKED, 0, true)
+function openLocked(page: Page): void {
+  const fd = page.open(LOCKED, 0, true)
+  if (fd !== 0) throw new Error(`expected the first descriptor for the lock, got ${fd}`)
+}
+function lockTwoRanges(page: Page): void {
+  openLocked(page)
+  for (const start of [0, 20]) {
+    const reply = page.lock(LockMode.READ, [start, start + 9])
+    if (reply !== 0) throw new Error(`could not lock byte ${start}: ${reply}`)
+  }
+}
 /** A process of another Worker, which has that file open and wants locks there too. */
 class Rival {
   private readonly slot: number
-  private readonly file: number
-  constructor(private readonly h: Hand) {
+  private readonly fd: number
+  private readonly locks: LocksInRust
+  constructor(h: Hand) {
     const { kernel } = h.other
     this.slot = createHost(kernel, OTHER)
-    const task = new Task(this.slot, kernel.proc(this.slot, P.Pid), this.slot)
+    const task = makeTask(this.slot, kernel.proc(this.slot, P.Pid), this.slot)
     const fd = h.other.by.open(task, AT_CWD, LOCKED, true, 0, Access.Read | Access.Write, 0, 0)
     if (fd !== 0) throw new Error(`the rival can't open the file: ${fd}`)
-    this.file = kernel.file(this.slot, fd)
+    this.fd = fd
+    this.locks = new LocksInRust(coreOf(h.other))
   }
   lock(kind: LockKind, mode: LockMode, [start, end]: Range, mayWait = false): number {
-    const request = { kind, inode: this.h.look(LOCKED).ino, mode, start, end }
-    const { locks } = addedTo(this.h.other.kernel)
-    return locks.change(this.slot, this.file, request, mayWait)
+    return this.locks.change(this.slot, this.fd, { kind, mode, start, end }, mayWait)
   }
-  waitsForAll(): number {
-    return this.lock(LockKind.PROCESS, LockMode.WRITE, ALL_BYTES, true)
+  takeAll(kind: LockKind): void {
+    const result = this.lock(kind, LockMode.WRITE, ALL_BYTES)
+    if (result !== 0) throw new Error(`the rival could not lock the file: ${result}`)
+  }
+  waitForAll(): void {
+    if (this.lock(LockKind.PROCESS, LockMode.WRITE, ALL_BYTES, true) !== BLOCK)
+      throw new Error("the rival did not wait")
   }
 }
 
@@ -629,17 +644,18 @@ const stops: Readonly<Record<string, Stop>> = {
   flock: { prepare: before(openLocked), call: onPage((page) => page.flock(LockMode.WRITE)) },
   "flock that has to wait": {
     prepare: (h) => {
-      new Rival(h).lock(LockKind.FLOCK, LockMode.WRITE, ALL_BYTES)
+      new Rival(h).takeAll(LockKind.FLOCK)
       before(openLocked)(h)
     },
     call: onPage((page) => page.flock(LockMode.WRITE, true)),
   },
   "give up a wait for a lock": {
     prepare: (h) => {
-      new Rival(h).lock(LockKind.PROCESS, LockMode.WRITE, ALL_BYTES)
+      new Rival(h).takeAll(LockKind.PROCESS)
       before((page) => {
         openLocked(page)
-        page.lock(LockMode.WRITE, [5, 9], true)
+        if (page.lock(LockMode.WRITE, [5, 9], true) !== BLOCK)
+          throw new Error("the page did not wait")
       })(h)
     },
     call: onPage((page) => page.locks.giveUp(slot)),
@@ -647,29 +663,32 @@ const stops: Readonly<Record<string, Stop>> = {
   "lock bytes in the middle of others": {
     prepare: before((page) => {
       openLocked(page)
-      page.lock(LockMode.READ, [0, 99])
+      if (page.lock(LockMode.READ, [0, 99]) !== 0) throw new Error("missing initial range")
     }),
     call: onPage((page) => page.lock(LockMode.WRITE, [30, 39])),
   },
   "drop the ranges of a file": {
     prepare: (h) => {
-      before((page) => {
-        openLocked(page)
-        for (const start of [0, 20]) page.lock(LockMode.READ, [start, start + 9])
-      })(h)
-      new Rival(h).waitsForAll()
+      replaceLocked(h)
+      before(lockTwoRanges)(h)
+      new Rival(h).waitForAll()
     },
-    call: (h) => onPage((page) => page.locks.unlockRanges(slot, h.look(LOCKED).ino))(h),
+    call: (h) => {
+      const row = h.world.rowOf(h.look(LOCKED))
+      requireRanges(h.world.kernel, slot, row, 2)
+      onPage((page) => page.locks.unlockRanges(slot, row))(h)
+      requireRanges(h.world.kernel, slot, row, 0)
+    },
     wakes: true,
   },
   "close a file with locks": {
     prepare: (h) => {
       before((page) => {
         openLocked(page)
-        page.flock(LockMode.WRITE)
-        page.lock(LockMode.READ, [0, 9])
+        if (page.flock(LockMode.WRITE) !== 0) throw new Error("no lock on the file")
+        if (page.lock(LockMode.READ, [0, 9]) !== 0) throw new Error("no range on the file")
       })(h)
-      new Rival(h).waitsForAll()
+      new Rival(h).waitForAll()
     },
     call: onPage((page) => page.closeLocked()),
     wakes: true,
@@ -1082,7 +1101,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { by, kernel } = h.world
     const slot = pageProcess(h.world)
-    const task = new Task(slot, kernel.proc(slot, P.Pid), slot)
+    const task = makeTask(slot, kernel.proc(slot, P.Pid), slot)
     f.equal("it begins", kernel.core?.settleIn(slot), 0)
     const program = new Program(h.world, false).as(task)
     const directory = 3
@@ -1150,15 +1169,19 @@ const cases: Readonly<Record<string, Case>> = {
     const { now } = still
     const moment = now()
     still.now = () => moment
-    for (const name of ofMachine.concat(own)) {
-      const text = page.files.textOf(openIn(h, `/proc/${name}`))
-      const fd = page.open(`/proc/${name}`)
-      const bytes = page.read(fd)
-      f.equal(name, text instanceof Uint8Array ? asText(text) : text, asText(page.got(bytes)))
-      f.isTrue(`${name} is empty`, bytes > 0 || name.endsWith("cmdline"))
-      f.equal("the end", page.close(fd), 0)
+    try {
+      f.equal("the shared clock is frozen", sharedNow(), moment)
+      for (const name of ofMachine.concat(own)) {
+        const text = page.files.textOf(openIn(h, `/proc/${name}`))
+        const fd = page.open(`/proc/${name}`)
+        const bytes = page.read(fd)
+        f.equal(name, text instanceof Uint8Array ? asText(text) : text, asText(page.got(bytes)))
+        f.isTrue(`${name} is empty`, bytes > 0 || name.endsWith("cmdline"))
+        f.equal("the end", page.close(fd), 0)
+      }
+    } finally {
+      still.now = now
     }
-    still.now = now
     f.isWhole(h)
   },
   "the page and a program both lose a process file after the parent collects it"(f) {
@@ -1172,8 +1195,8 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("its parent hears of it", wait(h), 0)
     f.equal("the file", page.files.textOf(open), -Errno.SRCH)
     f.equal("the program", h.world.by.read(h.task, fd, new Uint8Array(100)), -Errno.SRCH)
-    f.equal("another file", page.files.textOf(openIn(h, "/etc/passwd")), undefined)
-    f.equal("no file", page.files.textOf(0), undefined)
+    f.equal("another file", page.files.textOf(openIn(h, "/etc/passwd")), -Errno.BADF)
+    f.equal("no file", page.files.textOf(0), -Errno.BADF)
     f.isWhole(h)
   },
   "the page has no process of its own for mounts through /proc/self"(f) {
@@ -1769,7 +1792,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`${kind}: without waiting`, ask(false), -LockErrno.AGAIN)
       f.equal(`${kind}: the first try`, ask(true), BLOCK)
       const before = wakes()
-      rival.lock(kind, LockMode.NONE, ALL_BYTES)
+      f.equal(`${kind}: the rival gives up the lock`, rival.lock(kind, LockMode.NONE, ALL_BYTES), 0)
       f.isTrue(`${kind}: nobody woke the page`, wakes() !== before)
       f.equal(`${kind}: the second try`, ask(true), 0)
       f.equal(`${kind}: the other one`, rival.lock(kind, LockMode.READ, [9, 9]), -LockErrno.AGAIN)
@@ -1779,16 +1802,18 @@ const cases: Readonly<Record<string, Case>> = {
   "the page's locks wait until the tables are free, and are refused under its own lock"(f) {
     const h = new Hand(false)
     const page = pageOf(h.world, pageProcess(h.world))
-    const { ino } = h.look(LOCKED)
+    replaceLocked(h)
+    const row = h.world.rowOf(h.look(LOCKED))
     openLocked(page)
-    page.lock(LockMode.WRITE, [0, 9])
-    new Rival(h).lock(LockKind.PROCESS, LockMode.WRITE, [50, 59])
+    f.equal("the page's range", page.lock(LockMode.WRITE, [0, 9]), 0)
+    const rival = new Rival(h)
+    f.equal("the rival's range", rival.lock(LockKind.PROCESS, LockMode.WRITE, [50, 59]), 0)
     f.equal("the wait", page.lock(LockMode.WRITE, [40, 50], true), BLOCK)
     const calls: Readonly<Record<string, () => unknown>> = {
       "give up": () => page.locks.giveUp(page.slot),
       flock: () => page.flock(LockMode.READ, true),
       "lock bytes": () => page.lock(LockMode.WRITE, [20, 29]),
-      "drop the ranges": () => page.locks.unlockRanges(page.slot, ino),
+      "drop the ranges": () => page.locks.unlockRanges(page.slot, row),
     }
     const { mutex } = h.other.kernel
     const before = copyOf(tablesOf(h.world))
@@ -1808,6 +1833,13 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`${name}: under the page's lock`, own, "Error")
       same(`${name}: changes under the page's lock`)
     }
+    requireRanges(h.world.kernel, page.slot, row, 1)
+    page.locks.giveUp(page.slot)
+    page.locks.unlockRanges(page.slot, row)
+    requireRanges(h.world.kernel, page.slot, row, 0)
+    const acquired = rival.lock(LockKind.PROCESS, LockMode.WRITE, [0, 9])
+    f.equal("the rival can take the released range", acquired, 0)
+    f.equal("the page sees the rival", page.lock(LockMode.WRITE, [0, 9]), -LockErrno.AGAIN)
     f.isWhole(h)
   },
   "names that are only on the disk are a reason to wait"(f) {
@@ -1942,16 +1974,10 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(cold.h)
   },
   async "a step of the page hears what the disk can't bring, whichever of its calls has asked"(f) {
-    /** Counts what `patient` hears of. */
-    class Counting extends PageFiles {
-      get asks(): number {
-        return this.asked
-      }
-    }
     const cold = new ColdPage()
     const { files: rust, core } = cold.page
     const { kernel, at } = cold.h.world
-    const files = new Counting(kernel.memory, at, new LastCalls(0), rust)
+    const files = new PageFiles(kernel.memory, at, new LastCalls(0), rust)
     // Nobody has anything in these directories in use, so their names can leave.
     const [FIRST, DIRECTORY] = ["/home/u/pub/deep", "/home/u/pub/more"]
     const SECOND = `${DIRECTORY}/file`
@@ -1969,15 +1995,16 @@ const cases: Readonly<Record<string, Case>> = {
       const result = first === 0 ? rust.stat(SECOND, false, newStat())! : first
       if (result !== BLOCK) return result
       questions++
+      f.equal("requests in this step before the disk answers", core.asked, questions)
       if (first === BLOCK || errno === 0) cold.near.disk.serveLoads()
       else cold.answer(errno)
       return BLOCK
     }
     f.equal("the look that the disk fails", await files.patient(look(-Errno.IO)), -Errno.IO)
     f.isTrue("it had to ask for both", questions > 1)
-    f.equal("questions that it knows of", files.asks, questions)
     f.equal("the question afterwards", cold.question, LoadState.NONE)
     f.equal("how often it has asked, for the next step", core.asked, 0)
+    questions = 0
     f.equal("the next look", await files.patient(look(0)), 0)
     f.isWhole(cold.h)
   },

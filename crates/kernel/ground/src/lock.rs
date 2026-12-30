@@ -7,7 +7,7 @@ use crate::abi::stored::{Bits, Stored};
 use crate::abi::{Numbered, Refusal, Stop};
 use crate::edit::tell_disk;
 use crate::host;
-use crate::ids::{FileId, InotifyId, Owner, Slot, WorkerId};
+use crate::ids::{FileId, InotifyId, Owner, Slot, TerminalId, WorkerId};
 use crate::layout::store;
 use crate::rows::Cut;
 use crate::tables::files::{InFolder, mask_words};
@@ -120,10 +120,22 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     tell_disk();
     held.savepoint();
     count_recovered(held.changes(), settled);
+    note_terminals(held.changes());
     held.finish();
     Some(settled)
 }
 
+/// A change was cut off, and only the lock's holder makes one. It may have taken the notes about terminals and served none, or
+/// have changed a terminal and told nobody: output is shown only after the change that counts. Which terminal that was is not
+/// known, so whoever gives this lock back looks after all of them.
+#[inline(never)]
+fn note_terminals(locked: Locked) {
+    for terminal in TerminalId::first(TerminalId::MOST) {
+        if terminal.row().is_used().get() {
+            terminal.note(locked);
+        }
+    }
+}
 /// For whoever wants to know how often this was needed.
 #[inline(always)]
 fn count_recovered(me: Locked, settled: i32) {
@@ -146,12 +158,11 @@ pub fn abandon(_: &mut Outside, worker: Owner) {
         // It may have been a call in TypeScript, which says that it is at work.
         head().at_work().put(0);
         settle();
+        // `unlock` gives it back.
+        note_terminals(ManuallyDrop::new(Held { worker }).changes());
         // The change may have been over, and only the disk not told yet.
         tell_disk();
         unlock();
-    } else {
-        // The page doesn't wait for the lock, but breaks off its call. Whoever never had the lock has had no turn.
-        worker.area().has_waited().put(false);
     }
     wake_marked(worker);
 }
@@ -480,10 +491,6 @@ fn wake_all(worker: Owner) {
     if !area.wakes_beside().is(0) {
         wake_beside(worker);
     }
-    if area.has_waited().get() {
-        count_turn();
-        area.has_waited().put(false);
-    }
     if !area.closed().is(None) {
         tell_closed(worker);
     }
@@ -628,7 +635,7 @@ fn owner_word(worker: Owner, life: i32) -> i32 {
 #[inline(always)]
 fn take(worker: Owner) -> bool {
     let mine = owner_word(worker, life(worker));
-    if !head().lock().exchange(0, mine) && !spin(worker, mine) {
+    if !head().lock().exchange(0, mine) && !spin(mine) {
         return false;
     }
     may_keep(worker, mine)
@@ -644,24 +651,22 @@ fn may_keep(worker: Owner, mine: i32) -> bool {
     true
 }
 #[inline(never)]
-fn spin(worker: Owner, mine: i32) -> bool {
+fn spin(mine: i32) -> bool {
     let lock = head().lock();
     if is_owned_as(mine) {
         return false;
     }
-    if (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine)) {
-        return true;
-    }
-    // JavaScript waits now, and then the call is made again. Whoever gives the lock back looks at the second mark.
-    let area = worker.area();
-    area.has_waited().put(true);
-    area.has_wakes().put(true);
-    false
+    (0..SPINS).any(|_| lock.load() == 0 && lock.exchange(0, mine))
 }
-/// Somebody who had to wait for the lock has had it. A Worker that takes it again and again steps aside until then.
+/// After retiring a Worker under the lock, the page can release a lock it won just before
+/// checking retirement. It cannot have started a change. A waiter may have taken over since.
 #[inline(always)]
-fn count_turn() {
-    head().turns().wake_by(store::ONE_TURN);
+pub fn release_retired(worker: WorkerId) {
+    let owner = Owner::from(worker);
+    let retired = life(owner);
+    if retired & store::IS_RETIRED != 0 {
+        release_for(owner_word(owner, retired));
+    }
 }
 /// This Worker was told to stop. Somebody may have taken the lock from it already, and then it is theirs.
 #[cold]

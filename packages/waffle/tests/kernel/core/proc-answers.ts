@@ -1,31 +1,30 @@
 /** The Linux fields for the rows made by proc-scene. Check even the bytes outside a short read. */
 import { KERNEL_RELEASE, Signal } from "../../../kernel/abi/wire.ts"
-import { ChildNews, LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { C, NAME_BYTES } from "../../../kernel/core-ts/late/commands.ts"
-import { Entry } from "../../../kernel/core-ts/late/proc.ts"
 import {
+  ChildNews,
+  LAST_PID,
   asleepAt,
   COMMAND_BASE,
   COMMAND_WORDS,
   G,
-  type Kernel,
   MAX_WORKERS,
   P,
-  processors,
   ProcState,
   T,
-  TERMINAL_BASE,
   W,
   WORD_BYTES,
   WORKER_BASE,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { C, NAME_BYTES, Entry } from "../../../kernel/tables/commands.ts"
+import { type Kernel, TERMINAL_BASE } from "../core.ts"
+import { processors } from "../../../kernel/abi/processors.ts"
 import { asText } from "./proc-scene.ts"
 
 const MS_PER_SECOND = 1000
 const UNITS_PER_TICK = 1000
 const TICKS_PER_SECOND = 100
-// Both cores convert to seconds first. This loses a tick at some boundaries, e.g. 2030 ms.
-const ticksOf = (ms: number): number => Math.floor((ms / MS_PER_SECOND) * TICKS_PER_SECOND)
+// Converting to seconds first loses a tick at boundaries such as 2030 ms.
+const ticksOf = (ms: number): number => Math.floor((ms * TICKS_PER_SECOND) / MS_PER_SECOND)
 const WASM_PAGE = 65536
 const FIRST_PTY = 0x8800
 const NO_GROUP = -1

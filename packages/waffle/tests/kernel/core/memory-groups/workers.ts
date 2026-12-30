@@ -12,12 +12,7 @@ import {
   FIRST_UMASK,
   MemoryState,
   PAGE_OWNER,
-} from "../../../../kernel/core-ts/combined/kernel/layout.ts"
-import {
   G,
-  Head,
-  type KernelLayout,
-  kernelLayout,
   M,
   MAX_MEMORIES,
   MEMORY_BASE,
@@ -27,7 +22,9 @@ import {
   W,
   WORKER_BASE,
   WorkerState,
-} from "../../core.ts"
+} from "../../../../kernel/tables/layout.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
+import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { transparent } from "../sim.ts"
 import { AREAS } from "../builds.ts"
 import { watch } from "../version.ts"

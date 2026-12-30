@@ -1,5 +1,5 @@
 /** The page's side of a system that has started. */
-import { ROOT_INO } from "../../core.ts"
+import { ROOT_INO } from "../../tables/files.ts"
 import type { Life, Machine, Started } from "../api/page.ts"
 import { PageWatches } from "../page-watch.ts"
 import { unlessAborted } from "../../late/aborts.ts"
@@ -7,7 +7,6 @@ import { Saving } from "./files/saving.ts"
 import { Steps } from "./files/steps.ts"
 import { layOut } from "./mounts/layout.ts"
 import { Mounts } from "./mounts/mounts.ts"
-import { StartSteps } from "./mounts/start-steps.ts"
 import { Notices } from "./notices.ts"
 import { PageProcess } from "./process.ts"
 
@@ -21,7 +20,7 @@ export async function furnished(
 ): Promise<Started> {
   const { core, kernel, files, image, watches, folders } = machine
   const { plan, signal } = life
-  const starting = new StartSteps(files, signal)
+  const starting = new Steps(files, signal)
   const mounts = new Mounts(starting, folders)
   // Nobody has to hear of what the end of the runtime cuts short.
   const onMissing = (error: unknown): void => {

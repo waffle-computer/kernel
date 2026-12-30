@@ -5,17 +5,11 @@ import { allowedImport } from "../abi/wanted.ts"
 import { BLOCK, type ExecRequest } from "../abi/calls.ts"
 import { HEAD_BYTES, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
-import {
-  type CombinedCalls,
-  F,
-  NONE,
-  P,
-  type ProgramFacts,
-  ProgramFiles,
-  type Rounds,
-  type Task,
-  Unfinished,
-} from "../core.ts"
+import { type CombinedCalls, ProgramFiles } from "../core.ts"
+import { F, NONE, P } from "../tables/layout.ts"
+import type { ProgramFacts } from "./task/program-facts.ts"
+import type { Rounds, Task } from "./task/task.ts"
+import { Unfinished } from "./task/unfinished.ts"
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { MemoryBudget } from "./instances/memory-budget.ts"
 import type { KnownPrograms } from "./known-programs.ts"
@@ -23,6 +17,7 @@ import type { Program } from "./program.ts"
 import {
   type Contents,
   isWasm,
+  type OpenPrograms,
   ProgramFile,
   type ProgramsElsewhere,
   StoredContents,
@@ -163,11 +158,31 @@ export class Starting {
   }
 }
 
+const NO_BYTES = new Uint8Array(0)
+type ProgramStore = OpenPrograms & Pick<ProgramFiles, "find" | "open" | "bring">
+
+/** A Worker chooses once. A missing answer halfway through a start cannot reopen a file by name. */
+export function programsFor(calls: CombinedCalls): ProgramStore {
+  const { core } = calls.kernel
+  if (!core) return new ProgramFiles(calls)
+  return {
+    find: (p, path, by) => core.findProgram(p.slot, path, by),
+    open: (p, path, by) => core.openProgram(p.slot, path, by),
+    now: (slot, handle) => core.openedProgram(slot, handle),
+    read: (slot, handle, into, at, by) => core.readProgram(slot, handle, into, at, by),
+    bring: (handle, by) => core.readProgram(by.waiter, handle, NO_BYTES, 0, by),
+    keep: (slot, handle) => core.keepProgram(slot, handle),
+    close(slot, handle, by) {
+      if (core.stillOpenBy(handle, by)) core.forgetProgram(slot, handle)
+    },
+  }
+}
+
 /**
  * Follows the names. Those in the store are followed here. For one that leaves it somebody else is asked, when there is such a one.
  */
 export class ProgramFinder {
-  private readonly files: ProgramFiles
+  private readonly files: ProgramStore
 
   /** `needsFile` tells whether another Worker will read a program from its file, although it is known here. */
   constructor(
@@ -177,7 +192,7 @@ export class ProgramFinder {
     private readonly elsewhere: ProgramsElsewhere | undefined,
     private readonly needsFile: (p: Task, program: Program) => boolean,
   ) {
-    this.files = new ProgramFiles(calls)
+    this.files = programsFor(calls)
   }
 
   /** 0 when it is certain which program is at the first name that can start. `BLOCK` until then, or why there is none. */
@@ -268,7 +283,7 @@ export class ProgramFinder {
     return start.opens(this.stored(p, now, start.by))
   }
   private stored({ slot }: Task, facts: ProgramFacts, by: Unfinished): ProgramFile {
-    const contents = new StoredContents(this.files, slot, facts, by, this.calls.kernel.core)
+    const contents = new StoredContents(this.files, slot, facts, by)
     return new ProgramFile(contents, this.adapterOf(facts), this.budget)
   }
   /** The page gives adapters only to files of the store. */

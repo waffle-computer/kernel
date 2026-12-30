@@ -96,7 +96,6 @@ pub fn bind_to_path(
     start: i32,
     bytes: u32,
 ) -> Result<(), Refusal> {
-    const EVERYTHING: u32 = 0o777;
     let ms = host::now(outside);
     edit(outside, me.worker, |edit| {
         let socket = local_at(me, fd)?;
@@ -109,7 +108,9 @@ pub fn bind_to_path(
             question.start,
             question.bytes,
             FileType::Socket,
-            EVERYTHING & !me.process.umask().get(),
+            socket.row().mode().get().bits()
+                & store::PERMISSIONS as u32
+                & !me.process.umask().get(),
             socket.word() as u32,
             ms,
         );

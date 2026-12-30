@@ -1,26 +1,25 @@
 /** What the page asks for: its own process, the programs that it starts, the first process of a system, and the end of it all. */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
+import { appCount, endApp } from "../apps/trees.ts"
 import { tryCreateHost, startFor } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import {
-  appCount,
-  endApp,
   FD_PREOPEN,
   G,
-  hasBegun,
   Job,
-  MaskChange,
   MAX_TERMINALS,
   NONE,
   P,
   PROC_BASE,
   Signal as KernelSignal,
-  Task,
   W,
   WORKER_BASE,
   WorkerState,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { hasBegun } from "../core.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
 import { makeTerminal } from "../core/page-terminals.ts"
 import { newWorker, OTHER, WORKER } from "../world.ts"
 import { as, type Cases, joined, childOf, mask, open, pipe } from "./case.ts"
@@ -38,7 +37,7 @@ const severalPipes = (p: Program, count = 3): Answer => {
   if (typeof made === "number") return made
   return made.flat().reduce((all, fd) => all * 100 + fd, 0)
 }
-const isPage = (p: Program): void => p.kernel.setProc(p.task.slot, P.IsPage, 1)
+const isPage = (p: Program): void => p.setProcessWord(p.task.slot, P.IsPage, 1)
 /** A Worker that nobody plays has had nothing to do since the use with this number. */
 const [RESTING, SINCE] = [20, 5] as const
 function rests({ world: { words } }: Program): void {
@@ -68,7 +67,7 @@ const HOSTS: Cases = {
   "end a Worker that holds a process": {
     prepare: (p) => {
       rests(p)
-      p.kernel.setProc(childOf(p).slot, P.Worker, RESTING)
+      p.setProcessWord(childOf(p).slot, P.Worker, RESTING)
     },
     call: endResting,
   },
@@ -112,13 +111,13 @@ const GROUPS: Cases = {
   },
 }
 
-const first = (p: Program): number => p.kernel.beFirst(p.task.slot)
+const first = (p: Program): number => p.world.programs.tryBeFirst(p.task.slot)
 const off = (p: Program): number => p.kernel.reboot(RebootCommand.POWER_OFF)
 const stop = ({ kernel }: Program): void => kernel.forceStop()
 const endAll = ({ kernel }: Program): void => kernel.endEverybody()
 /** The first process and some children, one of which holds all back. */
 function system(p: Program): void {
-  first(p)
+  p.world.programs.beFirst(p.task.slot)
   childOf(p)
   as(p, childOf(p), () => mask(p, MaskChange.Block, Signal.TERM, Signal.INT))
   p.kernel.end(childOf(p).slot, STATUS)
@@ -126,7 +125,7 @@ function system(p: Program): void {
 const SYSTEMS: Cases = {
   "be the first process": { call: first },
   "be the first process when there is one": {
-    prepare: (p) => p.kernel.beFirst(childOf(p).slot),
+    prepare: (p) => p.world.programs.beFirst(childOf(p).slot),
     call: first,
   },
   "restart a system": {
@@ -210,7 +209,7 @@ const startsFirst = (p: Program): number => startFirstWith(p)
 function app(p: Program): number {
   page(p)
   const pid = start(p)
-  p.as(new Task(p.kernel.find(pid), pid))
+  p.as(makeTask(p.kernel.find(pid), pid))
   for (let i = 0; i < 2; i++) childOf(p)
   p.as(0)
   return pid
@@ -224,9 +223,9 @@ const APPS: Cases = {
     isInPieces: true,
     prepare: (p) => {
       page(p)
-      const { kernel } = newWorker(p.kernel.memory, p.world.at, OTHER, p.world.tasks)
-      kernel.begin()
-      kernel.addModule(0, Job.Begin)
+      const { jobs } = newWorker(p.kernel.memory, p.world.at, OTHER, p.world.tasks)
+      jobs.begin()
+      jobs.addModule(0, Job.Begin)
     },
     call: (p) => start(p),
   },
@@ -256,7 +255,7 @@ const APPS: Cases = {
     isInPieces: true,
     prepare: (p) => {
       page(p)
-      p.kernel.setProc(p.task.slot, P.Gateway, 5)
+      p.setProcessWord(p.task.slot, P.Gateway, 5)
     },
     call: (p) => start(p, { gateway: 77 }),
   },

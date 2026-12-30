@@ -1,6 +1,6 @@
 /** The Worker that answers all lanes is ended while programs wait for it: they end, and nothing of theirs stays. */
 import type { ConsoleMessage } from "playwright"
-import { LANES } from "../../../kernel/core.ts"
+import { LANES } from "../../../kernel/tables/layout.ts"
 import { OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { adapterPathOf } from "../adapters/folder.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
@@ -71,6 +71,10 @@ export async function endWorkers(
     ]
   }).concat(
     {
+      name: "ends: a program that it has just compiled and started runs all the same",
+      work: () => startedRuns(page, path, usual),
+    },
+    {
       name: "ends: a script that has not begun counts as a failure, unless something ended it",
       work: () => neverBegins(page),
     },
@@ -108,6 +112,24 @@ async function waitersEnd(
     await Bun.sleep(LOOK_MS)
   }
   if (!text.startsWith("all over\nstatus 0")) return `the shell printed ${JSON.stringify(text)}`
+  await page.call("start", LANES)
+  return wrongAfter(page, script)
+}
+/** Nobody else has compiled `echo` on this page. */
+async function startedRuns(
+  page: KernelPage,
+  path: string,
+  script: Script,
+): Promise<string | undefined> {
+  const starts = `${path}/starts`
+  // From here on `starts` itself is compiled, and has its Worker.
+  await page.sh(`${starts} nothing`)
+  if (!(await page.call<boolean>("beginAndLose", `${starts} echo hello`, "echo")))
+    return "it did not come into the queue"
+  const isOver = await isSoon(async () => (await page.call<string>("printed")).includes("status"))
+  const text = await page.call<string>("printed")
+  if (!isOver) return `whoever reads what it prints still waits, and has ${JSON.stringify(text)}`
+  if (text !== `hello\nstatus ${KILLED} `) return `the shell printed ${JSON.stringify(text)}`
   await page.call("start", LANES)
   return wrongAfter(page, script)
 }

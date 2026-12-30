@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import { Errno, FileState, PAGE } from "../../kernel/core.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { FileState, PAGE } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { Outdated } from "../../../store/disk/damage.ts"
 import { APART } from "../../../store/disk/flushes.ts"

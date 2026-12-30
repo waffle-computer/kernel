@@ -1,16 +1,33 @@
 /** The browser ends a volume's file while a start reads it, as WebKit does when a page comes back from the background. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { mountVolume } from "../../../../kernel/page/disk-mount.ts"
 import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
+import { VolumeFile } from "../../../../store/disk/disk-file.ts"
 import { EndingFile } from "../../../store/ending-file.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
-import { kernelLayout, StoreErrno } from "../../core.ts"
+import { kernelLayout } from "../../../../kernel/tables/memory.ts"
+import { Errno as StoreErrno } from "../../../../kernel/tables/files.ts"
 import { diskSide } from "../../disk-side.ts"
 import { chooseForFile } from "../../scene.ts"
 import { memoryFor } from "../api/memory.ts"
-import { contentsOf, imageOf, put, read, startOn, usedVolume } from "./used-volume.ts"
+import { contentsOf, imageOf, put, read, Site, startOn, usedVolume } from "./used-volume.ts"
 
 await chooseForFile(afterAll)
+
+test("a storage restart just after the file opens still lets the start read the saved volume", async () => {
+  const image = imageOf(["/usr/bin/sh"])
+  const path = "/work/kept"
+  const site = new Site(await usedVolume(image, (programs) => put(programs, path)))
+  const handle = site.handle.bind(site)
+  spyOn(site, "handle").mockImplementationOnce((name) => {
+    const opened = handle(name)
+    site.run++
+    return opened
+  })
+  const file = await VolumeFile.open("one", await VolumeFile.root(site), site)
+  expect(read(await startOn(file, image), path)).toEqual(contentsOf(path))
+  expect(site.calls).toEqual(["keys", "create", "look"])
+})
 
 const MINE = Array.from({ length: 5 }, (_, i) => `/home/user/mine${i}`)
 /** So many that each list of names that begins with the same number is looked through. */

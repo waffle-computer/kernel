@@ -1,4 +1,4 @@
-import { PAGE } from "../../../kernel/core.ts"
+import { PAGE } from "../../../../kernel/tables/store.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
 import { firstRoot, leadsToSame, readRoots, Root } from "../../../../store/disk/root.ts"
 import { NotWritten, SEGMENT, SEGMENT_BLOCKS } from "../../../../store/disk/space.ts"

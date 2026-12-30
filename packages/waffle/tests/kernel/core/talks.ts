@@ -2,6 +2,8 @@
  * How sockets wait, and what ends that: another side, a time limit, a handler, or an answer from another computer.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/talks.ts [CASE...]`.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { DNS_PORT } from "../../../browser/net/net-constants.ts"
 import {
@@ -13,15 +15,10 @@ import {
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, ENOTSUP, ENXIO, FT_SOCKET, FT_SYMLINK, Open } from "../../../kernel/abi/wire.ts"
-import { FileSystem } from "../../../kernel/core-ts/combined/devices.ts"
-import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import {
-  Domain,
-  NetErrno,
-  Shut,
-  SocketType,
-} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Errno, F, P, Signal, Task } from "../core.ts"
+import { FileSystem } from "../../../kernel/abi/file-calls.ts"
+import { Socket } from "../../../kernel/tables/rows.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Errno, F, P, Signal } from "../../../kernel/tables/layout.ts"
 import { answering, AT_CWD, newWorker, OTHER, USERS } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -84,10 +81,13 @@ function beforeStep({ world }: Hand, step: number, act: () => void): void {
 function fullListener(talker: Talker, address = inet(PORT)): number {
   const listener = talker.listener(address)
   const quick = SocketType.STREAM | TypeFlag.NONBLOCK
-  const connects = (): number | undefined =>
-    talker.connect(talker.socket(address[0], quick), address)
-  while (connects() === 0);
-  return listener
+  // The first call without room can have a pending TCP connection. Withdraw that probe.
+  for (;;) {
+    const fd = talker.socket(address[0], quick)
+    if (talker.connect(fd, address) === 0) continue
+    talker.f.equal("close the probe", talker.program.close(fd), 0)
+    return listener
+  }
 }
 
 const cases: Readonly<Record<string, Case>> = {
@@ -120,10 +120,10 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const { pid, slot } = child.program.by!
     const IMAGE = 7
-    kernel.setProc(slot, P.Executed, IMAGE)
+    setProcessWord(kernel, slot, P.Executed, IMAGE)
     // One of its threads connects. Which program it is stands in the row of the process.
     const other = thread(child.h, child.program.by!, true)
-    const client = new Talker(f, child.h, new Task(other, pid, slot, kernel.proc(other, P.Thread)))
+    const client = new Talker(f, child.h, makeTask(other, pid, slot, kernel.proc(other, P.Thread)))
     const fd = client.socket(Domain.UNIX)
     f.equal("connect", client.connect(fd, unix("\0there")), 0)
     f.equal("accept", server.accept(listener), 0)
@@ -166,8 +166,8 @@ const cases: Readonly<Record<string, Case>> = {
       [client, client.program.by!, 1001, 200],
     ] as const
     for (const [, { home }, uid, gid] of users) {
-      kernel.setProc(home, P.Uid, uid)
-      kernel.setProc(home, P.Gid, gid)
+      setProcessWord(kernel, home, P.Uid, uid)
+      setProcessWord(kernel, home, P.Gid, gid)
     }
     const accepts = (): number => {
       f.equal("connect", client.connect(client.socket(), inet(PORT)), 0)
@@ -234,7 +234,7 @@ const cases: Readonly<Record<string, Case>> = {
     const talker = new Talker(f, h)
     const { kernel, root } = h.world
     root.mount("/open/d")
-    kernel.setProc(h.task.slot, P.Umask, 0o027)
+    setProcessWord(kernel, h.task.slot, P.Umask, 0o027)
     for (const path of ["/open/name", "/open/d/name"]) {
       const listener = talker.listener(unix(`${path}\0and more`))
       const file = h.look(path)
@@ -294,7 +294,7 @@ const cases: Readonly<Record<string, Case>> = {
     f,
   ) {
     const h = new Hand(false)
-    mountOutside(h.world.files)
+    mountOutside(h.world)
     const talker = new Talker(f, h)
     const name = putAddress(talker.program.place.memory!, unix(`${FOLDER}/name`))
     for (const call of ["bind", "connect"] as const)
@@ -916,8 +916,8 @@ const cases: Readonly<Record<string, Case>> = {
     says("to who has made it", OWNER)
     const { uid, gid } = USERS[STRANGER]!
     const { kernel } = h.world
-    kernel.setProc(h.task.slot, P.Uid, uid)
-    kernel.setProc(h.task.slot, P.Gid, gid)
+    setProcessWord(kernel, h.task.slot, P.Uid, uid)
+    setProcessWord(kernel, h.task.slot, P.Gid, gid)
     says("when they have become somebody else", OWNER)
     f.isWhole(h)
     isFileCallInRust(f, h, "fd_filestat_ext")
@@ -925,11 +925,11 @@ const cases: Readonly<Record<string, Case>> = {
   "the page has a socket at the port of the name server"(f) {
     const h = new Hand(false)
     const talker = new Talker(f, h)
-    h.world.kernel.setProc(h.task.slot, P.IsPage, 1)
+    setProcessWord(h.world.kernel, h.task.slot, P.IsPage, 1)
     const own = talker.socket(Domain.INET4, SocketType.STREAM)
     const address = putAddress(talker.program.place.memory!, inet(DNS_PORT))
     f.equal("bind of the page itself", talker.net("bind", own, ...address), 0)
-    h.world.kernel.setProc(h.task.slot, P.IsPage, 0)
+    setProcessWord(h.world.kernel, h.task.slot, P.IsPage, 0)
     f.isWhole(h)
     isInRust(f, h, "bind")
   },
@@ -938,7 +938,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const slot = thread.program.by!.slot
     reachesOthersBy(kernel, h.task.slot, page.socket())
-    kernel.setProc(slot, P.Gateway, 0)
+    setProcessWord(kernel, slot, P.Gateway, 0)
     const fd = thread.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
     f.equal("connect", thread.connect(fd, FAR), NetErrno.INPROGRESS)
     f.isWhole(h)
@@ -952,12 +952,12 @@ const cases: Readonly<Record<string, Case>> = {
     const client = anotherProcess(server)
     const { pid, slot } = client.program.by!
     const [OWN, OTHERS] = [2, 3] as const
-    kernel.setProc(h.task.slot, P.Executed, OWN)
-    kernel.setProc(slot, P.Executed, OTHERS)
+    setProcessWord(kernel, h.task.slot, P.Executed, OWN)
+    setProcessWord(kernel, slot, P.Executed, OTHERS)
     const fd = client.socket()
     f.equal("connect", client.connect(fd, inet(PORT)), 0)
     // It counts what the other side ran then, and not what it runs later.
-    kernel.setProc(slot, P.Executed, OTHERS + 1)
+    setProcessWord(kernel, slot, P.Executed, OTHERS + 1)
     f.equal("accept4", server.accept(listener), 0)
     const peerOf = (own: number): string =>
       [Socket.PeerPid, Socket.PeerImage]

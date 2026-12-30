@@ -4,46 +4,19 @@
  * The same is asked of a Worker that goes on after a call which was cut off, and there nobody else has to do anything. Its next
  * call finds nothing that the one before has noted in it.
  */
-import { Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
-import { DiskState, Head } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
-import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
-import {
-  DupFlag,
-  FOLLOW,
-  STAT_BYTES,
-} from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
-import { DISK_OWNER, P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { orphansOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
+import { Open, Signal } from "../../../packages/waffle/kernel/abi/wire.ts"
+import { DiskState, Head } from "../../../packages/waffle/kernel/tables/store.ts"
+import { Disposition } from "../../../packages/waffle/kernel/tables/process.ts"
+import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/abi/file-calls.ts"
+import { DISK_OWNER, P, W } from "../../../packages/waffle/kernel/tables/layout.ts"
 import { loseDisk } from "../../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
-import { Network } from "../../../packages/waffle/kernel/core-ts/terminals/kernel/rows.ts"
+import { Network } from "../../../packages/waffle/kernel/tables/rows.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
-import {
-  copyInto,
-  copyOf,
-  differences,
-  restore,
-  type Tables,
-  tablesOf,
-} from "../../../packages/waffle/tests/kernel/compared-tables.ts"
-import {
-  closeAlone,
-  closeOrphans,
-  openAlone,
-  orphansOf,
-  putDown,
-} from "../../../packages/waffle/tests/kernel/in-typescript.ts"
-import {
-  allWritten,
-  answering,
-  AT_CWD,
-  broken,
-  clock,
-  LONG,
-  newWorker,
-  OTHER,
-  WORKER,
-  type World,
-} from "./world.ts"
+import { copyInto, copyOf, differences, restore, type Tables, tablesOf } from "../../../packages/waffle/tests/kernel/compared-tables.ts"
+import { closeAlone, closeOrphans, openAlone, putDown } from "../../../packages/waffle/tests/kernel/in-typescript.ts"
+import { allWritten, answering, AT_CWD, broken, clock, LONG, newWorker, OTHER, WORKER, type World } from "./world.ts"
 
 class Stopped extends Error {}
 /** What becomes of the Worker whose call is cut off. */
@@ -57,7 +30,8 @@ const NOW = THEN + 1_000_000_001
 
 export interface Stop {
   prepare?(h: Hand): void
-  call(h: Hand): unknown
+  /** Only the uninterrupted control can make extra calls to check the result. */
+  call(h: Hand, inSweep?: boolean): unknown
   /** Finish the interrupted call and check its rows once the lock is free. */
   afterStop?(judge: World, before: Tables): readonly string[]
   /** It is several changes, each whole in itself. Then the tables only have to be right. */
@@ -380,7 +354,7 @@ export function tryAll(
     left = steps
     isLeft = false
     try {
-      call(hand.with(doomed))
+      call(hand.with(doomed), steps !== Infinity)
       return false
     } catch (error) {
       if (!(error instanceof Stopped) || !isLeft) throw error
@@ -395,7 +369,7 @@ export function tryAll(
     doomed.kernel.close(tasks[GROUP]!.slot, next)
     // The core in Rust makes that change by itself. What TypeScript has noted shows only when it closes something too.
     closeAlone(doomed, handle)
-    const wrong = broken(judge, orphansOf(judge, OTHER))
+    const wrong = broken(judge, orphansOf(judge.files, OTHER))
     // It follows no paths. What its calls are given is where others remember where one led.
     if (worker === DISK_OWNER) return wrong
     return view(doomed) === view(judge)
@@ -415,7 +389,7 @@ export function tryAll(
     else finish?.(judge)
     closeOrphans(judge, worker)
     for (const text of afterStop?.(judge, before) ?? []) say(text)
-    const theirs = orphansOf(judge, OTHER)
+    const theirs = orphansOf(judge.files, OTHER)
     if (!halfway) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
     const wakesInVain = goesOn && wakes

@@ -1,23 +1,18 @@
 /** All files in memory have a budget together, whatever volume they are in. Only the system's own files have a room beside it. */
+import { type Mounts, requiredVolumes } from "../kernel/core/volume-calls.ts"
 import { afterAll, expect, test } from "bun:test"
-import type { RustCore } from "../../kernel/core/core.ts"
 import { Making } from "../../kernel/core/making.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { check } from "../kernel/audit/store.ts"
-import {
-  DISK_OWNER,
-  FIRST_VOLUME,
-  kernelLayout,
-  MountField,
-  mountRow,
-  OpenFlag,
-  PAGE,
-  StoreErrno,
-  Volumes,
-} from "../kernel/core.ts"
+import { DISK_OWNER } from "../../kernel/tables/layout.ts"
+import { FIRST_VOLUME, MountField, MountState, PAGE } from "../../kernel/tables/store.ts"
+import { kernelLayout } from "../../kernel/tables/memory.ts"
+import { mountRow, volumeIn } from "../../kernel/tables/mounts.ts"
+import { newStat, OpenFlag, Errno as StoreErrno } from "../../kernel/tables/files.ts"
 import { diskSide } from "../kernel/disk-side.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { newWorker, tablesFor, WORKER } from "../kernel/world.ts"
+import { expectDiskCore, expectPages } from "./disk/checked.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { Programs } from "./programs.ts"
 
@@ -35,7 +30,7 @@ interface Wanted {
 }
 interface Budget {
   readonly store: Programs
-  readonly volumes: Volumes
+  readonly volumes: Mounts
   mount(path: string, wanted: Wanted): void
   /** So many pages count for all files in memory together. */
   taken(): number
@@ -47,6 +42,7 @@ function inBudget(memoryPages: number, wanted: Readonly<Record<string, Wanted>>)
   const { make } = diskSide(memory, at)
   const file = new MemoryFile()
   const disk = openVolume(memory, at, DISK_OWNER + 1, file, memoryPages, undefined, make)
+  expectDiskCore(disk)
   const world = newWorker(memory, at, WORKER, [])
   const store = new Programs(world, disk)
   const mount = (path: string, how: Wanted): void =>
@@ -57,24 +53,44 @@ function inBudget(memoryPages: number, wanted: Readonly<Record<string, Wanted>>)
   }
   return {
     store,
-    volumes: new Volumes(world.files, world.kernel.core as RustCore | undefined),
+    volumes: requiredVolumes(world),
     mount,
     taken: () => store.w[mountRow(FIRST_VOLUME) + MountField.PAGES]!,
   }
 }
+/** The volume reached by a program through this directory. */
+function mountedAt(store: Programs, path: string): number {
+  const stat = newStat()
+  expect(store.stat(path, true, stat)).toBe(0)
+  const volume = volumeIn(store.w, store.at, stat.row)
+  expect(volume).toBeGreaterThan(FIRST_VOLUME)
+  expect(store.w[mountRow(volume) + MountField.ROOT]).toBe(stat.row)
+  return volume
+}
 /** Writes pages into a new file until there is no room, or it has `most`. Answers how many it got. */
 function fill(store: Programs, path: string, most: number): number {
   const handle = store.open(path, NEW, 0o644)
+  expect(handle).toBeGreaterThan(0)
+  const values: number[] = []
   let pages = 0
-  while (pages < most && store.write(handle, new Uint8Array(PAGE), pages * PAGE) === PAGE) pages++
+  for (; pages < most; pages++) {
+    const value = 1 + (pages % 255)
+    const written = store.write(handle, new Uint8Array(PAGE).fill(value), pages * PAGE)
+    if (written === FULL) break
+    expect(written).toBe(PAGE)
+    values.push(value)
+  }
   expect(store.close(handle)).toBe(0)
+  expectPages(store, path, values)
   return pages
 }
 /** Files of one page, until there is no room. Answers how many. */
 function fillPages(store: Programs, path: string): number {
   for (let count = 0; ; count++) {
     const handle = store.open(`${path}/${count}`, NEW, 0o644)
-    const written = store.write(handle, new Uint8Array(PAGE), 0)
+    expect(handle).toBeGreaterThan(0)
+    const written = store.write(handle, new Uint8Array(PAGE).fill(1), 0)
+    expect(store.size(handle)).toBe(written === PAGE ? PAGE : 0)
     expect(store.close(handle)).toBe(0)
     if (written === PAGE) continue
     expect(written).toBe(FULL)
@@ -94,6 +110,7 @@ test.each([12, CACHE / 2 + 12, CACHE * 2])(
     expect(taken()).toBe(memoryPages)
     expect([fill(store, "/m/b", 1), fill(store, "/n/b", 1)]).toEqual([0, 0])
     expect(fill(store, "/saved", 20)).toBe(20)
+    expect(taken()).toBe(memoryPages)
     expect(store.unlink("/m/a")).toBe(0)
     expect(fill(store, "/n/b", 9)).toBe(5)
     expect(check(store)).toEqual([])
@@ -122,8 +139,11 @@ test.each([0, 1, 12])(
     expect(store.room("/own")).toMatchObject({ free: 1 })
     expect(taken()).toBe(memoryPages)
     // Whatever is mounted next in its row is an ordinary one.
+    const own = mountedAt(store, "/own")
     expect(volumes.unmount("/own")).toBe(0)
+    expect(store.w[mountRow(own) + MountField.STATE]).toBe(MountState.FREE)
     mount("/own", { pages: OWN })
+    expect(mountedAt(store, "/own")).toBe(own)
     expect(fillPages(store, "/own")).toBe(0)
     expect(check(store)).toEqual([])
   },
@@ -134,7 +154,8 @@ test.each([12, CACHE / 2 + 12])(
   (memoryPages) => {
     const { store, volumes } = inBudget(memoryPages, {})
     expect(store.mkdir("/m", 0o755)).toBe(0)
-    expect(volumes.mount("/m")).toBeGreaterThan(FIRST_VOLUME)
+    const volume = volumes.mount("/m")
+    expect(mountedAt(store, "/m")).toBe(volume)
     expect(store.room("/m")).toMatchObject({ blocks: memoryPages, free: memoryPages })
   },
 )

@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { pageOn } from "../apps/page.ts"
 import { bootWith } from "../check.ts"
 import { Core, coreNamed } from "../core/builds.ts"
@@ -46,18 +48,24 @@ async function overlap(afterRelease: boolean): Promise<readonly number[]> {
     return close(...given)
   }
   // The hint opens in a microtask between exec and the failed command's cleanup.
-  const { workIn } = host.calls
-  const hint = Promise.withResolvers<void>()
-  host.calls.workIn = (...given) => {
-    const result = workIn.call(host.calls, ...given)
-    queueMicrotask(() => hint.resolve(host.compileAhead(GOOD)))
+  const chdir = core.chdir.bind(core)
+  let hint: Promise<void> | undefined
+  core.chdir = (...given) => {
+    const result = chdir(...given)
+    if (result !== 0) return result
+    core.chdir = chdir
+    hint = Promise.resolve().then(() => host.compileAhead(GOOD))
     return result
   }
-  page.start(BAD)
-  await page.ended()
-  await hint.promise
+  const pid = page.start(BAD)
+  expect(pid).toBeGreaterThan(0)
+  const [over, status] = await page.ended()
+  expect([over, startErrnoOf(status)]).toEqual([pid, Errno.NOMEM])
+  if (!hint) throw new Error("the Rust chdir did not schedule the hint")
+  await hint
   expect(interrupted).toBe(true)
   expect(opened).toHaveLength(2)
+  for (const handle of opened) expect(handle).toBeGreaterThanOrEqual(0)
   expect(openFiles(scene)).toBe(before)
   expect(shared).toHaveLength(1)
   return opened

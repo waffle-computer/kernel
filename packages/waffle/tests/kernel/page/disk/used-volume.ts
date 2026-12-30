@@ -22,15 +22,11 @@ import { FakeStorage } from "../../../store/fake-storage.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { put as write } from "../../../store/one-value.ts"
 import { Programs } from "../../../store/programs.ts"
-import {
-  DISK_OWNER,
-  Head,
-  Kernel,
-  kernelLayout,
-  OpenFlag,
-  PAGE_OWNER,
-  SOURCE_WORDS,
-} from "../../core.ts"
+import { DISK_OWNER, PAGE_OWNER } from "../../../../kernel/tables/layout.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
+import { Kernel } from "../../core.ts"
+import { kernelLayout } from "../../../../kernel/tables/memory.ts"
+import { OpenFlag, SOURCE_WORDS } from "../../../../kernel/tables/files.ts"
 import { diskSide } from "../../disk-side.ts"
 import { WORKER } from "../../world.ts"
 import { memoryFor, pageCore, type TestMemory } from "../api/memory.ts"
@@ -257,9 +253,8 @@ export function install({ memory, core }: TestMemory, image: SystemImage): Promi
 }
 /** The disk answers the page whenever that waits. Answers how to end it. */
 function attend(memory: SharedArrayBuffer, disk: SharedDisk): () => void {
-  const kernel = new Kernel(memory, AT, DISK_OWNER)
-  disk.onAnswered = () => kernel.wakeDiskWaiters()
-  const words = kernel.words.subarray(AT.base)
+  diskSide(memory, AT).wakes(disk)
+  const words = new Int32Array(memory, AT.base * Int32Array.BYTES_PER_ELEMENT)
   let isOver = false
   const turn = (): void => {
     if (isOver) return

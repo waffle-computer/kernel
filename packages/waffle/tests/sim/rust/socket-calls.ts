@@ -1,6 +1,6 @@
 /** What programs ask the kernel's core in Rust about sockets. The part beside a program passes the same numbers on. */
 import { INET4_BYTES, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import { Domain, SocketType } from "../../kernel/core.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { LISTENER_FILE } from "../parts/socket/sockets.ts"
 import { fileOf, wordsOf } from "../parts/tables.ts"
 import type { WasmAlone } from "../threads.ts"

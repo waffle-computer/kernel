@@ -1,6 +1,8 @@
 /** Calls that ask about descriptors and change them, and `umask`. */
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { Durable, DupFlag, FD_PREOPEN, Head, P, PROC_BASE } from "../core.ts"
+import { Durable, Head } from "../../../kernel/tables/store.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
+import { FD_PREOPEN, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { forgetName } from "../world.ts"
 import {
   allSaved,
@@ -167,7 +169,7 @@ const ENDS: Cases = {
       for (const fd of [1, 2]) p.kernel.useFile(p.task.slot, fd)
       for (const fd of [1, 2]) close(p, fd)
     },
-    call: (p) => p.kernel.releaseFiles(p.task.slot),
+    call: (p) => p.world.programs.releaseFiles(p.task.slot),
   },
   "close the end of a pipe that somebody waits for": {
     isInPieces: true,
@@ -215,7 +217,7 @@ const ENDS: Cases = {
   "begin a program that a pipe is closed for": {
     isInPieces: true,
     prepare: (p) => [awaited(p), cloexec(p, 1, CLOSES)],
-    call: (p) => p.kernel.prepareExec(p.task.slot),
+    call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
   "close a file while somebody has a lock": {
     isInPieces: true,
@@ -254,7 +256,7 @@ const COPIES: Cases = {
   "copy one when no number is free": {
     prepare: (p) => {
       open(p, "/etc")
-      p.kernel.setProc(p.task.slot, P.FileLimit, 1)
+      p.setProcessWord(p.task.slot, P.FileLimit, 1)
     },
     call: (p) => copy(p, 0, 0),
   },

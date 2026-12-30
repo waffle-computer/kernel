@@ -12,6 +12,16 @@ use ground::tables::global;
 use ground::tables::processes::Process;
 use ground::word::{OrZero, Word};
 
+/// The page publishes changes to its budget even while a Worker has the lock.
+/// Zero means no limit. The signed table reader subtracts one from the stored word.
+#[unsafe(no_mangle)]
+pub extern "C" fn limit_memories(pages: f64) {
+    let limit = pages.clamp(0.0, f64::from(i32::MAX - 1));
+    global::memory_limit()
+        .without_lock()
+        .store((limit + 1.0) as u32);
+}
+
 /// This Worker has so many pages more, or fewer. Answers how many it has then. Only it writes the word, so it needs no lock. It is there until the Worker has
 /// provably stopped, because its memory is in use until then.
 #[unsafe(no_mangle)]

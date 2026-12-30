@@ -2,7 +2,8 @@
  * Files that a page puts into a folder before it has their contents. A program that opens one waits, and the page brings the
  * contents then or earlier. The kernel knows such a file by its number, so it can be found under any name that it has by then.
  */
-import { FileType, FIRST_VOLUME, Head, StoreErrno, type StoreStat } from "../../../core.ts"
+import { FileType, Errno as StoreErrno, type Stat as StoreStat } from "../../../tables/files.ts"
+import { FIRST_VOLUME, Head } from "../../../tables/store.ts"
 import { isSameSource, sourceOf } from "../../../late/source.ts"
 import type { PendingIdentity } from "../../types/pending.ts"
 import type { Machine } from "../../api/page.ts"
@@ -143,10 +144,7 @@ class Search {
   }
   private async hold(row: number): Promise<Held | undefined> {
     const { files, steps } = this.folder
-    const handle = await steps.step(HERE, () => {
-      const source = files.sourceOf(row)
-      return source ? files.hold(row, source) : NO_HANDLE
-    })
+    const handle = await steps.step(HERE, () => files.holdPending(row))
     if (handle === NO_HANDLE) return undefined
     let isRight = false
     try {

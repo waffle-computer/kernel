@@ -1,17 +1,17 @@
 /** The calls of `inotify` for `stopped.ts`, which ends the Worker at each of their steps. */
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import {
+  Change,
   ALL_CHANGES,
   Bit,
   BLOCK_HEAD_BYTES,
   EVENT_BYTES,
   LONGEST_PATH,
-} from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { BLOCK_BYTES } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+} from "../../../kernel/tables/watches.ts"
+import { BLOCK_BYTES } from "../../../kernel/tables/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { eventsOf, telling } from "./eventful.ts"

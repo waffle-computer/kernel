@@ -3,6 +3,7 @@
  * tell one name at a time, for paths by chance in trees by chance. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/facts.ts [CASE...]`, with `SEED` for other trees.
  */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
@@ -11,29 +12,29 @@ import { type Facts, factsAt, factsOfOpen } from "../../../kernel/core/facts-in-
 import { FactsText } from "../../../kernel/core/facts.ts"
 import { type AskedPath, PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import { ActsAs, Answer, PathHow } from "../../../kernel/core/shared-numbers.ts"
-import { ModeFlag } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import {
+  ModeFlag,
+  DIRECT_PAGES,
+  fileAt,
+  Head,
+  InodeField,
+  PAGE,
+} from "../../../kernel/tables/store.ts"
+import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { devices } from "../../../kernel/core/install/image-in-rust.ts"
 import { Rights } from "../../../kernel/page/own/files/rights.ts"
 import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/walk.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { NearDisk } from "../late/near-disk.ts"
+import { Errno, P, USER } from "../../../kernel/tables/layout.ts"
 import {
-  DIRECT_PAGES,
-  Errno,
-  fileAt,
   FileType,
-  Head,
-  InodeField,
   newStat,
-  P,
-  PAGE,
   ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-  USER,
-} from "../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, LONG, newWorker, OTHER, WORKER, type World, worldOn } from "../world.ts"
 import { Dice } from "./dice.ts"
@@ -372,8 +373,8 @@ const cases: Cases = {
     const [first, second] = [looks.everywhere(FIRST_SIDE), looks.everywhere(SECOND_SIDE)]
     f.equal("no terminal", looks.inRust(first), -Errno.NOENT)
     f.isTrue("the page's terminal", makeForPage(h.world.kernel, slot) >= 0)
-    h.world.kernel.beFirst(slot)
-    h.world.kernel.setProc(slot, P.Uid, USER)
+    h.world.programs.beFirst(slot)
+    setProcessWord(h.world.kernel, slot, P.Uid, USER)
     const [master, side] = program.terminal(PtyFlag.NOCTTY)
     const byName = program.open(SECOND_SIDE, 0, 0, Open.PATH)
     f.equal("only its name is open", byName, 0)

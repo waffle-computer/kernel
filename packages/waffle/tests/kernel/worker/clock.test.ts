@@ -1,4 +1,5 @@
 /** The time that a program has run, which `times` and `getrusage` tell. One thread plays all Workers. */
+import { setProcessWord } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { bytesOf, EXIT, SPAWN, text, times, WAITID, WRITE } from "../foreign/code.ts"
@@ -11,7 +12,8 @@ import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP } from "./module.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 import { Host } from "../../../kernel/worker/host.ts"
-import { Job, P, ProcState, type Task } from "../core.ts"
+import { Job, P, ProcState } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { Image } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
@@ -28,9 +30,9 @@ function scene() {
   const here = makeWorld()
   const { kernel, files, calls, at, tasks, seat } = here
   const there = newWorker(kernel.words.buffer as SharedArrayBuffer, at, OTHER, tasks)
-  for (const each of [kernel, there.kernel]) {
-    each.addModule(MODULE, Job.Exec)
-    each.begin()
+  for (const each of [here, there]) {
+    each.jobs.addModule(MODULE, Job.Exec)
+    each.jobs.begin()
   }
   const program = tasks[0]!
   seat.proc = program
@@ -60,7 +62,7 @@ test("a program that another Worker starts: the time so far is there before that
   }
   expect(host.send(program, { id: MODULE })).toBe(true)
   expect(counted()).toBeGreaterThanOrEqual(RAN_MS * UNITS_PER_MS)
-  expect([there.kernel, here.kernel].map((kernel) => kernel.nextJob())).toContain(program.slot)
+  expect([there, here].map((each) => each.jobs.nextJob())).toContain(program.slot)
   there.kernel.ran(program.slot, 1)
   host.vacate(image)
   expect(counted()).toBe(1)
@@ -95,7 +97,7 @@ test("a time of days is told right, and also while its thread goes on counting",
     tell(hours)
     // Who reads can have the word of one moment and the byte beside it of another.
     for (const other of [Math.max(hours - 2, 0), hours + 2]) {
-      kernel.setProc(slot, P.Cpu, other * UNITS_PER_HOUR)
+      setProcessWord(kernel, slot, P.Cpu, other * UNITS_PER_HOUR)
       tell(other)
     }
   }

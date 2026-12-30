@@ -2,16 +2,15 @@
  * What `eventfd`, `timerfd`, `signalfd` and `sigtimedwait` answer, and what ends their waits.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/events.ts [CASE...]`.
  */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { ChildCode, Clock, FdFlag } from "../../../kernel/abi/wire.ts"
-import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
-import { FD_CLOEXEC, FILE_FLAGS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Flag, TimerClockName, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
-import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { FROM_THREAD } from "../../../kernel/abi/process.ts"
+import { FD_CLOEXEC, FILE_FLAGS, Errno, F, P, Signal } from "../../../kernel/tables/layout.ts"
+import { MaskChange, Ready, Disposition } from "../../../kernel/tables/process.ts"
+import { Flag, TimerClockName, TimerFlag, SIGNAL_RECORD } from "../../../kernel/tables/events.ts"
+import * as rows from "../../../kernel/tables/rows.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
-import { Disposition, Errno, F, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
@@ -309,7 +308,7 @@ const cases: Readonly<Record<string, Case>> = {
     fill("timers", rows.MAX_TIMERS, () => program.timerfd(Clock.MONOTONIC))
     fill("signals", rows.MAX_SIGNAL_FILES, () => program.signalfd(-1, 1n))
     program.by = child
-    kernel.setProc(child.slot, P.FileLimit, 1)
+    setProcessWord(kernel, child.slot, P.FileLimit, 1)
     f.equal("the only descriptor", program.eventfd(0), 0)
     f.equal("no descriptor", program.eventfd(0), -Errno.MFILE)
     f.equal("no descriptor for a timer", program.timerfd(Clock.MONOTONIC), -Errno.MFILE)
@@ -580,7 +579,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(what, program.poll(toRead(fd), inTime(Clock.MONOTONIC, 0)), 0)
       f.equal(`${what}, the answer`, program.heard, want)
     }
-    kernel.setProc(slot, P.Pending, 1 << Signal.INT)
+    setProcessWord(kernel, slot, P.Pending, 1 << Signal.INT)
     looksAt("a poll of the other thread", first, "2 time")
     f.equal("a read of the other thread", first.takeSignals(fd), Errno.AGAIN)
     looksAt("a poll of its thread", second, "1 in")
@@ -703,7 +702,7 @@ const cases: Readonly<Record<string, Case>> = {
     const signals = setOf(Signal.INT)
     for (const each of [slot, h.task.slot])
       kernel.changeMask(each, MaskChange.Block, 1 << Signal.INT)
-    kernel.setProc(slot, P.Pending, 1 << Signal.INT)
+    setProcessWord(kernel, slot, P.Pending, 1 << Signal.INT)
     f.equal("to this thread", program.sigtimedwait(signals), 0)
     f.equal("who sent it", program.sender, `2 ${FROM_THREAD} ${h.task.pid} 0 0 0 0`)
     send(h, Signal.INT)

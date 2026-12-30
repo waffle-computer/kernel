@@ -1,5 +1,5 @@
 /** The programs that a Worker has met: those with a number, which all Workers know, and those that are only in files. */
-import { NONE } from "../core.ts"
+import { NONE } from "../tables/layout.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { Program } from "./program.ts"
 
@@ -26,12 +26,24 @@ export class KnownPrograms {
   in(key: string): Program {
     const known = this.inFiles.get(key)
     if (known) return this.reviewed(known).toRun
+    // Leave the new entry for the caller to start its work, even when all the older ones are busy.
+    this.trim(MOST_IN_FILES - 1)
     const program = new Program(key, NONE)
     this.inFiles.set(key, program)
-    const [oldest] = this.inFiles
-    if (oldest && this.inFiles.size > MOST_IN_FILES && isSettled(oldest[1]))
-      this.inFiles.delete(oldest[0])
     return program
+  }
+  /** Work ended or was cancelled. A file can now be dropped even if nobody asks for another one. */
+  endWork(program: Program): void {
+    program.work = undefined
+    this.trim(MOST_IN_FILES)
+  }
+  private trim(limit: number): void {
+    if (this.inFiles.size <= limit) return
+    for (const [key, program] of this.inFiles) {
+      if (program.work) continue
+      this.inFiles.delete(key)
+      if (this.inFiles.size <= limit) return
+    }
   }
   /** One in a file, when it is compiled or can never be. */
   settledIn(key: string): Program | undefined {
@@ -44,5 +56,3 @@ export class KnownPrograms {
     return program
   }
 }
-/** Nothing is under way for it. */
-const isSettled = ({ work }: Program): boolean => work === undefined

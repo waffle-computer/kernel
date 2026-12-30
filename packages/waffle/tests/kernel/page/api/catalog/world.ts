@@ -1,5 +1,7 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
-import { FileType, Head, SharedLock } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
+import { FileType } from "../../../../../kernel/tables/files.ts"
+import { Head } from "../../../../../kernel/tables/store.ts"
 import { InterruptProfile } from "../../../../../core/interrupt-profile.ts"
 import {
   type PreparedReceipt,
@@ -150,9 +152,10 @@ export function afterNextLook(files: PageFiles, then: () => unknown): void {
 const RIVAL = 7
 const CHANGE_MS = 20
 /** For a moment another Worker is in the middle of a change of names, as one that the system puts aside there. */
-export function changeNames({ w }: PageFiles): void {
-  const rival = new SharedLock(w, RIVAL)
-  if (!rival.tryTake()) throw new Error("the lock is taken")
+export function changeNames(files: PageFiles): void {
+  const { w } = files
+  const rival = new LockKeeper(files, RIVAL)
+  rival.take()
   Atomics.add(w, Head.NAMES, 1)
   setTimeout(() => {
     Atomics.add(w, Head.NAMES, 1)

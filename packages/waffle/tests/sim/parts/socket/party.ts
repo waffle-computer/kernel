@@ -1,5 +1,5 @@
 /** What the rules know of one process, and of the call that it is in. */
-import { Errno } from "../../../kernel/core.ts"
+import { Errno } from "../../../../kernel/tables/layout.ts"
 import { Comes, type End, type Result } from "./model.ts"
 import { N } from "./plan.ts"
 
@@ -37,14 +37,17 @@ export class Call {
     const { answer, isLeftOut, seen, tries } = this
     if (answer !== undefined || !seen || isLeftOut) return answer
     if (seen.comes === Comes.WAITS) return tries ? TURNED_AWAY : undefined
-    if (seen.comes === Comes.MOVES) return undefined
+    if (seen.comes === Comes.MOVES || seen.comes === Comes.JOINS) return undefined
     seen.change()
     return seen.answer
   }
   /** Somebody who sleeps may do so at this moment. */
   mayWait(): boolean {
-    const { comes } = this.look(true)
-    return comes === Comes.WAITS || (comes === Comes.MOVES && this.isShort())
+    const result = this.look(true)
+    if (result.comes === Comes.WAITS) return true
+    if (this.does !== N.WRITES || result.comes === Comes.JOINS) return false
+    // Even the bytes that would draw a reset after shutdown need room before the writer is woken.
+    return (result.comes === Comes.MOVES || result.answer > 0) && this.isShort()
   }
 }
 export class Party {

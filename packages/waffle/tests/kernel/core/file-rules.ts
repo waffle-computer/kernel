@@ -4,22 +4,14 @@
  */
 import { ENOTSUP, ModeBit, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { InodeField, Head } from "../../../kernel/tables/store.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import { ALL_CHANGES, Bit, Change } from "../../../kernel/tables/watches.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import {
-  Change,
-  Errno,
-  F,
-  FILE_BASE,
-  FOLLOW,
-  HandleField,
-  Head,
-  P,
-  PROC_BASE,
-  StoreErrno,
-} from "../core.ts"
+import { Errno, F, FILE_BASE, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { HandleField } from "../core.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { clock, stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -483,6 +475,12 @@ const cases: Cases = {
     f.equal("what isn't open", setTimesOpen(h, NOTHING_OPEN, 0), 0)
     f.isWhole(h)
   },
+  "a directory cannot be renamed within a parent the caller can search but cannot write"(f) {
+    const h = new Hand(false)
+    f.equal("mkdir", mkdir(h.as(ROOT), "/search/self"), 0)
+    f.equal("rename", rename(h.as(OWNER), "/search/self", "/search/l2"), Errno.ACCES)
+    f.isWhole(h)
+  },
   "a directory gets another one above it only from who may write to it"(f) {
     const h = new Hand(false)
     h.as(OWNER)
@@ -639,6 +637,8 @@ const cases: Cases = {
       ["/open/d/./", NEW, EXIST],
       ["/open/d", NEW, EXIST],
       ["/open/new/", NEW, ISDIR],
+      ["/open/new/", Open.CREAT | Open.TRUNC, ISDIR],
+      ["/open/d/", Open.CREAT | Open.TRUNC, ISDIR],
       ["/open/.", Open.CREAT, ISDIR],
       ["/open/way", 0, LOOP],
       ["/open/way", FOLDER, NOTDIR],

@@ -39,7 +39,7 @@ pub fn may_wait(me: Caller, file: FileId, list: &WaitList) -> bool {
     if !file.row().flags().get().is_nonblocking() {
         return true;
     }
-    if !me.thread.wait_list().is(WaitSite::of(list)) {
+    if !me.thread.wait_list().get().waits_on(list) {
         return false;
     }
     is_on(list, me.slot)
@@ -76,9 +76,14 @@ pub fn end_call(locked: Locked, slot: Slot) {
 #[inline(always)]
 pub fn end_wait(locked: Locked, slot: Slot) {
     let list = slot.row().wait_list();
-    if !list.is(WaitSite::NONE) {
-        locked.set(list, WaitSite::NONE);
+    let site = list.get();
+    if site == WaitSite::NONE {
+        return;
     }
+    if let Some(socket) = site.connecting() {
+        locked.add(socket.row().connectors(), -1);
+    }
+    locked.set(list, WaitSite::NONE);
 }
 #[inline(always)]
 fn is_on(list: &WaitList, slot: Slot) -> bool {
@@ -167,10 +172,16 @@ const MOST_OF_WAKES: i32 = 3 * feature::MAX_WATCHES + feature::MAX_EPOLLS * kern
 /// Whatever else such a change writes has this much room, with the lists of who waits without an `epoll`.
 pub const MOST_BESIDE_WAKES: i32 = store::UNDO_PAIRS - MOST_OF_WAKES;
 
-/// Something has changed for whoever is on this list. They are woken when the lock is given back, and are on it no more. The
-/// watches of `epoll` stay on it.
+// A listener can wake a poll on every connection in one change. Beyond this point only
+// clear masks needed by may_wait. Each slot has at most one such site. epoll waiters
+// have their own allowance above and their lists are always cleared.
+const CLEAR_THROUGH: i32 = MOST_BESIDE_WAKES - crate::sockets::LISTENER_CHANGE - kernel::MOST_PROCS;
+const _: () = assert!(CLEAR_THROUGH > 0);
+
+/// Wake everybody on release. A poll bit left behind is harmless, just like a bit on a second
+/// list of that poll. Its next ordinary wake or reuse of the row clears it.
 pub fn wake_waiters(me: Locked, list: &WaitList) {
-    wake_threads(me, list);
+    notify::<true>(me, list);
     tell_watchers(me, list);
 }
 /// The same for those alone who watch it with an `epoll`.
@@ -190,16 +201,25 @@ pub fn look_again(me: Locked, list: &WaitList) {
 }
 #[inline(always)]
 fn wake_threads(me: Locked, list: &WaitList) {
+    notify::<false>(me, list);
+}
+#[inline(always)]
+fn notify<const MAY_LEAVE_POLL: bool>(me: Locked, list: &WaitList) {
     for part in 0..mask_words() {
         let word = list.waiting.at(part);
         let mut waiting = word.get();
         if waiting == 0 {
             continue;
         }
-        me.set_hot(word, 0);
+        let mut clear = !MAY_LEAVE_POLL || me.written() < CLEAR_THROUGH as u32;
         while waiting != 0 {
-            me.wake(Slot::at(part * u32::BITS + waiting.trailing_zeros()));
+            let slot = Slot::at(part * u32::BITS + waiting.trailing_zeros());
+            clear = clear || slot.row().wait_list().get().waits_on(list);
+            me.wake(slot);
             waiting &= waiting - 1;
+        }
+        if clear {
+            me.set_hot(word, 0);
         }
     }
 }

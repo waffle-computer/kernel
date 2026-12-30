@@ -75,23 +75,23 @@ impl Leaf {
             has_slash: end < bytes,
         })
     }
-    /// The directory, for a call that changes names. Nobody can change any in `/proc`, see `why_not`.
+    /// Only stored names can change. For an existing entry in /proc the caller supplies the error.
     #[inline(always)]
     pub fn in_store(
         self,
         quiet: Quiet,
         question: Question,
-        there: Errno,
+        there: impl FnOnce(ProcId, ProcId) -> Errno,
     ) -> Result<InodeId, Refusal> {
         match self.parent {
             Node::Stored(inode) => Ok(inode),
-            Node::Computed(_) => Err(self.why_not(quiet, question, there)),
+            Node::Computed(parent) => Err(there(parent, self.proc_file(quiet, question)?).into()),
         }
     }
-    /// Why nothing happens to a name in `/proc`: `there` when it exists, or why it doesn't. `question` has led here, and its path is
-    /// still laid out.
+    /// Look up a name in a computed directory without following the final link. A slash may
+    /// require a directory, but the caller decides when that check takes precedence.
     #[inline(always)]
-    pub fn why_not(self, quiet: Quiet, question: Question, there: Errno) -> Refusal {
+    pub fn proc_file(self, quiet: Quiet, question: Question) -> Result<ProcId, Refusal> {
         let Question {
             area,
             who: Who { uid, gid },
@@ -102,7 +102,10 @@ impl Leaf {
         let looks = thread.home().get();
         count_links_anew(area);
         let walked = walk_all(quiet, area, looks, uid, gid, start, self.end, false);
-        walked.unpack().err().unwrap_or(there.into())
+        match walked.unpack()?.named() {
+            Node::Computed(file) => Ok(file),
+            Node::Stored(_) => Err(Errno::EPERM.into()),
+        }
     }
 }
 impl Last {
@@ -137,10 +140,16 @@ pub fn child_by(
     parent: InodeId,
     name: Name,
 ) -> Result<Option<InodeId>, Refusal> {
-    match entry_by(rule, area, parent, name)? {
-        Some(entry) => entry.row().child().get().ok_or(Refusal::NotHere).map(Some),
-        None => Ok(None),
-    }
+    Ok(entry_by(rule, area, parent, name)?.map(child_of))
+}
+/// Only for a live name looked up under the lock. A speculative walk can see a torn entry.
+#[inline(always)]
+pub fn child_of(entry: EntryId) -> InodeId {
+    entry
+        .row()
+        .child()
+        .get()
+        .unwrap_or_else(|| ground::broken(ground::Place::EntryWithoutChild, entry.number()))
 }
 #[inline(always)]
 pub fn entry_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {

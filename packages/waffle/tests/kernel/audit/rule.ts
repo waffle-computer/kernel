@@ -1,4 +1,4 @@
-import { MAX_WORKERS } from "../core.ts"
+import { MAX_WORKERS } from "../../../kernel/tables/layout.ts"
 
 /** Stable labels at the start of the simulator's diagnostics. */
 export const Rule = {

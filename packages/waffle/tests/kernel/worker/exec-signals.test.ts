@@ -2,10 +2,14 @@
  * A signal comes before a thread runs another program, or while the threads of its process leave the old one, or after that. What
  * must come out is what Linux does.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
+import { condemn } from "./children.ts"
+import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Ended, Program } from "../compare/program.ts"
-import { MaskChange, P, Signal, THREAD_OVER, Task } from "../core.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
+import { P, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
 import { newWorker } from "../world.ts"
 import {
@@ -20,7 +24,8 @@ import {
   Who,
   always,
   bits,
-  callAs,
+  placeOf,
+  deliverable,
   dispose,
   endByItself,
   ended,
@@ -29,6 +34,7 @@ import {
   mask,
   maskAll,
   outcome,
+  pending,
   play,
   runs,
   scene,
@@ -127,7 +133,7 @@ for (const [sender, sends] of Object.entries(senders))
   for (const { name, signals, expected, prepare } of SIGNALS)
     test(`during an exec with threads, ${sender} sends ${name}`, () => {
       const happens = (all: Scene): void => {
-        for (const signal of signals) expect(sends(all, signal)).toBe(0)
+        for (const signal of signals) sends(all, signal)
       }
       const result = typeof expected === "string" ? always(expected) : expected
       expect(play(result, happens, prepare, TIMES, Who.Second)).toEqual([])
@@ -152,7 +158,7 @@ test("a signal for one thread: what waits for the caller goes on with it, what w
 test("a signal that waited for a handler of the caller ends the next program", () => {
   const catches: Prepare = (all) => dispose(all, USR1, SignalMode.HANDLE)
   const tell = ({ second: { kernel, slot } }: Scene): void =>
-    void kernel.tell(slot, kernel.proc(slot, P.Thread), USR1)
+    void expect(kernel.tell(slot, kernel.proc(slot, P.Thread), USR1)).toBe(0)
   expect(play(always(ended(USR1)), tell, catches, [-1])).toEqual([])
 })
 
@@ -161,7 +167,7 @@ test("a signal waits for the next program, and a thread that leaves lets it in: 
   const { second, third } = all
   mask(second, TERM)
   exec(second)
-  expect(sendFromPage(all, TERM)).toBe(0)
+  sendFromPage(all, TERM)
   mask(third)
   for (const thread of [second, third, all.first]) leave(thread)
   expect(outcome(all)).toBe(runs(bits(TERM), bits(TERM)))
@@ -181,13 +187,13 @@ const NO_TIME = new Uint8Array(16)
 /** What a thread does that has not learned yet that it has to leave. */
 const LAST_CALLS: Readonly<Record<string, (all: Scene, thread: Thread) => void>> = {
   "runs the handlers that are due": (_, { kernel, slot }) => {
-    expect(kernel.deliverable(slot)).toBe(false)
+    expect(deliverable({ kernel, slot })).toBe(false)
     expect(kernel.claimSignal(slot)).toBe(0)
   },
-  "asks with sigtimedwait": (all, thread) =>
-    void expect(() =>
-      callAs(all, thread, "sigtimedwait", setOf(TERM), undefined, null, NO_TIME),
-    ).toThrow(Ended.LEFT),
+  "asks with sigtimedwait": (all, thread) => {
+    const program = new Program(placeOf(all, thread), false)
+    expect(program.call("sigtimedwait", setOf(TERM), undefined, null, NO_TIME)).toBe(Ended.LEFT)
+  },
 }
 for (const [name, call] of Object.entries(LAST_CALLS))
   test(`a thread that leaves ${name}, and gets no signal of the next program`, () => {
@@ -209,7 +215,7 @@ test("a thread has taken a signal and has to leave before the handler begins: th
     const all = caught()
     const { first, second, third } = all
     if (isHeld) mask(second, TERM)
-    expect(sendFromPage(all, TERM)).toBe(0)
+    sendFromPage(all, TERM)
     expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
     exec(second)
     for (const thread of [first, third, second]) leave(thread)
@@ -219,7 +225,7 @@ test("a thread has taken a signal and has to leave before the handler begins: th
 test("a taken signal counts as handled when the C library begins the handler, and not before", () => {
   const all = caught()
   const { page, pid, slot, second } = all
-  const program = new Program(newWorker(page.memory, page.at, FIRST, [new Task(slot, pid)]), false)
+  const program = new Program(newWorker(page.memory, page.at, FIRST, [makeTask(slot, pid)]), false)
   const taken = (): number => page.proc(slot, P.Taken)
   /** What the C library does, and `then` comes before the handler. */
   const begins = (then = (): void => {}): unknown => {
@@ -241,10 +247,10 @@ test("a signal that a thread has taken goes back for a next program only", () =>
   const { first, slot, page } = all
   mask(all.second, TERM)
   mask(all.third, TERM)
-  expect(sendFromPage(all, TERM)).toBe(0)
+  sendFromPage(all, TERM)
   expect(first.kernel.claimSignal(first.slot)).toBe(TERM)
-  first.kernel.end(first.slot, THREAD_OVER)
-  expect(page.waitingSignals(slot)).toBe(0)
+  endProcess(first.kernel, first.slot, THREAD_OVER)
+  expect(pending(page, slot)).toBe(0)
 })
 
 test("the first thread has ended by itself before another one calls exec", () => {
@@ -283,7 +289,7 @@ test("the Worker of the first thread is ended during an exec, and a signal comes
     leave(second)
     leave(third)
     sendAt("before")
-    page.condemn(FIRST)
+    condemn(page, FIRST)
     sendAt("meanwhile")
     await page.recover(FIRST)
     sendAt("after")

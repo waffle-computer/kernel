@@ -3,15 +3,13 @@ import { addedTo } from "../../../../../kernel/core-install.ts"
 import { Making, type Order } from "../../../../../kernel/core/making.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
+import { brokenTable } from "../../../../../kernel/page/own/broken-table.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import {
-  Durable,
-  formatFiles,
-  Kernel,
-  kernelLayout,
-  PAGE_OWNER,
-  StoreErrno,
-} from "../../../core.ts"
+import { Durable } from "../../../../../kernel/tables/store.ts"
+import { formatFiles, Kernel } from "../../../core.ts"
+import { kernelLayout } from "../../../../../kernel/tables/memory.ts"
+import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { Beside } from "../../beside.ts"
 import { memoryFor, pageCore } from "../memory.ts"
 import { NO_END } from "../start-later.ts"
@@ -28,7 +26,7 @@ export interface TestMachine extends Machine {
 }
 /** `stop` says at the end whether all files were saved. */
 export function machineOf(
-  stop: () => Promise<boolean> = () => Promise.resolve(true),
+  stop: Machine["stop"] = async () => true,
   lastCalls = NO_END,
 ): TestMachine {
   const at = kernelLayout(SIZES)
@@ -39,7 +37,9 @@ export function machineOf(
   const files = new PageFiles(memory, at, lastCalls, core?.files)
   const beside = new Beside(memory, at)
   beside.make(FOLDERS)
+  // As in `System`: a page may not sleep, and it says which table is broken.
   kernel.mutex.mayPark = false
+  kernel.broken.errorOf = brokenTable
   return {
     kernel,
     files,

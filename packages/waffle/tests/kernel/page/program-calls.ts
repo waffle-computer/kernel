@@ -1,7 +1,7 @@
 /** The calls of one process by the names of their imports, for those that `callers.ts` has no name for. */
 import { failureOf } from "../../../kernel/lane/shapes.ts"
 import { type Given, importOf, Program } from "../compare/program.ts"
-import type { Task } from "../core.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { World } from "../world.ts"
 
 /** What `fd_flock` does. */

@@ -16,7 +16,11 @@ import {
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { diskSide } from "../disk-side.ts"
-import { DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PAGES } from "../core.ts"
+import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import { Head, MEMORY_PAGES } from "../../../kernel/tables/store.ts"
+import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../store/disk/disk-file.ts"
 import { openInMemory, openVolume } from "../../../store/disk/volume.ts"
@@ -69,6 +73,7 @@ export class RealFile implements DiskFile {
 export class NearDisk {
   readonly disk: SharedDisk
   private readonly side: ReturnType<typeof diskSide>
+  private readonly words: Int32Array
   private readonly w: Int32Array
   private left = 0
   private askedAt = 0
@@ -86,7 +91,8 @@ export class NearDisk {
     /** Nothing is saved, as on a page without storage. */
     isInMemory = false,
   ) {
-    this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    this.words = new Int32Array(memory)
+    this.w = this.words.subarray(at.base)
     const owner = DISK_OWNER + 1
     if (isInMemory) formatInMemory(memory, at, memoryPages)
     this.side = diskSide(memory, at)
@@ -109,7 +115,8 @@ export class NearDisk {
     this.hasEnded = true
   }
   private readonly turn = (): void => {
-    if (this.hasEnded) return
+    // The real one ends as well when somebody has found the tables broken.
+    if (this.hasEnded || this.words[G.Broken] !== BrokenWord.NONE) return
     const isAsked =
       this.serve() || Atomics.load(this.w, Head.SYNC_WANT) !== Atomics.load(this.w, Head.SYNC_DONE)
     if (Atomics.load(this.w, Head.SYNC_WANT) !== Atomics.load(this.w, Head.SYNC_DONE))

@@ -8,16 +8,16 @@ import { Making } from "../../../kernel/core/making.ts"
 import {
   COLD_MAP,
   Durable,
-  Errno,
   FIRST_VOLUME,
   Head,
   InodeField,
   MountField,
-  mountRow,
   PAGE,
-  ROOT_INO,
   SYSTEM_PAGES,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { keepInMemory } from "../world.ts"
 import { allSaved, type Case, type Cases, CREATE, open, READ_WRITE, unlink } from "./case.ts"
 import type { Program } from "./program.ts"

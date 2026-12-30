@@ -2,15 +2,17 @@
  * A Worker with nothing to do makes empty memories for the next new programs. Once the programs of a page have seven, that of
  * one that has run only once goes to the next new one. Only with the core in Rust.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
+import { countMemories, countPages } from "../given-memory.ts"
 import { expect, test } from "bun:test"
-import { sh } from "./driver.ts"
+import { ENV, run, sh } from "./driver.ts"
 import { MEMORY } from "../../../kernel/worker/instances/memory-budget.ts"
 import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { type Image, type Program, sizeOf } from "../../../kernel/worker/program.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
-import { Task } from "../core.ts"
+import { Signal } from "../../../kernel/tables/layout.ts"
 import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { besideHost, sceneOf } from "../scene.ts"
@@ -142,13 +144,13 @@ testInRust("a grown memory is empty when another program takes it", async () => 
   const host = await growingHost()
   // Other Workers already hold enough memories to make this Worker pass one on.
   const others = 7
-  host.kernel.countMemories(others)
+  countMemories(host.kernel, others)
   try {
     await runGrowing(host, "grow")
     await runGrowing(host, "other")
     expect(host.slots.counts).toMatchObject({ made: 2, passedOn: 1, dropped: 0 })
   } finally {
-    host.kernel.countMemories(-others)
+    countMemories(host.kernel, -others)
     host.stop()
   }
 })
@@ -245,7 +247,7 @@ async function afterwards({ slots, kernel }: Host): Promise<{ ahead: number; hel
 /** As if programs of another Worker had so many memories. */
 async function elsewhere(host: Host, memories: number): Promise<void> {
   const { kernel } = await besideHost(host, 1)
-  kernel.countMemories(memories)
+  countMemories(kernel, memories)
 }
 
 testInRust("two empty memories wait for the next new programs", async () => {
@@ -281,11 +283,18 @@ testInRust("none are made while a program waits for room, or after it has found 
   host.slots.makeRoom()
   // Others have left enough for empty ones, but not for `bash`.
   const others = memory.pages - 4
-  host.kernel.countMemory(others)
-  expect((await sh(host, "", { argv: ["/usr/bin/bash", "-c", ":"] })).status).not.toBe(0)
+  countPages(host.kernel, others)
+  const exit = await run(host, {
+    argv: ["/usr/bin/bash", "-c", ":"],
+    env: ENV,
+    cwd: "/work",
+    stdout() {},
+    stderr() {},
+  })
+  expect(exit.signal).toBe(Signal.KILL)
   expect(host.counters.starved).toBeGreaterThan(0)
   expect(await afterwards(host)).toEqual({ ahead: 2, held: 0 })
-  host.kernel.countMemory(-others)
+  countPages(host.kernel, -others)
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
   expect(await afterwards(host)).toEqual({ ahead: 4, held: 4 })
 })
@@ -297,7 +306,7 @@ testInRust("a saved program without room begins in no empty memory", async () =>
   expect((await sh(host, "", { argv: ["/usr/bin/clear"] })).status).toBe(0)
   expect(await afterwards(host)).toMatchObject({ held: 3 })
   const program = await host.programFor("dash")
-  const p = new Task(0, 1)
+  const p = makeTask(0, 1)
   /** All that is left, with the page that such a memory has. */
   const most = (): number => 1000 - kernel.memoryHeld() + 1 - program.tables
   const pages = most()
@@ -325,7 +334,7 @@ for (const over of [0, 1])
       const program = await host.programFor("bash")
       // The memory of `clear` counts already, and its table goes.
       const pages = memory.pages - program.tables
-      const get = () => instances.get(program, new Task(0, 1), pages + over)
+      const get = () => instances.get(program, makeTask(0, 1), pages + over)
       if (over > 0) expect(get).toThrow(NoRoom)
       else {
         const image = get()

@@ -2,14 +2,18 @@
  * What a program with threads hears when it forks. Its child has its memory, and as soon as that waits the parent needs another one.
  * It can hear that there is none only before, so what it needs is kept until then.
  */
+import { ProgramStarts } from "../program-start.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { afterAll, expect, test } from "bun:test"
+import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
-import { Job, MAX_MEMORIES, MemoryState, NONE, Task, THREAD_OVER } from "../../../kernel/core.ts"
+import { Job, MAX_MEMORIES, MemoryState, NONE, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { PAGE, type Program } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
-import { ALL_ROOM, needs } from "../given-memory.ts"
+import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { begin, type Given, LARGE, ONE, PAGES, Refuses, TABLES } from "./fork-scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -101,15 +105,24 @@ test("what its parent needs is kept while the child has the memory, each time", 
     expect([left(), kept()]).toEqual([ONE, 0])
   }
 })
+test("the competing Worker takes the last shared page and the remaining ordinary pages", () => {
+  const { kernel, greedy } = begin({ shared: PAGES + 1, all: PAGES + 3 })
+  expect([kernel.sharedHeld(), kernel.memoryHeld()]).toEqual([PAGES, 0])
+  greedy.isAwake = true
+  greedy.takeAll()
+  expect([kernel.sharedHeld(), kernel.memoryHeld()]).toEqual([PAGES + 1, 2])
+})
+
 test("a thread that exits leaves the memory kept for another thread's fork", () => {
   const { kernel, room, parent, image, child, greedy } = begin({ rows: 1 })
-  kernel.begin()
+  const jobs = new WorkerJobs(kernel)
+  jobs.begin()
   const program = 0
-  kernel.addModule(program, Job.Thread)
-  const id = kernel.spawnThread(parent.slot, program, 0)
+  jobs.addModule(program, Job.Thread)
+  const id = new ProgramStarts(kernel).spawnThread(parent.slot, program, 0)
   expect(id).toBeGreaterThan(0)
-  const thread = new Task(kernel.nextJob(), parent.pid, parent.home, id)
-  kernel.finishJob(thread.slot)
+  const thread = makeTask(jobs.nextJob(), parent.pid, parent.home, id)
+  jobs.finishJob(thread.slot)
   expect(room.toFork(parent, image, true)).toBe(FORKED)
   thread.over = THREAD_OVER
   room.drop(thread)
@@ -202,7 +215,7 @@ test.each(SCARCE)("it goes on although its child could not start another program
     const { room, engine, parent, child, program, lend, number, memories } = scene
     lend(parent, child)
     engine.refuses = refuses
-    expect(room.toBecome(child, { ...program } as Program, child, { ...AT })).not.toBe(0)
+    expect(room.toBecome(child, { ...program } as Program, child, { ...AT })).toBe(BLOCK)
     engine.refuses = Refuses.Nothing
     // The child goes on where it was, and then it waits.
     expect(memories()).toEqual([NONE, number, NONE])
@@ -265,7 +278,7 @@ test("a child that starts another program with threads gets what was kept, and i
   lend(parent, child)
   const first = { ...program.first, pages: 2 * USUAL, most: 2 * USUAL }
   const tooLarge = { ...program, first } as Program
-  expect(room.toBecome(child, tooLarge, child, { ...AT })).not.toBe(0)
+  expect(room.toBecome(child, tooLarge, child, { ...AT })).toBe(BLOCK)
   expect(memories()).toEqual([NONE, number, NONE])
   expect(kept()).toBe(KEPT)
   expect(room.toBecome(child, program, child, { ...AT })).toBe(0)
@@ -282,10 +295,21 @@ test("a memory grows only by what is counted for it, and what the engine refuses
     kernel.sharedHeld(),
   ]
   // There is room for that, but the engine lets it have only `ONE`.
-  expect(() => grow(ONE + 1)).toThrow()
+  const refusedBy = (pages: number): unknown => {
+    try {
+      grow(pages)
+    } catch (error) {
+      if (!(error instanceof Error)) throw error
+      return error.constructor
+    }
+    throw new Error(`growth to ${pages} pages succeeded`)
+  }
+  expect(refusedBy(ONE + 1)).toBe(RangeError)
   expect(sizes()).toEqual([PAGES, PAGES, PAGES])
-  expect(kernel.keepMemory(other.slot, needs({ pages: ONE - PAGES }), ALL_ROOM)).toBe(true)
-  expect(() => grow(PAGES + 2)).toThrow()
+  expect(memoryCalls(kernel).keepMemory(other.slot, needs({ pages: ONE - PAGES }), ALL_ROOM)).toBe(
+    true,
+  )
+  expect(refusedBy(PAGES + 2)).toBe(NoRoom)
   expect(sizes()).toEqual([PAGES, PAGES, ONE])
   expect(grow(PAGES + 1)).toBe(PAGES)
   expect(sizes()).toEqual([PAGES + 1, PAGES + 1, ONE + 1])

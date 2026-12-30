@@ -460,6 +460,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
   abandon: "second-module.ts, because a call that was cut off comes before it",
+  release_retired: "page/retired-lock.test.ts pauses while a waiter takes the lock",
   make_all: "making.ts, with a list that has every kind of order",
   bind_to_file: "page.ts, which says the directory beside the call",
 }
@@ -505,6 +506,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   getsid: "it only reads",
   disposition: "it only reads",
   app_count: "it only reads",
+  input_demand: "it only reads the pipe behind the page's descriptor",
   closes_with_exec: "it only reads",
   fdstat: "it only reads",
   statfs: "it only reads",
@@ -523,6 +525,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   dismiss_all: "it only tells all Workers to stop, and nobody uses the tables after that",
   count_memory: "one word of the Worker's own, which is cleared when somebody buries it",
   count_memories: "another word of the same kind",
+  limit_memories: "one word published by the page, checked in page/counted-memory.test.ts",
   reserve_memory: "the same word as `count_memory`",
   set_memory_pages: "one word, which only the programs in the memory use",
   grow_memory: "the same word",

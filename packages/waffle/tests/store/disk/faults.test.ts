@@ -1,41 +1,29 @@
-import { expect, test } from "bun:test"
-import {
-  layoutOf,
-  PAGE,
-  type StoreSizes as Sizes,
-  SharedStore,
-  StoreErrno as Errno,
-  OpenFlag,
-  ROOT_INO,
-} from "../../kernel/core.ts"
-import { Trouble, type VolumeError } from "../../../store/disk/damage.ts"
+import { afterAll, expect, test } from "bun:test"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import { Errno, OpenFlag } from "../../../kernel/tables/files.ts"
+import { Trouble } from "../../../store/disk/damage.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoot } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { makeNewer } from "../newer-record.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { mounted } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+import { expectRemoved, expectSync, expectTrouble, putPages } from "./checked.ts"
 
-const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
-const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-function volume(file: MemoryFile): { store: SharedStore; disk: ReturnType<typeof openVolume> } {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk }
+await chooseForFile(afterAll)
+
+const SIZES = { inodes: 256, pages: 256 }
+function volume(file: MemoryFile) {
+  return mounted(file, SIZES)
 }
-function put(store: SharedStore, path: string, value: number, pages = 3): void {
-  const h = store.open(ROOT_INO, path, NEW, 0o644)
-  expect(h).toBeGreaterThan(0)
-  expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
-  store.close(h)
+function put(store: Programs, path: string, value: number, pages = 3): void {
+  putPages(store, path, value, pages)
 }
 /** The value a file is filled with, or what is wrong with it. */
-function valueOf(store: SharedStore, path: string, pages = 3): number | string {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function valueOf(store: Programs, path: string, pages = 3): number | string {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h === -Errno.NOENT ? "none" : `open ${h}`
   const into = new Uint8Array(pages * PAGE)
   const n = store.read(h, into, 0)
@@ -61,16 +49,16 @@ function cutsAfterKill(seeds: readonly number[]): MemoryFile[] {
   // The first two records of a volume are equally young, so its second owner flushes more often than any later one.
   const start = volume(file)
   put(start.store, "/a", 0)
-  expect(start.store.sync()).toBe(0)
+  expectSync(start.store)
   const first = volume(file)
   put(first.store, "/a", 1)
-  expect(first.store.sync()).toBe(0)
+  expectSync(first.store)
   put(first.store, "/a", 2)
   // The Worker is gone just before this flush. The operating system still has what was written.
   file.flush = () => {
     throw new Error("killed")
   }
-  first.store.sync()
+  expectSync(first.store, -Errno.IO)
   file.flush = MemoryFile.prototype.flush
   const second = volume(file)
   expect(valueOf(second.store, "/a")).toBe(2)
@@ -109,13 +97,13 @@ test("a commit that a mount left out does not come back when the same contents a
   const file = new MemoryFile()
   const first = volume(file)
   put(first.store, "/b", 1)
-  expect(first.store.sync()).toBe(0)
+  expectSync(first.store)
   const start = first.disk.log.place.segment * SEGMENT + first.disk.log.place.at
   const isLog = (sector: number): boolean => sector * 512 >= start && sector * 512 < start + PAGE
   /** The power goes at each flush of one sync in turn. What each leaves behind. */
   const cut = (
     from: MemoryFile,
-    store: SharedStore,
+    store: Programs,
     keep: (sector: number) => boolean,
   ): MemoryFile[] => {
     const left: MemoryFile[] = []
@@ -123,10 +111,10 @@ test("a commit that a mount left out does not come back when the same contents a
       left.push(from.crashed(keep))
       MemoryFile.prototype.flush.call(from)
     }
-    store.sync()
+    expectSync(store)
     return left
   }
-  expect(first.store.unlink(ROOT_INO, "/b")).toBe(0)
+  expectRemoved(first.store, "/b")
   put(first.store, "/a", 2)
   const [chunkOnly] = cut(file, first.store, isLog)
   const second = volume(chunkOnly!)
@@ -147,7 +135,7 @@ test("a damaged piece in the middle of the log is not taken for its end: the vol
   for (let i = 1; i <= 5; i++) {
     starts.push(disk.log.place.segment * SEGMENT + disk.log.place.at)
     put(store, `/f${i}`, i)
-    expect(store.sync()).toBe(0)
+    expectSync(store)
   }
   for (const [i, start] of starts.entries()) {
     const damaged = file.crashed(() => true)
@@ -166,13 +154,13 @@ test("when the newest root is damaged later, the volume does not go back to an o
   const file = new MemoryFile()
   const { store, disk } = volume(file)
   put(store, "/a", 1)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   disk.checkpointAt = 0
   while (disk.checkpoints === 0) disk.step()
   disk.checkpointAt = 1 << 30
   for (let i = 2; i < 9; i++) {
     put(store, "/a", i)
-    expect(store.sync()).toBe(0)
+    expectSync(store)
   }
   for (const slot of [0, PAGE]) {
     const damaged = file.crashed(() => true)
@@ -192,15 +180,15 @@ test("a volume that was never finished is begun again, wherever that stopped", (
   const { store } = volume(file)
   states.push(file.crashed(() => true))
   put(store, "/a", 1)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   put(store, "/a", 2)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   const seen = new Set<string>()
   for (const state of states) {
     const again = volume(state)
     seen.add(String(valueOf(again.store, "/a")))
     put(again.store, "/b", 3)
-    expect(again.store.sync()).toBe(0)
+    expectSync(again.store)
     expect(valueOf(volume(state.crashed(() => false)).store, "/b")).toBe(3)
   }
   expect(Array.from(seen).toSorted()).toEqual(["1", "2", "none"])
@@ -210,16 +198,10 @@ test("a volume of a version that is not known is refused, and not called damaged
   const file = new MemoryFile()
   const { store } = volume(file)
   put(store, "/a", 1)
-  expect(store.sync()).toBe(0)
+  expectSync(store)
   const newer = file.crashed(() => true)
   makeNewer(newer, 0)
-  let trouble: string | undefined
-  try {
-    volume(newer)
-  } catch (error) {
-    trouble = (error as VolumeError).trouble
-  }
-  expect(trouble).toBe(Trouble.UNKNOWN_VERSION)
+  expectTrouble(() => volume(newer), Trouble.UNKNOWN_VERSION)
 })
 
 test("each owner that writes or syncs leaves its mark once, and one that only reads does not", () => {
@@ -227,21 +209,26 @@ test("each owner that writes or syncs leaves its mark once, and one that only re
   const markOf = (): string => String(readRoot(file)!.subarray(R.OWNER, R.OWNER + 2))
   const first = volume(file).store
   put(first, "/a", 1)
-  expect(first.sync()).toBe(0)
+  expectSync(first)
   const marks = new Set([markOf()])
+  let expected = 1
   for (let i = 0; i < 6; i++) {
     const { store, disk } = volume(file)
     disk.save()
     while (disk.step());
-    valueOf(store, "/a")
+    expect(valueOf(store, "/a")).toBe(expected)
     disk.save()
     expect(marks.has(markOf())).toBe(true)
     if (i % 3 === 0) continue
-    if (i % 3 === 1) put(store, "/a", i)
-    expect(store.sync()).toBe(0)
+    if (i % 3 === 1) {
+      put(store, "/a", i)
+      expected = i
+    }
+    expectSync(store)
+    expect(valueOf(volume(file.crashed(() => false)).store, "/a")).toBe(expected)
     expect(marks.has(markOf())).toBe(false)
     marks.add(markOf())
-    expect(store.sync()).toBe(0)
+    expectSync(store)
     expect(marks.has(markOf())).toBe(true)
   }
   expect(marks.size).toBe(5)
@@ -253,6 +240,6 @@ test("a file of something else is refused and left alone", () => {
   file.data.fill(7, 100, 3 << 20)
   file.flush()
   const before = file.data.slice()
-  expect(() => volume(file)).toThrow()
+  expectTrouble(() => volume(file), Trouble.FOREIGN)
   expect(Bun.hash(file.data)).toBe(Bun.hash(before))
 })

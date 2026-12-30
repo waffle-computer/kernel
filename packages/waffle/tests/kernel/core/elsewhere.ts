@@ -2,10 +2,11 @@
  * Another thread goes to another directory at every step of a call with a relative path, and somebody else gets the rows that are
  * free then. The path may start in the old directory or in the new one, and nowhere else. It takes `rust-loads`, as `between.ts` does.
  */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { Errno, P, Task } from "../core.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
 import { AT_CWD } from "../world.ts"
 import { atEachStep } from "./between.ts"
 import { thread } from "./relatives.ts"
@@ -93,7 +94,7 @@ function tryWay(call: string, name: string, isGone: boolean, bad: string[]): str
   for (const path of isGone ? [OLD, NEXT] : ([OLD, NEXT, FOREIGN] as const)) furnish(h, path)
   const { dir, begin, go, file } = ways[name]!
   if (begin(h) !== 0) throw new Error("no directory to begin in")
-  const helper = new Task(thread(h, h.task, true), h.task.pid, h.task.slot)
+  const helper = makeTask(thread(h, h.task, true), h.task.pid, h.task.slot)
   h.task.threaded = true
   const old = h.world.rowOf(OLD)
   const title = `${call} while another thread changes ${name}${isGone ? ", which goes" : ""}`

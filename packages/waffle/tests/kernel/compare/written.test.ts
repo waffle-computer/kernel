@@ -1,4 +1,5 @@
 /** The written answers are complete, and a case that does something else than what is written is found. The faults are in the case. */
+import { setProcessWord } from "../processes.ts"
 import { afterAll, describe, expect, test } from "bun:test"
 import {
   BLOCK_BYTES,
@@ -6,21 +7,17 @@ import {
   FILE_BASE,
   FileKind,
   G,
-  HandleField,
-  Head,
-  InodeField as I,
-  LineWord,
-  MAX_FILES,
-  ModuleRows,
   P,
-  PageField,
   T,
-  TERMINAL_BASE,
   WORD_BYTES,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { HandleField, MAX_FILES, ModuleRows, TERMINAL_BASE } from "../core.ts"
+import { Head, InodeField as I, PageField } from "../../../kernel/tables/store.ts"
+import { L as LineWord } from "../../../kernel/tables/terminal.ts"
 import { FT_DIR, FT_FILE } from "../../../kernel/abi/wire.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
-import { answering, stopClock } from "../world.ts"
+import { orphansOf } from "../audit/handles.ts"
+import { answering, opensProgram, stopClock, WORKER } from "../world.ts"
 import { differences, type Tables } from "../compared-tables.ts"
 import {
   answersFile,
@@ -261,7 +258,8 @@ test("no reason counts for a call that Linux hasn't made, or for another one", a
   }
 })
 
-const umask = (p: Program, mask: number): void => p.kernel.setProc(p.task.slot, P.Umask, mask)
+const umask = (p: Program, mask: number): void =>
+  setProcessWord(p.kernel, p.task.slot, P.Umask, mask)
 /** What `written` says of the case with `call` in place of its own, in each of its halves. */
 async function found(
   name: string,
@@ -323,20 +321,25 @@ const OTHER_GROUP = 77
 /** A Worker that looks after another one also gives another group to whoever has something open as 0. */
 const mendsWrongly: Version = {
   ...version,
-  core: {
-    ...version.core,
-    maker: (world) => {
-      const { kernel, files } = world
-      const right = files.orphansOf.bind(files)
-      files.orphansOf = (worker) => {
-        for (let slot = 0; slot < kernel.at.processes; slot++)
-          if (kernel.file(slot, 0) >= 0) kernel.setProc(slot, P.Gid, OTHER_GROUP)
-        return right(worker)
-      }
-      return version.core.maker(world)
-    },
+  afterMend({ kernel }) {
+    for (let slot = 0; slot < kernel.at.processes; slot++)
+      if (kernel.file(slot, 0) >= 0) setProcessWord(kernel, slot, P.Gid, OTHER_GROUP)
   },
 }
+test("recovery closes a Worker’s own handle and exposes a change made after recovery", async () => {
+  const side = new Side(mendsWrongly, pipe, false)
+  const { world, task } = side.program
+  const { kernel, files } = world
+  expect(side.call()).toBe(0)
+  expect(kernel.file(task.slot, 0)).toBeGreaterThanOrEqual(0)
+  opensProgram(world, "/open/a")
+  expect(orphansOf(files, WORKER)).toHaveLength(1)
+  expect(kernel.proc(task.slot, P.Gid)).toBe(0)
+  await side.mend()
+  expect(orphansOf(files, WORKER)).toEqual([])
+  expect(kernel.proc(task.slot, P.Gid)).toBe(OTHER_GROUP)
+})
+
 /** The text is what the digests alone say of it. Without `m` nothing else is said before that. */
 type Fault = readonly [name: string, call: Case["call"], RegExp, faulty?: Version]
 const FAULTS: Readonly<Record<string, Fault>> = {
@@ -359,7 +362,7 @@ const FAULTS: Readonly<Record<string, Fault>> = {
     (p) => {
       const answer = callOf("send a signal")(p)
       const [child] = p.children
-      p.kernel.setProc(child!.slot, P.Wake, p.kernel.proc(child!.slot, P.Wake) - 1)
+      setProcessWord(p.kernel, child!.slot, P.Wake, p.kernel.proc(child!.slot, P.Wake) - 1)
       return answer
     },
     /^after, woken: nothing new, /,
@@ -412,7 +415,7 @@ const FAULTS: Readonly<Record<string, Fault>> = {
   "a word that means nothing now": [
     "make a pipe",
     (p) => {
-      p.kernel.setProc(p.task.slot, P.SavedMask, OTHER_MASK)
+      setProcessWord(p.kernel, p.task.slot, P.SavedMask, OTHER_MASK)
       return pipe.call(p)
     },
     /^after, processes: (.*\n)+ {2}process \d+ SavedMask 0: 0 → 63$/m,
@@ -488,7 +491,7 @@ const FAULTS: Readonly<Record<string, Fault>> = {
   "tables that break a rule": [
     "make a pipe",
     (p) => {
-      p.kernel.setProc(p.task.slot, P.Session, OTHER_MASK)
+      setProcessWord(p.kernel, p.task.slot, P.Session, OTHER_MASK)
       return pipe.call(p)
     },
     /./,

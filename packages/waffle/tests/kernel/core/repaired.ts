@@ -4,37 +4,37 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
 // First, because it takes the place of the browser's clock.
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import "./still-clock.ts"
+import { expectProgramClosed, openedProgram } from "../program-files.ts"
+import { programsFor } from "../../../kernel/worker/starting.ts"
+import { ProgramStarts } from "../program-start.ts"
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { FROM_THREAD } from "../../../kernel/core-ts/combined/calls.ts"
-import { MAX_FDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MaskChange, WaitFor } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { SIGNAL_RECORD } from "../../../kernel/core-ts/terminals/kernel/events.ts"
+import { FROM_THREAD } from "../../../kernel/abi/process.ts"
+import {
+  MAX_FDS,
+  Errno,
+  F,
+  MAX_THREADS,
+  NONE,
+  P,
+  THREAD_OVER,
+} from "../../../kernel/tables/layout.ts"
+import { MaskChange, WaitFor, Disposition } from "../../../kernel/tables/process.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import { Change, ALL_CHANGES, Bit } from "../../../kernel/tables/watches.ts"
+import { Flag, SIGNAL_RECORD } from "../../../kernel/tables/events.ts"
 import {
   defaultTermios,
   Ioctl,
   Lflag,
   PtyFlag,
   TermiosWord,
-} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import {
-  Disposition,
-  Errno,
-  F,
-  MAX_THREADS,
-  NONE,
-  P,
-  ProgramFiles,
-  StoreErrno,
-  Task,
-  THREAD_OVER,
-  Unfinished,
-} from "../core.ts"
+} from "../../../kernel/tables/termios.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -276,7 +276,7 @@ const cases: Cases = {
     }
     for (const one of [Signal.INT, Signal.PIPE]) signal(h, one, SignalMode.HANDLE)
     const second = thread(h, task, true)
-    as(h, new Task(second, task.pid, task.slot), () => threadKill(h, FIRST_THREAD, Signal.INT))
+    as(h, makeTask(second, task.pid, task.slot), () => threadKill(h, FIRST_THREAD, Signal.INT))
     kernel.end(second, THREAD_OVER)
     takes("the signal of the other thread", Signal.INT, FROM_THREAD, task.pid, 0)
     signal(h, Signal.INT, SignalMode.RAISE)
@@ -298,7 +298,7 @@ const cases: Cases = {
     threadKill(h, FIRST_THREAD, Signal.INT)
     const second = thread(h, task, true)
     kill(h, task.pid, Signal.TERM)
-    kernel.replace(second, START, NEXT)
+    new ProgramStarts(kernel).replace(second, START, NEXT)
     for (const slot of [second, task.slot]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("what waits for the next program", waitsFor(h, task), maskOf(Signal.TERM))
     f.isWhole(h)
@@ -335,9 +335,9 @@ const cases: Cases = {
     const { task, world } = h
     let last = NONE
     for (let i = 0; i < MAX_THREADS; i++) last = thread(h, task, true)
-    const start = (): number => world.kernel.spawnThread(task.slot, 0, 0)
+    const start = (): number => world.programs.spawnThread(task.slot, 0, 0)
     f.equal("one more", start(), -Errno.AGAIN)
-    as(h, new Task(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
+    as(h, makeTask(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
     f.isTrue("another one starts", start() > 0)
     f.equal("one more than that", start(), -Errno.AGAIN)
     f.isWhole(h)
@@ -351,7 +351,7 @@ const cases: Cases = {
     const second = thread(h, child, true)
     kernel.ran(child.slot, 300)
     kernel.ran(second, 20)
-    kernel.setProc(child.slot, P.CpuChildren, 1)
+    setProcessWord(kernel, child.slot, P.CpuChildren, 1)
     const tells = (what: string, event: WaitOption): void => {
       const options = event | WaitOption.NOHANG | WaitOption.WUSAGE
       f.equal(`the wait for ${what}`, program.waitid(WaitId.PID, child.pid, options), 0)
@@ -377,7 +377,7 @@ const cases: Cases = {
     const second = thread(h, task, true)
     kernel.ran(task.slot, 600)
     kernel.ran(second, 100)
-    kernel.replace(second, START, NEXT)
+    new ProgramStarts(kernel).replace(second, START, NEXT)
     // What follows until it has left is no longer its program's.
     kernel.ran(second, 101)
     for (const slot of [task.slot, second]) kernel.end(slot, kernel.exitOf(slot))
@@ -398,7 +398,7 @@ const cases: Cases = {
     const second = thread(h, child, true)
     kernel.ran(child.slot, 20 * HOUR + 2)
     kernel.ran(second, 30 * HOUR + 3)
-    kernel.replace(second, START, NEXT)
+    new ProgramStarts(kernel).replace(second, START, NEXT)
     for (const slot of [child.slot, second]) kernel.end(slot, kernel.exitOf(slot))
     f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
     f.equal("the process", kernel.timeOf(child.slot, true), 50 * HOUR + 5)
@@ -566,7 +566,7 @@ const cases: Cases = {
     const h = new Hand(false)
     const { task, world } = h
     const { kernel } = world
-    const second = new Task(thread(h, task, true), task.pid, task.slot)
+    const second = makeTask(thread(h, task, true), task.pid, task.slot)
     const isLimit = (what: string, resource: number, limits: readonly bigint[]): void =>
       f.equal(`the limit ${what}`, String(limitsOf(h, resource)), limits.join())
     isLimit("before anybody sets one", CORE, [INFINITE, INFINITE])
@@ -610,7 +610,11 @@ const cases: Cases = {
       setLimits(h, Resource.PROCESSES, [soft, hard])
     const refused = (what: string): void => {
       f.equal(`a child ${what}`, kernel.fork(task.slot), -Errno.AGAIN)
-      f.equal(`a thread ${what}`, kernel.spawnThread(task.slot, 0, 0), -Errno.AGAIN)
+      f.equal(
+        `a thread ${what}`,
+        new ProgramStarts(kernel).spawnThread(task.slot, 0, 0),
+        -Errno.AGAIN,
+      )
     }
     f.equal("a limit", limits(3n, 4n), 0)
     const child = childOf(h, task)
@@ -625,7 +629,7 @@ const cases: Cases = {
     refused("while one that has ended is still there")
     f.equal("the parent asks", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
     f.isTrue("another child", kernel.fork(task.slot) > 0)
-    as(h, new Task(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
+    as(h, makeTask(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
     f.isTrue("a child in place of a thread", kernel.fork(task.slot) > 0)
     h.as(STRANGER)
     f.isTrue("a child of another user", kernel.fork(h.task.slot) > 0)
@@ -724,10 +728,10 @@ const cases: Cases = {
     kernel.setsid(h.task.slot)
     const [, slave] = program.terminal(PtyFlag.WRONLY)
     f.equal("after it was opened", terminal(), 0)
-    kernel.setProc(h.task.slot, P.Uid, USERS[OWNER]!.uid)
+    setProcessWord(kernel, h.task.slot, P.Uid, USERS[OWNER]!.uid)
     f.equal("TIOCSCTTY", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), -Errno.PERM)
     f.equal("after that", terminal(), 0)
-    kernel.setProc(h.task.slot, P.Uid, USERS[0]!.uid)
+    setProcessWord(kernel, h.task.slot, P.Uid, USERS[0]!.uid)
     f.equal("TIOCSCTTY of root", program.ioctl(slave, Ioctl.TIOCSCTTY, 0), 0)
     f.equal("the terminal of root's session", terminal(), 1)
     f.isWhole(h)
@@ -737,7 +741,7 @@ const cases: Cases = {
     const { kernel, tasks } = h.world
     const sent = (): number => kill(h, EVERYBODY, Signal.TERM)
     const others = tasks.filter((_, at) => at !== FIRST && at !== OWNER)
-    kernel.beFirst(tasks[FIRST]!.slot)
+    new ProgramStarts(kernel).beFirst(tasks[FIRST]!.slot)
     f.equal("to others, none of which it may signal", sent(), 0)
     for (const { slot } of others) {
       f.equal(`a signal of ${slot}`, kernel.proc(slot, P.Kill), 0)
@@ -793,18 +797,19 @@ const cases: Cases = {
     const n = new Named(f, false)
     const { h } = n
     const { calls, kernel } = h.world
-    const programs = new ProgramFiles(calls)
+    const programs = programsFor(calls)
     h.chmod(FIRST_NAME, 0o755)
-    const found = programs.open(h.task, SECOND_NAME, new Unfinished(h.task.slot))
-    if (typeof found === "number") throw new Error(`no program: ${found}`)
+    const by = new Unfinished(h.task.slot)
+    const found = openedProgram(calls, programs.open(h.task, SECOND_NAME, by))
     n.isOf("the open one", found.handle, SECOND_NAME)
     n.does("keep", programs.keep(h.task.slot, found.handle))
     const kept = kernel.fileWord(kernel.proc(h.task.slot, P.Uses) - 1, F.Target)
     n.isOf("the one that is kept", kept, SECOND_NAME)
-    programs.close(h.task.slot, found.handle)
+    programs.close(h.task.slot, found.handle, by)
+    expectProgramClosed(calls, found.handle)
     n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
     n.isOf("after a rename", kept, "/open/moved")
-    kernel.releaseFiles(h.task.slot)
+    h.world.programs.releaseFiles(h.task.slot)
     f.isWhole(h)
   },
   "a move passes the name of an open file on, and a removal or another file takes it away"(f) {

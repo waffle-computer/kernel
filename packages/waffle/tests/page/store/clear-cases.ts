@@ -18,14 +18,14 @@ import { Deed, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /**
  * Where a start stops between a look whether the site was cleared and its next file call. That call still goes into the folder from before
- * the clear, and can delete what a new tab has saved.
+ * the clear. In Chromium before 161 it can delete what a new tab has saved. Later ones may make a second file beside the new tab's.
  */
 const TOO_LATE: ReadonlySet<Trouble> = new Set([
   Trouble.PAUSE_NAMES,
   Trouble.PAUSE_FILE,
   Trouble.PAUSE_OPEN,
 ])
-/** From this version on, listing through a stale directory no longer deletes the new files. */
+/** From this version on, no call through a directory from before a clear deletes the new files. */
 const FIXED_CHROMIUM = 161
 const LOOK_MS = 20
 /** The page is busy so long, in tasks of this length. */
@@ -82,6 +82,9 @@ export async function expectUsable(t: Tabs, page: StorePage, volume: string): Pr
   await stopped(page)
   await expectNew(t, volume)
 }
+const deletesNewFiles = ({ engine, context }: Tabs): boolean =>
+  engine === Engine.Chromium &&
+  Number.parseInt(context.browser()?.version() ?? "", 10) < FIXED_CHROMIUM
 async function expectNew(t: Tabs, volume: string): Promise<void> {
   const last = await openPage(t)
   const failed = await last.call("start", volume)
@@ -164,9 +167,9 @@ async function clearedDuring(
   t: Tabs,
   volume: string,
   place: Trouble,
-  clears: number,
+  { clears = 1, isNew = false } = {},
 ): Promise<void> {
-  await (await withVolume(t, volume)).close()
+  if (!isNew) await (await withVolume(t, volume)).close()
   const old = await openPage(t)
   const starting = old.call("start", volume, place)
   const signed = await old.call("reached")
@@ -191,27 +194,21 @@ async function clearedDuring(
   await old.close()
   if (lost) {
     // A known sign must stop the old Worker after the listing, even on affected versions.
-    const vulnerable =
-      place === Trouble.PAUSE_NAMED &&
-      signed === false &&
-      lost.code === LOST &&
-      t.engine === Engine.Chromium &&
-      Number.parseInt(t.context.browser()?.version() ?? "", 10) < FIXED_CHROMIUM
-    const expected = TOO_LATE.has(place) || vulnerable
-    t.check("a start that can notice the clear costs no files", expected, lost)
-    return expectCured(t, next, volume, lost)
+    const isUnsigned = place === Trouble.PAUSE_NAMED && signed === false && lost.code === LOST
+    const isExpected = deletesNewFiles(t) && (TOO_LATE.has(place) || isUnsigned)
+    t.check("a start that can notice the clear costs no files", isExpected, lost)
+    return expectCured(t, next, volume)
   }
   if (isFirst) {
     const names = await namesOf(next, volume)
-    t.check("the end of the new tab says when its files are gone", names.length === 1, names)
+    t.check("the end of the new tab says when its files are gone", names.length > 0, names)
     if (names.length > 0) await expectNew(t, volume)
     return
   }
   await expectUsable(t, await startedOrCleared(t, next, volume, opening), volume)
 }
 /** The tab couldn't save. Once it is closed and the site is cleared again, the volume works. */
-async function expectCured(t: Tabs, tab: StorePage, volume: string, lost: Told): Promise<void> {
-  t.check("only Chromium loses the files of the new tab", t.engine === Engine.Chromium, lost)
+async function expectCured(t: Tabs, tab: StorePage, volume: string): Promise<void> {
   const names = await namesOf(tab, volume)
   t.check("the browser has deleted them", names.length === 0, names)
   await tab.close()
@@ -224,11 +221,18 @@ async function expectCured(t: Tabs, tab: StorePage, volume: string, lost: Told):
 }
 const during = PLACES.map((place): PageCase => ({
   name: `a clear during a start (${place}) ends it or gives it an empty volume, and no file of a new tab is lost in silence`,
-  work: (t, volume) => clearedDuring(t, volume, place, 1),
-})).concat({
-  name: "two clears during one start end it or give it an empty volume, and no file of a new tab is lost in silence",
-  work: (t, volume) => clearedDuring(t, volume, Trouble.PAUSE_NAMES, 2),
-})
+  work: (t, volume) => clearedDuring(t, volume, place),
+})).concat(
+  {
+    name: "two clears during one start end it or give it an empty volume, and no file of a new tab is lost in silence",
+    work: (t, volume) => clearedDuring(t, volume, Trouble.PAUSE_NAMES, { clears: 2 }),
+  },
+  // It makes its file then, and has none to find.
+  [Trouble.PAUSE_FILE, Trouble.PAUSE_OPEN].map((place) => ({
+    name: `a clear during the first start of a volume (${place}) ends it or gives it an empty volume, and no file of a new tab is lost in silence`,
+    work: (t: Tabs, volume: string) => clearedDuring(t, volume, place, { isNew: true }),
+  })),
+)
 
 /** `old` has opened nothing, because the site was cleared before. A new tab can save its files all the same. */
 async function expectNoHarm(
@@ -262,24 +266,63 @@ const betweenTries = (["start", "erase"] as const).map((op): PageCase => ({
     await expectNoHarm(t, volume, old, opening, holder)
   },
 }))
-/** Its owner gives the lock back after the clear, and still has the file open then. The browser does that when it ends a tab. */
-const inLine: PageCase = {
-  name: "a clear while a start waits for the volume's lock doesn't break the site's files",
-  async work(t, volume) {
-    const holder = await withVolume(t, volume)
-    await holder.call("order", Deed.HOLD, volume)
-    await holder.call("order", Deed.LOCK, volume)
-    const old = await openPage(t)
-    const opening = old.call("start", volume)
-    await overOrWaiting(old, volume, opening)
-    const clearing = clear(t)
-    // Firefox doesn't finish a clear while a file is open.
-    if (t.engine === Engine.Firefox) await holder.call("order", Deed.RELEASE, volume)
-    await clearing
-    await holder.call("order", Deed.UNLOCK, volume)
-    await expectNoHarm(t, volume, old, opening, holder)
-  },
+/**
+ * A start waits for the lock. Its owner gives that back after the clear, and still has the file open then. The browser does that when it
+ * ends a tab. Goes on once the start may have the lock. `asks` is how the disk Worker comes by the site's sign: before the clear, or after it.
+ */
+async function clearedInLine(
+  t: Tabs,
+  volume: string,
+  asks: typeof Trouble.SIGN_FOUND | typeof Trouble.SIGN_AFTER_GO,
+): Promise<{ holder: StorePage; old: StorePage; opening: Promise<Told | null> }> {
+  const holder = await withVolume(t, volume)
+  await holder.call("order", Deed.HOLD, volume)
+  await holder.call("order", Deed.LOCK, volume)
+  const old = await openPage(t)
+  const opening = old.call("start", volume, asks)
+  const isLate = asks === Trouble.SIGN_AFTER_GO
+  if (!isLate) await old.call("reached")
+  const early = await overOrWaiting(old, volume, opening)
+  t.check("the start waits for the lock", early === undefined, early)
+  const clearing = clear(t)
+  // Firefox doesn't finish a clear while a file is open.
+  if (t.engine === Engine.Firefox) await holder.call("order", Deed.RELEASE, volume)
+  await clearing
+  // Nobody waits for that answer: after a clear WebKit can open the new database and then never let anybody read it.
+  if (isLate) await old.call("go")
+  await holder.call("order", Deed.UNLOCK, volume)
+  return { holder, old, opening }
 }
+const inLine: readonly PageCase[] = [
+  {
+    name: "a clear while a start waits for the volume's lock doesn't break the site's files",
+    async work(t, volume) {
+      const { holder, old, opening } = await clearedInLine(t, volume, Trouble.SIGN_FOUND)
+      await expectNoHarm(t, volume, old, opening, holder)
+    },
+  },
+  {
+    name: "a clear while a start waits for the volume's lock and doesn't know the site yet ends it or gives it an empty volume that saves",
+    async work(t, volume) {
+      const { holder, old, opening } = await clearedInLine(t, volume, Trouble.SIGN_AFTER_GO)
+      // No sign tells it of the clear. The other browsers still have another folder after a clear, Firefox the same one.
+      if (t.engine !== Engine.Firefox) return expectNoHarm(t, volume, old, opening, holder)
+      const failed = await opening
+      await holder.close()
+      if (failed) {
+        // Firefox doesn't always list a folder from before a clear. Nothing was saved then, and the next tab can start.
+        await old.close()
+        return expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
+      }
+      const kept = await old.call("read", FILE)
+      t.check("the old files are gone", kept === null, kept)
+      // Nothing but this save may be needed for the next tab.
+      await old.call("save", FILE, NEW)
+      await old.close()
+      await expectNew(t, volume)
+    },
+  },
+]
 
 /**
  * The disk Worker of `old` stands in a call for its file, and goes on only after the clear. Firefox doesn't finish that before the Worker
@@ -293,6 +336,40 @@ export async function clearWhileStill(t: Tabs, old: StorePage): Promise<void> {
   await old.call("go")
   await clearing
 }
+/** Only Chromium gives a new tab its own volume lock while the old Worker still has the file open. */
+async function saveBeforeResume(t: Tabs, old: StorePage, volume: string): Promise<StorePage> {
+  await clear(t)
+  const fresh = await openPage(t)
+  const failed = await fresh.call("start", volume)
+  if (failed) throw new Error(failed.message)
+  await fresh.call("write", FILE, NEW)
+  await old.call("go")
+  return fresh
+}
+const afterOpen = (place: Trouble, beside: boolean): PageCase => ({
+  name: `a clear just after the file opens (${place}, ${beside ? "a new tab saves" : "alone"}) ends the start with OWNER_LOST`,
+  ...(beside ? { engines: [Engine.Chromium] } : {}),
+  async work(t, volume) {
+    const old = await openPage(t)
+    const starting = old.call("start", volume, place)
+    const signed = await old.call("reached")
+    t.check("the Worker has the expected sign", signed === (place === Trouble.PAUSE_OPENED), signed)
+    const fresh = beside ? await saveBeforeResume(t, old, volume) : undefined
+    if (!fresh) await clearWhileStill(t, old)
+    const failed = await starting
+    t.check("the old start reports the clear", failed?.code === LOST, failed)
+    await old.close()
+    if (!fresh) return expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
+    const lost = await fresh.call("stop")
+    if (!lost) return expectNew(t, volume)
+    t.check(
+      "only older Chromium can lose the new files",
+      deletesNewFiles(t) && lost.code === LOST,
+      lost,
+    )
+    await expectCured(t, fresh, volume)
+  },
+})
 /** Chromium can stay for good inside the call that closes a file from before a clear. */
 const inErasure: PageCase = {
   name: "eraseCorrupt ends when the site is cleared while it reads the volume, and removes nothing",
@@ -355,6 +432,10 @@ const busy: PageCase = {
   },
 }
 export const CLEAR_CASES: readonly PageCase[] = during.concat(
+  [Trouble.PAUSE_OPENED, Trouble.PAUSE_OPENED_LATE].flatMap((place) => [
+    afterOpen(place, false),
+    afterOpen(place, true),
+  ]),
   broken,
   live,
   betweenTries,

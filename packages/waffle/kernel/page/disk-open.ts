@@ -15,7 +15,7 @@ import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
 import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
-import { FileState } from "../core.ts"
+import { FileState } from "../tables/store.ts"
 import { Busy, type Patience, type TellStage } from "./disk-messages.ts"
 import {
   DENIED,
@@ -113,6 +113,7 @@ export async function takeAgain(
 
 interface Entry {
   createSyncAccessHandle(): Promise<DiskFile>
+  getFile(): Promise<{ readonly size: number }>
 }
 /**
  * The site's storage for a volume whose last owner may be ending just now. A browser frees that one's file a moment after its
@@ -206,7 +207,10 @@ class HandoffDirectory implements Directory {
     if (!("createSyncAccessHandle" in entry))
       throw new DiskRefusal(notAllowed("it has no createSyncAccessHandle"))
     const isNew = !this.old.has(name)
-    return { createSyncAccessHandle: () => this.storage.open(entry, name, isNew) }
+    return {
+      createSyncAccessHandle: () => this.storage.open(entry, name, isNew),
+      getFile: () => entry.getFile(),
+    }
   }
   removeEntry(name: string): Promise<void> {
     return this.directory.removeEntry(name)

@@ -11,7 +11,8 @@ import { holdLife } from "../../../store/disk/disk-watch.ts"
 import { FileInMemory } from "../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../store/disk/volume.ts"
 import { type GiveBack, isTaken } from "../../../store/disk/web-locks.ts"
-import { DISK_OWNER, diskFrom, type DiskParts, Kernel, wordsOf } from "../../core.ts"
+import { DISK_OWNER } from "../../tables/layout.ts"
+import { diskFrom, type DiskParts, Kernel, wordsOf } from "../../core.ts"
 import { TABLES_VERSION } from "../../tables-version.ts"
 import { eraseVolume } from "../disk-erase.ts"
 import type {
@@ -124,7 +125,7 @@ async function serveVolume(
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   opened.isStopped = () => isStopped(w)
   const tellMoved = progressTeller(w, () => post({ moved: true }))
-  const file = new ToldFile(opened, tellMoved)
+  const file = new ToldFile(opened, tellMoved, kernel)
   const started = performance.now()
   const disk = await mountVolume(memory, at, file, programs, memoryPages, make)
   if (checkpointAt) disk.checkpointAt = checkpointAt

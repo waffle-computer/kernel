@@ -3,14 +3,16 @@
  * and a side has a name only while somebody has its master.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/terminal-names.ts [CASE...]`.
  */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { FT_CHAR, Open } from "../../../kernel/abi/wire.ts"
-import { ENXIO } from "../../../kernel/core-ts/abi/wire.ts"
-import { May } from "../../../kernel/core-ts/files/src/shared/lookup.ts"
-import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { FT_CHAR, Open, ENXIO } from "../../../kernel/abi/wire.ts"
+import { May } from "../../../kernel/tables/files.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { devices } from "../../../kernel/late/system-image.ts"
-import { Device, Errno, P, PTMX, PTY_MAJOR } from "../core.ts"
+import { Device } from "../../../kernel/abi/file-calls.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
+import { PTMX, PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -53,8 +55,8 @@ function isGood(f: Findings, h: Hand, ...others: readonly string[]): void {
 }
 /** From now on the program belongs to this user and group. */
 function becomes({ h, by }: Program, uid: number, gid = uid): void {
-  h.world.kernel.setProc(by!.slot, P.Uid, uid)
-  h.world.kernel.setProc(by!.slot, P.Gid, gid)
+  setProcessWord(h.world.kernel, by!.slot, P.Uid, uid)
+  setProcessWord(h.world.kernel, by!.slot, P.Gid, gid)
 }
 /** What a program can compare after `stat` or `fstat`, in one line. */
 function told(program: Program, answer: number | undefined): string {
@@ -297,7 +299,7 @@ const cases: Readonly<Record<string, Case>> = {
     const side = makeForPage(kernel, slot)
     f.isTrue(`the page's terminal: ${side}`, side >= 0)
     has(f, program, CONSOLE_NAME, usual)
-    kernel.beFirst(slot)
+    h.world.programs.beFirst(slot)
     const console = opens(f, program, CONSOLE_NAME)
     has(f, program, CONSOLE_NAME, { mode: ITS_OWN, owner: `0:${TTY}`, device: CONSOLE })
     const file = agree(f, program, CONSOLE_NAME, console)

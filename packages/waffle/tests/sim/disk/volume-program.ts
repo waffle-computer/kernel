@@ -1,22 +1,22 @@
 import {
   FileType,
-  Head,
   newStat,
   OpenFlag,
-  PAGE,
   SOURCE_WORDS,
-  StoreErrno as Errno,
-  type StoreStat as Stat,
+  Errno,
+  type Stat,
   Time,
-  checksum,
-  stepPages,
-} from "../../kernel/core.ts"
+} from "../../../kernel/tables/files.ts"
+import { Head, PAGE } from "../../../kernel/tables/store.ts"
+import { checksum } from "../../../store/log/checksum.ts"
+import { stepPages } from "../../kernel/core.ts"
 import { nsAt } from "../../../store/time.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { VolumeFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../../store/disk/disk-loop.ts"
 import { Index } from "../../../store/disk/index.ts"
-import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
+import { findRoots, leadsToSame, R, readRoots } from "../../../store/disk/root.ts"
+import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
 import { ROOT_BLOCKS } from "../../../store/disk/space.ts"
 import { Tree } from "../../../store/disk/tree.ts"
 import { coreInTypescript } from "./calls-in-typescript.ts"
@@ -25,6 +25,7 @@ import {
   type Clock,
   DiskSide,
   emptyOld,
+  filesIn,
   type MountOptions,
   OLD,
   OLD_FOLDER,
@@ -637,6 +638,24 @@ const hasContents = (file: OpenFile): boolean =>
     .some((word) => word !== 0)
 
 /**
+ * The first number above those of all files that a root record tells of, or a commit that a mount can find, also behind a gap. After a
+ * gap the groups go on far above the others. Without the record of that beginning nothing leads to them.
+ */
+export function nextNumber(file: OpenFile): number {
+  const roots = readRoots(file)
+  const [root] = roots
+  if (!root) return 0
+  const most = Math.max(...roots.map((record) => record[R.LOG_GROUP]!)) + NUMBERS_LEFT_OUT / 2
+  const found = pieces(file, root).map(({ group }) => group)
+  const groups = Array.from(new Set(found)).filter((group) => group <= most)
+  const files = groups.flatMap((group) => {
+    const records = recordsOf(file, root, group)
+    return records ? Array.from(filesIn(records), (number) => number + 1) : []
+  })
+  return Math.max(...roots.map((record) => record[R.NEXT_FILE]!), ...files)
+}
+
+/**
  * What the file tells of commits, wherever it does: the highest one, and whether the two root records lead to different trees.
  * Without a record only that there was something can be said, and `isNameless` does.
  */
@@ -646,12 +665,13 @@ export function traces(file: OpenFile): {
   readonly hasTwoTrees: boolean
   readonly isNameless: boolean
 } {
-  const roots = readRoots(file)
+  const { whole: roots, saved: torn = 0 } = findRoots(file)
   const [root] = roots
   if (!root) return { highest: 0, saved: 0, hasTwoTrees: false, isNameless: hasContents(file) }
   return {
     highest: Math.max(0, ...pieces(file, root).map(({ group }) => group)),
-    saved: Math.max(...roots.map((record) => record[R.LOG_SAVED]!)),
+    // A part of a record can be all that says that a commit is missing.
+    saved: Math.max(torn, ...roots.map((record) => record[R.LOG_SAVED]!)),
     hasTwoTrees: roots.length > 1 && !leadsToSame(roots[0]!, roots[1]!),
     isNameless: false,
   }

@@ -3,24 +3,12 @@
  * file that was opened, because by then the name, or a link on the way to it, may lead to another one. The same file can be
  * compiled before anybody starts it.
  */
-import { ENOENT, ENOMEM, ETXTBSY } from "../abi/wire.ts"
-import {
-  type Files,
-  FileType,
-  keyOf,
-  newStat,
-  NO_THREAD,
-  OpenFlag,
-  type ProgramFacts,
-  type ProgramFiles,
-  ROOT_INO,
-  type Rounds,
-  type RustCore,
-  type StoreStat as Stat,
-  type Task,
-  Unfinished,
-  versionOf,
-} from "../core.ts"
+import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
+import type { Files, ProgramFiles, RustCore } from "../core.ts"
+import { FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../tables/files.ts"
+import { keyOf, type ProgramFacts, versionOf } from "./task/program-facts.ts"
+import { NO_THREAD, Unfinished } from "./task/unfinished.ts"
+import type { Rounds, Task } from "./task/task.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import type { KnownPrograms } from "./known-programs.ts"
 import type { Held, MemoryBudget } from "./instances/memory-budget.ts"
@@ -66,15 +54,19 @@ export interface Contents {
   keep(slot: number): number
   close(): void
 }
+/** A close belongs to the start that opened the handle. Another start may have reused it. */
+export interface OpenPrograms extends Pick<ProgramFiles, "now" | "read" | "keep"> {
+  close(slot: number, handle: number, by: Unfinished): void
+}
+
 /** One of the store. */
 export class StoredContents implements Contents {
   /** `facts` are what it was when it was opened, or when its contents came. `slot` has it open, and `by` waits for its bytes. */
   constructor(
-    private readonly files: ProgramFiles,
+    private readonly files: OpenPrograms,
     private readonly slot: number,
     readonly facts: ProgramFacts,
     private readonly by: Unfinished,
-    private readonly core?: Pick<RustCore, "stillOpenBy">,
   ) {}
   get key(): string {
     return this.facts.key
@@ -108,9 +100,7 @@ export class StoredContents implements Contents {
     return this.files.keep(slot, this.facts.handle)
   }
   close(): void {
-    const { handle } = this.facts
-    if (this.core && !this.core.stillOpenBy(handle, this.by)) return
-    this.files.close(this.slot, handle)
+    this.files.close(this.slot, this.facts.handle, this.by)
   }
 }
 /** Programs in files that are not in the store, such as those in a folder of the computer in Node. */
@@ -274,7 +264,7 @@ async function compileInRust(
   try {
     await compiler.files.patient(() => {
       const found = core.openProgram(NO_THREAD, path, by)
-      if (typeof found !== "object") return found ?? -ENOENT
+      if (typeof found !== "object") return found
       opened = found
       return 0
     })
@@ -288,7 +278,7 @@ function aheadOf(core: RustCore, { handle, key, size }: ProgramFacts, by: Unfini
   return {
     key,
     size,
-    read: (into, at) => core.readProgram(NO_THREAD, handle, into, at, by) ?? -ENOENT,
+    read: (into, at) => core.readProgram(NO_THREAD, handle, into, at, by),
     check: () => {
       const now = core.openedProgram(NO_THREAD, handle)
       return typeof now === "object" && now.key === key ? 0 : -ETXTBSY

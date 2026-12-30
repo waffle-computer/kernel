@@ -1,18 +1,9 @@
 /** The kernel's core in TypeScript under the programs of a volume. It goes with that core. */
 import { BLOCK as WAIT } from "../../../kernel/abi/calls.ts"
-import {
-  Files,
-  Head,
-  LOAD_NAMES,
-  LOAD_ROOM,
-  LoadField,
-  LoadState,
-  ROOT_INO,
-  SharedLock,
-  StoreErrno as Errno,
-  type StoreStat as Stat,
-  Waiter,
-} from "../../kernel/core.ts"
+import { SteppedFiles } from "./stepped-files.ts"
+import { Head, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState } from "../../../kernel/tables/store.ts"
+import { ROOT_INO, Errno, type Stat } from "../../../kernel/tables/files.ts"
+import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
 import {
   type Answering,
   type Calls,
@@ -31,13 +22,6 @@ const OWN_LOAD = Head.LOADS + WRITER * LoadField.WORDS
 /** What `onSync` answers for a call that now waits for the disk Worker. */
 const WAITING = 1
 
-let isEndedAfterStep = false
-const { stepAside } = SharedLock.prototype
-SharedLock.prototype.stepAside = function stepAsideOrEnd(): void {
-  if (isEndedAfterStep) throw new Ended()
-  stepAside.call(this)
-}
-
 /** A page that a program waits for, or with `LOAD_NAMES` the names of a directory, or room for others with `LOAD_ROOM`. */
 interface AwaitedPage {
   readonly row: number
@@ -46,7 +30,8 @@ interface AwaitedPage {
 
 class CallsInTypescript implements Calls {
   readonly renewsEmpty = false
-  private readonly store: Files
+  private readonly store: SteppedFiles
+  endsAfterStep = false
   private readonly w: Int32Array
   private awaited: AwaitedPage | undefined
   /** What the disk Worker answered last to a program that waited, until that has made its call again. */
@@ -58,7 +43,10 @@ class CallsInTypescript implements Calls {
     { memory, at }: Tables,
     private readonly disk: Answering,
   ) {
-    this.store = new Files(memory, at, WRITER)
+    this.store = new SteppedFiles(memory, at, WRITER)
+    this.store.afterStep = () => {
+      if (this.endsAfterStep) throw new Ended()
+    }
     this.w = this.store.w
     // One that has no room asks for a commit.
     this.store.onSync = () => disk.save() ?? -Errno.AGAIN
@@ -67,12 +55,6 @@ class CallsInTypescript implements Calls {
       names: (directory) => this.load(directory, LOAD_NAMES, 0),
       room: (count) => this.load(0, LOAD_ROOM, count),
     }
-  }
-  set endsAfterStep(isEnded: boolean) {
-    isEndedAfterStep = isEnded
-  }
-  get endsAfterStep(): boolean {
-    return isEndedAfterStep
   }
 
   // ---- Waiting for the disk Worker ----

@@ -2,14 +2,15 @@
 import { ofWall, sharedNow, toShared } from "../../store/clock.ts"
 import { type Broken, JS_TAG } from "../abi/gate.ts"
 import { WasmWaitImport } from "../../memory/wasm-format.ts"
-import { G } from "../core-ts/combined/kernel/layout.ts"
-import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { SOURCE_WORDS } from "../core-ts/files/src/store.ts"
-import { type Question, Questions } from "../core-ts/late/questions.ts"
+import { G } from "../tables/layout.ts"
+import type { KernelLayout } from "../tables/memory.ts"
+import { SOURCE_WORDS } from "../tables/files.ts"
+import { type Question, PendingQuestions as Questions } from "../worker/task/questions.ts"
 import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
-import { NO_PROGRAM } from "../core-ts/combined/unfinished.ts"
+import { NO_PROGRAM } from "../worker/task/unfinished.ts"
 import { AREA, WANTED_NAME } from "./area.ts"
+import type { BrokenTables } from "./broken-tables.ts"
 import { type Contents, HostCalls, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Part } from "./part.ts"
@@ -115,6 +116,8 @@ export interface Around {
   awaitLock(): void
   /** The file store, which notes things about a change that it is making. */
   readonly handles?: { forgetChange(): void } | undefined
+  /** Whether a call has found the tables broken. */
+  readonly broken?: Pick<BrokenTables, "found" | "mustBeWhole"> | undefined
 }
 /** What the module offers that takes no lock, so it always has an answer. */
 interface AtOnce {

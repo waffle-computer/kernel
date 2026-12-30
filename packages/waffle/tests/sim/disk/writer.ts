@@ -10,6 +10,13 @@ import {
   parentOf,
 } from "./model.ts"
 
+export interface Interruption {
+  readonly interrupted: OpKind
+  readonly before: number
+  readonly wanted: number
+  readonly left: number
+}
+
 export interface WriterReport {
   /** Nothing that happens now reaches a program any more. */
   isOver(): boolean
@@ -17,7 +24,7 @@ export interface WriterReport {
   faults(): number
   /** So many flushes have returned. */
   flushes(): number
-  note(what: string): void
+  note(what: string | Interruption): void
   /** A call changed something. */
   changed(): void
   /** A call that had to succeed did not. It began after so many faults. */
@@ -325,7 +332,7 @@ export class Writer {
     const result = volume.begin(call)
     if (result !== undefined) return result
     const left = volume.sizeOf(op.path)
-    this.report.note(`it is ended on the way, with ${left} bytes left`)
+    this.report.note({ interrupted: op.kind, before: old, wanted: op.length, left })
     if (left < wanted || left > old)
       this.report.misread(`${describe(op)}: ${left} bytes are left of ${old}`)
     // What is left of an emptied file is there, even when its contents have not all arrived.

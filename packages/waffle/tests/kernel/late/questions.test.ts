@@ -6,7 +6,10 @@ import { QuestionsInRust } from "../../../kernel/core/questions-in-rust.ts"
 import { Waiting, type Waiter } from "../../../kernel/late/waiting.ts"
 import { Core } from "../core/builds.ts"
 import { OwnPage } from "../core/own-page.ts"
-import { type Kernel, P, ProcState, type Question, Questions, StoreErrno } from "../core.ts"
+import { type Kernel, Questions } from "../core.ts"
+import { P, ProcState } from "../../../kernel/tables/layout.ts"
+import type { Question } from "../../../kernel/worker/task/questions.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 
@@ -35,10 +38,10 @@ function scene({ isReady = () => true }: Scene = {}) {
   const inRust = (): QuestionsInRust => {
     const page = new OwnPage(world).core
     const ask: PageCore["ask"] = (call) => (isReady() ? page.ask(call) : undefined)
-    return new QuestionsInRust({ ask })
+    return new QuestionsInRust({ ask, kernel: page.kernel })
   }
   const answers = core === Core.TYPESCRIPT ? undefined : inRust()
-  const waiting = new Waiting(kernel, questions, answers)
+  const waiting = new Waiting(kernel, answers ?? questions)
   const waiters = new Map<number, Waiter>()
   questions.tell = (question: Question) => void waiters.set(question.what, waiting.of(question))
   return {

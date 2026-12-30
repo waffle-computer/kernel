@@ -1,7 +1,10 @@
 /** Git has threads and forks. Its parent hears from the kernel when there is no memory in which it could go on beside its child. */
+import { WorkerJobs } from "../worker-jobs.ts"
+import { countPages, memoryCalls } from "../given-memory.ts"
 import { expect } from "bun:test"
 import { sh } from "./driver.ts"
-import { NONE, type Task } from "../../../kernel/core.ts"
+import { NONE } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { type Image, pagesOf } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -32,10 +35,10 @@ class Growing extends SuspendHost {
     if (image.number === NONE) return super.lend(image)
     const pages = pagesOf(image) + 1
     shared.grow(image.number, pages)
-    kernel.setMemoryPages(image.number, pages)
-    kernel.countMemory(PLENTY)
+    memoryCalls(kernel).setMemoryPages(image.number, pages)
+    countPages(kernel, PLENTY)
     super.lend(image)
-    kernel.countMemory(-PLENTY)
+    countPages(kernel, -PLENTY)
   }
 }
 /** What a child of git says, three times, on a page with so much `room` for shared memories. */
@@ -80,7 +83,7 @@ testReleased(
       const host = (await bootReleased({ diagnostic: () => {}, ...crowded })) as Counting
       host.kernel.limitMemories(memories * ONE)
       // Without it nobody waits in the queue.
-      host.kernel.room = 1
+      new WorkerJobs(host.kernel).setRoom(1)
       const { out } = await sh(host, `while :; do :; done & ${GIT}; kill $!; wait`)
       expect({ out, sent: host.sent }).toEqual({ out: said, sent })
     }

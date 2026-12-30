@@ -1,7 +1,7 @@
 /** Who still runs a program, when that changes between two looks at the tables. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { type UserTables, Users } from "../../../../../kernel/page/api/catalog/users.ts"
-import { P, ProcState } from "../../../core.ts"
+import { P, ProcState } from "../../../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { afterNextLook, changeNames, endWorlds, settle, World } from "./world.ts"
 

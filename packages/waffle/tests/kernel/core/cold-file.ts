@@ -1,13 +1,7 @@
 /** A page of a file that only the disk has. Nothing here reads a variable or a file, because pages load it too. */
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import {
-  COLD_MAP,
-  InodeField,
-  LoadField,
-  LoadState,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { COLD_MAP, InodeField, LoadField, LoadState, Head } from "../../../kernel/tables/store.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head } from "../core.ts"
 
 /** A file of which only the disk has a page, the first one or another. The test is the disk, and answers the first process. */
 export class ColdFile {

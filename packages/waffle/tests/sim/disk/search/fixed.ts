@@ -9,6 +9,7 @@ import { searchSuite } from "./suite.ts"
 export const fixedSuite = searchSuite<FixedInput>({
   name: "disk-fixed",
   program: "fixed-program.ts",
+  usesStore: true,
   input: fc.record({ search: fc.constantFrom(...Object.values(FixedSearch)) }),
   checks: Object.values(FixedCheck),
   mutants: fixedMutants,
@@ -21,6 +22,7 @@ const WRITES_MOST = 40
 export const leftOutSuite = searchSuite<LeftOutInput>({
   name: "disk-left-out",
   program: "left-out-program.ts",
+  usesStore: true,
   input: fc.record({
     gap: fc.constantFrom(...Object.values(Gap)),
     writes: fc.constantFrom(...Array.from({ length: WRITES_MOST }, (_, i) => i)),

@@ -3,6 +3,9 @@
  * this file, so that the list of numbers for Rust can read it, see `tooling/kernel-numbers.ts`.
  */
 
+/** What `G.Broken` says: the place in the low byte, a `ground::Place`, and above it the row, or 0 when it is no row's fault. */
+export const BrokenWord = { NONE: 0, PLACE_BITS: 8, PLACE_MASK: 0xff } as const
+
 /**
  * What a call of the module answers. 0 or more is its result, and a small negative number is an errno. These are neither.
  * The call has changed nothing then, so it can be made again as it was.
@@ -134,6 +137,9 @@ export const Claimed = { SIGNAL: 63, FROM_THREAD: 64 } as const
 
 /** The descriptors of a new pipe in one word: the one to read from, and above it the one to write to. */
 export const PipeEnds = { READS: 0xffff, WRITES_SHIFT: 16 } as const
+
+/** Whether the page should open a deferred input source. */
+export const InputDemand = { Gone: 0, Waiting: 1, Wanted: 2 } as const
 
 /** How `wait` looks for a child. From `EVENTS_SHIFT` on are the bits of `WaitEvent` that it is about. */
 export const WaitHow = {

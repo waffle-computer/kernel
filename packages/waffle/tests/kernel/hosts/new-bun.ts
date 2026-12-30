@@ -1,7 +1,10 @@
 /** The new kernel in Bun: its tables, its files and all programs in one thread. It has no disk. */
+import { countsOf } from "../audit/counts.ts"
 import { bootWith, usualCore } from "../check.ts"
 import { type ExitStatus, sh } from "../worker/driver.ts"
-import { Kernel, PAGE_OWNER, PageInRust, programsLeft } from "../core.ts"
+import { Kernel, PageInRust } from "../core.ts"
+import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { programsLeft } from "../../../kernel/tables/apps.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { AsRoot } from "../../../kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../../kernel/page/own/name-files.ts"
@@ -90,7 +93,7 @@ export class NewInBun implements Machine {
     const { files, screens } = pageOf(this.host)
     await addNameFiles(new AsRoot(files))
     this.screens = screens
-    this.kept = this.host.kernel.counts().processes
+    this.kept = countsOf(this.host.kernel).processes
     this.scene = await besideHost(this.host)
     if (this.hasPython) await this.addPython()
   }
@@ -145,7 +148,7 @@ export class NewInBun implements Machine {
     return talk
   }
   async left(): Promise<readonly string[]> {
-    const processes = this.host.kernel.counts().processes - this.kept
+    const processes = countsOf(this.host.kernel).processes - this.kept
     const before = this.unended.reduce((sum, kernel) => sum + programsLeft(kernel), 0)
     return (processes === 0 ? [] : [`${processes} processes go on`]).concat(
       before === 0 ? [] : [`${before} processes go on in a kernel from before`],

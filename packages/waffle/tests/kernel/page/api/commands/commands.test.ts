@@ -1,9 +1,12 @@
 /** How a command begins and ends, on real tables and with a Worker that this thread plays. */
+import { countsOf } from "../../../audit/counts.ts"
+import type { KernelTables } from "../../../audit/processes.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type { SpawnCommandOptions } from "../../../../../kernel/page/types/commands.ts"
 import { PageProcess, type Program } from "../../../../../kernel/page/own/process.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import { G, Kernel, NONE, PAGE_OWNER } from "../../../core.ts"
+import { G, NONE } from "../../../../../kernel/tables/layout.ts"
+import { Kernel } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 import { DEADLINE_MS, playDeadline } from "../../played.ts"
@@ -29,17 +32,17 @@ const programs: Record<string, Behaviour> = {
 }
 interface Counted extends Made {
   /** What is in use in the kernel's tables. */
-  counts(): ReturnType<Kernel["counts"]>
+  counts(): ReturnType<typeof countsOf>
 }
 const made: Made[] = []
 function make(more: Record<string, Behaviour> = {}): Counted {
-  let onlooker: Kernel | undefined
+  let onlooker: KernelTables | undefined
   const all = makeRuntime({ ...programs, ...more }, {}, (memory, at) => {
-    onlooker = new Kernel(memory, at, PAGE_OWNER)
+    onlooker = { words: new Int32Array(memory), at }
     return Promise.resolve()
   })
   made.push(all)
-  return { ...all, counts: () => onlooker!.counts() }
+  return { ...all, counts: () => countsOf(onlooker!) }
 }
 afterEach(async () => {
   for (const { runtime } of made.splice(0)) await runtime.dispose().catch(() => {})

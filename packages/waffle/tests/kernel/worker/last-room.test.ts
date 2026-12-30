@@ -1,14 +1,10 @@
 /** Two Workers want the last room for a memory that threads share. One of them gets it, or both hear that there is none. */
 import { afterAll, expect, test } from "bun:test"
-import {
-  type Kernel,
-  MAX_MEMORIES,
-  type MemoryRoom,
-  type MemoryRow,
-  NONE,
-  type Task,
-} from "../../../kernel/core.ts"
-import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
+import type { Kernel } from "../../../kernel/core.ts"
+import { MAX_MEMORIES, NONE } from "../../../kernel/tables/layout.ts"
+import type { MemoryRoom, MemoryRow } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
+import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { answering, GONE, makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -39,7 +35,7 @@ function scene({ room = ALL_ROOM, limit, used = 0 }: Scarce, step = (): void => 
   const { kernel: second } = newWorker(kernel.memory, at, OTHER, tasks)
   const [mine, others] = tasks as [Task, Task]
   const keep = (by: Kernel, { slot }: Task): boolean =>
-    by.keepMemory(slot, needs({ pages: PAGES, most: MOST }), room)
+    memoryCalls(by).keepMemory(slot, needs({ pages: PAGES, most: MOST }), room)
   return { kernel, first, second, mine, others, keep }
 }
 const memoriesOf = (kernel: Kernel): MemoryRow[] =>
@@ -54,7 +50,7 @@ test.each(Object.entries(SCARCE))(
     expect(keep(second, others)).toBe(false)
     expect(memoriesOf(kernel)).toEqual(before)
     expect([kernel.memoryHeld(), kernel.keptFor(others.slot)]).toEqual([0, NONE])
-    first.giveUpMemory(mine.slot)
+    memoryCalls(first).giveUpMemory(mine.slot)
     expect(keep(second, others)).toBe(true)
     expect(keep(first, mine)).toBe(false)
     expect(kernel.keptFor(mine.slot)).toBe(NONE)
@@ -69,21 +65,26 @@ function together(at: number) {
   const all = PAGES
   const { kernel, first, second, mine, keep } = scene({ room: { ...ALL_ROOM, all } }, () => ask())
   ask = (): void => {
-    if (left-- === 0) isTaken = second.reserveMemory(1, all)
+    if (left-- === 0) isTaken = memoryCalls(second).reserveMemory(1, all)
   }
   const isKept = keep(first, mine)
   const wasAsked = left < 0
-  if (!wasAsked) isTaken = second.reserveMemory(1, all)
+  if (!wasAsked) isTaken = memoryCalls(second).reserveMemory(1, all)
   return { isKept, isTaken, wasAsked, held: kernel.memoryHeld() + kernel.sharedHeld() }
 }
 test("one keeps the last pages, and at each of its steps another one asks for a page without the lock", () => {
   let steps = 0
+  const winners = new Set<boolean>()
   for (; ; steps++) {
     const { isKept, isTaken, wasAsked, held } = together(steps)
     expect([isKept, held]).toEqual(isTaken ? [false, 1] : [true, PAGES])
+    winners.add(isTaken)
     if (!wasAsked) break
   }
-  if (answering.isStepped) expect(steps).toBeGreaterThan(1)
+  if (answering.isStepped) {
+    expect(steps).toBeGreaterThan(1)
+    expect(winners).toEqual(new Set([true, false]))
+  }
 })
 test("nobody finds the pages of a kept memory while it is made, used and given back", () => {
   const all = PAGES
@@ -92,11 +93,13 @@ test("nobody finds the pages of a kept memory while it is made, used and given b
   const { kernel, first, second, mine, keep } = scene({ room: { ...ALL_ROOM, all } }, () => ask())
   const { slot } = mine
   expect(keep(first, mine)).toBe(true)
-  ask = (): void => void (found += Number(second.reserveMemory(1, all)))
-  first.madeMemory(slot, PAGES)
-  first.useMemory(slot)
+  ask = (): void => void (found += Number(memoryCalls(second).reserveMemory(1, all)))
+  memoryCalls(first).madeMemory(slot, PAGES)
+  memoryCalls(first).useMemory(slot)
+  expect(kernel.memoryOf(slot)).toBe(0)
   expect(first.countGrowth(0, 1, { ...GROWTH_LIMITS, pages: all })).toBe(false)
-  first.releaseMemory(slot)
+  memoryCalls(first).releaseMemory(slot)
+  expect(kernel.memoryOf(slot)).toBe(NONE)
   ask()
   expect(found).toBe(0)
   expect([kernel.memoryHeld(), kernel.sharedHeld()]).toEqual([0, PAGES])
@@ -105,12 +108,13 @@ test("a memory that grows gets the last page, or the other one does", () => {
   const all = PAGES + 1
   for (const isFirst of [true, false]) {
     const { kernel, first, second, mine, keep } = scene({ room: { ...ALL_ROOM, all } })
-    keep(first, mine)
-    first.madeMemory(mine.slot, PAGES)
-    first.useMemory(mine.slot)
-    if (!isFirst) expect(second.reserveMemory(1, all)).toBe(true)
+    expect(keep(first, mine)).toBe(true)
+    memoryCalls(first).madeMemory(mine.slot, PAGES)
+    memoryCalls(first).useMemory(mine.slot)
+    expect(kernel.memoryOf(mine.slot)).toBe(0)
+    if (!isFirst) expect(memoryCalls(second).reserveMemory(1, all)).toBe(true)
     expect(first.countGrowth(0, 1, { ...GROWTH_LIMITS, pages: all })).toBe(isFirst)
-    expect(second.reserveMemory(1, all)).toBe(false)
+    expect(memoryCalls(second).reserveMemory(1, all)).toBe(false)
     expect(kernel.memoryAt(0).size).toBe(isFirst ? all : PAGES)
   }
 })
@@ -120,13 +124,15 @@ test("what a lost Worker kept is free only when that can't write there any more"
   const lost = newWorker(kernel.memory, at, GONE, tasks)
   const { slot } = newTask(lost, USERS[0]!)
   const room = needs({ pages: PAGES, most: MOST })
-  lost.kernel.keepMemory(slot, room, ALL_ROOM)
-  lost.kernel.madeMemory(slot, PAGES)
+  expect(memoryCalls(lost.kernel).keepMemory(slot, room, ALL_ROOM)).toBe(true)
+  memoryCalls(lost.kernel).madeMemory(slot, PAGES)
+  expect(kernel.memoryAt(0).size).toBe(PAGES)
   kernel.learnMemory(0)
   const mine = tasks[0]!.slot
   const got = (): number => {
-    kernel.giveUpMemory(mine)
-    kernel.keepMemory(mine, { ...room, useful: 1 }, ALL_ROOM)
+    memoryCalls(kernel).giveUpMemory(mine)
+    expect(kernel.keptFor(mine)).toBe(NONE)
+    expect(memoryCalls(kernel).keepMemory(mine, { ...room, useful: 1 }, ALL_ROOM)).toBe(true)
     return kernel.keptFor(mine)
   }
   expect(got()).toBe(1)

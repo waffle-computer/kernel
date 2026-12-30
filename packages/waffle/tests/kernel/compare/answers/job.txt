@@ -80,63 +80,63 @@ give a process whose program was a file to a certain Worker
 give a process to a certain Worker
   wakes root and Worker 2
   root: worker 1 → 2, job none → exec
-  no Linux has checked this: `world.kernel.giveJob`
+  no Linux has checked this: `world.jobs`
 
 learn programs
   worker 1 is new: can start the programs 0 77, can go on with forks of 77, can go on with all forks of 77
   may stop with: worker 1 is new: can start the programs 77
   may stop with: worker 1 is new: can start the programs 77, can go on with forks of 77
   may stop with: worker 1 is new: can start the programs 77, can go on with forks of 77, can go on with all forks of 77
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 take a process that was given to this Worker
   answers 4,4
-  no Linux has checked this: `world.kernel.giveJob`
+  no Linux has checked this: `world.jobs`
 
 take the process that has waited longest
   answers 6,6
   child 3: state is ready → runs, worker -1 → 1
   the system: queued 3 → 2
   worker 1: state idle → busy
-  no Linux has checked this: `world.kernel.begin`
+  no Linux has checked this: `world.jobs`
 
 take the first of two that have waited equally long
   answers 4
   child 1: state is ready → runs, worker -1 → 1
   the system: queued 2 → 1
   worker 1: state idle → busy
-  no Linux has checked this: `world.kernel.begin`
+  no Linux has checked this: `world.jobs`
 
 take one that waits since a time to come
   answers 5
   child 2: state is ready → runs, worker -1 → 1
   the system: queued 2 → 1
   worker 1: state idle → busy
-  no Linux has checked this: `world.kernel.begin`
+  no Linux has checked this: `world.jobs`
 
 take nothing from the queue
   answers -1
-  no Linux has checked this: `world.kernel.begin`
+  no Linux has checked this: `world.jobs`
 
 take nothing that this Worker does not know
   answers -1
-  no Linux has checked this: `world.kernel.begin`
+  no Linux has checked this: `world.jobs`
 
 take nothing before the Worker has begun
   answers -1
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 take one as a Worker that is busy
   answers 4
   child 1: state is ready → runs, worker -1 → 1
   the system: queued 1 → none
-  no Linux has checked this: `world.kernel.begin`
+  no Linux has checked this: `world.jobs`
 
 finish a job
   root: job exec → none, gets 131072 × 0 → none
   the system: blocks 2 → none
   the blocks: of root 2 → none
-  no Linux has checked this: `world.kernel.giveJob`
+  no Linux has checked this: `world.jobs`
 
 reserve blocks
   answers 0
@@ -184,7 +184,7 @@ another thread
   root: threads none → 1, last thread none → 2, its threads none → 2
   the system: next pid 6 → 7, queued none → 1
   thread 2 of root is new: state is ready, pid 6, group 6, worker -1, umask 022, job thread, job module 77, job value 1234, thread 2, session 6, began now, arena 2, in memory -1
-  no Linux has checked this: `world.kernel.spawnThread`
+  no Linux has checked this: `world.programs`
 
 another thread of a program that is a file
   answers 2
@@ -207,18 +207,18 @@ another thread, made by the second
   root: threads 1 → 2, last thread 2 → 3, its threads 2 → 3 and 2
   the system: next pid 7 → 8, queued none → 1
   thread 3 of root is new: state is ready, pid 7, group 7, worker -1, blocked INT TERM, umask 022, job thread, thread 3, session 7, began now, arena 3, in memory -1, its threads row 4
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 a thread for a process that holds back a signal
   answers 2
   root: threads none → 1, last thread none → 2, its threads none → 2
   the system: next pid 6 → 7, queued none → 1
   thread 2 of root is new: state is ready, pid 6, group 6, worker -1, blocked INT, umask 022, job thread, thread 2, session 6, began now, arena 2, in memory -1
-  no Linux has checked this: `world.kernel.spawnThread`
+  no Linux has checked this: `world.programs`
 
 a thread for a process that has to end
   answers -6
-  no Linux has checked this: `world.kernel.spawnThread`
+  no Linux has checked this: `world.programs`
 
 one thread too many
   answers -6
@@ -231,7 +231,7 @@ a thread when all rows are used
 hold the other threads
   answers true,false,false
   root: still none → 1
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 let the other threads go on
   wakes root and root's thread
@@ -247,15 +247,15 @@ begin a program
   root fd 0 is gone
   root fd 2 is gone
   pipe 0: readers 1 → 0
-  no Linux has checked this: `world.kernel.prepareExec`
+  no Linux has checked this: `world.programs`
 
 begin a third program
   root: executed 2 → 3
-  no Linux has checked this: `world.kernel.prepareExec`
+  no Linux has checked this: `world.programs`
 
 begin a program with a signal that waited for a handler
   root: state runs → is killed by INT, caught INT → none, shared INT → none, executed none → 1
-  no Linux has checked this: `world.kernel.prepareExec`
+  no Linux has checked this: `world.programs`
 
 begin a program in a system that has file locks
   root: executed none → 1
@@ -264,15 +264,15 @@ begin a program in a system that has file locks
 
 say what runs
   root: runs none → ["next","/bin/next","next\u0000now\u0000"]
-  no Linux has checked this: `world.kernel.runs`
+  no Linux has checked this: `world.programs`
 
 say what runs with a long name and many arguments
   root: runs none → ["a-script-with-a","/directory/directory/directory/a-program-with-a-name","AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]
-  no Linux has checked this: `world.kernel.runs`
+  no Linux has checked this: `world.programs`
 
 say what runs with a path that is too long
   root: runs none → ["next","/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp",""]
-  no Linux has checked this: `world.kernel.runs`
+  no Linux has checked this: `world.programs`
 
 begin a program as one of several threads
   wakes root and root's thread
@@ -280,11 +280,11 @@ begin a program as one of several threads
   thread 2 of root: state runs → has to leave
   thread 3 of root is gone
   the system: queued 1 → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 begin a program in a thread that has to end
   changes nothing
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 the last thread leaves for the next program
   wakes root
@@ -293,7 +293,7 @@ the last thread leaves for the next program
   root fd 2 is gone
   the system: queued none → 1
   pipe 0: readers 1 → 0
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 the last thread leaves for a program that somebody can start
   wakes root and Worker 2
@@ -302,7 +302,7 @@ the last thread leaves for a program that somebody can start
   root fd 2 is gone
   worker 2: state idle → busy
   pipe 0: readers 1 → 0
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 the last thread leaves for a program that one Worker can start
   wakes root and Worker 2
@@ -310,7 +310,7 @@ the last thread leaves for a program that one Worker can start
   root fd 0 is gone
   root fd 2 is gone
   pipe 0: readers 1 → 0
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 the last thread leaves a program that was a file
   wakes root
@@ -335,7 +335,7 @@ the last thread leaves for a program that gets signals
   root fd 3 is gone
   memory 0: state used → free
   pipe 0 is gone
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 the last thread leaves for a program that was ended before
   root is gone
@@ -344,7 +344,7 @@ the last thread leaves for a program that was ended before
   root fd 2 is gone
   root fd 3 is gone
   pipe 0 is gone
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 a thread that is not the first leaves last for the next program
   wakes root and root's thread (gone)
@@ -352,7 +352,7 @@ a thread that is not the first leaves last for the next program
   thread 2 of root is gone
   the system: queued none → 1
   may stop with: root: worker -1 → 1, threads 1 → none, no longer first left, its threads 2 → none, cpu past none → 11; thread 2 of root is gone
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 close the program that was read
   root: runs the file /bin/tool → none
@@ -361,7 +361,7 @@ close the program that was read
 one of several threads leaves for the next program
   root: threads 2 → 1, its threads 3 and 2 → 2
   thread 3 of root is gone
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 count what the programs of a Worker have
   answers 300,299,399
@@ -381,12 +381,12 @@ reserve pages until there are none left
 make a memory larger, up to its end
   answers 7,-1,10,-1,100
   memory 0: pages none → 100
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 make a memory larger that another thread makes larger too
   answers 5,16,11,16
   memory 0: pages none → 16
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 what a Worker says about itself
   answers 1,0
@@ -409,7 +409,7 @@ a Worker that has nothing to do, and has
   answers 1,-1,2,3
   the system: uses none → 3
   worker 1 is new: state idle, used 3
-  no Linux has checked this: `world.kernel.begin`
+  no Linux has checked this: `world.jobs`
 
 a Worker that was told to stop is ready for nothing
   the system: uses none → 1
@@ -420,7 +420,7 @@ what the page says about its Workers
   answers 5
   the system: room none → 5
   worker 2 is new: birth 77
-  no Linux has checked this: `world.kernel.allow`
+  no Linux has checked this: `world.jobs`
 
 ask all Workers for a memory
   answers false,true,true
@@ -434,7 +434,7 @@ a memory that this Worker has made
   memory 0 is new: state used, maximum 100, known 2, size 1, counts 1
   may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 100, counts 1
   may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 100, known 2, size 1, counts 1
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 one memory too many
   answers -1
@@ -492,7 +492,7 @@ keep room for a memory that nobody has made
   answers true 0 Kept:0/10/100
   root: kept memory none → 0
   memory 0 is new: state kept, maximum 100, counts 10
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 keep more than before, and less
   answers true 0 Kept:0/14/70 true 0 Kept:0/18/90 true 0 Kept:0/8/40
@@ -500,7 +500,7 @@ keep more than before, and less
   memory 0 is new: state kept, maximum 40, counts 8
   may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 70, counts 14
   may stop with: root: kept memory none → 0; memory 0 is new: state kept, maximum 90, counts 18
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 keep more of a memory that is there
   answers true 0 Kept:5/5/100 true 0 Kept:5/9/100 true 0 Kept:5/5/100
@@ -515,7 +515,7 @@ keep a memory that is there in place of one that nobody has made
   memory 0 is gone
   memory 1: state free → kept
   may stop with: root: kept memory 0 → 1; memory 0 is gone; memory 1: state free → kept, counts 4 → 14
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 keep one memory too many
   answers false -1
@@ -556,11 +556,11 @@ make a memory that was kept, and begin there
   root: kept memory 0 → none, memory none → 0
   memory 0: state kept → used, counts 10 → 7, known none → 2, size none → 7
   may stop with: memory 0: known none → 2, size none → 7
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 make and begin what nobody has kept
   answers None:0/0/0 -1
-  no Linux has checked this: `world.kernel.madeMemory`
+  no Linux has checked this: `world.kernel.core`
 
 give up what was kept
   answers Free:5/5/100 None:0/0/1 5
@@ -579,7 +579,7 @@ end with something that was kept
   memory 0 is gone
   may stop with: child 1: worker 2 → 1, works in /open → none, exit none → status 0
   may stop with: child 1: worker 2 → 1, kept memory 0 → none, works in /open → none, exit none → status 0; memory 0 is gone
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 hand on what was kept
   answers -1 0
@@ -588,20 +588,20 @@ hand on what was kept
   process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, kept memory 0, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 get a memory back, and need no other
   answers None:0/0/1 Used:1/1/100 1
   root: kept memory 0 → none, memory none → 1
   child 1: memory 1 → none
   memory 0 is gone
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 count a memory before it grows
   answers false Used:5/5/100, true Used:9/9/100, true Used:13/13/100, false Used:13/13/100
   memory 0: size 5 → 13, counts 5 → 13
   may stop with: memory 0: size 5 → 9, counts 5 → 9
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 count a memory before it grows as large as was kept
   answers true Kept:7/9/100 Kept:5/9/100
@@ -612,7 +612,7 @@ a memory did not grow
   answers Used:11/11/100 Used:8/8/100
   memory 0: size 9 → 8, counts 9 → 8
   may stop with: memory 0: size 9 → 11, counts 9 → 11
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 learn a memory
   memory 0: known 4 → 6
@@ -621,13 +621,13 @@ learn a memory
 lend a memory to a child
   root: memory 0 → none
   child 1: memory none → 0
-  no Linux has checked this: `world.kernel.keepMemory`
+  no Linux has checked this: `world.kernel.core`
 
 give a memory back, as a thread
   root: memory 0 → none
   memory 0: state used → free
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 give back a memory that nobody has
   changes nothing
-  no Linux has checked this: `world.kernel.releaseMemory`
+  no Linux has checked this: `world.kernel.core`

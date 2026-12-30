@@ -1,4 +1,5 @@
 /** A program without code. What it passes to the kernel is put into its memory, and its imports are called one by one. */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { forkProcess, setProcessWord } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
@@ -6,7 +7,9 @@ import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { correctBlocks } from "../blocks.ts"
-import { type ChildStart, P, type RustCore, Task } from "../core.ts"
+import type { ChildStart } from "../../../kernel/tables/process.ts"
+import { P } from "../../../kernel/tables/layout.ts"
+import type { RustCore } from "../core.ts"
 import { jumpOut, StillWaits } from "../still-waits.ts"
 import { OTHER } from "../workers.ts"
 import type { World } from "../world.ts"
@@ -240,6 +243,10 @@ export class Program<In extends InWorld = World> {
   moved(): Uint8Array {
     return this.bytes.slice(BUFFER, BUFFER + this.word())
   }
+  /** Stage a fixture before the next call. Linux has no process table to edit. */
+  setProcessWord(slot: number, field: P, value: number): void {
+    setProcessWord(this.kernel, slot, field, value)
+  }
   /** A child of the caller, in the Worker of the other programs. It is answered as a number when there is none. */
   fork(worker = OTHER): Task | number {
     return this.born(forkProcess(this.kernel, this.task.slot), worker)
@@ -255,8 +262,8 @@ export class Program<In extends InWorld = World> {
   private born(slot: number, worker: number): Task | number {
     const { kernel } = this
     if (slot < 0) return slot
-    const child = new Task(slot, kernel.proc(slot, P.Pid))
-    setProcessWord(kernel, slot, P.Worker, worker)
+    const child = makeTask(slot, kernel.proc(slot, P.Pid))
+    this.setProcessWord(slot, P.Worker, worker)
     this.children.push(child)
     return child
   }

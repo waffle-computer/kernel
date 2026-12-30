@@ -1,22 +1,20 @@
 /** Giving a system up, step by step, with its disk Worker's part done here. */
-import { afterAll, expect, test } from "bun:test"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { Park } from "../../../kernel/page/api/life/options.ts"
+import { Parking, Sight } from "../../../kernel/page/api/life/parking.ts"
+import { playTime } from "../../store/disk/played-time.ts"
+import { Eyes } from "./api/life/tools.ts"
 import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
-import {
-  isDirty,
-  DiskHold,
-  FileState,
-  Head,
-  type KernelLayout,
-  StoreErrno as Errno,
-  ROOT_INO,
-  HOME,
-  Kernel,
-  DISK_OWNER,
-  PAGE_OWNER,
-  kernelLayout,
-} from "../core.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import { InodeField, fileAt, DiskHold, FileState, Head } from "../../../kernel/tables/store.ts"
+import { ActsAs, Kernel } from "../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Errno, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { HOME, DISK_OWNER, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
+import { flushedReader } from "../../store/disk/reopens.ts"
+import { sizeOf, valueOf } from "../../store/one-value.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { System } from "../../../kernel/page/system.ts"
@@ -36,6 +34,7 @@ const LARGE = 8 * 2 ** 20
 /** Long enough for a small save, also on a busy computer. */
 const SAVE_LIMIT_MS = 3000
 
+const flushed = flushedReader({ inodes: 256, pages: 256 })
 const NOTHING = new Uint8Array()
 const ONE = new Uint8Array([1])
 
@@ -76,11 +75,30 @@ async function openSystem() {
   return { system, files, disk, file, page, beside: new Beside(memory, at) }
 }
 type Opened = Awaited<ReturnType<typeof openSystem>>
-/** The page deletes the large file, and frees it later. What a program deletes, that one frees itself. */
-function removeLarge(files: PageFiles): void {
+function unlink(files: PageFiles, path: string): number {
+  const { inRust } = files
+  if (inRust) return inRust.sure(inRust.unlink(path, { acts: ActsAs.Itself }))
   files.actFor(0, 0)
-  expect(files.unlink(ROOT_INO, "/large")).toBe(0)
-  expect(files.w[Head.DYING]).not.toBe(0)
+  return files.unlink(ROOT_INO, path)
+}
+/** With the lock uncontended Rust finishes freeing the file in unlink. The TypeScript page defers the remaining steps. */
+function removeLarge({ files, beside }: Opened): () => void {
+  const { w, at } = files
+  const large = beside.root.look("/large")
+  expect(large.size).toBe(LARGE)
+  const row = beside.world.rowOf(large)
+  const mode = at.inode + row * InodeField.WORDS + InodeField.MODE
+  const checkFreed = (): void => {
+    expect(w[Head.DYING]).toBe(0)
+    // A later creation can already have reused the row.
+    expect(w[mode] === 0 || fileAt(w, at, row) !== large.ino).toBe(true)
+  }
+  expect(Math.abs(unlink(files, "/large"))).toBe(0)
+  expect(beside.root.stat("/large", false)).toBe(-Errno.NOENT)
+  expect(w[Head.DYING] !== 0).toBe(!files.inRust)
+  if (files.inRust) expect(w[mode]).toBe(0)
+  else expect(w[Head.DYING]).toBe(row)
+  return checkFreed
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
   while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
@@ -103,6 +121,45 @@ test.each([0, Errno.NOSPC])(
     // The name has left its list, though it may not be on the disk.
     expect(isDirty(w)).toBe(false)
     expect(await answer).toBe(errno === 0)
+    const after = flushed(file)
+    expect(valueOf(after, "/kept")).toBe(1)
+    expect(sizeOf(after, "/last")).toBe(errno === 0 ? 0 : -Errno.NOENT)
+  },
+)
+test.each([false, true])(
+  "a hidden page still needs the Worker's answer even if its last write reached disk: %p",
+  async (reachedDisk) => {
+    const { system, files, disk, file, beside } = await openSystem()
+    beside.root.put("/kept", ONE)
+    expect(disk.commit()).toBe(0)
+    beside.root.put("/last", ONE)
+    const eyes = new Eyes()
+    const parking = new Parking(eyes, Park.Hidden, "one")
+    parking.opened({ files })
+    parking.end(false)
+    using clock = playTime()
+    let now = 0
+    const elapsed = spyOn(performance, "now").mockImplementation(() => now)
+    try {
+      const answer = system.stop()
+      await clock.pass(0)
+      expect(files.w[Head.DISK_HOLD]).toBe(DiskHold.ONCE_SAVED)
+      if (reachedDisk) expect(disk.commit()).toBe(0)
+      eyes.see(Sight.Hidden)
+      eyes.see(Sight.Visible)
+      now = SAVE_LIMIT_MS
+      await clock.pass(SAVE_LIMIT_MS)
+      now += SAVE_LIMIT_MS
+      await clock.pass(SAVE_LIMIT_MS)
+      expect(await Promise.race([answer, Promise.resolve("no answer")])).toBe(false)
+      expect(system.saveFailure).toContain("did not confirm the last save")
+      const after = flushed(file)
+      expect(valueOf(after, "/kept")).toBe(1)
+      expect(valueOf(after, "/last")).toBe(reachedDisk ? 1 : -Errno.NOENT)
+    } finally {
+      elapsed.mockRestore()
+      parking.stop()
+    }
   },
 )
 /** The last save is done, and another tab can have the volume. */
@@ -112,12 +169,17 @@ async function awaySystem(errno: number) {
   beside.root.put("/kept", ONE)
   beside.root.put("/large", new Uint8Array(LARGE))
   expect(disk.commit()).toBe(0)
-  removeLarge(files)
+  expect(sizeOf(flushed(opened.file), "/large")).toBe(LARGE)
+  const checkFreed = removeLarge(opened)
   file.isDiskFull = errno !== 0
   letGo(files.w)
   expect(Math.abs(disk.commit())).toBe(errno)
+  expect(isDirty(files.w)).toBe(false)
   setFileState(files.w, FileState.CLOSED)
-  return opened
+  const after = flushed(file)
+  expect(valueOf(after, "/kept")).toBe(1)
+  expect(sizeOf(after, "/large")).toBe(errno === 0 ? -Errno.NOENT : LARGE)
+  return { ...opened, checkFreed }
 }
 test.each([
   { what: "nothing", later: () => {}, errno: 0, isSaved: true },
@@ -152,24 +214,29 @@ test.each([
     const { system, files } = opened
     await later(opened)
     expect(await system.stop()).toBe(isSaved)
-    // The file is freed by then, and that is a change like any other.
-    expect(files.w[Head.DYING]).toBe(0)
-    expect(isDirty(files.w)).toBe(true)
+    // Only deferred cleanup or a later program change can dirty the tables again.
+    opened.checkFreed()
+    const changed = !isSaved && errno === 0
+    expect(isDirty(files.w)).toBe(!files.inRust || changed)
   },
 )
 test("a large file that was just deleted is freed before the last save, not after it", async () => {
-  const { system, files, disk, beside } = await openSystem()
+  const opened = await openSystem()
+  const { system, files, disk, beside } = opened
   const { w } = files
   beside.root.put("/large", new Uint8Array(LARGE))
   expect(disk.commit()).toBe(0)
-  removeLarge(files)
+  expect(sizeOf(flushed(opened.file), "/large")).toBe(LARGE)
+  const checkFreed = removeLarge(opened)
   const answer = system.stop()
   await isToldToClose(w)
+  checkFreed()
   expect(disk.commit()).toBe(0)
   // The rest of it, if there is any, is a change that nobody saves any more.
   await files.reapLater()
   setFileState(w, FileState.CLOSED)
   expect(await answer).toBe(true)
+  expect(sizeOf(flushed(opened.file), "/large")).toBe(-Errno.NOENT)
 })
 
 const Moment = {
@@ -180,11 +247,13 @@ const Moment = {
 test.each(Object.values(Moment))(
   "a Worker that was told to stop keeps the lock %s: all is saved, and an open call of the page is answered",
   async (moment) => {
-    const { system, files, disk, page, beside } = await openSystem()
+    const opened = await openSystem()
+    const { system, files, disk, page, beside } = opened
     const { w } = files
     beside.root.put("/large", new Uint8Array(LARGE))
     expect(disk.commit()).toBe(0)
-    removeLarge(files)
+    expect(sizeOf(flushed(opened.file), "/large")).toBe(LARGE)
+    const checkFreed = removeLarge(opened)
     beside.root.put("/last", ONE)
     // It is cut off before it gives the lock back, and does nothing after that.
     const worker = new LockKeeper(page, HOME)
@@ -192,21 +261,26 @@ test.each(Object.values(Moment))(
     const stopNow = (): void => {
       expect(worker.winOnceMore()).toBe(true)
       // A page's call can't take the lock from a Worker, so somebody else has to.
-      call = files.patient(() => files.unlink(ROOT_INO, "/none"))
+      call = files.patient(() => unlink(files, "/none"))
     }
     if (moment === Moment.BEFORE) {
-      page.condemn(HOME)
+      if (page.core) expect(page.core.condemn(HOME)).toBe(true)
+      else page.condemn(HOME)
+      expect(worker.tryTake()).toBe(false)
       stopNow()
     }
     const answer = system.stop()
     if (moment === Moment.REAPING) stopNow()
     await isToldToClose(w)
-    expect(w[Head.DYING]).toBe(0)
+    checkFreed()
     if (moment === Moment.SAVE) stopNow()
     expect(disk.commit()).toBe(0)
     setFileState(w, FileState.CLOSED)
     expect(await answer).toBe(true)
     expect(await call).toBe(-Errno.NOENT)
+    const after = flushed(opened.file)
+    expect(sizeOf(after, "/large")).toBe(-Errno.NOENT)
+    expect(valueOf(after, "/last")).toBe(1)
     expect(w[Head.LOCK]).toBe(0)
   },
 )
@@ -270,7 +344,10 @@ test(
       stopStuck(false, () => {}),
       stopStuck(true, () => {}),
       // No Worker may change anything by then.
-      stopStuck(false, (files) => expect(files.makeDirs("/late")).toBe(0)),
+      stopStuck(false, (files) => {
+        const places = files.inRust?.placesOf(files) ?? files
+        expect(places.makeDirs("/late")).toBe(0)
+      }),
     ])
     expect(answers).toEqual([true, false, false])
   },

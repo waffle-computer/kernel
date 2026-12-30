@@ -1,6 +1,7 @@
 /** A process with a pipe, for the tests of what the links of its descriptors in `/proc` lead to. */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { P } from "../core.ts"
+import { P } from "../../../kernel/tables/layout.ts"
 import type { Findings } from "./findings.ts"
 import { OUT } from "./program.ts"
 import { WatchProgram } from "./watching-program.ts"
@@ -18,7 +19,7 @@ export class Piped {
   constructor(readonly f: Findings) {
     this.h.addProc()
     this.program = new WatchProgram(this.h)
-    this.h.world.kernel.beFirst(0)
+    this.h.world.programs.beFirst(0)
     this.become(USER, GROUP)
     f.equal("pipe", this.program.pipe(), 0)
     this.reads = this.program.view.getInt32(OUT, true)
@@ -26,7 +27,7 @@ export class Piped {
   }
   become(uid: number, gid: number): void {
     const { kernel } = this.h.world
-    kernel.setProc(this.h.task.slot, P.Uid, uid)
-    kernel.setProc(this.h.task.slot, P.Gid, gid)
+    setProcessWord(kernel, this.h.task.slot, P.Uid, uid)
+    setProcessWord(kernel, this.h.task.slot, P.Gid, gid)
   }
 }

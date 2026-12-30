@@ -4,7 +4,11 @@
  */
 import { endProcess } from "../processes.ts"
 import { ENOTSUP, SetTime, Whence } from "../../../kernel/abi/wire.ts"
-import { Access, Ctl, Ioctl, LockMode, STAT_BYTES } from "../core.ts"
+import { Access } from "../../../kernel/tables/layout.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { Ioctl } from "../../../kernel/tables/termios.ts"
+import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import {
   FOLDER,
   mountOutside,
@@ -39,14 +43,14 @@ withKind()
 /** The directory of the caller and what is open as 0 are there, and links of `/proc` say so. */
 function amongThem({ world }: Program): void {
   mountProc(world.root)
-  const folder = mountOutside(world.files)
+  const folder = mountOutside(world)
   openInFolder(world, folder)
   openInFolder(world, folder, { fd: 0, number: NUMBER })
 }
 /** What is open as 0 is there, to read and write. */
 function writable({ world }: Program): void {
   const access = Access.Read | Access.Write
-  openInFolder(world, mountOutside(world.files), { fd: 0, access, number: NUMBER })
+  openInFolder(world, mountOutside(world), { fd: 0, access, number: NUMBER })
 }
 /** An `epoll` is open as well. */
 function watching(p: Program): void {
@@ -54,7 +58,7 @@ function watching(p: Program): void {
   const epoll = p.call("epoll_create1", 0)
   if (epoll !== EPOLL) throw new Error(`epoll_create1: ${epoll}`)
 }
-const mounted = (p: Program): unknown => mountOutside(p.world.files)
+const mounted = (p: Program): unknown => mountOutside(p.world)
 const rename = (p: Program, from: string, to: string): Answer =>
   p.call("path_rename", CWD, from, CWD, to)
 const link = (p: Program, from: string, to: string): Answer =>

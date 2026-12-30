@@ -3,8 +3,10 @@
  * files, see `holder.ts`. All folders of a runtime have one together, so no lock of the page is in the way of another one of its own.
  */
 import { Errno } from "../../../../vfs/errno.ts"
-import type { Whence } from "../../../abi/wire.ts"
-import { type Kernel, LockKind, LockMode, NO_END, OpenFlag } from "../../../core.ts"
+import { Whence } from "../../../abi/wire.ts"
+import type { Kernel } from "../../../core.ts"
+import { LockKind, LockMode, NO_END } from "../../../tables/file-locks.ts"
+import { OpenFlag } from "../../../tables/files.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { bad, failure, type Holder, type Watching } from "./holder.ts"
 import { HolderInRust } from "./holder-in-rust.ts"
@@ -94,8 +96,13 @@ export class FileLocks {
     const { handle } = file
     const { files } = this
     // As on Linux, it stays the same while the call waits, whatever happens to the position and the end of the file.
-    const [start, end] =
-      kind === LockKind.FLOCK ? EVERYTHING : rangeOf(files.seekBase(handle, whence), order)
+    let base = 0
+    if (kind !== LockKind.FLOCK && whence !== Whence.SET) {
+      const look = (): number => files.seekBase(handle, whence)
+      base = files.inRust ? await files.patient(look) : look()
+      if (base < 0) throw failure(-base)
+    }
+    const [start, end] = kind === LockKind.FLOCK ? EVERYTHING : rangeOf(base, order)
     if (kind === LockKind.PROCESS) this.hasRanges = true
     const mustBeWanted = (): void => {
       if (closed.aborted) throw bad(Errno.EBADF, "The file is closed")

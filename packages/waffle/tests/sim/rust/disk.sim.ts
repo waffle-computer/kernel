@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { caseNames, cases } from "../disk/cases.ts"
-import { answersIn, answersOnFullDisk, heard, heardIn } from "../disk/heard.ts"
+import { answersIn, answersOnFullDisk, expectInterruption, heard, heardIn } from "../disk/heard.ts"
 import { mutants } from "../disk/mutants.ts"
 import { runDefect, runInput, turnsOf } from "../disk/trace.ts"
 import { prepareSubject, Verdict } from "../engine.ts"
@@ -20,6 +20,7 @@ test.each(caseNames)(
     expect(report.verdict).toBe(Verdict.PASSED)
     // A stop or a fault that no longer comes would leave a case that tries nothing.
     expect(turnsOf(report).filter(({ missed }) => missed > 0)).toEqual([])
+    expectInterruption(name, report)
     const known = heard[name]
     if (known) expect(heardIn(report)).toEqual(known)
   },

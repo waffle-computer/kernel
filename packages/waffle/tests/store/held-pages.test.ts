@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../kernel/audit/store.ts"
-import { DISK_OWNER, freePage, Head, InodeField, PageField, PageState } from "../kernel/core.ts"
+import { DISK_OWNER } from "../../kernel/tables/layout.ts"
+import { Head, InodeField, PageField, PageState } from "../../kernel/tables/store.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { makeWorld, OTHER, takesPages, type World } from "../kernel/world.ts"
 
@@ -60,8 +61,10 @@ test("a frozen copy cannot be on another Worker's list, on two lists or free", (
   expect(check(files)).toContain(`page ${page} is taken, and not marked`)
   store[OTHER_LIST] = 0
   store[DISK_LIST] = page
-  freePage(store, row, page)
-  store[row + PageField.STATE] = FROZEN | DROPPED
+  // Introduce a second reference on the free list without changing the frozen copy.
+  store[row + PageField.NEXT] = store[Head.PAGE_FREE]!
+  store[Head.PAGE_FREE] = page
+  store[Head.PAGES_LEFT]!++
   expect(check(files)).toContain(`page ${page} is set aside and free`)
 })
 

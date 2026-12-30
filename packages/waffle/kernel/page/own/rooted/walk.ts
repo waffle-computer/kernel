@@ -14,7 +14,14 @@
  * With the core in Rust, that one follows the same rule, see `core/src/rooted.rs`. The page looks with `walk-in-rust.ts` then, and the
  * call that makes a change gets what was found, and does nothing when it finds something else.
  */
-import { type Files, FileType, newStat, StoreErrno, type StoreStat, USER } from "../../../core.ts"
+import type { Files } from "../../../core.ts"
+import {
+  FileType,
+  newStat,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
+import { USER } from "../../../tables/layout.ts"
 import { ModeBit } from "../../../abi/wire.ts"
 import { ROOT } from "../files/rights.ts"
 import type { Walker } from "./walker.ts"

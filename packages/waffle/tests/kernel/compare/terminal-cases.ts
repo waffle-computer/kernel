@@ -5,22 +5,15 @@ import {
   CC_BYTE,
   FlowCall,
   Flush,
-  G,
   Iflag,
   Ioctl,
-  Job,
   Lflag,
-  LineWord as L,
   Oflag,
-  P,
-  PTY_MAJOR,
   PtyFlag,
-  Signal,
-  T,
-  TerminalRow as Y,
   TermiosWord,
-  THREAD_OVER,
-} from "../core.ts"
+} from "../../../kernel/tables/termios.ts"
+import { G, Job, P, Signal, T, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { L, PTY_MAJOR, Y } from "../../../kernel/tables/terminal.ts"
 import * as page from "../core/page-terminals.ts"
 import { GONE } from "../world.ts"
 import { as, type Cases, joined, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
@@ -179,8 +172,12 @@ function waitsForNext(p: Program, task: Child): void {
   as(p, task, () => {
     const second = thread(p)
     const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-    kernel.replace(second, job, { path: "/bin/next", args: new Uint8Array(3), name: "next" })
-    kernel.setProc(task.slot, P.Worker, CONDEMNED)
+    p.world.programs.replace(second, job, {
+      path: "/bin/next",
+      args: new Uint8Array(3),
+      name: "next",
+    })
+    p.setProcessWord(task.slot, P.Worker, CONDEMNED)
     kernel.condemn(CONDEMNED)
     kernel.end(second, 0)
   })
@@ -220,7 +217,7 @@ const OPENING: Cases = {
   "make a terminal without a free descriptor": {
     prepare: (p) => {
       open(p, "/etc")
-      p.kernel.setProc(p.task.slot, P.FileLimit, 1)
+      p.setProcessWord(p.task.slot, P.FileLimit, 1)
     },
     call: (p) => openMaster(p),
   },
@@ -289,7 +286,7 @@ const OPENING: Cases = {
     prepare: (p) => {
       openMaster(p)
       ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
-      p.kernel.setProc(p.task.slot, P.FileLimit, 1)
+      p.setProcessWord(p.task.slot, P.FileLimit, 1)
     },
     call: (p) => openPeer(p, MASTER),
   },

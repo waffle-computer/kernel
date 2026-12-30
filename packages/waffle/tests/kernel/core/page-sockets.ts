@@ -1,22 +1,19 @@
 /** The page's sockets in Rust and a program that talks to them, for `page.ts`. */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import {
-  Domain,
-  NetErrno,
-  Shut,
-  SocketType,
-} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
+import { Socket } from "../../../kernel/tables/rows.ts"
 import type { Bound, SocketLook, SocketName } from "../../../kernel/core/host-calls.ts"
 import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
 import type { Arrived } from "../../../kernel/sockets/tables.ts"
-import { Errno, NONE, P, Ready, USER } from "../core.ts"
+import { Errno, NONE, P, USER } from "../../../kernel/tables/layout.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { socketWord } from "./gateways.ts"
 import { NAME, Page as LatePage, PATH } from "./late-page.ts"
@@ -279,10 +276,10 @@ export const PAGE_SOCKET_CASES: Cases = {
     const { h, page, program } = meeting
     const { kernel } = h.world
     const { slot, pid } = h.task
-    kernel.setProc(slot, P.Uid, 1000)
-    kernel.setProc(slot, P.Gid, 100)
-    kernel.setProc(slot, P.Gateway, GATEWAY)
-    kernel.setProc(slot, P.Executed, IMAGE)
+    setProcessWord(kernel, slot, P.Uid, 1000)
+    setProcessWord(kernel, slot, P.Gid, 100)
+    setProcessWord(kernel, slot, P.Gateway, GATEWAY)
+    setProcessWord(kernel, slot, P.Executed, IMAGE)
     const listener = meeting.listens()
     f.equal("nobody yet", page.accept(listener), -Errno.AGAIN)
     f.equal("the program's connect", program.connect(program.socket(), inet(PORT)), 0)
@@ -302,7 +299,7 @@ export const PAGE_SOCKET_CASES: Cases = {
   "datagrams come whole or cut, with whoever sent them"(f) {
     const meeting = new Meeting(f)
     const { h, page, program } = meeting
-    h.world.kernel.setProc(h.task.slot, P.Gateway, GATEWAY)
+    setProcessWord(h.world.kernel, h.task.slot, P.Gateway, GATEWAY)
     const fd = meeting.open(DATAGRAMS, true)
     f.equal("the page's bind", page.bind(fd, PORT), 0)
     f.equal("nothing yet", page.receive(fd, BYTES_AT_ONCE), -Errno.AGAIN)
@@ -357,7 +354,7 @@ export const PAGE_SOCKET_CASES: Cases = {
     }
     const meeting = new Meeting(f, Later)
     const { h, page, program } = meeting
-    h.world.kernel.setProc(h.task.slot, P.Gateway, GATEWAY)
+    setProcessWord(h.world.kernel, h.task.slot, P.Gateway, GATEWAY)
     const fd = meeting.open(DATAGRAMS, true)
     f.equal("the page's bind", page.bind(fd, PORT), 0)
     const own = program.socket(Domain.INET4, SocketType.DGRAM)
@@ -375,7 +372,7 @@ export const PAGE_SOCKET_CASES: Cases = {
     const meeting = new Meeting(f)
     const { h, page, program } = meeting
     const gateway = meeting.open(STREAM, true)
-    h.world.kernel.setProc(h.task.slot, P.Gateway, here(page.openGateway(gateway)))
+    setProcessWord(h.world.kernel, h.task.slot, P.Gateway, here(page.openGateway(gateway)))
     for (let i = 0; i < MANY; i++) {
       const own = program.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
       f.equal(`connect ${i}`, program.connect(own, FAR), NetErrno.INPROGRESS)
@@ -392,7 +389,7 @@ export const PAGE_SOCKET_CASES: Cases = {
       const gateway = meeting.open(STREAM, true)
       const number = here(page.openGateway(gateway))
       f.isTrue(`the gateway's number: ${number}`, number > 0)
-      kernel.setProc(h.task.slot, P.Gateway, number)
+      setProcessWord(kernel, h.task.slot, P.Gateway, number)
       const own = program.socket(Domain.INET4, SocketType.STREAM | TypeFlag.NONBLOCK)
       f.equal("the program's connect", program.connect(own, FAR), NetErrno.INPROGRESS)
       const fd = here(page.accept(gateway))
@@ -420,7 +417,7 @@ export const PAGE_SOCKET_CASES: Cases = {
       const meeting = new Meeting(f)
       const { h, page, program } = meeting
       const gateway = meeting.open(STREAM, true)
-      h.world.kernel.setProc(h.task.slot, P.Gateway, here(page.openGateway(gateway)))
+      setProcessWord(h.world.kernel, h.task.slot, P.Gateway, here(page.openGateway(gateway)))
       const fd = program.socket()
       const other = secondThread(h)
       onWakes(

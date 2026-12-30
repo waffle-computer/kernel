@@ -31,7 +31,7 @@ interface Busy {
   readonly ms: number
 }
 export interface TurnsPlan extends Checked {
-  /** Each takes the lock again and again, and steps aside after each time. */
+  /** Each makes several changes in succession, releasing the lock between them. */
   readonly writers: number
   readonly steps: number
   /** Each wants the lock so many times, and does something else for so many steps in between. */
@@ -65,15 +65,10 @@ export enum N {
   /** The page has the lock of the ended actor `a`, and has undone half a change if `b` is 1. Then it has told everybody. */
   RECOVERED = 5,
   TOLD_ALL = 6,
-  /** A writer steps aside, and goes on. */
-  ASIDE = 7,
-  ON = 8,
   /** Call `a` of the page begins, and whether it may give up. Then it is over, and whether it had the lock. */
   CALLS = 9,
   OVER = 10,
   /** The page has found the lock taken and is about to say so, and it has done that. */
   ASKS = 11,
   ASKED = 12,
-  /** A Worker is about to take the lock. */
-  WANTS = 13,
 }

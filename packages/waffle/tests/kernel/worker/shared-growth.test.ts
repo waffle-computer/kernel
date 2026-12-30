@@ -1,11 +1,13 @@
 /** Two Workers with the same tables. Only a Worker that has heard of a memory can use it. */
 import { afterAll, expect, test } from "bun:test"
-import { Job, type Kernel, type Task } from "../../../kernel/core.ts"
+import { Job } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../../../kernel/core.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { PAGE, Program } from "../../../kernel/worker/program.ts"
 import { makeMemory, SharedImages, wantedBy } from "../../../kernel/worker/shared-images.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
-import { giveMemory, GROWTH_LIMITS } from "../given-memory.ts"
+import { giveMemory, GROWTH_LIMITS, memoryCalls } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
@@ -16,16 +18,16 @@ const MORE = 5
 const PROGRAM = 0
 
 function twoWorkers(limits = GROWTH_LIMITS) {
-  const { kernel, at, tasks } = makeWorld()
-  const beside = newWorker(kernel.memory, at, OTHER, tasks).kernel
+  const { kernel, at, tasks, jobs } = makeWorld()
+  const { kernel: beside, jobs: receiving } = newWorker(kernel.memory, at, OTHER, tasks)
   const images = (own: Kernel) => new SharedImages(own, new MemoryBudget(own, () => {}, limits), {})
-  return { kernel, beside, tasks, mine: images(kernel), other: images(beside) }
+  return { kernel, tasks, jobs, receiving, mine: images(kernel), other: images(beside) }
 }
 
 test.each([Job.Resume, Job.ResumeWhole])(
   "a fork keeps running when the idle Worker has not received its memory (job %i)",
   (kind) => {
-    const { kernel, beside, tasks, mine, other } = twoWorkers()
+    const { kernel, jobs, receiving, tasks, mine, other } = twoWorkers()
     const [parent, child, ended] = tasks as [Task, Task, Task]
     const program = new Program("threads", PROGRAM)
     program.shared = true
@@ -33,21 +35,22 @@ test.each([Job.Resume, Job.ResumeWhole])(
     const number = giveMemory(kernel, ended.slot, USUAL, FIRST)
     const known = { number, memory: makeMemory(FIRST, USUAL), most: USUAL }
     mine.learn(known)
-    kernel.releaseMemory(ended.slot)
+    memoryCalls(kernel).releaseMemory(ended.slot)
     expect(mine.keep(parent.slot, wantedBy(program, FIRST))).toBeUndefined()
-    kernel.passKept(parent.slot, child.slot)
-    beside.begin()
-    beside.addModule(PROGRAM, kind)
+    memoryCalls(kernel).passKept(parent.slot, child.slot)
+    expect(kernel.keptFor(child.slot)).toBe(number)
+    receiving.begin()
+    receiving.addModule(PROGRAM, kind)
     const job = { kind, module: PROGRAM, block: 0, bytes: 0, value: 0, arena: 0, from: 0 }
     // The page may never deliver the message. The sender can still run the process here.
     for (const queue of [false, true]) {
-      expect(kernel.dispatchJob(child.slot, job, queue)).toBe(false)
-      expect(kernel.queued).toBe(0)
+      expect(jobs.dispatchJob(child.slot, job, queue)).toBe(false)
+      expect(jobs.queued).toBe(0)
       expect(mine.memoryFor(program, child.slot, FIRST).memory.number).toBe(number)
     }
     other.learn(known)
-    expect(kernel.dispatchJob(child.slot, job, true)).toBe(true)
-    expect(beside.nextJob()).toBe(child.slot)
+    expect(jobs.dispatchJob(child.slot, job, true)).toBe(true)
+    expect(receiving.nextJob()).toBe(child.slot)
     expect(other.memoryFor(program, child.slot, FIRST).memory.number).toBe(number)
   },
 )
@@ -69,7 +72,8 @@ function growing(limit = GROWTH_LIMITS) {
   const number = giveMemory(kernel, tasks[0]!.slot, USUAL, FIRST)
   mine.learn({ number, memory, most: USUAL })
   other.learn({ number, memory, most: USUAL })
-  kernel.setMemoryPages(number, FIRST)
+  memoryCalls(kernel).setMemoryPages(number, FIRST)
+  expect(kernel.memoryPages(number)).toBe(FIRST)
   const sizes = () => [
     memory.buffer.byteLength / PAGE,
     kernel.memoryAt(number).size,

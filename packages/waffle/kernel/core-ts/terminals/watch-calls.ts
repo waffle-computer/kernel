@@ -1,17 +1,18 @@
 /** The system calls of `inotify`, as Linux has them, with one bit more: `IN_RECURSIVE` watches a whole tree. */
-import { AT_CWD } from "../abi/calls.ts"
-import type { Seat } from "../abi/placement.ts"
-import { EBADF, EFAULT, EINVAL, ENOENT, FT_UNKNOWN, type Guest } from "../abi/wire.ts"
+import { AT_CWD } from "../../abi/calls.ts"
+import type { Seat } from "../../abi/placement.ts"
+import { EBADF, EFAULT, EINVAL, ENOENT, FT_UNKNOWN, type Guest } from "../../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { F } from "../combined/kernel/layout.ts"
-import type { AddedImport } from "../combined/modules.ts"
-import type { Task } from "../combined/task.ts"
-import { InodeField as I } from "../files/src/shared/layout.ts"
-import { Errno, FileType } from "../files/src/store.ts"
-import { Kind } from "./kernel/kinds.ts"
-import { ALL_CHANGES, Bit, FileWatches } from "./kernel/watches.ts"
+import { F } from "../../tables/layout.ts"
+import type { AddedImport } from "../../modules.ts"
+import type { Task } from "../../worker/task/task.ts"
+import { InodeField as I } from "../../tables/store.ts"
+import { Errno, FileType } from "../../tables/files.ts"
+import { Kind } from "../../tables/kinds.ts"
+import { ALL_CHANGES, Bit } from "../../tables/watches.ts"
+import { FileWatches } from "./kernel/watches.ts"
 
 enum Flag {
   CLOEXEC = 1,

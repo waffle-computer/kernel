@@ -3,26 +3,25 @@
  * the lock is given back, however the file is closed, and also when the Worker that closes it ends at any step. Until then its row is not
  * free, and nobody takes that for a mistake.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
+import { countsOf } from "../audit/counts.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { EBADF, EDQUOT, EIO } from "../../../kernel/abi/wire.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { CoreInRust } from "../../../kernel/node/folder/in-rust/core.ts"
 import {
   F,
   FD_CLOEXEC,
   FILE_BASE,
-  type Kernel,
-  Kind,
-  MAX_FILES,
   PAGE_OWNER,
-  type RustCore,
   Signal,
-  Task,
   THREAD_OVER,
-} from "../core.ts"
-import { GONE, newWorker, OTHER, type World, WORKER } from "../world.ts"
+} from "../../../kernel/tables/layout.ts"
+import { type Kernel, MAX_FILES, type RustCore } from "../core.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { GONE, newWorker, OTHER, USERS, type World, WORKER } from "../world.ts"
 import type { Case, Findings } from "./findings.ts"
 import { addKind, mountOutside, openInFolder, told, withKind } from "./outside.ts"
 import { chdir } from "./programs.ts"
@@ -49,7 +48,7 @@ withKind()
 /** The first two descriptors of the caller are in the folder, and so is its directory. */
 function isInFolder(h: Hand, fdFlags = 0): void {
   const { world } = h
-  const folder = mountOutside(world.files)
+  const folder = mountOutside(world)
   openInFolder(world, folder, { ticket: PLACE })
   openInFolder(world, folder, { fd: 0, ticket: FIRST, fdFlags })
   openInFolder(world, folder, { fd: 1, ticket: SECOND, fdFlags })
@@ -72,7 +71,7 @@ const childIsInFolder =
 /** A signal ends it right where somebody sends it: its first thread has left, and the other one has not begun. */
 function childIsDoomed(h: Hand): void {
   childIsInFolder(OTHER)(h)
-  thread(h, new Task(child.slot, child.pid), false)
+  thread(h, makeTask(child.slot, child.pid), false)
   h.world.kernel.end(child.slot, THREAD_OVER)
 }
 /** `Kernel.recover` makes these steps, and between them somebody else may have the lock. */
@@ -145,8 +144,9 @@ function isRight(f: Findings, what: string, kernel: Kernel): void {
   f.equal(`who has the lock ${what}`, kernel.mutex.holder, 0)
   f.equal(`the tables ${what}`, auditKernel(kernel).join("; "), "")
 }
+const interrupted = new Error("cut short while the host hears of a file")
 const halfWay = (): never => {
-  throw new Error("cut short while the host hears of a file")
+  throw interrupted
 }
 /**
  * Makes a call in a Worker in which JavaScript is cut short each time that the host hears of a file, also when the call is tidied up. The
@@ -157,7 +157,8 @@ function tellsHalfWay({ kernel }: Hand["world"], call: (core: HostCalls) => void
   let isCut = false
   try {
     call(kernel.core!)
-  } catch {
+  } catch (error) {
+    if (error !== interrupted) throw error
     isCut = true
   }
   if (!isCut) throw new Error("the host has heard of everything")
@@ -227,18 +228,14 @@ function looksBeside(nth: number, look: Look): string | undefined {
   const { h, living, row } = bothClosed()
   const { kernel } = h.world
   addKind(living.kernel, () => {})
-  const load = kernel.fileWord.bind(kernel)
   let loads = 0
   const afterKind = (file: number): void => {
     if (file === row && loads++ === nth) living.kernel.core!.abandon()
   }
-  kernel.fileWord = (file, word) => {
-    const said = load(file, word)
-    if (word === F.Kind) afterKind(file)
-    return said
-  }
   const seen = look(kernel, afterKind)
-  return loads > nth ? seen : undefined
+  if (loads <= nth) return undefined
+  if (rowsOf(kernel).untold !== 1) throw new Error("the living Worker did not free its row")
+  return seen
 }
 /** For `borders.ts`. */
 export const TOLD_CASES: Readonly<Record<string, Case>> = {
@@ -249,14 +246,14 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
       const h = new Hand(false)
       const { kernel } = h.world
       prepare(h)
-      const after = kernel.counts().files - hears.length + opens
+      const after = countsOf(kernel).files - hears.length + opens
       const heard: number[] = []
       addKind(kernel, (ticket) => {
         heard.push(ticket)
         const what = `when the host hears of ${ticket}, after ${name}`
         isRight(f, what, kernel)
         f.isTrue(`its row is not free ${what}`, rowsOf(kernel).untold > 0)
-        f.equal(`open files ${what}`, kernel.counts().files, after)
+        f.equal(`open files ${what}`, countsOf(kernel).files, after)
       })
       close(h, kernel.core!)
       f.equal(`what the host hears after ${name}`, inOrder(heard), inOrder(hears))
@@ -295,7 +292,8 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
     let isCut = false
     try {
       kernel.core!.prepareExec(h.task.slot)
-    } catch {
+    } catch (error) {
+      if (error !== interrupted) throw error
       isCut = true
     }
     f.isTrue("the call is cut short", isCut)
@@ -374,12 +372,21 @@ export const TOLD_CASES: Readonly<Record<string, Case>> = {
   "a look at the tables finds nothing wrong when the row of a closed file is free in the middle of it"(
     f,
   ) {
-    const looks: Readonly<Record<string, Look>> = {
-      audit: (kernel, afterKind) => auditKernel(kernel, { afterKind }).join("; "),
-      counts: (kernel) => String(kernel.counts().files),
-    }
-    for (const [name, look] of Object.entries(looks)) {
-      const right = look(bothClosed().h.world.kernel, () => {})
+    // Both descriptors are closed. Each user still has a working directory.
+    const looks: readonly [name: string, look: Look, expected: string][] = [
+      ["audit", (kernel, afterKind) => auditKernel(kernel, { afterKind }).join("; "), ""],
+      [
+        "counts",
+        (kernel, afterKind) => String(countsOf(kernel, afterKind).files),
+        String(USERS.length),
+      ],
+    ]
+    for (const [name, look, right] of looks) {
+      f.equal(
+        `${name}, before the row is free`,
+        look(bothClosed().h.world.kernel, () => {}),
+        right,
+      )
       let nth = 0
       for (let seen = looksBeside(nth, look); seen !== undefined; seen = looksBeside(++nth, look))
         f.equal(`${name}, with the row free after load ${nth}`, seen, right)
@@ -407,7 +414,7 @@ export const TOLD_STOPS: Readonly<Record<string, Stop>> = {
   },
   "begin a program that files in a folder of the computer are closed for": {
     prepare: (h) => isInFolder(h, FD_CLOEXEC),
-    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    call: (h) => h.world.programs.prepareExec(h.task.slot),
     several: true,
   },
 }

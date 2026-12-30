@@ -1,6 +1,7 @@
 /** A system on real Linux with the files and the users of the tests, and a program in it that calls. */
+import { makeTask, type Task } from "../../../../kernel/worker/task/task.ts"
 import { Making, type Order, type Owner } from "../../../../kernel/core/making.ts"
-import { P, Task } from "../../core.ts"
+import { P } from "../../../../kernel/tables/layout.ts"
 import { FURNITURE, LONGER, TOOL, USERS, type World } from "../../world.ts"
 import { type Case, prepareWith } from "../case.ts"
 import { type Answer, Program } from "../program.ts"
@@ -70,6 +71,7 @@ class LinuxProgram extends Program {
   constructor(
     private readonly sandbox: Sandbox,
     world: World,
+    override readonly setProcessWord: Program["setProcessWord"],
   ) {
     super(world, false)
   }
@@ -94,7 +96,7 @@ class LinuxProgram extends Program {
     if (child === LEFT) throw new NotOnLinux("a call of a program that is over")
     if (child === TOO_MANY) throw new NotOnLinux("more processes than the sandbox has")
     if (typeof child === "number") return child
-    const task = new Task(child.process, child.pid)
+    const task = makeTask(child.process, child.pid)
     this.children.push(task)
     return task
   }
@@ -124,7 +126,7 @@ class LinuxKernel {
     const answer = this.sandbox.call(callerOf(this.taskIn(slot)), Sys.EXIT_GROUP, code)
     if (answer !== LEFT) throw new Error(`the program is still there: ${String(answer)}`)
   }
-  readonly setProc = (slot: number, field: number, value: number): void => {
+  readonly setProcessWord = (slot: number, field: P, value: number): void => {
     const task = this.taskIn(slot)
     if (field === P.Uid) {
       if (this.sandbox.call(callerOf(task), Sys.SETRESUID, value, value, value) !== 0n)
@@ -191,14 +193,18 @@ export class LinuxSystem {
     for (const order of FURNITURE) furnisher.make(order)
     furnisher.make({ kind: Making.TEXT, ...LONGER })
     const FIRST_PID = 2
-    const tasks = USERS.map((_, i) => new Task(i, FIRST_PID + i))
+    const tasks = USERS.map((_, i) => makeTask(i, FIRST_PID + i))
     const taskIn = (slot: number): Task => {
       const task = tasks.concat(program.children).find((one) => one.slot === slot)
       if (!task) throw new Error(`no process ${slot}`)
       return task
     }
     const kernel = new LinuxKernel(sandbox, observer, taskIn)
-    const program: LinuxProgram = new LinuxProgram(sandbox, worldOf(tasks, observer, kernel))
+    const program: LinuxProgram = new LinuxProgram(
+      sandbox,
+      worldOf(tasks, observer, kernel),
+      kernel.setProcessWord,
+    )
     for (const task of tasks)
       if (program.as(task).call("chdir", "/open") !== 0) throw new Error("no /open")
     program.as(0)

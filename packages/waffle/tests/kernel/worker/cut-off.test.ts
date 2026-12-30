@@ -2,6 +2,8 @@
  * A call of a program that is cut off in the middle of a change. The program ends by it, also one that catches all that can be
  * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
  */
+import { orphansOf } from "../audit/handles.ts"
+import { setProcessWord } from "../processes.ts"
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
 import { DASH, ENV, run, sh, type Terminal } from "./driver.ts"
@@ -9,21 +11,10 @@ import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import {
-  afterSteps,
-  Files,
-  Job,
-  type Kernel,
-  Mishap,
-  NONE,
-  P,
-  PAGE,
-  ProcState,
-  STEP_PAGES,
-  W,
-  Waiter,
-  WORKER_BASE,
-} from "../core.ts"
+import { afterSteps, Files, type Kernel, Mishap } from "../core.ts"
+import { Job, NONE, P, ProcState, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
+import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased as test } from "../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost, sceneOf } from "../scene.ts"
@@ -287,7 +278,7 @@ test("a program that breaks down while it starts another one leaves those alone 
     calls.spawnChild = spawnChild
     // Another child, which has a job here that this Worker has not taken yet.
     sent = kernel.fork(p.slot)
-    kernel.setProc(sent, P.Job, Job.Exec)
+    setProcessWord(kernel, sent, P.Job, Job.Exec)
     made = spawnChild.call(calls, p, request)
     return fault()
   }
@@ -295,7 +286,7 @@ test("a program that breaks down while it starts another one leaves those alone 
     kernel.forgetChild = forgetChild
     ended.push(slot)
     // There is no program for that job, so nobody may take it.
-    kernel.setProc(sent, P.Job, Job.None)
+    setProcessWord(kernel, sent, P.Job, Job.None)
     kernel.forgetChild(slot)
   }
   expect(await runIt(host, () => {})).toEqual(BROKEN)
@@ -331,7 +322,7 @@ testInTypeScript("a call that breaks down between two steps no longer keeps the 
   const { files, kernel } = host
   await put(host, EMPTIES)
   await fill(host)
-  const kept = (): number => files.orphansOf(kernel.worker).length
+  const kept = (): number => orphansOf(files, kernel.worker).length
   const before = kept()
   let during = 0
   const { emptyRest } = files
@@ -511,10 +502,11 @@ test("a child that another Worker has already goes on there without its parent",
   root.put(PROGRAM, catching(STARTS, false), 0o755)
   // Another Worker takes only a program that it has, and those are the image's.
   root.symlink(DASH, QUIET)
-  const other = (await besideHost(host, kernel.worker + 1)).kernel
-  other.begin()
+  const { kernel: other, jobs } = await besideHost(host, kernel.worker + 1)
+  jobs.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
-  other.addModule(dash, Job.Exec)
+  expect(dash).toBeGreaterThanOrEqual(0)
+  jobs.addModule(dash, Job.Exec)
   let child = NONE
   const { dispatchJob } = kernel
   kernel.dispatchJob = (slot, job, queue) => {

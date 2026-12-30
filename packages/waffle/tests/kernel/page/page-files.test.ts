@@ -2,15 +2,11 @@
 import { afterAll, expect, test } from "bun:test"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
-import {
-  Durable,
-  formatFiles,
-  Head,
-  kernelLayout,
-  newMemory,
-  PAGE_OWNER,
-  ROOT_INO,
-} from "../core.ts"
+import { Durable, Head } from "../../../kernel/tables/store.ts"
+import { formatFiles, newMemory } from "../core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"

@@ -8,12 +8,15 @@ import type {
   RunnerNews,
   ToLaneWorker,
 } from "../../../kernel/lane/messages.ts"
-import { type CoreModules, LANES, type RustCore } from "../../../kernel/core.ts"
+import type { CoreModules, RustCore } from "../../../kernel/core.ts"
+import { LANES } from "../../../kernel/tables/layout.ts"
 import { LaneCore } from "../../../kernel/core/lane-core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
 import { addFeatures } from "../../../kernel/features.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
-import { type BellOf, Files, Kernel, type KernelLayout } from "../core.ts"
+import type { BellOf } from "../../../kernel/tables/process.ts"
+import { Files, Kernel } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { type AnyRustCore, ownCore } from "./own-core.ts"
 
 export interface LaneStart {
@@ -73,7 +76,7 @@ function start(given: LaneStart): void {
   const { coreOf } = ownCore(isStuck ? stuck(kernel) : (Usual) => Usual)
   host = new LaneHost(
     kernel,
-    isStuck ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
+    isStuck && !core ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
     new SystemImage(image),
     {
       spare: 1,

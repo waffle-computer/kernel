@@ -1,4 +1,5 @@
 /** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
+import { countsOf } from "./audit/counts.ts"
 import { readFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -6,20 +7,18 @@ import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
   type Around,
-  type BellOf,
   type CoreModules,
   RustCore,
   Files,
   Kernel,
-  type KernelLayout,
-  kernelLayout,
   newMemory,
-  newStat,
-  ROOT_INO,
   wordsOf,
-  Durable,
   formatFiles,
 } from "./core.ts"
+import type { BellOf } from "../../kernel/tables/process.ts"
+import { type KernelLayout, kernelLayout } from "../../kernel/tables/memory.ts"
+import { newStat, ROOT_INO } from "../../kernel/tables/files.ts"
+import { Durable } from "../../kernel/tables/store.ts"
 import { coreNamed, Core, modulesFor } from "./core/builds.ts"
 import { CheckedCore } from "./core/checked.ts"
 import { coreFile } from "./core/files.ts"
@@ -231,7 +230,7 @@ export async function runCases(
   console.log(
     `${cases.length - bad} of ${cases.length} right`,
     JSON.stringify(host.counters),
-    JSON.stringify(host.kernel.counts()),
+    JSON.stringify(countsOf(host.kernel)),
   )
   return bad
 }

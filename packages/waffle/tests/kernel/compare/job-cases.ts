@@ -1,29 +1,31 @@
 /** What a Worker asks the kernel for when it hands over a process or a thread, takes one, or begins another program. */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FOREIGN } from "../../../kernel/late/vouched.ts"
 import {
   asleepAt,
   BLOCK_BYTES,
   Job,
-  type JobRequest,
-  Kernel,
   M,
-  MaskChange,
   MAX_MEMORIES,
   MAX_THREADS,
   MEMORY_BASE,
-  type MemoryNeeds,
-  type MemoryRoom,
   MemoryState,
   NONE,
   P,
   QUEUE_BASE,
-  Task,
   THREAD_OVER,
   W,
   WORKER_BASE,
   WorkerState,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import {
+  type JobRequest,
+  MaskChange,
+  type MemoryNeeds,
+  type MemoryRoom,
+} from "../../../kernel/tables/process.ts"
+import { Kernel } from "../core.ts"
 import { keepProgram, newWorker, OTHER, runsFile, WORKER, type World } from "../world.ts"
 import {
   as,
@@ -39,7 +41,16 @@ import {
   thread,
 } from "./case.ts"
 import type { Program } from "./program.ts"
-import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs } from "../given-memory.ts"
+import {
+  ALL_ROOM,
+  giveMemory,
+  tryGiveMemory,
+  GROWTH_LIMITS,
+  needs,
+  countMemories,
+  countPages,
+  memoryCalls,
+} from "../given-memory.ts"
 
 const NEXT = { path: "/bin/next", args: new TextEncoder().encode("next\0now\0"), name: "next" }
 const [PROGRAM, SECOND_PROGRAM] = [0, 77] as const
@@ -68,8 +79,8 @@ const START = job(Job.Exec)
 function comes(p: Program, ...kinds: readonly Job[]): World {
   const { kernel, at, tasks } = p.world
   const other = newWorker(kernel.memory, at, OTHER, tasks)
-  other.kernel.begin()
-  for (const kind of kinds) other.kernel.addModule(PROGRAM, kind)
+  other.jobs.begin()
+  for (const kind of kinds) other.jobs.addModule(PROGRAM, kind)
   return other
 }
 /** Its next program is a file, and is open for it already. */
@@ -78,11 +89,11 @@ function keepsProgram(p: Program): void {
 }
 /** This Worker has begun, and can do such jobs. */
 function begins(p: Program, ...kinds: readonly Job[]): void {
-  p.kernel.begin()
-  for (const kind of kinds) p.kernel.addModule(PROGRAM, kind)
+  p.world.jobs.begin()
+  for (const kind of kinds) p.world.jobs.addModule(PROGRAM, kind)
 }
-const send = (p: Program, request: JobRequest, queue = true): unknown =>
-  p.kernel.dispatchJob(p.task.slot, request, queue)
+const send = (p: Program, request: JobRequest, queue = true): boolean =>
+  p.world.jobs.dispatchJob(p.task.slot, request, queue)
 /** Blocks for the caller. Answers the job that has its data there. */
 function withData(p: Program, bytes: number, kind = Job.Exec): JobRequest {
   const block = p.kernel.reserve(p.task.slot, bytes)
@@ -93,7 +104,9 @@ function withData(p: Program, bytes: number, kind = Job.Exec): JobRequest {
 function queue(p: Program, count: number, more: number, request = START): void {
   for (let i = 0; i < count; i++) {
     const child = childOf(p)
-    as(p, child, () => send(p, request))
+    as(p, child, () => {
+      if (!send(p, request)) throw new Error("the child did not get a job")
+    })
     p.world.words[QUEUE_BASE + child.slot]! -= i * more
   }
 }
@@ -159,75 +172,75 @@ const JOBS: Cases = {
   },
   "give a process whose program was a file to a certain Worker": {
     prepare: (p) => runsFile(p.world, p.task.slot),
-    call: (p) => p.kernel.giveJob(p.task.slot, OTHER, START),
+    call: (p) => p.world.jobs.giveJob(p.task.slot, OTHER, START),
   },
   "give a process to a certain Worker": {
-    call: (p) => p.kernel.giveJob(p.task.slot, OTHER, START),
+    call: (p) => p.world.jobs.giveJob(p.task.slot, OTHER, START),
   },
   "learn programs": {
     call: (p) => {
       for (const kind of [Job.Exec, Job.Resume, Job.ResumeWhole])
-        p.kernel.addModule(SECOND_PROGRAM, kind)
-      p.kernel.addModule(PROGRAM, Job.Thread)
+        p.world.jobs.addModule(SECOND_PROGRAM, kind)
+      p.world.jobs.addModule(PROGRAM, Job.Thread)
     },
   },
   "take a process that was given to this Worker": {
-    prepare: (p) => p.kernel.giveJob(childOf(p).slot, WORKER, START),
-    call: (p) => [p.kernel.nextJob(false), p.kernel.nextJob(true)].join(),
+    prepare: (p) => p.world.jobs.giveJob(childOf(p).slot, WORKER, START),
+    call: (p) => [p.world.jobs.nextJob(false), p.world.jobs.nextJob(true)].join(),
   },
   "take the process that has waited longest": {
     prepare: (p) => {
       begins(p, Job.Exec)
       queue(p, 3, A_MINUTE_MS)
     },
-    call: (p) => [p.kernel.nextJob(), p.kernel.nextJob()].join(),
+    call: (p) => [p.world.jobs.nextJob(), p.world.jobs.nextJob()].join(),
   },
   "take the first of two that have waited equally long": {
     prepare: (p) => {
       begins(p, Job.Exec)
       queue(p, 2, 0)
     },
-    call: (p) => p.kernel.nextJob(),
+    call: (p) => p.world.jobs.nextJob(),
   },
   "take one that waits since a time to come": {
     prepare: (p) => {
       begins(p, Job.Exec)
       queue(p, 2, -(2 ** 31) + 1)
     },
-    call: (p) => p.kernel.nextJob(),
+    call: (p) => p.world.jobs.nextJob(),
   },
   "take nothing from the queue": {
     prepare: (p) => {
       begins(p, Job.Exec)
       queue(p, 1, 0)
     },
-    call: (p) => p.kernel.nextJob(false),
+    call: (p) => p.world.jobs.nextJob(false),
   },
   "take nothing that this Worker does not know": {
     prepare: (p) => {
       begins(p, Job.Exec)
       queue(p, 1, 0, job(Job.Resume))
     },
-    call: (p) => p.kernel.nextJob(),
+    call: (p) => p.world.jobs.nextJob(),
   },
   "take nothing before the Worker has begun": {
     prepare: (p) => {
-      p.kernel.addModule(PROGRAM, Job.Exec)
+      p.world.jobs.addModule(PROGRAM, Job.Exec)
       queue(p, 1, 0)
     },
-    call: (p) => p.kernel.nextJob(),
+    call: (p) => p.world.jobs.nextJob(),
   },
   "take one as a Worker that is busy": {
     prepare: (p) => {
       begins(p, Job.Exec)
-      p.kernel.setIdle(false)
+      p.world.jobs.setIdle(false)
       queue(p, 1, 0)
     },
-    call: (p) => p.kernel.nextJob(),
+    call: (p) => p.world.jobs.nextJob(),
   },
   "finish a job": {
-    prepare: (p) => p.kernel.giveJob(p.task.slot, WORKER, withData(p, 2 * BLOCK_BYTES)),
-    call: (p) => p.kernel.finishJob(p.task.slot),
+    prepare: (p) => p.world.jobs.giveJob(p.task.slot, WORKER, withData(p, 2 * BLOCK_BYTES)),
+    call: (p) => p.world.jobs.finishJob(p.task.slot),
   },
   "reserve blocks": { call: (p) => p.kernel.reserve(p.task.slot, 2 * BLOCK_BYTES + 1) },
   "reserve blocks behind each other": {
@@ -257,14 +270,14 @@ const JOBS: Cases = {
   "reserve blocks that are kept for the page": {
     prepare: (p) => {
       takeBlocks(p)
-      p.kernel.setProc(p.task.slot, P.IsPage, 1)
+      p.setProcessWord(p.task.slot, P.IsPage, 1)
     },
     call: (p) => p.kernel.reserve(p.task.slot, 1),
   },
   "reserve blocks for the first program of the page": {
     prepare: (p) => {
       takeBlocks(p)
-      p.kernel.setProc(p.task.slot, P.IsPage, 1)
+      p.setProcessWord(p.task.slot, P.IsPage, 1)
       childOf(p)
     },
     call: (p) => p.kernel.reserve(p.children[0]!.slot, 1),
@@ -280,7 +293,7 @@ function takeBlocks(p: Program): void {
 }
 
 /** The caller has another thread, which runs here. */
-const second = (p: Program): Task => new Task(thread(p), p.task.pid, p.task.slot)
+const second = (p: Program): Task => makeTask(thread(p), p.task.pid, p.task.slot)
 const THREADS: Cases = {
   "how long a program has run": {
     prepare: (p) => {
@@ -295,49 +308,51 @@ const THREADS: Cases = {
         .flatMap((slot) => [p.kernel.runTime(slot, false), p.kernel.runTime(slot, true)])
         .join(),
   },
-  "another thread": { call: (p) => p.kernel.spawnThread(p.task.slot, SECOND_PROGRAM, 1234) },
+  "another thread": {
+    call: (p) => p.world.programs.spawnThread(p.task.slot, SECOND_PROGRAM, 1234),
+  },
   "another thread of a program that is a file": {
     prepare: (p) => runsFile(p.world, p.task.slot),
-    call: (p) => p.kernel.spawnThread(p.task.slot, FOREIGN, 1234, VERSION),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, FOREIGN, 1234, VERSION),
   },
   "another thread for a Worker that has nothing to do": {
     prepare: (p) => {
       const other = comes(p, Job.Thread)
       other.kernel.learnMemory(giveMemory(p.kernel, p.task.slot, SOME_PAGES))
     },
-    call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "another thread, made by the second": {
     prepare: (p) => {
       const { slot } = second(p)
-      as(p, new Task(slot, p.task.pid, p.task.slot), () =>
+      as(p, makeTask(slot, p.task.pid, p.task.slot), () =>
         mask(p, MaskChange.Block, Signal.INT, Signal.TERM),
       )
     },
-    call: (p) => p.kernel.spawnThread(p.kernel.threadOf(p.task.slot, 2), PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.kernel.threadOf(p.task.slot, 2), PROGRAM, 0),
   },
   "a thread for a process that holds back a signal": {
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
       p.kernel.kill(p.task.pid, Signal.INT)
     },
-    call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "a thread for a process that has to end": {
     prepare: (p) => p.kernel.kill(p.task.pid, Signal.TERM),
-    call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "one thread too many": {
     prepare: (p) => {
       while (p.kernel.proc(p.task.slot, P.Threads) < MAX_THREADS) thread(p, false)
     },
-    call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "a thread when all rows are used": {
     prepare: (p) => {
       while (typeof p.fork() !== "number");
     },
-    call: (p) => p.kernel.spawnThread(p.task.slot, PROGRAM, 0),
+    call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
   "hold the other threads": {
     prepare: second,
@@ -370,7 +385,7 @@ function replaced(p: Program, more: () => void = () => {}, only = NONE): void {
   const { slot } = second(p)
   files(p)
   more()
-  p.kernel.replace(slot, START, NEXT, only)
+  p.world.programs.replace(slot, START, NEXT, only)
   p.kernel.end(slot, p.kernel.exitOf(slot))
 }
 const goesOn = (p: Program): void => p.kernel.end(p.task.slot, p.kernel.exitOf(p.task.slot))
@@ -382,21 +397,21 @@ const EXEC: Cases = {
       for (const signal of [Signal.INT, Signal.CHLD]) isOwn(p, signal, SignalMode.HANDLE)
       isOwn(p, Signal.TERM, SignalMode.IGNORE)
     },
-    call: (p) => p.kernel.prepareExec(p.task.slot),
+    call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
   // The row counts them, and tells the page which one has made a connection.
   "begin a third program": {
     prepare: (p) => {
-      for (let i = 0; i < 2; i++) p.kernel.prepareExec(p.task.slot)
+      for (let i = 0; i < 2; i++) p.world.programs.prepareExec(p.task.slot)
     },
-    call: (p) => p.kernel.prepareExec(p.task.slot),
+    call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
   "begin a program with a signal that waited for a handler": {
     prepare: (p) => {
       isOwn(p, Signal.INT, SignalMode.HANDLE)
       p.kernel.kill(p.task.pid, Signal.INT)
     },
-    call: (p) => p.kernel.prepareExec(p.task.slot),
+    call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
   "begin a program in a system that has file locks": {
     isInPieces: true,
@@ -405,14 +420,14 @@ const EXEC: Cases = {
       open(p, "/open/a")
       p.call("fd_cloexec", 0, 1)
     },
-    call: (p) => p.kernel.prepareExec(p.task.slot),
+    call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
   // Readers take no lock for this. TypeScript writes it down between two of its steps, and Rust can be stopped within it.
-  "say what runs": { isInPieces: true, call: (p) => p.kernel.runs(p.task.slot, NEXT) },
+  "say what runs": { isInPieces: true, call: (p) => p.world.programs.runs(p.task.slot, NEXT) },
   "say what runs with a long name and many arguments": {
     isInPieces: true,
     call: (p) =>
-      p.kernel.runs(p.task.slot, {
+      p.world.programs.runs(p.task.slot, {
         path: `/${"directory/".repeat(3)}a-program-with-a-name`,
         args: new Uint8Array(9000).fill(65),
         name: "/scripts/a-script-with-a-long-name",
@@ -420,7 +435,7 @@ const EXEC: Cases = {
   },
   "say what runs with a path that is too long": {
     isInPieces: true,
-    call: (p) => p.kernel.runs(p.task.slot, { ...NEXT, path: `/${"p".repeat(300)}` }),
+    call: (p) => p.world.programs.runs(p.task.slot, { ...NEXT, path: `/${"p".repeat(300)}` }),
   },
   "begin a program as one of several threads": {
     // It says what runs too.
@@ -428,17 +443,17 @@ const EXEC: Cases = {
     prepare: (p) => {
       const { slot, pid, home } = second(p)
       thread(p, false)
-      as(p, new Task(slot, pid, home), () => mask(p, MaskChange.Block, Signal.INT))
+      as(p, makeTask(slot, pid, home), () => mask(p, MaskChange.Block, Signal.INT))
       p.kernel.tell(p.task.slot, 2, Signal.INT)
     },
-    call: (p) => p.kernel.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT, OTHER),
+    call: (p) => p.world.programs.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT, OTHER),
   },
   "begin a program in a thread that has to end": {
     prepare: (p) => {
       second(p)
       p.kernel.kill(p.task.pid, Signal.TERM)
     },
-    call: (p) => p.kernel.replace(p.task.slot, START, NEXT),
+    call: (p) => p.world.programs.replace(p.task.slot, START, NEXT),
   },
   "the last thread leaves for the next program": {
     isInPieces: true,
@@ -469,7 +484,7 @@ const EXEC: Cases = {
       runsFile(p.world, p.task.slot)
       second(p)
     },
-    call: (p) => p.kernel.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT),
+    call: (p) => p.world.programs.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT),
   },
   "the last thread leaves for a program that gets signals": {
     isInPieces: true,
@@ -494,21 +509,21 @@ const EXEC: Cases = {
   "a thread that is not the first leaves last for the next program": {
     prepare: (p) => {
       const { slot } = second(p)
-      p.kernel.replace(p.task.slot, START, NEXT)
+      p.world.programs.replace(p.task.slot, START, NEXT)
       p.kernel.end(p.task.slot, 0)
-      p.kernel.setProc(slot, P.Cpu, 11)
+      p.setProcessWord(slot, P.Cpu, 11)
     },
     call: (p) => p.kernel.end(p.kernel.nextThread(p.task.slot), 0),
   },
   "close the program that was read": {
     prepare: (p) => runsFile(p.world, p.task.slot),
-    call: (p) => p.kernel.closeProgram(p.task.slot),
+    call: (p) => p.world.programs.closeProgram(p.task.slot),
   },
   "one of several threads leaves for the next program": {
     prepare: (p) => {
       const { slot } = second(p)
       second(p)
-      p.kernel.replace(slot, START, NEXT)
+      p.world.programs.replace(slot, START, NEXT)
     },
     call: (p) => p.kernel.end(p.kernel.nextThread(p.task.slot), THREAD_OVER),
   },
@@ -520,7 +535,7 @@ function freeMemories(p: Program, count: number, sizes: readonly number[] = []):
   for (let i = 0; i < count; i++) {
     const number = giveMemory(p.kernel, p.task.slot, SOME_PAGES + i, sizes[i])
     if (i === 0) other.kernel.learnMemory(number)
-    p.kernel.releaseMemory(p.task.slot)
+    memoryCalls(p.kernel).releaseMemory(p.task.slot)
   }
 }
 /** So many pages the engine may add to each. */
@@ -532,7 +547,7 @@ function rowOf({ kernel }: Program, memory: number): string {
 }
 /** Keeps a memory for the process, and answers which one and what the table says of it then. */
 function keeps(p: Program, wanted: Partial<MemoryNeeds> = {}, room: MemoryRoom = ALL_ROOM): string {
-  const isKept = p.kernel.keepMemory(p.task.slot, needs(wanted), room)
+  const isKept = memoryCalls(p.kernel).keepMemory(p.task.slot, needs(wanted), room)
   const kept = p.kernel.keptFor(p.task.slot)
   return `${isKept} ${kept}${kept === NONE ? "" : ` ${rowOf(p, kept)}`}`
 }
@@ -547,27 +562,27 @@ const REST = 300
 const PAGES: Cases = {
   "count what the programs of a Worker have": {
     isInPieces: true,
-    prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
+    prepare: (p) => countPages(comes(p).kernel, SOME_PAGES),
     call: (p) => {
-      const counts = [REST, -1].map((pages) => p.kernel.countMemory(pages))
+      const counts = [REST, -1].map((pages) => countPages(p.kernel, pages))
       return counts.concat(p.kernel.memoryHeld()).join()
     },
   },
   "count how many memories they are": {
     isInPieces: true,
-    prepare: (p) => comes(p).kernel.countMemories(3),
+    prepare: (p) => countMemories(comes(p).kernel, 3),
     call: (p) => {
-      const counts = [2, -1].map((change) => p.kernel.countMemories(change))
+      const counts = [2, -1].map((change) => countMemories(p.kernel, change))
       return counts.concat(p.kernel.memoriesHeld()).join()
     },
   },
   "reserve pages until there are none left": {
     isInPieces: true,
-    prepare: (p) => comes(p).kernel.countMemory(SOME_PAGES),
+    prepare: (p) => countPages(comes(p).kernel, SOME_PAGES),
     call: (p) => {
       const most = SOME_PAGES + REST
       return [REST - 1, 2, 1, 1]
-        .map((pages) => p.kernel.reserveMemory(pages, most))
+        .map((pages) => memoryCalls(p.kernel).reserveMemory(pages, most))
         .concat(p.kernel.memoryHeld() === most)
         .join()
     },
@@ -576,7 +591,7 @@ const PAGES: Cases = {
     isInPieces: true,
     prepare: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES),
     call: (p) => {
-      p.kernel.setMemoryPages(0, 7)
+      memoryCalls(p.kernel).setMemoryPages(0, 7)
       const grown = [3, SOME_PAGES, SOME_PAGES - 10, 1].map((pages) =>
         p.kernel.growMemory(0, pages, () => {}),
       )
@@ -598,19 +613,19 @@ const PAGES: Cases = {
   "what a Worker says about itself": {
     isInPieces: true,
     prepare: comes,
-    call: ({ kernel, task }) => {
-      kernel.begin()
-      kernel.setLoad(3)
-      kernel.setActive(2)
-      kernel.needsSpare = true
-      kernel.setRunning(task.slot, true)
-      kernel.demandWorker()
+    call: ({ kernel, task, world: { jobs, programs } }) => {
+      jobs.begin()
+      jobs.setLoad(3)
+      jobs.setActive(2)
+      jobs.setSpare(true)
+      programs.setRunning(task.slot, true)
+      jobs.demandWorker()
       return [kernel.spareWorkers, kernel.missingWorkers(0)].join()
     },
   },
   "how long a program has run, and how much memory it has": {
     isInPieces: true,
-    prepare: ({ kernel, task }) => kernel.setProc(task.slot, P.LongTimes, OTHER_TIMES),
+    prepare: (p) => p.setProcessWord(p.task.slot, P.LongTimes, OTHER_TIMES),
     call: ({ kernel, task }) => {
       const times = [250, 251, 7 * HOUR, 40 * HOUR, 41 * HOUR].map((units, index) => {
         kernel.ran(task.slot, units, 0.4, index === 1 ? undefined : index + 1)
@@ -635,10 +650,10 @@ const PAGES: Cases = {
   },
   "a Worker that has nothing to do, and has": {
     isInPieces: true,
-    call: ({ kernel }) => {
-      kernel.begin()
+    call: ({ kernel, world: { jobs } }) => {
+      jobs.begin()
       const rests = [true, false, true, true].map((idle) => {
-        kernel.setIdle(idle)
+        jobs.setIdle(idle)
         return kernel.restingSince(kernel.worker)
       })
       return rests.join()
@@ -648,18 +663,18 @@ const PAGES: Cases = {
     isInPieces: true,
     prepare: ({ world: { words }, kernel }) =>
       void (words[WORKER_BASE + kernel.worker * W.WORDS + W.State] = WorkerState.Dead),
-    call: ({ kernel }) => {
-      kernel.begin()
-      kernel.setIdle(true)
-      kernel.setIdle(false)
+    call: ({ world: { jobs } }) => {
+      jobs.begin()
+      jobs.setIdle(true)
+      jobs.setIdle(false)
     },
   },
   "what the page says about its Workers": {
     isInPieces: true,
-    call: ({ kernel }) => {
-      kernel.room = 5
-      kernel.allow(OTHER, 77)
-      return kernel.room
+    call: ({ world: { jobs } }) => {
+      jobs.setRoom(5)
+      jobs.allow(OTHER, 77)
+      return jobs.room
     },
   },
   "ask all Workers for a memory": {
@@ -687,7 +702,7 @@ const MEMORIES: Cases = {
   },
   "one memory too many": {
     prepare: (p) => freeMemories(p, MAX_MEMORIES),
-    call: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES),
+    call: (p) => tryGiveMemory(p.kernel, p.task.slot, SOME_PAGES),
   },
   "keep the first free memory": {
     prepare: (p) => freeMemories(p, 3),
@@ -726,7 +741,7 @@ const MEMORIES: Cases = {
       const other = comes(p)
       const child = childOf(p)
       giveMemory(other.kernel, child.slot, SOME_PAGES)
-      other.kernel.releaseMemory(child.slot)
+      memoryCalls(other.kernel).releaseMemory(child.slot)
     },
     call: (p) => keeps(p, { useful: 1, preferred: 1 }),
   },
@@ -743,9 +758,13 @@ const MEMORIES: Cases = {
   },
   "keep a memory that is there in place of one that nobody has made": {
     prepare: (p) => {
-      p.kernel.keepMemory(p.task.slot, needs({ pages: 9, most: 9, tables: 1 }), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(
+        p.task.slot,
+        needs({ pages: 9, most: 9, tables: 1 }),
+        ALL_ROOM,
+      )
       giveMemory(p.kernel, childOf(p).slot, SOME_PAGES, 4)
-      p.kernel.releaseMemory(p.children[0]!.slot)
+      memoryCalls(p.kernel).releaseMemory(p.children[0]!.slot)
     },
     call: (p) => {
       const room = { shared: 14, all: 14 }
@@ -771,7 +790,7 @@ const MEMORIES: Cases = {
   "keep as much as all programs may have, and not more": {
     prepare: (p) => {
       freeMemories(p, 2, [3, 4])
-      comes(p).kernel.countMemory(20)
+      countPages(comes(p).kernel, 20)
     },
     call: (p) =>
       [36, 37]
@@ -801,51 +820,56 @@ const MEMORIES: Cases = {
   },
   "make a memory that was kept, and begin there": {
     prepare: (p) =>
-      p.kernel.keepMemory(p.task.slot, needs({ pages: 7, most: 9, tables: 3 }), ALL_ROOM),
+      memoryCalls(p.kernel).expectKept(
+        p.task.slot,
+        needs({ pages: 7, most: 9, tables: 3 }),
+        ALL_ROOM,
+      ),
     call: (p) => {
-      p.kernel.madeMemory(p.task.slot, 7)
+      memoryCalls(p.kernel).madeMemory(p.task.slot, 7)
       const made = rowOf(p, 0)
-      p.kernel.useMemory(p.task.slot)
+      memoryCalls(p.kernel).useMemory(p.task.slot)
       return `${made} ${rowOf(p, 0)} ${p.kernel.memoryOf(p.task.slot)} ${p.kernel.keptFor(p.task.slot)}`
     },
   },
   "make and begin what nobody has kept": {
     call: (p) => {
-      p.kernel.madeMemory(p.task.slot, 7)
-      p.kernel.useMemory(p.task.slot)
+      memoryCalls(p.kernel).madeMemory(p.task.slot, 7)
+      memoryCalls(p.kernel).useMemory(p.task.slot)
       return `${rowOf(p, 0)} ${p.kernel.memoryOf(p.task.slot)}`
     },
   },
   "give up what was kept": {
     prepare: (p) => {
       freeMemories(p, 1, [5])
-      p.kernel.keepMemory(childOf(p).slot, needs({ useful: 1, pages: 7 }), ALL_ROOM)
-      p.kernel.keepMemory(p.task.slot, needs(), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(childOf(p).slot, needs({ useful: 1, pages: 7 }), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(p.task.slot, needs(), ALL_ROOM)
     },
     call: (p) => {
-      p.kernel.giveUpMemory(p.children[0]!.slot)
-      p.kernel.giveUpMemory(p.task.slot)
+      memoryCalls(p.kernel).giveUpMemory(p.children[0]!.slot)
+      memoryCalls(p.kernel).giveUpMemory(p.task.slot)
       return `${rowOf(p, 0)} ${rowOf(p, 1)} ${p.kernel.sharedHeld()}`
     },
   },
   "end with something that was kept": {
-    prepare: (p) => p.kernel.keepMemory(childOf(p).slot, needs({ pages: 7 }), ALL_ROOM),
+    prepare: (p) =>
+      memoryCalls(p.kernel).expectKept(childOf(p).slot, needs({ pages: 7 }), ALL_ROOM),
     call: (p) => {
       p.kernel.end(p.children[0]!.slot, 0)
       return rowOf(p, 0)
     },
   },
   "hand on what was kept": {
-    prepare: (p) => p.kernel.keepMemory(p.task.slot, needs({ pages: 7 }), ALL_ROOM),
+    prepare: (p) => memoryCalls(p.kernel).expectKept(p.task.slot, needs({ pages: 7 }), ALL_ROOM),
     call: (p) => {
       const child = childOf(p)
-      p.kernel.passKept(p.task.slot, child.slot)
+      memoryCalls(p.kernel).passKept(p.task.slot, child.slot)
       return `${p.kernel.keptFor(p.task.slot)} ${p.kernel.keptFor(child.slot)}`
     },
   },
   "get a memory back, and need no other": {
     prepare: (p) => {
-      p.kernel.keepMemory(p.task.slot, needs({ pages: 7 }), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(p.task.slot, needs({ pages: 7 }), ALL_ROOM)
       giveMemory(p.kernel, childOf(p).slot, SOME_PAGES)
     },
     call: (p) => {
@@ -866,7 +890,11 @@ const MEMORIES: Cases = {
   "count a memory before it grows as large as was kept": {
     prepare: (p) => {
       freeMemories(p, 1, [5])
-      p.kernel.keepMemory(p.task.slot, needs({ useful: 1, pages: 7, tables: 2 }), ALL_ROOM)
+      memoryCalls(p.kernel).expectKept(
+        p.task.slot,
+        needs({ useful: 1, pages: 7, tables: 2 }),
+        ALL_ROOM,
+      )
     },
     call: (p) => {
       const isCounted = p.kernel.countGrowth(0, 2, { ...GROWTH_LIMITS, shared: 0, pages: 0 })
@@ -898,8 +926,10 @@ const MEMORIES: Cases = {
   },
   "give a memory back, as a thread": {
     prepare: (p) => [second(p), giveMemory(p.kernel, p.task.slot, SOME_PAGES)],
-    call: (p) => p.kernel.releaseMemory(p.kernel.threadOf(p.task.slot, 2)),
+    call: (p) => void memoryCalls(p.kernel).releaseMemory(p.kernel.threadOf(p.task.slot, 2)),
   },
-  "give back a memory that nobody has": { call: (p) => p.kernel.releaseMemory(p.task.slot) },
+  "give back a memory that nobody has": {
+    call: (p) => void memoryCalls(p.kernel).releaseMemory(p.task.slot),
+  },
 }
 export const JOB_CASES: Cases = joined(JOBS, THREADS, EXEC, PAGES, MEMORIES)

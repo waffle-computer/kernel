@@ -1,4 +1,5 @@
-import { Head, StoreErrno as Errno } from "../../kernel/core.ts"
+import { Head } from "../../kernel/tables/store.ts"
+import { Errno } from "../../kernel/tables/files.ts"
 import { Flag, NO_ERROR } from "./head-values.ts"
 
 /** What programs hear of how saving goes. */

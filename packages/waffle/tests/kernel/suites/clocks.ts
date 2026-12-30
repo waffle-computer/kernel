@@ -164,9 +164,16 @@ async function inTurn(clocks: Clocks): Promise<string> {
     least = told.monotonic
     const began = told.monotonic - told.up
     const took = after.shared - before.shared
-    expect("the start by /proc/uptime", began, start.least - took, start.most + STEP_MS)
-    start.least = Math.max(start.least, began - STEP_MS)
-    start.most = Math.min(start.most, began + took)
+    // The guest reads uptime rounded down, then CLOCK_MONOTONIC. Both effects move began later.
+    const overestimate = STEP_MS + took
+    expect(
+      "the start by /proc/uptime",
+      began,
+      start.least - CLOSE_MS,
+      start.most + overestimate + CLOSE_MS,
+    )
+    start.least = Math.max(start.least, began - overestimate)
+    start.most = Math.min(start.most, began)
     expect("sysinfo", told.sysinfo, told.up - STEP_MS, told.up + took + 1000)
     expect("the process's start", told.born, told.up - took - STEP_MS, told.up + STEP_MS)
   }

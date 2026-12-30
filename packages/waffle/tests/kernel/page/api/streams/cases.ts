@@ -1,6 +1,6 @@
 /** Input and output of commands with the real programs, in a real browser. */
 import type { CommandOptions } from "../../../../../kernel/page/types/commands.ts"
-import { nextTurn } from "../../../core.ts"
+import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
 import { comes, DASH, ENV, type PageCase, type Place, sleep, textOf } from "../case.ts"
 
 const MIB = 1024 * 1024
@@ -258,11 +258,14 @@ export const streamCases: readonly PageCase[] = [
         const onChunk = (): undefined => void said.resolve()
         const options = { env: ENV, stdin, stdout: { onChunk } }
         // It reads a little, so the page is in the middle of the chunk.
-        const script = "head -c 10; sleep 0.2; exec cat >/dev/null"
+        const go = "/tmp/go"
+        const script = `head -c 10; until test -e ${go}; do sleep 0.01; done; exec cat >/dev/null`
         const { result } = place.runtime.spawn(DASH, ["-c", script], options)
+        const outcome = result.then(() => "it went on", messageOf)
         await said.promise
         structuredClone(chunk, { transfer: [chunk.buffer] })
-        message = await result.then(() => "it went on", messageOf)
+        await place.runtime.filesystem.writeFile(go, "")
+        message = await outcome
       })
       return [message, cancels, left]
     },

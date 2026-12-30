@@ -1,11 +1,11 @@
 /** `fd_pread` and `fd_pwrite`: the pieces of a list, from a place in the file on. Long ones let others have their turn. */
-import { BLOCK, GONE } from "../abi/calls.ts"
-import { MOST_AT_ONCE } from "../abi/imports.ts"
-import { type BlockingImport, Restart, type Seat } from "../abi/placement.ts"
-import { EFAULT, EINVAL, type Guest, MOST_PIECES } from "../abi/wire.ts"
+import { BLOCK, GONE } from "../../abi/calls.ts"
+import { MOST_AT_ONCE } from "../../abi/results.ts"
+import { type BlockingImport, Restart, type Seat } from "../../abi/placement.ts"
+import { EFAULT, EINVAL, type Guest, MOST_PIECES } from "../../abi/wire.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { pread, pwrite } from "./more-calls.ts"
-import type { Task } from "./task.ts"
+import type { Task } from "../../worker/task/task.ts"
 
 const IOVEC_BYTES = 8
 type Move = typeof pread

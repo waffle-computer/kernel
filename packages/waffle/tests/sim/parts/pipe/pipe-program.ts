@@ -3,7 +3,8 @@
  * calls the kernel's tables as the imports of a program do.
  */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import { BLOCK_BYTES, Errno, KernelRows as K, NONE, WOULD_BLOCK } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, Errno, NONE, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
+import { KernelRows as K } from "../../../kernel/core.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Context, Subject } from "../../threads.ts"

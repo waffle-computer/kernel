@@ -1,5 +1,5 @@
 /** `struct statfs`, as programs get it. */
-import { type Room, RoomKind } from "../core.ts"
+import { type Room, RoomKind } from "../tables/disk.ts"
 import { type GuestMemory, writeU64 } from "./wire.ts"
 
 export const STATFS_BYTES = 88

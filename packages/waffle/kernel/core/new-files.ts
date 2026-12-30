@@ -15,10 +15,10 @@ import {
   MountField,
   NO_CUT,
   ON_DISK,
-} from "../core-ts/files/src/shared/layout.ts"
-import { mountRow } from "../core-ts/files/src/shared/mounts.ts"
-import { Saved, TIME_WORDS, TYPE_SHIFT } from "../core-ts/files/src/shared/records.ts"
-import { FileType, ROOT_INO } from "../core-ts/files/src/store.ts"
+} from "../tables/store.ts"
+import { mountRow } from "../tables/mounts.ts"
+import { Saved, TIME_WORDS, TYPE_SHIFT } from "../../store/log/records.ts"
+import { FileType, ROOT_INO } from "../tables/files.ts"
 import { nsOf, putNs } from "../../store/time.ts"
 
 /** What everybody may do in the top directory of a new file system, which belongs to root. */

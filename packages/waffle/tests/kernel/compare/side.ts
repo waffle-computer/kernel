@@ -1,46 +1,44 @@
 /** A system with one version of the kernel's core, in which a case is tried. */
+import { setProcessWord } from "../processes.ts"
+import { BLOCK_BASE, HandleField, ModuleRows, TERMINAL_BASE } from "../core.ts"
 import {
-  BLOCK_BASE,
   BLOCK_BYTES,
-  COMPUTED,
-  DentryField,
-  DentryFlag,
-  FileType,
-  Flow,
   Futex,
   G,
-  HandleField,
-  Head,
-  InodeField,
-  LineWord,
   MAX_TERMINALS,
-  LoadField,
-  LoadState,
   MAX_WORKERS,
-  ModuleRows,
-  NAME_REMOVED,
   P,
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
-  RINGS,
   SMALL_PIPE_BYTES,
-  stayBit,
-  stayWord,
   T,
-  type Task,
-  TERMINAL_BASE,
-  TerminalRow,
   W,
   WORD_BYTES,
   WORKER_BASE,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import {
+  COMPUTED,
+  DentryField,
+  DentryFlag,
+  Head,
+  InodeField,
+  LoadField,
+  LoadState,
+  NAME_REMOVED,
+  stayBit,
+  stayWord,
+} from "../../../kernel/tables/store.ts"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { Flow, L as LineWord, RINGS, Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import {
   areAlike,
   clearFreeHandles,
   clearListHints,
   clearOpenedNames,
   clearPipeDefaults,
+  clearSocketDefaults,
   clearTerminalModes,
   clearOldLinks,
   clearVersions,
@@ -69,11 +67,15 @@ import {
 import { type Case, prepareWith } from "./case.ts"
 import { dropNotedEnds } from "../how-it-ends.ts"
 import { Ended, Program } from "./program.ts"
+import { closeOrphans } from "../in-typescript.ts"
+import { orphansOf } from "../audit/handles.ts"
 import { auditFeatures } from "../audit/features.ts"
 
 export interface Version {
   readonly name: string
   readonly core: Answering
+  /** Faults that a test introduces after the surviving Worker has recovered the tables. */
+  readonly afterMend?: (world: World) => void
   /** How many calls it has answered itself so far. Not there for a version that never leaves one to the other. */
   readonly answered?: () => number
 }
@@ -146,6 +148,7 @@ export function comparable(live: Tables, into?: Tables): Tables {
   clearFreeHandles(tables)
   clearOpenedNames(tables)
   clearPipeDefaults(tables)
+  clearSocketDefaults(words)
   clearTerminalModes(words)
   clearOldLinks(tables)
   tables.store[Head.CHANGES] = 0
@@ -303,8 +306,8 @@ export class Side {
   /** Everybody but the caller lives in the Worker that is not lost. */
   private leaveAlone(): void {
     const { kernel, tasks } = this.program.world
-    kernel.beFirst(0)
-    for (const { slot } of tasks) kernel.setProc(slot, P.Worker, OTHER)
+    this.program.world.programs.beFirst(0)
+    for (const { slot } of tasks) setProcessWord(kernel, slot, P.Worker, OTHER)
     const child = this.program.fork(WORKER)
     if (typeof child === "number") throw new Error(`no child: ${child}`)
     this.program.children.length = 0
@@ -347,13 +350,13 @@ export class Side {
   }
   /** What another Worker makes of a Worker that has ended there. */
   async mend(): Promise<void> {
-    const { files, kernel } = this.judge
+    const { kernel } = this.judge
     if (this.tried.isLost) await kernel.recover(WORKER)
     else this.takeOver()
     if (this.tried.isInPieces) endInterruptedCut(kernel, this.program.task.slot)
     if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
-    // TypeScript opens a file for a call that names it, and may have ended before it could close that.
-    for (const handle of files.orphansOf(WORKER)) files.close(handle)
+    closeOrphans(this.judge, WORKER)
+    this.version.afterMend?.(this.judge)
   }
   /** Whoever gives the lock back looks after the terminals with a note, also when the Worker ended before it could do that. */
   private takeOver(): void {
@@ -373,7 +376,7 @@ export class Side {
     words[G.Notes] = 0
     // A start has the file of its program open for its Worker, and so may one that is lost.
     const { files } = this.judge
-    const own = [WORKER, this.tried.buries ?? WORKER].flatMap((worker) => files.orphansOf(worker))
+    const own = [WORKER, this.tried.buries ?? WORKER].flatMap((worker) => orphansOf(files, worker))
     const wrong = broken(this.judge, own).concat(this.brokenBeside())
     words[G.Notes] = notes
     const isAllInRust = this.version.answered && !this.tried.notInRust

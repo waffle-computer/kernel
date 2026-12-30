@@ -5,17 +5,11 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, RIGHT_READ, RIGHT_WRITE, Signal, Whence } from "../../../kernel/abi/wire.ts"
-import { Device } from "../../../kernel/core-ts/combined/devices.ts"
-import { Domain, Shut, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import {
-  ALL_CHANGES,
-  Bit,
-  Event,
-  EVENT_BYTES,
-  NAME_UNIT,
-} from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { Errno } from "../core.ts"
+import { Device } from "../../../kernel/abi/file-calls.ts"
+import { Domain, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Ioctl } from "../../../kernel/tables/termios.ts"
+import { ALL_CHANGES, Bit, Event, EVENT_BYTES, NAME_UNIT } from "../../../kernel/tables/watches.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
 import { stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"

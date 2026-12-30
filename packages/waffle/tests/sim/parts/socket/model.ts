@@ -3,7 +3,8 @@
  * is one function here. It says what the call comes to at this moment, and changes nothing until somebody asks for that. So the
  * rules can also ask what a call that sleeps would come to now.
  */
-import { Errno, NetErrno, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
+import { Errno, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../../kernel/tables/layout.ts"
+import { NetErrno } from "../../../../kernel/tables/sockets.ts"
 import { Queue, type Run } from "../runs.ts"
 
 export enum Comes {
@@ -13,10 +14,17 @@ export enum Comes {
   ANSWERS = 1,
   /** It moves so many bytes, and says that number. */
   MOVES = 2,
+  /** Both pipes become owned now. A blocking TCP client might have to wait for admission. */
+  JOINS = 3,
 }
 /** What a call comes to. */
 export type Result =
   | { readonly comes: Comes.WAITS }
+  | {
+      readonly comes: Comes.JOINS
+      readonly answer: number | undefined
+      readonly change: () => void
+    }
   | { readonly comes: Comes.ANSWERS; readonly answer: number; readonly change: () => void }
   | { readonly comes: Comes.MOVES; readonly bytes: number; readonly change: () => void }
 const WAIT: Result = { comes: Comes.WAITS }
@@ -60,6 +68,8 @@ export class End {
   /** What the next call hears that asks, or 0. */
   private error = 0
   private stage = Stage.NEW
+  private waitingAt: Listener | undefined
+  private unreported = false
   constructor(private readonly isLocal: boolean) {}
 
   private stop(how: Shut): void {
@@ -72,30 +82,43 @@ export class End {
 
   // Connecting
 
-  /**
-   * `isPatient` when the call may wait, and `hasPipes` when there are some for one more connection.
-   *
-   * At a port this follows the kernel, and not Linux. Without waiting Linux says `EINPROGRESS` there whenever somebody listens, and
-   * `EALREADY` the next time while the queue is full. The kernel connects at once, or refuses with `EAGAIN` when the queue is full, as
-   * Linux does at a name. That is on purpose, see "A full loopback backlog" in `docs/host-abi.md`.
-   */
+  /** TCP reserves the pair while the accept queue is full. Unix waits for room before taking pipes. */
   connect(listener: Listener, isPatient: boolean, hasPipes: boolean): Result {
+    if (this.waitingAt) return isPatient ? WAIT : says(-NetErrno.ALREADY)
+    // A reset can overtake the client between admission and its next look.
+    if (this.unreported && this.stage === Stage.RESET) return this.hearsOfRefusal()
+    if (this.unreported) return says(0, () => void (this.unreported = false))
     if (this.stage === Stage.CONNECTED || this.stage === Stage.RESET) return says(-NetErrno.ISCONN)
     if (this.stage === Stage.REFUSED) return this.hearsOfRefusal()
     if (!listener.isTaking) return isPatient || this.isLocal ? REFUSED : this.isRefusedLater()
-    if (listener.isFull) return WAIT
-    return hasPipes ? says(0, () => this.join(listener)) : says(-Errno.NFILE)
+    if (listener.isFull && this.isLocal) return WAIT
+    if (!hasPipes) return says(-Errno.NFILE)
+    const delayed = isPatient ? undefined : -NetErrno.INPROGRESS
+    return {
+      comes: Comes.JOINS,
+      answer: listener.isFull ? delayed : 0,
+      change: () => this.join(listener),
+    }
+  }
+  admit(): void {
+    this.waitingAt = undefined
+    this.unreported = true
+    this.peer!.stage = this.stage = Stage.CONNECTED
+  }
+  refuse(): void {
+    this.waitingAt = undefined
+    this.peer = undefined
+    this.stage = Stage.REFUSED
+    this.error = NetErrno.CONNREFUSED
+    this.stop(Shut.BOTH)
   }
   private isRefusedLater(): Result {
-    return says(-NetErrno.INPROGRESS, () => {
-      this.stage = Stage.REFUSED
-      this.error = NetErrno.CONNREFUSED
-      this.stop(Shut.BOTH)
-    })
+    return says(-NetErrno.INPROGRESS, () => this.refuse())
   }
   private hearsOfRefusal(): Result {
     return says(-(this.error || NetErrno.CONNABORTED), () => {
       this.stage = Stage.NEW
+      this.unreported = this.isOver = false
       this.error = 0
       this.isDeaf = this.isMute = false
     })
@@ -104,6 +127,11 @@ export class End {
     const child = new End(this.isLocal)
     child.peer = this
     this.peer = child
+    if (listener.isFull) {
+      this.waitingAt = listener
+      listener.pending.push(this)
+      return
+    }
     child.stage = this.stage = Stage.CONNECTED
     listener.queue.push(child)
   }
@@ -181,6 +209,11 @@ export class End {
   close(isDropped = false): void {
     const { peer, isLocal, hasEnded, inbox } = this
     if (!peer) return
+    if (this.waitingAt) {
+      this.waitingAt.pending = this.waitingAt.pending.filter((client) => client !== this)
+      this.waitingAt = undefined
+      return
+    }
     this.peer = peer.peer = undefined
     peer.isOver = true
     const isLost = isDropped || inbox.held > 0
@@ -196,6 +229,15 @@ const BROKEN = says(-NetErrno.CONNRESET)
 export class Listener {
   /** Connections that nobody has accepted, the oldest first. */
   queue: End[] = []
+  /** Clients that own a pair but whose peers are not yet in the queue. */
+  pending: End[] = []
+  private fill(): void {
+    while (!this.isFull && this.pending.length > 0) {
+      const client = this.pending.shift()!
+      client.admit()
+      this.queue.push(client.peer!)
+    }
+  }
   private isListening = true
   private isDeaf = false
   constructor(
@@ -214,13 +256,18 @@ export class Listener {
     return says(0, () => {
       this.backlog = backlog
       this.isListening = true
+      this.fill()
     })
   }
   accept(isPatient: boolean, got: (end: End) => void): Result {
     if (!this.isListening) return says(-Errno.INVAL)
     const [first] = this.queue
     // Its answer is the number of a descriptor, which the caller looks at.
-    if (first) return says(0, () => got(this.queue.shift()!))
+    if (first)
+      return says(0, () => {
+        got(this.queue.shift()!)
+        this.fill()
+      })
     // Only a call that could wait hears that nobody will come.
     return isPatient && this.isDeaf ? says(-Errno.INVAL) : WAIT
   }
@@ -235,6 +282,8 @@ export class Listener {
   }
   close(): void {
     this.isListening = false
+    for (const client of this.pending) client.refuse()
+    this.pending = []
     for (const end of this.queue) end.close(true)
     this.queue = []
   }

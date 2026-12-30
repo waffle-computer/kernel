@@ -5,13 +5,17 @@ import {
   type EventTables,
   eventTables,
 } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { ALL_CHANGES, type FileWatches } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { ALL_CHANGES } from "../../../kernel/tables/watches.ts"
+import type { FileWatches } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import {
   addWatchCalls,
   watchesOn,
   watchImports,
 } from "../../../kernel/core-ts/terminals/watch-calls.ts"
-import { Flag, type Kernel, modules, type Task } from "../core.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import type { Kernel } from "../core.ts"
+import { modules } from "../../../kernel/modules.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { World } from "../world.ts"
 
 /** Each kernel has them once, because the last ones that are made hear of the changes. */

@@ -13,7 +13,7 @@
  * A program may have `most` pages. An instance that is begun when there are as many misses none that it can use, and of the others
  * each Worker makes one at a time. So `reservedFor` keeps one page for each Worker beyond `most`.
  */
-import { MAX_WORKERS } from "../core.ts"
+import { MAX_WORKERS } from "../tables/layout.ts"
 
 /**
  * Only its errors have a `line`, wherever the script comes from. The other engines have no such fault, and in Chromium each

@@ -1,16 +1,12 @@
 /** The calls on terminals of a program without code, and what stops in the middle of them. */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import { setProcessWord } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import {
-  Flush,
-  Ioctl,
-  Lflag,
-  PtyFlag,
-  TermiosWord,
-} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { Disposition, F, P, Task } from "../core.ts"
+import { Signal, F, P } from "../../../kernel/tables/layout.ts"
+import { Flush, Ioctl, Lflag, PtyFlag, TermiosWord } from "../../../kernel/tables/termios.ts"
+import { Y } from "../../../kernel/tables/terminal.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
 import { OTHER } from "../world.ts"
 import { StillWaits } from "../still-waits.ts"
 import {
@@ -57,9 +53,9 @@ function inChild(h: Hand, act: () => void): Task {
   const { kernel, seat } = h.world
   const slot = kernel.fork(h.task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
-  kernel.setProc(slot, P.Worker, OTHER)
+  setProcessWord(kernel, slot, P.Worker, OTHER)
   const { task } = h
-  const child = new Task(slot, kernel.proc(slot, P.Pid))
+  const child = makeTask(slot, kernel.proc(slot, P.Pid))
   seat.proc = child
   act()
   seat.proc = task

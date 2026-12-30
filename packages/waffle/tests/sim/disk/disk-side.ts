@@ -2,18 +2,11 @@
  * The disk Worker of a mounted volume, in one Worker with its programs. Only this file knows how that part gets to the tables and
  * hears that it has given the lock back.
  */
-import {
-  DISK_OWNER,
-  DiskHold,
-  END,
-  FileState,
-  FileType,
-  Head,
-  Saved,
-  SharedLock,
-  TYPE_SHIFT,
-  USER,
-} from "../../kernel/core.ts"
+import { DISK_OWNER, USER } from "../../../kernel/tables/layout.ts"
+import { DiskHold, END, FileState, Head } from "../../../kernel/tables/store.ts"
+import { eachRecord, Saved, SavedName, TYPE_SHIFT } from "../../../store/log/records.ts"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { SharedLock } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { fileState, forgetLoss, letGo, lostSince, takeBack } from "../../../store/disk/disk-hold.ts"
@@ -89,9 +82,10 @@ function open(
   make: MakeHelpers,
   { file, isRescue, isLater }: MountOptions,
 ): Opened {
-  if (isLater) return { disk: rescueLater(memory, at, DISK, file)!.disk, saysAllIsThere: true }
+  if (isLater)
+    return { disk: rescueLater(memory, at, DISK, file, make)!.disk, saysAllIsThere: true }
   if (isRescue) {
-    const { disk, missing } = rescueVolume(memory, at, DISK, file)
+    const { disk, missing } = rescueVolume(memory, at, DISK, file, make)
     return { disk, saysAllIsThere: missing.nodes === 0 && !missing.isLogCut }
   }
   const emptied = oldFiles > 0 ? EMPTIED : undefined
@@ -99,6 +93,26 @@ function open(
     disk: openVolume(memory, at, DISK, file, undefined, emptied, make),
     saysAllIsThere: true,
   }
+}
+
+/** The number of each file that these records tell of, in whatever way. */
+export function filesIn(records: Int32Array): ReadonlySet<number> {
+  const files = new Set<number>()
+  const add = (file: number): void => {
+    files.add(file)
+  }
+  eachRecord(records, {
+    drop: add,
+    unname: add,
+    inode: add,
+    name(directory, _cookie, words, at) {
+      add(directory)
+      add(words[at + SavedName.CHILD]!)
+    },
+    text: add,
+    placed: add,
+  })
+  return files
 }
 
 export class DiskSide implements Answering {
@@ -178,6 +192,11 @@ export class DiskSide implements Answering {
   /** Commits after a gap that can still be read, by their numbers. */
   get later(): readonly number[] {
     return this.disk.loss?.later.groups.map(({ number }) => number) ?? []
+  }
+  /** The numbers of all files in those commits. Two attempts can have the same group number, so that one does not say which files are there. */
+  get laterFiles(): ReadonlySet<number> {
+    const groups = this.disk.loss?.later.groups ?? []
+    return new Set(groups.flatMap(({ words }) => Array.from(filesIn(words))))
   }
   /** The number of the root record that it goes by: the one that it has opened with, or its own last one. */
   get record(): number {

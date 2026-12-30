@@ -1,14 +1,13 @@
 /** The page's side of files and names that come when a program first wants them. */
+import { Errno, newStat, ROOT_INO } from "../tables/files.ts"
 import {
-  StoreErrno as Errno,
-  newStat,
-  ROOT_INO,
   type Files,
   type Kernel,
   type PageFilesInRust,
-  type Question,
   type QuestionsInRust,
+  unlessTold,
 } from "../core.ts"
+import type { Question } from "../worker/task/questions.ts"
 import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
 import { type Waiter, Waiting } from "./waiting.ts"
@@ -39,7 +38,12 @@ export class CannotBring extends Error {
 const errnoOf = (error: unknown): number =>
   error instanceof CannotBring && error.errno !== Errno.AGAIN ? -error.errno : -Errno.IO
 /** Writes contents into a pending file, in some Worker. 0 or -errno. It throws when that Worker ended meanwhile. */
-export type Fill = (ino: number, source: Int32Array, bytes: Uint8Array) => Promise<number>
+export type Fill = (
+  ino: number,
+  source: Int32Array,
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+) => Promise<number>
 
 /** The page's own files, with the calls in Rust when the system has that core. */
 export interface LateFiles extends Files {
@@ -86,10 +90,9 @@ export class Pending {
     private readonly supplier: Supplier,
     private readonly fill: Fill,
     /** The same tables through the core in Rust, in a system that has it. */
-    inRust?: QuestionsInRust | undefined,
+    inRust: QuestionsInRust | undefined = files.inRust?.questions,
   ) {
-    const { questions } = files
-    this.waiting = new Waiting(kernel, questions, inRust)
+    this.waiting = new Waiting(kernel, inRust ?? files.questions)
   }
 
   /** A process waits for something. All that want the same share one download. */
@@ -110,7 +113,7 @@ export class Pending {
       waiting: [waiter],
     }
     this.downloads.set(key, download)
-    void this.run(download, question)
+    this.run(download, question).catch(unlessTold)
   }
   private async run(download: Download, question: Question): Promise<void> {
     this.running++
@@ -197,7 +200,7 @@ export class Pending {
   ): Promise<number> {
     for (let tries = 1; ; tries++) {
       try {
-        return await this.fill(ino, source, bytes)
+        return await this.fill(ino, source, bytes, signal)
       } catch (error) {
         if (tries === FILL_TRIES || signal.aborted || this.isStopped) throw error
         await new Promise((resolve) => setTimeout(resolve, NEXT_TRY_MS))

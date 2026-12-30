@@ -1,12 +1,18 @@
 /** The page keeps its process in Rust even when a particular operation cannot be answered. */
-import { startFor } from "../processes.ts"
+import { countsOf } from "../audit/counts.ts"
+import { LockKeeper, holderOf } from "../lock-keeper.ts"
+import { endProcess, startFor } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
-import { Answer } from "../../../kernel/core/shared-numbers.ts"
+import { Answer, InputDemand } from "../../../kernel/core/shared-numbers.ts"
+import { openStreams } from "../../../kernel/page/api/streams.ts"
+import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { PageProcess, type StartPlan } from "../../../kernel/page/own/process.ts"
-import { Errno, G, NONE, P, PageInRust, Start } from "../core.ts"
+import { Errno, G, NONE, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { PageInRust } from "../core.ts"
+import { Start } from "../../../kernel/tables/apps.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { machineOf } from "./api/life/machine.ts"
@@ -36,7 +42,7 @@ inRust("a missing module cannot leave the page a TypeScript process", async () =
     },
   )
   kernel.pageCore = missing
-  const before = kernel.counts()
+  const before = countsOf(kernel)
   try {
     const opening = PageProcess.open(
       kernel,
@@ -46,8 +52,12 @@ inRust("a missing module cannot leave the page a TypeScript process", async () =
       { signal, ending: signal },
       missing,
     )
-    await expect(opening).rejects.toThrow(/process/)
-    expect(kernel.counts()).toEqual(before)
+    await expect(opening).rejects.toBeInstanceOf(KernelError)
+    await expect(opening).rejects.toMatchObject({
+      errno: Errno.NOMEM,
+      message: `no instance to create page process: errno ${Errno.NOMEM}`,
+    })
+    expect(countsOf(kernel)).toEqual(before)
   } finally {
     notices.stop()
   }
@@ -57,7 +67,7 @@ inRust("a refused root setup ends the page's process", async () => {
   const { kernel, files, image, core } = machineOf()
   const notices = new Notices(kernel.words)
   const settled = spyOn(core!.ready!, "settleIn").mockReturnValueOnce(Answer.NOT_HERE)
-  const before = kernel.counts()
+  const before = countsOf(kernel)
   try {
     const opening = PageProcess.open(
       kernel,
@@ -67,8 +77,9 @@ inRust("a refused root setup ends the page's process", async () => {
       { signal, ending: signal },
       core,
     )
+    await expect(opening).rejects.toBeInstanceOf(KernelError)
     await expect(opening).rejects.toMatchObject({ errno: Errno.IO })
-    expect(kernel.counts()).toEqual(before)
+    expect(countsOf(kernel)).toEqual(before)
   } finally {
     settled.mockRestore()
     notices.stop()
@@ -179,7 +190,7 @@ withPage("a refused wait reaches the caller of the program", async ({ core, proc
   const program = (await process.start(plan, signal))!
   const wait = spyOn(core!.ready!, "wait").mockReturnValue(undefined)
   try {
-    other.end(other.find(program.pid), 0)
+    endProcess(other, other.find(program.pid), 0)
     await expect(program.over).rejects.toThrow(/wait/)
     await expect(program.left).rejects.toThrow(/wait/)
   } finally {
@@ -236,12 +247,13 @@ withPage(
   async ({ process, kernel }) => {
     const [read, write] = (await process.pipes(1))[0]!
     const update = spyOn(kernel, "update")
-    kernel.mutex.take()
+    const lock = new LockKeeper(kernel, PAGE_OWNER)
+    lock.take()
     let writing: Promise<number>
     try {
       writing = process.give(write, Uint8Array.of(1))
     } finally {
-      kernel.mutex.drop()
+      lock.drop()
     }
     try {
       expect(await writing).toBe(1)
@@ -256,15 +268,13 @@ withPage(
 withPage("an interrupted change is undone before shutdown", async ({ kernel, process }) => {
   const before = kernel.words[G.Marks]!
   kernel.mutex.onMisused = () => {}
-  kernel.mutex.take()
-  kernel.set(G.Marks, before + 1)
-  try {
-    await process.endPrograms()
-    expect(kernel.words[G.Marks]).toBe(before)
-    expect(kernel.mutex.held()).toBe(false)
-  } finally {
-    if (kernel.mutex.held()) kernel.abandon()
-  }
+  const lock = new LockKeeper(kernel, PAGE_OWNER)
+  lock.take()
+  lock.cutOff(G.Marks, before + 1)
+  expect(kernel.words[G.Marks]).toBe(before + 1)
+  await process.endPrograms()
+  expect(kernel.words[G.Marks]).toBe(before)
+  expect(holderOf(kernel)).toBe(0)
 })
 
 withPage("an unanswered count cannot report that a program tree has ended", async (page) => {
@@ -273,10 +283,110 @@ withPage("an unanswered count cannot report that a program tree has ended", asyn
   const program = (await process.start(plan, signal))!
   const counted = spyOn(core!.ready!, "appCount").mockReturnValueOnce(Answer.NOT_HERE)
   try {
-    other.end(other.find(program.pid), 0)
+    endProcess(other, other.find(program.pid), 0)
     expect(await program.over).toBe(0)
     await expect(program.left).rejects.toThrow(/count/)
   } finally {
     counted.mockRestore()
+  }
+})
+
+withPage(
+  "a deferred input waits and opens without a TypeScript update",
+  async ({ process, kernel, core }) => {
+    const update = spyOn(kernel, "update")
+    const demand = spyOn(core!.ready!, "inputDemand")
+    const bytes = Uint8Array.of(7)
+    const stdin = () =>
+      new ReadableStream<Uint8Array>({
+        start(source) {
+          source.enqueue(bytes)
+          source.close()
+        },
+      })
+    try {
+      const streams = await openStreams(process, { stdin })
+      const over = Promise.withResolvers<void>()
+      const carried = streams.carry(over.promise)
+      expect(demand.mock.results[0]?.value).toBe(InputDemand.Waiting)
+      expect(await process.take(streams.given[0], 1)).toEqual(bytes)
+      expect(demand.mock.results.at(-1)?.value).toBe(InputDemand.Wanted)
+      expect(await process.take(streams.given[0], 1)).toBeUndefined()
+      await streams.handedOver()
+      over.resolve()
+      await carried
+      await streams.close()
+      expect(update).not.toHaveBeenCalled()
+    } finally {
+      demand.mockRestore()
+      update.mockRestore()
+    }
+  },
+)
+
+withPage(
+  "only stdin waits for demand and the last reader can leave first",
+  async ({ process, core }) => {
+    const pairs = await process.pipes(2, true)
+    const [read, write] = pairs[0]!
+    const output = pairs[1]![1]
+    const demand = spyOn(core!.ready!, "inputDemand")
+    try {
+      const open = () => false
+      const waiting = process.whenReading(write, open)
+      expect(demand.mock.results[0]?.value).toBe(InputDemand.Waiting)
+      expect(await process.whenReading(output, open)).toBe(true)
+      await process.close(read)
+      process.goOn()
+      expect(await waiting).toBe(false)
+      expect(demand.mock.results.at(-1)?.value).toBe(InputDemand.Gone)
+    } finally {
+      demand.mockRestore()
+    }
+  },
+)
+
+withPage(
+  "a cancelled input never asks about the next pipe with its number",
+  async ({ process, core }) => {
+    const [read, write] = (await process.pipes(1, true))[0]!
+    let closed = false
+    const waiting = process.whenReading(write, () => closed)
+    closed = true
+    await process.close(read)
+    await process.close(write)
+    const [, next] = (await process.pipes(1))[0]!
+    expect(next).toBe(write)
+    const demand = spyOn(core!.ready!, "inputDemand")
+    try {
+      process.goOn()
+      expect(await waiting).toBe(false)
+      expect(demand).not.toHaveBeenCalled()
+      expect(await process.whenReading(next, () => false)).toBe(true)
+      expect(demand).toHaveBeenCalled()
+    } finally {
+      demand.mockRestore()
+    }
+  },
+)
+
+withPage("the last reader can close after requesting input", async ({ process }) => {
+  const [read, write] = (await process.pipes(1, true))[0]!
+  expect(await process.take(read, 1, () => true)).toBeUndefined()
+  expect(await process.whenReading(write, () => false)).toBe(true)
+  await process.close(read)
+  expect(await process.whenReading(write, () => false)).toBe(false)
+})
+
+withPage("a refused demand check cannot open a source in TypeScript", async ({ process, core }) => {
+  const [, write] = (await process.pipes(1, true))[0]!
+  const refused = spyOn(core!.ready!, "inputDemand").mockReturnValueOnce(Answer.NOT_HERE)
+  try {
+    const demand = process.whenReading(write, () => false)
+    await expect(demand).rejects.toBeInstanceOf(KernelError)
+    await expect(demand).rejects.toMatchObject({ errno: Errno.IO })
+    expect(refused).toHaveBeenCalled()
+  } finally {
+    refused.mockRestore()
   }
 })

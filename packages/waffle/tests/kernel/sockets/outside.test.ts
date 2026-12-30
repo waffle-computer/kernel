@@ -1,25 +1,20 @@
 /** What the page is told of connections that it holds. */
-import { createHost } from "../processes.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
+import { makeTask } from "../../../kernel/worker/task/task.ts"
+import { socketWord } from "../audit/sockets.ts"
+import { countsOf } from "../audit/counts.ts"
+import { createHost, setProcessWord } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/net/dns-message.ts"
 import { NetConnectError } from "../../../browser/net/outbound.ts"
 import { inet, inet6 } from "../core/socket-steps.ts"
-import {
-  Kernel,
-  Ready,
-  P,
-  PAGE_OWNER,
-  WOULD_BLOCK,
-  kernelLayout,
-  Ctl,
-  EpollBit,
-  Errno,
-  Domain,
-  NetErrno,
-  Socket,
-  SocketType,
-  Task,
-} from "../core.ts"
+import { Kernel } from "../core.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import { P, PAGE_OWNER, WOULD_BLOCK, Errno } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
+import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Socket } from "../../../kernel/tables/rows.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT, IpFamily } from "../../../browser/net/net-constants.ts"
 import { isInRust } from "../core/files.ts"
@@ -65,7 +60,7 @@ test("whoever waits all the time is woken by what comes after the news it was gi
   const epoll = epolls.create(reader, true)
   const [from, to] = page.pipe(reader, false) as readonly [number, number]
   epolls.control(reader, epoll, Ctl.ADD, from, Ready.In | EpollBit.ET, from, 0)
-  const writer = beside.fork(new Task(reader, page.proc(reader, P.Pid)))
+  const writer = beside.fork(makeTask(reader, page.proc(reader, P.Pid)))
   const send = (): number => beside.world.by.write(writer, to, byte)
   const wait = (isLasting: boolean): number =>
     epolls.wait(reader, epoll, 8, false, ignore, isLasting)
@@ -162,8 +157,7 @@ test("a connection has the family of its server, and leads to no other server on
     expect(line.listen(1)).toBe(0)
     const server = listeningIn(outside.sockets)[0]!
     const connection = await outside.dial(server)
-    const socket = outside.sockets.socketOf(page.file(outside.slot, connection.fd))
-    expect(outside.sockets.get(socket, Socket.Domain)).toBe(domain)
+    expect(socketWord(page, outside.slot, connection.fd, Socket.Domain)).toBe(domain)
     const another = { ...server, number: server.number + 1 }
     expect(outside.isListening(server)).toBe(true)
     expect(outside.isListening(another)).toBe(false)
@@ -229,8 +223,9 @@ test.each(FAMILIES)(
 test("a Worker that holds connections and runs nothing is not sent away", async () => {
   const { page, coreOf } = newPage(at)
   const one = new Kernel(page.memory, at, 0)
-  one.begin()
-  const outside = await Outside.start(one, { core: coreOf(one) })
+  const core = coreOf(one)
+  new WorkerJobs(one).begin()
+  const outside = await Outside.start(one, { core })
   expect(page.retire(0, page.restingSince(0))).toBe(false)
   await outside.stop()
   expect(page.retire(0, page.restingSince(0))).toBe(true)
@@ -343,12 +338,12 @@ test("a listener goes on after its process had no descriptor left, and answers t
   const over = outside.acceptAll(listener, ({ fd }) => void taken.push(fd)).catch(String)
   dial()
   await until(() => taken.length === 1)
-  page.setProc(outside.slot, P.FileLimit, taken[0]! + 1)
+  setProcessWord(page, outside.slot, P.FileLimit, taken[0]! + 1)
   dial()
   dial()
   await Bun.sleep(30)
   expect(taken.length).toBe(1)
-  page.setProc(outside.slot, P.FileLimit, 0)
+  setProcessWord(page, outside.slot, P.FileLimit, 0)
   await until(() => taken.length === 3)
   await listener.close()
   expect(await over).toBe("Error: errno 8")
@@ -375,7 +370,7 @@ test("a start that finds no room for its epoll set leaves no process behind", as
     ? spyOn(EventsInRust.prototype, "epoll").mockReturnValue(-Errno.NFILE)
     : spyOn(addedTo(page).epolls, "create").mockReturnValue(-Errno.NFILE)
   await expect(Outside.start(page, { core })).rejects.toThrow(`errno ${Errno.NFILE}`)
-  expect(page.counts().processes).toBe(0)
+  expect(countsOf(page).processes).toBe(0)
   full.mockRestore()
   await (await Outside.start(page, { core })).stop()
 })

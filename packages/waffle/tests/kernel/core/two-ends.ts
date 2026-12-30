@@ -1,8 +1,11 @@
 /** A pipe or a connection and who is at its two ends, for the tests of long reads and writes. */
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
-import { KernelRows, P, type Task } from "../core.ts"
+import { KernelRows } from "../core.ts"
+import { P } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { newWorker, OTHER, type World } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import { BUFFER, OUT, type Piece, Program } from "./program.ts"
@@ -95,7 +98,8 @@ export function newEnds(program: Program, kind: Kind): Ends {
   return [program.view.getInt32(OUT, true), program.view.getInt32(OUT + 4, true)]
 }
 /** It has begun a program of its own, so it isn't in the memory of its parent. */
-const hasBegun = (h: Hand, { slot }: Task): void => h.world.kernel.setProc(slot, P.Executed, 1)
+const hasBegun = (h: Hand, { slot }: Task): void =>
+  setProcessWord(h.world.kernel, slot, P.Executed, 1)
 /** A system whose tables count the ends of connections too. */
 export function newHand(): Hand {
   const h = new Hand(false)

@@ -1,6 +1,7 @@
 /** Files whose contents are not in the store, as the page's own calls find them. */
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
-import { FileType, NONE, type StoreStat } from "../../../core.ts"
+import { FileType, type Stat as StoreStat } from "../../../tables/files.ts"
+import { NONE } from "../../../tables/layout.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
 import type { Machine } from "../../api/page.ts"
 import { mustHaveVolume } from "../../loss.ts"

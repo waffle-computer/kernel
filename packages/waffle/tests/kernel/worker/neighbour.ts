@@ -7,8 +7,10 @@ import "../../../kernel/core-install.ts"
 import type { Root } from "../callers.ts"
 import { bootReleased } from "../check.ts"
 import { type Result, sh } from "./driver.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { brokenRulesLocked } from "../audit/rules.ts"
-import { type Kernel, P, ProcState, ROOT_UID, Signal } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { P, ProcState, ROOT_UID, Signal, USER } from "../../../kernel/tables/layout.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
@@ -18,7 +20,6 @@ const FILE_BYTES = 9000
 const QUIET_MS = 15
 /** For those that must not notice anything. On a busy computer they take long too. */
 const HANG_MS = 20_000
-const STRANGER = 1000
 /** The neighbour and the shell afterwards are the owner's. */
 export const OWNER = { user: ROOT_UID }
 export const NOT_DONE: unique symbol = Symbol("not done")
@@ -46,8 +47,10 @@ export class Neighbourhood {
     root.put("/neighbour/gate", new Uint8Array(1))
     root.put(GO, new Uint8Array(1))
     for (const path of ["/work", "/tmp", "/home/user"])
-      root.mkdir(path, undefined, { uid: STRANGER, gid: STRANGER })
-    const { out } = await sh(host, SCRIPT, OWNER)
+      root.mkdir(path, undefined, { uid: USER, gid: USER })
+    const { out, status } = await sh(host, SCRIPT, OWNER)
+    if (status !== 0 || !/^(?:[a-f0-9]{64}  -\n){2}end 0\n$/.test(out))
+      throw new Error(`The neighbour's control run failed: ${status}, ${out}`)
     root.unlink(GO)
     return new Neighbourhood(host, scene, out, patterns)
   }
@@ -65,9 +68,7 @@ export class Neighbourhood {
     const wrong: string[] = []
     const neighbour = sh(host, SCRIPT, OWNER)
     await pause(QUIET_MS)
-    const asked = this.live()
-    const ran = run(host, script)
-    makeStranger(host.kernel, asked)
+    const ran = run(host, script, { user: USER })
     const result = await within(ran, limitMs)
     if (result === NOT_DONE) {
       this.stop()
@@ -80,7 +81,7 @@ export class Neighbourhood {
     const told = await within(neighbour, HANG_MS)
     this.root.unlink(GO)
     if (told === NOT_DONE) wrong.push("the neighbour does not end")
-    else if (told.out !== this.expected)
+    else if (told.status !== 0 || told.out !== this.expected)
       wrong.push(
         `the neighbour says ${JSON.stringify(told.out.slice(0, 200))}, status ${told.status}, ${told.err.slice(0, 100)}`,
       )
@@ -88,7 +89,7 @@ export class Neighbourhood {
       sh(host, "echo a | cat; mkdir -p /root/q && rm -r /root/q && echo fine", OWNER),
       HANG_MS,
     )
-    if (shell === NOT_DONE || shell.out !== "a\nfine\n")
+    if (shell === NOT_DONE || shell.status !== 0 || shell.out !== "a\nfine\n")
       wrong.push(
         `a new shell says ${shell === NOT_DONE ? "nothing" : JSON.stringify([shell.out, shell.err, shell.status])}`,
       )
@@ -102,8 +103,14 @@ export class Neighbourhood {
       host: { kernel, files },
       patterns,
     } = this
-    kernel.mutex.take()
-    const wrong = brokenRulesLocked(kernel, files)
+    const lock = new LockKeeper(kernel, kernel.worker)
+    lock.take()
+    const wrong = brokenRulesLocked(kernel, {
+      memory: kernel.memory,
+      at: kernel.at,
+      w: files.w,
+      lock,
+    })
     for (const [i, bytes] of patterns.entries())
       if (!Buffer.from(this.root.read(`/neighbour/f${i}`)).equals(bytes))
         wrong.push(`the neighbour's file f${i} has changed`)
@@ -114,7 +121,7 @@ export class Neighbourhood {
   }
   /** The neighbour starts programs too, so the user tells them apart. */
   private strangers(): number[] {
-    return this.live().filter((slot) => this.host.kernel.proc(slot, P.Uid) === STRANGER)
+    return this.live().filter((slot) => this.host.kernel.proc(slot, P.Uid) === USER)
   }
   private stop(): void {
     for (const slot of this.strangers()) kill(this.scene, slot)
@@ -123,21 +130,15 @@ export class Neighbourhood {
 
 /** Root ends the program in this row. */
 export function kill({ kernel, by, tasks: [root] }: World, slot: number): void {
-  by.call(root!, "kill", kernel.proc(slot, P.Pid), Signal.KILL)
+  const pid = kernel.proc(slot, P.Pid)
+  if (pid <= 0) throw new Error(`No program in slot ${slot}`)
+  const result = by.call(root!, "kill", pid, Signal.KILL)
+  if (result !== 0) throw new Error(`Cannot kill ${pid}: ${result}`)
 }
 export const liveIn = (kernel: Kernel): number[] =>
   Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) =>
     [ProcState.Running, ProcState.Ready].includes(kernel.proc(slot, P.State)),
   )
-/** What has just been started is another user, who may only change `/work`, `/tmp` and its home. It does not run yet. */
-export function makeStranger(kernel: Kernel, others: readonly number[]): void {
-  for (const slot of liveIn(kernel)) {
-    if (others.includes(slot) || kernel.proc(slot, P.Parent) < 0) continue
-    kernel.setProc(slot, P.Uid, STRANGER)
-    kernel.setProc(slot, P.Gid, STRANGER)
-  }
-}
-
 export const pause = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
 export async function within<T>(work: Promise<T>, ms: number): Promise<T | typeof NOT_DONE> {

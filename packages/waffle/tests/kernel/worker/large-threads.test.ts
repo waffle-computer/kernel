@@ -1,5 +1,5 @@
 /** A program with threads that begins with more than 256 MiB may have what it declares. All others share the usual memories. */
-import { giveMemory } from "../given-memory.ts"
+import { giveMemory, memoryCalls } from "../given-memory.ts"
 import { afterEach, expect, spyOn } from "bun:test"
 import { Op } from "../../../kernel/worker/wasm-code.ts"
 import { sh } from "./driver.ts"
@@ -14,7 +14,7 @@ import {
 } from "../../../memory/shared-memory-limits.ts"
 import { bootReleased } from "../check.ts"
 import { brokenRules } from "../audit/rules.ts"
-import { MemoryState } from "../core.ts"
+import { MemoryState } from "../../../kernel/tables/layout.ts"
 import { packed } from "../packed.ts"
 import { testReleased } from "../program-tests.ts"
 import { sceneOf } from "../scene.ts"
@@ -223,7 +223,8 @@ testReleased("a memory that another Worker has left is worth a short wait", asyn
     tasks: [root],
   } = await sceneOf(host)
   const number = giveMemory(other, root!.slot, USUAL)
-  other.releaseMemory(root!.slot)
+  memoryCalls(other).releaseMemory(root!.slot)
+  expect(other.memoryAt(number).state).toBe(MemoryState.Free)
   host.kernel.limitMemories(0)
   // Nobody tells of it, so the start fails in the end.
   expect(await run("small")).toBe(NOT_STARTED)

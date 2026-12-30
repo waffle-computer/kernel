@@ -8,10 +8,10 @@
 //! Locks go with whoever has them: those of a process with the first descriptor of the file that it closes, and those of an open
 //! file with the last one that anybody has. [`descriptor_closed`] and [`reference_dropped`] are for that.
 use crate::calls::{Caller, begin, is_stored};
-use crate::held::{Step, opened};
+use crate::held::{Step, hold, opened};
 use crate::waits::{wait_in, wake_waiters};
 use abi::layout::{Errno, FileKind, LockKind, LockMode, ProcessState, Whence};
-use abi::locks::LockAsk;
+use abi::locks::{KEPT_FOR_RANGE, LockAsk};
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use ground::Cut;
 use ground::ids::{FileId, LockId, Node, Slot};
@@ -165,7 +165,14 @@ pub extern "C" fn lock(
             return Err(Errno::EINVAL.into());
         }
         let file = file_of(me, fd, Step(how))?;
-        let (ask, wanted) = asked.on(me, file)?;
+        let (ask, wanted) = match asked.on(me, file) {
+            // Commit the reference before the host looks up the position or size.
+            Err(Refusal::Outside) if me.has_threads() => {
+                hold(locked, me, file);
+                return Ok(Ok(KEPT_FOR_RANGE));
+            }
+            other => other?,
+        };
         if ask != LockAsk::Get {
             begin_change(locked, me, wanted);
         }
@@ -181,10 +188,12 @@ pub extern "C" fn lock(
             }
             (LockAsk::Set, Some(_)) => Ok(Err(Errno::EAGAIN)),
             (LockAsk::SetWait, Some(holder)) => wait_for(locked, me, file, wanted, holder),
-            // Another thread may have closed the descriptor while this one waited. That has cost the process its locks on the
-            // file, and nothing would take this one away.
+            // A concurrent close released the process's locks. Like Linux fcntl_setlk, check the descriptor
+            // before adding a new lock, but let an unlock finish on the file we kept.
             (LockAsk::Set | LockAsk::SetWait, None)
-                if wanted.kind == LockKind::Process && !stands_for(me, fd, file) =>
+                if wanted.kind == LockKind::Process
+                    && wanted.mode != LockMode::None
+                    && !stands_for(me, fd, file) =>
             {
                 Ok(Err(Errno::EBADF))
             }

@@ -2,6 +2,8 @@
  * How a call waits: what ends its wait, what becomes of its open file, and the signal handlers that are due when it is over.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
+import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
+import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { newBroken } from "../../../kernel/abi/gate.ts"
@@ -24,33 +26,31 @@ import {
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { LONG_TIME, TIME_UNITS } from "../../../kernel/core/long-times.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
-import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { FROM_THREAD, LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
-import { DupFlag, NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
-import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { FD_CLOEXEC, FD_FILE, PROC_BASE } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { LockErrno, LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
+import { MAX_FIFOS, MAX_LOCKS } from "../../../kernel/tables/rows.ts"
+import { FROM_THREAD, LIBC_CANCEL } from "../../../kernel/abi/process.ts"
+import { DupFlag, NO_DISPATCH } from "../../../kernel/abi/file-calls.ts"
+import { MaskChange, Ready, Disposition, WaitResult } from "../../../kernel/tables/process.ts"
 import {
-  Disposition,
+  FD_CLOEXEC,
+  FD_FILE,
+  PROC_BASE,
   Errno,
   F,
   G,
-  Head,
   Job,
-  LibcOpen,
   NONE,
   P,
   Signal as KernelSignal,
-  type Task,
   THREAD_OVER,
   W,
-  WaitResult,
   WORKER_BASE,
-  Unfinished,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { LoadState, Head } from "../../../kernel/tables/store.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { LockErrno, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { AT_CWD, OTHER, stopClock, WORKER, type World } from "../world.ts"
 import { allSaved } from "../compare/case.ts"
@@ -1215,7 +1215,7 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.changeMask(task.slot, MaskChange.Block, 1 << Signal.INT)
     kill(h, task.pid, Signal.INT)
     const second = thread(h, task, true)
-    kernel.replace(second, START, NEXT)
+    h.world.programs.replace(second, START, NEXT)
     // As in the page while it has the lock.
     kernel.pageCore = { ready: undefined }
     kernel.core = undefined
@@ -1541,7 +1541,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a program that was told to end doesn't hear that it can't start a thread"(f) {
     const h = new Hand(false)
     const { kernel, calls } = h.world
-    calls.spawnThread = (p, argument) => kernel.spawnThread(p.slot, 0, argument)
+    calls.spawnThread = (p, argument) => h.world.programs.spawnThread(p.slot, 0, argument)
     const program = new Program(h, 1, threadsMemory())
     f.isTrue("a thread starts", (program.startThread(1) ?? 0) > 0)
     kernel.kill(h.task.pid, Signal.TERM)
@@ -2068,7 +2068,7 @@ const cases: Readonly<Record<string, Case>> = {
       const { calls, kernel } = h.world
       const unfinished = new Unfinished(h.task.slot)
       const action = { kind: FileActionKind.OPEN, fd: 3, path: FIFO, oflags, mode: 0 } as const
-      const opens = (): number => calls.act(by, action, unfinished)
+      const opens = (): number => applyAction(calls, by, action, unfinished)
       const wakes = (): number => kernel.proc(h.task.slot, P.Wake)
       for (const time of ["first", "second"]) {
         f.equal(`the ${time} try`, opens(), BLOCK)
@@ -2235,7 +2235,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [program, second, other] = [new Program(h), new Program(h), new Program(h)]
     other.by = childOf(h, h.task, WORKER)
     second.by = secondThread(h)
-    h.world.kernel.setProc(h.task.slot, P.FileLimit, 1)
+    setProcessWord(h.world.kernel, h.task.slot, P.FileLimit, 1)
     onFirstWait(program, () => {
       f.equal("another file", second.open(LOCKED, Rights.READ), 0)
       f.equal("the other end", other.open(FIFO, Rights.WRITE), 0)
@@ -2253,7 +2253,9 @@ const cases: Readonly<Record<string, Case>> = {
     const [second, other] = [new Program(h), new Program(h)]
     other.by = childOf(h, h.task, WORKER)
     second.by = secondThread(h)
-    onFirstWait(second, () => kernel.replace(h.task.slot, NEXT_PROGRAM, NEXT_RUNS, WORKER))
+    onFirstWait(second, () =>
+      h.world.programs.replace(h.task.slot, NEXT_PROGRAM, NEXT_RUNS, WORKER),
+    )
     let left: unknown
     try {
       second.open(FIFO, Rights.READ)
@@ -2832,7 +2834,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { slot } = secondThread(h)
     const child = new Program(h)
     child.by = childOf(h, h.task, WORKER)
-    kernel.setProc(h.task.slot, P.Worker, OTHER)
+    setProcessWord(kernel, h.task.slot, P.Worker, OTHER)
     kernel.condemn(OTHER)
     f.equal("a child closes its copy", child.close(0), 0)
     const tries = (): number | undefined => other.flock(0, Flock.EXCLUSIVE | Flock.NONBLOCK)

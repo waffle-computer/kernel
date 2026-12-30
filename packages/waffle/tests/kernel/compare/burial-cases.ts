@@ -3,20 +3,20 @@
  * several changes in Rust. Whoever finds it cut short buries that Worker again, and `ends` in `core/stopped.ts` shows that nothing
  * is lost by that.
  */
-import { ALL_ROOM, giveMemory, needs } from "../given-memory.ts"
+import { orphansOf } from "../audit/handles.ts"
+import { ALL_ROOM, giveMemory, needs, countPages, memoryCalls } from "../given-memory.ts"
 import {
   BLOCK_BYTES,
-  Durable,
   F,
   FILE_BASE,
-  Head,
   Job,
-  LockKind,
   NONE,
   P,
   PROC_BASE,
-  type Task,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { Durable, Head } from "../../../kernel/tables/store.ts"
+import { LockKind } from "../../../kernel/tables/file-locks.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { GONE, newWorker, opensProgram, takesPages, WORKER, type World } from "../world.ts"
 import {
   type Cases,
@@ -59,13 +59,13 @@ function lives(p: Program): void {
   for (const kind of [LockKind.PROCESS, LockKind.FLOCK]) lockAll(p, lost, OWN_FILE, kind)
   const { kernel } = theirs
   giveMemory(kernel, lost.slot, SOME_PAGES)
-  kernel.keepMemory(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
-  kernel.madeMemory(lost.slot, 2)
+  memoryCalls(kernel).expectKept(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
+  memoryCalls(kernel).madeMemory(lost.slot, 2)
   if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
-  kernel.setLoad(SOME_PROCESSES)
-  kernel.setActive(SOME_PROCESSES)
-  kernel.needsSpare = true
-  kernel.countMemory(SOME_PAGES)
+  theirs.world.jobs.setLoad(SOME_PROCESSES)
+  theirs.world.jobs.setActive(SOME_PROCESSES)
+  theirs.world.jobs.setSpare(true)
+  countPages(kernel, SOME_PAGES)
 }
 /** Its program is to begin another one, whose arguments are in the blocks. The first thread has still to leave. */
 function goesOn(p: Program): void {
@@ -74,11 +74,15 @@ function goesOn(p: Program): void {
   const { kernel } = theirs
   const slot = thread(theirs)
   const bytes = BLOCK_BYTES + 1
-  kernel.reserve(lost.slot, 1)
+  if (kernel.reserve(lost.slot, 1) === NONE) throw new Error("no first block")
   const block = kernel.reserve(lost.slot, bytes)
   if (block === NONE) throw new Error("no blocks")
   const job = { kind: Job.Exec, module: 0, block, value: 0, bytes, arena: 0, from: 0 }
-  kernel.replace(slot, job, { path: "/bin/next", args: new Uint8Array(4), name: "next" })
+  theirs.world.programs.replace(slot, job, {
+    path: "/bin/next",
+    args: new Uint8Array(4),
+    name: "next",
+  })
   kernel.end(slot, 0)
 }
 /** Its program is in a call with two files, whose descriptors are closed by now. */
@@ -97,7 +101,7 @@ function runsElsewhereToo(p: Program): void {
   const [, theirs] = childIn(p)
   pipe(theirs)
   open(theirs, "/open/a")
-  p.kernel.setProc(thread(theirs), P.Worker, WORKER)
+  p.setProcessWord(thread(theirs), P.Worker, WORKER)
 }
 /** It has let go of a file for the last one who had it, and was stopped before the file closed. */
 function letsGo(p: Program, fd: number): void {
@@ -190,7 +194,7 @@ export const BURIAL_CASES: Cases = {
     isInPieces: true,
     buries: GONE,
     prepare: hasForItself,
-    call: async (p) => [await bury(p), p.world.files.orphansOf(GONE).length].join(),
+    call: async (p) => [await bury(p), orphansOf(p.world.files, GONE).length].join(),
   },
   "give the number of a Worker to a new one": {
     isInPieces: true,

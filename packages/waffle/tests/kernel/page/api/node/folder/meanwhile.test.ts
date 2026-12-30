@@ -1,4 +1,5 @@
 /** What a call answers when somebody else changes, in the middle of it, what it is about. */
+import { requiredVolumes } from "../../../../core/volume-calls.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import {
@@ -19,17 +20,12 @@ import { open } from "../../../../compare/case.ts"
 import { Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
 import { Core } from "../../../../core/builds.ts"
-import {
-  Access,
-  F,
-  FOLLOW,
-  type Kernel,
-  Kind,
-  P,
-  ROOT_INO,
-  type RustCore,
-  Volumes,
-} from "../../../../core.ts"
+import { Access, F, P } from "../../../../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../../../../kernel/abi/file-calls.ts"
+import type { Kernel, RustCore } from "../../../../core.ts"
+import { Kind } from "../../../../../../kernel/tables/kinds.ts"
+import { MountField } from "../../../../../../kernel/tables/store.ts"
+import { mountRow, volumesOf } from "../../../../../../kernel/tables/mounts.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
@@ -90,14 +86,18 @@ function putsInPlace(fd: number, path: string): readonly number[] {
 }
 /** Unmounts the folder. The directory that comes next at `path` has the row of the one that stood for it. */
 function putsDirectoryInPlace(path: string): void {
-  const { by, files, seat } = other
-  files.find(ROOT_INO, FOLDER, true)
-  const { directory } = files.paths.outside
-  expect(new Volumes(world.files).unmount(FOLDER)).toBe(0)
+  const { by, seat, store } = other
+  // The only mount in this scene is the folder.
+  const mounted = volumesOf(store)
+  expect(mounted).toHaveLength(1)
+  const directory = store[mountRow(mounted[0]!) + MountField.ROOT]!
+  expect(directory).toBeGreaterThan(0)
+  expect(requiredVolumes(world).unmount(FOLDER)).toBe(0)
+  expect(volumesOf(store)).toEqual([])
   let made = -1
   for (let i = 0; i < MOST_NEW && made !== directory; i++) {
     expect(by.mkdir(seat.proc, AT_CWD, `${path}${i}`, 0o777)).toBe(0)
-    made = files.find(ROOT_INO, `${path}${i}`, true)
+    made = other.rowOf(`${path}${i}`)
   }
   expect(made).toBe(directory)
 }
@@ -238,7 +238,7 @@ test.if(core !== Core.TYPESCRIPT)(
 test("a file isn't opened when its folder was unmounted before the program had it", () => {
   let unmounted = -1
   const before = openIn(tree).length
-  meanwhile = () => void (unmounted = new Volumes(world.files).unmount(FOLDER))
+  meanwhile = () => void (unmounted = requiredVolumes(world).unmount(FOLDER))
   expect(openFile(world, "file")).toBe(-ENOENT)
   expect(unmounted).toBe(0)
   expect(openIn(tree).length).toBe(before)
@@ -261,7 +261,7 @@ for (const [what, call] of Object.entries(WITH_PATH))
       rust.spend = (calls) => {
         rust.spend = spend
         spend(calls)
-        expect(new Volumes(other.files).unmount(FOLDER)).toBe(0)
+        expect(requiredVolumes(other).unmount(FOLDER)).toBe(0)
         table.shut()
         const { by, seat } = other
         const fd = by.open(seat.proc, AT_CWD, path, true, Open.CREAT, Access.Read, 0, 0o644)
@@ -272,16 +272,23 @@ for (const [what, call] of Object.entries(WITH_PATH))
       expect(isUnmounted).toBe(true)
     },
   )
+function expectReplacement(call: () => unknown): void {
+  let replaced = false
+  meanwhile = () => {
+    putsDirectoryInPlace("/next")
+    replaced = true
+  }
+  expect(call()).toBe(-ENOENT)
+  expect(replaced).toBe(true)
+}
 test("a directory that comes in the place of a folder is not taken for it", () => {
-  meanwhile = () => putsDirectoryInPlace("/next")
-  expect(openFile(world, "file")).toBe(-ENOENT)
+  expectReplacement(() => openFile(world, "file"))
 })
 test.if(core !== Core.TYPESCRIPT)(
   "a path that leaves a folder goes nowhere from a directory that has come in its place",
   () => {
     const { by, seat } = world
-    meanwhile = () => putsDirectoryInPlace("/next")
-    expect(by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true)).toBe(-ENOENT)
+    expectReplacement(() => by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true))
   },
 )
 /** Change the descriptor after Rust asked for the host, before the host looks it up. */

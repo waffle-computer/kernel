@@ -1,6 +1,6 @@
 /** What a test lets happen to a Worker in the middle of a call. */
 import { raise } from "../../abi/trap.ts"
-import { Doing, W, WORKER_BASE } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { Doing, W, WORKER_BASE } from "../../../packages/waffle/kernel/tables/layout.ts"
 
 /** An `ERROR` is one of JavaScript, which a program could catch if it came that far. */
 export const Mishap = { TRAP: "trap", ERROR: "error", STUCK: "stuck" } as const

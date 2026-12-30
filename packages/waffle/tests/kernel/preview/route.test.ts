@@ -1,14 +1,17 @@
 /** What the page and a server hear of each other, over the way that `routeTo` gives. */
+import { countsOf } from "../audit/counts.ts"
+import { setProcessWord } from "../processes.ts"
 import { heapStats } from "bun:jsc"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
+import { listenersOf } from "../audit/sockets.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
 import type { RuntimeNetworkListenerRoute } from "../../../kernel/page/types/network.ts"
 import type { PreviewConnection } from "../../../preview/connection.ts"
 import type { PreviewServer } from "../../../preview/preview.ts"
-import { Domain, Errno, NetErrno, P } from "../core.ts"
+import { Domain, NetErrno } from "../../../kernel/tables/sockets.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
 import { inet6 } from "../core/socket-steps.ts"
 import { bytesOf, Place, type Server, textOf, until } from "./place.ts"
 import { chooseForFile } from "../scene.ts"
@@ -239,7 +242,7 @@ test("of two listeners on one port, the route of one never leads to the other", 
   const other = place.process()
   const { sockets } = other
   const way = { connect: () => Promise.reject(new Error("no way")) }
-  place.worker.setProc(other.slot, P.Gateway, await place.outside.gateway(way))
+  setProcessWord(place.worker, other.slot, P.Gateway, await place.outside.gateway(way))
   const fd = sockets.open(Domain.INET6)
   sockets.reuse(fd)
   expect(sockets.bind(fd, inet6(PORT))).toBe(0)
@@ -252,7 +255,7 @@ test("of two listeners on one port, the route of one never leads to the other", 
   await settle()
   sockets.connect(fd, far)
   expect(sockets.listen(fd, 1)).toBe(0)
-  expect(addedTo(place.worker).sockets.listeners().length).toBe(2)
+  expect(listenersOf(place.worker).length).toBe(2)
 
   const heard = new Heard()
   const route = routeTo(place.outside, wanted.listener)
@@ -648,7 +651,7 @@ test("whoever still waits hears that the runtime has ended, once", async () => {
 
 test("nothing of 200 connections stays, however they end", async () => {
   const { place, server, route } = await begun()
-  const before = place.worker.counts()
+  const before = countsOf(place.worker)
   for (let count = 0; count < 200; count++) {
     const heard = new Heard()
     const abort = new AbortController()
@@ -664,9 +667,9 @@ test("nothing of 200 connections stays, however they end", async () => {
   await until(() => {
     // Some were given up only after they were connected.
     while (!server.hasNobody());
-    return Object.is(JSON.stringify(place.worker.counts()), JSON.stringify(before))
+    return Object.is(JSON.stringify(countsOf(place.worker)), JSON.stringify(before))
   }, "all given back").catch((error: unknown) => {
-    expect(place.worker.counts()).toEqual(before)
+    expect(countsOf(place.worker)).toEqual(before)
     throw error
   })
 })

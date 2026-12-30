@@ -3,7 +3,7 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
-import { USER } from "../../../core.ts"
+import { USER } from "../../../../../kernel/tables/layout.ts"
 import { patiently, type Someone } from "../../beside.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, names, read, start } from "../rooted/product.ts"
@@ -115,6 +115,23 @@ test("after a crash the choice is there, the page learns of it, and a start chan
   }
 })
 
+test("after rollback a repeat returns the forward version and a fresh request is stale", async () => {
+  const all = await twoSystems()
+  const original = await selected(all.root)
+  const forward = await select(all.root, "two", "forward", original.version)
+  const back = await select(all.root, "one", "back", forward)
+  const { root } = await again(all)
+  const rolledBack = { id: original.id, version: back }
+  expect(back).not.toEqual(original.version)
+  expect(await selected(root)).toEqual(rolledBack)
+  expect(await select(root, "two", "forward", original.version)).toEqual(forward)
+  expect(await selected(root)).toEqual(rolledBack)
+  expect(await errnoOf(select(root, "two", "later", original.version))).toBe(Errno.ESTALE)
+  expect(await wasDone(root, "later")).toBe("not-committed")
+  expect(await selected(root)).toEqual(rolledBack)
+  expect(await read(root, TOOL)).toBe("tool of one")
+})
+
 test("a volume whose links lead nowhere still starts, so that the page can choose another system", async () => {
   let all = await twoSystems()
   await all.root.unlink(placeOf("one"), { recursive: true })
@@ -128,10 +145,16 @@ test("a volume whose links lead nowhere still starts, so that the page can choos
 test("a reset gives the user an empty home, and leaves the system and its choice alone", async () => {
   let all = await twoSystems()
   await all.filesystem.writeFile("/home/user/mine", "gone")
+  await all.filesystem.writeFile("/home/marker", "kept")
+  await all.root.sync()
+  all = await again(all)
+  expect(await read(all.root, "home/user/mine")).toBe("gone")
+  expect(await read(all.root, "home/marker")).toBe("kept")
   const before = await census(all.root, "systems")
   await all.root.unlink("home/user", { recursive: true })
   await all.root.sync()
   all = await again(all)
+  expect(await read(all.root, "home/marker")).toBe("kept")
   expect(await names(all.root, "home/user")).toEqual([])
   expect(await all.root.stat("home/user")).toMatchObject({ uid: USER, gid: USER })
   expect(await census(all.root, "systems")).toEqual(before)

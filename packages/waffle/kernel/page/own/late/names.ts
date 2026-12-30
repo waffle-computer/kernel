@@ -1,5 +1,5 @@
 /** Names that come when a program first looks for them, for `registerLazyPaths`. */
-import { StoreErrno } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../tables/files.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { fromStore, within } from "../files/paths.ts"

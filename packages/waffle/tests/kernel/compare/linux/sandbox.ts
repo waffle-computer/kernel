@@ -41,7 +41,9 @@ const LOOKS = 12
 const [NAP_MS, SETTLED_MS] = [0.25, 3] as const
 /** Most calls are over before somebody could sleep. */
 const QUICK_TRIES = 20
-const REPLY_LIMIT_MS = 10_000
+export const REPLY_LIMIT_MS = 10_000
+/** The first letter of State in /proc/<pid>/status, also in /proc/<pid>/stat. */
+export const State = { ASLEEP: "S", STOPPED: "T", ZOMBIE: "Z", DEAD: "X" } as const
 
 const napping = new Int32Array(new SharedArrayBuffer(4))
 export const nap = (ms: number): void => void Atomics.wait(napping, 0, 0, ms)
@@ -103,12 +105,12 @@ export class Sandbox {
     }
     return sandbox
   }
-  /** The first reply confirms that the process has reached its request loop. */
-  private awaitReady(process: number): void {
+  /** A reply proves this idle process has reached its request loop after startup or a handler. */
+  awaitReady(process: number): void {
     const request = new BigInt64Array(REQUEST_WORDS)
     request[0] = BigInt(Sys.GETPID)
     writeSync(this.requests[process]!, new Uint8Array(request.buffer))
-    this.waitForReply(process, "the sandbox for Linux doesn't begin")
+    this.waitForReply(process, `Linux process ${process} did not reach its request loop`)
   }
   /** The observer has no second program that could wake it. Read its outstanding reply
    * without interrupting or reissuing a call that may already have changed the files.
@@ -182,8 +184,8 @@ export class Sandbox {
     try {
       const stat = readFileSync(`/proc/${outside}/stat`, "latin1")
       const state = stat[stat.lastIndexOf(")") + 2]
-      if (state === "Z" || state === "X") return "over"
-      if (state !== "S" && state !== "T") return "at work"
+      if (state === State.ZOMBIE || state === State.DEAD) return "over"
+      if (state !== State.ASLEEP && state !== State.STOPPED) return "at work"
       const [now] = readFileSync(`/proc/${outside}/syscall`, "latin1").split(" ")
       // In front of a request it reads too, but from a FIFO of the test.
       return Number(now) === number && (number !== Sys.READ || !this.isIdle(outside))

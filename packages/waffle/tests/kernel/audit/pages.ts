@@ -1,4 +1,5 @@
-import { Head, PageField as P, PageState, DISK_OWNER, type Layout } from "../core.ts"
+import { Head, PageField as P, PageState, type Layout } from "../../../kernel/tables/store.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import type { Say, Tables } from "./tables.ts"
 import type { Lists } from "./lists.ts"
 

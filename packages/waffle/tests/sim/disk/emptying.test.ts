@@ -5,21 +5,11 @@
 import { expect, test } from "bun:test"
 import { BLOCK as WAIT } from "../../../kernel/abi/calls.ts"
 import { check } from "../../kernel/audit/store.ts"
-import {
-  Files,
-  kernelLayout,
-  newMemory,
-  PAGE,
-  STEP_PAGES,
-  SharedLock,
-  stepPages,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  SOURCE_WORDS,
-  Durable,
-  formatFiles,
-} from "../../kernel/core.ts"
+import { Files, newMemory, stepPages, formatFiles } from "../../kernel/core.ts"
+import { SteppedFiles } from "./stepped-files.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { PAGE, STEP_PAGES, Durable } from "../../../kernel/tables/store.ts"
+import { newStat, OpenFlag, ROOT_INO, SOURCE_WORDS } from "../../../kernel/tables/files.ts"
 
 const at = kernelLayout({ processes: 32, pipes: 16, blocks: 32, rows: 64, pages: 2048 })
 /** Three steps to empty it, and many more to fill it. */
@@ -32,13 +22,6 @@ const PATH = "/late"
 const LONGEST = 4 * 2 ** 30
 const Row = { EMPTIES: 2, FILLS: 3, LOOKS: 4 } as const
 
-/** What the one that empties has others do after each of its steps. */
-let afterStep = (): void => {}
-const { stepAside } = SharedLock.prototype
-SharedLock.prototype.stepAside = function stepAsideAndTell(): void {
-  stepAside.call(this)
-  afterStep()
-}
 class Ended extends Error {}
 
 /** Fills the file with as many steps as it may, and then waits, as when the disk has to make room. */
@@ -69,7 +52,7 @@ class Filler extends Files {
 }
 
 interface World {
-  readonly empties: Files
+  readonly empties: SteppedFiles
   readonly fills: Filler
   readonly row: number
   /** The file, or `undefined` while its contents are elsewhere. */
@@ -88,7 +71,7 @@ function world(there: number): World {
   const before = new Filler(memory, at, Row.FILLS)
   before.goOn(row, there)
   return {
-    empties: new Files(memory, at, Row.EMPTIES),
+    empties: new SteppedFiles(memory, at, Row.EMPTIES),
     fills: new Filler(memory, at, Row.FILLS),
     row,
     look: () => {
@@ -134,54 +117,56 @@ function each(there: number, use: (world: World, pace: number, name: string) => 
     for (const pace of PACES) {
       const made = world(there)
       made.fills.goOn(made.row, lead)
-      try {
-        use(made, pace, `${lead} steps before, ${pace} in between`)
-      } finally {
-        afterStep = () => {}
-      }
+      use(made, pace, `${lead} steps before, ${pace} in between`)
     }
   }
+}
+
+function interruptEmptying(there: number, last: number): void {
+  let interrupted = 0
+  each(there, ({ empties, fills, row, look }, pace) => {
+    let steps = 0
+    empties.afterStep = () => {
+      fills.goOn(row, pace)
+      if (++steps === last) throw new Ended()
+    }
+    try {
+      empty(empties)
+    } catch (error) {
+      if (!(error instanceof Ended)) throw error
+      interrupted++
+    }
+    expectNoHole(look())
+    // Whoever wants the file then finds what is left, or all of it.
+    fills.goOn(row, 2 * FILL_STEPS)
+    const bytes = look()
+    expect(bytes).toBeDefined()
+    expectNoHole(bytes)
+  })
+  // Short files may finish before this step, but some must reach it.
+  expect(interrupted).toBeGreaterThan(0)
 }
 
 for (const there of [0, FILL_STEPS - 1]) {
   test(`both come to an end, and the file is empty, with ${there} steps from before`, () => {
     each(there, ({ empties, fills, row, look }, pace, name) => {
       let steps = 0
-      afterStep = () => {
+      empties.afterStep = () => {
         if (steps++ > STEPS_MOST) throw new Error(`neither gets done: ${name}`)
         fills.goOn(row, pace)
         expectNoHole(look())
       }
       empty(empties)
-      afterStep = () => {}
       fills.goOn(row, FILL_STEPS + 1)
       expect(look()).toEqual(new Uint8Array(0))
     })
   })
 
-  test(`the one that empties ends after a step, with ${there} steps from before`, () => {
-    each(there, ({ empties, fills, row, look }, pace) => {
-      for (const last of [1, 2]) {
-        let steps = 0
-        afterStep = () => {
-          fills.goOn(row, pace)
-          if (++steps === last) throw new Ended()
-        }
-        try {
-          empty(empties)
-        } catch (error) {
-          if (!(error instanceof Ended)) throw error
-        }
-        afterStep = () => {}
-        expectNoHole(look())
-      }
-      // Whoever wants the file then finds what is left, or all of it.
-      fills.goOn(row, 2 * FILL_STEPS)
-      const bytes = look()
-      expect(bytes).toBeDefined()
-      expectNoHole(bytes)
+  for (const last of [1, 2]) {
+    test(`emptying ends after step ${last}, with ${there} steps from before`, () => {
+      interruptEmptying(there, last)
     })
-  })
+  }
 }
 
 test("one that shortens the file to a part meets one that empties it, and one that fills it", () => {
@@ -190,23 +175,21 @@ test("one that shortens the file to a part meets one that empties it, and one th
     each(there, ({ empties, fills, row, look }, pace) => {
       const other = empties
       let steps = 0
-      afterStep = () => {
+      empties.afterStep = () => {
         fills.goOn(row, pace)
         expectNoHole(look())
         // In the middle of emptying it, somebody else wants a part.
         if (steps++ === 0) shorten(fills, row, PART)
       }
       empty(other)
-      afterStep = () => {}
       expect(look()).toEqual(new Uint8Array(0))
     })
     each(there, ({ empties, fills, row, look }, pace) => {
-      afterStep = () => {
+      empties.afterStep = () => {
         fills.goOn(row, pace)
         expectNoHole(look())
       }
       shorten(empties, row, PART)
-      afterStep = () => {}
       expect(look()).toEqual(BYTES.slice(0, PART))
     })
   }
@@ -221,11 +204,10 @@ test("a file of the longest size with few pages is emptied at once", () => {
   files.stat(ROOT_INO, PATH, true, found)
   // The last of these steps finds another length, and those before it are done.
   expect(files.fillContents(found.row, SOURCE, BYTES)).toBeLessThan(0)
-  const other = new Files(memory, at, Row.EMPTIES)
+  const other = new SteppedFiles(memory, at, Row.EMPTIES)
   let steps = 0
-  afterStep = () => void steps++
+  other.afterStep = () => void steps++
   empty(other)
-  afterStep = () => {}
   expect(steps).toBeLessThanOrEqual(Math.ceil(PAGES / STEP_PAGES))
   other.stat(ROOT_INO, PATH, true, found)
   expect([found.size, found.aux]).toEqual([0, 0])

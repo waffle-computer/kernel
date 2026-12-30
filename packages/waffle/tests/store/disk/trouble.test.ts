@@ -1,14 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
-import {
-  DIRECT_PAGES,
-  PAGE,
-  PAGE_WORDS,
-  StoreErrno as Errno,
-  newStat,
-  OpenFlag,
-  SOURCE_WORDS,
-} from "../../kernel/core.ts"
+import { DIRECT_PAGES, PAGE, PAGE_WORDS } from "../../../kernel/tables/store.ts"
+import { Errno, newStat, OpenFlag, SOURCE_WORDS } from "../../../kernel/tables/files.ts"
 import type { TreeNode } from "../../../store/disk/node.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"

@@ -6,6 +6,7 @@ use crate::entries::free_pieces;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::{ends_before, stop_of};
+use crate::names::{next_to_free, reap_apart};
 use crate::needs::Need;
 use crate::notices::tell_open;
 use crate::pages::{
@@ -14,7 +15,7 @@ use crate::pages::{
 };
 use crate::rights::expect_open;
 use crate::{events, pipes, proc, sockets, terminals};
-use abi::layout::{Device, Errno, FileKind, FileType, open_flag, told};
+use abi::layout::{Device, Durable, Errno, FileKind, FileType, open_flag, told};
 use abi::{Numbered, Refusal, Reply, Stop, TO_SAVE};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit, edit_hot};
@@ -292,7 +293,7 @@ fn write_file(
     step: Step,
 ) -> Reply {
     let ms = host::now(outside);
-    let written = edit_hot(outside, me.worker, |edit| {
+    let written = write_edit::<true, _>(outside, me.worker, |edit| {
         let target = target_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
         let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
@@ -302,11 +303,44 @@ fn write_file(
         Ok(count) => return Ok::<u32, Stop>(count).into(),
         // The page puts a file in place of another one with a single write, and what was there has to stay when that fails.
         Err(Stopped::Room(_)) if me.worker == Owner::PAGE => Errno::ENOSPC.into(),
-        // Not a loop, which every write would pay for.
+        // The prefix needs no more pages than the first attempt found.
         Err(Stopped::Room(fewer)) => return write(me.number(), fd, spot.0, fewer, step.0),
         Err(Stopped::Halt(halt)) => halt,
     };
     Err::<u32, Stop>(wait_to_write(halt, outside, me, fd, spot, step)).into()
+}
+/// A page can lose the lock between the last close and freeing the file. Check for
+/// that only on a space refusal, under the same lock as the budget check. Looking
+/// after rollback could miss a file freed in between and return a stale refusal.
+#[inline(always)]
+pub fn write_edit<const HOT: bool, T>(
+    outside: &mut Outside,
+    worker: Owner,
+    write: impl Fn(Edit) -> Result<T, Stopped>,
+) -> Result<T, Stopped> {
+    loop {
+        let mut pending = false;
+        let attempt = |edit: Edit| {
+            let result = write(edit);
+            pending = result.as_ref().is_err_and(|stop| stop.lacks_space())
+                && next_to_free(*edit).is_some();
+            result
+        };
+        let written = if HOT {
+            edit_hot(outside, worker, attempt)
+        } else {
+            edit(outside, worker, attempt)
+        };
+        if !pending {
+            return written;
+        }
+        // The failed edit has rolled back. Each batch gives the lock back, and
+        // a busy lock follows the same path as a busy write. No disk I/O.
+        let ms = host::now(outside);
+        while edit(outside, worker, |edit| {
+            Ok::<_, Refusal>(reap_apart(edit, ms))
+        })? {}
+    }
 }
 /// A read can return the prefix it has seen. A writer must keep both ends of a
 /// partial overwrite together, or another writer can get between them.
@@ -365,6 +399,20 @@ pub enum Stopped {
     Halt(Halt),
     /// There is room for so many bytes only, and no disk can help. They are written, as on Linux.
     Room(u32),
+}
+impl Stopped {
+    #[inline(always)]
+    fn lacks_space(self) -> bool {
+        // When the root shares the budget, after_a_save asks the disk for room
+        // even if the only pending change is the file we can free ourselves.
+        if matches!(self, Self::Halt(Halt::Refused(Refusal::Needs))) {
+            return head().durable().is(Durable::Worker);
+        }
+        matches!(
+            self,
+            Self::Room(_) | Self::Halt(Halt::Refused(Refusal::Errno(Errno::ENOSPC)))
+        )
+    }
 }
 impl From<Halt> for Stopped {
     #[inline(always)]

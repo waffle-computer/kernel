@@ -3,15 +3,9 @@ import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placem
 import { wrapped } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
-import {
-  type Beside,
-  type CombinedCalls,
-  Doing,
-  NONE,
-  type RustCore,
-  type Task,
-  type ThreadEntry,
-} from "../core.ts"
+import type { Beside, CombinedCalls, RustCore } from "../core.ts"
+import { Doing, NONE } from "../tables/layout.ts"
+import type { Task, ThreadEntry } from "./task/task.ts"
 import { makeGuestImports } from "../calls/imports.ts"
 import {
   Ask,
@@ -22,7 +16,7 @@ import {
   SizeCall,
 } from "./first-memory.ts"
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
-import { host } from "./host-calls.ts"
+import { host } from "./task/host-calls.ts"
 import { wantedBy } from "../abi/wanted.ts"
 
 const COMPANION = ContinuationAbi.companion
@@ -205,8 +199,9 @@ export interface Image {
   used: boolean
 }
 
+const idle = (): Doing => Doing.Other
 /** Notes which engine call this Worker is in, because WebKit does not always come back from them. */
-export const engine: { doing: (what: Doing) => Doing } = { doing: () => Doing.Other }
+export const engine: { doing: (what: Doing) => Doing } = { doing: idle }
 
 /** A compiled program as one Worker sends it to the others. */
 export interface Compiled {
@@ -434,8 +429,29 @@ const MOST_SPARE = 1 << 23
  * as long if each fork took new memory from the system.
  */
 let largeSpare: Uint8Array | undefined
+const uncounted = (_pages: number): void => {}
 /** Set by the host: this Worker keeps `pages` more, or fewer. */
-export const spareMemory = { counts: (_pages: number): void => {} }
+export const spareMemory = { counts: uncounted }
+
+/** One host per Worker. In tests a new host can take over before the previous one stops. */
+export function observePrograms(
+  doing: typeof engine.doing,
+  counts: typeof spareMemory.counts,
+): (retired: boolean) => void {
+  // Charge a leftover fork buffer to the host that kept it.
+  dropLarge()
+  engine.doing = doing
+  spareMemory.counts = counts
+  return (retired) => {
+    if (engine.doing === doing) engine.doing = idle
+    if (spareMemory.counts !== counts) return
+    // The page recovers a retired Worker's count. It must not write to its row again.
+    if (retired) largeSpare = undefined
+    else dropLarge()
+    spareMemory.counts = uncounted
+  }
+}
+
 function keepLarge(bytes: Uint8Array): void {
   dropLarge()
   largeSpare = bytes

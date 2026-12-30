@@ -9,7 +9,8 @@ import type { OwnerLossReason } from "../../../vfs/runtime-error.ts"
 import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { openSign } from "../../../store/disk/site-sign.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { type Files, FileState, Head } from "../../kernel/core.ts"
+import type { Files } from "../../kernel/core.ts"
+import { FileState, Head } from "../../../kernel/tables/store.ts"
 import { type HeldSign, holdSign } from "./late-sign.ts"
 import { type Deed, type Gate, type Order, PLACES, type Told, Trouble } from "./trouble.ts"
 
@@ -18,10 +19,14 @@ const FILES = "/"
 const DISK_WORKER = new URL("/disk-worker.js", location.href).href
 const NEVER_CLOSES: ReadonlySet<Trouble> = new Set([Trouble.PAUSE_CLOSE, Trouble.LATE_SIGN])
 const PAUSES = new Set<Trouble>(PLACES)
+  .add(Trouble.PAUSE_OPENED)
+  .add(Trouble.PAUSE_OPENED_LATE)
   .add(Trouble.PAUSE_HELD)
   .add(Trouble.PAUSE_READ)
   .add(Trouble.PAUSE_SAVE)
   .add(Trouble.PAUSE_CLOSE)
+  .add(Trouble.SIGN_FOUND)
+  .add(Trouble.SIGN_AFTER_GO)
 let trouble: Trouble | undefined
 /** The names go into the tree on the disk soon after every commit, so that the next start has to read them there. */
 let areTreesWritten = false
@@ -179,6 +184,10 @@ const ops = {
   },
   async write(path: string, text: string): Promise<void> {
     await runtime!.filesystem.writeFile(path, text)
+  },
+  /** Over once the browser has saved it. */
+  async save(path: string, text: string): Promise<void> {
+    await runtime!.filesystem.writeFileDurable(path, text)
   },
   /** The last thing that is written before the page is hidden, and gives its volume to others. */
   async writeAndHide(path: string, text: string): Promise<void> {

@@ -1,5 +1,6 @@
 /** What a store asks about files that have no inode. Their numbers start at `COMPUTED`. Below 0 is an errno. */
-import type { DirSink, Stat } from "../store.ts"
+import type { DirSink } from "../store.ts"
+import type { Stat } from "../../../../tables/files.ts"
 
 export interface ComputedFiles {
   /** The file `name` in a computed directory, or in the root of such a volume. */

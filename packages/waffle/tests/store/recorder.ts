@@ -1,4 +1,4 @@
-import { PAGE } from "../kernel/core.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { MemoryFile } from "./memory-file.ts"
 
 /** One write as the disk has it, or not. */

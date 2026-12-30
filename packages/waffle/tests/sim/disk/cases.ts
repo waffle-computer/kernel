@@ -498,6 +498,32 @@ export const lossBesideGap: DiskInput = {
   ),
   loose: 2,
 }
+/** The first commit of a volume is on its way. The power cuts before that go on from an empty volume. */
+export const discardedNumbers: DiskInput = {
+  ...scenario(CHROMIUM, turn([write, sync], { probes: 1, ...killedAtFlushOf(Aim.LOG) })),
+  loose: APART,
+}
+/**
+ * The log of the last commit arrives without its contents, so the next tab leaves that commit out and wipes it. Then it saves a new file,
+ * and one that was there before.
+ */
+export const forgottenNumbers: DiskInput = {
+  ...scenario(CHROMIUM, onlyLastLogArrives, turn([other, sync, write, sync], { probes: 1 })),
+  loose: 3,
+}
+/**
+ * The first commit is left out, and the first one after that is on its way when its tab ends. The last tab saves that again. No root record
+ * after that arrives whole, though each says that the commit was saved.
+ */
+export const savedInPart: DiskInput = {
+  ...scenario(
+    CHROMIUM,
+    turn([write, sync], { ...killedAtFlushOf(Aim.LOG), ...losing(Aim.CONTENTS) }),
+    turn([other, sync], killedAtFlushOf(Aim.LOG)),
+    turn([sync], { ...HIDDEN, faults: [tears(1, WITH_MARK, { times: FOREVER })], probes: 1 }),
+  ),
+  loose: APART,
+}
 /** A new volume, and one whose second root record arrives only in part at first. */
 export const newVolume = onLooseDisk()
 export const newVolumeTorn = onLooseDisk(tears(1, WITH_MARK))
@@ -1973,20 +1999,24 @@ export const cases = {
     turn([read]),
   ),
   /** One that has its contents only gets shorter, and nothing is behind its new end when it grows. */
-  "cutting-ends-between-two-steps": scenario(
-    CHROMIUM,
-    turn([
-      op(OpKind.WRITE, LARGE),
-      sync,
-      begin(cut),
-      sync,
-      read,
-      op(OpKind.TRUNCATE, LARGE),
-      read,
-      sync,
-    ]),
-    turn([read]),
-  ),
+  "cutting-ends-between-two-steps": {
+    ...scenario(
+      CHROMIUM,
+      turn([
+        op(OpKind.WRITE, LARGE),
+        sync,
+        begin(cut),
+        sync,
+        read,
+        op(OpKind.TRUNCATE, LARGE),
+        read,
+        sync,
+      ]),
+      turn([read]),
+    ),
+    // Give the initial write room for all 300 pages. A short write can leave just one step to cut.
+    pages: 512,
+  },
   /** What somebody has made or changed stays when the system image has something of that name. */
   "programs-take-no-names-from-others": scenario(
     CHROMIUM,

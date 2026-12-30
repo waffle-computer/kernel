@@ -1,14 +1,13 @@
 /** An open file below a folder: bytes at a position that its duplicates share, as with `dup`. */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
+import { ActsAs } from "../../../core.ts"
 import {
-  ActsAs,
   FileType,
-  NO_PROGRAM,
   OpenFlag,
-  StoreErrno,
-  type StoreStat,
-} from "../../../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { Saving } from "../files/saving.ts"
 import { failure, type Steps } from "../files/steps.ts"
@@ -199,16 +198,21 @@ export class OpenedFile {
   }
   private readOnce(into: Uint8Array, place?: number): number {
     const { files, handle } = this
-    const source = files.sourceOf(files.inoOf(handle))
+    const source = files.sourceOfOpen(handle)
+    if (typeof source === "number") return source
     // Nobody else has this open file, so its position moves only here.
     if (!source)
       return place === undefined
         ? files.readNext(handle, into, false)
         : files.read(handle, into, place)
-    const from = place ?? files.position(handle)
+    const from = place ?? files.seek(handle, 0, Whence.CUR, false)
+    if (from < 0) return from
     const bytes = this.parts.imageBytes(source).subarray(from, from + into.length)
     into.set(bytes)
-    if (place === undefined) files.seek(handle, from + bytes.length, Whence.SET, false)
+    if (place === undefined) {
+      const moved = files.seek(handle, from + bytes.length, Whence.SET, false)
+      if (moved < 0) return moved
+    }
     return bytes.length
   }
 
@@ -236,21 +240,15 @@ export class OpenedFile {
   }
   /** Before a part of a file changes, all of it has to be in the store. */
   private async bringContents(): Promise<void> {
-    let first = 0
-    do first = await this.step(() => this.bringStep(first))
-    while (first > 0 || this.files.isElsewhere(this.files.inoOf(this.handle)))
+    do await this.step(() => this.bringStep())
+    while (this.files.isElsewhere(this.files.inoOf(this.handle)))
   }
-  /** Answers the page where the next step begins, or 0 when there is none. */
-  private bringStep(first: number): number {
+  private bringStep(): number {
     const { files, handle } = this
-    const row = files.inoOf(handle)
-    const source = files.sourceOf(row)
+    const source = files.sourceOfOpen(handle)
+    if (typeof source === "number") return source
     if (!source) return 0
-    const bytes = this.parts.imageBytes(source)
-    const { inRust } = files
-    if (!inRust) return files.fillContents(row, source, bytes)
-    const filling = { row, file: files.identityOf(row), program: NO_PROGRAM, first }
-    return inRust.sure(inRust.fill(filling, { bytes, source }))
+    return files.fillContents(files.inoOf(handle), source, this.parts.imageBytes(source))
   }
 
   seek(offset: bigint, whence: number): Promise<bigint> {

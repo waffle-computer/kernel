@@ -1,12 +1,8 @@
 /** A program with threads that forks, with real shared memories and no program in them. Somebody else may want all that there is. */
-import {
-  type Kernel,
-  MAX_MEMORIES,
-  type MemoryRoom,
-  MemoryState,
-  NONE,
-  type Task,
-} from "../../../kernel/core.ts"
+import type { Kernel } from "../../../kernel/core.ts"
+import { MAX_MEMORIES, MemoryState, NONE } from "../../../kernel/tables/layout.ts"
+import type { MemoryRoom } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { Instances } from "../../../kernel/worker/instances/instances.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { Room } from "../../../kernel/worker/instances/room.ts"
@@ -14,7 +10,7 @@ import { type Image, PAGE, type Program, type Snapshot } from "../../../kernel/w
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { makeMemory, SharedImages } from "../../../kernel/worker/shared-images.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
-import { giveMemory, needs } from "../given-memory.ts"
+import { giveMemory, needs, memoryCalls } from "../given-memory.ts"
 import { makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"
 
 export const [PAGES, TABLES] = [10, 1]
@@ -57,7 +53,11 @@ class Greedy {
     for (const { slot } of this.tasks) if (this.kernel.keptFor(slot) === NONE) this.keep(slot, 1)
     const [first] = this.tasks as [Task]
     this.halving((pages) => this.keep(first.slot, this.hasIn(first.slot) + pages))
-    this.halving((pages) => this.kernel.reserveMemory(pages, this.limits.all))
+    const calls = memoryCalls(this.kernel)
+    this.halving((pages) => calls.reserveMemory(pages, this.limits.all))
+    const taken = this.kernel.memoryHeld() + this.kernel.sharedHeld()
+    if (taken < this.limits.all)
+      throw new Error(`the competing Worker left ${this.limits.all - taken} pages free`)
   }
   private hasIn(slot: number): number {
     const number = this.kernel.keptFor(slot)
@@ -65,7 +65,7 @@ class Greedy {
   }
   private keep(slot: number, pages: number): boolean {
     const most = Math.max(1, Math.min(USUAL, this.kernel.memoryLeft(SPARE) - SPARE))
-    return this.kernel.keepMemory(
+    return memoryCalls(this.kernel).keepMemory(
       slot,
       needs({ useful: -1, pages, most, spare: SPARE }),
       this.limits,
@@ -124,7 +124,7 @@ export function begin(given: Given = {}) {
   /** Another program leaves a memory that everybody knows. */
   const leaves = (pages: number): void => {
     beside.learnMemory(made(other, pages))
-    kernel.releaseMemory(other.slot)
+    memoryCalls(kernel).releaseMemory(other.slot)
   }
   if (left !== undefined) leaves(left)
   if (given.rows !== undefined) {
