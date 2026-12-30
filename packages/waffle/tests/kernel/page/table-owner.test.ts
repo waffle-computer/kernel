@@ -8,21 +8,29 @@ import { Undertaker } from "../../../kernel/page/burial.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
-import { Durable, Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
+import { DentryField, Durable, Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
+import { Making } from "../../../kernel/core/making.ts"
+import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
+import { Over } from "../../../kernel/tables/apps.ts"
+import type { Helpers } from "../../../store/disk/helpers.ts"
+import { FileInMemory } from "../../../store/disk/memory-file.ts"
+import { openInMemory } from "../../../store/disk/volume.ts"
 import { loseDisk } from "../../../store/disk/answers.ts"
 import { Errno } from "../../../kernel/tables/files.ts"
 import { Files, Kernel } from "../core.ts"
 import { WORKER } from "../workers.ts"
+import { Core, coreNamed } from "../core/builds.ts"
+import { madeInRust } from "../core/version.ts"
 import { isInRust } from "../core/files.ts"
 import { transparent } from "../core/sim.ts"
 import { diskFrom } from "../hosts/core-from-in-rust.ts"
 import { noteBroken } from "./broken-note.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 
-function owners() {
+function owners(durable = Durable.NO) {
   const at = kernelLayout({ pages: 512, processes: 64 })
   const { memory, core } = memoryFor(at)
-  formatFiles(memory, at, Durable.NO)
+  formatFiles(memory, at, durable)
   const page = new TableOwner(memory, at, PAGE_OWNER)
   page.mutex.mayPark = false
   const disk = new TableOwner(memory, at, DISK_OWNER)
@@ -122,8 +130,8 @@ test("disk loss releases its lock and keeps the first failure across repeated no
   expect(disk.mutex.holder).toBe(0)
 })
 
-function openTerminal() {
-  const { page, disk, core } = owners()
+function openTerminal(durable = Durable.NO) {
+  const { page, disk, core } = owners(durable)
   const rust = pageCore(page, core)!
   const host = rust.needed
   const slot = host.createHost()
@@ -179,6 +187,86 @@ test.skipIf(!isInRust())("the disk leaves pending keys alone after finding broke
   expect(disk.mutex.holder).toBe(0)
   expect(disk.words[G.Notes]).toBe(pending)
   expect(disk.words[G.ScreenWake]).toBe(before)
+})
+
+/** Use the disk's actual Wasm unlock, including the one in abandon after a failed save. */
+function saveWithKeys(broken: boolean) {
+  const { page, disk, rust, host, terminal } = openTerminal(Durable.DISK)
+  const { at, memory, words } = disk
+  page.broken.errorOf = brokenTable
+  const checked = coreNamed(process.env.LAB_CORE) !== Core.RUST
+  let armed = false
+  let pending = 0
+  const type = () => {
+    armed = false
+    expect(rust.terminals.type(terminal, Uint8Array.of(65, 13))).toBe(2)
+    pending = words[G.Notes]!
+    expect(pending).not.toBe(0)
+  }
+  const sim = transparent(host.modules.tables, () => {
+    if (armed && disk.mutex.held()) type()
+  })
+  const { make, answered } = diskFrom(host.modules, disk, { sim: { ...sim } })!()
+  let changes!: Helpers["changes"]
+  const volume = openInMemory(memory, at, disk.mutex.owner, new FileInMemory(), 8192, (given) => {
+    const helpers = make(given)
+    changes = helpers.changes
+    return helpers
+  })
+  volume.onAnswered = answered
+  volume.lock.onDropped = disk.mutex.onDropped
+  expect(madeInRust(host, { kind: Making.DIRECTORY, path: "/work" })).toBe(0)
+  const store = words.subarray(at.base)
+  const row = store[Head.DIRTY_DENTRIES]!
+  expect(row).toBeGreaterThan(0)
+  const keeper = new LockKeeper(page, WORKER)
+  keeper.take()
+  try {
+    if (broken) store[at.dentry + row * DentryField.WORDS + DentryField.PARENT] = 0
+    // The checked module can pause under the disk lock. In plain Wasm leave the note for its next holder.
+    if (checked) armed = true
+    else type()
+  } finally {
+    keeper.drop()
+  }
+  return { page, disk, rust, terminal, store, row, volume, changes, pending: () => pending }
+}
+
+for (const action of ["take", "commit"] as const) {
+  test.skipIf(!isInRust())(`a broken disk ${action} releases the lock without taking keys`, () => {
+    const { page, disk, store, row, volume, changes, pending } = saveWithKeys(true)
+    const { words, mutex } = disk
+    const before = words[G.ScreenWake]
+    const demand = words[G.Demand]
+    const wake = words[G.OverWake]
+    const save = () => (action === "take" ? changes.take() : volume.commit())
+    expect(save).toThrow(Condemned)
+    expect(pending()).not.toBe(0)
+    expect(mutex.holder).toBe(0)
+    expect(store[Head.UNDO]).toBe(0)
+    expect(store[Head.COMMITTING]).toBe(0)
+    expect(store[Head.COMMITS]).toBe(0)
+    expect(words[G.Over]).toBe(Over.STOPPED)
+    expect(words[G.Demand]).not.toBe(demand)
+    expect(words[G.OverWake]).not.toBe(wake)
+    expect(page.broken.found()?.message).toContain(`dirty entry without parent at row ${row}`)
+    expect([words[G.Notes], words[G.ScreenWake]]).toEqual([pending(), before])
+  })
+}
+
+test.skipIf(!isInRust())("a healthy disk commit delivers a pending key exactly once", () => {
+  const { disk, rust, terminal, volume, store, pending } = saveWithKeys(false)
+  const before = disk.words[G.ScreenWake]
+  expect(volume.commit()).toBe(0)
+  expect(store[Head.COMMITS]).toBe(1)
+  expect(pending()).not.toBe(0)
+  expect(disk.mutex.holder).toBe(0)
+  expect(disk.words[G.Notes]).toBe(0)
+  expect(disk.words[G.ScreenWake]).not.toBe(before)
+  const echo = new Uint8Array(3)
+  expect(rust.terminals.look(terminal, echo)).toBe(3)
+  expect(echo).toEqual(Uint8Array.of(65, 13, 10))
+  expect(rust.terminals.look(terminal, echo)).toBe(0)
 })
 
 test.skipIf(!isInRust())("the page opens and closes real pipes with only a table owner", () => {
