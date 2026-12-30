@@ -245,7 +245,7 @@ test.each(FAMILIES)(
   },
 )
 
-/** Rust has this holder only in the page. In a Worker its process, which is all that keeps the Worker, comes from the same call. */
+/** Such a process is all that is left in the Worker. Only TypeScript gives it connections there: Rust holds them in the page. */
 async function holdIn(worker: WorkerKernel): Promise<() => Promise<void>> {
   if (worker.core) {
     const slot = createHost(worker)
@@ -254,7 +254,7 @@ async function holdIn(worker: WorkerKernel): Promise<() => Promise<void>> {
   const outside = await Outside.start(comparisonKernel(worker))
   return () => outside.stop()
 }
-test("a Worker that holds connections and runs nothing is not sent away", async () => {
+test("a Worker whose only process has no program is not sent away", async () => {
   const { page } = newPage(at)
   const { kernel: one } = workerOn(page.memory, at, 0, [])
   new WorkerJobs(one).begin()
