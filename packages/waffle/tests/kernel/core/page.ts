@@ -1100,10 +1100,12 @@ function fillUp(page: Page): number {
   }
   throw new Error(`the pipe has more than its room: ${full}`)
 }
-/** All bytes that the first descriptor of the page still has. */
-function restOf(page: Page): Uint8Array {
+/** All bytes that the first descriptor of the page still has. The first read without any has to answer `end`. */
+function restOf(f: Findings, page: Page, end: number): Uint8Array {
   const pieces: Uint8Array[] = []
-  for (let count = page.read(READ); count > 0; count = page.read(READ)) pieces.push(page.got(count))
+  let count = page.read(READ)
+  for (; count > 0; count = page.read(READ)) pieces.push(page.got(count))
+  f.equal("the read after the last bytes", count, end)
   return Buffer.concat(pieces)
 }
 /** So many bytes that were in a pipe before, and so many of the last write. */
@@ -1775,7 +1777,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the write", page.write(WRITE, 2 * PIPE_BUF, NEW), PIPE_BUF)
     f.equal("who had the lock", h.world.lockHolder, OTHER + 1)
     keeper.drop()
-    f.isTrue("other bytes", isSame(restOf(page), twoParts(full - PIPE_BUF, PIPE_BUF)))
+    f.isTrue("other bytes", isSame(restOf(f, page, BLOCK), twoParts(full - PIPE_BUF, PIPE_BUF)))
     f.isWhole(h)
   },
   "a write whose descriptor goes after a part says how much went in"(f) {
@@ -1798,8 +1800,8 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the write", page.write(WRITE, 2 * PIPE_BUF, NEW), PIPE_BUF)
     f.equal("closes in between", closes.join(), "0")
     f.equal("the next one", page.close(WRITE), -Errno.BADF)
-    f.isTrue("other bytes", isSame(restOf(page), twoParts(full - PIPE_BUF, PIPE_BUF)))
-    f.equal("the end of the pipe", page.read(READ), 0)
+    f.isTrue("other bytes", isSame(restOf(f, page, 0), twoParts(full - PIPE_BUF, PIPE_BUF)))
+    f.equal("the end of the pipe, once more", page.read(READ), 0)
     f.isWhole(h)
   },
   "a file that is on the disk is asked for once, and read when it is there"(f) {
