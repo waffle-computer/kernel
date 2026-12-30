@@ -368,9 +368,9 @@ export class Side {
   }
   /** Its thread runs no more. Its parent may be waiting to hear that all of the program has stopped. */
   standStill(slot: number): void {
-    const { kernel, programs } = this.runners.get(slot)!.worker
+    const { kernel, programs, processes } = this.runners.get(slot)!.worker
     programs.setRunning(slot, false)
-    kernel.stoodStill(kernel.homeOf(slot))
+    processes.stoodStill(kernel.homeOf(slot))
   }
   /** Those that were told to stop and haven't looked yet. */
   stopping(): number[] {

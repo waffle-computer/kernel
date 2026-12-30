@@ -985,7 +985,7 @@ const cases: Readonly<Record<string, Case>> = {
     h.world.signals.kill(child.pid, Signal.STOP)
     f.equal("while two threads run", heardOf(), 0)
     h.world.programs.setRunning(child.slot, false)
-    kernel.stoodStill(child.slot)
+    h.world.processes.stoodStill(child.slot)
     f.equal("while one runs", heardOf(), 0)
     endProcess(kernel, second, THREAD_OVER)
     f.equal("when that has ended", heardOf(), child.pid)
@@ -1001,7 +1001,7 @@ const cases: Readonly<Record<string, Case>> = {
       setProcessWord(kernel, second, P.Worker, GONE)
       h.world.programs.setRunning(second, true)
       const isHolding = what !== "the program was told to stop"
-      if (isHolding) f.isTrue(`${what}: it is the only one`, kernel.holdThreads(child.slot))
+      if (isHolding) f.isTrue(`${what}: it is the only one`, h.world.processes.holdThreads(child.slot))
       else h.world.signals.kill(child.pid, Signal.STOP)
       h.world.programs.setRunning(second, false)
       const before = kernel.proc(child.slot, P.Wake)
@@ -1065,7 +1065,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("what stops it", kernel.proc(parent.slot, P.Stopped), Signal.TSTP)
     f.equal("while it runs", heardOf(), 0)
     h.world.programs.setRunning(parent.slot, false)
-    kernel.stoodStill(parent.slot)
+    h.world.processes.stoodStill(parent.slot)
     f.equal("when it stands still", heardOf(), parent.pid)
     f.isWhole(h)
   },

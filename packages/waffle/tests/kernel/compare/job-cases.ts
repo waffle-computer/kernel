@@ -357,19 +357,19 @@ const THREADS: Cases = {
     prepare: second,
     call: (p) =>
       [
-        p.kernel.holdThreads(p.task.slot),
-        p.kernel.holdThreads(p.task.slot),
-        p.kernel.holdThreads(p.kernel.threadOf(p.task.slot, 2)),
+        p.world.processes.holdThreads(p.task.slot),
+        p.world.processes.holdThreads(p.task.slot),
+        p.world.processes.holdThreads(p.kernel.threadOf(p.task.slot, 2)),
       ].join(),
   },
   "let the other threads go on": {
-    prepare: (p) => p.kernel.holdThreads(second(p).slot),
+    prepare: (p) => p.world.processes.holdThreads(second(p).slot),
     call: (p) => {
-      p.kernel.releaseThreads(p.task.slot)
-      p.kernel.releaseThreads(p.kernel.threadOf(p.task.slot, 2))
+      p.world.processes.releaseThreads(p.task.slot)
+      p.world.processes.releaseThreads(p.kernel.threadOf(p.task.slot, 2))
     },
   },
-  "forget a child": { prepare: childOf, call: (p) => p.kernel.forgetChild(p.children[0]!.slot) },
+  "forget a child": { prepare: childOf, call: (p) => p.world.processes.forgetChild(p.children[0]!.slot) },
 }
 
 /** Descriptors 0 and 2 close at exec. */

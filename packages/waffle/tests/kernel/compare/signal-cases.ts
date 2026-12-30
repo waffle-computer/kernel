@@ -279,13 +279,13 @@ const second = ({ kernel, task }: Program): number => kernel.threadOf(task.slot,
 /** The second thread of the caller doesn't run any more. */
 function stands(p: Program, slot = second(p)): void {
   p.world.programs.setRunning(slot, false)
-  p.kernel.stoodStill(p.task.slot)
+  p.world.processes.stoodStill(p.task.slot)
 }
 const THREADS: Cases = {
   "a thread does not wait any more": {
     needsThreads: true,
     prepare: sleeper,
-    call: (p) => p.kernel.endWaitAt(second(p)),
+    call: (p) => p.world.wakes.endWaitAt(second(p)),
   },
   "a thread does not wait any more, and was woken": {
     needsThreads: true,
@@ -293,9 +293,9 @@ const THREADS: Cases = {
       sleeper(p)
       p.wakeAt(WORD, 1)
     },
-    call: (p) => p.kernel.endWaitAt(second(p)),
+    call: (p) => p.world.wakes.endWaitAt(second(p)),
   },
-  "say again that a thread was woken": { call: (p) => p.kernel.wakeAgain(p.task.slot) },
+  "say again that a thread was woken": { call: (p) => p.world.wakes.wakeAgain(p.task.slot) },
   "the last thread of a stopped program stands still": {
     prepare: (p) => {
       thread(p)
@@ -322,14 +322,14 @@ const THREADS: Cases = {
     call: (p) => {
       const [child] = p.children
       p.world.programs.setRunning(child!.slot, false)
-      p.kernel.stoodStill(child!.slot)
+      p.world.processes.stoodStill(child!.slot)
     },
   },
   "a thread stands still for one that wants to copy their memory": {
     prepare: (p) => {
       thread(p)
       p.world.programs.setRunning(second(p), true)
-      p.kernel.holdThreads(p.task.slot)
+      p.world.processes.holdThreads(p.task.slot)
     },
     call: (p) => {
       const { slot } = p.task
@@ -337,7 +337,7 @@ const THREADS: Cases = {
       p.kernel.onWake = (woken) => void wakes.push(woken)
       const before = p.kernel.areHeld(slot)
       p.world.programs.setRunning(second(p), false)
-      for (const stands of [second(p), slot]) p.kernel.stoodStill(stands)
+      for (const stands of [second(p), slot]) p.world.processes.stoodStill(stands)
       return [before, p.kernel.areHeld(slot), wakes.map((woken) => woken === slot)].join()
     },
   },

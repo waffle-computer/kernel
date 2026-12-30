@@ -166,7 +166,7 @@ const MASKS: Readonly<Record<string, Stop>> = {
     },
     call: (h) => takeSignal(h, Signal.INT),
   },
-  "say again that a thread was woken": { call: (h) => h.world.kernel.wakeAgain(h.task.slot) },
+  "say again that a thread was woken": { call: (h) => h.world.wakes.wakeAgain(h.task.slot) },
   "the last thread of a stopped program stands still": {
     prepare: (h) => {
       const { slot, pid } = childOf(h, h.task, OTHER)
@@ -174,7 +174,7 @@ const MASKS: Readonly<Record<string, Stop>> = {
       h.world.signals.kill(pid, Signal.STOP)
       h.world.programs.setRunning(slot, false)
     },
-    call: (h) => h.world.kernel.stoodStill(theChild(h)),
+    call: (h) => h.world.processes.stoodStill(theChild(h)),
     wakes: true,
   },
 }

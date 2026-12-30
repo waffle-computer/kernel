@@ -6,7 +6,7 @@
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { setProcessWord, endProcess, forkChild } from "../processes.ts"
+import { setProcessWord, endProcess, forkChild, ProcessCalls } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { Jspi, newSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import {
@@ -409,6 +409,7 @@ function costsOfRunning(kernel: Kernel, { slot }: Task): Record<string, Turns> {
     return { calls: [{ call: call as WebAssembly.ImportValue, args: [] }] }
   }
   const programs = new ProgramStarts(kernel)
+  const processes = new ProcessCalls(kernel)
   const [woken, mark] = [WORKER_BASE + kernel.worker * W.WORDS + W.Woken, 1 << slot]
   let units = 0
   const nobody = (): void => {}
@@ -426,7 +427,7 @@ function costsOfRunning(kernel: Kernel, { slot }: Task): Record<string, Turns> {
     "a Worker's own: a thread runs, and stands still": by(() => {
       programs.setRunning(slot, true)
       programs.setRunning(slot, false)
-      kernel.stoodStill(slot)
+      processes.stoodStill(slot)
     }),
   }
 }

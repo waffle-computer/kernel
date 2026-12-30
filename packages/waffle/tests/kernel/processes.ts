@@ -2,7 +2,7 @@
 import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
 import { type Kernel, startLocked } from "../../kernel/core.ts"
 import { Over } from "../../kernel/tables/apps.ts"
-import { G, P, PROC_BASE, ProcState, ROOT_UID } from "../../kernel/tables/layout.ts"
+import { G, NONE, P, PROC_BASE, ProcState, ROOT_UID } from "../../kernel/tables/layout.ts"
 import { completed } from "./host-reply.ts"
 import { required, StartingInRust } from "../../kernel/core/starting-in-rust.ts"
 import { startFirst } from "../../kernel/page/own/first.ts"
@@ -103,6 +103,32 @@ export class ProcessCalls {
 
   tryFork(parent: number): number {
     return forkProcess(this.kernel, parent)
+  }
+
+  forgetChild(slot: number): void {
+    const { kernel } = this
+    if (!kernel.core) return kernel.forgetChild(slot)
+    completed(kernel.core.forgetChild(slot), "detach the child")
+    if (kernel.proc(slot, P.Parent) !== NONE) throw new Error(`child ${slot} still has a parent`)
+  }
+
+  holdThreads(slot: number): boolean {
+    const { kernel } = this
+    const held = (kernel.core ?? kernel).holdThreads(slot)
+    if (typeof held !== "boolean") throw new Error("missing thread hold reply")
+    return held
+  }
+
+  releaseThreads(slot: number): void {
+    const { kernel } = this
+    if (!kernel.core) return kernel.releaseThreads(slot)
+    completed(kernel.core.releaseThreads(slot), "release the other threads")
+  }
+
+  stoodStill(slot: number): void {
+    const { kernel } = this
+    if (!kernel.core) return kernel.stoodStill(slot)
+    completed(kernel.core.stoodStill(slot), "report a stopped thread")
   }
 
   end(slot: number, status: number): void {

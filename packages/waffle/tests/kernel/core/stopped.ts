@@ -1711,17 +1711,17 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "hold the other threads": {
     prepare: (h) => void thread(h, true),
-    call: (h) => h.world.kernel.holdThreads(h.task.slot),
+    call: (h) => h.world.processes.holdThreads(h.task.slot),
   },
   "let the other threads go on": {
     prepare: (h) => {
       thread(h, true)
-      h.world.kernel.holdThreads(h.task.slot)
+      h.world.processes.holdThreads(h.task.slot)
     },
-    call: (h) => h.world.kernel.releaseThreads(h.task.slot),
+    call: (h) => h.world.processes.releaseThreads(h.task.slot),
     wakes: true,
   },
-  "forget a child": { prepare: aChild, call: (h) => h.world.kernel.forgetChild(LAST.at) },
+  "forget a child": { prepare: aChild, call: (h) => h.world.processes.forgetChild(LAST.at) },
   "keep room for a memory": {
     call: ({ world: { kernel }, task }) =>
       memoryCalls(kernel).expectKept(task.slot, needs({ pages: 7, tables: 2 }), ALL_ROOM),
