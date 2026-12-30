@@ -1,8 +1,10 @@
+import { heapStats } from "bun:jsc"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
   DiskHold,
+  DiskState,
   FileState,
   Head,
   InodeField,
@@ -1477,6 +1479,74 @@ test("the first change while another tab still has the lock is told", async () =
   lock.resolve()
   expect(await how).toBe(FINISHED)
 })
+/** So that the disk Worker, which has the same thread here, gets its turn. */
+const nextTask = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
+/** A tab that waits in line for its volume, with an open file that has no name. `free` lets it have the volume. */
+async function inLine() {
+  const file = new EndingFile(new MemoryFile())
+  const told: (number | undefined)[] = []
+  const lock = Promise.withResolvers<void>()
+  const waits = Promise.withResolvers<{ store: Programs; nameless: number }>()
+  const how = run(
+    file,
+    function* (system) {
+      const { store, w } = system
+      const nameless = store.open("/gone", NEW, 0o644)
+      expectRemoved(store, "/gone")
+      letGo(w)
+      while (fileState(w) !== FileState.CLOSED) yield
+      waits.resolve({ store, nameless })
+      takeBack(w)
+      yield* sync(system)
+    },
+    undefined,
+    { onUnsaved: (refusal) => void told.push(refusal), takeLock: () => lock.promise },
+  )
+  const { store, nameless } = await waits.promise
+  const { w } = store
+  while (fileState(w) !== FileState.RETURNING || w[Head.DISK_IDLE] !== DiskState.IDLE)
+    await nextTask()
+  const free = async (): Promise<string> => {
+    lock.resolve()
+    return await how
+  }
+  return { store, w, nameless, told, free }
+}
+const MANY = 10_000
+
+test("a program that writes to a deleted file all the time wakes a tab in line once, and the first change of another one is still told", async () => {
+  const { store, w, nameless, told, free } = await inLine()
+  const asleep = w[Head.DISK_WAKE]!
+  for (let i = 0; i < MANY; i++) {
+    expect(store.write(nameless, new Uint8Array([i]), 0)).toBe(1)
+    await nextTask()
+  }
+  expect(w[Head.DISK_WAKE]! - asleep).toBe(1)
+  expect(told).toEqual([])
+  put(store, "/named", 2)
+  for (let i = 0; told.length === 0 && i < 100; i++) await Bun.sleep(10)
+  expect(told).toEqual([0])
+  expect(w[Head.DISK_WAKE]! - asleep).toBe(1)
+  expect(await free()).toBe(FINISHED)
+})
+
+test("a tab in line keeps nothing of each look, however long another tab has the volume", async () => {
+  const { store, w, free } = await inLine()
+  Bun.gc(true)
+  const before = heapStats().objectCount
+  for (let i = 0; i < MANY; i++) {
+    store.askSync()
+    // It says so in each turn, once it has looked.
+    while (w[Head.DISK_IDLE] !== DiskState.IDLE) await nextTask()
+  }
+  // The timers of the last looks end.
+  await Bun.sleep(200)
+  Bun.gc(true)
+  // One object for each look would be `MANY`. Some hundred are of the first calls of everything here.
+  expect(heapStats().objectCount - before).toBeLessThan(MANY / 5)
+  expect(await free()).toBe(FINISHED)
+})
+
 test("the first change is told also when the tab was hidden once more before it had the lock", async () => {
   const file = new EndingFile(new MemoryFile())
   const told: (number | undefined)[] = []
