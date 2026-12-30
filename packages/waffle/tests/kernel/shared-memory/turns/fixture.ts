@@ -72,7 +72,7 @@ export class System {
   readonly other: World
   readonly page: World
   readonly buffers = new Map<number, SharedArrayBuffer>()
-  /** Parts whose message has not come yet. */
+  /** Parts whose message has not come to any Worker yet. */
   readonly late = new Set<number>()
   /** What else happens while somebody has a part. */
   held: ((part: number) => void) | undefined
@@ -153,6 +153,12 @@ export class System {
     let result = pass.step()
     while (result === PageProgress.More) result = pass.step()
     expect(result).toBe(Answer.DONE)
+  }
+
+  /** The page has a part for itself, as for the mutexes of an ended program. */
+  asPage(part: number, action: Busy): void {
+    const core = coreOf(this.page)
+    expect(new MappingCalls(core).call("mapping_busy", core.caller(0), part, action)).toBe(0)
   }
 
   lose(worker: number): void {
@@ -344,6 +350,8 @@ export class Thread {
   readonly caller: number
   /** For each exchange of this thread, whether it could take the memory as its own. */
   readonly alone: boolean[] = []
+  /** Parts whose message has not come to this thread's Worker yet. */
+  readonly late = new Set<number>()
   private readonly hasNotes: boolean
 
   constructor(
@@ -367,7 +375,8 @@ export class Thread {
         this.alone,
       ),
       homes: {
-        get: (part) => (system.late.has(part) ? undefined : system.buffers.get(part)),
+        get: (part) =>
+          system.late.has(part) || this.late.has(part) ? undefined : system.buffers.get(part),
       },
       hold: (part, buffer, brings) => system.hold(this, part, buffer, brings),
       inside: threadsIn(system.words, memory),
