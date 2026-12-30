@@ -84,3 +84,21 @@ test("a file that the new version can't store is refused before it is read", asy
   await expect(backUp(withSize(SIZE_MOST + 1))).rejects.toThrow("the new version can't store")
   expect(closed).toBe(2)
 })
+test("a file comes along whole when each read gives only some of its bytes", async () => {
+  const [from, to] = await start()
+  await put(from, "file", "abcdefgh")
+  const slow: RootedFilesystem = {
+    ...from,
+    openRevision: async (path) => {
+      const file = await from.openRevision(path)
+      return {
+        ...file,
+        size: file.size,
+        read: (into, offset) => file.read(into.subarray(0, 3), offset),
+        close: () => file.close(),
+      }
+    },
+  }
+  await restore(to, await backUp(slow))
+  expect(new TextDecoder().decode((await to.readFile("file")).bytes)).toBe("abcdefgh")
+})
