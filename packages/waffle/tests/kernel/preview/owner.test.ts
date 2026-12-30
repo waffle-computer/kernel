@@ -133,17 +133,21 @@ test("a listener of the page itself belongs to no program", async () => {
 
 test("connections, datagrams, pipes and other files are nobody's port", async () => {
   const place = await open()
-  const [server, client] = [place.process(), place.process()]
+  // The older program would be the owner if one of its files counted as the listener.
+  const [client, server] = [place.process(), place.process()]
+  // They wait for nobody, and have the first numbers. So the listener gets one that a pipe has too.
+  for (let count = 0; count < 4; count++)
+    expect(client.sockets.open(Domain.INET4)).toBeGreaterThanOrEqual(0)
   const { listener, fd } = server.listen(PORT)
   const { worker } = place
   const connection = await place.outside.dial(listener)
   await place.outside.datagrams(PORT)
-  // Their targets are small numbers, as those of the sockets are. One has the number of the listener's socket.
   const pipes = Array.from({ length: 4 }, () => client.pipe())
   expect(new Set(pipes.flat()).size).toBe(2 * pipes.length)
   const wordsOf = (word: F) =>
     pipes.map((ends) => ends.map((end) => worker.fileWord(worker.file(client.slot, end), word)))
   expect(wordsOf(F.Kind)).toEqual(pipes.map(() => [FileKind.PipeRead, FileKind.PipeWrite]))
+  // Their targets are small numbers, as those of the sockets are.
   const socket = worker.fileWord(worker.file(server.slot, fd), F.Target)
   expect(wordsOf(F.Target).flat()).toContain(socket)
   expect(Array.from(ownersOf(place.page))).toEqual([[listener.number, programs(server)[0]!]])

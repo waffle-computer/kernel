@@ -79,8 +79,7 @@ export class Process {
     const { sockets } = this
     const fd = sockets.open(Domain.INET4)
     if (fd < 0) throw new Error(`no socket: ${fd}`)
-    const errno =
-      sockets.reuse(fd) || sockets.bind(fd, inet(port)) || sockets.listen(fd, BACKLOG)
+    const errno = sockets.reuse(fd) || sockets.bind(fd, inet(port)) || sockets.listen(fd, BACKLOG)
     if (errno !== 0) throw new Error(`no server at port ${port}: ${errno}`)
     return new Server(this, fd)
   }
