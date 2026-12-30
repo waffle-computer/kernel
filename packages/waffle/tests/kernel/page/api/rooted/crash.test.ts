@@ -14,6 +14,7 @@ import {
   bytesOf,
   durable,
   endAll,
+  holdSaves,
   names,
   read,
   stageOf,
@@ -167,6 +168,64 @@ test("requests one after another each have their own answer after a crash", asyn
   expect(Array.from(seen)).toEqual(["", "one", "one,two", "one,two,three"])
 })
 
+/** Leave both the record and the waiting file for a later cleanup. */
+async function leaveRefusedRecord(all: FileRuntime, root: RootedFilesystem): Promise<void> {
+  const { files } = all
+  let blocked = false
+  const restoreMove = around(files, "rename", () => -StoreErrno.ACCES)
+  const restoreRemoval = around(files, "unlink", (call, { given, isInRust }) => {
+    const name = given[isInRust ? 0 : 1]
+    if (typeof name !== "string" || !name.startsWith("r")) return call()
+    blocked = true
+    return -StoreErrno.IO
+  })
+  try {
+    const write = root.replaceFile("never", bytesOf("never"), visible("never"))
+    expect(await errnoOf(write)).toBe(Errno.EACCES)
+    expect(blocked).toBe(true)
+    expect(waiting(all)).toHaveLength(1)
+  } finally {
+    restoreRemoval()
+    restoreMove()
+  }
+}
+
+async function checkRefusal(file: MemoryFile): Promise<void> {
+  const next = await afterCrash(file)
+  const root = await next.filesystem.root("/")
+  expect(await errnoOf(root.stat("never"))).toBe(Errno.ENOENT)
+  expect(await root.reconcile("never")).toEqual({ status: "not-committed" })
+  expect(waiting(next)).toEqual([])
+}
+
+test("a prepared replacement cleans up a refusal that happened while it waited", async () => {
+  const file = new MemoryFile()
+  const all = await start({ disk: Disk.CALM, file })
+  const root = await all.filesystem.root("/")
+  await root.replaceFile("taken", bytesOf(OLD), durable("old"))
+  const beforeMove = holdSaves(all)
+  const options = { ...durable("prepared"), exclusive: true }
+  const prepared = errnoOf(root.replaceFile("taken", bytesOf(NEW), options))
+  await beforeMove(prepared, () => leaveRefusedRecord(all, root))
+  expect(await prepared).toBe(Errno.EEXIST)
+  await root.sync()
+  await checkRefusal(file)
+})
+
+test("a crash during deferred cleanup never turns a refusal into a commit", async () => {
+  const file = new Crashing()
+  const all = await start({ disk: Disk.CALM, file })
+  const root = await all.filesystem.root("/")
+  await leaveRefusedRecord(all, root)
+  await root.sync()
+  file.isKept = true
+  saveBeforeSteps(all.files)
+  await root.replaceFile("next", bytesOf(NEW), durable("next"))
+  const states = file.states.splice(0)
+  expect(states.length).toBeGreaterThan(3)
+  for (const state of states) await checkRefusal(state)
+})
+
 const LIMIT = 256
 const AREA = ".waffle-replace"
 const expired = { status: "unknown", reason: "expired" } as const
@@ -313,13 +372,13 @@ test("a full disk after the 257th move still answers for the last 256 operations
   const file = new MemoryFile()
   const { all, root } = await full(file)
   let refused = 0
-  const withoutRoom = (runtime: FileRuntime) =>
+  const refuseMarker = (runtime: FileRuntime, errno: number) =>
     around(runtime.files, "symlink", (call, { given }) => {
       if (given[0] !== "forgotten") return call()
       refused++
-      return -StoreErrno.NOSPC
+      return -errno
     })
-  const restore = withoutRoom(all)
+  const restore = refuseMarker(all, StoreErrno.NOSPC)
   const { version } = await root
     .replaceFile("last", bytesOf("last"), durable("last"))
     .finally(restore)
@@ -327,12 +386,15 @@ test("a full disk after the 257th move still answers for the last 256 operations
   expect(await root.reconcile("A")).toEqual(expired)
   const next = await afterCrash(file)
   const again = await next.filesystem.root("/")
-  const stop = withoutRoom(next)
+  // Only a lack of space defers the marker. A disk error must reach the caller.
+  const stopError = refuseMarker(next, StoreErrno.IO)
+  expect(await errnoOf(again.reconcile("last").finally(stopError))).toBe(Errno.EIO)
+  const stop = refuseMarker(next, StoreErrno.NOSPC)
   try {
     expect(await again.reconcile("last")).toMatchObject({ receipt: { version } })
     expect(await again.reconcile("A")).toEqual(expired)
     expect(await errnoOf(again.replaceSymlink("other", "a", visible("extra")))).toBe(Errno.ENOSPC)
-    expect(refused).toBeGreaterThan(1)
+    expect(refused).toBeGreaterThan(2)
     expect(waiting(next)).toEqual([])
   } finally {
     stop()

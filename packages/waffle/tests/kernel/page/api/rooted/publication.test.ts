@@ -1,7 +1,7 @@
 /** How concurrent replacements share the disk and what order a new page finds. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { MemoryFile } from "../../../../store/memory-file.ts"
-import { Head, StoreErrno } from "../../../core.ts"
+import { StoreErrno } from "../../../core.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { around, onceAfter } from "../files/around.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -11,6 +11,7 @@ import {
   bytesOf,
   durable,
   endAll,
+  holdSaves,
   names,
   read,
   start,
@@ -30,27 +31,15 @@ test(
   "a visible replacement passes a durable one waiting for the disk and expires first after restart",
   async () => {
     const file = new MemoryFile()
-    const { filesystem, files } = await start({ disk: Disk.CALM, file })
-    const root = await filesystem.root("/")
+    const all = await start({ disk: Disk.CALM, file })
+    const root = await all.filesystem.root("/")
     await root.replaceFile("a", bytesOf("old"), durable("old"))
-    const ask = files.askSync.bind(files)
-    const waiting = Promise.withResolvers<boolean>()
-    // Hold the first ticket until the visible write is complete. Only the test issues it.
-    files.askSync = () => {
-      files.askSync = ask
-      waiting.resolve(true)
-      return Atomics.load(files.w, Head.SYNC_WANT) + 1
-    }
+    const beforeMove = holdSaves(all)
     const slow = root.replaceFile("a", bytesOf("slow"), durable("slow"))
-    const timeout = setTimeout(ask, HANG_MS)
-    try {
-      expect(await Promise.race([waiting.promise, slow.then(() => false)])).toBe(true)
+    await beforeMove(slow, async () => {
       await root.replaceFile("a", bytesOf("quick"), visible("quick"))
       expect(await read(root, "a")).toBe("quick")
-    } finally {
-      clearTimeout(timeout)
-      ask()
-    }
+    })
     const { version } = await slow
     expect(await read(root, "a")).toBe("slow")
     const next = await (await afterCrash(file)).filesystem.root("/")
@@ -103,26 +92,36 @@ test(
   HANG_MS * 2,
 )
 
-test("a batch of durable replacements shares two commits and records a distinct order for each move", async () => {
-  const file = new MemoryFile()
-  const { filesystem } = await start({ disk: Disk.CALM, file })
-  const root = await filesystem.root("/")
-  const before = await root.replaceFile("warm", bytesOf("warm"), durable("warm"))
-  const ids = Array.from({ length: BATCH }, (_, i) => String(i))
-  const done = await Promise.all(ids.map((id) => root.replaceFile(id, bytesOf(id), durable(id))))
-  const commits = new Set(done.map(({ receipt }) => receipt.commit - before.receipt.commit))
-  expect(commits).toEqual(new Set([2n]))
-  const next = await (await afterCrash(file)).filesystem.root("/")
-  for (const id of ids) expect(await read(next, id)).toBe(id)
-  // Directory order can hide ties when the next page sorts the records.
-  const area = ".waffle-replace"
-  const orders = new Set<string>()
-  for (const name of await names(next, area)) {
-    const record = textOf(await next.readlink(`${area}/${name}`))
-    orders.add(record.split("\n")[0]!)
-  }
-  expect(orders.size).toBe(BATCH + 1)
-})
+test(
+  "a batch of durable replacements shares two commits and records a distinct order for each move",
+  async () => {
+    const file = new MemoryFile()
+    const all = await start({ disk: Disk.CALM, file })
+    const root = await all.filesystem.root("/")
+    const before = await root.replaceFile("warm", bytesOf("warm"), durable("warm"))
+    const ids = Array.from({ length: BATCH }, (_, i) => String(i))
+    // Digests can finish in different turns. Wait for every writer before each of the two saves.
+    const beforeMoves = holdSaves(all, BATCH)
+    const writes = Promise.all(ids.map((id) => root.replaceFile(id, bytesOf(id), durable(id))))
+    await beforeMoves(writes)
+    const afterMoves = holdSaves(all, BATCH)
+    await afterMoves(writes)
+    const done = await writes
+    const commits = new Set(done.map(({ receipt }) => receipt.commit - before.receipt.commit))
+    expect(commits).toEqual(new Set([2n]))
+    const next = await (await afterCrash(file)).filesystem.root("/")
+    for (const id of ids) expect(await read(next, id)).toBe(id)
+    // Directory order can hide ties when the next page sorts the records.
+    const area = ".waffle-replace"
+    const orders = new Set<string>()
+    for (const name of await names(next, area)) {
+      const record = textOf(await next.readlink(`${area}/${name}`))
+      orders.add(record.split("\n")[0]!)
+    }
+    expect(orders.size).toBe(BATCH + 1)
+  },
+  HANG_MS * 2,
+)
 
 test("failed saves cannot pile up waiting files when removal also fails", async () => {
   const file = new MemoryFile()

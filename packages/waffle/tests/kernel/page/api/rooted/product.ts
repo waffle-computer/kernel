@@ -1,7 +1,7 @@
 /** What the tests of folders have in common: a runtime, and short words for what a product does with it. */
 import { expect } from "bun:test"
 import type { FileStage, RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
-import { Kernel, P, PAGE_OWNER, ProcState } from "../../../core.ts"
+import { Head, Kernel, P, PAGE_OWNER, ProcState } from "../../../core.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
 import { Disk, fileRuntime, type FileRuntime, type Wanted } from "../files/file-runtime.ts"
 
@@ -30,6 +30,40 @@ export async function afterCrash(file: MemoryFile): Promise<FileRuntime> {
 }
 export const visible = (operation: string) => ({ operation, durability: "visible" }) as const
 export const durable = (operation: string) => ({ operation, durability: "durable" }) as const
+
+const SAVE_HANG_MS = 10_000
+
+/** Hold requests until all writers are waiting. Only the disk can complete the tickets. */
+export function holdSaves({ files }: FileRuntime, count = 1) {
+  const ask = files.askSync.bind(files)
+  const ready = Promise.withResolvers<boolean>()
+  let queued = 0
+  files.askSync = () => {
+    queued++
+    if (queued === count) ready.resolve(true)
+    return Atomics.load(files.w, Head.SYNC_WANT) + queued
+  }
+  const release = (): void => {
+    files.askSync = ask
+    while (queued > 0) {
+      ask()
+      queued--
+    }
+  }
+  return async (requests: Promise<unknown>, meanwhile?: () => Promise<void>): Promise<void> => {
+    const timeout = setTimeout(() => {
+      ready.resolve(false)
+      release()
+    }, SAVE_HANG_MS)
+    try {
+      expect(await Promise.race([ready.promise, requests.then(() => false)])).toBe(true)
+      await meanwhile?.()
+    } finally {
+      clearTimeout(timeout)
+      release()
+    }
+  }
+}
 
 /** Closes it when the work is over, whatever has come of that. */
 export async function closing<T>(what: { close(): Promise<void> }, work: Promise<T>): Promise<T> {
