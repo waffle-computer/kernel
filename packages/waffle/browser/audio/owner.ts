@@ -72,6 +72,8 @@ export type {
 
 /** Minimal Web Audio track interface for real `MediaStreamTrack` and typed test doubles. */
 export interface AudioMediaTrackLike {
+  /** The browser calls this when the device goes away or its permission is withdrawn, not after `stop()`. */
+  onended: ((event: Event) => void) | null
   stop(): void
 }
 
@@ -367,10 +369,11 @@ interface CaptureWaiter {
  * Shared microphone capture coordinator. Coalesces concurrent `getUserMedia()` calls onto ONE
  * prompt continuation backed by removable per-consumer waiters so cancelled or revoked grants
  * retain zero closures on an unanswered prompt, and stops every `MediaStreamTrack` as soon as
- * the last live capture consumer leaves.
+ * the last live capture consumer leaves. A microphone that goes away ends every recording from it.
  */
 class CaptureCoordinator {
-  private readonly consumers = new Set<string>()
+  /** What to call for each stream that records when the microphone goes away. */
+  private readonly consumers = new Map<string, () => void>()
   private readonly waiters = new Map<string, CaptureWaiter>()
   private stream: AudioMediaStreamLike | undefined
   private sourceNode: AudioMediaSourceNodeLike | undefined
@@ -387,9 +390,10 @@ class CaptureCoordinator {
     consumerKey: string,
     isStillLive: () => boolean,
     connectTarget: () => { context: AudioContextLike; node: AudioWorkletNodeLike } | undefined,
+    onLost: () => void,
   ): Promise<boolean> {
     if (this.disposed || !isStillLive()) return false
-    this.consumers.add(consumerKey)
+    this.consumers.set(consumerKey, onLost)
     const stream = await this.waitForStream(consumerKey)
     if (!stream) {
       this.consumers.delete(consumerKey)
@@ -456,6 +460,7 @@ class CaptureCoordinator {
           return
         }
         this.stream = resolved
+        for (const track of resolved.getAudioTracks()) track.onended = () => this.lose(resolved)
         for (const waiter of pendingWaiters) waiter.resolve(resolved)
       },
       (error: unknown) => {
@@ -465,6 +470,15 @@ class CaptureCoordinator {
         for (const waiter of pendingWaiters) waiter.reject(error)
       },
     )
+  }
+
+  /** The next recording asks for a microphone again instead of sharing the one that is gone. */
+  private lose(stream: AudioMediaStreamLike): void {
+    if (this.stream !== stream) return
+    const lost = Array.from(this.consumers.values())
+    this.consumers.clear()
+    this.stopActiveStream()
+    for (const onLost of lost) onLost()
   }
 
   private stopIfUnused(): void {
@@ -484,6 +498,7 @@ class CaptureCoordinator {
     if (this.stream) {
       const active = this.stream
       this.stream = undefined
+      for (const track of active.getAudioTracks()) track.onended = null
       stopMediaStreamTracks(active)
     }
   }
@@ -514,6 +529,17 @@ function markSlotMixerFaulted(header: Int32Array): void {
   atomicsStore(header, AudioHeaderWord.WORKLET_STATE, AudioWorkletSlotState.FAULTED)
   atomicsStore(header, AudioHeaderWord.CONTEXT_STATE, AudioContextStateCode.CLOSED)
   settleOpenStatus(header, AUDIO_ERRNO.IO)
+  bumpSlotWake(header)
+}
+
+/** Reads and waits on this stream now fail, and the guest can close it and open another. */
+function markSlotCaptureLost(header: Int32Array): void {
+  atomicsCompareExchange(
+    header,
+    AudioHeaderWord.TERMINAL_ERRNO,
+    AudioAtomicValue.ZERO,
+    AUDIO_ERRNO.NODEV,
+  )
   bumpSlotWake(header)
 }
 
@@ -814,6 +840,17 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     captureCoordinator.release(active.key)
   }
 
+  /** An open that is still going on finds its microphone gone by itself (`captureLost`). */
+  const loseSlotCapture = (slot: ManagedSlot, generation: number): void => {
+    if (slot.captureConsumer?.generation !== generation) return
+    slot.captureConsumer = undefined
+    if (atomicsLoad(slot.header, AudioHeaderWord.SLOT_STATE) !== AudioSlotState.OPEN) return
+    markSlotCaptureLost(slot.header)
+  }
+
+  const captureLost = (slot: ManagedSlot, generation: number): boolean =>
+    slot.direction === AudioDirection.CAPTURE && slot.captureConsumer?.generation !== generation
+
   const transitionOpenToClosingForCancel = async (
     slot: ManagedSlot,
     generation: number,
@@ -1019,10 +1056,14 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
     const consumerKey = `${grant.id}:${slot.slotIndex}:${generation}`
     slot.captureConsumer = { generation, key: consumerKey }
     try {
-      const acquired = await captureCoordinator.acquire(consumerKey, isStillLive, () =>
-        context && workletNode && !mixerFaulted && !disposed
-          ? { context, node: workletNode }
-          : undefined,
+      const acquired = await captureCoordinator.acquire(
+        consumerKey,
+        isStillLive,
+        () =>
+          context && workletNode && !mixerFaulted && !disposed
+            ? { context, node: workletNode }
+            : undefined,
+        () => loseSlotCapture(slot, generation),
       )
       if (!acquired || !isStillLive()) {
         return grant.revoked || disposed ? AUDIO_ERRNO.PIPE : AUDIO_ERRNO.ACCES
@@ -1131,10 +1172,13 @@ export function createAudioOwner(options: AudioOwnerOptions = {}): AudioOwner {
       return
     }
 
-    const published = await publishOpenUnderLock(slot, isStillLive)
-    if (!published) {
-      await finishOpenFailure(isStillLive() ? AUDIO_ERRNO.IO : AUDIO_ERRNO.INTR)
-    }
+    const published = await publishOpenUnderLock(
+      slot,
+      () => isStillLive() && !captureLost(slot, generation),
+    )
+    if (published) return
+    if (!isStillLive()) await finishOpenFailure(AUDIO_ERRNO.INTR)
+    else await finishOpenFailure(captureLost(slot, generation) ? AUDIO_ERRNO.NODEV : AUDIO_ERRNO.IO)
   }
 
   const handleCancelOpenMessage = (
