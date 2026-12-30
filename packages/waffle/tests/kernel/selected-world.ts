@@ -6,8 +6,6 @@ import { makeGuestImports } from "../../kernel/calls/imports.ts"
 import type { RustCalls } from "../../kernel/core/host/rust-calls.ts"
 import type { KernelLayout } from "../../kernel/tables/memory.ts"
 import type { BellOf } from "../../kernel/tables/process.ts"
-import type { SystemImage } from "../../kernel/late/system-image.ts"
-import type { Lifecycle } from "../../kernel/worker/task/spawn.ts"
 import type { Task } from "../../kernel/worker/task/task.ts"
 
 export interface WorkerSeat {
@@ -15,8 +13,6 @@ export interface WorkerSeat {
   readonly at: KernelLayout
   readonly worker: number
   readonly bell: BellOf | undefined
-  readonly image: SystemImage
-  readonly lifecycle: Lifecycle
   readonly step: (() => void) | undefined
   readonly stops: Stops
 }

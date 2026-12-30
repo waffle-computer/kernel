@@ -6,7 +6,7 @@ import { bindOn } from "../../../kernel/core/host/bind.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { wordsOf, type BytesOf } from "../../../kernel/core/source.ts"
-import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
+import type { Binding, WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { inTypeScript, type MakeHelpers } from "../../../store/disk/helpers.ts"
 import { type CombinedCalls, fiveCalls, Kernel, newMemory } from "../core.ts"
@@ -209,21 +209,18 @@ function withLockPause(all: CoreModules, kernel: Around, stops: Stops, step: () 
 }
 const nothing = (): void => {}
 
-export function workerFor(setup: WorkerSeat, selected: Answering): WorkerCalls {
+export function workerFor(setup: WorkerSeat, selected: Answering): Binding {
   if (!selected.modules) return workerInTypeScript(setup)
-  const { memory, at, worker, bell, image, lifecycle, stops, step = nothing } = setup
+  const { memory, at, worker, bell, stops, step = nothing } = setup
   const modules = onTables(memory, selected)
   const owner = new WorkerInRust(memory, at, worker, bell)
-  const binding = bindOn(owner, (around) => {
+  return bindOn(owner, (around) => {
     if (!selected.isStepped) return new TimedCore(modules, around)
     const sim = withLockPause(modules, around, stops, step)
     const core = new CheckedCore(modules, around, step, sim)
     tallies.push(core.tally)
     return core
   })
-  const calls = binding.calls(image, lifecycle)
-  calls.core.readFrom(image)
-  return calls
 }
 
 /** The disk has its own area and mutex, even on the same thread. */

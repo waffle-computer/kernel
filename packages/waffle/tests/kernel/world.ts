@@ -10,6 +10,7 @@ import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
+import type { Binding } from "../../kernel/worker/task/binding.ts"
 import { Stops } from "./selected-world.ts"
 import {
   answering,
@@ -111,6 +112,19 @@ interface Parts {
   /** Makes one thing of a list. Answers 0 or a negative errno. */
   readonly maker: Maker
 }
+/** A host may take over this seat without relinking its core or opening a second disk queue. */
+interface BoundSeat {
+  readonly binding: Binding
+  readonly calls: CombinedCalls
+  readonly stops: Stops
+}
+const seats = new WeakMap<Kernel, BoundSeat>()
+function boundSeat(kernel: Kernel): BoundSeat {
+  const found = seats.get(kernel)
+  if (!found) throw new Error("this Worker has no fixture seat")
+  return found
+}
+
 /** One Worker of a system, and a program in it that calls. */
 export class World implements Parts {
   readonly seat: Seat<Task>
@@ -168,9 +182,14 @@ export class World implements Parts {
     this.store = this.words.subarray(this.at.base)
     this.maker = maker
   }
+  get binding(): Binding {
+    return boundSeat(this.kernel).binding
+  }
   /** The same Worker with something else in place of what it has. */
   with(more: Partial<Parts>): World {
-    const parts = { ...this, ...more }
+    const owner = more.kernel ?? more.calls?.kernel ?? this.kernel
+    const replacement = owner === this.kernel ? undefined : boundSeat(owner)
+    const parts = { ...this, ...replacement, ...more }
     const { calls, seat, guest } = parts
     const { kernel, files } = calls
     if ((more.kernel && more.kernel !== kernel) || (more.files && more.files !== files))
@@ -328,12 +347,12 @@ export function newWorkerWith(
   selected = choiceFor(memory),
 ): World {
   const stops = new Stops()
+  const binding = workerFor({ memory, at, worker, bell, step, stops }, selected)
   // Temporary while fixture callers still declare the comparison types. Remove when all use the selected Worker.
-  const calls = workerFor(
-    { memory, at, worker, bell, step, stops, image, lifecycle },
-    selected,
-  ) as CombinedCalls
+  const calls = binding.calls(image, lifecycle, step) as CombinedCalls
+  binding.core?.readFrom(image)
   const { kernel, files } = calls
+  seats.set(kernel, { binding, calls, stops })
   const guest = new Guest()
   guest.bind(own)
   const seat = newSeat(tasks[0]!)
