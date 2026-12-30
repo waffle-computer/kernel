@@ -47,6 +47,7 @@ import {
   MOST_PROCS,
   NONE,
   P,
+  PIPE_BYTES,
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
@@ -115,6 +116,7 @@ import {
   closesAtExec,
   fill,
   flock,
+  forgetMoved,
   handles,
   joinApp,
   fillAt,
@@ -434,9 +436,9 @@ function bringsDoor(h: Hand): void {
 /**
  * A thread opens a FIFO by a name that the page has to bring, and then waits for the other end. By then its call has the directory in
  * which the path begins, and the FIFO. Another thread has left the directory, and a program that writes waits for room. So nobody else
- * has either file. TypeScript lets go of the directory before that wait.
+ * has either file. TypeScript lets go of the directory before that wait. Answers which process writes.
  */
-function opensDoor(h: Hand): void {
+function opensDoor(h: Hand): number {
   const { kernel, files } = h.world
   const { slot, pid } = h.task
   makeFifo(h.world)
@@ -456,37 +458,52 @@ function opensDoor(h: Hand): void {
   }
   going(h, works, makeTask(kernel.nextThread(slot), pid, slot))
   going(h, () => fillsDoor(h), writer)
+  return writer.slot
 }
 /** The call keeps the last end of a pipe, and a file. */
-function usesTwo(h: Hand): void {
+function usesTwo(h: Hand): number {
   const { by, kernel } = h.world
   pipe(h)
   const files = [0, h.open("/etc/passwd")]
   for (const fd of files) comparisonKernel(kernel).useFile(h.task.slot, fd)
   for (const fd of files) by.close(h.task, fd)
+  return NONE
 }
-/** Answers the rows of the files that a call of the caller keeps, and nobody else. */
-function keepsTwo(h: Hand): readonly number[] {
+/**
+ * A call of the caller keeps two files, and nobody else has them. Notes their rows, and who waits for room in the first one. In
+ * TypeScript that is nobody.
+ */
+function keepsTwo(h: Hand): void {
   const { kernel } = h.world
-  if (kernel.core) opensDoor(h)
-  else usesTwo(h)
+  LAST.at = kernel.core ? opensDoor(h) : usesTwo(h)
   const kept = KEPT.map((word) => kernel.proc(h.task.slot, word) - 1)
   for (const file of kept)
     if (file === NONE || kernel.fileWord(file, F.Refs) !== 1)
       throw new Error(`the call alone should keep two files, and not ${kept.join()}`)
-  return kept
+  LAST.files = kept
 }
+/** Writes until there is no room. */
 function fillsDoor(h: Hand): void {
   const fd = openAs(h, FIFO, Rights.WRITE)
   if (fd !== 0) throw new Error(`the FIFO has no reader: ${fd}`)
   waits(() => {
-    while (fill(h, fd, PAGE) === 0);
-    return NONE
+    let held = 0
+    for (; held <= PIPE_BYTES; held += PAGE) {
+      forgetMoved(h)
+      const errno = fill(h, fd, PAGE)
+      if (errno !== 0 || moved(h) !== PAGE)
+        throw new Error(`behind ${held} bytes the FIFO took ${moved(h)}, with error ${errno}`)
+    }
+    throw new Error(`the FIFO has room for ${held} bytes, and nobody reads`)
   })
 }
-function letsGoOfBoth(h: Hand): void {
+function letsGoOfBoth(h: Hand, inSweep = false): void {
   const { kernel, programs } = h.world
+  const writer = LAST.at
+  const before = writer === NONE ? 0 : wakeWord(h, writer)
   programs.releaseFiles(h.task.slot)
+  if (!inSweep && writer !== NONE && wakeWord(h, writer) === before)
+    throw new Error("nobody has woken the writer that waits for room")
   if (KEPT.some((word) => kernel.proc(h.task.slot, word) !== 0))
     throw new Error("the call still keeps a file")
   if (LAST.files.some((file) => kernel.fileWord(file, F.Refs) !== 0))
@@ -1696,7 +1713,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {
-    prepare: (h) => void (LAST.files = keepsTwo(h)),
+    prepare: keepsTwo,
     call: letsGoOfBoth,
     wakes: true,
   },
