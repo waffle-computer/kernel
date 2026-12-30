@@ -130,6 +130,8 @@ test("a page without a list still asks for the core before its scripts arrive", 
   expect(module).toBeInstanceOf(WebAssembly.Module)
   expect(asked).toHaveLength(1)
 })
+/** A start that takes the wrong kernel would wait for its Workers for ever. */
+const GIVEN_UP_MS = 5_000
 /** A bridge whose memory would begin far behind its end. */
 const FAR = Uint8Array.of(0xff, 0xff, ...MODULE)
 const withBridge = (bridge: Uint8Array<ArrayBuffer>): Response =>
@@ -142,7 +144,8 @@ test.each([
   ["with a place outside its bridge", () => withBridge(FAR), Failure.OTHER_VERSION],
 ] as const)("a kernel that is %s ends the start with its address", async (_, reply, reason) => {
   const sources = { ...sourcesOf(), core: () => ADDRESS }
-  const start = System.boot({ sources, core: coreIn(sources) })
+  const signal = AbortSignal.timeout(GIVEN_UP_MS)
+  const start = System.boot({ sources, core: coreIn(sources), signal })
   expect(asked.map(({ address }) => address)).toEqual([ADDRESS])
   asked[0]!.answer.resolve(await reply())
   await expect(start).rejects.toMatchObject({ name: "RuntimeFileError", url: ADDRESS, reason })

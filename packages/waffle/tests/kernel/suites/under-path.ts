@@ -53,23 +53,24 @@ const LARGE = [
 ].join("; ")
 const SAVED: RuntimeOptions = { filesystem: { storage: "opfs", name: "under-path" } }
 
-/** What a server gives once in the place of a file. */
+/** What a server gives in the place of a file until it is repaired. */
 interface Wrong {
   readonly file: string
   readonly answer: () => Response | Promise<Response>
   /** What the page says of it, after the address. */
   readonly says: string
 }
-/** What the page has asked for, as seen from its folder, and everywhere else in the site. */
+/** What the page has got, as seen from its folder, and everywhere else in the site. */
 class Asked {
   readonly here: string[] = []
   readonly elsewhere: string[] = []
-  /** The next request for this file gets another answer. */
+  /** A page may ask again within one start, so this stays until that start has ended. */
   wrong: Wrong | undefined
   timesOf(file: string): number {
     return this.here.filter((name) => name === file).length
   }
   clear(): void {
+    this.wrong = undefined
     this.here.length = 0
     this.elsewhere.length = 0
   }
@@ -96,12 +97,8 @@ const siteUnder =
       asked.elsewhere.push(path)
       return new Response("", { status: NOT_FOUND })
     }
+    if (asked.wrong?.file === name) return asked.wrong.answer()
     asked.here.push(name)
-    if (asked.wrong?.file === name) {
-      const { answer } = asked.wrong
-      asked.wrong = undefined
-      return answer()
-    }
     const file = Bun.file(place)
     return typed(file, file.type)
   }
@@ -202,7 +199,7 @@ const CASES: readonly Case[] = [
       const heard = String(await ask(page, "heard"))
       if (first.out !== "" || !heard.includes(saysOf(page, LANE_MODULE, REFUSED)))
         return { out: first.out, err: `the app heard ${heard}` }
-      asked.clear()
+      asked.wrong = undefined
       return ask(page, "run", PRINTER, "-e", "here")
     },
   },
@@ -266,8 +263,8 @@ async function underPath(run: TestRun): Promise<void> {
     const start = () => ask(page, "start", { ...options, files: FILES })
     const startAndWork = async (): Promise<string | undefined> => {
       asked.clear()
-      asked.wrong = wrong
       if (wrong) {
+        asked.wrong = wrong
         const said = (await start()) ?? ""
         if (!said.includes(saysOf(page, wrong.file, wrong.says))) return `the start said ${said}`
         asked.clear()
@@ -277,11 +274,10 @@ async function underPath(run: TestRun): Promise<void> {
       const got = await work(page, run, asked)
       const missing = loads.filter((file) => !asked.here.includes(file))
       const times = [MODULE, LANE_MODULE].map((file) => asked.timesOf(file))
-      const wanted = [MODULE, LANE_MODULE].map((file) => Number(file === MODULE || loads.includes(file)))
-      return unlike(
-        [got.out, got.err, missing, times, asked.elsewhere],
-        [out, "", [], wanted, []],
+      const wanted = [MODULE, LANE_MODULE].map((file) =>
+        Number(file === MODULE || loads.includes(file)),
       )
+      return unlike([got.out, got.err, missing, times, asked.elsewhere], [out, "", [], wanted, []])
     }
     await run.test(name, startAndWork, { limitMs: LIMIT_MS, recover: () => page.reload() })
   }
