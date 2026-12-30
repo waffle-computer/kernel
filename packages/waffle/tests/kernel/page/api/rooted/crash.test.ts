@@ -183,7 +183,6 @@ async function leaveRefusedRecord(all: FileRuntime, root: RootedFilesystem): Pro
     const write = root.replaceFile("never", bytesOf("never"), visible("never"))
     expect(await errnoOf(write)).toBe(Errno.EACCES)
     expect(blocked).toBe(true)
-    expect(waiting(all)).toHaveLength(1)
   } finally {
     restoreRemoval()
     restoreMove()
@@ -206,7 +205,10 @@ test("a prepared replacement cleans up a refusal that happened while it waited",
   const beforeMove = holdSaves(all)
   const options = { ...durable("prepared"), exclusive: true }
   const prepared = errnoOf(root.replaceFile("taken", bytesOf(NEW), options))
-  await beforeMove(prepared, () => leaveRefusedRecord(all, root))
+  await beforeMove(prepared, async () => {
+    await leaveRefusedRecord(all, root)
+    expect(waiting(all)).toHaveLength(2)
+  })
   expect(await prepared).toBe(Errno.EEXIST)
   await root.sync()
   await checkRefusal(file)
@@ -217,6 +219,7 @@ test("a crash during deferred cleanup never turns a refusal into a commit", asyn
   const all = await start({ disk: Disk.CALM, file })
   const root = await all.filesystem.root("/")
   await leaveRefusedRecord(all, root)
+  expect(waiting(all)).toHaveLength(1)
   await root.sync()
   file.isKept = true
   saveBeforeSteps(all.files)
