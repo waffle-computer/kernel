@@ -158,6 +158,25 @@ test("memory/declarations parseModuleMemory preserves admission and compile erro
   )
 })
 
+test("parseModuleMemory finds the memory behind imports with typed references", () => {
+  const signature = encodeSection(1, encodeVec([[0x60, 0, 0]]))
+  // A nullable reference to type 0. Both descriptors have one more byte than with `funcref`.
+  const typed = [0x63, 0]
+  const imports = encodeSection(
+    2,
+    encodeVec([
+      encodeImport("env", "table", [1].concat(typed, [0, 1])),
+      encodeImport("env", "callback", [3].concat(typed, [0])),
+      encodeImport("env", "memory", [2, 3, 2, 5]),
+    ]),
+  )
+  const bytes = buildModule(signature, imports)
+  expect(WebAssembly.validate(bytes)).toBe(true)
+  expect(parseModuleMemory(bytes)).toEqual([
+    { kind: "shared", origin: "imported", initialPages: pages(2), maximumPages: pages(5) },
+  ])
+})
+
 test("link/metadata inspectProfile preserves ExecutableFormatError policy on limits", () => {
   expect(() => inspectProfile(buildCoreWithMemoryLimits([4, 1]), "core.wasm", false)).toThrow(
     ExecutableFormatError,
