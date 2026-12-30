@@ -1,4 +1,5 @@
 /** A selected Rust core must never leave an inotify queue or terminal owned by the other core. */
+import { tryCreateHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { PathRows } from "../core/path-rows.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
@@ -59,9 +60,8 @@ inRust("a missing instance cannot open a watch in the other core", async () => {
 })
 
 inRust("a page without a free process reports which watch failed", async () => {
-  const { core, watches } = pageStore()
-  const rust = core!.needed
-  while (rust.createHost() >= 0);
+  const { page, watches } = pageStore()
+  while (tryCreateHost(page, PAGE_OWNER) >= 0);
   try {
     await expect(watches.watch("/", listener)).rejects.toMatchObject({ errno: Vfs.EAGAIN })
   } finally {

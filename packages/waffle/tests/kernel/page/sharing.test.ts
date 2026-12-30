@@ -2,8 +2,6 @@
  * When a Worker that computes takes another program from the queue, and when it leaves that one to a Worker that is only starting.
  * Real tables, and Workers that the test speaks for.
  */
-import { StartingInRust } from "../../../kernel/core/starting-in-rust.ts"
-import { inTypeScript } from "../../../kernel/page/own/page-in-typescript.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { createHost, startFor } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
@@ -71,8 +69,7 @@ beforeEach(async () => {
   first = workerOf(system, HOME)
   jobs = new WorkerJobs(first)
   jobs.begin()
-  self = system.core ? system.core.newProcess() : createHost(inTypeScript(system.kernel), PAGE_OWNER)
-  expect(self).toBeGreaterThanOrEqual(0)
+  self = createHost(system.kernel, PAGE_OWNER)
   queue(1)
   take()
   jobs.setActive(1)
@@ -93,9 +90,7 @@ async function begins(count: number): Promise<void> {
 /** The page starts so many programs at once. */
 const queue = (count: number): number[] =>
   Array.from({ length: count }, () => {
-    const pid = system.core
-      ? new StartingInRust(system.core, self, START, false).begin()
-      : startFor(inTypeScript(system.kernel), self, START)
+    const pid = startFor(system.kernel, self, START)
     expect(pid).toBeGreaterThan(0)
     return pid
   })

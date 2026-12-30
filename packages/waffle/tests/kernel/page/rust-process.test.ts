@@ -1,8 +1,7 @@
 /** The page keeps its process in Rust even when a particular operation cannot be answered. */
 import { countsOf } from "../audit/counts.ts"
 import { LockKeeper, holderOf } from "../lock-keeper.ts"
-import { StartingInRust } from "../../../kernel/core/starting-in-rust.ts"
-import { endProcess } from "../processes.ts"
+import { endProcess, startFor } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
@@ -116,13 +115,11 @@ function withPage(name: string, act: (page: OwnPage) => Promise<void> | void): v
   })
 }
 
-withPage("a request with no program is refused before taking the lock", ({ core }) => {
+withPage("a request with no program is refused before taking the lock", ({ core, kernel }) => {
   const reserve = spyOn(core!.needed, "reserve")
   try {
     const request = new Uint8Array(Start.WORDS * Int32Array.BYTES_PER_ELEMENT)
-    const start = new StartingInRust(core!, 0, request, false)
-    expect(start.begin()).toBe(-Errno.INVAL)
-    expect(start.isHalfDone).toBe(false)
+    expect(startFor(kernel, 0, request)).toBe(-Errno.INVAL)
     expect(reserve).not.toHaveBeenCalled()
   } finally {
     reserve.mockRestore()

@@ -1,5 +1,6 @@
 /** The page's own process is over in the middle of its start, while somebody else keeps the lock. */
-import { inTypeScript } from "../../../../../kernel/page/own/page-in-typescript.ts"
+import type { Kernel } from "../../../core.ts"
+import { comparisonKernel } from "../../../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
@@ -18,7 +19,7 @@ const OVER = "the page's process is over"
 async function openWithLock() {
   const { core, kernel, files, image } = machineOf()
   const holder = new LockKeeper(kernel, HOLDER)
-  const host: Pick<ReturnType<typeof inTypeScript>, "createHost"> = core?.needed ?? inTypeScript(kernel)
+  const host: Pick<Kernel, "createHost"> = core?.needed ?? comparisonKernel(kernel)
   const create = host.createHost.bind(host)
   const creating = spyOn(host, "createHost").mockImplementation((...given) => {
     // As soon as the page has given it back.
