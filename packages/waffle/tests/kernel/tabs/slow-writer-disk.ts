@@ -1,24 +1,17 @@
 /** A disk Worker over a file in memory, whose store another program changes while the last save is being flushed. */
-import { newTables, type Tables as CoreTables } from "../../../kernel/core/tables.ts"
 import { isLetGo } from "../../../store/disk/disk-hold.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { Programs } from "../../store/programs.ts"
-import { AREAS } from "../core/builds.ts"
+import type { Programs } from "../../store/programs.ts"
 import { coreFile } from "../core/files.ts"
-import { chooseCore, memories } from "../core/version.ts"
-import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { chooseCore } from "../core/version.ts"
 import { DiskHold, Head } from "../../../kernel/tables/store.ts"
 import { isDirty } from "../../../kernel/tables/disk.ts"
-import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
-import { OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
-import { newWorker, OTHER } from "../world.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
+import { OTHER } from "../world.ts"
+import { DISK, openNew, programsOf, type Tables, writeFile } from "./two-threads.ts"
 
-/** The lock knows each Worker by a number that is one more than its own. */
-const DISK = DISK_OWNER + 1
-/** So few that new tables take little time. */
-const SIZES = { rows: 64, pages: 64, processes: 32, pipes: 16, blocks: 32 }
 /** What a program does during the last flush. One that never stops writes during every save. */
 export const Late = {
   NOTHING: "does nothing",
@@ -27,32 +20,8 @@ export const Late = {
   NEVER_STOPS: "never stops writing",
 } as const
 export type Late = (typeof Late)[keyof typeof Late]
-/** The same tables for both threads. */
-export interface Tables extends CoreTables {
-  readonly at: KernelLayout
-}
 export interface LastSave extends Tables {
   readonly late: Late
-}
-export function newVolume(): Tables {
-  const at = kernelLayout(SIZES)
-  return { ...newTables(at, AREAS), at }
-}
-/** The programs of a Worker in the thread that asks. It has chosen its core. */
-export function programsOf(volume: Tables, worker: number): Programs {
-  const { tables, at } = volume
-  const memory = tables.buffer as unknown as SharedArrayBuffer
-  memories.set(memory, volume)
-  return new Programs(newWorker(memory, at, worker, []), undefined, worker)
-}
-
-function openNew(store: Programs, path: string): number {
-  const handle = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-  if (store.write(handle, new Uint8Array([7]), 0) !== 1) throw new Error(`${path} was not written`)
-  return handle
-}
-export function writeFile(store: Programs, path: string): void {
-  store.close(openNew(store, path))
 }
 
 class LateFile extends MemoryFile implements OpenFile {

@@ -21,7 +21,6 @@ import { type DiskFile, HandleLost } from "./disk-file.ts"
 import {
   type Heard,
   hearLetGo,
-  isClosed,
   isHeard,
   isHidden,
   isLetGo,
@@ -94,7 +93,7 @@ export interface DiskJob {
   giveLockBack(): Promise<void>
   /**
    * Hears as soon as something stands in the way of saving what programs change: the error of a disk that does not take it, or 0
-   * for the first change after the file was given up. `undefined` says that nothing does any more. It hears the same error once more
+   * for the first change after the file was given up that would be lost with this memory. `undefined` says that nothing does any more. It hears the same error once more
    * when the store has failed for good.
    */
   onUnsaved?(refusal: number | undefined): void
@@ -141,6 +140,8 @@ class DiskLoop {
   /** What `onUnsaved` heard last, and whether the store had failed by then. */
   private refusal: number | undefined
   private hadFailed = false
+  /** Since the file was given up, programs have changed something that would be lost with this memory. So it stays until the file is back. */
+  private isLate = false
   constructor(private readonly job: DiskJob) {
     const { w, disk } = job
     this.calm = new Calm(w, disk)
@@ -152,8 +153,7 @@ class DiskLoop {
   }
   private tellUnsaved(): void {
     const { w, disk, onUnsaved } = this.job
-    const isLate = isClosed(w) && isDirty(w)
-    const refusal = disk.isRefused || isLate ? disk.refusal : undefined
+    const refusal = disk.isRefused || this.isLate ? disk.refusal : undefined
     const hasFailed = Atomics.load(w, Head.FAILED) !== Flag.DOWN
     if (refusal === this.refusal && hasFailed === this.hadFailed) return
     this.refusal = refusal
@@ -499,11 +499,19 @@ class DiskLoop {
       return
     disk.answer(want)
   }
-  /** The first change from here on wakes this Worker, because somebody has to hear of it. No later one does. */
+  /**
+   * The first change that would be lost with this memory wakes this Worker, because somebody has to hear of it. No later one does.
+   * Whoever hears of it asks the same question as here, and only once. In the middle of a change the answer can still be no, so nobody
+   * may be changing anything meanwhile.
+   */
   private listenForChange(): void {
-    const { w } = this.job
-    Atomics.store(w, Head.DISK_IDLE, DiskState.IDLE)
-    if (isDirty(w)) Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
+    if (this.isLate) return
+    const { w, disk } = this.job
+    this.isLate = disk.locked(() => {
+      const isLate = hasUnsaved(this.job)
+      Atomics.store(w, Head.DISK_IDLE, isLate ? DiskState.AWAKE : DiskState.IDLE)
+      return isLate
+    })
   }
   /**
    * False if the file is given up once more before it is open. Then this Worker leaves the line, or gives the lock back. The browser
@@ -595,6 +603,7 @@ class DiskLoop {
     this.askRoom()
     // Here, because the file may have ended while it was taken back, and then the next turn opens it.
     setFileState(w, FileState.OPEN)
+    this.isLate = false
   }
 }
 

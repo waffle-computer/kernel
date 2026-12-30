@@ -30,7 +30,7 @@ import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-l
 import { readRoot } from "../../../store/disk/root.ts"
 import { SiteSign } from "../../../store/disk/site-sign.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
-import { isAllKept } from "../../../store/disk/unsaved.ts"
+import { hasUnsaved, isAllKept, type StoreWords } from "../../../store/disk/unsaved.ts"
 import { readVolume, readWithRetries, showVolume } from "../../../store/disk/volume.ts"
 import { EndingFile } from "../ending-file.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -1339,6 +1339,37 @@ test("the first change after the file was given up is told, and no other one", a
     expect(valueOf(afterCrash(file.memory), "/second")).toBe(3)
   }
   const onUnsaved = (refusal: number | undefined): void => void told.push(refusal)
+  expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
+})
+
+test("a file without a name changes after the file was given up, and the first change of another one is still told", async () => {
+  const file = new EndingFile(new MemoryFile())
+  /** Whether something would be lost, each time when the page is told and looks. */
+  const lost: boolean[] = []
+  let words: StoreWords | undefined
+  const program: Program = function* (system) {
+    const { store, w } = system
+    words = store
+    const nameless = store.open("/gone", NEW, 0o644)
+    expectRemoved(store, "/gone")
+    yield* sync(system)
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    yield
+    expect(store.write(nameless, new Uint8Array(PAGE), 0)).toBe(PAGE)
+    yield
+    // It goes with its programs, whatever the disk has.
+    expect(lost).not.toContain(true)
+    put(store, "/named", 2)
+    yield
+    expect(lost).toContain(true)
+    takeBack(w)
+    yield* sync(system)
+    expect(valueOf(afterCrash(file.memory), "/named")).toBe(2)
+  }
+  const onUnsaved = (refusal: number | undefined): void => {
+    if (refusal !== undefined) lost.push(hasUnsaved(words!))
+  }
   expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
 })
 
