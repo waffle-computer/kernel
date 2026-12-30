@@ -35,7 +35,10 @@ class Story {
     if (kind === N.LEAVE) this.leave()
     if (kind === N.TORN) this.tear(note)
     if (kind === N.RECOVERED) this.recover(note)
-    if (kind === N.TOLD_ALL) this.lock.sleepers.forget(a)
+    if (kind === N.TOLD_ALL) {
+      this.lock.sleepers.forget(a)
+      if ((this.woken & (1 << a)) !== 0) this.rules.sometimes(Moment.WOKEN_AND_GONE)
+    }
     if (kind === Seen.WAKES && (a as For) === For.LOCK) this.woken |= b
     if (kind === Seen.LOCK) this.woken &= ~(1 << actor)
   }
@@ -93,7 +96,6 @@ class Story {
       `actor ${gone} at step ${step}`,
     )
     this.inside = NOBODY
-    if ((this.woken & (1 << gone)) !== 0) rules.sometimes(Moment.WOKEN_AND_GONE)
     if (wasHalf !== 0) rules.sometimes(Moment.UNDONE)
   }
 

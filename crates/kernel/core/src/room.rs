@@ -12,6 +12,8 @@ use ground::lock::{Ending, Outside};
 
 /// Check the queue under the lock that found the shortage. Checking after rollback
 /// could miss a file freed on unlock and return a stale refusal.
+///
+/// `work` runs again after a cleanup and reads its input anew. If it writes over that input, it has to call [`before_reuse`] before.
 #[inline(always)]
 pub fn with_room<const HOT: bool, T, E: Ending + Into<Stopped>>(
     outside: &mut Outside,
@@ -49,8 +51,8 @@ fn lacks_space(error: Stopped, worker: Owner) -> bool {
     }
 }
 
-/// A final symlink or the second path can overwrite the first. Finish pending
-/// cleanup before that happens, while a retry still has the original bytes.
+/// The next try needs what the call was given. Where a try writes over that, this comes first: no file waits then, so nothing
+/// later in the same change begins anew.
 #[inline(always)]
 pub fn before_reuse(edit: Edit) -> Result<(), Refusal> {
     if next_to_free(*edit).is_some() {

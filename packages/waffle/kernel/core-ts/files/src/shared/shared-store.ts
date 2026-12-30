@@ -7,12 +7,12 @@ import type { ComputedFiles } from "./computed.ts"
 import { BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES } from "../../../../tables/store.ts"
 import { isDirty, isInDoubt, isSaved, type Room } from "../../../../tables/disk.ts"
 import { leftInMemory, roomOf } from "./disk-state.ts"
-import { SharedLock } from "./lock.ts"
+import { SharedLock } from "../../../../tables/shared-lock.ts"
 import type { UnderLock } from "../../../../tables/lock.ts"
 import { Last, type Lookup, makeLookup, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
 import { hasOwnRoom, type MemoryCount, mostInMemory, mountRow } from "../../../../tables/mounts.ts"
 import { sleep } from "../../../../tables/sleep.ts"
-import { settle, undoAll } from "./undo.ts"
+import { settle, undoAll } from "../../../../tables/undo.ts"
 
 /** What programs and others hear of `AUX`. The number of a slot means nothing outside. */
 function auxOf(type: number, aux: number): number {
