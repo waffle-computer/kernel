@@ -3,6 +3,8 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
+import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
+import { requiredVolumes } from "./volume-calls.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { setProcessWord } from "../processes.ts"
@@ -11,6 +13,7 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import {
   EINTR,
   FdFlag,
+  FT_DIR,
   Open,
   Resource,
   SignalMode,
@@ -56,7 +59,6 @@ import {
   Head,
 } from "../../../kernel/tables/store.ts"
 import { MaskChange, Ready, Disposition } from "../../../kernel/tables/process.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
@@ -120,6 +122,7 @@ import {
   lock,
   mkdir,
   mkfifo,
+  moved,
   openAs,
   pipe,
   poll,
@@ -246,12 +249,15 @@ function takeBlocks(h: Hand): () => void {
   return () => kernel.releaseBlocks(first, bytes)
 }
 
-const LOCKED = "/open/a"
 /** The caller and another process each have the same file open, as the first descriptor. */
 function opened(h: Hand): Task {
   const other = child(h)
-  openAs(h, LOCKED, Rights.BOTH)
-  going(h, () => openAs(h, LOCKED, Rights.BOTH), other)
+  const open = (): void => {
+    const fd = openAs(h, LOCKED, Rights.BOTH)
+    if (fd !== 0) throw new Error(`expected the first descriptor for the lock, got ${fd}`)
+  }
+  open()
+  going(h, open, other)
   return other
 }
 /** The caller writes into a FIFO and another process reads from it, each with its first descriptor. */
@@ -269,8 +275,11 @@ function waitsForAll(h: Hand, other: Task): void {
 }
 /** As when the page closes a file of its own that no process has open. */
 function dropRanges({ task, world: { kernel } }: Hand, inode: number): void {
-  if (kernel.core) kernel.core.unlockRanges(task.slot, inode)
-  else kernel.update(() => addedTo(kernel).locks.descriptorClosed(task.slot, NONE, inode))
+  requireRanges(kernel, task.slot, inode, 2)
+  if (kernel.core) {
+    if (!kernel.core.unlockRanges(task.slot, inode)) throw new Error("no unlock reply")
+  } else kernel.update(() => addedTo(kernel).locks.descriptorClosed(task.slot, NONE, inode))
+  requireRanges(kernel, task.slot, inode, 0)
 }
 /** A signal waits for the caller, and the call that it makes next ends with that. */
 function interrupted(h: Hand): void {
@@ -391,8 +400,6 @@ function worksWhereNamesCome(h: Hand): void {
   chdir(h, NAMES_COME)
   thread(h, true)
 }
-const volumes = ({ world: { files, kernel } }: Hand): Volumes =>
-  new Volumes(files, kernel.core as RustCore | undefined)
 /** A file of `/proc` that is the same at every try. */
 function aText(h: Hand): void {
   h.addProc()
@@ -832,11 +839,15 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "the page drops the ranges of a file": {
     prepare: (h) => {
+      replaceLocked(h)
       const other = opened(h)
-      for (const start of [0, 20]) lock(h, 0, Command.SET, LockMode.READ, [start, 10])
+      for (const start of [0, 20]) {
+        const reply = lock(h, 0, Command.SET, LockMode.READ, [start, 10])
+        if (reply !== 0) throw new Error(`could not lock byte ${start}: ${reply}`)
+      }
       waitsForAll(h, other)
     },
-    call: (h) => dropRanges(h, h.look(LOCKED).ino),
+    call: (h) => dropRanges(h, h.world.rowOf(h.look(LOCKED))),
     wakes: true,
   },
   "dup over the last descriptor of a file with locks": {
@@ -1072,20 +1083,29 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => h.addProc(),
     call: (h) => h.open("/proc/self/stat"),
   },
-  "mount a volume": { call: (h) => volumes(h).mount("/open/d") },
+  "mount a volume": { call: (h) => requiredVolumes(h.world).mount("/open/d") },
   "mount /proc": {
     prepare: (h) => h.world.root.mkdir("/proc"),
-    call: (h) => volumes(h).mount("/proc", { computed: true }),
+    call: (h) => requiredVolumes(h.world).mount("/proc", { computed: true }),
   },
   // Its files go in changes of their own.
   "unmount a volume with files": {
     prepare: (h) => {
-      volumes(h).mount("/open/d")
-      for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) mkdir(h, path)
-      fill(h, h.open("/open/d/one/file", { flags: Open.CREAT, write: true }), 9000)
-      h.world.five.close(0)
+      requiredVolumes(h.world).mount("/open/d")
+      for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) {
+        if (mkdir(h, path) !== 0) throw new Error(`could not create ${path}`)
+        if (h.look(path).type !== FT_DIR) throw new Error(`missing directory ${path}`)
+      }
+      const path = "/open/d/one/file"
+      const length = 9000
+      const fd = h.open(path, { flags: Open.CREAT, write: true })
+      if (fd < 0) throw new Error(`could not open the mounted file: ${fd}`)
+      if (fill(h, fd, length) !== 0 || moved(h) !== length)
+        throw new Error("could not write the mounted file")
+      if (h.world.five.close(fd) !== 0) throw new Error("could not close the mounted file")
+      if (h.look(path).size !== length) throw new Error("the mounted file has the wrong size")
     },
-    call: (h) => volumes(h).unmount("/open/d"),
+    call: (h) => requiredVolumes(h.world).unmount("/open/d"),
     several: true,
   },
   // It also notes how long the machine has had nothing to do, and that depends on when it is tried.
