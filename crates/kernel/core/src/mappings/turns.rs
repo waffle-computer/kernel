@@ -385,6 +385,7 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
 
 /// Whether another thread can have written into this copy. A member of a
 /// group has company also when each of them has one thread.
+#[inline(always)]
 fn has_company(_: Quiet, me: Caller) -> bool {
     !me.is_alone() || group_of(me.process).is_some()
 }
