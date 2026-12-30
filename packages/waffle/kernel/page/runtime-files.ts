@@ -115,7 +115,8 @@ export async function loading<T>(
     return file
   }
   try {
-    return await unlessAborted(clock.wait(work(load, over.signal)), signal)
+    // Nobody can stop a hash or a compile. So the clock waits for the signal too, or it would go on for as long as those.
+    return await clock.wait(unlessAborted(work(load, over.signal), signal))
   } catch (cause) {
     if (!(cause instanceof TookTooLong)) throw cause
     const [first = ""] = missing

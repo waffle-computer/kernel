@@ -42,7 +42,7 @@ import { sourceOf } from "../core/source.ts"
 import { chooseForFile } from "../scene.ts"
 import { chosenCore, workerOf } from "./systems.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
-import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { NotedClocks, PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
 await chooseForFile(afterAll)
 
@@ -278,6 +278,33 @@ test.skipIf(!isInRust())(
       expect(errors).toEqual(Array<string>(program).fill("Error: the server has it not"))
       expect(page.room).toBe(room)
     }
+  },
+)
+test.skipIf(!isInRust())(
+  "a page that ends before that file is compiled doesn't wait for it, and leaves no clock behind",
+  async () => {
+    const bytesOf = buildOf(Core.RUST, coreFile)
+    const [asked, held] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+    const { system, errors } = await boot({
+      core: sourceOf(async (file) => {
+        if (file !== LANES_FILE) return bytesOf(file)
+        asked.resolve()
+        await held.promise
+        return bytesOf(file)
+      }),
+    })
+    const clocks = new NotedClocks()
+    const opening = system.openLanes().catch(String)
+    await asked.promise
+    await system.stop()
+    await settle()
+    const { made, left } = clocks
+    clocks.end()
+    held.resolve()
+    expect(made).toBeGreaterThan(0)
+    expect(left).toBe(0)
+    expect(await opening).toContain("given up")
+    expect(errors).toEqual([])
   },
 )
 /** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it has to. */
@@ -691,17 +718,14 @@ test("a page hears once that it needs a reload, although a Worker of the system 
 })
 test("a Worker that is ended before it says anything leaves no clock behind", async () => {
   await connecting()
-  const [clocks, stops] = [spyOn(globalThis, "setInterval"), spyOn(globalThis, "clearInterval")]
+  const clocks = new NotedClocks()
   want(0)
   lastOf(LANE_WORKER).say({ spent: 0 })
   await settle()
-  const made = clocks.mock.results.map(({ value }) => value as unknown)
-  const stopped = new Set(stops.mock.calls.map(([clock]) => clock as unknown))
-  clocks.mockRestore()
-  stops.mockRestore()
-  expect(made.length).toBeGreaterThan(0)
-  // `toEqual` takes any two clocks for the same.
-  expect(made.filter((clock) => !stopped.has(clock)).length).toBe(0)
+  const { made, left } = clocks
+  clocks.end()
+  expect(made).toBeGreaterThan(0)
+  expect(left).toBe(0)
 })
 test("a program starts although the page had lost its lock for a moment", async () => {
   const { programs, locks, give, reloads } = await connecting()
