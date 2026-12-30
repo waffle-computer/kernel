@@ -263,7 +263,10 @@ class Scene {
       const got = this.look()
       const end = isLike(got, old) ? "old" : "done"
       seen[end]++
-      f.isTrue(`${what}: the file is as it was or as it was to be`, end === "old" || isLike(got, done))
+      f.isTrue(
+        `${what}: the file is as it was or as it was to be`,
+        end === "old" || isLike(got, done),
+      )
       f.equal(`${what}: free pages`, this.free, free[end])
       f.isWhole(h)
     }
