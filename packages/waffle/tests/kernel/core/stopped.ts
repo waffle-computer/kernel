@@ -787,6 +787,16 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => lock(h, 0, Command.SET, LockMode.NONE, [30, 40]),
     wakes: true,
   },
+  "downgrade the open file description lock from byte one to the end": {
+    prepare: (h) => {
+      const other = opened(h)
+      if (lock(h, 0, Command.SET_FILE, LockMode.WRITE, [1, 0]) !== 0)
+        throw new Error("missing exclusive file description lock")
+      going(h, () => waits(() => lock(h, 0, Command.SET_WAIT_FILE, LockMode.READ, [1, 0])), other)
+    },
+    call: (h) => lock(h, 0, Command.SET_FILE, LockMode.READ, [1, 0]),
+    wakes: true,
+  },
   "lock bytes beside and over others": {
     prepare: (h) => {
       const other = opened(h)

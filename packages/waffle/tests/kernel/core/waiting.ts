@@ -1715,6 +1715,52 @@ const cases: Readonly<Record<string, Case>> = {
   "a thread is woken where its handler waits, and nowhere else": (f) => waitsInHandler(f, false),
   "a handler sleeps until its own wake, also when the thread was woken before": (f) =>
     waitsInHandler(f, true),
+  "a changed word in a handler needs no second sleep"(f) {
+    const h = new Hand(false)
+    const { first } = twoThreads(h)
+    let inner: number | undefined
+    const handled = handles(h, first, RAN, () => void (inner = first.waitAt(INNER, 1)))
+    const sleeps = onFirstWait(first, () => send(h))
+    f.equal("the outer wait", first.waitAt(OUTER), WaitResult.Woken)
+    f.equal("the inner wait", inner, WaitResult.Changed)
+    f.equal("handlers", handled(), 1)
+    f.equal("sleeps", sleeps(), 1)
+    f.equal("waiters left", waitersOf(h), 0)
+    f.isWhole(h)
+    isInRust(f, h, WAIT)
+  },
+  "a wake while the thread leaves its wait for a handler survives a signal taken elsewhere"(f) {
+    const h = new Hand(false)
+    const { first, second } = twoThreads(h)
+    const { kernel, signals } = h.world
+    const host = kernel.core ?? kernel
+    const leave = host.endWaitAt
+    handles(h, first, RAN)
+    first.place.seat.dispatch = () => {
+      f.equal("the signal", signals.claimSignal(h.task.slot), Signal.INT)
+      return 0
+    }
+    let transfer = 0
+    const sleeps = onFirstWait(first, () => {
+      send(h)
+      host.endWaitAt = (slot) => {
+        host.endWaitAt = leave
+        f.equal("thread leaving its wait", slot, h.task.slot)
+        transfer = second.wakeAt(OUTER, ALL) ?? 0
+        return leave.call(host, slot)
+      }
+    })
+    try {
+      f.equal("the outer wait", first.waitAt(OUTER), WaitResult.Woken)
+    } finally {
+      host.endWaitAt = leave
+    }
+    f.equal("woken during the transfer", transfer, 1)
+    f.equal("sleeps", sleeps(), 1)
+    f.equal("waiters left", waitersOf(h), 0)
+    f.isWhole(h)
+    isInRust(f, h, WAIT)
+  },
   "a wait ends for a signal that the C library has put off"(f) {
     const h = new Hand(false)
     const { first } = twoThreads(h)
