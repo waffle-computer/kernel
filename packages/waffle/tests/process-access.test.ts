@@ -95,9 +95,7 @@ test("the prefix check accepts an adapter's own poll and detects a truncated imp
   const offset = Buffer.from(bytes).indexOf("poll")
   expect(offset).toBeGreaterThan(0)
   const head = bytes.subarray(0, offset)
-  expect(checkImports(head)).toEqual(
-    new WebAssembly.CompileError("Truncated declaration section"),
-  )
+  expect(checkImports(head)).toEqual(new WebAssembly.CompileError("Truncated declaration section"))
   const need = checkImports(head, bytes.length) as number
   expect(need).toBeGreaterThan(offset)
   expect(need).toBeLessThan(bytes.length)
