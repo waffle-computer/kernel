@@ -4,8 +4,8 @@
  * The same is asked of a Worker that goes on after a call which was cut off, and there nobody else has to do anything. Its next
  * call finds nothing that the one before has noted in it.
  */
-import { NOBODY_GOES_ON } from "../../../packages/waffle/tests/kernel/audit/processes.ts"
 import { orphansOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
+import { NOBODY_GOES_ON } from "../../../packages/waffle/tests/kernel/audit/processes.ts"
 import { Open, Signal, SignalMode } from "../../../packages/waffle/kernel/abi/wire.ts"
 import { DiskState, Head } from "../../../packages/waffle/kernel/tables/store.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/abi/file-calls.ts"
@@ -14,32 +14,9 @@ import { loseDisk } from "../../../packages/waffle/store/disk/answers.ts"
 import { Network } from "../../../packages/waffle/kernel/tables/rows.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
-import {
-  copyInto,
-  copyOf,
-  differences,
-  restore,
-  type Tables,
-  tablesOf,
-} from "../../../packages/waffle/tests/kernel/compared-tables.ts"
-import {
-  closeAlone,
-  closeOrphans,
-  openAlone,
-  putDown,
-} from "../../../packages/waffle/tests/kernel/in-typescript.ts"
-import {
-  allWritten,
-  answering,
-  AT_CWD,
-  broken,
-  clock,
-  LONG,
-  newWorker,
-  OTHER,
-  WORKER,
-  type World,
-} from "./world.ts"
+import { copyInto, copyOf, differences, restore, type Tables, tablesOf } from "../../../packages/waffle/tests/kernel/compared-tables.ts"
+import { closeAlone, closeOrphans, openAlone, putDown } from "../../../packages/waffle/tests/kernel/in-typescript.ts"
+import { allWritten, answering, AT_CWD, broken, clock, LONG, newWorker, OTHER, WORKER, type World } from "./world.ts"
 
 class Stopped extends Error {}
 /** What becomes of the Worker whose call is cut off. */
