@@ -13,7 +13,7 @@ import {
   parkPlacement,
   type SystemCall,
 } from "../../../kernel/abi/placement.ts"
-import { EFAULT, FdFlag, Whence } from "../../../kernel/abi/wire.ts"
+import { EFAULT, ENOSYS, FdFlag, Whence } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Access, Errno } from "../../../kernel/tables/layout.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
@@ -243,11 +243,70 @@ function listOf(
   const words = new Uint32Array(memory.buffer, list, pieces.length * 2)
   return { list, words, count: args.output("count", 4) }
 }
-/** What the call answers goes with what came of it: all is well with a count, or nothing has moved. */
-function expectSaid(what: string, answer: number | undefined, count: number, came: number): void {
-  if (came > 0) return expect([what, answer, count]).toEqual([what, 0, came])
-  expect([what, answer === undefined]).toEqual([what, false])
-  if (answer === 0) expect([what, count]).toEqual([what, 0])
+/** What the place for the count has until a call says how much it has moved. */
+const NO_COUNT = 0x7e57
+interface Said {
+  readonly answer: number | undefined
+  readonly count: number
+  /** Whether the call was not made in Rust. */
+  readonly isLeft: boolean
+}
+/** Makes a call whose place for the count is `out`. The next one forgets what this one has said. */
+function saidBy(
+  s: Changing,
+  out: number,
+  name: string,
+  ...args: readonly (number | bigint)[]
+): Said {
+  new DataView(s.memory.buffer).setInt32(out, NO_COUNT, true)
+  const answer = s.call(name, ...args, out)
+  return { answer, count: s.args.word(out), isLeft: s.isLeftToOthers }
+}
+const moved = (count: number): Said => ({ answer: 0, count, isLeft: false })
+const refused = (answer: number): Said => ({ answer, count: NO_COUNT, isLeft: false })
+/**
+ * A write whose list names nothing any more has moved nothing. A step over the stage takes that for a call that isn't for Rust, and
+ * then nobody makes it. Once it says what it is, both are the same.
+ */
+const NOTHING_LEFT: Said = { answer: ENOSYS, count: NO_COUNT, isLeft: true }
+
+const From = { PIPE: "a pipe", FILE: "a file", PLACE: "a place in a file" } as const
+type From = (typeof From)[keyof typeof From]
+/** A read into two pieces, whose list changes once it was read. The bytes go where the new list says. */
+function readsChanged(from: From, bytes: number, act: Change): void {
+  const s = new Changing()
+  const pipe = s.pipe()
+  s.leavesSecrets(pipe)
+  const all = payload(FILE_BYTES)
+  s.world.root.put(ON_FILE, all, 0o666)
+  if (from === From.PIPE) expect(s.world.by.write(s.task, pipe[1], all)).toBe(all.length)
+  const fd = from === From.PIPE ? pipe[0] : s.file()
+  const pieces = [0, bytes].map((i) => [s.args.output(`${i}`, bytes), bytes] as const)
+  const { list, words, count } = listOf(s, pieces)
+  s.own.fill(UNTOUCHED, count + 4)
+  s.afterReading(list, 2 * PIECE_BYTES, () => act(words))
+  const [name, place] = from === From.PLACE ? [PREAD, [BigInt(PLACE)]] : [READ, []]
+  const said = saidBy(s, count, name, fd, list, 2, ...place)
+  expect(s.onRead).toBeUndefined()
+  const want = s.own.slice()
+  want.fill(UNTOUCHED, count + 4)
+  for (const [at, length] of pieces) want.fill(0, at, at + length)
+  const there = all.subarray(from === From.PLACE ? PLACE : 0)
+  let came = 0
+  for (const [at, length] of piecesOf(words, 2 * bytes)) {
+    want.set(there.subarray(came, came + length), at)
+    came += length
+  }
+  expect({ from, ...said }).toEqual({ from, ...(came > 0 ? moved(came) : refused(EFAULT)) })
+  expectBytes(from, s.own, want)
+  if (from === From.PIPE) expectRest(s, pipe[0], all, came)
+  s.expectNextIsNew(from, pipe)
+}
+/** What had no place may be gone. The rest is still in its order. */
+function expectRest(s: Changing, reads: number, all: Uint8Array, came: number): void {
+  const rest = s.drain(reads)
+  expectBytes("the rest of the pipe", rest, all.subarray(all.length - rest.length))
+  expect(rest.length).toBeLessThanOrEqual(all.length - came)
 }
 
 for (const bytes of LENGTHS)
@@ -266,11 +325,10 @@ for (const bytes of LENGTHS)
         act(words)
         want = named(s.own, words, 2 * bytes)
       })
-      const answer = s.call(WRITE, pipe[1], list, 2, count)
+      const said = saidBy(s, count, WRITE, pipe[1], list, 2)
       expect(s.onRead).toBeUndefined()
-      const came = s.drain(pipe[0])
-      expectBytes(change, came, want)
-      expectSaid(change, answer, s.args.word(count), came.length)
+      expect(said).toEqual(want.length > 0 ? moved(want.length) : NOTHING_LEFT)
+      expectBytes(change, s.drain(pipe[0]), want)
       s.expectNextIsNew(change, pipe)
     })
     inRust(`a write of ${bytes} bytes twice to a file, and ${change}`, () => {
@@ -289,53 +347,22 @@ for (const bytes of LENGTHS)
           want = Uint8Array.from(named(s.own, words, 2 * bytes))
         })
         const [place, from] = name === PWRITE ? [[BigInt(PLACE)], PLACE] : [[], 0]
-        const answer = s.call(name, fd, list, 2, ...place, count)
+        const said = saidBy(s, count, name, fd, list, 2, ...place)
         expect(s.onRead).toBeUndefined()
+        const nothing = bytes > STAGE_BYTES ? refused(EFAULT) : NOTHING_LEFT
+        expect({ name, ...said }).toEqual({
+          name,
+          ...(want.length > 0 ? moved(want.length) : nothing),
+        })
         const contents = new Uint8Array(FILE_BYTES).fill(UNTOUCHED)
         contents.set(want, from)
         expectBytes(name, s.world.root.read(ON_FILE), contents)
-        expectSaid(name, answer, s.args.word(count), want.length)
         expect([name, s.position(fd)]).toEqual([name, name === WRITE ? want.length : 0])
         s.expectNextIsNew(name, pipe)
       }
     })
     inRust(`a read of ${bytes} bytes twice, and ${change}`, () => {
-      for (const from of ["a pipe", "a file", "a place in a file"]) {
-        const s = new Changing()
-        const pipe = s.pipe()
-        s.leavesSecrets(pipe)
-        const all = payload(FILE_BYTES)
-        s.world.root.put(ON_FILE, all, 0o666)
-        const fd = from === "a pipe" ? pipe[0] : s.file()
-        const there = all.subarray(from === "a place in a file" ? PLACE : 0)
-        if (from === "a pipe") expect(s.world.by.write(s.task, pipe[1], all)).toBe(all.length)
-        const pieces = [0, bytes].map((i) => [s.args.output(`${i}`, bytes), bytes] as const)
-        const { list, words, count } = listOf(s, pieces)
-        s.own.fill(UNTOUCHED, count + 4)
-        s.afterReading(list, 2 * PIECE_BYTES, () => act(words))
-        const answer =
-          from === "a place in a file"
-            ? s.call(PREAD, fd, list, 2, BigInt(PLACE), count)
-            : s.call(READ, fd, list, 2, count)
-        expect(s.onRead).toBeUndefined()
-        const want = s.own.slice()
-        want.fill(UNTOUCHED, count + 4)
-        for (const [at, length] of pieces) want.fill(0, at, at + length)
-        let came = 0
-        for (const [at, length] of piecesOf(words, 2 * bytes)) {
-          want.set(there.subarray(came, came + length), at)
-          came += length
-        }
-        expectBytes(from, s.own, want)
-        expectSaid(from, answer, s.args.word(count), came)
-        if (from === "a pipe") {
-          // What had no place may be gone. The rest is still in its order.
-          const rest = s.drain(pipe[0])
-          expectBytes("the rest of the pipe", rest, all.subarray(all.length - rest.length))
-          expect(rest.length).toBeLessThanOrEqual(all.length - came)
-        }
-        s.expectNextIsNew(from, pipe)
-      }
+      for (const from of Object.values(From)) readsChanged(from, bytes, act)
     })
   }
 
@@ -365,7 +392,8 @@ inRust("a write whose whole list turns into something else moves nothing", () =>
   const io = new GuestReads(world, [WRITE], { changes: true })
   const at = io.args.payload("bytes", payload(10))
   const list = io.args.list("list", [at, 10])
-  expect(io.look(WRITE, [writes, list, 1, io.args.output("count", 4)]).answer).toBeGreaterThan(0)
+  const { answer } = io.look(WRITE, [writes, list, 1, io.args.output("count", 4)])
+  expect(answer).toBe(NOTHING_LEFT.answer!)
   const task = world.seat.proc
   expect(world.by.setFlags(task, reads, FdFlag.NONBLOCK)).toBe(0)
   expect(world.by.read(task, reads, new Uint8Array(10))).toBe(-Errno.AGAIN)
@@ -404,12 +432,12 @@ inRust("a write that waits ends with what it has written when its second piece c
       }
       came.push(s.drain(pipe[0]))
     }
-    const answer = s.call(WRITE, pipe[1], list, 2, count)
+    const said = saidBy(s, count, WRITE, pipe[1], list, 2)
     expect([what, came[0]?.length]).toEqual([what, PIPE_BYTES])
     const got = Uint8Array.from(Buffer.concat([...came, s.drain(pipe[0])]))
     const want = Uint8Array.from(Buffer.concat([all.subarray(0, PIPE_BYTES), rest]))
     expectBytes(what, got, want)
-    expectSaid(what, answer, s.args.word(count), want.length)
+    expect({ what, ...said }).toEqual({ what, ...moved(want.length) })
     s.expectNextIsNew(what, pipe)
   }
 })
@@ -425,12 +453,14 @@ inRust("a write that waits in the middle of a piece has that piece as it was", (
       words[1] = length
       came.push(s.drain(pipe[0]))
     }
-    const answer = s.call(WRITE, pipe[1], list, 1, count)
+    const said = saidBy(s, count, WRITE, pipe[1], list, 1)
+    // It has waited with a full pipe, and its list has changed then.
+    expect([length, came[0]?.length, words[1]]).toEqual([length, PIPE_BYTES, length])
     const got = Uint8Array.from(Buffer.concat([...came, s.drain(pipe[0])]))
     // It may end with what was out when it began to wait, as the core did that read the list again.
     expect(got.length).toBeGreaterThanOrEqual(PIPE_BYTES)
     expectBytes(`${length}`, got, all.subarray(0, got.length))
-    expectSaid(`${length}`, answer, s.args.word(count), got.length)
+    expect({ length, ...said }).toEqual({ length, ...moved(got.length) })
     s.expectNextIsNew(`${length}`, pipe)
   }
 })
