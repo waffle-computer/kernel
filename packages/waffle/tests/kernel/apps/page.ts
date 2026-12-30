@@ -2,11 +2,12 @@
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Pending, type Supplier } from "../../../kernel/late/pending.ts"
 import { fillOnPage } from "../../../kernel/page/own/fill-on-page.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { createHost, startFor } from "../processes.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
-import type { Kernel, PageInRust } from "../core.ts"
+import type { PageInRust } from "../core.ts"
 import { NONE, P, PAGE_OWNER, Signal, USER } from "../../../kernel/tables/layout.ts"
 import { pageFor } from "../check.ts"
 import { childNews, signalFrom } from "../worker/children.ts"
@@ -16,7 +17,7 @@ export interface Page {
   readonly host: SuspendHost
   readonly pageCore: PageInRust | undefined
   readonly files: PageFiles
-  readonly kernel: Kernel
+  readonly kernel: Scheduler
   /** The row of the page among the processes. */
   readonly self: number
   start(path: string, more?: Partial<StartRequest>): number
@@ -27,9 +28,7 @@ export interface Page {
 }
 
 export async function pageOn(host: SuspendHost): Promise<Page> {
-  const { page, core, files } = pageFor(host.files)
-  // Temporary while the helpers for children and app trees still declare the comparison type.
-  const kernel = page as Kernel
+  const { page: kernel, core, files } = pageFor(host.files)
   // This synchronous test host can wait for the lane Worker that shares its tables.
   kernel.mutex.mayPark = true
   const self = createHost(kernel, PAGE_OWNER)
