@@ -20,7 +20,7 @@ import { AT_CWD, broken, clock, stopClock, type World } from "../world.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { Dice } from "./dice.ts"
-import { asText, NOBODY, Scene } from "./proc-scene.ts"
+import { asText, begins, NOBODY, Scene } from "./proc-scene.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { chooseCore } from "./version.ts"
 
@@ -80,8 +80,17 @@ const NAMES = [
   ["1000000000", "4294967297", "-1", "none", "statu", "statuss", "", "", "x".repeat(255)],
   ["x".repeat(256), "etc", "passwd", "home", "u", "file", "proc", "l1", "homel", "open"],
 ].flat()
-/** What a process may run, or have open, or work in. */
-const PROGRAMS = ["/bin/tool", "/l1", "/nowhere", "/loop1", "/homel/file", "/proc/self/exe", "/"]
+/** What a process may run, and the file to which that leads. What each ran before leads nowhere, and so does `/proc/self/exe` then. */
+const PROGRAMS = [
+  ["/bin/tool", "/bin/tool"],
+  ["/l1", "/etc/passwd"],
+  ["/nowhere", "/nowhere"],
+  ["/loop1", "/loop1"],
+  ["/homel/file", "/home/u/file"],
+  ["/proc/self/exe", "/proc/self/exe"],
+  ["/", "/"],
+] as const
+/** What it may have open, or work in. */
 const OPENED = ["/etc", "/open/a", "/homel", "/proc", "/proc/self", "/proc/uptime", "/dev/null"]
 const LISTED = ["/proc", "/proc/self", "/proc/self/fd", "/proc/self/task", "/proc/sys/kernel"]
 const PLACES = ["/", "/etc", "/homel/pub", "/proc/self", "/proc/self/fd", "/proc"]
@@ -150,10 +159,10 @@ class Names extends Scene {
   /** Gives a process a program, a directory to work in and open files. */
   private furnish(task: Scene["tasks"][number]): void {
     const { dice, h } = this
-    const { by, kernel, seat } = h.world
-    const path = dice.of(PROGRAMS)
-    kernel.commands.runs(task.slot, { path, args: new Uint8Array(4), name: path })
+    const { by, seat } = h.world
+    const [path, leadsTo] = dice.of(PROGRAMS)
     if (!this.lives(task)) return
+    begins(h.world, task.slot, { path, args: new Uint8Array(4), name: path }, leadsTo)
     seat.proc = task
     by.chdir(task, dice.of(PLACES))
     for (let count = dice.below(OPEN_FILES); count > 0; count--)

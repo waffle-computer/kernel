@@ -10,7 +10,7 @@ import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
-import type { Binding } from "../../kernel/worker/task/binding.ts"
+import type { Binding, WorkerKernel } from "../../kernel/worker/task/binding.ts"
 import { Stops } from "./selected-world.ts"
 import {
   answering,
@@ -112,6 +112,8 @@ interface BoundSeat {
   readonly stops: Stops
 }
 const seats = new WeakMap<Kernel, BoundSeat>()
+/** What a test adds to each Worker on Rust. The comparison kernel has `modules` for that. */
+export const inWorkers: ((kernel: WorkerKernel) => void)[] = []
 function boundSeat(kernel: Kernel): BoundSeat {
   const found = seats.get(kernel)
   if (!found) throw new Error("this Worker has no fixture seat")
@@ -349,6 +351,7 @@ export function newWorkerWith(
   binding.core?.readFrom(image)
   const { kernel, files } = calls
   seats.set(kernel, { binding, calls, stops })
+  if (kernel.core) for (const add of inWorkers) add(kernel)
   const guest = new Guest()
   guest.bind(own)
   const seat = newSeat(tasks[0]!)
