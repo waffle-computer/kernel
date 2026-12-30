@@ -127,6 +127,12 @@ export class LogicalAppend {
     }
     return this.#source ? "progress" : "done"
   }
+  /** Gives the append up while none of it is out. False once part of it is: then finish it. */
+  withdraw(): boolean {
+    if (this.#at > 0 || this.#offset > 0) return false
+    this.#finish("done")
+    return true
+  }
   cancel(reason: number = GPU_TERMINAL.revoked): void {
     this.ring.terminate(reason)
     this.#finish("terminal")

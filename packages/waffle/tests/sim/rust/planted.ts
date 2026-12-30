@@ -276,7 +276,7 @@ const lives = [
  * Rust, wins it again while it waits, hears that it has to stop, and keeps it. In the orders of `ends-after-stop-in-rust` a Worker may
  * leave its lock to the page, and there too this one has to be found.
  */
-const keepsWhatItWaitedFor = fault(
+export const keepsWhatItWaitedFor = fault(
   "told-to-stop-and-keeps-the-lock-it-waited-for",
   FREE,
   Source.LOCK,

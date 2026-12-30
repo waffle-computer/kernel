@@ -10,12 +10,13 @@ use crate::notices::{By, tell, tell_found};
 use crate::pages::Halt;
 use crate::path::{Ending, charge_links};
 use crate::proc;
+use crate::room::with_room;
 use crate::stat::Head64;
 use crate::writes::{is_size, resize, size_of_file};
 use abi::layout::{Errno, FileType, Wants, may, open_flag, told};
 use abi::{Answer, Refusal};
 use core::arch::wasm32::v128;
-use ground::edit::{Edit, edit};
+use ground::edit::Edit;
 use ground::host;
 use ground::ids::{InodeId, Node};
 use ground::lock::Locked;
@@ -38,7 +39,7 @@ pub extern "C" fn truncate_at(
     // Read the path left by the host once, before looking it up or reporting the change.
     let given = Given::new(directory, true, bytes, Head64(a, b, c, d)).loaded(me);
     let ms = host::now(&outside);
-    let left = edit(&mut outside, me.worker, |edit| {
+    let left = with_room::<false, _, _>(&mut outside, me.worker, |edit| {
         // Whether there is such a file counts only after this.
         is_size(size)?;
         let found = if is_later {
