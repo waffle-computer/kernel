@@ -170,7 +170,8 @@ export class Homes {
   /** Nobody has the lock, a part or the pages of a write, and the thread keeps no file. */
   over(): void {
     const { kernel } = this.h.world
-    for (const use of [P.Uses, P.UsesToo]) assert.equal(kernel.proc(this.h.task.slot, use), 0)
+    for (const use of [P.Uses, P.UsesToo, P.Cuts])
+      assert.equal(kernel.proc(this.h.task.slot, use), 0)
     assert.equal(this.held, 0)
     assert.equal(this.loan, 0)
     assert.equal(this.h.world.lockHolder, 0)

@@ -1,81 +1,29 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
-import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EINTR, EIO } from "../../../../core/control/errno.ts"
-import { Open, RIGHT_READ, RIGHT_WRITE } from "../../../../kernel/abi/wire.ts"
-import { Step } from "../../../../kernel/core/shared-numbers.ts"
-import { Busy } from "../../../../kernel/shared-memory/calls.ts"
+import { Open } from "../../../../kernel/abi/wire.ts"
 import { Head } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Core } from "../builds.ts"
-import { CREATE } from "../disk-volume.ts"
-import { Host, Mapped, PART } from "../mapping-resize/host.ts"
-import { BUFFER } from "../program.ts"
-import { resize } from "../programs.ts"
-import { secondThread } from "../relatives.ts"
-import { Homes, Take } from "./homes.ts"
+import { PART } from "../mapping-resize/host.ts"
+import { Take } from "./homes.ts"
+import { BOTH, filled } from "./mapped-file.ts"
+import {
+  allInUse,
+  LONG,
+  type Mappings,
+  NEW,
+  OLD,
+  one,
+  PATH,
+  SIZE,
+  steps,
+  toWrite,
+  two,
+} from "./mapped-parts.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
-const PATH = "/open/mapped"
-const BOTH = RIGHT_READ | RIGHT_WRITE
-/** What is in the file, what may be left behind its end, and what the program writes. */
-const [OLD, LEFT, NEW] = [37, 0xee, 91] as const
-const SIZE = 100
-const LONG = 20_000
-
-/** A file with the parts mapped that begin at these places. */
-function mappedAt(places: readonly number[], size: number) {
-  const h = new Hand(false)
-  const fd = h.open(PATH, CREATE)
-  expect(resize(h, fd, size)).toBe(0)
-  const mapped = new Mapped(h.world, fd)
-  const parts = places.map((from) => mapped.map(from))
-  for (const { bytes, from } of parts) {
-    bytes.fill(LEFT)
-    bytes.fill(OLD, 0, Math.min(Math.max(size - from, 0), PART))
-  }
-  const { core, caller, mappings: calls } = mapped.host
-  const homes = new Homes(h, { core, caller, calls }, (part) => mapped.homes.get(part))
-  const bytesAt = (from: number, end: number): Uint8Array<ArrayBuffer> => {
-    const all = new Uint8Array(2 * PART)
-    for (const part of parts) all.set(part.bytes, part.from)
-    return all.slice(from, end)
-  }
-  const peer = mapped.peer(PEER)
-  const busy = (part: number, action: Busy): void =>
-    expect(peer.mappings.call("mapping_busy", peer.caller, part, action)).toBe(0)
-  /** Another thread of the program changes the length. */
-  const resizeBeside = (to: number): void => {
-    const other = new Host(peer.core, secondThread(h).slot, mapped.homes)
-    expect(other.resize(fd, to, Step.WHOLE)).toBe(0)
-  }
-  const { program } = homes
-  const sizeNow = (): number => h.look(PATH).size
-  return { h, fd, parts, homes, program, bytesAt, busy, resizeBeside, size: sizeNow }
-}
-type Mappings = ReturnType<typeof mappedAt>
-const two = (size = SIZE): Mappings => mappedAt([0, PART], size)
-const one = (size = SIZE): Mappings => mappedAt([0], size)
-/** Somebody uses all parts, each until the call has to wait for it. Answers for which ones it did. */
-function allInUse({ homes, parts, busy }: Mappings): readonly number[] {
-  const waited: number[] = []
-  for (const { part } of parts) busy(part, Busy.Take)
-  homes.onWait = (part) => {
-    waited.push(part)
-    busy(part, Busy.Release)
-  }
-  return waited
-}
-/** Another Worker of the same program. */
-const PEER = 3
-const filled = (count: number, byte: number): Uint8Array<ArrayBuffer> =>
-  new Uint8Array(count).fill(byte)
-function toWrite({ program }: Homes, count: number): void {
-  program.fill(NEW, count)
-  program.list([BUFFER, count])
-}
-const steps = ({ log }: Homes): number => log.filter((name) => name === "mapping_resize").length
 
 inRust("a file grows over two parts, and what was behind its end is gone", () => {
   const ways = [

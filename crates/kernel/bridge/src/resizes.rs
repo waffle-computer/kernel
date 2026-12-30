@@ -10,7 +10,7 @@ use crate::program::{Pieces, Span, put_long, take_long};
 use crate::streams::give_pages_back;
 use crate::turns::{caller, turns};
 use crate::{disk, host};
-use abi::layout::{answer, area};
+use abi::layout::{Errno, answer, area};
 use abi::mappings::Resize;
 use abi::{Answer, Failure, Numbered, Refusal, RefusalOf, Reply};
 
@@ -88,7 +88,7 @@ fn resize(fd: i32, action: Resize) -> Answer {
 enum Ended {
     /// A `truncate` is over. A write may be made, and needs the state for it.
     Ready,
-    /// The caller may not sleep, and has let go of everything. The call begins anew.
+    /// The thread keeps nothing of the call any more, which begins anew: the caller may not sleep, or a handler has run.
     Anew,
     Failed(Failure),
 }
@@ -136,7 +136,7 @@ impl Steps {
             let ended = match self.make().result() {
                 Ok(0) => Some(Ended::Ready),
                 Ok(_) => self.go_on(),
-                Err(RefusalOf::Errno(failure)) => Some(Ended::Failed(failure)),
+                Err(RefusalOf::Errno(failure)) => Some(self.end_of(failure)),
                 Err(RefusalOf::Busy) => {
                     host::wait_for_lock();
                     None
@@ -221,6 +221,16 @@ impl Steps {
         Ready {
             state: self.state,
             fd: self.fd,
+        }
+    }
+    /// Of a step that the kernel has refused. By now a handler may have let go of the file that the path has led to. Then the path
+    /// counts again.
+    #[inline(always)]
+    fn end_of(&self, failure: Failure) -> Ended {
+        if self.fd == KEPT_BY_PATH && failure.number() == Failure::from(Errno::EBADF).number() {
+            Ended::Anew
+        } else {
+            Ended::Failed(failure)
         }
     }
     #[inline(always)]
