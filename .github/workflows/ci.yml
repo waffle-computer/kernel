@@ -319,6 +319,7 @@ jobs:
               - "tools/ci-*.ts"
               - "packages/waffle/build.ts"
               - "packages/waffle/prepare.ts"
+              - "packages/waffle/examples/move-workspace.ts"
               - "packages/waffle/core/**"
               - "packages/waffle/vfs/**"
               - "packages/waffle/proc/**"
@@ -530,6 +531,7 @@ jobs:
               # The core in TypeScript, which has to do the same, and what the tests of both need.
               - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/{kernel,sim}/**"
+              - "packages/waffle/examples/move-workspace.ts"
               - "lab/**"
               - ".github/actions/kernel-wasm/**"
               - ".github/actions/playwright-browsers/**"

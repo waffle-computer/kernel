@@ -136,7 +136,7 @@ Erasing it destroys every file in it.
 
 ## `VfsError` with code `UNSUPPORTED_FORMAT`
 
-The workspace was written by a newer or unsupported diskfs format. Waffle does not read or migrate that format and leaves the data untouched. Open it with the runtime that wrote it, or choose a fresh `filesystem.name`. See [Filesystem storage](vfs.md#formats).
+Another version of Waffle saved the workspace, and this one can't read it. The data is untouched. When 0.0.169 to 0.0.212 saved it, the message says so: [copy the files out with that version](reference/compatibility.md#move-an-existing-workspace), or open another `filesystem.name`. When a newer version saved it, open it with that one. Don't clear the site's data to get past this error, because that deletes the files. See [Filesystem storage](vfs.md#formats).
 
 ## Unsupported import such as `runtime_proc.cwd`
 

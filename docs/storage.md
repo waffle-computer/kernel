@@ -4,8 +4,13 @@
 
 A runtime has one root. By default it keeps files in memory until you dispose it.
 To save files across visits, choose `opfs` and give the workspace a stable name.
-[Copy files out of older formats](reference/compatibility.md#move-an-existing-workspace)
-before upgrading. Keep the original until you verify the copy.
+
+This version can't read workspaces that 0.0.169 to 0.0.212 saved in OPFS. A start under the name of
+one fails with `UNSUPPORTED_FORMAT` and leaves it as it is. OPFS workspaces of versions before
+0.0.169, and all IndexedDB workspaces, are
+[not found](reference/compatibility.md#workspaces-that-are-not-found), so a start under the name of
+one makes an empty workspace. [Copy the files out with the old version](reference/compatibility.md#move-an-existing-workspace),
+and keep the original until you have compared the restored files.
 
 ## A runtime's own workspace
 
@@ -121,6 +126,7 @@ volume's file only if that open fails `CORRUPT_DISK`:
 | Damage in the volume's records, or in names that a start needs    | Deletes the volume                          |
 | A volume that opens                                               | Fails `EINVAL`                              |
 | A volume of a newer build, or a file that is no volume            | Fails `UNSUPPORTED_FORMAT`                  |
+| Only a workspace that 0.0.169 to 0.0.212 saved                    | Fails `UNSUPPORTED_FORMAT`                  |
 | A read that fails, even when the volume is damaged too            | Fails `EIO`                                 |
 | A file that a closing page still holds after 20 seconds           | Fails `STORAGE_HANDOFF_TIMEOUT`             |
 | Storage that the browser denies                                   | Fails `STORAGE_UNAVAILABLE`                 |

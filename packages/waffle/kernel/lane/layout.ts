@@ -30,6 +30,13 @@ export enum Flag {
   Down = 0,
   Up = 1,
 }
+/**
+ * Each side gives it away and never takes it: the program with what it asks, and the Worker that answers with its answer. Only the page
+ * takes it, once a Worker is gone or is to end, for that one may sleep until it has the turn.
+ *
+ * What was asked last is lost then. An end that the kernel has recorded keeps its status, and any other program without a Worker ends
+ * as if by SIGKILL. So one whose Worker is lost right when it exits can end either way.
+ */
 export enum Turn {
   Program = 0,
   Kernel = 1,

@@ -1,5 +1,6 @@
 /** The site's files, as one client of them sees them. Each answer of the browser takes a turn of its own. */
 import type { Directory, DiskFile } from "../../../../store/disk/disk-file.ts"
+import type { Folder } from "../../../../store/older-workspace.ts"
 import { type FakeOpfsDirectory, type OpfsClient, type Origin } from "../../engine.ts"
 
 export interface Reach {
@@ -76,6 +77,9 @@ class SiteDirectory implements Directory {
     if (answer.status === "fulfilled") return answer.value
     if (opfs.originBroken) reach.refused()
     throw answer.reason
+  }
+  async getDirectoryHandle(name: string): Promise<Folder> {
+    return new SiteDirectory(this.reach, await this.ask(() => this.inside.getDirectoryHandle(name)))
   }
   removeEntry(name: string): Promise<void> {
     return this.ask(() => this.inside.removeEntry(name))

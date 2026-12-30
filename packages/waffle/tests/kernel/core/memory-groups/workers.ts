@@ -19,6 +19,7 @@ import {
   P,
   PROC_BASE,
   ProcState,
+  Signal,
   W,
   WORKER_BASE,
   WorkerState,
@@ -118,8 +119,9 @@ export class Workers {
     for (const slot of slots) this.put(slot, P.Home, slot)
     const [page, caller] = this.page
     this.into(HOST, () => page.create_host(caller, 0, 0, FIRST_UMASK, NOW))
-    // Then a process that has ended is gone at once, because nobody will ask for it.
-    this.put(HOST, P.NoChildWait, 1)
+    // Then a process that has ended is gone at once, because nobody will ask for it. Those that it starts have this too, and
+    // keep it when they go on with another program.
+    this.put(HOST, P.Ignored, 1 << Signal.CHLD)
     for (const worker of BOTH) this.ofWorker(worker, (calls, caller) => calls.be_ready(caller))
     const part = (first: number, count: number): Int32Array =>
       this.words.subarray(first, first + count)
