@@ -1,5 +1,6 @@
 import { parseArgs } from "node:util"
-import type { RunReport, Subject } from "../engine.ts"
+import { type RunReport, type Subject, Verdict } from "../engine.ts"
+import { AS_PROGRAM, Outcome, outcomeOf, parseSeconds, TimeLimit } from "../outcome.ts"
 import { caseNames, cases, type CaseName } from "./cases.ts"
 import { type DiskWith, nameOfCode } from "./defects.ts"
 import { isKnown, knownAt } from "./known-points.ts"
@@ -12,22 +13,28 @@ import { runInput, showTrace, turnsOf, type TurnNote } from "./trace.ts"
  * tabs or a call. It ends at the first of these that is wrong, or with `--all` at the end.
  * `disk/sweep.ts` and `rust/sweep.ts` are the programs, one for each core:
  * `bun sweep.ts [--with DEFECT,…] [--part I/N] [--seconds S] [--event NAME,…] [--all] [--packed] [--forgetful] [CASE…]`,
- * or `bun sweep.ts [--with DEFECT,…] --show CASE/TURN/EVENT/STEP` for one of them line by line.
+ * or `bun sweep.ts [--with DEFECT,…] --show CASE/TURN/EVENT/STEP` for one of them line by line. `--show CASE/TURN` is the turn without
+ * an event, whose steps the sweep counts.
  * With `--packed` free blocks are used again at once, with `--forgetful` names leave memory after every commit.
  */
-const { values, positionals } = parseArgs({
-  allowPositionals: true,
-  options: {
-    with: { type: "string" },
-    part: { type: "string", default: "0/1" },
-    seconds: { type: "string", default: "Infinity" },
-    event: { type: "string" },
-    all: { type: "boolean", default: false },
-    packed: { type: "boolean", default: false },
-    forgetful: { type: "boolean", default: false },
-    show: { type: "string" },
-  },
-})
+function optionsIn(args: readonly string[]) {
+  const { values, positionals } = parseArgs({
+    args: args.slice(),
+    allowPositionals: true,
+    options: {
+      with: { type: "string" },
+      part: { type: "string", default: "0/1" },
+      seconds: { type: "string", default: "Infinity" },
+      event: { type: "string" },
+      all: { type: "boolean", default: false },
+      packed: { type: "boolean", default: false },
+      forgetful: { type: "boolean", default: false },
+      show: { type: "string" },
+    },
+  })
+  return { ...values, names: positionals.length > 0 ? positionals : caseNames }
+}
+type Options = ReturnType<typeof optionsIn>
 /** Longer turns are swept up to here. */
 const MOST_STEPS = 100
 /** At each point, where a case harms every block. */
@@ -36,48 +43,69 @@ const HARMS_MOST = 12
 const CALL_EVENT = "call"
 
 /** With a planted fault, or with other rules for blocks and names, the steps are others. */
-const mayBeKnown = values.with === undefined && !values.packed && !values.forgetful
+const mayBeKnown = (options: Options): boolean =>
+  options.with === undefined && !options.packed && !options.forgetful
 
-const started = performance.now()
-const isOver = (): boolean => performance.now() - started > Number(values.seconds) * 1000
-const code = nameOfCode(values.with)
-
-function inputOf(name: string): DiskInput {
+function inputOf(name: string, options: Options): DiskInput {
   const input = cases[name as CaseName]
   if (!input) throw new Error(`No case ${name}, only: ${caseNames.join(", ")}`)
-  const isForgetful = values.forgetful || input.isForgetful
+  const isForgetful = options.forgetful || input.isForgetful
   const harms = Math.min(input.harms, HARMS_MOST)
-  return { ...input, isPacked: values.packed || input.isPacked, isForgetful, harms }
+  return { ...input, isPacked: options.packed || input.isPacked, isForgetful, harms }
 }
+/** Shows one point, or with only `CASE/TURN` the run that counts the steps. */
+function replayOf(point: string, options: Options): string {
+  const planted = options.with === undefined ? [] : ["--with", options.with]
+  const rules = (["packed", "forgetful"] as const).filter((rule) => options[rule])
+  const flags = planted.concat(rules.map((rule) => `--${rule}`))
+  return ["bun", Bun.main].concat(flags, "--show", point).join(" ")
+}
+const whatIsWrong = ({ verdict, violation }: RunReport): string =>
+  violation ? `${violation.property}: ${violation.cause}` : verdict
 
 /** What went wrong at which steps of one turn. */
 class Findings {
   private readonly steps = new Map<string, number[]>()
+  private readonly others: { readonly what: string; readonly point: string }[] = []
   points = 0
+  /** Every chosen event has come at all of its steps. */
+  isWhole = false
+  constructor(private readonly options: Options) {}
 
   add(place: string, step: number, report: RunReport): void {
     this.points += 1
-    const { verdict, violation } = report
-    const known = mayBeKnown ? knownAt(`${place}/${step}`) : undefined
-    if (known ? isKnown(known, report) : verdict === "passed") return
-    const what = violation ? `${violation.property}: ${violation.cause}` : verdict
-    const key = `${place}  ${known ? "not as it is known to be, " : ""}${what}`
+    const known = mayBeKnown(this.options) ? knownAt(`${place}/${step}`) : undefined
+    if (known ? isKnown(known, report) : report.verdict === Verdict.PASSED) return
+    const key = `${place}  ${known ? "not as it is known to be, " : ""}${whatIsWrong(report)}`
     this.steps.set(key, (this.steps.get(key) ?? []).concat(step))
   }
+  /** Something that is wrong with the turn, and not at a step that the sweep has tried. */
+  addOther(point: string, what: string): void {
+    this.others.push({ point, what })
+  }
 
-  print(): void {
+  print(say: (line: string) => void): void {
     for (const [key, steps] of this.steps) {
       const [place] = key.split("  ")
-      console.log(`  ${key}  at ${steps.join(" ")}`)
-      console.log(`    line by line: bun ${Bun.main} --show ${place}/${steps[0]}`)
+      say(`  ${key}  at ${steps.join(" ")}`)
+      say(`    line by line: ${replayOf(`${place}/${steps[0]}`, this.options)}`)
+    }
+    for (const { point, what } of this.others) {
+      say(`  ${point}  ${what}`)
+      say(`    line by line: ${replayOf(point, this.options)}`)
     }
   }
   get failed(): number {
     return Array.from(this.steps.values()).reduce((sum, steps) => sum + steps.length, 0)
   }
+  get otherFaults(): number {
+    return this.others.length
+  }
+  /** It ends here, or with `--all` at the end. */
+  get isOver(): boolean {
+    return this.failed + this.otherFaults > 0 && !this.options.all
+  }
 }
-
-const isDone = (failed: number): boolean => isOver() || (failed > 0 && !values.all)
 
 /** On one core. */
 class Sweep {
@@ -85,74 +113,104 @@ class Sweep {
     /** Counts the steps. A defect would end a case before its last turn. */
     private readonly healthy: Subject,
     private readonly subject: Subject,
+    private readonly options: Options,
+    private readonly limit: TimeLimit,
+    private readonly say: (line: string) => void,
   ) {}
 
   /** How many steps a turn has when nothing disturbs it. */
-  private async stepsOf({ whole, index }: SweptTurn): Promise<TurnNote> {
-    const steps = turnsOf(await runInput(this.healthy, whole))[turnsBefore(whole) + index]
-    if (!steps) throw new Error(`Turn ${index} never ended`)
-    return steps
+  private async stepsOf(
+    findings: Findings,
+    place: string,
+    { whole, index }: SweptTurn,
+  ): Promise<TurnNote | undefined> {
+    const report = await runInput(this.healthy, whole)
+    const note = turnsOf(report)[turnsBefore(whole) + index]
+    if (note) return note
+    findings.addOther(place, `the run that counts the steps, ${whatIsWrong(report)}`)
+    return undefined
   }
-  /** Every step of one event, or up to the first that is wrong. */
+  /** Every step of one event, or up to the first that is wrong. True when it has come to the last one. */
   private async event(
     findings: Findings,
     place: string,
     steps: number,
     inputAt: (step: number) => DiskInput,
-  ): Promise<void> {
-    for (let step = 0; step < Math.min(steps, MOST_STEPS) && !isOver(); step++) {
+  ): Promise<boolean> {
+    for (let step = 0; step < steps; step++) {
+      if (this.limit.isOver || findings.isOver) return false
       findings.add(place, step, await runInput(this.subject, inputAt(step)))
-      if (findings.failed > 0 && !values.all) return
     }
+    return true
+  }
+  private isChosen(event: string): boolean {
+    return this.options.event?.split(",").some((part) => event.includes(part)) ?? true
   }
   private async turn(name: string, turn: SweptTurn): Promise<Findings> {
-    const findings = new Findings()
-    const { steps, pauses } = await this.stepsOf(turn)
-    const input = inputOf(name)
-    const chosen = values.event?.split(",")
-    const isChosen = (event: string): boolean =>
-      chosen?.some((part) => event.includes(part)) ?? true
-    for (const event of Object.keys(turn.events).filter(isChosen)) {
-      const all = event.includes(CALL_EVENT) ? pauses : steps
-      const place = `${name}/${turn.index}/${event}`
-      await this.event(findings, place, all, (step) => pointOf(input, turn, event, step))
-      if (isDone(findings.failed)) break
+    const findings = new Findings(this.options)
+    const place = `${name}/${turn.index}`
+    const note = await this.stepsOf(findings, place, turn)
+    if (!note) return findings
+    const input = inputOf(name, this.options)
+    for (const event of Object.keys(turn.events).filter((event) => this.isChosen(event))) {
+      const steps = Math.min(event.includes(CALL_EVENT) ? note.pauses : note.steps, MOST_STEPS)
+      const inputAt = (step: number): DiskInput => pointOf(input, turn, event, step)
+      if (!(await this.event(findings, `${place}/${event}`, steps, inputAt))) return findings
     }
+    findings.isWhole = true
     return findings
   }
 
   async show(point: string): Promise<void> {
-    const [name = "", index, event = "", step] = point.split("/")
-    const input = inputOf(name)
+    const [name = "", index, event, step] = point.split("/")
+    const input = inputOf(name, this.options)
     const turn = sweptTurns(input)[Number(index)]!
-    const report = await runInput(this.subject, pointOf(input, turn, event, Number(step)))
-    console.log(`== ${point}, code ${code}: ${report.verdict}`)
+    const report =
+      event === undefined
+        ? await runInput(this.healthy, turn.whole)
+        : await runInput(this.subject, pointOf(input, turn, event, Number(step)))
+    this.say(`== ${point}, code ${nameOfCode(this.options.with)}: ${report.verdict}`)
     showTrace(report)
   }
-  /** True when it has looked, and nothing was wrong. */
-  async all(names: readonly string[]): Promise<boolean> {
-    const [part = 0, parts = 1] = values.part.split("/").map(Number)
-    const all = names.flatMap((name) =>
-      sweptTurns(inputOf(name)).map((turn) => [name, turn] as const),
+  async all(): Promise<Outcome> {
+    const { options, limit, say } = this
+    const [part = 0, parts = 1] = options.part.split("/").map(Number)
+    const all = options.names.flatMap((name) =>
+      sweptTurns(inputOf(name, options)).map((turn) => [name, turn] as const),
     )
-    const seconds = (): string => ((performance.now() - started) / 1000).toFixed(0)
-    let [points, failed] = [0, 0]
-    for (const [name, turn] of all.filter((_, i) => i % parts === part)) {
+    const share = all.filter((_, i) => i % parts === part)
+    const spent = (): string => limit.spent.toFixed(0)
+    let [points, failed, others, done] = [0, 0, 0, 0]
+    const isStopped = (): boolean => failed + others > 0 && !options.all
+    for (const [name, turn] of share) {
+      if (limit.isOver || isStopped()) break
       const findings = await this.turn(name, turn)
       points += findings.points
       failed += findings.failed
-      if (values.all)
-        console.log(`${seconds()} s: ${name}/${turn.index}, ${findings.points} points`)
-      findings.print()
-      if (isDone(failed)) break
+      others += findings.otherFaults
+      if (findings.isWhole) done += 1
+      if (options.all) say(`${spent()} s: ${name}/${turn.index}, ${findings.points} points`)
+      findings.print(say)
     }
-    console.log(`  ${code}: ${failed} of ${points} points fail, ${seconds()} s`)
-    return points > 0 && failed === 0
+    const beside = others > 0 ? `, ${others} other faults` : ""
+    const code = nameOfCode(options.with)
+    say(`  ${code}: ${failed} of ${points} points fail${beside}, ${spent()} s`)
+    if (done === share.length) say(`  went through all ${done} turns`)
+    else say(`  ${limit.isOver ? "cut off" : "ended"} after ${done} of ${share.length} turns`)
+    if (points === 0 || failed + others > 0) return Outcome.FAILED
+    return outcomeOf(done === share.length, limit.seconds)
   }
 }
 
-export async function runSweep(diskWith: DiskWith): Promise<void> {
-  const sweep = new Sweep(await diskWith(), await diskWith(values.with))
-  if (values.show) return sweep.show(values.show)
-  if (!(await sweep.all(positionals.length > 0 ? positionals : caseNames))) process.exitCode = 1
+export async function runSweep(
+  diskWith: DiskWith,
+  { args, clock, say } = AS_PROGRAM,
+): Promise<Outcome> {
+  const options = optionsIn(args)
+  const limit = new TimeLimit(parseSeconds(options.seconds), clock)
+  const healthy = await diskWith()
+  const sweep = new Sweep(healthy, await diskWith(options.with), options, limit, say)
+  if (options.show === undefined) return sweep.all()
+  await sweep.show(options.show)
+  return Outcome.COMPLETE
 }

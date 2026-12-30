@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util"
 import { APART } from "../../../store/disk/flushes.ts"
 import { type RunReport, type Subject, Verdict } from "../engine.ts"
+import { AS_PROGRAM, Outcome, outcomeOf, parseSeconds, TimeLimit } from "../outcome.ts"
 import { refusedAndTorn, type RefusedAndTorn, tornTwice, type TornVisit } from "./cases.ts"
 import { type DiskWith, nameOfCode } from "./defects.ts"
 import { FaultKind } from "./device.ts"
@@ -17,16 +18,20 @@ import { runInput, showTrace, turnsOf, type TurnNote } from "./trace.ts"
  * tried with the next trouble one record later, until that record never comes. When the time is over, the beginnings that
  * have run are spread evenly over all of them.
  */
-const { values } = parseArgs({
-  options: {
-    refused: { type: "boolean", default: false },
-    with: { type: "string" },
-    part: { type: "string", default: "0/1" },
-    seconds: { type: "string", default: "Infinity" },
-    all: { type: "boolean", default: false },
-    show: { type: "string" },
-  },
-})
+function optionsIn(args: readonly string[]) {
+  return parseArgs({
+    args: args.slice(),
+    options: {
+      refused: { type: "boolean", default: false },
+      with: { type: "string" },
+      part: { type: "string", default: "0/1" },
+      seconds: { type: "string", default: "Infinity" },
+      all: { type: "boolean", default: false },
+      show: { type: "string" },
+    },
+  }).values
+}
+type Options = ReturnType<typeof optionsIn>
 /** Before the mark, inside it, and after it. */
 const LENGTHS = [20, 41, 64] as const
 const FOREVER = 1_000
@@ -88,109 +93,152 @@ function* refusalsAfter(refused: RefusedAndTorn): Plans {
     }
 }
 
-/** On one core. Until its first trouble, a visit writes the same as without any, and `healthy` has none. */
-class Beginnings {
-  constructor(private readonly healthy: Subject) {}
-  private async turnsIn(plan: Plan): Promise<Turns> {
-    return turnsOf(await runInput(this.healthy, inputOf(plan)))
-  }
-  private async pairsOf({ firstSaves, one, two }: (typeof shapes)[number]): Promise<Plans[]> {
-    const turns = await this.turnsIn({ firstSaves, visits: [whole(one), whole(two)] })
-    return range(turns[FIRST]!.roots)
-      .flatMap((root) => FIRST_TEARS.map((tear) => ({ ...one, ...tear, root })))
-      .map((torn) => pairsAfter(firstSaves, torn, two))
-  }
-  private async refusalsOf(saves: number, hasTrees: boolean): Promise<Plans[]> {
-    const undisturbed = { saves, hasTrees, nth: FOREVER, times: 0, root: FOREVER, again: FOREVER }
-    const turns = await this.turnsIn(undisturbed)
-    return range(turns[FIRST]!.writes)
-      .flatMap((nth) => [1, 4].map((times) => ({ ...undisturbed, nth, times })))
-      .map(refusalsAfter)
-  }
-  async all(): Promise<readonly Plans[]> {
-    const parts: Plans[][] = []
-    if (values.refused) {
-      for (const saves of [1, 2, 3, 5]) {
-        parts.push(await this.refusalsOf(saves, false), await this.refusalsOf(saves, true))
-      }
-    } else {
-      for (const shape of shapes) parts.push(await this.pairsOf(shape))
-    }
-    return parts.flat()
-  }
-}
-
-const code = nameOfCode(values.with)
-
 /** What has run, and which plans went wrong in the same way. */
 class Findings {
-  private readonly plans = new Map<string, Plan[]>()
+  private readonly plans = new Map<string, { readonly replay: string; count: number }>()
   private runs = 0
   /** So many of them had a trouble that never came. */
   private unused = 0
-  private readonly end = performance.now() + Number(values.seconds) * 1000
-  constructor(private readonly subject: Subject) {}
+  constructor(private readonly options: Options) {}
 
+  /** It ends here, or with `--all` at the end. */
   get isOver(): boolean {
-    return performance.now() > this.end || (this.plans.size > 0 && !values.all)
+    return this.plans.size > 0 && !this.options.all
   }
   get isGood(): boolean {
     return this.runs > 0 && this.plans.size === 0
   }
 
-  /** Go through all of one beginning. */
-  async follow(plans: Plans): Promise<void> {
-    let turns: Turns = []
-    while (!this.isOver) {
-      const { done, value } = plans.next(turns)
-      if (done) return
-      turns = this.add(value, await runInput(this.subject, inputOf(value)))
-    }
+  /** How much a visit writes. */
+  counted(plan: Plan, report: RunReport): TurnNote | undefined {
+    const note = turnsOf(report)[FIRST]
+    if (note) return note
+    this.wrong(`the run that counts what a visit writes, ${whatIsWrong(report)}`, plan)
+    return undefined
   }
-  private add(plan: Plan, report: RunReport): Turns {
-    const { verdict, violation } = report
+  add(plan: Plan, report: RunReport): Turns {
     const turns = turnsOf(report)
     this.runs += 1
     if (turns.some(({ missed }) => missed > 0)) this.unused += 1
-    if (verdict === Verdict.PASSED) return turns
-    const what = violation
-      ? `${violation.property}: ${violation.cause}: ${violation.detail.split("\n")[0]}`
-      : verdict
-    this.plans.set(what, (this.plans.get(what) ?? []).concat(plan))
+    if (report.verdict !== Verdict.PASSED) this.wrong(whatIsWrong(report), plan, this.options.with)
     return turns
   }
+  private wrong(what: string, plan: Plan, planted?: string): void {
+    const mode = this.options.refused ? "--refused " : ""
+    const code = planted === undefined ? "" : `--with ${planted} `
+    const replay = `bun ${Bun.main} ${mode}${code}--show '${JSON.stringify(plan)}'`
+    const found = this.plans.get(what) ?? { replay, count: 0 }
+    found.count += 1
+    this.plans.set(what, found)
+  }
 
-  print(): void {
-    const mode = values.refused ? "--refused " : ""
-    for (const [what, [first, ...others]] of this.plans) {
-      console.log(`  ${others.length + 1} times: ${what}`)
-      console.log(`    line by line: bun ${Bun.main} ${mode}--show '${JSON.stringify(first)}'`)
+  print(say: (line: string) => void): void {
+    for (const [what, { replay, count }] of this.plans) {
+      say(`  ${count} times: ${what}`)
+      say(`    line by line: ${replay}`)
     }
-    console.log(`  ${code}: ${this.runs} runs, in ${this.unused} of them something never came`)
+    const code = nameOfCode(this.options.with)
+    say(`  ${code}: ${this.runs} runs, in ${this.unused} of them something never came`)
+  }
+}
+const whatIsWrong = ({ verdict, violation }: RunReport): string =>
+  violation
+    ? `${violation.property}: ${violation.cause}: ${violation.detail.split("\n")[0]}`
+    : verdict
+
+/** On one core. Until its first trouble, a visit writes the same as without any, and `healthy` has none. */
+class Beginnings {
+  constructor(
+    private readonly healthy: Subject,
+    private readonly findings: Findings,
+  ) {}
+  /** What the first of the two visits writes. */
+  private async visitIn(plan: Plan): Promise<TurnNote | undefined> {
+    return this.findings.counted(plan, await runInput(this.healthy, inputOf(plan)))
+  }
+  private async pairsOf({ firstSaves, one, two }: (typeof shapes)[number]): Promise<Plans[]> {
+    const visit = await this.visitIn({ firstSaves, visits: [whole(one), whole(two)] })
+    return range(visit?.roots ?? 0)
+      .flatMap((root) => FIRST_TEARS.map((tear) => ({ ...one, ...tear, root })))
+      .map((torn) => pairsAfter(firstSaves, torn, two))
+  }
+  private async refusalsOf(saves: number, hasTrees: boolean): Promise<Plans[]> {
+    const undisturbed = { saves, hasTrees, nth: FOREVER, times: 0, root: FOREVER, again: FOREVER }
+    const visit = await this.visitIn(undisturbed)
+    return range(visit?.writes ?? 0)
+      .flatMap((nth) => [1, 4].map((times) => ({ ...undisturbed, nth, times })))
+      .map(refusalsAfter)
+  }
+  async pairs(): Promise<readonly Plans[]> {
+    const parts: Plans[][] = []
+    for (const shape of shapes) parts.push(await this.pairsOf(shape))
+    return parts.flat()
+  }
+  async refusals(): Promise<readonly Plans[]> {
+    const parts: Plans[][] = []
+    for (const saves of [1, 2, 3, 5]) {
+      parts.push(await this.refusalsOf(saves, false), await this.refusalsOf(saves, true))
+    }
+    return parts.flat()
   }
 }
 
 /** Has no factor in common with the number of beginnings, so steps of this length reach each of them once. */
 const STRIDE = 10_007
 
-/** True when it has looked, and nothing was wrong. */
-async function all(healthy: Subject, subject: Subject): Promise<boolean> {
-  const [part = 0, parts = 1] = values.part.split("/").map(Number)
-  const begun = await new Beginnings(healthy).all()
-  const findings = new Findings(subject)
-  let nth = part
-  for (; nth < begun.length && !findings.isOver; nth += parts)
-    await findings.follow(begun[(nth * STRIDE) % begun.length]!)
-  findings.print()
-  return findings.isGood
+class TornPairs {
+  constructor(
+    private readonly subject: Subject,
+    private readonly findings: Findings,
+    private readonly limit: TimeLimit,
+  ) {}
+  /** Go through all of one beginning. True when none of its plans is left. */
+  private async follow(plans: Plans): Promise<boolean> {
+    let turns: Turns = []
+    for (;;) {
+      // This comes first: when the time was over during the last plan, nothing is left out.
+      const { done, value } = plans.next(turns)
+      if (done) return true
+      if (this.limit.isOver || this.findings.isOver) return false
+      turns = this.findings.add(value, await runInput(this.subject, inputOf(value)))
+    }
+  }
+  /** How many of them it has gone through. */
+  async all(share: readonly Plans[]): Promise<number> {
+    let done = 0
+    for (const plans of share) {
+      if (!(await this.follow(plans))) break
+      done += 1
+    }
+    return done
+  }
 }
 
-export async function runTornPairs(diskWith: DiskWith): Promise<void> {
-  const subject = await diskWith(values.with)
-  if (values.show) {
-    const plan = JSON.parse(values.show) as Plan
-    console.log(JSON.stringify(inputOf(plan)))
-    return showTrace(await runInput(subject, inputOf(plan)))
+export async function runTornPairs(
+  diskWith: DiskWith,
+  { args, clock, say } = AS_PROGRAM,
+): Promise<Outcome> {
+  const options = optionsIn(args)
+  const seconds = parseSeconds(options.seconds)
+  const healthy = await diskWith()
+  const subject = await diskWith(options.with)
+  if (options.show !== undefined) {
+    const plan = JSON.parse(options.show) as Plan
+    say(JSON.stringify(inputOf(plan)))
+    showTrace(await runInput(subject, inputOf(plan)))
+    return Outcome.COMPLETE
   }
-  if (!(await all(await diskWith(), subject))) process.exitCode = 1
+  const [part = 0, parts = 1] = options.part.split("/").map(Number)
+  const findings = new Findings(options)
+  const beginnings = new Beginnings(healthy, findings)
+  const begun = await (options.refused ? beginnings.refusals() : beginnings.pairs())
+  const share = begun
+    .map((_, nth) => begun[(nth * STRIDE) % begun.length]!)
+    .filter((_, nth) => nth % parts === part)
+  const limit = new TimeLimit(seconds, clock)
+  const done = await new TornPairs(subject, findings, limit).all(share)
+  findings.print(say)
+  if (done === share.length) say(`  went through all ${done} beginnings`)
+  else say(`  ${limit.isOver ? "cut off" : "ended"} after ${done} of ${share.length} beginnings`)
+  return findings.isGood ? outcomeOf(done === share.length, seconds) : Outcome.FAILED
 }

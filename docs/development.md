@@ -485,7 +485,9 @@ BUN_JSC_useWasmFastMemory=0 bun packages/waffle/tests/sim/rust/sweep.ts --all --
 
 The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated
 run gets the same. `--seed` chooses another number, `--only` runs some of the parts, and `--seconds 60`
-shows each for a minute.
+gives each a minute. A part that the clock stops says `cut off after N of M`, and the last line of the run
+says `complete` or `cut off`, with the number of parts that went through all they have. Being cut off is a success
+only with `--seconds`. Without it, a list that ends early has failed.
 
 ### Plant a fault
 
