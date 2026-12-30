@@ -81,7 +81,7 @@ export class Process {
     if (fd < 0) throw new Error(`no socket: ${fd}`)
     const errno = sockets.reuse(fd) || sockets.bind(fd, inet(port)) || sockets.listen(fd, BACKLOG)
     if (errno !== 0) throw new Error(`no server at port ${port}: ${errno}`)
-    return new Server(this, fd)
+    return new Server(this, fd, port)
   }
   /** A child, which has the same open files. */
   fork(): Process {
@@ -111,11 +111,12 @@ export class Server {
   constructor(
     private readonly process: Process,
     readonly fd: number,
+    port: number,
   ) {
     const { kernel, slot } = process
     const own = socketWord(kernel, slot, fd, Socket.Inode)
     const listener = listeningIn(socketRows(kernel.words)).find(({ number }) => number === own)
-    if (!listener) throw new Error(`descriptor ${fd} is no listener with a port`)
+    if (listener?.port !== port) throw new Error(`descriptor ${fd} doesn't listen at port ${port}`)
     this.listener = listener
   }
   /** The next connection, once there is one. */

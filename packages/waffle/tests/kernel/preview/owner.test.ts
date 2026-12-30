@@ -14,6 +14,8 @@ await chooseForFile(afterAll)
 
 const PORT = 3000
 const JOB = 77
+/** The number of a process is read once more behind all that its row says. */
+const LAST_LOOK = 2
 const running: Place[] = []
 afterEach(async () => {
   for (const { outside } of running.splice(0)) await outside.stop()
@@ -79,7 +81,8 @@ test("a server that forks twice for each connection stays the owner", async () =
   expect([ownersOf(page).get(listener.number)!]).toEqual(programs(server))
 })
 
-test("a row that gets another process during the look never mixes the two", async () => {
+/** Whom a look names when the row of the server gets another process, right before the look at it ends or right after. */
+async function ownerOfReplaced(isSeen: boolean) {
   const place = await open()
   const { page, worker } = place
   const old = place.process()
@@ -89,15 +92,24 @@ test("a row that gets another process during the look never mixes the two", asyn
   let looks = 0
   page.proc = (slot, word) => {
     const value = look(slot, word)
-    if (slot !== old.slot || word !== P.Pid || ++looks !== 2) return value
+    if (slot !== old.slot || word !== P.Pid || ++looks !== LAST_LOOK) return value
     old.end()
     expect(place.process().slot).toBe(slot)
     setProcessWord(worker, slot, P.App, 1)
     worker.words[APP_BASE + App.First] = JOB
-    return value
+    return isSeen ? look(slot, word) : value
   }
-  expect(ownersOf(page).get(listener.number)).toEqual(before)
-  expect(looks).toBeGreaterThan(1)
+  const owner = ownersOf(page).get(listener.number)
+  expect(looks).toBe(LAST_LOOK)
+  return { owner, before }
+}
+test("a row that gets another process during the look never mixes the two", async () => {
+  const { owner, before } = await ownerOfReplaced(false)
+  expect(owner).toEqual(before)
+})
+test("a process that has lost its row before the look at it ends is not named", async () => {
+  const { owner } = await ownerOfReplaced(true)
+  expect(owner).toBeUndefined()
 })
 
 test("a program says which command it belongs to", async () => {

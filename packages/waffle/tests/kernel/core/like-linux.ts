@@ -486,7 +486,7 @@ const cases = {
     const h = new Hand(false)
     const talker = new Talker(f, h)
     const { kernel } = h.world
-    aloneAt(talker, SocketType.DGRAM)
+    const alone = aloneAt(talker, SocketType.DGRAM)
     const there = talker.socket(Domain.INET4, SocketType.DGRAM)
     talker.bind(there, HERE)
     const sender = talker.socket(Domain.INET4, SocketType.DGRAM)
@@ -505,6 +505,7 @@ const cases = {
         undefined,
       )
       f.equal("send", sent, 1)
+      talker.receives(alone, ONE, 1)
     }
     talker.receives(there, ONE, 1)
     f.isWhole(h)
