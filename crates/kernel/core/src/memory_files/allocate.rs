@@ -7,23 +7,28 @@ use crate::calls::{Caller, begin};
 use crate::held::{Step, hold, opened};
 use crate::inodes::{Times, dirty_inode, lacks_room, no_room, touch_file};
 use crate::loads::stop_of;
+use crate::names::next_to_free;
 use crate::notices::tell_open;
 use crate::pages::{
     DIRECT, DOUBLE, Extent, Halt, LARGEST, Spared, first_of_map, give_back, missing_map,
     page_index, page_to_write, pages_of, place_of, small_step, word_of,
 };
 use crate::writes::{Stopped, clear_past_end, target_of, write_edit};
-use abi::Reply;
 use abi::allocation::{ADDED, AVAILABLE, CONTENTS, LOSSES, NEEDED, NEW_MAPS};
-use abi::layout::{Errno, FileKind, store, told};
+use abi::layout::{Durable, Errno, FileKind, store, told};
+use abi::{Refusal, Reply};
 use ground::edit::Edit;
 use ground::host;
 use ground::ids::InodeId;
-use ground::tables::store::Place;
+use ground::tables::store::{PAGE_BYTES, Place, head};
 
 // The cursor counts down once for the scan and once for the reservation.
 const COUNTING: u32 = 1 << 31;
-pub(super) const PAGE_NUMBER: u32 = COUNTING - 1;
+// A shared budget can change at commit. Allow one fresh scan on a
+// stale refusal. A phase with no page number starts at the end again.
+const RECOUNTING: u32 = COUNTING >> 1;
+pub(super) const PAGE_NUMBER: u32 = RECOUNTING - 1;
+const _: () = assert!(LARGEST <= PAGE_NUMBER as f64 * PAGE_BYTES as f64);
 const _: () = assert!(store::WRITE_PAGES <= u64::BITS as i32);
 
 #[unsafe(no_mangle)]
@@ -141,21 +146,29 @@ impl Request {
         let end = pages_of(self.end);
         let losses = self.inode.losses().get();
         let stamp = row.contents().get();
-        if progress.cursor == 0 || progress.losses != losses {
+        let recount = progress.cursor == RECOUNTING;
+        if progress.cursor == 0 || progress.losses != losses || recount {
+            // Let write_edit reclaim each batch under a separate lock.
+            // A budget sampled before that can reject a fit after a write.
+            if next_to_free(*edit).is_some() {
+                return Err(Errno::ENOSPC.into());
+            }
+            let phase = if recount { RECOUNTING } else { COUNTING };
             progress = Progress {
-                cursor: end | COUNTING,
+                cursor: end | phase,
                 needed: Space::default(),
                 contents: stamp,
                 losses,
                 available: Space::available(volume),
             };
         }
-        let counting = progress.cursor & COUNTING != 0;
+        let phase = progress.cursor & !PAGE_NUMBER;
+        let counting = phase != 0;
         if counting {
             let until = progress.cursor & PAGE_NUMBER;
             let left = progress.needed.count(row, self.first, until, end)?;
             if left > self.first {
-                progress.cursor = left | COUNTING;
+                progress.cursor = left | phase;
                 return Ok(progress.more(me, 0, 0));
             }
             progress.cursor = end;
@@ -170,7 +183,17 @@ impl Request {
             }
         } else {
             if counting && !progress.needed.fits(volume, progress.available) {
-                progress.needed.check(edit, volume)?;
+                // A save may have freed room while a writer paid for a
+                // counted hole. Neither the demand nor the budget is current.
+                let checked = progress.needed.check(edit, volume);
+                if phase == COUNTING
+                    && matches!(checked, Err(Refusal::Errno(Errno::ENOSPC)))
+                    && head().durable().is(Durable::Worker)
+                {
+                    progress.cursor = RECOUNTING;
+                    return Ok(progress.more(me, 0, 0));
+                }
+                checked?;
             }
             // page_to_write checks each live hole under the lock.
             progress.needed = Space::default();
