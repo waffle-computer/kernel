@@ -3,7 +3,7 @@
  * another one, so any number of them can wait here.
  */
 import { deadlineOf, ForRoom, type Task, type ThreadEntry } from "./task/task.ts"
-import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
+import { BLOCK, GONE } from "../abi/calls.ts"
 import { EAGAIN, ENOMEM } from "../abi/wire.ts"
 import type { StartedAs } from "./start-request.ts"
 import {
@@ -14,8 +14,7 @@ import {
   type Placement,
 } from "../abi/placement.ts"
 import { alarmOf } from "../tables/alarms.ts"
-import { type Binding, type WorkerCalls, comparison } from "./task/binding.ts"
-import type { CombinedCalls, Files, Kernel } from "../core.ts"
+import type { Binding, WorkerCalls } from "./task/binding.ts"
 import { G, HOME, Job, NONE, P, Signal, signaled } from "../tables/layout.ts"
 import { Unfinished } from "./task/unfinished.ts"
 import { copyGlobals, endSaving, goOnInHandler, modeOf } from "./handler-fork.ts"
@@ -790,23 +789,6 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
     )
     place.seat.proc.over ??= signaled(Signal.KILL)
   }
-  async startFirst(
-    this: ProgramHost<CombinedCalls>,
-    slot: number,
-    path: string,
-    argv: StringBlock,
-    environ: StringBlock,
-  ): Promise<void> {
-    const program = await this.programAt(path)
-    const p = this.adoptTask(slot)
-    p.argv = argv
-    p.environ = environ
-    p.next = program
-    this.kernel.changes.runs(slot, { path, args: argv.bytes, name: path })
-    this.kernel.prepareExec(slot)
-    this.beginTime()
-    this.go(this.started(p))
-  }
   protected enter(first: Image): void {
     let image: Image | undefined = first
     while (image) {
@@ -1054,9 +1036,5 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
   }
 }
 
-/** A host over an existing comparison fixture, whose driver also uses its file and descriptor operations. */
-export class SuspendHost extends ProgramHost<CombinedCalls> {
-  constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions) {
-    super(comparison(kernel, files, options.core), image, options)
-  }
-}
+/** Fixtures can subclass the same host that runs programs in a Worker. */
+export class SuspendHost extends ProgramHost<WorkerCalls> {}

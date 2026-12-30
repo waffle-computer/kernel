@@ -11,8 +11,7 @@ import { LEAVE } from "../abi/trap.ts"
 import { EAGAIN, ENOEXEC, ENOMEM } from "../abi/wire.ts"
 import { type StartedAs, unpackStart } from "./start-request.ts"
 import { alarmOf } from "../tables/alarms.ts"
-import { FileType, newStat, ROOT_INO, type Stat } from "../tables/files.ts"
-import { type CombinedCalls, type RustCore, hasBegun, TIME_UNITS } from "../core.ts"
+import { type RustCore, hasBegun, TIME_UNITS } from "../core.ts"
 import type { JobRequest } from "../tables/process.ts"
 import {
   exited,
@@ -236,30 +235,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
   private wakeWaiting(program: Program): void {
     for (const slot of program.waiting.splice(0)) this.kernel.wakeProcess(slot)
   }
-  /** A program of the system image, compiled. */
-  protected async programAt(this: Host<CombinedCalls>, path: string): Promise<Program> {
-    const { files } = this
-    const stat = newStat()
-    const errno = await files.patient(() => {
-      files.actFor(0, 0)
-      return files.stat(ROOT_INO, path, true, stat)
-    })
-    const program = errno === 0 ? await this.programOfFile(path, stat) : NONE
-    if (program === NONE) throw new Error(`no program ${path}: ${errno}`)
-    return this.programFor(this.image.entries[program]!.name)
-  }
-  /** The program of the image that this file is, also when its contents were brought into the volume. */
-  private async programOfFile(
-    this: Host<CombinedCalls>,
-    path: string,
-    { type, aux, source, size }: Stat,
-  ): Promise<number> {
-    if (type !== FileType.FILE) return NONE
-    return aux !== 0
-      ? this.image.find(source)
-      : this.image.copiedIn(await this.files.get(path, size))
-  }
-  /** The same by its name in the image. */
+  /** Compile a program by its name in the system image. */
   async programFor(name: string): Promise<Program> {
     await this.preload(name)
     return this.programs.of(this.image.entries.findIndex((entry) => entry.name === name))
