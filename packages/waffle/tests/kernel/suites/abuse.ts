@@ -10,6 +10,7 @@ import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { build, call, constant, memoryAt, padded } from "../worker/module.ts"
+import { saidByAll } from "./all-workers.ts"
 import { print } from "./script-cases.ts"
 
 const FOUR = { workers: 4, warm: 4 }
@@ -141,14 +142,6 @@ async function insists(
   const isRight = out === `${says}\n` && status === KILLED && neighbour === "goes on"
   if (isRight && wrong.length === 0) return undefined
   return JSON.stringify({ out, err, status, neighbour, wrong })
-}
-/** What all Workers have said about their programs. Any of them can have the one that asks. */
-async function saidByAll(page: KernelPage): Promise<string> {
-  const count = await page.call<number>("workers")
-  const asked = Array.from({ length: count }, (_, number) =>
-    page.call<string>("on", number, "diagnostics"),
-  )
-  return (await Promise.all(asked)).join("")
 }
 /**
  * Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it.
