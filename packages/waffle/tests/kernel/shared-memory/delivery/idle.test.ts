@@ -258,9 +258,9 @@ inRust(
     scene.page.leaving(a.part)
     // Only the recall ends the rush. The row and the charge go while the other tab still has the lock.
     await scene.freed(a.part)
-    expect(idle.is(Told.HEARD, 2)).toBe(true)
     expect(fileState(w)).toBe(FileState.RETURNING)
     await idle.getsLock()
+    expect(idle.is(Told.HEARD, 2)).toBe(true)
     await idle.quiet()
     expect(scene.errors).toEqual([])
   },
