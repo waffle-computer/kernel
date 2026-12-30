@@ -1,17 +1,9 @@
 /** One TCP handshake can outlive its caller and have more than one waiter. */
 import { SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
-import {
-  Domain,
-  Errno,
-  NetErrno,
-  P,
-  Shut,
-  Signal,
-  SocketType,
-  type Task,
-  THREAD_OVER,
-} from "../core.ts"
+import { Errno, P, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { type Cases, type Findings, holdsTime } from "./findings.ts"
 import { inTime, toRead, toWrite } from "./polling.ts"
 import { Program } from "./program.ts"

@@ -45,7 +45,7 @@ export class Call {
   mayWait(): boolean {
     const result = this.look(true)
     if (result.comes === Comes.WAITS) return true
-    if (this.does !== N.WRITES) return false
+    if (this.does !== N.WRITES || result.comes === Comes.JOINS) return false
     // Even the bytes that would draw a reset after shutdown need room before the writer is woken.
     return (result.comes === Comes.MOVES || result.answer > 0) && this.isShort()
   }
