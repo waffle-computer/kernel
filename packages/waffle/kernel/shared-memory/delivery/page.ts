@@ -5,17 +5,17 @@ import {
 } from "../../../memory/reservations.ts"
 import { Answer, DISK_OWNER, Errno, type RustCore } from "../../core.ts"
 import { BufferAction, PartState } from "../calls.ts"
-import { StoreNotes } from "../exchange/contract.ts"
+import { PIECE_WITH_NOTE } from "../home.ts"
 import type { FromPage, Recipient, ToPage } from "./mail.ts"
 import { known, PageTable, pause } from "./table.ts"
 
 const LABEL = "control"
-const PIECE_BYTES = StoreNotes.piece + BigUint64Array.BYTES_PER_ELEMENT
 const SHARED = 1
 
 interface Destinations {
   all(): Iterable<Recipient>
   current(target: Recipient): boolean
+  /** After something was posted to it, or its bit was taken back. It may sleep without hearing messages. */
   wake(owner: number): void
   failed(error: unknown): void
 }
@@ -47,8 +47,10 @@ export class PageBuffers {
   }
 
   receive(target: Recipient, message: ToPage): void {
-    if (!this.workers.current(target)) return
+    // It asks for nothing, and the row is read again. The Worker may have been ended right after it retired the part, while others still
+    // have the buffer.
     if ("leavingPart" in message) return this.leaving(message.leavingPart)
+    if (!this.workers.current(target)) return
     const { wantPart: part, request } = message
     const result = this.queue(part, () => this.deliver(part, target))
     void result.then((errno) => {
@@ -130,7 +132,7 @@ export class PageBuffers {
     try {
       return this.ledger.buffer(LABEL, {
         kind: "fixed-buffer",
-        length: bytes(pieces * PIECE_BYTES),
+        length: bytes(pieces * PIECE_WITH_NOTE),
       })
     } catch (error) {
       if (!(error instanceof SharedMemoryAdmissionError || error instanceof RangeError)) throw error
@@ -163,6 +165,8 @@ export class PageBuffers {
     const undone = await this.table.change(part, BufferAction.Drop, owner)
     if (undone !== Answer.DONE && !this.table.closed)
       throw new Error(`cannot undo delivery of mapped part ${part} (${undone})`)
+    // It may have seen the bit and stay awake for a message that never comes.
+    this.workers.wake(owner)
     return Errno.IO
   }
 

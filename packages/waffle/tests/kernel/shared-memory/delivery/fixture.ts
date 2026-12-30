@@ -12,7 +12,7 @@ import { Operation, PAGE, PAGES, READ } from "../../core/mapping-fixture.ts"
 import { diskCore } from "../../core/version.ts"
 import { giveMemory } from "../../given-memory.ts"
 
-interface Admission {
+export interface Admission {
   mapping_begin(caller: number, op: number, fd: number, offset: bigint, ...args: number[]): number
   mapping_finish(
     caller: number,
@@ -34,6 +34,10 @@ export class Scene {
   readonly world: World
   readonly errors: unknown[] = []
   readonly recipients = new Map<number, Recipient>()
+  /** The numbers of those that the page has woken, in order. */
+  readonly woken: number[] = []
+  /** What else that does. */
+  onWake = (_owner: number): void => {}
   readonly page: PageBuffers
   readonly core: RustCore
   readonly reader: MappingCalls
@@ -44,8 +48,9 @@ export class Scene {
   constructor(
     { stored = false, budget = SIZE, counted = true } = {},
     allocator?: ReservationAllocator,
+    world = makeWorld(stored),
   ) {
-    this.world = makeWorld(stored)
+    this.world = world
     const { kernel } = this.world
     if (!(kernel.core instanceof RustCore)) throw new Error("missing core")
     this.core = kernel.core
@@ -74,7 +79,10 @@ export class Scene {
     this.page = new PageBuffers({ ready: this.agent }, ledger, {
       all: () => this.recipients.values(),
       current: (target) => this.recipients.get(target.number) === target,
-      wake() {},
+      wake: (owner) => {
+        this.woken.push(owner)
+        this.onWake(owner)
+      },
       failed: (error) => this.errors.push(error),
     })
   }

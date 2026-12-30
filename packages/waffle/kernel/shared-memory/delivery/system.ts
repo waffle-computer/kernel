@@ -1,4 +1,4 @@
-import { DISK_OWNER, LANES, type PageInRust } from "../../core.ts"
+import { DISK_OWNER, Head, LANES, type PageInRust } from "../../core.ts"
 import type { System } from "../../page/system.ts"
 import type { FromDisk, ToDisk } from "./disk.ts"
 import type { FromPage, Recipient } from "./mail.ts"
@@ -22,6 +22,7 @@ export function systemBuffers(system: System, page: PageInRust, over: AbortSigna
     },
     wake(number) {
       if (number === LANES) kernel.wakeWorker(number)
+      if (number === DISK_OWNER) wakeDisk(system.files.w)
     },
     failed: onError,
   })
@@ -32,6 +33,12 @@ export function systemBuffers(system: System, page: PageInRust, over: AbortSigna
     disk.addEventListener("message", hear, { signal: over })
   }
   return buffers
+}
+
+/** Always after the post. A disk Worker that read this word before it looked for messages then doesn't go to sleep. */
+export function wakeDisk(w: Int32Array): void {
+  Atomics.add(w, Head.DISK_WAKE, 1)
+  Atomics.notify(w, Head.DISK_WAKE)
 }
 
 function diskTarget(disk: Worker, volume: string): Recipient {

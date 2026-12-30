@@ -1,6 +1,7 @@
 import { StoreNotes } from "./exchange/contract.ts"
 
-const PIECE_WITH_NOTE = StoreNotes.piece + BigUint64Array.BYTES_PER_ELEMENT
+/** What a piece takes in a home, together with its publication note. */
+export const PIECE_WITH_NOTE = StoreNotes.piece + BigUint64Array.BYTES_PER_ELEMENT
 
 /** A home contains all its data first, then a publication note for each piece. */
 export function dataBytes(buffer: SharedArrayBuffer): number {

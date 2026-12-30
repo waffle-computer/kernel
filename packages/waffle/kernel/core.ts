@@ -212,6 +212,12 @@ export type { WatchesInRust } from "./core/watches-in-rust.ts"
 export type { EventsInRust } from "./core/events-in-rust.ts"
 export type { QuestionsInRust } from "./core/questions-in-rust.ts"
 export { ActsAs, Answer, PathHow } from "./core/shared-numbers.ts"
+export {
+  MAX_MEMORY_OBJECTS,
+  MEMORY_OBJECT_BASE,
+  MemoryObjectKind,
+  MemoryPart,
+} from "./core/regions.ts"
 export type { Facts as FileDetails } from "./core/facts-in-rust.ts"
 export { FactsText } from "./core/facts.ts"
 export type { AskedPath, Beside as SaidBeside } from "./core/page.ts"

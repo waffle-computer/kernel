@@ -1,10 +1,21 @@
-import { Answer, Errno, LockTaken, type RustCore } from "../../core.ts"
-import { type BufferAction, MappingCalls } from "../calls.ts"
+import {
+  Answer,
+  Errno,
+  LockTaken,
+  MAX_MEMORY_OBJECTS,
+  MEMORY_OBJECT_BASE,
+  MemoryObjectKind,
+  MemoryPart,
+  type RustCore,
+} from "../../core.ts"
+import { type BufferAction, MappingCalls, PartState } from "../calls.ts"
 import { RECHECK_MS } from "./mail.ts"
 
 const UNUSED_OWNER = 0
 const WORD_BITS = Uint32Array.BYTES_PER_ELEMENT * 8
 const FIRST_BIT = 1
+/** Part numbers begin with this one. */
+const FIRST_PART = 1
 
 export const pause = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, RECHECK_MS))
 
@@ -14,6 +25,23 @@ export function known(snapshot: Snapshot, owner: number): boolean {
   const word = Math.floor(owner / WORD_BITS)
   const bits = [snapshot.low, snapshot.high, snapshot.disk][word]!
   return (bits & (FIRST_BIT << (owner % WORD_BITS))) !== 0
+}
+
+/**
+ * Whether a buffer is on its way to `owner`, or is to be dropped by it. The page marks the row before it posts, and only the owner's own
+ * drop takes the mark away after that. Read without the lock: whoever changes a row for the owner wakes it afterwards.
+ */
+export function owes(words: Int32Array, owner: number, has: (part: number) => boolean): boolean {
+  const word = MemoryPart.Known + Math.floor(owner / WORD_BITS)
+  const bit = FIRST_BIT << (owner % WORD_BITS)
+  for (let index = 0; index < MAX_MEMORY_OBJECTS; index++) {
+    const row = MEMORY_OBJECT_BASE + index * MemoryPart.WORDS
+    if (Atomics.load(words, row + MemoryPart.Kind) !== MemoryObjectKind.Part) continue
+    if ((Atomics.load(words, row + word) & bit) === 0) continue
+    const isLeaving = Atomics.load(words, row + MemoryPart.State) === PartState.Leaving
+    if (isLeaving || !has(index + FIRST_PART)) return true
+  }
+  return false
 }
 
 /** A page can lose its instance between calls. Capture the stage or post to the
