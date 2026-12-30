@@ -4,10 +4,13 @@ import { dataBytes } from "./home.ts"
 import { StoreNotes } from "./exchange/contract.ts"
 import type { HeldPart } from "./exchange/exchange.ts"
 
-// The two non-disk needs from core/src/needs.rs. The first word of OUT
+// The non-disk needs from core/src/needs.rs. The first word of OUT
 // belongs to the operation itself, including the installation list cursor.
 const MAPPING = -(2 ** 31) + 2
 const TRANSFER = MAPPING + 1
+const RESIZE = TRANSFER + 1
+/** In the place of a part: a change of size reaches over several of them. */
+export const NEEDS_RESIZE = -1
 const OFFSET = AREA.OUT + Uint32Array.BYTES_PER_ELEMENT
 const ZEROS = OFFSET + Uint32Array.BYTES_PER_ELEMENT
 const BYTES = ZEROS + Uint32Array.BYTES_PER_ELEMENT
@@ -20,9 +23,17 @@ export class FileTransfer {
     this.area = new DataView(stage.buffer, stage.byteOffset - AREA.STAGE, AREA.BYTES)
   }
 
+  /** The part that the last call has named, `NEEDS_RESIZE`, or 0. Only directly after `NEEDS` or a success that has more to do. After
+   * any other answer the tag can be that of an earlier call. */
+  need(): number {
+    const tag = this.area.getInt32(AREA.NEED_FIRST, true)
+    if (tag === RESIZE) return NEEDS_RESIZE
+    return tag === MAPPING ? this.area.getUint32(AREA.NEED_COUNT, true) : 0
+  }
+
+  /** The part, for a call that has to be made again with it. */
   needed(answer: number): number {
-    if (answer !== Answer.NEEDS || this.area.getInt32(AREA.NEED_FIRST, true) !== MAPPING) return 0
-    return this.area.getUint32(AREA.NEED_COUNT, true)
+    return answer === Answer.NEEDS ? Math.max(0, this.need()) : 0
   }
 
   /** Called synchronously under the very same Busy as the successful retry.
