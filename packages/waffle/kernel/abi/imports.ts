@@ -205,6 +205,7 @@ type HostCalls<P> = Pick<
   | "leaveSpawn"
   | "signal"
   | "wouldHoldBack"
+  | "putMaskAside"
   | "preopen"
   | "argv"
   | "environ"
@@ -566,13 +567,6 @@ function comparisonImports<P>(
     return 0
   }
 
-  seat.notes.push({
-    putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing,
-    // Whoever waits with a mask puts the old one back, also after the wait of a call that then goes on.
-    forget: nothing,
-    // After a jump out of a handler nobody does, and the program has the mask that it has set itself.
-    leave: () => void calls.putMaskAside?.(seat.proc),
-  })
   /** `poll` with another signal mask while it waits. Its errors are negative. */
   function maskedPoll(
     inPtr: number,
@@ -992,6 +986,13 @@ export function makeImports<P>(
       ? calls.tick(seat.proc)
       : calls.signal(seat.proc, signal, mode)
   const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
+  seat.notes.push({
+    putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing,
+    // Whoever waits with a mask puts the old one back, also after the wait of a call that then goes on.
+    forget: nothing,
+    // After a jump out of a handler nobody does, and the program has the mask that it has set itself.
+    leave: () => void calls.putMaskAside?.(seat.proc),
+  })
   const comparison =
     "read" in calls ? comparisonImports(seat, guest, calls, store, storeLong, isHeld) : undefined
   const blocking: Record<string, BlockingImport> = {
