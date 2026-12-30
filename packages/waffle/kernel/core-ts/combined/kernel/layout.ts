@@ -77,6 +77,8 @@ export enum G {
   Began = 20,
   /** How many pages the memories of programs with threads may become together, plus one, or 0 without a limit. The page changes it. */
   MemoryLimit = 22,
+  /** Where the core has first found the tables broken, see `BrokenWord`. It is in no change, so none takes it back. */
+  Broken = 23,
   /** How many blocks are taken. */
   Blocks = 25,
   /** Where to look first for a free pipe. It may be wrong. */
