@@ -655,7 +655,8 @@ const stops: Readonly<Record<string, Stop>> = {
       new Rival(h).takeAll(LockKind.PROCESS)
       before((page) => {
         openLocked(page)
-        if (page.lock(LockMode.WRITE, [5, 9], true) !== BLOCK) throw new Error("the page did not wait")
+        if (page.lock(LockMode.WRITE, [5, 9], true) !== BLOCK)
+          throw new Error("the page did not wait")
       })(h)
     },
     call: onPage((page) => page.locks.giveUp(slot)),
