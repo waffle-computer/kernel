@@ -25,6 +25,7 @@ import {
   PAGE_WORDS,
   PageField,
   PageState,
+  PERMISSIONS,
 } from "../../../kernel/tables/store.ts"
 import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
@@ -59,7 +60,15 @@ type LiveTables = ConstructorParameters<typeof FileRows>[0]
 
 /** One line for each file. Another system may have it in another row. */
 function lineOf(path: string, stat: Stat, says = ""): string {
-  const same = { ...stat, row: 0, source: 0, times: Array.from(stat.times) }
+  const same = {
+    ...stat,
+    mode: stat.mode & PERMISSIONS,
+    // What a FIFO has there is about those who have it open now.
+    aux: stat.type === FileType.FIFO ? 0 : stat.aux,
+    row: 0,
+    source: 0,
+    times: Array.from(stat.times),
+  }
   return `${path} ${JSON.stringify(same)}${says}`
 }
 const contentsOf = (bytes: Uint8Array): string => ` ${bytes.length} ${Bun.hash(bytes)}`
@@ -237,9 +246,11 @@ class SavedFiles {
     return names.filter((name) => name !== "." && name !== "..").toSorted()
   }
 }
+/** Room for all names of any volume here at once, and few processes, because each look makes tables of its own. */
+const ANEW = { rows: 4096, pages: 1024, processes: 32 } as const
 /** What a new page finds in the volume of `file`, on tables that have nothing else. */
 export function foundIn(file: MemoryFile): string[] {
-  const at = kernelLayout({ pages: 1024, processes: 8 })
+  const at = kernelLayout(ANEW)
   const memory = tablesFor(at)
   const side = diskSide(memory, at)
   const disk = side.wakes(
