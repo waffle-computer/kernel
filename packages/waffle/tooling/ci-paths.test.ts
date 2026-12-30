@@ -1966,30 +1966,86 @@ test("the kernel's tests have the programs that they start, with both cores", ()
 
 const tryCalls =
   "bun tests/kernel/run.ts contract,core-scripts,compare,written,on-linux bun,linux --side-by-side"
-test("both halves of the job for the kernel's core build it, and each of its checks runs in one of them", () => {
-  const { strategy } = kernelCoreJob
-  expect(record(record(strategy).matrix).include).toEqual([
-    { half: "calls", name: "calls" },
-    { half: "programs", name: "programs" },
-  ])
-  const stepsOf = (half: string) =>
-    kernelCoreSteps.filter((step) => step.if === `matrix.half == '${half}'`)
-  const commandsOf = (steps: typeof kernelCoreSteps): string =>
-    steps.map((step) => stringField(step.run)).join("\n")
-  const inBoth = commandsOf(kernelCoreSteps.filter((step) => step.if === undefined))
-  expect(inBoth).toContain("scripts/build-kernel.ts")
+/** What `if` says about the part of the matrix, such as `matrix.half == 'calls'`. */
+const PART_OF_JOB = /\bmatrix\.(\w+) ([!=])= '([^']*)'/
+function isInPart(step: Record<string, unknown>, part: string): boolean {
+  const [, , sign, named] = PART_OF_JOB.exec(stringField(step.if)) ?? []
+  return sign === undefined || (named === part) === (sign === "=")
+}
+test("each part of the job for the kernel's core has a step, and each of its steps a part", () => {
+  const { include } = record(record(kernelCoreJob.strategy).matrix)
+  if (!Array.isArray(include)) throw new Error("expected the parts of the job")
+  const parts = include.map((entry) => stringField(record(entry).half))
+  expect(parts).toEqual(["calls", "programs", "simulator"])
+  for (const entry of include) expect(record(entry).name).toBe(record(entry).half)
+  const named = kernelCoreSteps
+    .filter((step) => stringField(step.if).includes("matrix"))
+    .map((step) => ({ step, about: PART_OF_JOB.exec(stringField(step.if)) }))
+  for (const { step, about } of named) {
+    expect(about?.[1], stringField(step.if)).toBe("half")
+    expect(parts, stringField(step.if)).toContain(stringField(about?.[3]))
+  }
+  const own = named.filter(({ step, about }) => about?.[2] === "=" && stringField(step.run) !== "")
+  expect(new Set(own.map(({ about }) => about?.[3]))).toEqual(new Set(parts))
+})
+
+test("each check of the job for the kernel's core runs in one of its parts, after the builds that it needs", () => {
+  const stepsOf = (part: string) => kernelCoreSteps.filter((step) => isInPart(step, part))
+  const commandsOf = (part: string): string =>
+    stepsOf(part)
+      .map((step) => stringField(step.run))
+      .join("\n")
+  const [calls, programs, simulator] = ["calls", "programs", "simulator"].map(commandsOf)
   // What asks which lines had a test comes after all that have come to some, on the same machine.
-  const calls = commandsOf(stepsOf("calls"))
-  expect(calls.indexOf("core/listed.ts")).toBeGreaterThan(calls.indexOf(tryCalls))
-  const programs = commandsOf(stepsOf("programs"))
+  expect(calls!.indexOf(tryCalls)).toBeGreaterThan(calls!.indexOf("scripts/build-kernel.ts"))
+  expect(calls!.indexOf("core/listed.ts")).toBeGreaterThan(calls!.indexOf(tryCalls))
   for (const check of [
+    "scripts/build-kernel.ts",
     "cargo fmt",
     "cargo clippy",
-    "bun run test:sim:rust",
     "LAB_CORE=rust ",
     "LAB_CORE=rust-checked ",
   ])
     expect(programs, check).toContain(check)
+  // The simulator makes builds of its own. Saved by it, the cache would lack those of the other parts.
+  expect(simulator).toContain("bun run test:sim:rust")
+  expect(simulator).not.toContain("scripts/build-kernel.ts")
+  expect(calls! + programs!).not.toContain("test:sim")
+  const cachesOf = (part: string) =>
+    stepsOf(part).filter((step) =>
+      record(step.with ?? {})
+        .path?.toString()
+        .includes(".cargo"),
+    )
+  const [saved] = cachesOf("calls")
+  expect(saved?.uses).toBe("actions/cache@v4")
+  expect(cachesOf("simulator")).toEqual([
+    expect.objectContaining({ uses: "actions/cache/restore@v4", with: saved?.with }),
+  ])
+})
+
+/** Whether one of these tests runs something in the simulator. Its packages are not among those of the root. */
+function usesSimulator(paths: readonly string[]): boolean {
+  const files = paths.flatMap((path) =>
+    path.endsWith(".ts")
+      ? [`packages/waffle/${path}`]
+      : Array.from(new Glob(`packages/waffle/${path}/**/*.test.ts`).scanSync(repositoryRoot)),
+  )
+  return importClosure(files).includes("tools/waffle-sim/program.ts")
+}
+test("a part of the job for the kernel's core installs the simulator before the tests that use it, and only for them", () => {
+  expect(usesSimulator(["tests/kernel/page"])).toBe(true)
+  for (const part of ["calls", "programs", "simulator"]) {
+    const runs = kernelCoreSteps
+      .filter((step) => isInPart(step, part))
+      .map((step) => stringField(step.run))
+    const first = runs.findIndex((run) =>
+      usesSimulator(Array.from(run.matchAll(/ \.\/(tests\/[\w./-]+)/g), (match) => match[1]!)),
+    )
+    const install = runs.indexOf("bun run sim:install")
+    expect(install >= 0, part).toBe(first >= 0)
+    expect(install, part).toBeLessThanOrEqual(first)
+  }
 })
 
 test("the job for the kernel's core runs the cases of programs in Rust, in Bun and in one browser", () => {

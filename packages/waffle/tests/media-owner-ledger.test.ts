@@ -336,16 +336,21 @@ describe("MediaOwner lifecycle, fence teardown, and shared-memory ledger account
       expect(opened[0]!.opcode).toBe(MediaReplyOpcode.OPEN_CODEC)
       const dec = codecs.decoders[0]!
 
-      // Emit 5 frames without releasing: bounded 4-surface cap must fault on the 5th frame!
-      for (let i = 0; i < MEDIA_LIMITS.maxHeldOutputsBounded + 1; i++) {
+      // The Worker entry passes `bounded` on: four held frames already refuse the next input.
+      for (let i = 0; i < MEDIA_LIMITS.maxHeldOutputsBounded; i++) {
         dec.emitOutput(codecs.makeFrame({ timestamp: i }))
       }
+      driver.sendCommand(
+        1,
+        MediaCommandOpcode.SUBMIT_CHUNK,
+        { codecId: Number(opened[0]!.meta.codecId), chunkType: "key", timestamp: 9 },
+        new Uint8Array([1]),
+      )
       const replies = await waitForReplies(driver, 1, MEDIA_LIMITS.maxHeldOutputsBounded + 1)
       const frames = replies.filter((r) => r.opcode === MediaReplyOpcode.OUTPUT_VIDEO_FRAME)
-      const errs = replies.filter((r) => r.opcode === MediaReplyOpcode.CODEC_ERROR)
+      const ack = replies.find((r) => r.opcode === MediaReplyOpcode.SUBMIT_ACK)
       expect(frames.length).toBe(MEDIA_LIMITS.maxHeldOutputsBounded)
-      expect(errs.length).toBe(1)
-      expect(errs[0]!.status).toBe(MEDIA_ERRNO.nospc)
+      expect(ack?.status).toBe(MEDIA_ERRNO.again)
     } finally {
       await owner.dispose()
     }
