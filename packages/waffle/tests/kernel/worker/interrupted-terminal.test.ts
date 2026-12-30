@@ -5,9 +5,8 @@
 import { afterAll, expect, test } from "bun:test"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
-import { BLOCK_BYTES, G } from "../../../kernel/tables/layout.ts"
 import { L, RINGS, Y } from "../../../kernel/tables/terminal.ts"
-import { T } from "../../../kernel/tables/layout.ts"
+import { BLOCK_BYTES, G, T } from "../../../kernel/tables/layout.ts"
 import { auditFiles } from "../audit/files.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { terminalWord } from "../audit/terminal-rows.ts"
@@ -77,7 +76,7 @@ function scene() {
   }
   const audit = (): string[] =>
     auditTerminals(page).concat(auditKernel(page), auditFiles(page, files))
-  const rings = page.bytes(word(Y.Block), BLOCK_BYTES)
+  const rings = page.data(word(Y.Block), BLOCK_BYTES)
   return { page, screen, terminal, lost, other, rule, rings, seen, expectAllRoom, audit }
 }
 type Scene = ReturnType<typeof scene>

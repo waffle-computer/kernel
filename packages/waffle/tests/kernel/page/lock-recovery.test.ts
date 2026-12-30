@@ -4,7 +4,6 @@
  * a test has tried every order in which they can meet there.
  */
 import { afterAll, expect, spyOn, test } from "bun:test"
-import type { TableOwner as Owner } from "../../../kernel/core/host/table-owner.ts"
 import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { DISK_OWNER, G, P, PROC_BASE, ProcState, ROOT_UID } from "../../../kernel/tables/layout.ts"
@@ -51,7 +50,7 @@ class Watched {
   /** `meet` runs once, before access number `left` to the word of the lock, in Rust or in the host. */
   constructor(
     { page, core, words }: PageStore,
-    owner: Owner,
+    owner: TableOwner,
     private left = Infinity,
     private readonly meet = nothing,
   ) {
