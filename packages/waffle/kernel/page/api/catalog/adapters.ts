@@ -26,6 +26,8 @@ export class Adapters {
     this.ending.mustGoOn()
     if (typeof name !== "string" || name === "") throw new TypeError("An adapter needs a name")
     if (this.named.has(name)) throw new Error(`Adapter already registered: ${name}`)
+    if (typeof module === "function")
+      throw new TypeError(`Adapter ${name} needs the address of its module, not a function`)
     // As the browser reads the URL of a Worker.
     const { href: url } = new URL(module, globalThis.document?.baseURI)
     const adapter = { name, url, connect: connect && this.untilTheEnd(connect) }
