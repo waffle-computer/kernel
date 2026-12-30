@@ -2,6 +2,7 @@
  * could before. The sibling makes no call after its store, so the call itself has to bring it. */
 import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
+import { Signal } from "../../../../kernel/abi/wire.ts"
 import { MemoryMap, MemoryObject, MemoryPart } from "../../../../kernel/core/regions.ts"
 import { Busy, MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { Errno } from "../../core.ts"
@@ -51,10 +52,10 @@ const TAKING: Readonly<Record<string, Taking>> = {
 let system: System
 afterEach(() => system.page.end(true))
 
-function begin(): Threads {
+function begin(isOnOther = false): Threads {
   system = new System()
   system.world.root.put(PATH, new Uint8Array(3 * PAGE).fill(1), 0o666)
-  return threadsOf(system)
+  return threadsOf(system, isOnOther ? system.other : system.world)
 }
 const store = ({ sibling }: Threads, value: number, at = AT): void => {
   sibling.program.bytes[BASE + at] = value
@@ -183,6 +184,37 @@ for (const [name, taking] of Object.entries(TAKING)) {
     delete program.hooks.request
     program.before = () => a.turns.before()
     expect(await program.request(taking.request)).toBe(0)
+    arrives(threads, taking, MARK)
+  })
+}
+
+for (const [name, taking] of Object.entries(TAKING)) {
+  inRust(`${name} is over before a stop in its last exchange puts it to sleep`, async () => {
+    const threads = begin(true)
+    const { a } = threads
+    const { program } = a
+    const { kernel } = system.other
+    const { pid, slot } = program.seat.proc
+    await mapped(threads, PATH)
+    const oldFlags = (): number | undefined => {
+      const map = program.maps.find((each) => program.field(each, MemoryMap.Address) === BASE)
+      return map && program.field(map, MemoryMap.Flags)
+    }
+    program.before = function* () {
+      yield* a.turns.before()
+      kernel.kill(pid, Signal.STOP)
+    }
+    const inSleep: (number | undefined)[] = []
+    program.hooks.sleep = () => {
+      if (!kernel.isStopped(slot)) return
+      inSleep.push(oldFlags())
+      kernel.kill(pid, Signal.CONT)
+    }
+    store(threads, MARK)
+    expect(await program.request(taking.request)).toBe(0)
+    // The next call makes up for it.
+    expect(await program.nextCall()).toBe(0)
+    expect(inSleep).toEqual([taking.copy === BASE ? taking.flags : undefined])
     arrives(threads, taking, MARK)
   })
 }

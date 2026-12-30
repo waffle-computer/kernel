@@ -29,8 +29,8 @@ function begun(program: Program, room: number): Thread {
   run(turns.start())
   return { program, turns }
 }
-export function threadsOf(system: System): Threads {
-  const a = system.program()
+export function threadsOf(system: System, world = system.world): Threads {
+  const a = system.program(world)
   return {
     a: begun(a, ROOM),
     sibling: begun(system.thread(a), SIBLING_ROOM),

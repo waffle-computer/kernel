@@ -11,6 +11,7 @@ import {
   Jspi,
   jspiPlacement,
   newSeat,
+  Restart,
   type Seat,
 } from "../../../../kernel/abi/placement.ts"
 import { Access } from "../../../../kernel/abi/wire.ts"
@@ -116,8 +117,11 @@ export class System {
     budget = 8 * SIZE,
   ) {
     const { kernel, at, tasks } = world
-    const tick = ({ slot }: Task): number =>
-      this.givesWay ? this.other.kernel.blockUntil(slot) : idle.tick(tasks[0]!)
+    const tick = (task: Task): number => {
+      const { kernel: own } = this.other
+      if (own.isStopped(task.slot)) return own.blockWhileStopped(task.slot)
+      return this.givesWay ? own.blockUntil(task.slot) : idle.tick(task)
+    }
     this.other = newWorkerWith(newProgramMemory(), kernel.memory, at, OTHER, tasks, undefined, {
       ...idle,
       tick,
@@ -273,6 +277,8 @@ export class Program {
   sweeps = 0
   private readonly exports: WebAssembly.Exports
   private readonly map: (...args: (number | bigint)[]) => Promise<number>
+  /** Any other call. The program rests in it when it is stopped. */
+  readonly nextCall: () => Promise<number>
 
   constructor(
     readonly system: System,
@@ -288,6 +294,13 @@ export class Program {
     this.calls = new MappingCalls(this.core)
     const placement = jspiPlacement(world.calls as Calls<Task>, (p) => this.sleep(p))
     const work = mappingWork(this.seat, placement, this.host())
+    const next = placement.blocking(this.seat, {
+      arity: 0,
+      restart: Restart.SYS,
+      interrupted: () => 0,
+      call: () => 0,
+    })
+    this.nextCall = Jspi.promising(next)
     const module = this.core.modules.sharedBridge
     const offered = {
       program: { memory, pages: () => pages },

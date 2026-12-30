@@ -1,7 +1,7 @@
 /** The part of `mmap`, `mprotect`, `mremap`, `munmap` and `msync` that touches bytes. The bridge
  * has claimed the mappings in the kernel before, and settles or takes back the change after it. */
 import { EAGAIN, EINVAL } from "../../../core/control/errno.ts"
-import type { Placement, Seat } from "../../abi/placement.ts"
+import type { BlockingImport, Placement, Seat } from "../../abi/placement.ts"
 import type { Task } from "../../core.ts"
 import { isOutOfStack } from "../../core/host-calls.ts"
 import { MAX_MEMORY_OBJECTS } from "../../core/regions.ts"
@@ -254,8 +254,13 @@ export function mappingWork(
   const steps = stepsImport(seat, placement, host, (caller, kind, first, bytes, prot) =>
     work.run(caller, kind, first, bytes >>> 0, prot),
   )
+  const spec: BlockingImport = {
+    ...steps,
+    // The bridge ends the change right after an exchange, and siblings could store in between.
+    keepsTurn: true,
+  }
   return {
-    mapping_work: placement.blocking(seat, steps),
+    mapping_work: placement.blocking(seat, spec),
     // The kernel has counted the thread among those that wait, and that holds the part.
     mapping_futex: ((_caller: number, part: number, offset: number, bytes: number): bigint => {
       const buffer = host.buffers.get(part)
