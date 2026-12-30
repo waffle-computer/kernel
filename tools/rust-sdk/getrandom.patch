@@ -1,0 +1,93 @@
+--- a/getrandom-0.2.17/src/lib.rs
++++ b/getrandom-0.2.17/src/lib.rs
+@@ -244,4 +244,5 @@
+         target_os = "vita",
+         target_os = "emscripten",
++        target_os = "waffle",
+     ))] {
+         mod util_libc;
+--- a/getrandom-0.2.17/src/util_libc.rs
++++ b/getrandom-0.2.17/src/util_libc.rs
+@@ -4,7 +4,11 @@
+     mem::MaybeUninit,
+     num::NonZeroU32,
++};
++#[cfg(not(target_os = "waffle"))]
++use core::{
+     ptr::NonNull,
+     sync::atomic::{fence, AtomicPtr, Ordering},
+ };
++#[cfg(not(target_os = "waffle"))]
+ use libc::c_void;
+
+@@ -12,5 +16,5 @@
+     if #[cfg(any(target_os = "netbsd", target_os = "openbsd", target_os = "android", target_os = "cygwin"))] {
+         use libc::__errno as errno_location;
+-    } else if #[cfg(any(target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly"))] {
++    } else if #[cfg(any(target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly", target_os = "waffle"))] {
+         use libc::__errno_location as errno_location;
+     } else if #[cfg(any(target_os = "solaris", target_os = "illumos"))] {
+@@ -82,4 +86,5 @@
+ // https://github.com/rust-lang/rust/blob/1.61.0/library/std/src/sys/unix/weak.rs#L84
+ // except that the caller must manually cast self.ptr() to a function pointer.
++#[cfg(not(target_os = "waffle"))]
+ pub struct Weak {
+     name: &'static str,
+@@ -87,4 +92,5 @@
+ }
+
++#[cfg(not(target_os = "waffle"))]
+ impl Weak {
+     // A non-null pointer value which indicates we are uninitialized. This
+--- a/getrandom-0.3.4/Cargo.toml
++++ b/getrandom-0.3.4/Cargo.toml
+@@ -105,5 +105,5 @@
+ default-features = false
+
+-[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten"))'.dependencies.libc]
++[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten", target_os = "waffle"))'.dependencies.libc]
+ version = "0.2.154"
+ default-features = false
+--- a/getrandom-0.3.4/src/backends.rs
++++ b/getrandom-0.3.4/src/backends.rs
+@@ -68,4 +68,5 @@
+         target_os = "vita",
+         target_os = "emscripten",
++        target_os = "waffle",
+     ))] {
+         mod getentropy;
+--- a/getrandom-0.3.4/src/util_libc.rs
++++ b/getrandom-0.3.4/src/util_libc.rs
+@@ -5,5 +5,5 @@
+     if #[cfg(any(target_os = "netbsd", target_os = "openbsd", target_os = "android", target_os = "cygwin"))] {
+         use libc::__errno as errno_location;
+-    } else if #[cfg(any(target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly"))] {
++    } else if #[cfg(any(target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly", target_os = "waffle"))] {
+         use libc::__errno_location as errno_location;
+     } else if #[cfg(any(target_os = "solaris", target_os = "illumos"))] {
+--- a/getrandom-0.4.3/Cargo.toml
++++ b/getrandom-0.4.3/Cargo.toml
+@@ -117,5 +117,5 @@
+ default-features = false
+
+-[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten"))'.dependencies.libc]
++[target.'cfg(any(target_os = "macos", target_os = "openbsd", target_os = "vita", target_os = "emscripten", target_os = "waffle"))'.dependencies.libc]
+ version = "0.2.154"
+ default-features = false
+--- a/getrandom-0.4.3/src/backends.rs
++++ b/getrandom-0.4.3/src/backends.rs
+@@ -55,4 +55,5 @@
+         target_os = "vita",
+         target_os = "emscripten",
++        target_os = "waffle",
+     ))] {
+         mod getentropy;
+--- a/getrandom-0.4.3/src/utils/get_errno.rs
++++ b/getrandom-0.4.3/src/utils/get_errno.rs
+@@ -2,5 +2,5 @@
+     if #[cfg(any(target_os = "netbsd", target_os = "openbsd", target_os = "android", target_os = "cygwin"))] {
+         use libc::__errno as errno_location;
+-    } else if #[cfg(any(target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly"))] {
++    } else if #[cfg(any(target_os = "linux", target_os = "emscripten", target_os = "hurd", target_os = "redox", target_os = "dragonfly", target_os = "waffle"))] {
+         use libc::__errno_location as errno_location;
+     } else if #[cfg(target_os = "illumos")] {
