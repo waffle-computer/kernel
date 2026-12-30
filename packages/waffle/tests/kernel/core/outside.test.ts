@@ -294,9 +294,13 @@ test("so does a write at a place", () => {
   expect(answers(5)).toEqual([WRONG_PIPE_END, ESPIPE, EBADF, 0, EBADF])
   expect(program.writeAt(own, 9, 4)).toBe(0)
   const [bytes] = asked[0]!
+  const pieces: typeof asked = [
+    [bytes, 5],
+    [bytes, 9],
+  ]
   // The second one gets no more in than there is room. The core in TypeScript asks once more for the rest.
-  const rest: typeof asked = core === Core.TYPESCRIPT ? [[bytes.slice(3), 12]] : []
-  expect(asked).toEqual([[bytes, 5] as (typeof asked)[number], [bytes, 9]].concat(rest))
+  if (core === Core.TYPESCRIPT) pieces.push([bytes.slice(3), 12])
+  expect(asked).toEqual(pieces)
   expect(Array.from(program.moved())).toEqual(bytes.slice(0, 3))
 })
 test.if(core === Core.TYPESCRIPT)(
