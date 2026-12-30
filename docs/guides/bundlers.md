@@ -19,9 +19,9 @@ In Vite or another bundler that makes files from `new Worker(new URL(..., import
 ```ts
 import { probeRuntimeSupport } from "@waffle-os/runtime";
 
-const support = await probeRuntimeSupport();
-if (!support.worker || !support.sharedArrayBuffer) {
-  throw new Error("Cross-origin isolation and module workers are required");
+const support = await probeRuntimeSupport({ jspi: true });
+if (!support.worker || !support.sharedArrayBuffer || !support.jspi) {
+  throw new Error("Waffle needs cross-origin isolation, module Workers and JSPI");
 }
 ```
 
@@ -31,11 +31,25 @@ In builds with `Bun.build` or `esbuild`, `probeRuntimeSupport()` cannot load its
 if (
   !globalThis.crossOriginIsolated ||
   typeof SharedArrayBuffer !== "function" ||
-  typeof Worker !== "function"
+  typeof Worker !== "function" ||
+  !("Suspending" in WebAssembly) ||
+  !("promising" in WebAssembly)
 ) {
-  throw new Error("Cross-origin isolation, SharedArrayBuffer, and Worker are required");
+  throw new Error("Cross-origin isolation, SharedArrayBuffer, Workers and JSPI are required");
 }
 ```
+
+## Compress Wasm files
+
+Some servers skip `.wasm` when compressing responses. Serve these files with
+`Content-Type: application/wasm` and enable Brotli or gzip for that type.
+
+Open the browser's Network panel, disable the cache and reload. Run the command
+that downloads the file. Select its `.wasm` response. If the request offered
+`br` or `gzip` in `Accept-Encoding`, look for
+[`Content-Encoding`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Encoding)
+in the response. Without it the server sent the full file.
+Compare the transferred size with the decoded size after changing the server.
 
 ## Without Vite
 
@@ -107,7 +121,7 @@ The dev server gives plain files such as `wafflify.wasm` only from folders that 
 
 `waffle()` also builds each Worker, including your app's own, as one ES module file. What such a file exports stays, so an app can name a program's [adapter](program-adapters.md) with `./adapter.ts?worker&url`. The runtime starts Workers again and again, and a split one would load its chunks in stages each time. The display service that the runtime starts is the exception: it starts once per page and keeps its chunks, so WebGPU replay loads only when a guest opens the GPU. `@waffle-os/runtime/workers/display` builds as one file, so you can also inline it with `?worker&inline`.
 
-Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a repeated command makes no network requests. Under `no-store` every new Worker downloads its file again.
+Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a new Worker can reuse a cached script. Under `no-store` every new Worker downloads its file again.
 
 See [Troubleshooting](../troubleshooting.md) for startup errors and worker boot failures.
 
@@ -115,10 +129,9 @@ See [Troubleshooting](../troubleshooting.md) for startup errors and worker boot 
 
 Publish immutable chunks, workers and Wasm before the HTML that references
 them. Retain the full set while an old page could still request its first
-lazy import. A cached page may never have fetched the process service.
+lazy import. A cached page may still need the code that opens a rooted folder.
 
-`wafflify.wasm` is one of these files. The first `fork` downloads it, so its
-absence shows only once a program forks. Listen with
+`wafflify.wasm` is one of these files. A `fork` downloads it when the program has no usable fork copies. Listen with
 [`onError`](../runtime-startup.md#files-that-fail-to-load-later) to tell an
 outdated page from a dropped connection.
 
@@ -132,7 +145,7 @@ The [load recovery example](../examples/asset-load-recovery.ts) exports
    user choose whether to reload. A guest exit alone says nothing about
    the availability of a script.
 3. In `preserve()`, pause writers, save editor buffers and await
-   `runtime.filesystem.flush()`. Export memory-backed data separately.
+   `runtime.filesystem.sync()`. Export memory-backed data separately.
    If saving fails, keep the page open with the buffers available.
 4. Call `reload()` on explicit request. It coalesces calls and records a
    verified `sessionStorage` guard after preservation. A previous attempt or
