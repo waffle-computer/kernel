@@ -21,6 +21,7 @@ import {
 } from "../../../kernel/tables/files.ts"
 import { P } from "../../../kernel/tables/layout.ts"
 import { PAGE, PAGE_WORDS, STEP_PAGES } from "../../../kernel/tables/store.ts"
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
@@ -29,6 +30,7 @@ import {
   answering,
   AT_CWD,
   broken,
+  endInterruptedCut,
   makeWorld,
   newWorker,
   OTHER,
@@ -249,7 +251,7 @@ type Call = (world: World) => unknown
 /** Whether `call` was over before `steps` steps of it. Otherwise its Worker has ended there, or it goes on with `next`. */
 function isOverAfter(
   steps: number,
-  { kernel, at, tasks }: World,
+  { kernel, at, tasks }: Pick<World, "kernel" | "at" | "tasks">,
   call: Call,
   next: (doomed: World) => void = () => {},
 ): boolean {
@@ -269,31 +271,36 @@ function isOverAfter(
   }
 }
 /** Another Worker clears up after one that has ended. How long the file is then. */
-function sizeAfterwards(judge: World, openBefore: number, nextFd: number): number {
-  const { files, kernel, seat } = judge
+function sizeAfterwards(judge: World, slot: number, openBefore: number, nextFd: number): number {
+  const { files, kernel } = judge
   answering.takeOver(judge, WORKER)
+  endInterruptedCut(kernel, slot)
+  expect(kernel.proc(slot, P.Cuts)).toBe(0)
   closeOrphans(judge, WORKER)
   expect(broken(judge)).toEqual([])
   const stat = judge.root.look(LOG)
   // What the call has opened by then has a descriptor, or its thread keeps it. Both go with the process.
-  const isKept = kernel.proc(seat.proc.slot, P.Uses) !== 0
-  const hasDescriptor = kernel.file(seat.proc.slot, nextFd) >= 0
+  const isKept = kernel.proc(slot, P.Uses) !== 0
+  const hasDescriptor = kernel.file(slot, nextFd) >= 0
   expect(handlesOf(files).length - openBefore).toBe(isKept || hasDescriptor ? 1 : 0)
   return stat.size
 }
 /** The Worker ends once at every step. All lengths that the file has afterwards. */
 function sizesAtEveryStep(call: Call): Set<number> {
   const { world, other } = newScene()
-  const { files } = world
+  const { files, kernel, at } = world
   release(world, prepare(world))
+  // A cut can keep the inode between steps. The child exits to release it while its parent inspects the file.
+  const slot = world.processes.fork(world.seat.proc.slot)
+  const child = { kernel, at, tasks: [makeTask(slot, kernel.proc(slot, P.Pid))] }
   const openBefore = handlesOf(files).length
   const nextFd = nextFdOf(world)
   const before = copyOf(tablesOf(world))
   const sizes = new Set<number>()
   for (let steps = 0; ; steps++) {
     restore(tablesOf(world), before)
-    if (isOverAfter(steps, world, call)) return sizes
-    sizes.add(sizeAfterwards(other, openBefore, nextFd))
+    if (isOverAfter(steps, child, call)) return sizes
+    sizes.add(sizeAfterwards(other, slot, openBefore, nextFd))
   }
 }
 testSteps(
