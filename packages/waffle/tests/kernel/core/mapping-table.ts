@@ -14,7 +14,7 @@ import { Job, M, P, ProcState } from "../core.ts"
 import { HOST, memoryWord } from "./memory-groups/table.ts"
 import { FIRST, type GroupCalls, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
 
-export const Turn = { In: 1, Out: 2, Since: 3, Start: 4, Torn: 5 } as const
+export const Turn = { In: 1, Out: 2, Renew: 3, Start: 4, Torn: 5 } as const
 export const Busy = { Take: 1, Release: 2, Check: 3 } as const
 export const State = { Asked: 1, Ready: 2, Full: 3, Leaving: 4 } as const
 export const Flags = { Filled: 1, Write: 2, MayWrite: 4, Last: 8, Changing: 16 } as const
@@ -53,7 +53,12 @@ export function actor(workers: Workers, slot: number, worker: number) {
     equal(calls.mapping_turn(caller, action, value), 0)
     return Number(stage())
   }
-  return { calls, caller, stage, turn }
+  /** Out and in again: the turn that the thread is in, and the one that it was told. */
+  const renew = (): readonly [entered: number, since: number] => {
+    const entered = turn(Turn.Renew)
+    return [entered, Number(stage(1))]
+  }
+  return { calls, caller, stage, turn, renew }
 }
 
 export function makeProcess(workers: Workers, slot: number, worker: number): void {

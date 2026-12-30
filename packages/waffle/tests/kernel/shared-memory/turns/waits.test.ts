@@ -34,20 +34,15 @@ function siblings() {
 
 const threadsIn = (of: Program): number => of.word(M.In) + of.word(M.InNext)
 
-function* inOrder(turns: ThreadTurns, maps: readonly MapReference[]): Steps<void> {
-  for (const map of maps) expect(yield* turns.exchange(map)).toBe(true)
-}
-
 /** What both do at once. The first one comes to the newer part first, and the second one waits at the older part. */
 interface Way {
   readonly name: string
   /** What is in the word behind the stores afterwards, in each part. */
   readonly word: number
-  begin(turns: ThreadTurns, near: MapReference, far: MapReference): Steps<unknown>
+  begin(turns: ThreadTurns, near: MapReference): Steps<unknown>
 }
 const WAYS: readonly Way[] = [
   { name: "barrier", word: 0, begin: (turns) => turns.barrier() },
-  { name: "exchanges", word: 0, begin: (turns, near, far) => inOrder(turns, [near, far]) },
   // Its walk goes to both parts for the stores, and then it takes the part of its own word.
   {
     name: "atomic",
@@ -112,8 +107,8 @@ function meet(kind: Kind, { word, begin }: Way, first: number): boolean {
     b.store(copy + 1, 1)
   }
   const both = [
-    beginAt(system, a, kind, newer.part, begin(a.turns, newer, older)),
-    beginAt(system, b, kind, older.part, begin(b.turns, older, newer)),
+    beginAt(system, a, kind, newer.part, begin(a.turns, newer)),
+    beginAt(system, b, kind, older.part, begin(b.turns, older)),
   ]
   // Both are in while they wait, and neither has a part.
   expect(threadsIn(a.of)).toBe(2)

@@ -176,7 +176,12 @@ export class Scene {
     return Number(calls.take_long(caller, 0))
   }
   enter = (slot: number): number => this.turn(slot, Turn.In)
-  since = (slot: number): number => this.turn(slot, Turn.Since)
+  /** Out and in again: the turn that the thread is in, and the one that it was told. */
+  renew(slot: number): readonly [entered: number, since: number] {
+    const entered = this.turn(slot, Turn.Renew)
+    const [calls, caller] = this.by(slot)
+    return [entered, Number(calls.take_long(caller, BigUint64Array.BYTES_PER_ELEMENT))]
+  }
 
   // Mappings
 
@@ -261,11 +266,9 @@ export class Scene {
     const brings = this.longs[(partBase(this.partOf(map)) + MemoryPart.Brings) / 2]!
     return calls.mapping_exchange(caller, map, brings, brought, 1)
   }
-  /** The first process is in a turn with the mapping, has seen `now`, and holds the part. */
+  /** The first process, which is in, is told `now` before a call, and holds the part of the mapping. */
   exchangeAt(now: number, map: number): void {
-    this.turn(LIVING, Turn.Out, now - 1)
-    expect(this.since(LIVING)).toBe(now)
-    this.enter(LIVING)
+    expect(this.renew(LIVING)[1]).toBe(now)
     const [calls, caller] = this.by(LIVING)
     expect(calls.mapping_busy(caller, this.partOf(map), Busy.Take)).toBe(0)
   }

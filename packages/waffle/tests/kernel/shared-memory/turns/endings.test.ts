@@ -4,8 +4,7 @@ import { afterAll, expect, test } from "bun:test"
 import { EPERM } from "../../../../core/control/errno.ts"
 import { Busy, MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { Ending, ThreadEnded, WaitFor } from "../../../../kernel/shared-memory/turns/steps.ts"
-import type { MapReference } from "../../../../kernel/shared-memory/turns/part.ts"
-import { M } from "../../core.ts"
+import { M, THREAD_OVER } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { OTHER } from "../../world.ts"
@@ -71,19 +70,16 @@ inRust("an exchange that throws tears its memory, frees Busy, and ends only this
 })
 
 /** What a thread does with its part, and whether it has stored something before. */
-const GIVES: readonly (readonly [hasStored: boolean, (a: Thread, map: MapReference) => unknown])[] =
-  [
-    [true, (a) => run(a.turns.before())],
-    [true, (a, map) => run(a.turns.exchange(map))],
-    [true, (a, map) => a.turns.exchangeHeld(map, take(a, map.part))],
-    [false, (a) => run(a.turns.atomic(ADD32, HERE, 1n, 0n))],
-  ]
+const GIVES: readonly (readonly [hasStored: boolean, (a: Thread) => unknown])[] = [
+  [true, (a) => run(a.turns.before())],
+  [false, (a) => run(a.turns.atomic(ADD32, HERE, 1n, 0n))],
+]
 
 inRust(
   "an exchange that can't publish what it has merged ends the program and isn't made again",
   () => {
     for (const [hasStored, give] of GIVES) {
-      const { system, a, b, map, part } = two()
+      const { system, a, b, part } = two()
       if (hasStored) a.store(HERE, 1)
       const fault = new Error("not published")
       let raises = 0
@@ -91,7 +87,7 @@ inRust(
       system.raising = () => {
         if (raises++ === 0) throw fault
       }
-      const end = ended(() => give(a, map))
+      const end = ended(() => give(a))
       expect(end.reason).toBe(Ending.Broken)
       expect(end.cause).toBe(fault)
       // The twin says that the file has the store. It hasn't, and nobody would ever give it.
@@ -174,7 +170,7 @@ inRust("a borrower that breaks off leaves the lender a memory to fill anew", () 
   expect(a.of.word(M.Torn)).toBe(0)
   expect(a.of.word(M.In) + a.of.word(M.InNext)).toBe(0)
   // Nobody exchanges the copy before it is filled.
-  expect(run(a.turns.exchange(map))).toBe(false)
+  expect(a.of.calls.call("mapping_next", a.caller, 0)).toBe(0)
   a.of.fill(map, HERE + PAGE, a)
   run(a.turns.enter())
   expect(Array.from(a.of.data.subarray(HERE, HERE + 3))).toEqual([1, 2, 0])
@@ -183,13 +179,11 @@ inRust("a borrower that breaks off leaves the lender a memory to fill anew", () 
   expect(system.file(part)[2]).toBe(4)
 })
 
-inRust("a caller with Busy exchanges and fills, and has it still after that", () => {
+inRust("a caller with Busy fills, and has it still after that", () => {
   const { system, a, map, part } = two()
-  a.store(HERE, 1)
-  const file = take(a, part)
-  expect(a.turns.exchangeHeld(map, file)).toBe(true)
-  expect(system.file(part)[0]).toBe(1)
-  expect(a.turns.exchangeHeld({ ...map, id: map.id + 1 }, file)).toBe(false)
+  system.file(part)[3] = 7
+  a.turns.fill({ copy: HERE, twin: HERE + PAGE, bytes: PAGE }, take(a, part))
+  expect([a.of.data[HERE + 3], a.of.data[HERE + PAGE + 3]]).toEqual([7, 7])
   expect(a.of.calls.call("mapping_busy", a.caller, part, Busy.Check)).toBe(0)
   expect(a.of.calls.call("mapping_busy", a.caller, part, Busy.Release)).toBe(0)
   expect(a.of.row(map).flags & MapFlag.Filled).toBe(MapFlag.Filled)
@@ -213,8 +207,8 @@ inRust("a fill that throws and a caller's own failure free Busy only after Torn"
   }
 })
 
-inRust("a full stack is noticed before the part is taken", () => {
-  const { system, a, map, part } = two()
+inRust("a full stack is noticed before the turn changes or the part is taken", () => {
+  const { system, a, part } = two()
   a.store(HERE, 1)
   let taken = 0
   system.held = () => void taken++
@@ -228,7 +222,7 @@ inRust("a full stack is noticed before the part is taken", () => {
     if (a.of.word(M.Torn) !== 0) throw new Error("an exchange began without room for it")
     if (taken > 0) return
     try {
-      run(a.turns.exchange(map))
+      run(a.turns.before())
     } catch (error) {
       if (!(error instanceof RangeError)) throw error
     }
@@ -239,3 +233,47 @@ inRust("a full stack is noticed before the part is taken", () => {
   expect(system.busyOf(part)).toBe(0)
   expect(system.file(part)[0]).toBe(1)
 })
+
+/** Everything that a thread does when it goes in or out, and whether it is in before that. */
+const PASSAGES = [
+  { name: "before a call", isIn: true, pass: (a: Thread) => run(a.turns.before()) },
+  { name: "before a sleep", isIn: true, pass: (a: Thread) => a.turns.leave() },
+  { name: "after a sleep", isIn: false, pass: (a: Thread) => run(a.turns.enter()) },
+] as const
+
+/** The kernel hears of other work when it gives its lock back. That can throw, and the change is made by then. */
+for (const { name, isIn, pass } of PASSAGES)
+  inRust(`a thread that doesn't hear its turn ${name} ends, and holds up nobody`, () => {
+    const system = new System()
+    const fault = new Error("no answer")
+    let isLost = false
+    const a = system.program().thread({
+      change: (given) => {
+        const { kernel, stage, around } = given.core
+        const whole = <T>(work: () => T): T => {
+          const answer = given.core.whole(work)
+          if (isLost) throw fault
+          return answer
+        }
+        return { ...given, core: { kernel, stage, around, whole } }
+      },
+    })
+    run(a.turns.start())
+    const { part } = a.of.map(PATH, a)
+    const sibling = a.of.sibling(system.other)
+    run(sibling.turns.start())
+    if (!isIn) a.turns.leave()
+    isLost = true
+    const end = ended(() => pass(a))
+    expect(end.reason).toBe(Ending.Lost)
+    expect(end.cause).toBe(fault)
+    expect(a.of.word(M.Torn)).toBe(0)
+    // Its end takes it out by its row, and the turns of the others go on.
+    a.core.end(a.slot, THREAD_OVER)
+    expect(a.of.word(M.In) + a.of.word(M.InNext)).toBe(1)
+    const turn = a.of.word(M.Turn)
+    sibling.store(HERE, 1)
+    for (let i = 0; i < 3; i++) sibling.call()
+    expect(a.of.word(M.Turn)).toBe(turn + 3)
+    expect(system.file(part)[0]).toBe(1)
+  })

@@ -38,25 +38,21 @@ import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 /** A lender, whose number is free. */
 const THIRD = 2
 
-/** Every call is wrong here, and none of them changes who is counted. */
+/** In and Out are wrong for a thread that is there already, and then nothing changes. */
 function strict(): void {
-  const { calls, caller, turn, counts, workers } = scene()
-  const refused = (action: number, value: number, side: number, ...left: number[]): void => {
-    equal(calls.mapping_turn(caller, action, value), -Errno.INVAL)
+  const { calls, caller, turn, renew, counts, workers } = scene()
+  const refused = (action: number, side: number, ...left: number[]): void => {
+    equal(calls.mapping_turn(caller, action, 0), -Errno.INVAL)
     equal(workers.of(HOME, P.InTurn), side)
     same(counts(), left)
   }
-  refused(Turn.Out, INITIAL, Side.Out, 0, 0)
+  refused(Turn.Out, Side.Out, 0, 0)
   equal(turn(Turn.In), INITIAL)
-  refused(Turn.In, 0, Side.Even, 1, 0)
-  refused(Turn.Out, INITIAL + 1, Side.Even, 1, 0)
-  refused(Turn.Out, INITIAL - 1, Side.Even, 1, 0)
-  equal(turn(Turn.Since), INITIAL)
-  equal(turn(Turn.Out, INITIAL), INITIAL + 1)
-  equal(turn(Turn.In), INITIAL + 1)
-  refused(Turn.Out, INITIAL, Side.Odd, 0, 1)
-  equal(turn(Turn.Out, INITIAL + 1), INITIAL + 1)
-  same([workers.of(HOME, P.InTurn), ...counts()], [Side.Out, 0, 0])
+  refused(Turn.In, Side.Even, 1, 0)
+  same(renew(), [INITIAL + 1, INITIAL + 1])
+  refused(Turn.In, Side.Odd, 0, 1)
+  equal(turn(Turn.Out), INITIAL + 1)
+  refused(Turn.Out, Side.Out, 0, 0)
 }
 
 /** The other member is counted too, so a 1 that goes back twice is seen. */
@@ -72,8 +68,65 @@ function cutTurns(): number {
   }
   let steps = everyStop(workers, FIRST, () => void turn(Turn.In), agree)
   equal(turn(Turn.In), INITIAL)
-  steps += everyStop(workers, FIRST, () => void turn(Turn.Out, INITIAL), agree)
+  steps += everyStop(workers, FIRST, () => void turn(Turn.Out), agree)
   if (isChecked) equal(before > 0 && after > 0, true)
+  return steps
+}
+
+/** Where a thread can be when it goes out and in again, and what the other one lets it do. */
+const RENEWALS = {
+  /** The turn goes on, and Out and In are two counts. */
+  moves: (home: Member, other: Member) => {
+    equal(home.turn(Turn.In), INITIAL)
+    equal(other.turn(Turn.In), INITIAL)
+  },
+  /** The other one holds the turn, so Out and In are the same count. The undo list has that twice. */
+  stays: (home: Member, other: Member) => {
+    equal(other.turn(Turn.In), INITIAL)
+    same(home.renew(), [INITIAL + 1, INITIAL])
+  },
+  /** Nobody else is in. */
+  alone: (home: Member) => void equal(home.turn(Turn.In), INITIAL),
+  /** Its Worker has not heard that it is out. */
+  out: (_: Member, other: Member) => void equal(other.turn(Turn.In), INITIAL),
+} as const
+type Member = Pick<ReturnType<typeof actor>, "turn" | "renew">
+
+/**
+ * Out, the sample and In are one change, wherever it is cut short. Then the same call is made once more, both when it was undone
+ * and when all of it was there and only its answer was lost.
+ */
+function cutRenewals(): number {
+  let steps = 0
+  for (const [name, prepare] of Object.entries(RENEWALS)) {
+    const { workers, words, base, counts, other, ...home } = group()
+    prepare(home, other)
+    const state = (): readonly number[] =>
+      counts().concat(workers.of(HOME, P.InTurn), words[base + M.Turn]!)
+    const before = workers.save()
+    const from = state()
+    const first = home.renew()
+    const to = state()
+    const second = home.renew()
+    const [undone, done] = [`${from}`, `${to}`]
+    workers.restore(before)
+    const found = new Set<string>()
+    steps += everyStop(
+      workers,
+      FIRST,
+      () => void home.renew(),
+      (step) => {
+        const now = `${state()}`
+        const where = `${name}, at store ${step}: ${now}`
+        equal(now === undone || now === done, true, where)
+        found.add(now)
+        if (undone === done) return same(home.renew(), first, where)
+        same(home.renew(), now === undone ? first : second, where)
+        if (now === undone) equal(`${state()}`, done, where)
+      },
+    )
+    if (isChecked) same(found, new Set([undone, done]))
+  }
   return steps
 }
 
@@ -91,7 +144,7 @@ function cutEnds(): number {
   const steps = everyStop(workers, FIRST, act, goOn)
   act()
   same(counts(), [1, 0])
-  equal(other.turn(Turn.Out, INITIAL), INITIAL)
+  equal(other.turn(Turn.Out), INITIAL)
   return steps
 }
 
@@ -147,15 +200,15 @@ function cutLoss(): number {
 
 /** A further thread that ends takes back its own 1, and the first one's stays. */
 function siblings(): void {
-  const { workers, memory, turn, counts } = scene()
+  const { workers, memory, turn, renew, counts } = scene()
   const sibling = startSibling(workers, memory)
   equal(turn(Turn.In), INITIAL)
   equal(sibling.turn(Turn.In), INITIAL)
   equal(sibling.calls.end(sibling.caller, THREAD_OVER, NOW), 0)
   same(counts(), [1, 0])
   equal(workers.of(HOME, P.State), ProcState.Running)
-  equal(turn(Turn.Since), INITIAL)
-  equal(turn(Turn.Out, INITIAL), INITIAL + 1)
+  same(renew(), [INITIAL + 1, INITIAL + 1])
+  equal(turn(Turn.Out), INITIAL + 1)
   same(counts(), [0, 0])
 }
 
@@ -168,7 +221,7 @@ function leavesFirst(): void {
   equal(workers.of(HOME, P.State), ProcState.Running)
   equal(workers.of(HOME, P.InTurn), Side.Out)
   same(counts(), [0, 0])
-  equal(sibling.turn(Turn.Since), INITIAL + 1)
+  same(sibling.renew(), [INITIAL + 1, INITIAL + 1])
 }
 
 /** What the thread says of itself goes with the memory, and it is out in the next one. */
@@ -181,7 +234,7 @@ function moves(): void {
   equal(workers.of(THIRD, P.Memory), memory + 1)
   same([workers.of(HOME, P.InTurn), workers.of(THIRD, P.InTurn)], [Side.Out, Side.Even])
   same(counts(), [1, 0])
-  equal(third.turn(Turn.Out, INITIAL), INITIAL)
+  equal(third.turn(Turn.Out), INITIAL)
   equal(third.turn(Turn.In), INITIAL)
   equal(third.calls.release_memory(third.caller), 0)
   equal(workers.of(THIRD, P.InTurn), Side.Out)
@@ -190,17 +243,28 @@ function moves(): void {
 
 /** Only for a member of a group a note can be of the turn before, when each has one thread. */
 function lags(): void {
-  for (const [{ workers, words, calls, caller, turn }, behind] of [
+  for (const [{ workers, words, calls, caller, renew }, behind] of [
     [scene(true), 0],
     [group(true), 1],
   ] as const) {
     equal(workers.of(HOME, P.Threads), 0)
     equal(calls.mapping_busy(caller, PART, Busy.Take), 0)
-    const since = turn(Turn.Since)
+    const [, since] = renew()
     equal(calls.mapping_exchange(caller, COPY, BIG, since, 1), 0)
     equal(words[copy + MemoryMap.Brought], since - behind)
     equal(calls.mapping_busy(caller, PART, Busy.Release), 0)
   }
 }
 
-check({ strict, siblings, leavesFirst, moves, lags, cutTurns, cutEnds, cutBurial, cutLoss })
+check({
+  strict,
+  siblings,
+  leavesFirst,
+  moves,
+  lags,
+  cutTurns,
+  cutRenewals,
+  cutEnds,
+  cutBurial,
+  cutLoss,
+})

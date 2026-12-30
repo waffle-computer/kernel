@@ -15,6 +15,8 @@ export enum Ending {
   Torn,
   /** This thread's own exchange threw. Its memory is torn now, and its Busy is free. */
   Broken,
+  /** Something threw while the thread went in or out, so its Worker doesn't know its turn. The kernel does, and buries it right. */
+  Lost,
   /** An atomic instruction that can store, in a mapping for reading. */
   ReadOnly,
 }

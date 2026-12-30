@@ -26,6 +26,8 @@ test("each thread notes kernel writes with the turn after re-entry, including th
   expect(run.hasStores(map)).toBe(true)
   expect(list.getUint32(room, true)).toBe(1)
   expect(list.getUint32(main, true)).toBe(91)
+  // Brought is never ahead of what the thread itself could meet.
+  other.setTurn(turn + 1)
   expect(other.hasStores({ ...map, brought: turn + 2 })).toBe(false)
 })
 
@@ -58,6 +60,40 @@ test("the local check reaches a note in the last batch and ignores an older turn
   expect(run.hasStores(older)).toBe(false)
   notes[last] = 0
   expect(run.hasStores(older)).toBe(true)
+})
+
+/** The thread's own turn, and how many turns there are between Brought and the last one that counts. */
+const SPANS = [turn, 0xffff_ffff, 0xffff_fffe, 2 ** 31 - 1, 2 ** 31].flatMap((own) =>
+  [0, 1, 2, 2 ** 30, 2 ** 31, 2 ** 31 + 1, 2 ** 32 - 2].map((span) => [own, span] as const),
+)
+
+test("a note counts from Brought up to one turn after the thread's own", () => {
+  const { notes, map, run, data, file } = scene()
+  const start = copy / piece
+  // The first vector of the first piece is what a note in front of the mapping is about.
+  data[copy + 3] = 5
+  const isNew = (at: number, note: number, brought: number): boolean => {
+    notes.fill(brought - 1, start - 1, start + 4)
+    notes[at] = note
+    return run.hasStores({ ...map, brought: brought >>> 0 })
+  }
+  for (const [own, span] of SPANS) {
+    run.setTurn(own)
+    const newest = own + 1
+    const oldest = newest - span
+    const found = [start - 1, start, start + 3].map((at) =>
+      [oldest - 1, oldest, newest, newest + 1].map((note) => isNew(at, note, oldest)),
+    )
+    const expected = [false, true, true, false]
+    expect({ own, span, found }).toEqual({ own, span, found: [expected, expected, expected] })
+  }
+  run.setTurn(turn)
+  notes.fill(turn - 1, start - 1, start + 4)
+  notes[start - 1] = turn + 2
+  expect(run.exchange(map, file)).toBe(0n)
+  notes[start - 1] = turn + 1
+  expect(run.exchange(map, file)).toBe(1n)
+  expect(file.data[3]).toBe(5)
 })
 
 test("read-only copies consume only newer file notes and never publish even with forged turns", () => {

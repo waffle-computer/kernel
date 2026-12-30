@@ -12,7 +12,8 @@ export enum Work {
 export enum Turn {
   In = 1,
   Out,
-  Since,
+  /** Out, a sample of the turn, and in again, with nobody in between. Its two answers are `turns`. */
+  Renew,
   Start,
   Torn,
 }
@@ -67,6 +68,10 @@ interface Arguments {
 }
 
 /** These are unsigned 64-bit slots at the start of a Worker's stage. */
+enum TurnSlot {
+  Entered,
+  Since,
+}
 enum PartSlot {
   File,
   From,
@@ -109,6 +114,12 @@ export class MappingCalls {
   /** Take a result immediately. The next kernel call can reuse the same stage. */
   first(): bigint {
     return this.slots[0]!
+  }
+
+  /** Only after `Turn.Renew`: the turn that the thread is in now, and the one that it was told before it went in. */
+  turns() {
+    const s = this.slots
+    return { entered: Number(s[TurnSlot.Entered]), since: Number(s[TurnSlot.Since]) }
   }
 
   /** Only after a positive mapping_part result. Never keep a view across a wait. */

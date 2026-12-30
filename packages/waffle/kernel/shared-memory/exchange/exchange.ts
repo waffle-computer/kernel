@@ -81,7 +81,8 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
   const { exports } = new WebAssembly.Instance(module, imports)
   if (!hasLoops(exports)) throw new WebAssembly.LinkError("Missing exchange functions")
   const loops: Exchange = exports
-  const { notes, room, piecesOf, setTurn, note, hasStores } = threadOf(guest, workspace, loops)
+  const thread = threadOf(guest, workspace, loops)
+  const { notes, room, piecesOf, setTurn, note, hasStores } = thread
 
   function publish(piece: number): void {
     home.raise()
@@ -127,7 +128,7 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
   function exchange(map: Mapping, file: HeldPart, op?: FileAtomic) {
     const pieces = check(map, file.buffer)
     const offset = op ? atomicOffset(op, map) : 0
-    const { copy, twin, brought, seen, alone, whole } = map
+    const { copy, twin, brought, seen, alone } = map
     length = map.bytes
     brings = file.brings
     held = file
@@ -135,10 +136,11 @@ function bind(module: WebAssembly.Module, guest: Guest, workspace: Workspace) {
       loops.exchange(
         copy,
         twin,
-        whole ? ABSENT : notes,
+        notes,
         room,
         pieces,
         brought,
+        thread.newest(),
         seen,
         bit(brings !== seen),
         bit(alone),

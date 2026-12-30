@@ -37,15 +37,12 @@ for (const turn of [STARTING_TURN, STARTING_TURN + 1, LAST_TURN]) {
     expect(scene.enter(LOST)).toBe(turn)
     scene.condemn()
     expect(scene.counts).toEqual(counted(turn, 2, 0))
-    scene.turn(LIVING, Turn.Out, turn)
-    expect(scene.since(LIVING)).toBe(turn)
-    expect(scene.enter(LIVING)).toBe(later(turn, 1))
+    expect(scene.renew(LIVING)).toEqual([later(turn, 1), turn])
     expect(scene.counts).toEqual(counted(turn, 1, 1))
     scene.bury()
     expect(scene.counts).toEqual(counted(turn, 0, 1))
-    scene.turn(LIVING, Turn.Out, later(turn, 1))
-    expect(scene.since(LIVING)).toBe(later(turn, 2))
-    expect(scene.since(LIVING)).toBe(later(turn, 3))
+    for (const next of [later(turn, 2), later(turn, 3)])
+      expect(scene.renew(LIVING)).toEqual([next, next])
   })
 }
 
@@ -65,9 +62,9 @@ inRust("two living threads stay in when a third one is lost", () => {
   scene.condemn()
   scene.bury()
   expect(scene.counts).toEqual([2, 0])
-  scene.turn(LIVING, Turn.Out, STARTING_TURN)
-  expect(scene.since(LIVING)).toBe(STARTING_TURN)
-  scene.turn(third, Turn.Out, STARTING_TURN)
+  expect(scene.renew(LIVING)).toEqual([STARTING_TURN + 1, STARTING_TURN])
+  scene.turn(LIVING, Turn.Out)
+  scene.turn(third, Turn.Out)
   expect(scene.counts).toEqual([0, 0])
 })
 
@@ -75,7 +72,7 @@ inRust("a thread that was out when it was lost changes no count", () => {
   const scene = new Scene()
   scene.enter(LIVING)
   scene.enter(LOST)
-  scene.turn(LOST, Turn.Out, STARTING_TURN)
+  scene.turn(LOST, Turn.Out)
   scene.condemn()
   scene.bury()
   expect(scene.counts).toEqual([1, 0])
@@ -104,7 +101,7 @@ inRust("a thread can only go out of the turn that it is in", () => {
   const scene = new Scene()
   scene.enter(LIVING)
   const [calls, caller] = scene.by(LOST)
-  expect(calls.mapping_turn(caller, Turn.Out, STARTING_TURN)).toBe(-Errno.INVAL)
+  expect(calls.mapping_turn(caller, Turn.Out, 0)).toBe(-Errno.INVAL)
   expect(scene.counts).toEqual([1, 0])
 })
 
@@ -159,7 +156,7 @@ inRust("going in is whole or undone wherever its Worker stops", () => {
 inRust("going out is whole or undone wherever its Worker stops", () => {
   const steps = stopMember(
     (scene) => void scene.enter(LOST),
-    (scene) => void scene.turn(LOST, Turn.Out, STARTING_TURN),
+    (scene) => void scene.turn(LOST, Turn.Out),
   )
   if (isChecked) expect(steps).toBeGreaterThan(0)
 })
@@ -169,13 +166,13 @@ inRust("two processes with one thread each keep a mapping one turn behind", () =
   const map = scene.map()
   for (const slot of [LIVING, LOST]) expect(scene.of(slot, P.LastThread)).toBe(0)
   expect(scene.enter(LIVING)).toBe(2)
-  expect(scene.since(LOST)).toBe(2)
-  expect(scene.enter(LOST)).toBe(3)
+  expect(scene.renew(LOST)).toEqual([3, 2])
   scene.exchangeAt(3, map)
   expect(scene.publish(LIVING, map, 3)).toBe(0)
   expect(scene.broughtOf(map)).toBe(2)
+  // An exchange of the other one that has waited since the turn before.
   expect(scene.publish(LIVING, map, 2)).toBe(0)
-  expect(scene.broughtOf(map)).toBe(2)
+  expect(scene.broughtOf(map)).toBe(1)
 })
 
 /** A process with one thread that is about to exchange, with 3 as the turn that it has seen. */
@@ -193,16 +190,12 @@ inRust("a process alone in its memory keeps a mapping at the turn that it has se
   expect(scene.broughtOf(map)).toBe(3)
 })
 
-inRust("an exchange with an older turn doesn't take a mapping back", () => {
+inRust("a mapping is at the turn that the last exchange was told, however far back that is", () => {
   const [scene, map] = alone()
-  expect(scene.publish(LIVING, map, 2)).toBe(0)
-  expect(scene.broughtOf(map)).toBe(3)
-})
-
-inRust("a turn from half a cycle ago is no error and changes nothing", () => {
-  const [scene, map] = alone()
-  expect(scene.publish(LIVING, map, later(3, HALF_A_CYCLE))).toBe(0)
-  expect(scene.broughtOf(map)).toBe(3)
+  for (const since of [2, 3, later(3, HALF_A_CYCLE), LAST_TURN]) {
+    expect(scene.publish(LIVING, map, since)).toBe(0)
+    expect(scene.broughtOf(map) >>> 0).toBe(since)
+  }
 })
 
 /** A program with two threads that are both in. The number of the second one's row. */
@@ -224,9 +217,8 @@ for (const isFirst of [true, false]) {
       const [leaves, stays] = isFirst ? [LIVING, second] : [second, LIVING]
       scene.end(leaves, THREAD_OVER)
       expect(scene.counts).toEqual([1, 0])
-      scene.turn(stays, Turn.Out, STARTING_TURN)
-      expect(scene.since(stays)).toBe(STARTING_TURN + 1)
-      expect(scene.since(stays)).toBe(STARTING_TURN + 2)
+      for (const next of [STARTING_TURN + 1, STARTING_TURN + 2])
+        expect(scene.renew(stays)).toEqual([next, next])
     },
   )
 }

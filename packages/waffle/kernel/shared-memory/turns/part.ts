@@ -10,10 +10,7 @@ import { Ending, type Steps, ThreadEnded, type Wait, WaitFor } from "./steps.ts"
 
 const ALONE = 1
 const NOTHING_READ = 0n
-/**
- * Notes are compared with Brought by the sign of their difference, so beyond half of all numbers a new one can look old. From
- * here on an exchange trusts no note.
- */
+/** A mapping that nobody stores in is taken once in so many turns, long before the numbers have gone round. */
 const MOST_TURNS_BEHIND = 2 ** 30
 /** Each takes 60 bytes or more in every engine, so these are 16 KB. */
 const FRAMES_AHEAD = 256
@@ -53,7 +50,10 @@ export interface FilledMap extends MapReference, MappingRange {
   readonly brings: bigint
 }
 
-/** Whether the notes can't tell any more what is new. `since` is from before they were read. A mapping for reading has none. */
+/**
+ * Whether Brought has to come closer although nothing is new. The exchange takes what the notes name, as always: no store is left
+ * behind that long. A mapping for reading has no notes.
+ */
 export function isFarBehind({ brought, twin }: FilledMap, since: number): boolean {
   return twin !== ABSENT && (since - brought) >>> 0 >= MOST_TURNS_BEHIND
 }
@@ -74,12 +74,44 @@ export class PartExchange {
     this.calls = new MappingCalls(options.core)
   }
 
-  /** The full unsigned turn after this change. */
-  turn(action: Turn, value = 0): number {
-    this.checked(
-      this.locked(() => this.calls.call("mapping_turn", this.options.caller, action, value)),
-    )
+  /** Before the first In of a program. It says where the store notes are. */
+  start(notes: number): void {
+    const { caller } = this.options
+    this.done(this.locked(() => this.calls.call("mapping_turn", caller, Turn.Start, notes)))
+  }
+
+  /** The full unsigned turn that the thread is in now. */
+  goIn(): number {
+    this.pass(Turn.In)
     return Number(this.calls.first())
+  }
+
+  goOut(): void {
+    this.pass(Turn.Out)
+  }
+
+  /** Out and in again, and the newest turn that nobody was in from before it meanwhile. */
+  renew(): { readonly entered: number; readonly since: number } {
+    this.pass(Turn.Renew)
+    return this.calls.turns()
+  }
+
+  /**
+   * A full stack is noticed before anything changes, and the program may go on. Whatever is thrown after that can hide that the
+   * thread has changed its turn already, because the kernel hears of other work when it gives its lock back. The thread would note
+   * its next stores with the wrong turn, so it ends. Nobody makes such a call once more.
+   */
+  private pass(action: Turn): void {
+    const { caller } = this.options
+    tryStack(FRAMES_AHEAD)
+    const call = (): number => {
+      try {
+        return this.calls.call("mapping_turn", caller, action, 0)
+      } catch (cause) {
+        throw new ThreadEnded(Ending.Lost, { cause })
+      }
+    }
+    this.done(this.locked(call))
   }
 
   find(address: number, bytes: number): FilledMap | undefined {
@@ -97,8 +129,9 @@ export class PartExchange {
   }
 
   /**
-   * Both ways at once, with an atomic instruction in between if there is one, whose old value it answers. `since` is what the
-   * kernel said before anybody looked at the notes, and only then Brought moves. `undefined` when the mapping has gone.
+   * Both ways at once, with an atomic instruction in between if there is one, whose old value it answers. The thread is in, and
+   * has told the binding its turn. `since` is what its last `renew` has said, and only then Brought moves. `undefined` when the
+   * mapping has gone.
    */
   *exchange(from: MapReference, since?: number, op?: AtomicInstruction): Steps<bigint | undefined> {
     let map: MapReference | undefined = from
@@ -110,15 +143,6 @@ export class PartExchange {
       map = this.again(map)
     }
     return undefined
-  }
-
-  /** The same with a part that the caller has. False when the mapping has gone or isn't filled. */
-  exchangeHeld(map: MapReference, file: HeldPart): boolean {
-    return this.orTorn(() => {
-      const now = this.again(map)
-      if (now) this.publish(now, file)
-      return now !== undefined
-    })
   }
 
   /** Copy and twin get the file's bytes. The caller has the part, and says `mapping_fill` after this. */
@@ -188,9 +212,7 @@ export class PartExchange {
     const { caller, inside, run } = this.options
     // Whoever comes in from now on sees that Brings isn't Seen, and waits for Busy.
     const alone = inside() === ALONE
-    // Asked again here, because Brought can have moved during a wait, and because news or a note can be why this is due.
-    const whole = since !== undefined && isFarBehind(now, since)
-    const map = { ...now, alone, whole }
+    const map = { ...now, alone }
     const { seen, value } = op
       ? run.exchange(map, file, op.onFile(file.buffer))
       : { seen: run.exchange(map, file), value: NOTHING_READ }

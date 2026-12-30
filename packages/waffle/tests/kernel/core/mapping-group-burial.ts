@@ -19,7 +19,7 @@ import { NOW, SECOND } from "./memory-groups/workers.ts"
 /** Both members are counted in the same turn. */
 function lostMember(isMapped: boolean, hasRunner: boolean) {
   const members = group(isMapped)
-  const { workers, words, base, memory, calls, caller, turn, counts, other } = members
+  const { workers, words, base, memory, calls, caller, turn, renew, counts, other } = members
   equal(turn(Turn.In), INITIAL)
   equal(other.turn(Turn.In), INITIAL)
   const runner = hasRunner ? runnerOf(workers, OTHER) : undefined
@@ -51,9 +51,9 @@ function lostMember(isMapped: boolean, hasRunner: boolean) {
     else {
       same(wait(), [Answer.DONE, 0])
       if (answer === Answer.NOT_YET) different(workers.of(HOME, P.Wake), seen)
-      turn(Turn.Out, INITIAL)
-      const since = turn(Turn.Since)
-      equal(turn(Turn.Since), since + 1)
+      turn(Turn.Out)
+      const [entered] = renew()
+      same(renew(), [entered + 1, entered + 1])
     }
     // The next stop begins with the same mappings, which `save` doesn't keep.
     const kept = words.slice()

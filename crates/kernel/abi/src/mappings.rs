@@ -32,7 +32,7 @@ crate::numbered! { PartState
 crate::numbered! { Turn
     In = 1,
     Out = 2,
-    Since = 3,
+    Renew = 3,
     Start = 4,
     Torn = 5,
 }

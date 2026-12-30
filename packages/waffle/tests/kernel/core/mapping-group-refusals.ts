@@ -156,8 +156,8 @@ function toldAfter(): void {
     }
     same(counts(), [1, 0])
     equal(workers.of(OTHER, P.InTurn), Side.Even)
-    equal(other.turn(Turn.Out, INITIAL), INITIAL)
-    equal(other.turn(Turn.Since), INITIAL + 1)
+    equal(other.turn(Turn.Out), INITIAL)
+    same(other.renew(), [INITIAL + 1, INITIAL + 1])
   }
 }
 

@@ -60,7 +60,10 @@ export interface Exchange {
   /** Before a kernel write, after re-entry. Empty ranges and absent notes do nothing.
    * The Worker verifies the destination against the current guest memory first. */
   note(notes: number, address: number, bytes: number, turn: number): void
-  /** For the pre-lock check, pass news = 0 and use only the count. With news = 1
+  /** A note counts from brought up to newest, both included and going round zero. newest
+   * is one turn after the thread's own, because a sibling can be there and can overwrite
+   * a note before it stores. Anything beyond is an old note, whose store is out already.
+   * For the pre-lock check, pass news = 0 and use only the count. With news = 1
    * the batch's file notes must already be at room + fileNotes. Pass at most batch
    * pieces, in groups of four. The list in room is untrusted after this call. */
   pick(
@@ -70,13 +73,14 @@ export interface Exchange {
     room: number,
     pieces: number,
     brought: number,
+    newest: number,
     seen: bigint,
     news: 0 | 1,
   ): number
   /** Complete part. Set news when Brings differs from Seen. Decide alone after locking.
    * Use around calls, barriers and mapped atomics, at turn checks, and before signal
-   * delivery. On return commit Seen. Only a before-call since() advances Brought,
-   * one turn behind for threaded programs. Returns whether Brings rose. */
+   * delivery. On return commit Seen. Only the sample before a call moves Brought,
+   * one turn behind it for threaded programs. Returns whether Brings rose. */
   exchange(
     copy: number,
     twin: number,
@@ -84,6 +88,7 @@ export interface Exchange {
     room: number,
     pieces: number,
     brought: number,
+    newest: number,
     seen: bigint,
     news: 0 | 1,
     alone: 0 | 1,

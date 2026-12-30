@@ -1,6 +1,5 @@
 /** When one thread of a program exchanges its shared mappings, and with which turn it leaves its notes. */
 import { M, MEMORY_BASE } from "../../core.ts"
-import { Turn } from "../calls.ts"
 import { ATOMIC_FENCE, atomicInstruction } from "../exchange/atomic.ts"
 import type { HeldPart } from "../exchange/exchange.ts"
 import type { MappingRange } from "../exchange/thread.ts"
@@ -8,7 +7,6 @@ import {
   type AtomicInstruction,
   type FilledMap,
   isFarBehind,
-  type MapReference,
   PartExchange,
   STALE,
   type ThreadOptions,
@@ -40,32 +38,38 @@ export class ThreadTurns {
 
   /** Before the first store of a program or of a new thread. */
   *start(): Steps<void> {
-    this.parts.turn(Turn.Start, this.options.notes)
+    this.parts.start(this.options.notes)
     yield* this.enter()
   }
 
   /** After a sleep, and before the kernel writes the result of the call into the program. */
   *enter(): Steps<void> {
     if (this.entered !== undefined) throw new Error("The thread is in already")
-    this.goIn()
+    this.entered = this.parts.goIn()
+    this.setTurn()
     yield* this.exchangeEach(hasNews)
   }
 
   /** Before a sleep, and at the end. It stores nothing until it enters again. */
   leave(): void {
-    const { entered } = this
-    if (entered === undefined) throw new Error("The thread is not in")
+    this.checkIn()
+    this.parts.goOut()
     this.entered = undefined
-    this.parts.turn(Turn.Out, entered)
   }
 
-  /** Before a call: what this program has stored goes to the files. What others have brought comes too, because it goes in anew. */
+  /**
+   * Before a call: what this program has stored goes to the files. What others have brought comes too, because it goes in anew.
+   *
+   * It is one kernel call when nothing is new. A thread between the sample and its way in could be asleep there while the turns of
+   * its siblings go round.
+   */
   *before(): Steps<void> {
-    this.leave()
-    const since = this.parts.turn(Turn.Since)
-    this.goIn()
+    this.checkIn()
+    const { entered, since } = this.parts.renew()
+    this.entered = entered
+    this.setTurn()
     const { run } = this.options
-    // A mapping without new stores needs no Busy until it is far behind: then no older note than Brought hides one either.
+    // A mapping without new stores needs no Busy until it is far behind.
     const isDue = (map: FilledMap): boolean =>
       hasNews(map) || isFarBehind(map, since) || run.hasStores(map)
     yield* this.exchangeEach(isDue, since)
@@ -104,19 +108,9 @@ export class ThreadTurns {
   }
 
   /**
-   * One mapping that this takes Busy for, as in `munmap` and `msync`. Brought stays, because nobody has asked
-   * `since`. False when the mapping has gone or isn't filled.
+   * Fills a new copy, or an upgraded one with its twin, while the caller has Busy and `file`. A throw is a `ThreadEnded`, and Busy
+   * is free then.
    */
-  *exchange(map: MapReference): Steps<boolean> {
-    return (yield* this.parts.exchange(map)) !== undefined
-  }
-
-  /** The same while the caller has Busy and `file`. A throw is a `ThreadEnded`, and Busy is free then. */
-  exchangeHeld(map: MapReference, file: HeldPart): boolean {
-    return this.parts.exchangeHeld(map, file)
-  }
-
-  /** Fills a new copy, or an upgraded one with its twin, while the caller has Busy and `file`. Throws as `exchangeHeld`. */
   fill(range: MappingRange, file: HeldPart): void {
     this.parts.fill(range, file)
   }
@@ -146,14 +140,13 @@ export class ThreadTurns {
     return op.apply(buffer, op.address)
   }
 
-  private goIn(): void {
-    this.entered = this.parts.turn(Turn.In)
-    this.setTurn()
+  private checkIn(): number {
+    if (this.entered === undefined) throw new Error("The thread is not in")
+    return this.entered
   }
 
   private setTurn(): void {
-    if (this.entered === undefined) throw new Error("The thread is not in")
-    this.options.run.setTurn(this.entered)
+    this.options.run.setTurn(this.checkIn())
   }
 
   /** Each filled mapping of this memory once, or again when a sibling has unmapped the one where this stood. */

@@ -97,7 +97,7 @@ async function buried(code: WebAssembly.Module, checked: boolean): Promise<void>
   equal(words[copy + MemoryMap.Count], 2)
   equal(words[base + M.In], 1)
   const { calls: live, caller: next } = survivor
-  equal(live.mapping_turn(next, Turn.Since, 0), -Errno.INTR)
+  equal(live.mapping_turn(next, Turn.Renew, 0), -Errno.INTR)
   equal(live.mapping_next(next, 0), -Errno.INTR)
   equal(live.mapping_busy(next, PART, Busy.Take), -Errno.INTR)
   equal(words[busy], 0)

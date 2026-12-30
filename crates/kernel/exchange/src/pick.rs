@@ -13,24 +13,26 @@ pub const NOTES: u32 = 2;
 pub const ROOM: u32 = 3;
 pub const COUNT: u32 = 4;
 pub const BROUGHT: u32 = 5;
-pub const SEEN: u32 = 6;
-pub const NEWS: u32 = 7;
+pub const NEWEST: u32 = 6;
+pub const SEEN: u32 = 7;
+pub const NEWS: u32 = 8;
 
-const GROUP: u32 = 8;
-const CARRY: u32 = 9;
-const MASK: u32 = 10;
-const CHECK: u32 = 11;
-const PIECE_INDEX: u32 = 12;
-const FOUND: u32 = 13;
-const SINCE: u32 = 14;
-const AFTER: u32 = 15;
-const SIGN: u32 = 16;
+const GROUP: u32 = 9;
+const CARRY: u32 = 10;
+const MASK: u32 = 11;
+const CHECK: u32 = 12;
+const PIECE_INDEX: u32 = 13;
+const FOUND: u32 = 14;
+const SINCE: u32 = 15;
+const SPAN: u32 = 16;
+const AFTER: u32 = 17;
+const SIGN: u32 = 18;
 
 const LANES: i32 = 4;
 const ALL: i32 = (1 << LANES) - 1;
 
 pub fn pieces() -> Function {
-    let mut f = Function::new([(6, I32), (3, V128)]);
+    let mut f = Function::new([(6, I32), (4, V128)]);
     let c = &mut f.instructions();
     c.local_get(COUNT)
         .i32_const(1)
@@ -66,12 +68,21 @@ pub fn pieces() -> Function {
         .i32_load(at(0))
         .local_get(BROUGHT)
         .i32_sub()
-        .i32_const(0)
-        .i32_ge_s()
+        .local_get(NEWEST)
+        .local_get(BROUGHT)
+        .i32_sub()
+        .i32_le_u()
         .local_set(CARRY)
         .end()
         .end();
+    // A note counts from Brought up to the newest turn that anybody can note now, both included. Turns go round, so both
+    // are distances from Brought.
     c.local_get(BROUGHT).i32x4_splat().local_set(SINCE);
+    c.local_get(NEWEST)
+        .local_get(BROUGHT)
+        .i32_sub()
+        .i32x4_splat()
+        .local_set(SPAN);
     // Flip the sign bit for the unsigned file clock. Wasm has only signed SIMD i64 comparisons.
     c.i64_const(i64::MIN).i64x2_splat().local_set(SIGN);
     c.local_get(SEEN)
@@ -106,9 +117,9 @@ fn candidates(c: &mut InstructionSink<'_>) {
         .v128_load(at(0))
         .local_get(SINCE)
         .i32x4_sub()
+        .local_get(SPAN)
+        .i32x4_le_u()
         .i32x4_bitmask()
-        .i32_const(ALL)
-        .i32_xor()
         .local_tee(MASK);
     c.i32_const(1)
         .i32_shl()

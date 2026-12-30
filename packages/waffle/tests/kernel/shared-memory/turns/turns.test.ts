@@ -266,7 +266,7 @@ inRust("Brought follows a quiet program before its turns are half the numbers ah
 inRust(
   "Busy of another Worker and a late buffer are waited for outside, then all is looked at",
   () => {
-    const { system, a, b, part, theirs } = two()
+    const { system, a, b, part } = two()
     a.store(HERE, 1)
     const steps = a.turns.before()
     // The other program is in the middle of its own exchange while this one begins.
@@ -275,7 +275,7 @@ inRust(
       system.held = undefined
       expect(steps.next().value).toEqual({ kind: WaitFor.Busy, part, holder: OTHER + 1 })
     }
-    expect(run(b.turns.exchange(theirs))).toBe(true)
+    run(b.turns.before())
     expect(system.busyOf(part)).toBe(0)
     system.late.add(part)
     expect(steps.next().value).toEqual({ kind: WaitFor.Buffer, part })
@@ -303,8 +303,6 @@ inRust("a mapping that goes during a wait is left out, and the walk goes on behi
   const left = gone[0] === ours.part ? second : ours
   expect(system.file(left.part)[0]).toBe(left === second ? 2 : 1)
   expect(system.file(gone[0]!)[0]).toBe(0)
-  const lost = gone[0] === ours.part ? ours : second
-  expect(run(a.turns.exchange(lost))).toBe(false)
 })
 
 /** Numbers that are the same in each run. */
