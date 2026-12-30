@@ -10,13 +10,14 @@ import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import { CONTINUED, stoppedBy } from "../../../kernel/abi/child-status.ts"
 import { Errno, Job, P, Signal, THREAD_OVER, signaled } from "../../../kernel/tables/layout.ts"
-import type { Kernel } from "../core.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { WaitEvent } from "../../../kernel/tables/process.ts"
 import { testReleased } from "../program-tests.ts"
 import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
 import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { I32, Op } from "../../../kernel/worker/wasm-code.ts"
+import { learnMemory } from "./fork-scene.ts"
 import { SECOND, scene, send, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
@@ -30,7 +31,7 @@ const ANY_NEWS = WaitEvent.Ended | WaitEvent.Stopped | WaitEvent.Continued
 const STOPPED = stoppedBy(Signal.STOP)
 
 /** A child event names this process. A poll with no event returns two zeroes. */
-function newsFor(kernel: Kernel, parent: number, pid: number) {
+function newsFor(kernel: WorkerKernel, parent: number, pid: number) {
   expect(pid).toBeGreaterThan(0)
   const collect = childNews(kernel, parent, ANY_NEWS)
   return (...statuses: number[]): void => {
@@ -179,7 +180,7 @@ test("a thread that forks sleeps until the others stand still", async () => {
   const { kernel: other, jobs, programs } = await besideHost(host, 1)
   jobs.begin()
   jobs.addModule(PROGRAM, Job.Thread)
-  other.learnMemory(kernel.memoryOf(p.slot))
+  learnMemory(other, kernel.memoryOf(p.slot))
   expect(new ProgramStarts(kernel).spawnThread(p.slot, PROGRAM, 0)).toBeGreaterThan(0)
   const thread = jobs.nextJob()
   expect(thread).toBeGreaterThanOrEqual(0)
