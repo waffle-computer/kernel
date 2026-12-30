@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 /** The disk Worker of a stored volume in a thread of its own, as `receive-disk.ts` runs it, over a file in memory. */
 import { type DiskMail, type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
+import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"
 import { DiskCore, inRust } from "../../../../kernel/core/disk/disk.ts"
 import type { Tables } from "../../../../kernel/core/tables.ts"
@@ -8,7 +9,7 @@ import { diskSleep, STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
 import { DiskInbox, type ToDisk } from "../../../../kernel/shared-memory/delivery/disk.ts"
 import { workerBuffers } from "../../../../kernel/shared-memory/delivery/worker.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
-import { DISK_OWNER, Kernel, type KernelLayout, ROOT_INO } from "../../core.ts"
+import { DISK_OWNER, Head, Kernel, type KernelLayout, ROOT_INO } from "../../core.ts"
 import { coreFile } from "../../core/files.ts"
 import { chooseCore, diskCore, memories } from "../../core/version.ts"
 
@@ -26,7 +27,18 @@ export enum Told {
   HOLDS,
   /** 1 while it does that. By then it has looked for messages. */
   IS_HELD,
+  /** What keeps it busy until it hears the next message, one of `Rush`. */
+  RUSH,
   WORDS,
+}
+/** What programs do so fast that there is more to do each time the disk Worker looks. */
+export enum Rush {
+  NONE,
+  /** They read what is not in memory. */
+  READS,
+  SYNCS,
+  /** They change so many pages that these have to be written before anybody asks. */
+  WRITES,
 }
 export interface IdleDisk {
   readonly tables: Tables
@@ -54,14 +66,28 @@ function loseWakes(): void {
   const never = { async: true, value: new Promise<"ok">(() => {}) } as const
   Object.assign(Atomics, { waitAsync: () => never })
 }
+const isRush = (told: Int32Array, rush: Rush): boolean => Atomics.load(told, Told.RUSH) === rush
 /** The same answers, which the test sees too. */
-function watched(mail: DiskMail, told: Int32Array): DiskMail {
+function watched(mail: DiskMail, told: Int32Array, w: Int32Array): DiskMail {
   const isDue = (): boolean => {
     const answer = mail.isDue()
     Atomics.store(told, Told.IS_DUE, Number(answer))
+    // The next page is wanted before this Worker sleeps.
+    if (answer && isRush(told, Rush.READS)) Atomics.add(w, Head.DISK_WAKE, 1)
     return answer
   }
   return { isDue, heard: () => mail.heard() }
+}
+/** Each time before the disk Worker looks what is to be saved. */
+function rush(disk: SharedDisk, told: Int32Array, w: Int32Array): void {
+  const serveLoads = disk.serveLoads.bind(disk)
+  disk.serveLoads = (mayCommit) => {
+    if (isRush(told, Rush.SYNCS)) Atomics.add(w, Head.SYNC_WANT, 1)
+    // Only the count: as many are changed again as soon as these are written.
+    if (isRush(told, Rush.WRITES)) w[Head.DIRTY_PAGE_COUNT] = disk.at.pages
+    else if (w[Head.DIRTY_PAGE_COUNT] === disk.at.pages) w[Head.DIRTY_PAGE_COUNT] = 0
+    return serveLoads(mayCommit)
+  }
 }
 async function serve({ tables, at, told, losesWakes }: IdleDisk): Promise<void> {
   if (losesWakes) loseWakes()
@@ -88,6 +114,7 @@ async function serve({ tables, at, told, losesWakes }: IdleDisk): Promise<void> 
     Atomics.add(told, Told.NAPS, 1)
     rest(wake, limitMs)
   }
+  rush(disk, told, w)
   inbox.mount(VOLUME, core)
   postMessage(MOUNTED)
   await runDisk({
@@ -97,7 +124,7 @@ async function serve({ tables, at, told, losesWakes }: IdleDisk): Promise<void> 
     disk,
     file,
     sleep,
-    mail: watched(workerBuffers(core), told),
+    mail: watched(workerBuffers(core), told, w),
     takeLock: async () => {},
     giveLockBack: async () => {},
   })
@@ -109,6 +136,7 @@ if (!Bun.isMainThread) {
       heard = data.told
       return void serve(data)
     }
+    Atomics.store(heard, Told.RUSH, Rush.NONE)
     inbox.receive(data)
     Atomics.add(heard, Told.HEARD, 1)
   })

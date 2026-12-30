@@ -11,7 +11,7 @@ import { memories } from "../../core/version.ts"
 import { chooseForFile } from "../../scene.ts"
 import { answering, tablesFor, worldOn } from "../../world.ts"
 import { Scene } from "./fixture.ts"
-import { type IdleDisk, MOUNTED, Told, VOLUME } from "./idle-disk.ts"
+import { type IdleDisk, MOUNTED, Rush, Told, VOLUME } from "./idle-disk.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
@@ -79,6 +79,10 @@ class Idle {
   join(): void {
     this.scene.recipients.set(DISK_OWNER, this.target)
     this.scene.page.welcome(this.target)
+  }
+  /** From its next look on it finds more to do each time, until it hears a message. */
+  rush(rush: Rush): void {
+    Atomics.store(this.told, Told.RUSH, rush)
   }
   is(what: Told, value: number): boolean {
     return Atomics.load(this.told, what) === value
@@ -175,6 +179,38 @@ inRust("a message between its last look and its sleep ends that sleep", async ()
   await scene.freed(a.part)
   await idle.quiet()
 })
+
+for (const [what, rush] of [
+  ["read what is not in memory", Rush.READS],
+  ["sync", Rush.SYNCS],
+  ["change more pages than there is room for", Rush.WRITES],
+] as const) {
+  inRust(`it hears a delivery and a recall while programs ${what} without a pause`, async () => {
+    const idle = await Idle.start()
+    const { scene } = idle
+    idle.join()
+    await idle.quiet()
+    const a = scene.begin()
+    await idle.beforeSleep(async () => {
+      expect(await scene.page.request(a.part)).toBe(0)
+      idle.rush(rush)
+    })
+    await until(() => idle.is(Told.HEARD, 1))
+    await idle.quiet()
+    await idle.beforeSleep(async () => {
+      scene.rollback(a)
+      scene.page.leaving(a.part)
+      const { length } = scene.woken
+      await until(() => scene.woken.length > length)
+      idle.rush(rush)
+    })
+    // Only a message ends the rush, so it was heard during it.
+    await until(() => idle.is(Told.HEARD, 2))
+    await scene.freed(a.part)
+    await idle.quiet()
+    expect(scene.errors).toEqual([])
+  })
+}
 
 inRust("it sleeps again after a post that failed, and gets the buffer later", async () => {
   const idle = await Idle.start()

@@ -47,6 +47,8 @@ const ASK_EVERY_MS = 1000
 const LOOK_MS = 5
 /** WebKit loses some wake-ups of `Atomics.waitAsync`, so look this often whether programs have changed something. */
 const LOOK_FOR_CHANGES_MS = 250
+/** A message of the page waits no longer than this for a Worker that finds work again and again, and for what it is just doing. */
+const HEAR_EVERY_MS = 50
 /** And this often in line for the lock, whether the page is hidden again. A phone may stop it a moment later. */
 const LOOK_IN_LINE_MS = 50
 /** A browser that has not said by then how much room there is does not say it at all. */
@@ -124,7 +126,10 @@ export async function runDisk(job: DiskJob): Promise<never> {
   const loop = new DiskLoop(job)
   try {
     loop.askRoom()
-    for (;;) await loop.turn()
+    for (;;) {
+      await loop.turn()
+      await loop.letMailIn()
+    }
   } catch (error) {
     // `loseDisk` puts an error of the kernel's own over that of the last save. So the mark for a save that goes on stays up instead.
     if (!isAllKept(job)) Atomics.store(w, Head.COMMITTING, Flag.UP)
@@ -149,6 +154,8 @@ class DiskLoop {
   /** What `onUnsaved` heard last, and whether the store had failed by then. */
   private refusal: number | undefined
   private hadFailed = false
+  /** When a message of the page could last be heard, or it was seen that none is due. */
+  private heardAt = performance.now()
   constructor(private readonly job: DiskJob) {
     const { w, disk } = job
     this.calm = new Calm(w, disk)
@@ -259,15 +266,34 @@ class DiskLoop {
     if (asideMs <= 0) return this.setAside()
     return this.restInReach(wake, Math.min(leftMs, calmMs, asideMs))
   }
+  /**
+   * Work that never ends in a sleep must not keep the page's messages away: programs that sync or fill the memory as fast as this Worker
+   * answers, or the tidying after them. Looks only now and then, because each look goes through the table.
+   */
+  async letMailIn(): Promise<void> {
+    const { mail } = this.job
+    if (!mail || performance.now() - this.heardAt < HEAR_EVERY_MS) return
+    if (mail.isDue()) await after(0)
+    this.heardAt = performance.now()
+  }
   /** Sleeps. As long as the browser owes an answer or the page a message, it does so in a way that lets this Worker hear it. */
   private async restInReach(wake: number, limitMs: number): Promise<void> {
     const { asking } = this
     const { file, mail } = this.job
     // `wake` was read before this. So the page's next message ends the sleep, or keeps it from beginning.
     const heard = mail?.isDue() ? mail.heard() : undefined
-    if (!asking && !file.looking && !heard) return this.rest(wake, limitMs)
+    if (asking || file.looking || heard) await this.restListening(wake, limitMs, heard)
+    else this.rest(wake, limitMs)
+    this.heardAt = performance.now()
+  }
+  private async restListening(
+    wake: number,
+    limitMs: number,
+    heard: Promise<void> | undefined,
+  ): Promise<void> {
+    const { asking } = this
     this.tellUnsaved()
-    const ends: Promise<unknown>[] = [this.wokenOrLate(wake, limitMs)]
+    const ends: Promise<unknown>[] = [this.wokenOrLate(wake, limitMs, heard !== undefined)]
     // `looking` isn't waited for. Where databases always fail it stays open while programs save, and would remember each such wait.
     if (asking) ends.push(asking)
     if (heard) ends.push(heard)
@@ -581,11 +607,21 @@ class DiskLoop {
     if (isInTime === undefined) setFileState(this.job.w, FileState.CLOSED)
     return isInTime
   }
-  /** Like a sleep, but the browser's answers and the page's messages reach this Worker. */
-  private async wokenOrLate(wake: number, mostMs = LOOK_FOR_CHANGES_MS): Promise<false> {
+  /**
+   * Like a sleep, but the browser's answers and the page's messages reach this Worker. When programs want something already, there is no
+   * wait, and nothing reaches it. `isMailDue`: then it still goes to its event loop once, or programs that go on asking could keep a
+   * message away for ever.
+   */
+  private async wokenOrLate(
+    wake: number,
+    mostMs = LOOK_FOR_CHANGES_MS,
+    isMailDue = false,
+  ): Promise<false> {
     const { w } = this.job
     const limitMs = Math.min(mostMs, LOOK_FOR_CHANGES_MS)
-    await Promise.race([Atomics.waitAsync(w, Head.DISK_WAKE, wake, limitMs).value, after(limitMs)])
+    const woken = Atomics.waitAsync(w, Head.DISK_WAKE, wake, limitMs)
+    if (woken.async) await Promise.race([woken.value, after(limitMs)])
+    else if (isMailDue) await after(0)
     return false
   }
 
