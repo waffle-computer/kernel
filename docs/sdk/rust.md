@@ -154,6 +154,36 @@ The SDK checks each link before Cargo caches it. Verification needs the
 Wasm `name` section, so `strip = true` and `strip = "symbols"` strip only
 debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
 
+## Use the SDK's crate patches
+
+Some crates select their implementation by OS name or treat every Wasm
+target as a browser. The SDK supplies patches for `getrandom` 0.2.17, 0.3.4
+and 0.4.3 and `filetime` 0.2.29. They select libc's `getentropy` and the
+Unix file timestamp calls. See the [source notes](../bun-patches.md#entropy-for-unix-wasm).
+
+Set `sdk` to the absolute path to the kernel checkout. From the root of
+your Cargo workspace, stage the patches and update the affected entries in
+`Cargo.lock`. This example assumes the project uses all four versions.
+Keep only the versions in your lockfile.
+
+```sh
+cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
+cargo +nightly-2026-09-15 fetch --locked
+for dep in filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3; do
+  cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
+done
+cargo +nightly-2026-09-15 build --locked --config "$cfg"
+cargo waffle build --locked --config "$cfg"
+```
+
+Check the selected packages in `Cargo.lock` for the same `+waffle.` revision
+and commit the lockfile. Cargo may list other versions under `[[patch.unused]]`.
+If a required patch appears there, check the package specification and
+version constraint before building. Pass the same `--config` to host and guest Cargo
+commands. Each checkout stages its own sources without editing the registry
+cache. Once the inputs are cached, use `ports.ts --offline` and build with
+`--frozen`.
+
 ## Inspect dependencies and lint the guest
 
 Use the same target, package and feature selection as the build. For a
