@@ -314,12 +314,20 @@ export class Contents {
     const { size } = await this.steps.statOpen(handle, name)
     await this.shorten(handle, name, size, length)
   }
-  /** The kernel takes only so many pages of a mapped file away in one change, and none when there are more. */
+  /**
+   * From a file as long as `from`. The kernel takes only so many pages of a mapped one away in one change, and none when there are more.
+   * Programs can change its length meanwhile. One that is short enough by then must not grow again.
+   */
   private async shorten(handle: number, name: string, from: number, to: number): Promise<void> {
-    const most = this.files.mayBeMapped(handle) ? STEP : Infinity
-    for (let at = from; at > to;) {
-      at = Math.max(to, at - most)
-      await this.cut(handle, name, at)
+    if (from <= to) return
+    if (!this.files.mayBeMapped(handle)) {
+      await this.cut(handle, name, to)
+      return
+    }
+    for (;;) {
+      const { size } = await this.steps.statOpen(handle, name)
+      if (size <= to) return
+      await this.cut(handle, name, Math.max(to, size - STEP))
     }
   }
   private cut(handle: number, name: string, length: number, seen?: StoreStat): Promise<number> {

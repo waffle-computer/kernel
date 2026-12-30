@@ -4,16 +4,21 @@ import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { Access } from "../../../../kernel/abi/wire.ts"
 import { AS_ITSELF } from "../../../../kernel/core/page.ts"
+import { valueOf } from "../../../../kernel/core/reply.ts"
+import { Answer, Step } from "../../../../kernel/core/shared-numbers.ts"
 import { WatchesInRust } from "../../../../kernel/core/watches-in-rust.ts"
 import { Change } from "../../../../kernel/core-ts/files/src/shared/witness.ts"
 import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { serveFiles } from "../../../../kernel/shared-memory/files/page.ts"
 import { PageStore } from "../../../../kernel/page/own/store.ts"
+import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { Head, LockTaken, OpenFlag, type RustCore } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
+import { makeWorld } from "../../world.ts"
 import { Core } from "../builds.ts"
 import { type File, PATH } from "../mapping-pages/file.ts"
 import { OwnPage } from "../own-page.ts"
+import { fillText, writeAt } from "../programs.ts"
 import { PageSide } from "./page-side.ts"
 import { HOME, inTwoParts, PAGE, PART, Program, Shared } from "./shared.ts"
 
@@ -271,3 +276,57 @@ inRust(
     two.free()
   },
 )
+
+/** Two parts with a megabyte between them that nobody has mapped. */
+function large(): Two {
+  const h = new Hand(false).with(makeWorld(false, 2048)).as(0)
+  const from = PART + 1024 * 1024
+  return new Two(inTwoParts(from + PART, from, h))
+}
+function empty({ caller, calls, file, parts, by }: Program): void {
+  expect(valueOf(calls.truncate(caller, file.fd, 0n, Step.WHOLE))).toBe(1)
+  const resize = parts.resizeOf(caller, file.fd)!
+  let answer = 1
+  while (answer > 0) answer = parts.through(by, resize.step, true)
+  expect(answer).toBe(Answer.DONE)
+}
+const meanwhile: Record<
+  string,
+  { readonly change: (program: Program) => void; readonly left: number }
+> = {
+  "makes the file empty": { change: empty, left: 0 },
+  "appends a megabyte": {
+    change({ file: { h, fd } }) {
+      const { size } = h.look(PATH)
+      for (let i = 0; i < 256; i++)
+        expect(writeAt(h, fd, size + i * PAGE, fillText(h, "more"))).toBe(0)
+    },
+    left: 10,
+  },
+}
+for (const [what, { change, left }] of Object.entries(meanwhile))
+  inRust(`shorter contents while a program ${what}`, async () => {
+    const two = large()
+    const program = new Program(two.file)
+    program.others.push(two.second)
+    const { rust } = two.own
+    const { write, truncate } = rust
+    let isFirst = true
+    rust.write = (...given) => {
+      const count = write.apply(rust, given)
+      if (isFirst && count === 10) {
+        isFirst = false
+        change(program)
+      }
+      return count
+    }
+    rust.truncate = (handle, bytes, seen) => {
+      expect(bytes).toBeLessThan(sizeOf(two.file))
+      return truncate.call(rust, handle, bytes, seen)
+    }
+    await two.contents.write(PATH, some(10))
+    expect(isFirst).toBe(false)
+    expect(sizeOf(two.file)).toBe(left)
+    expect(two.file.home.subarray(0, left)).toEqual(some(left))
+    two.free()
+  })
