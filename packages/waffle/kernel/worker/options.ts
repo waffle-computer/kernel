@@ -3,8 +3,10 @@ import type { Around, CombinedCalls, CoreModules, Question, RustCore } from "../
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission/admitted.ts"
 import type { MemoryLimits } from "./instances/memory-budget.ts"
-import type { Compiled, CompiledFile } from "./program.ts"
+import type { Compiled, CompiledFile, Image } from "./program.ts"
 import type { ProgramsElsewhere } from "./program-file.ts"
+import type { Host } from "./host.ts"
+import type { MappedThreads } from "../shared-memory/lifetime/contract.ts"
 import type { SlotLimits } from "./instances/slots.ts"
 
 /** When a program goes to another Worker instead of the one its parent is in. */
@@ -88,6 +90,8 @@ export interface HostOptions {
   readonly admit?: Admit
   /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
   readonly companion: (program: Forking, file: number, signal: AbortSignal) => Promise<Copies>
+  /** What programs with shared mappings need. Without it none can have any. */
+  readonly mappings?: (host: Host) => MappedThreads<Image>
   /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
   readonly foresees?: boolean
 }

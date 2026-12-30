@@ -88,6 +88,8 @@ import type { Slots } from "./instances/slots.ts"
 import { traced } from "./traced.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { FOREIGN } from "../late/vouched.ts"
+import { Lifetime } from "../shared-memory/lifetime/lifetime.ts"
+import { wholeBeside } from "./instances/beside.ts"
 
 const FAULT_STATUS = 1
 const CANNOT_START = 126
@@ -136,6 +138,8 @@ export abstract class Host implements Lifecycle {
   readonly slots: Slots
   readonly shared: SharedImages
   readonly core: RustCore | undefined
+  /** What the programs here have mapped, when their memory changes hands. */
+  readonly mappings: Lifetime<Image> | undefined
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
   readonly programs: KnownPrograms
@@ -197,6 +201,7 @@ export abstract class Host implements Lifecycle {
     if (this.core) this.core.onMeasure = measure
     this.core?.askThrough(files.questions)
     this.core?.readFrom(image)
+    this.mappings = this.core && new Lifetime(this.core, kernel, options.mappings?.(this))
   }
 
   abstract tick(p: Task): number
@@ -635,7 +640,9 @@ export abstract class Host implements Lifecycle {
     if (p.awaited) this.waitNoMore(p)
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
+    this.mappings?.ends(p.slot)
     this.kernel.end(p.slot, p.over!)
+    this.mappings?.sweep()
     page.programEnded(p)
   }
   /**
@@ -669,9 +676,27 @@ export abstract class Host implements Lifecycle {
       this.bury(lender, lenders)
     }
   }
-  /** Take away the processes that do not have to wait until the one in `image` has left it. `vfork` parents do. */
-  protected free({ lenders }: Image): Snapshot[] {
-    return lenders.splice(0, lenders.findLastIndex(({ shared }) => !shared) + 1)
+  /**
+   * Take away the processes that do not have to wait until the one in `image` has left it. `vfork` parents do. The last of them has
+   * what it needs to go on with its mappings elsewhere. There is none when they can't be parted now.
+   */
+  protected free(image: Image): Snapshot[] {
+    const { lenders } = image
+    const free = lenders.splice(0, lenders.findLastIndex(({ shared }) => !shared) + 1)
+    const holder = image.place.seat.proc
+    for (let lender = this.nextLender(free); lender; lender = this.nextLender(free)) {
+      free.push(lender)
+      if (this.parts(image, holder, lender.proc)) return free
+      // The kernel ends one for which there is no room. Then the next one gets the chance.
+      if (this.calls.gone(lender.proc)) continue
+      lenders.unshift(...free)
+      return []
+    }
+    return free
+  }
+  /** Whether `mover` can go on in another memory than `holder`, also with what is mapped. */
+  private parts(image: Image, holder: Task, mover: Task): boolean {
+    return this.mappings?.part(image, holder, mover) ?? true
   }
   /** It was killed while its child had its instance. What it had goes to the nearest of `lenders`, which wait behind it. */
   protected bury(lender: Snapshot, lenders: Snapshot[]): void {
@@ -694,6 +719,64 @@ export abstract class Host implements Lifecycle {
     this.budget.count(-heldBy(snapshot))
     forget(snapshot)
   }
+  // Shared mappings
+
+  /**
+   * Before `p` changes what it has mapped: whoever has lent it the memory needs one of its own first. 0, or an errno, and then `p`
+   * must not go on with that.
+   */
+  beforeMapping(p: Task): number {
+    const image = p.image!
+    if (image.number === NONE) return 0
+    if (image.lenders.at(-1)?.shared && !this.waitsNoMore(image)) return ENOMEM
+    return this.alone(image) ? 0 : ENOMEM
+  }
+  /** The nearest `vfork` parent of the program in `image` can move from now on. False when there is no room for it. */
+  private waitsNoMore(image: Image): boolean {
+    const { lenders } = image
+    const parent = lenders.at(-1)!
+    if (!this.room.isKeptFor({ ...parent, pages: pagesOf(image), shared: false }, image))
+      return false
+    const before = heldBy(parent)
+    const all = wholeBeside(image, parent)
+    if (!all) {
+      this.kernel.giveUpMemory(parent.proc.slot)
+      return false
+    }
+    this.budget.count(heldBy(all) - before)
+    lenders[lenders.length - 1] = all
+    return true
+  }
+  /** Undefined when the program in `image` can run at once. Otherwise it can afterwards, unless it is over by then. */
+  protected arrives(image: Image): Promise<void> | undefined {
+    return this.mappings
+      ?.comesIn(image)
+      ?.catch((error: unknown) => this.losesMappings(image, error))
+  }
+  /** The same once it runs no more. Only then others may hear why. */
+  protected departs(image: Image): Promise<void> | undefined {
+    return this.mappings
+      ?.goesOut(image)
+      ?.catch((error: unknown) => this.losesMappings(image, error))
+  }
+  /** The same in the call that replaces it. A memory that somebody else has torn since ends it there, before anything changes. */
+  protected isReplaced(image: Image): void {
+    try {
+      this.mappings?.isReplaced(image)
+    } catch (error) {
+      this.losesMappings(image, error)
+      throw LEAVE
+    }
+  }
+  /** Its copies are not what the files have, or the files miss something, whatever it has said about its end. */
+  private losesMappings(image: Image, error: unknown): void {
+    this.kernel.heed()
+    const { proc } = image.place.seat
+    this.options.diagnostic?.(`process ${proc.pid}: ${String(error)}\n`)
+    proc.over = signaled(Signal.KILL)
+    image.spoiled = true
+  }
+
   // Fork
 
   forkReserve(p: Task): number {
@@ -865,7 +948,10 @@ export abstract class Host implements Lifecycle {
     // A parent that has reserved an instance here goes on in that, and there may be none for its child elsewhere.
     const mayLeave =
       !saved.shared && !this.room.has(parent) && this.mayQueue(parent, program, resumeJob(program))
-    const send = (): boolean => this.sendCaptured(program, { ...saved, proc: child }, true)
+    // When it stays after all, it has the rows of its parent and the kernel forgets those that it would have needed.
+    const send = (): boolean =>
+      this.parts(image, parent, child) &&
+      this.sendCaptured(program, { ...saved, proc: child }, true)
     if (mayLeave && this.room.sends(parent, child, send)) {
       this.room.drop(parent)
       return rewind(image, saved.arena, parent.entry, this.entrance)
@@ -907,6 +993,12 @@ export abstract class Host implements Lifecycle {
       return undefined
     }
     const child = this.child(parent, slot)
+    if (!this.parts(image, parent, child)) {
+      this.undo(child)
+      this.room.drop(parent)
+      parent.forkResult = -EAGAIN
+      return undefined
+    }
     const pages = pagesOf(image)
     const { program } = image
     const copy =
@@ -981,6 +1073,7 @@ export abstract class Host implements Lifecycle {
     this.room.drop(snapshot.proc)
     this.occupy(image, snapshot.proc)
     try {
+      this.mappings?.keepShared(image, snapshot)
       restore(image, snapshot)
       rewind(image, snapshot.arena, snapshot.proc.entry, this.entrance)
     } finally {
@@ -1059,6 +1152,7 @@ export abstract class Host implements Lifecycle {
     return this.kernel.hasThreads(p.slot) || this.mustLeave(p, program) || keepsFile(program)
   }
   private become(p: Task, { request, name }: Starting, program: Program): number {
+    if (p.image) this.isReplaced(p.image)
     this.counters.execs++
     this.files.questions.forget(p.slot)
     p.argv = request.argv
@@ -1066,12 +1160,14 @@ export abstract class Host implements Lifecycle {
     const path = this.absolute(p, request.executable)
     // The path can lead through a descriptor that closes with this program.
     this.kernel.runs(p.slot, { path, args: request.argv.bytes, name })
+    // Before its descriptors close, because a file that nobody has mapped any more may go with the last of them.
+    if (p.image) this.returnMemory(p.image, p)
     this.kernel.prepareExec(p.slot)
+    this.mappings?.sweep()
     p.entry = undefined
     p.threaded = false
     // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
     p.alarm = alarmOf(this.kernel, p.slot)
-    if (p.image) this.returnMemory(p.image, p)
     const stays = this.room.has(p)
     if (!stays && program.module) this.room.makeWay(p, program)
     if (stays || program.id === NONE || !this.goesAway(p) || !this.send(p, program))
@@ -1135,9 +1231,11 @@ export abstract class Host implements Lifecycle {
       kernel.replace(p.slot, job, runs, only)
       return GONE
     }
+    if (p.image) this.isReplaced(p.image)
     kernel.runs(p.slot, runs)
-    kernel.prepareExec(p.slot)
     if (p.image) this.returnMemory(p.image, p)
+    kernel.prepareExec(p.slot)
+    this.mappings?.sweep()
     if (!hasAdapter) this.room.makeWay(p, program)
     this.stopClock(p)
     this.standStill(p)
@@ -1339,7 +1437,8 @@ export abstract class Host implements Lifecycle {
       )
     }
     const end = job.from + data.length
-    const memory = kernel.memoryOf(slot)
+    // Below NONE it is on its way to one, with the mappings that it will have there.
+    const memory = Math.max(NONE, kernel.memoryOf(slot))
     const pages = memory === NONE ? end / PAGE : kernel.memoryPages(memory)
     const ranges = [{ from: job.from, end }]
     const saved = { proc: task, bytes: data, ranges, pages, arena: job.arena, shared: false }
