@@ -93,7 +93,11 @@ debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
 Run `bun run test:rust-sdk` from the kernel checkout. The suite builds
 [external projects](../../tools/rust-sdk/external.test.ts) and runs Unix,
 process and pthread commands in Waffle. The runner prepares threaded commands
-before starting them.
+before starting them. The raw threaded command declares a 32 MiB maximum.
+During preparation, Waffle selects a [shared memory pool](../shared-memory.md#size-for-safari)
+that allows a small command to grow to 256 MiB. The thread recovery test
+requests a stack as large as the pool and then checks that a smaller thread
+can still start and join.
 
 The [ABI test](../../tools/rust-sdk/abi.test.ts) compiles C prototypes against
 each target's headers. It then runs debug and release commands that compare
