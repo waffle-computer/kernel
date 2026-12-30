@@ -1,15 +1,17 @@
 //! The shared memories of programs with threads. An engine may never give one back, so they are used again by programs that come
 //! later. A Worker can use only those that somebody has sent it.
 use crate::calls::{Caller, begin, worker_of};
+use crate::mappings::{fork, lifecycle};
 use crate::memory_groups::{group_of, leave_group};
 use abi::layout::MemoryState;
+use abi::mappings::INITIAL_TURN;
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::free::Fresh;
 use ground::ids::{MemoryId, Slot, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
-use ground::tables::processes::{Process, Resident};
+use ground::tables::processes::{Memory, Process, Resident};
 use ground::word::Word;
 
 /// This Worker has so many pages more, or fewer. Answers how many it has then. Only it writes the word, so it needs no lock. It is there until the Worker has
@@ -178,6 +180,7 @@ pub fn forget_memories(me: Locked, gone: WorkerId) {
 pub extern "C" fn release_memory(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        lifecycle::detach(locked, me.process);
         free_memory(locked, me.thread.home().get());
         Ok::<_, Refusal>(())
     })
@@ -316,6 +319,7 @@ fn keep(locked: Locked, me: Caller, needs: Needs, tables: u32, room: Room) -> bo
     }
     if let Some(new) = Fresh::of(locked.quiet(), memory) {
         new.clear(locked.quiet());
+        locked.fill(new.field(Memory::turn), INITIAL_TURN);
     }
     locked.set(row.state(), MemoryState::Kept);
     locked.set(row.maximum(), maximum);
@@ -349,6 +353,7 @@ pub extern "C" fn use_memory(caller: u32) -> Answer {
         let kept = me.process.kept_memory();
         if let Some(memory) = kept.get() {
             let row = memory.row();
+            fork::install(locked, me.process, memory);
             locked.set(me.process.memory(), Some(memory));
             locked.set(kept, None);
             locked.set(row.state(), MemoryState::Used);
@@ -444,10 +449,9 @@ pub extern "C" fn learn_memory(caller: u32, memory: u32) -> Answer {
 pub extern "C" fn pass_memory(caller: u32, to: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let own = memory_of(me.thread);
-        locked.set(memory_of(Slot::at(to).row()), own.get());
-        locked.set(own, None);
-        free_kept(locked, Slot::at(to));
+        let target = Slot::at(to);
+        free_kept(locked, target);
+        lifecycle::pass(locked, me.thread.home().get(), target);
         Ok::<_, Refusal>(())
     })
     .into()

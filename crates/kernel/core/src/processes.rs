@@ -23,6 +23,7 @@ pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
             return Err(Errno::ENOSYS.into());
         }
         let slot = make_child(locked, me)?;
+        crate::mappings::fork::inherit(locked, me, slot)?;
         be_born(Some(me.slot), slot, now);
         Ok::<Slot, Refusal>(slot)
     })
