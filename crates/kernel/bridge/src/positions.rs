@@ -8,7 +8,7 @@ use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, homes, once_free_long, registers};
 use abi::MORE;
-use abi::layout::{Whence, step};
+use abi::layout::{Whence, step, wire};
 
 mod kernel {
     use abi::{LongAnswer, Reply};
@@ -78,12 +78,17 @@ fn resize_open(fd: i32, size: i64) -> Here<()> {
     }
     resized
 }
-/// Goes on with a long file that `O_TRUNC` has begun to empty. The first step was allowed to, so nothing stops the others.
+/// Goes on with a long file that `O_TRUNC` has begun to empty. The first step was allowed to, so only the disk or a part that is mapped
+/// can stop the others. The errno, or 0.
 #[inline(never)]
-pub fn empty(fd: i32) {
+pub fn errno_of_emptying(fd: i32) -> i32 {
     let mut tries = Tries::new(Handled::GoesOn).saying(step::MORE);
     tries.goes_on(0);
-    cut(&mut tries, fd, 0);
+    match cut(&mut tries, fd, 0) {
+        Some(emptied) => errno_of(emptied),
+        // Another thread has put something else there, which is no file to empty.
+        None => wire::SUCCESS,
+    }
 }
 /// Gives an open file another size, in as many steps as it takes.
 #[inline(always)]

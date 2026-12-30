@@ -2,7 +2,7 @@
 //! `O_TRUNC` takes a long file away in several steps.
 use crate::turns::caller;
 use crate::waits::{Handled, Tries};
-use crate::{again, or_negative, positions};
+use crate::{again, descriptors, or_negative, positions};
 use abi::layout::{Errno, step};
 use abi::{Answer, Failure, Opened, RefusalOf};
 
@@ -24,8 +24,7 @@ pub fn whole(opened: u32) -> Option<Result<u32, Failure>> {
         // Opened twice, others would see an end of the FIFO that is there and goes away again, and the program one descriptor more.
         _ if again::hands_on(opened) => return Some(Err(Errno::EINTR.into())),
         Opened::TooLong(fd) => {
-            positions::empty(fd as i32);
-            return Some(Ok(fd));
+            return Some(empty(fd));
         }
         Opened::Half { closes_with_exec } => closes_with_exec,
     };
@@ -36,6 +35,15 @@ pub fn whole(opened: u32) -> Option<Result<u32, Failure>> {
         // `finish` waits for all of these itself.
         Err(RefusalOf::Busy | RefusalOf::FromPage | RefusalOf::Needs) => None,
     }
+}
+/// The program gets no descriptor for a file that has kept some of its bytes.
+#[inline(always)]
+fn empty(fd: u32) -> Result<u32, Failure> {
+    let emptied = Failure::from_wait(positions::errno_of_emptying(fd as i32));
+    if emptied.is_err() {
+        descriptors::close_new(fd as i32);
+    }
+    emptied.map(|()| fd)
 }
 /// The thread keeps the open file, so it lets go of that when this ends without a descriptor. `NotHere` when a handler already has.
 #[inline(never)]
