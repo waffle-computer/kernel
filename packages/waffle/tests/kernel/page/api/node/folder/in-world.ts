@@ -18,6 +18,7 @@ import { Turn, TURN_WORDS } from "../../../../../../kernel/node/folder/turn.ts"
 import { type FolderOrder, MountKind } from "../../../../../../kernel/page/api/mounts/options.ts"
 import type { HostOptions } from "../../../../../../kernel/worker/options.ts"
 import { mountOutside } from "../../../../core/outside.ts"
+import { holderOf } from "../../../../lock-keeper.ts"
 import type { Kernel } from "../../../../core.ts"
 import { makeWorld, type World } from "../../../../world.ts"
 import { computerWith, lookedAt, type Tree } from "./tree.ts"
@@ -38,9 +39,11 @@ class InOrder extends Table {
   ) {
     super(buffer)
     const { core, mutex } = kernel
-    const take = mutex.take.bind(mutex)
-    mutex.take = () => this.withoutTurn(take)
-    if (!core) return
+    if (!core) {
+      const take = mutex.take.bind(mutex)
+      mutex.take = () => this.withoutTurn(take)
+      return
+    }
     // Every call of the core in Rust that may take the lock says first who makes it.
     const caller = core.caller.bind(core)
     core.caller = (slot) => this.withoutTurn(() => caller(slot))
@@ -50,8 +53,8 @@ class InOrder extends Table {
     return work()
   }
   protected override takeTurn(turn: number, thread: number): void {
-    const { mutex, worker } = this.kernel
-    if (mutex.holder === worker + 1) throw new Error("it waits for a turn, and has the lock")
+    if (holderOf(this.kernel) === this.kernel.worker + 1)
+      throw new Error("it waits for a turn, and has the lock")
     super.takeTurn(turn, thread)
     this.turns++
   }

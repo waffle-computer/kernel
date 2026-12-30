@@ -1,6 +1,7 @@
 /** The page keeps its process in Rust even when a particular operation cannot be answered. */
 import { countsOf } from "../audit/counts.ts"
-import { startFor } from "../processes.ts"
+import { LockKeeper, holderOf } from "../lock-keeper.ts"
+import { endProcess, startFor } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
@@ -9,7 +10,7 @@ import { openStreams } from "../../../kernel/page/api/streams.ts"
 import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { PageProcess, type StartPlan } from "../../../kernel/page/own/process.ts"
-import { Errno, G, NONE, P } from "../../../kernel/tables/layout.ts"
+import { Errno, G, NONE, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { PageInRust } from "../core.ts"
 import { Start } from "../../../kernel/tables/apps.ts"
 import { Core } from "../core/builds.ts"
@@ -189,7 +190,7 @@ withPage("a refused wait reaches the caller of the program", async ({ core, proc
   const program = (await process.start(plan, signal))!
   const wait = spyOn(core!.ready!, "wait").mockReturnValue(undefined)
   try {
-    other.end(other.find(program.pid), 0)
+    endProcess(other, other.find(program.pid), 0)
     await expect(program.over).rejects.toThrow(/wait/)
     await expect(program.left).rejects.toThrow(/wait/)
   } finally {
@@ -246,12 +247,13 @@ withPage(
   async ({ process, kernel }) => {
     const [read, write] = (await process.pipes(1))[0]!
     const update = spyOn(kernel, "update")
-    kernel.mutex.take()
+    const lock = new LockKeeper(kernel, PAGE_OWNER)
+    lock.take()
     let writing: Promise<number>
     try {
       writing = process.give(write, Uint8Array.of(1))
     } finally {
-      kernel.mutex.drop()
+      lock.drop()
     }
     try {
       expect(await writing).toBe(1)
@@ -266,15 +268,13 @@ withPage(
 withPage("an interrupted change is undone before shutdown", async ({ kernel, process }) => {
   const before = kernel.words[G.Marks]!
   kernel.mutex.onMisused = () => {}
-  kernel.mutex.take()
-  kernel.set(G.Marks, before + 1)
-  try {
-    await process.endPrograms()
-    expect(kernel.words[G.Marks]).toBe(before)
-    expect(kernel.mutex.held()).toBe(false)
-  } finally {
-    if (kernel.mutex.held()) kernel.abandon()
-  }
+  const lock = new LockKeeper(kernel, PAGE_OWNER)
+  lock.take()
+  lock.cutOff(G.Marks, before + 1)
+  expect(kernel.words[G.Marks]).toBe(before + 1)
+  await process.endPrograms()
+  expect(kernel.words[G.Marks]).toBe(before)
+  expect(holderOf(kernel)).toBe(0)
 })
 
 withPage("an unanswered count cannot report that a program tree has ended", async (page) => {
@@ -283,7 +283,7 @@ withPage("an unanswered count cannot report that a program tree has ended", asyn
   const program = (await process.start(plan, signal))!
   const counted = spyOn(core!.ready!, "appCount").mockReturnValueOnce(Answer.NOT_HERE)
   try {
-    other.end(other.find(program.pid), 0)
+    endProcess(other, other.find(program.pid), 0)
     expect(await program.over).toBe(0)
     await expect(program.left).rejects.toThrow(/count/)
   } finally {

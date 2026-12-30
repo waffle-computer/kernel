@@ -1,8 +1,8 @@
 /** A program's end of a socket, on the same tables as the page. This thread plays it, so a test decides when it does something. */
-import { setProcessWord } from "../../../processes.ts"
+import { endProcess, setProcessWord } from "../../../processes.ts"
 import { unix } from "../../../core/socket-steps.ts"
 import { Domain } from "../../../../../kernel/tables/sockets.ts"
-import { P } from "../../../../../kernel/tables/layout.ts"
+import { P, ProcState } from "../../../../../kernel/tables/layout.ts"
 import type { Task } from "../../../../../kernel/worker/task/task.ts"
 import type { Beside } from "../../beside.ts"
 import { Sockets } from "../../sockets.ts"
@@ -30,7 +30,7 @@ export class Program {
   }
   /** As if it called `exec`. */
   exec(): void {
-    this.beside.world.kernel.prepareExec(this.task.slot)
+    this.beside.world.programs.prepareExec(this.task.slot)
   }
   /** A stream that is connected to the socket with this path, or an errno below zero. It never waits. */
   connect(path: string): Stream | number {
@@ -50,7 +50,10 @@ export class Program {
     return stream
   }
   end(): void {
-    this.beside.world.kernel.end(this.task.slot, 0)
+    const { kernel } = this.beside.world
+    endProcess(kernel, this.task.slot, 0)
+    if (kernel.proc(this.task.slot, P.State) === ProcState.Running)
+      throw new Error("the socket's process is still running")
   }
 }
 /** Its calls answer at once: a count, or an errno below zero. */
