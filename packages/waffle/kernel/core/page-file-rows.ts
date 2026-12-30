@@ -6,17 +6,17 @@ import {
   FIRST_VOLUME,
   HandleField,
   InodeField,
-  type Layout,
   ModeFlag,
   OverflowField,
 } from "../tables/store.ts"
 import { TYPE_SHIFT } from "../../store/log/records.ts"
 import { Errno, FileType, SOURCE_WORDS } from "../tables/files.ts"
+import type { KernelLayout } from "../tables/memory.ts"
 import type { TableOwner } from "./host/table-owner.ts"
 
 export class PageFileRows {
-  private readonly w: Int32Array
-  private readonly at: Layout
+  readonly w: Int32Array
+  readonly at: KernelLayout
 
   constructor({ words, at }: TableOwner) {
     this.w = words.subarray(at.base)

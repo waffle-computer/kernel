@@ -48,7 +48,6 @@ export class Mounts {
   private readonly all: Mounted[] = []
   private readonly files: PageFiles
   private readonly ways: Ways
-  private readonly volumes: Volumes
   private lastId = 0
   /** The change that runs. Each looks at what the one before it has left. */
   private running: Promise<unknown> = Promise.resolve()
@@ -60,7 +59,6 @@ export class Mounts {
     const { files } = steps
     this.files = files
     this.ways = new Ways(files, steps)
-    this.volumes = new Volumes(files)
     const type = files.isDurable ? MountKind.Saved : MountKind.Memory
     this.enter({ type, volume: FIRST_VOLUME, root: ROOT_INO, place: TOP })
   }
@@ -202,7 +200,7 @@ export class Mounts {
     name: string,
     options: MountOptions,
   ): Promise<Pick<Mounted, "place" | "volume">> {
-    const { files, steps, volumes } = this
+    const { files, steps } = this
     // It needs the lock for longer, and would give it back in the middle of the next step.
     await this.freeEnded()
     if (files.inRust) {
@@ -210,6 +208,7 @@ export class Mounts {
       if ("errno" in mounted) throw failure(-mounted.errno, name)
       return mounted
     }
+    const volumes = new Volumes(files)
     const walk = new Walk(files)
     let place = name
     const look = (): number => {
@@ -240,8 +239,9 @@ export class Mounts {
     await this.freeEnded()
   }
   private async takeAway({ root, volume }: Mounted): Promise<Unmounted> {
-    const { files, steps, volumes } = this
+    const { files, steps } = this
     if (files.inRust) return files.inRust.mounts.unmount(steps, root)
+    const volumes = new Volumes(files)
     let place: string | undefined
     // A try before this one can have done it, and then found the lock taken while it freed the files.
     let isThere = true
@@ -260,13 +260,14 @@ export class Mounts {
    * Frees the files of those that are not mounted any more. When the lock is taken, the next try goes on where this one was.
    */
   private async freeEnded(): Promise<void> {
-    const { files, steps, volumes } = this
+    const { files, steps } = this
     const { w } = files
     const isLeft = (): boolean =>
       volumesOf(w).some((volume) => w[mountRow(volume) + MountField.STATE] === MountState.ENDING)
     // Every call does that first, and this one does nothing else: the root cannot be taken away.
     if (!isLeft()) return
     if (files.inRust) return files.inRust.mounts.free(steps)
+    const volumes = new Volumes(files)
     await steps.attempt(() => volumes.unmount(TOP))
   }
 }

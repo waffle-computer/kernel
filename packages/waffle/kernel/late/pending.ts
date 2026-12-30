@@ -46,9 +46,9 @@ export type Fill = (
 ) => Promise<number>
 
 /** The page's own files, with the calls in Rust when the system has that core. */
-export interface LateFiles extends Files {
-  readonly inRust?: PageFilesInRust | undefined
-}
+type LateFiles = Pick<Files, "patient" | "hold" | "close" | "fstat" | "identityOf"> &
+  (| { readonly inRust: PageFilesInRust }
+    | (Pick<Files, "actFor" | "stat" | "pathOf" | "questions"> & { readonly inRust?: undefined }))
 interface Download {
   readonly key: string
   /** The row of the file, or of the directory. */
@@ -85,14 +85,15 @@ export class Pending {
   private readonly waiting: Waiting
 
   constructor(
-    private readonly kernel: Kernel,
+    kernel: Pick<Kernel, "proc" | "wakeProcess">,
     private readonly files: LateFiles,
     private readonly supplier: Supplier,
     private readonly fill: Fill,
     /** The same tables through the core in Rust, in a system that has it. */
-    inRust: QuestionsInRust | undefined = files.inRust?.questions,
+    inRust?: QuestionsInRust,
   ) {
-    this.waiting = new Waiting(kernel, inRust ?? files.questions)
+    const questions = files.inRust ? files.inRust.questions : files.questions
+    this.waiting = new Waiting(kernel, inRust ?? questions)
   }
 
   /** A process waits for something. All that want the same share one download. */
@@ -141,7 +142,10 @@ export class Pending {
     { bytes, download }: Given = {},
   ): Promise<number> {
     const { files } = this
-    const handle = await files.patient(() => files.hold(ino, source))
+    const handle = await files.patient(() => {
+      signal.throwIfAborted()
+      return files.hold(ino, source)
+    })
     // They came between the program's look and its question, or the file has another row now. It looks again.
     if (handle <= 0) return handle
     if (download) download.handle = handle
@@ -154,7 +158,8 @@ export class Pending {
       return errno
     } finally {
       if (download) download.handle = NO_HANDLE
-      await files.patient(() => files.close(handle))
+      const closed = await files.patient(() => files.close(handle))
+      if (closed < 0) throw new CannotBring(-closed)
     }
   }
   private wait(

@@ -6,6 +6,7 @@
  * link that nobody follows, because a link and its text are made in one change too. So the directory tells after a crash how
  * far the page came: when a record's file still waits here, nothing has happened, and when it is gone, all has.
  */
+import { inTypeScript } from "../files-in-typescript.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { ActsAs, type Files, type PageFilesInRust } from "../../../core.ts"
 import { FIRST_VOLUME, MountField } from "../../../tables/store.ts"
@@ -67,7 +68,7 @@ const isOwn = ({ type, uid, mode }: StoreStat): boolean =>
 const anyName = (): string => crypto.randomUUID()
 
 /** The directory at the root of a volume. */
-const rootOf = (files: Files, volume: number): number =>
+const rootOf = (files: Pick<Files, "w">, volume: number): number =>
   volume === FIRST_VOLUME ? ROOT_INO : files.w[mountRow(volume) + MountField.ROOT]!
 
 /** Opens the directory, which it makes when there is none. Nothing when the name belongs to somebody else. */
@@ -80,7 +81,7 @@ async function openAt(steps: Steps, root: number, name: string): Promise<number 
     return user < 0 || !walk.isThere || isOwn(walk.found) ? user : -StoreErrno.EXIST
   }
   const change = (): number =>
-    walk.isThere ? files.open(root, name, DIRECTORY, 0) : files.mkdir(root, name, Mode.OWN)
+    walk.isThere ? inTypeScript(files).open(root, name, DIRECTORY, 0) : inTypeScript(files).mkdir(root, name, Mode.OWN)
   const inRust = (rust: PageFilesInRust): number | undefined =>
     walk.again((path, asked) =>
       walk.isThere
@@ -190,7 +191,7 @@ export class Area {
     }
     await steps.step(
       name,
-      () => keep(steps.files.readlink(row, name)),
+      () => keep(inTypeScript(steps.files).readlink(row, name)),
       ROOT,
       (rust) => keep(rust.readlink(name, row)),
     )
@@ -225,18 +226,18 @@ export class Area {
     const name = Kind.FILE + anyName()
     const handle = await steps.step(
       name,
-      () => files.open(row, name, NEW_FILE, mode & Mode.CREATED),
+      () => inTypeScript(files).open(row, name, NEW_FILE, mode & Mode.CREATED),
       ROOT,
       (rust, acts) => rust.open(name, NEW_FILE, mode, { acts, from: row }),
     )
     // Rust gives a new file all of them.
     const isBare = (mode & Mode.REST) !== 0 && !files.inRust
     try {
-      if (isBare) await steps.step(name, () => files.chmodOpen(handle, mode))
+      if (isBare) await steps.step(name, () => inTypeScript(files).chmodOpen(handle, mode))
     } catch (error) {
       // What went wrong first is what the caller hears of.
       await steps.attempt(() => files.close(handle))
-      await steps.attempt(() => files.unlink(row, name))
+      await steps.attempt(() => inTypeScript(files).unlink(row, name))
       throw error
     }
     return { name, handle }
@@ -249,7 +250,7 @@ export class Area {
   /** Nothing happens when it is not here any more. */
   private async remove(name: string): Promise<void> {
     const errno = await this.steps.attempt(
-      () => this.steps.files.unlink(this.row, name),
+      () => inTypeScript(this.steps.files).unlink(this.row, name),
       ROOT,
       (rust, acts) => rust.unlink(name, { acts, from: this.row }),
     )

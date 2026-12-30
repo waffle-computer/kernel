@@ -1,7 +1,8 @@
 /** The process that has the page's files with locks. The kernel gives locks to descriptors and lets processes wait for them. */
 import { type ErrnoCode, Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { Errno as KernelErrno, P, PROC_BASE, WOULD_BLOCK } from "../../../tables/layout.ts"
-import type { Kernel, RangeRequest } from "../../../core.ts"
+import type { PageOwner } from "../../../core/page-in-rust.ts"
+import type { RangeRequest } from "../../../core.ts"
 import { LockErrno } from "../../../tables/file-locks.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { Notices } from "../notices.ts"
@@ -36,18 +37,18 @@ export interface May {
 /** The part of `Notices` that this needs. */
 export type Watching = Pick<Notices, "watch">
 /** What the holder works on. */
-export interface Tables {
-  readonly kernel: Kernel
+export interface Tables<Owner extends PageOwner = PageOwner> {
+  readonly kernel: Owner
   readonly files: PageFiles
 }
 
-export abstract class Holder {
+export abstract class Holder<Owner extends PageOwner = PageOwner> {
   private waiting: (() => void)[] = []
   private readonly wakeAt: number
   private readonly leave: () => void
 
   protected constructor(
-    protected readonly tables: Tables,
+    protected readonly tables: Tables<Owner>,
     readonly slot: number,
     notices: Watching,
   ) {
