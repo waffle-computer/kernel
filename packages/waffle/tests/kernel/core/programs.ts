@@ -351,7 +351,6 @@ export function lock(
 }
 /** From now on a handler of the program takes the signal, and the call that it runs in ends with that. */
 export function handles(h: Hand, signal: Signal): void {
-  const { kernel } = h.world
   placeOf(h.world).seat.dispatch = () =>
     h.world.signals.claimSignal(h.task.slot) === signal ? 1 : 0
 }
