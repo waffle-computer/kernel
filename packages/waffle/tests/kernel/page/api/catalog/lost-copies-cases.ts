@@ -140,6 +140,34 @@ export const lostCopiesCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a fork that waits for its package gives up when that is uninstalled, and the shell goes on",
+    right: [" kept\n", 2],
+    async got(place) {
+      const server = new Server()
+      const { programs, name } = await server.packageOf()
+      const [program] = programs
+      const asked = Promise.withResolvers<void>()
+      const source = async (stop: AbortSignal): Promise<Uint8Array> => {
+        const bytes = await program!.source!(stop)
+        if (server.loads === 1) return bytes
+        asked.resolve()
+        return new Promise(() => {})
+      }
+      const { path, prepared } = program!
+      const pkg = { name, programs: [{ path, source, prepared: prepared! }] }
+      return withOptions(place, { onError: () => {} }, async (own) => {
+        const installed = await installPrograms(own.runtime, [pkg])
+        const takeAway = async (): Promise<void> => {
+          await own.runtime.filesystem.remove(PATH)
+          await asked.promise
+          await installed.dispose()
+        }
+        const { got } = await asking(() => printWithout(own, PATH, takeAway), server.instead)
+        return [got, server.loads]
+      })
+    },
+  },
+  {
     name: "a shell that waits for its bytes can be killed, and the end of the page doesn't wait for them",
     right: [true, true],
     async got(place) {

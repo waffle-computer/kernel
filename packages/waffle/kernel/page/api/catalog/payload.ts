@@ -183,13 +183,13 @@ export class Payload {
       if (isSameSource(await sourceOf(bytes), source)) return bytes
       throw new Error(`Program ${this.plan.paths[0]} is another one now than when it was started`)
     }
-    this.offers.set(number, offerBytes(number, { atHand, again }))
+    this.offers.set(number, offerBytes(number, { atHand, again, leaving: this.closing.signal }))
   }
-  /** Its files go, and programs that began in them may still fork, until `signal`. */
-  async endOffers(signal: AbortSignal): Promise<void> {
+  /** Its files go, and programs that began in them may still fork. */
+  async endOffers(): Promise<void> {
     const all = Array.from(this.offers.values())
     this.offers.clear()
-    await Promise.all(all.map((end) => end(signal)))
+    await Promise.all(all.map((end) => end()))
   }
   /** Tells all files what they await. Answers one that needs it. */
   private async give(contents: Contents, lanes: Lanes | undefined): Promise<StoreStat> {

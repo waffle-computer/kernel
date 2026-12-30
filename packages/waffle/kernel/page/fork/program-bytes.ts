@@ -4,18 +4,20 @@
  * package brings them again. Those of any other program from outside are kept here, because its file can change or go while
  * it runs.
  */
-import { unlessAborted } from "../../late/aborts.ts"
+import { untilAborted } from "../../late/aborts.ts"
 
 export interface ProgramSource {
   /** What one of its files still has, if these are the same bytes. */
   readonly atHand: () => Promise<Uint8Array | undefined>
   /** The same bytes once more, from wherever they come. It may never settle. */
   readonly again: (signal: AbortSignal) => Promise<Uint8Array>
+  /** From this moment on nobody asks for them `again`, and whoever waits for that gives up. */
+  readonly leaving: AbortSignal
 }
-/** For bytes that have to be kept because their source goes. */
-const LIMIT_MS = 45_000
-/** Settles when the source may go. After `signal` no program forks any more, so nothing has to be kept. */
-export type EndOffer = (signal: AbortSignal) => Promise<void>
+/** Its files may go once this has settled. It waits for no server. */
+export type EndOffer = () => Promise<void>
+
+const NOBODY: readonly ProgramSource[] = []
 
 export class ProgramBytes {
   /** By the number of the program. Two packages can have the same one. */
@@ -23,7 +25,6 @@ export class ProgramBytes {
   private readonly kept = new Map<number, Uint8Array>()
   /** Programs that Workers have compiled, and that don't have all copies yet. */
   private readonly lacking = new Set<number>()
-  constructor(private readonly limitMs = LIMIT_MS) {}
 
   /** A Worker has compiled this program, or got copies for it. Only the first message has the bytes. */
   heard(program: number, lacksCopies: boolean, bytes: Uint8Array | undefined): void {
@@ -33,20 +34,21 @@ export class ProgramBytes {
       return
     }
     this.lacking.add(program)
-    if (bytes && !this.sources.has(program)) this.kept.set(program, bytes)
+    if (bytes && this.mustKeep(program)) this.kept.set(program, bytes)
   }
-  /** Somebody can bring these bytes whenever they are needed. Answers how to end that, which keeps them if they may still be. */
+  /**
+   * Somebody can bring these bytes whenever they are needed. Answers how to end that. When all others are leaving too, the
+   * bytes are kept if its file still has them, because its programs may still run, and so may copies of the file.
+   */
   offer(program: number, source: ProgramSource): EndOffer {
     this.sources.set(program, this.sourcesOf(program).concat(source))
     this.kept.delete(program)
-    return async (signal) => {
-      const isLast = this.sourcesOf(program).length === 1
-      // Its programs may still run, and so may copies of its file.
-      const mayNeedThem = isLast && this.lacking.has(program) && !signal.aborted
-      const bytes = mayNeedThem ? await this.bytesFrom(source, signal) : undefined
+    return async () => {
+      const wanted = this.mustKeep(program, source)
+      const bytes = wanted ? await source.atHand().catch(() => undefined) : undefined
+      // In one step with the end of the offer, so that a fork always finds one of the two.
+      if (bytes && this.mustKeep(program, source)) this.kept.set(program, bytes)
       this.withdraw(program, source)
-      if (bytes && this.lacking.has(program) && !this.sources.has(program))
-        this.kept.set(program, bytes)
     }
   }
   /**
@@ -55,55 +57,56 @@ export class ProgramBytes {
    */
   async bytesOf(program: number, signal: AbortSignal): Promise<Uint8Array | undefined> {
     if (!this.lacking.has(program)) return undefined
-    const kept = this.kept.get(program)
-    if (kept) return kept
     const sources = this.sourcesOf(program)
-    if (sources.length > 0) return broughtBy(sources, signal)
-    throw new Error("the bytes of a program that wants to fork are gone")
-  }
-  /** Nobody hears of a failure here. A fork that needs them later fails, and says why. */
-  private async bytesFrom(
-    source: ProgramSource,
-    signal: AbortSignal,
-  ): Promise<Uint8Array | undefined> {
-    // No `AbortSignal.any`: WebKit keeps a page for good that listens to one.
-    const waiting = new AbortController()
-    const stop = (): void => waiting.abort(signal.reason)
-    const timer = setTimeout(stop, this.limitMs)
-    signal.addEventListener("abort", stop, { once: true })
+    // A file that is gone by the time it is read has left its bytes here.
+    const bytes = this.kept.get(program) ?? (await fromFiles(sources)) ?? this.kept.get(program)
+    if (bytes) return bytes
     try {
-      return await unlessAborted(broughtBy([source], waiting.signal), waiting.signal)
-    } catch {
-      return undefined
-    } finally {
-      clearTimeout(timer)
-      signal.removeEventListener("abort", stop)
+      return await broughtAgain(sources, signal)
+    } catch (error) {
+      if (signal.aborted || this.sourcesOf(program) === sources) throw error
+      // Somebody has come or left meanwhile.
+      return this.bytesOf(program, signal)
     }
+  }
+  /** Whether a fork may need the bytes, and nobody but `leaving` could bring them later. */
+  private mustKeep(program: number, leaving?: ProgramSource): boolean {
+    if (!this.lacking.has(program) || this.kept.has(program)) return false
+    const others = this.sourcesOf(program).filter((other) => other !== leaving)
+    return others.every((other) => other.leaving.aborted)
   }
   private withdraw(program: number, source: ProgramSource): void {
     const others = this.sourcesOf(program).filter((other) => other !== source)
     if (others.length > 0) this.sources.set(program, others)
     else this.sources.delete(program)
   }
+  /** Another list whenever somebody has come or left. */
   private sourcesOf(program: number): readonly ProgramSource[] {
-    return this.sources.get(program) ?? []
+    return this.sources.get(program) ?? NOBODY
   }
 }
-/** From any file, or else from the first package that can. Fails with what the last one said. */
-async function broughtBy(
-  sources: readonly ProgramSource[],
-  signal: AbortSignal,
-): Promise<Uint8Array> {
+async function fromFiles(sources: readonly ProgramSource[]): Promise<Uint8Array | undefined> {
   for (const { atHand } of sources) {
     // A package may still have what can't be read here.
     const bytes = await atHand().catch(() => undefined)
     if (bytes) return bytes
   }
-  let failure: unknown
-  for (const { again } of sources) {
+  return undefined
+}
+/** From the first package that can. Fails with what the last one said. */
+async function broughtAgain(
+  sources: readonly ProgramSource[],
+  signal: AbortSignal,
+): Promise<Uint8Array> {
+  let failure: unknown = new Error(
+    "the file of a program that wants to fork was changed or deleted, and no package can bring it again",
+  )
+  // Each may have left while the ones before it were asked.
+  for (const { again, leaving } of sources) {
     signal.throwIfAborted()
+    if (leaving.aborted) continue
     try {
-      return await again(signal)
+      return await untilAborted([signal, leaving], again)
     } catch (error) {
       failure = error
     }

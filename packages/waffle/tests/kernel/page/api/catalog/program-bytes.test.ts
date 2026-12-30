@@ -11,6 +11,7 @@ import { chooseForFile } from "../../../scene.ts"
 import {
   endWorlds,
   receiptFor,
+  settle,
   tell,
   TOOL_PATHS,
   toolBehaviours,
@@ -93,25 +94,122 @@ test("the page keeps them when the package goes", async () => {
   expect(await get()).toEqual(RIGHT)
   expect(server.loads).toBe(1)
 })
-test("what the page keeps when a package goes is its own, whatever the app does with its buffer", async () => {
-  const { server, installed, removeAll, get } = await started()
-  const buffer = RIGHT.slice()
-  server.answer = async () => buffer
-  await removeAll()
-  await installed.dispose()
-  expect(server.loads).toBe(2)
-  buffer.fill(0)
-  expect(await get()).toEqual(RIGHT)
+for (const [what, copy] of [
+  ["its buffer", (): Uint8Array => RIGHT.slice()],
+  ["a Buffer, as readFile answers it", (): Uint8Array => Buffer.from(RIGHT)],
+] as const)
+  test(`what a fork gets from the package is its own, whatever the app does with ${what}`, async () => {
+    const { server, removeAll, get } = await started()
+    const buffer = copy()
+    server.answer = async () => buffer
+    await removeAll()
+    const got = await get()
+    buffer.fill(0)
+    expect(got).toEqual(RIGHT)
+  })
+/** Two packages with the same program, each with its own file and its own way to load it. */
+const PATHS = ["/usr/bin/one", "/usr/bin/two"] as const
+async function twice() {
+  const world = new World(Object.fromEntries(PATHS.map((path) => [path, tell])))
+  const prepared = await receiptOfTool()
+  const servers = PATHS.map(() => ({ answer: async (): Promise<Uint8Array> => RIGHT, loads: 0 }))
+  const packages = PATHS.map((path, at) => {
+    const server = servers[at]!
+    const source = async (): Promise<Uint8Array> => (server.loads++, server.answer())
+    return { name: `package-${at}`, programs: [{ path, source, prepared }] }
+  })
+  const number = async (): Promise<number> => world.image.vouched.add(await sourceOf(RIGHT), SIZE)
+  const begin = async (): Promise<void> => {
+    for (const path of PATHS) await world.exit(path)
+    world.programBytes.heard(await number(), true, undefined)
+  }
+  const get = async () => world.programBytes.bytesOf(await number(), signal)
+  return { world, servers, packages, begin, get }
+}
+for (const lost of PATHS)
+  for (const isReversed of [false, true])
+    test(`${isReversed ? "the second" : "the first"} was installed first, only ${lost} has lost its file, and both go together`, async () => {
+      for (const isOneCall of [true, false]) {
+        const { world, servers, packages, begin, get } = await twice()
+        const { runtime } = world
+        const order = isReversed ? packages.toReversed() : packages
+        const calls = isOneCall ? [order] : order.map((each) => [each])
+        const installed = []
+        for (const call of calls) installed.push(await installPrograms(runtime, call))
+        await begin()
+        await runtime.filesystem.remove(lost)
+        await Promise.all(installed.map((each) => each.dispose()))
+        for (const path of PATHS) expect(await world.mode(path)).toBeUndefined()
+        expect(await get()).toEqual(RIGHT)
+        expect(servers.map(({ loads }) => loads)).toEqual([1, 1])
+        await endWorlds()
+      }
+    })
+test("a package that has gone is not asked by a fork that still waited for another one", async () => {
+  const { world, servers, packages, begin, get } = await twice()
+  const { runtime } = world
+  await installPrograms(runtime, [packages[0]!])
+  const second = await installPrograms(runtime, [packages[1]!])
+  await begin()
+  for (const path of PATHS) await runtime.filesystem.remove(path)
+  const answer = Promise.withResolvers<Uint8Array>()
+  servers[0]!.answer = () => answer.promise
+  const got = get().catch(String)
+  await until(() => servers[0]!.loads === 2)
+  await second.dispose()
+  answer.reject(new Error("no server"))
+  expect(await got).toBe("Error: no server")
+  expect(servers.map(({ loads }) => loads)).toEqual([2, 1])
 })
-test("the same when the package answers with a Buffer, as readFile does", async () => {
-  const { server, installed, removeAll, get } = await started()
-  const buffer = Buffer.from(RIGHT)
-  server.answer = async () => buffer
-  await removeAll()
+test("a load for a fork is given up before the package cleans up", async () => {
+  const world = new World(toolBehaviours(tell))
+  const { runtime, image, programBytes } = world
+  const seen: string[] = []
+  let loads = 0
+  const source = async (stop: AbortSignal): Promise<Uint8Array> => {
+    if (loads++ === 0) return RIGHT
+    stop.addEventListener("abort", () => seen.push("given up"))
+    return new Promise(() => {})
+  }
+  const dispose = async (): Promise<void> => void seen.push("cleaned up")
+  const [path] = TOOL_PATHS
+  const programs = [{ path, source, prepared: await receiptOfTool() }]
+  const installed = await installPrograms(runtime, [{ name: "tool", programs, dispose }])
+  await world.exit(path)
+  const number = image.vouched.add(await sourceOf(RIGHT), SIZE)
+  programBytes.heard(number, true, undefined)
+  await runtime.filesystem.remove(path)
+  const got = programBytes.bytesOf(number, signal).catch(String)
+  await until(() => loads === 2)
   await installed.dispose()
-  expect(server.loads).toBe(2)
-  buffer.fill(0)
-  expect(await get()).toEqual(RIGHT)
+  expect(await got).toContain("Program is being uninstalled")
+  expect(seen).toEqual(["given up", "cleaned up"])
+  await expect(programBytes.bytesOf(number, signal)).rejects.toThrow("no package can bring it")
+  expect(loads).toBe(2)
+})
+test("nothing else of an installation starts while a fork of it still waits for a server that is silent", async () => {
+  const [path, other] = PATHS
+  const world = new World({ [path]: tell, [other]: tell })
+  const { runtime, image, programBytes } = world
+  let loads = 0
+  const source = async (): Promise<Uint8Array> => (loads++ === 0 ? RIGHT : new Promise(() => {}))
+  const programs = [
+    { path, source, prepared: await receiptOfTool() },
+    { path: other, source: async () => wasmOf(SIZE, 5) },
+  ]
+  const installed = await installPrograms(runtime, [{ name: "tools", programs }])
+  for (const each of PATHS) await world.exit(each)
+  const number = image.vouched.add(await sourceOf(RIGHT), SIZE)
+  programBytes.heard(number, true, undefined)
+  await runtime.filesystem.remove(path)
+  const got = programBytes.bytesOf(number, signal).catch(String)
+  await until(() => loads === 2)
+  const gone = installed.dispose()
+  await settle()
+  expect(await world.exit(other)).toMatchObject({ kind: "start-failed", error: "ENOENT" })
+  await gone
+  await got
+  expect(loads).toBe(2)
 })
 test("a package that goes while its program loads is asked for nothing afterwards", async () => {
   // The moment that matters lies somewhere between the answer of the package and the end of the load.
@@ -149,13 +247,4 @@ test("a package that goes while its program loads is asked for nothing afterward
     expect(await programBytes.bytesOf(number, signal), `after ${turns} turns`).toEqual(RIGHT)
     await endWorlds()
   }
-})
-test("the end of the page doesn't wait for a package that goes and still has to bring them", async () => {
-  const { world, server, installed, removeAll } = await started()
-  await removeAll()
-  server.answer = () => new Promise(() => {})
-  const gone = installed.dispose()
-  await until(() => server.loads === 2)
-  await world.runtime.dispose()
-  await gone
 })

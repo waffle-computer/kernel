@@ -242,7 +242,7 @@ export class Installer {
     collect: Collect,
   ): Promise<void> {
     const used = await Promise.all(entries.map((entry) => this.usedOf(users, entry, collect)))
-    await Promise.all(entries.map(({ payload }) => payload.endOffers(this.page.ending.signal)))
+    await Promise.all(entries.map(({ payload }) => payload.endOffers()))
     for (const path of made.toReversed()) await places.leave(path).catch(collect)
     await Promise.all(entries.map(({ payload }) => payload.close()))
     for (const { path, payload } of kept) await places.empty(path, payload.unknown).catch(collect)
