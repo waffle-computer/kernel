@@ -6,7 +6,7 @@
  * time that the same program, or another thread of it, runs there.
  */
 import { PROGRAM_MAX_MEMORY_PAGES } from "../../memory/shared-memory-limits.ts"
-import type { WorkerKernel as Kernel } from "./binding.ts"
+import type { WorkerKernel as Kernel } from "./task/binding.ts"
 import { MAX_MEMORIES, MemoryState, NONE } from "../tables/layout.ts"
 import type { MemoryNeeds, MemoryRow } from "../tables/process.ts"
 import type { MemoryBudget } from "./instances/memory-budget.ts"

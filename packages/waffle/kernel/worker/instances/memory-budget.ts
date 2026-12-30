@@ -4,7 +4,7 @@
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
 import { ForRoom, type Rounds, type Task } from "../task/task.ts"
-import type { WorkerKernel as Kernel } from "../binding.ts"
+import type { WorkerKernel as Kernel } from "../task/binding.ts"
 import type { MemoryLimits, MemoryRoom } from "../../tables/process.ts"
 import { dropLarge, type Image, PAGE, type Program, sizeOf } from "../program.ts"
 import { isExhausted, mayPass, NoRoom, NotHeardYet, reasonOf } from "./refusal.ts"

@@ -1,5 +1,5 @@
 /** Wakes the processes of a Worker that wait for a word outside the kernel's tables. */
-import type { WorkerKernel as Kernel } from "../worker/binding.ts"
+import type { WorkerKernel as Kernel } from "../worker/task/binding.ts"
 
 /** What `Atomics.waitAsync` answers: a value at once, or a promise of one. */
 interface Waiting {

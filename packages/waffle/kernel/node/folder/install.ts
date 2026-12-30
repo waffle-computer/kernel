@@ -1,7 +1,7 @@
 /** Adds the folder to the kernel. The page and each thread have the same tables, and only threads make calls for programs. */
 import type { CombinedCalls, Kernel, RustCore } from "../../core.ts"
 import type { Scheduler } from "../../core/host/scheduler.ts"
-import type { WorkerCalls } from "../../worker/binding.ts"
+import type { WorkerCalls } from "../../worker/task/binding.ts"
 import type { Feature } from "../../feature.ts"
 import type { ProgramsElsewhere } from "../../worker/program-file.ts"
 import type { Computer } from "./computer.ts"

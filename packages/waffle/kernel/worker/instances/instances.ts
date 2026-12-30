@@ -2,7 +2,7 @@
  * The instances in which programs run: makes them, and keeps those of programs that have ended. Who gets one, and who waits for
  * that, is for `room.ts`. Who runs in one, and who gets it back, is the business of `host.ts`.
  */
-import type { WorkerKernel as Kernel } from "../binding.ts"
+import type { WorkerKernel as Kernel } from "../task/binding.ts"
 import { NONE } from "../../tables/layout.ts"
 import type { Task } from "../task/task.ts"
 import { MemoryBudget } from "./memory-budget.ts"

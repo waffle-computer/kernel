@@ -1,8 +1,7 @@
 /** How a Worker that has the tables begins: it proves that it lives, and learns whether it may touch them. */
 import type { KernelLayout } from "../tables/memory.ts"
 import { coreFrom, workerInRust } from "../core.ts"
-import type { Binding, WorkerCalls } from "./binding.ts"
-import { comparisonAt } from "./comparison.ts"
+import { type Binding, type WorkerCalls, comparisonAt } from "./task/binding.ts"
 import type { BellOf } from "../tables/process.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import type { KnownMemory } from "./shared-images.ts"
