@@ -273,6 +273,7 @@ for (const [name, description, sampleRate, numberOfChannels, status] of [
   ["xHE-AAC that hides 100 Hz", "f9463f00006400", 96_000, 8, MEDIA_ERRNO.notsup],
   ["AAC with half a header", "15", 48_000, 1, MEDIA_ERRNO.notsup],
   ["AAC without a header", undefined, 48_000, 2, 0],
+  ["AAC with an empty header", "", 48_000, 2, 0],
 ] as const) {
   test(`${name} is ${status === 0 ? "decoded" : "refused"}`, async () => {
     const program = await openSoundDecoders("pcm-s16")
@@ -286,11 +287,12 @@ for (const [name, description, sampleRate, numberOfChannels, status] of [
       },
     })
     expect(answer.status).toBe(status)
-    if (status === 0)
-      expect(program.codecs.audioDecoders[2]!.configuredConfig).toMatchObject({
-        sampleRate,
-        numberOfChannels,
-      })
+    if (status === 0) {
+      const config = program.codecs.audioDecoders[2]!.configuredConfig!
+      expect(config).toMatchObject({ sampleRate, numberOfChannels })
+      // An empty description is one that the browser never sees.
+      expect(config.description instanceof Uint8Array).toBe(Boolean(description))
+    }
     await program.owner.dispose()
   })
 }
