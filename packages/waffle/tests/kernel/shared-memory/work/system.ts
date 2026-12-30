@@ -16,11 +16,18 @@ import {
 import { Access } from "../../../../kernel/abi/wire.ts"
 import type { Imports } from "../../../../kernel/core/core.ts"
 import { MAX_MEMORY_OBJECTS, MemoryMap, MemoryPart } from "../../../../kernel/core/regions.ts"
-import { Busy, MappingCalls, PartState } from "../../../../kernel/shared-memory/calls.ts"
+import {
+  BufferAction,
+  Busy,
+  MappingCalls,
+  PartState,
+} from "../../../../kernel/shared-memory/calls.ts"
 import type { FromPage, Recipient } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { PageBuffers } from "../../../../kernel/shared-memory/delivery/page.ts"
 import { WorkerBuffers } from "../../../../kernel/shared-memory/delivery/worker.ts"
 import { StoreNotes } from "../../../../kernel/shared-memory/exchange/contract.ts"
+import type { HeldPart } from "../../../../kernel/shared-memory/exchange/exchange.ts"
+import type { MappingRange } from "../../../../kernel/shared-memory/exchange/thread.ts"
 import type {
   MappedStorage,
   MappedThread,
@@ -60,7 +67,7 @@ import { bind } from "../fixture.ts"
 /** What the page pays for the buffer of one page of a file. */
 export const SIZE = PAGE + (PAGE / StoreNotes.piece) * BigUint64Array.BYTES_PER_ELEMENT
 /** In the first page, where no case maps anything. */
-const ROOM = 16384
+export const ROOM = 16384
 export const OUT = 64
 const RESULTS = 5
 const PROGRAM = 0
@@ -97,6 +104,8 @@ export class System {
   readonly buffers = new Map<World, WorkerBuffers>()
   /** What the page has sent while a case holds it back. */
   held: (() => void)[] | undefined
+  /** Whose mail is held back then. Otherwise that of both. */
+  heldFor: World | undefined
   /** Whether a program of the second Worker has to let the others go on. */
   givesWay = false
   private readonly reader: MappingCalls
@@ -139,7 +148,7 @@ export class System {
     const number = core.worker
     const take = (message: FromPage): void => local.receive(message)
     const postMessage = (message: FromPage): void => {
-      if (this.held) this.held.push(() => take(message))
+      if (this.held && (this.heldFor ?? world) === world) this.held.push(() => take(message))
       else take(message)
     }
     const target = { number, worker: { postMessage } }
@@ -154,15 +163,15 @@ export class System {
     for (const send of held) send()
   }
 
-  /** A process with a memory of its own. */
-  program(world = this.world): Program {
+  /** A process with a memory of its own. The kernel can believe in more pages than there are. */
+  program(world = this.world, pages = PAGES): Program {
     const { kernel } = world
     const task = programTask(kernel)
     world.tasks.push(task)
-    const id = giveMemory(kernel, task.slot, PAGES, PAGES)
-    rustOf(kernel).setMemoryPages(id, PAGES)
+    const id = giveMemory(kernel, task.slot, pages, pages)
+    rustOf(kernel).setMemoryPages(id, pages)
     const memory = new WebAssembly.Memory({ initial: PAGES, maximum: PAGES, shared: true })
-    return new Program(this, world, task, memory)
+    return new Program(this, world, task, memory, pages)
   }
   /** Another thread of the same program, on the second Worker. */
   thread({ world: { kernel }, seat, memory }: Program): Program {
@@ -182,6 +191,19 @@ export class System {
 
   state(part: number): number {
     return this.reader.call("mapping_part", this.agent, part)
+  }
+  /** Says for the page that a part has its buffer, or gets none, and that all bytes are there. For
+   * parts that are too large to make. */
+  describe({ world }: Program, part: number, isRefused = false): void {
+    const say = (action: BufferAction, owner: number): number =>
+      this.reader.call("mapping_buffer", this.agent, part, action, owner)
+    if (isRefused) return expect(say(BufferAction.Refuse, 0)).toBe(0)
+    expect(say(BufferAction.Share, rustOf(world.kernel).worker)).toBe(1)
+    expect(say(BufferAction.Ready, 0)).toBe(0)
+    const { words } = world
+    const row = partAt(part)
+    words[row + MemoryPart.Filled] = words[row + MemoryPart.Pieces]!
+    words[row + MemoryPart.State] = PartState.Full
   }
   /** The parts that have a buffer, or wait for one. */
   parts(): number[] {
@@ -222,9 +244,13 @@ interface Hooks {
   proc?(): void
   parked?(): void
   sleep?(): void
-  buffer?(part: number): void
+  /** Can answer in place of the buffer that this Worker has. */
+  buffer?(part: number): SharedArrayBuffer | undefined
+  request?(part: number): Promise<number>
+  /** Before the work looks at what it has to do. */
+  load?(): void
   /** In place of a fill, with Busy held. */
-  fill?(): void
+  fill?(map: MappingRange, file: HeldPart): void
 }
 
 /** One thread that runs in an image with its own bridge. */
@@ -252,6 +278,7 @@ export class Program {
     readonly world: World,
     task: Task,
     readonly memory: WebAssembly.Memory,
+    pages = PAGES,
   ) {
     this.seat = newSeat(task)
     this.guest.bind(memory)
@@ -262,7 +289,7 @@ export class Program {
     const work = mappingWork(this.seat, placement, this.host())
     const module = this.core.modules.sharedBridge
     const offered = {
-      program: { memory, pages: () => PAGES },
+      program: { memory, pages: () => pages },
       kernel: this.core.kernel,
       host: {
         ...work,
@@ -303,11 +330,8 @@ export class Program {
       core: this.core,
       kernel: this.watched(world.kernel),
       buffers: {
-        get: (part) => {
-          hooks.buffer?.(part)
-          return local.get(part)
-        },
-        request: (part) => local.request(part),
+        get: (part) => hooks.buffer?.(part) ?? local.get(part),
+        request: (part) => hooks.request?.(part) ?? local.request(part),
       },
       thread: () => this.thread(),
       storage: {
@@ -343,11 +367,12 @@ export class Program {
   }
   private *thread(): Steps<MappedThread> {
     this.loads++
+    this.hooks.load?.()
     yield { turn: true }
     const run = bind(this.guest, { room: ROOM })
     return {
       before: () => this.before(),
-      fill: (map, file) => (this.hooks.fill ? this.hooks.fill() : run.fill(map, file)),
+      fill: (map, file) => (this.hooks.fill ?? run.fill)(map, file),
     }
   }
   private *saves(caller: number, part: number): Steps<number> {

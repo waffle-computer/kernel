@@ -1,5 +1,6 @@
 /** Drives operations that wait on the program's own call. The call answers BLOCK, and is made
  * again with the same arguments when the wait may be over. */
+import { EAGAIN } from "../../../core/control/errno.ts"
 import { BLOCK } from "../../abi/calls.ts"
 import {
   type BlockingImport,
@@ -20,6 +21,7 @@ import type { Steps, Wait, WaitHost } from "./contract.ts"
 /** Marks a call that has begun. Only a new call finds `NO_DEADLINE`, also after a program has left. */
 const BEGUN = Infinity
 const FIRST_PART = 1
+const NONE = 0
 
 type Pacing = Pick<Placement<Task>, "renew">
 type Begin = (a: number, b: number, c: number, d: number, e: number) => Steps<number>
@@ -73,6 +75,8 @@ export function* settled<T>(promise: Promise<T>): Steps<T> {
 class Sleeper {
   /** The wait that a wake-up is still for. */
   private current: Wait | undefined
+  /** Why the buffer that the operation waits for never comes. */
+  private refused = NONE
 
   constructor(
     private readonly seat: Seat<Task>,
@@ -87,14 +91,23 @@ class Sleeper {
     if ("seen" in wait) return this.park(wait.seen)
     if ("settles" in wait) return this.until(wait, wait.settles)
     const { buffers, kernel } = this.host
-    if (!("holder" in wait)) return this.until(wait, buffers.request(wait.part))
+    if (!("holder" in wait)) return this.until(wait, this.asked(wait, buffers.request(wait.part)))
     const freed = Atomics.waitAsync(kernel.words, busyAt(wait.part), wait.holder, RECHECK_MS)
     // WebKit loses some of these wake-ups, so the thread also looks by itself.
     return freed.async && this.until(wait, freed.value, performance.now() + RECHECK_MS)
   }
 
-  over(): void {
+  /** Answers an errno when what the wait was for never comes. Looking again would not help then. */
+  over(): number {
+    const { refused } = this
     this.current = undefined
+    this.refused = NONE
+    return refused
+  }
+
+  private async asked(wait: Wait, request: Promise<number>): Promise<void> {
+    const errno = await request
+    if (this.current === wait && errno !== EAGAIN) this.refused = errno
   }
 
   private until(wait: Wait, settles: Promise<unknown>, deadline = Infinity): boolean {
@@ -133,16 +146,23 @@ export function stepsImport(
       if (sleeper.sleepsFor(next.value)) return BLOCK
     }
   }
+  /** The operation holds nothing at a wait, so it can end there. */
+  function end(operation: Steps<number>, errno: number): number {
+    operation.return(errno)
+    return errno
+  }
   return {
     arity: 5,
     restart: Restart.NOINTR,
     interrupted: () => EINTR,
     isQuiet: () => true,
     call(a, b, c, d, e) {
-      if (seat.deadline === NO_DEADLINE) steps = begin(a, b, c, d, e)
+      const isNew = seat.deadline === NO_DEADLINE
+      if (isNew) steps = begin(a, b, c, d, e)
       if (!steps) throw new Error("No operation goes on in this call")
-      sleeper.over()
-      const answer = advance(steps)
+      const refused = sleeper.over()
+      const goesOn = isNew || refused === NONE
+      const answer = goesOn ? advance(steps) : end(steps, refused)
       seat.deadline = answer === BLOCK ? BEGUN : NO_DEADLINE
       if (answer !== BLOCK) steps = undefined
       return answer
