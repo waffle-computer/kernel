@@ -8,8 +8,8 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/abi/file-calls.ts"
 import { Access, Errno, F, THREAD_OVER } from "../../../kernel/tables/layout.ts"
-import { Head } from "../../../kernel/tables/store.ts"
-import { AT_CWD } from "../world.ts"
+import { HandleField, Head } from "../../../kernel/tables/store.ts"
+import { AT_CWD, type World } from "../world.ts"
 import type { atEachStep } from "./between.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { Program } from "./program.ts"
@@ -34,6 +34,11 @@ function openFor({ task, world: { by } }: Hand, path: string, access: Access): n
 /** The end that reads. */
 function pipeOf({ task, world: { by } }: Hand): number {
   return by.pipe(task)[0]
+}
+/** Where the next byte of an open file is, as its handle has it. */
+export function positionAt({ store, at }: World, handle: number): number {
+  const place = at.handle + handle * HandleField.WORDS + HandleField.POSITION
+  return new Float64Array(store.buffer, store.byteOffset)[place >> 1]!
 }
 const epollOf = (h: Hand): number => new EventProgram(h).epoll() ?? -1
 
@@ -278,7 +283,7 @@ function tryRace(eachStep: typeof atEachStep, race: Race, then: Then, bad: strin
   const { use, next, after, foreigner = FILE_THAT_IS_READ } = race
   const name = nameOf(race, then)
   const h = new Hand(true)
-  const { root, kernel, files } = h.world
+  const { root, kernel } = h.world
   root.mount(FOLDER)
   root.device(ZEROS, Device.ZERO)
   root.device(NO_ROOM, Device.FULL)
@@ -299,7 +304,8 @@ function tryRace(eachStep: typeof atEachStep, race: Race, then: Then, bad: strin
       theirs === undefined ? by.close(helper, fd) : by.dup(helper, theirs, fd, true, false) - fd
     if (errno !== 0) throw new Error(`${name}: it stays`)
     // Then the program has it open once, as a file that nobody shares.
-    if (theirs !== undefined) by.close(helper, theirs)
+    if (theirs !== undefined && by.close(helper, theirs) !== 0)
+      throw new Error(`${name}: the other number stays`)
     if (then === Then.Ends) endProcess(kernel, helper.slot, THREAD_OVER)
     const foreign = foreigners[foreigner](other)
     if (foreign < 0 || kernel.file(other.task.slot, foreign) !== row)
@@ -314,7 +320,7 @@ function tryRace(eachStep: typeof atEachStep, race: Race, then: Then, bad: strin
     const heard = use.call(h, fd, position)
     const wanted = isReplaced ? after : use.before
     if (heard !== wanted) bad.push(`${name}, at step ${step}: ${heard} instead of ${wanted}`)
-    const theirPosition = foreignHandle === undefined ? 0 : files.position(foreignHandle)
+    const theirPosition = foreignHandle === undefined ? 0 : positionAt(h.world, foreignHandle)
     if (theirPosition !== 0)
       bad.push(`${name}, at step ${step}: the other process is at ${theirPosition}`)
   })

@@ -24,6 +24,7 @@ import {
   WRITE_PAGES,
   END,
   FileState,
+  HandleField,
   Head,
   InodeField as Inode,
   LoadField,
@@ -42,13 +43,14 @@ import {
   Signal,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { failForGood, HandleField, leftInMemory, loseDisk } from "../core.ts"
+import { failForGood, leftInMemory, loseDisk } from "../core.ts"
 import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { AT_CWD, newWorker, stopClock, WORKER, worldOn } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore, TimedCore } from "./checked.ts"
+import { positionAt } from "./file-lookups.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, fileRow, type Findings, hearOf, isInRust, runCases } from "./findings.ts"
 import {
@@ -59,6 +61,8 @@ import {
   fchdir,
   fill,
   fillAt,
+  fstat,
+  identityOf,
   link,
   list,
   makeFarApart,
@@ -380,6 +384,23 @@ const forChild =
       calls.caller = undefined
     }
   }
+/** Which file `look` finds for `task`: its volume and its number. */
+function whereIs(cold: Cold, task: Task, look: (h: Hand) => number): string {
+  const { seat } = cold.h.world
+  const { proc } = seat
+  seat.proc = task
+  try {
+    const errno = cold.try(look)
+    return errno === 0 ? identityOf(cold.h) : `errno ${errno}`
+  } finally {
+    seat.proc = proc
+  }
+}
+/** Which file such a step has given to the child: the one at its descriptor, or the directory where it works. */
+const given = (cold: Cold, child: Task, action: FileAction): string =>
+  whereIs(cold, child, (h) =>
+    action.kind === FileActionKind.OPEN ? fstat(h, action.fd) : stat(h, "."),
+  )
 /** Makes a call of the host for the first process until it doesn't have to wait any more. */
 function untilDone<T>(f: Findings, { task, world: { kernel } }: Hand, call: () => T): T {
   const wakes = (): number => kernel.proc(task.slot, P.Wake)
@@ -390,15 +411,6 @@ function untilDone<T>(f: Findings, { task, world: { kernel } }: Hand, call: () =
     parking.park!()
     f.isTrue("nobody has woken the caller", kernel.parkedAt !== wakes())
   }
-}
-/** With a core in Rust, the files of a child are not for TypeScript. */
-function inRustAlone({ world: { calls } }: Hand): void {
-  if (chosen === Core.TYPESCRIPT) return
-  const never = (): never => {
-    throw new Error("this goes on in TypeScript")
-  }
-  calls.open = never
-  calls.chdir = never
 }
 function thrownBy(act: () => unknown): string {
   try {
@@ -414,19 +426,19 @@ function thrownBy(act: () => unknown): string {
  * may end after that.
  */
 function anotherThread(f: Findings, h: Hand): (fd: number, ends?: boolean) => void {
-  const { calls } = h.world
+  const { by, kernel } = h.world
   const other = makeTask(thread(h, h.task, true), h.task.pid, h.task.slot)
   other.threaded = h.task.threaded = true
   return (fd, ends = false) => {
-    const goes: FileAction = { kind: FileActionKind.FCHDIR, fd }
-    f.equal(
-      "fchdir by another thread",
-      applyAction(calls, other, goes, new Unfinished(other.slot)),
-      0,
-    )
-    calls.letGo(other, 0)
+    f.equal("fchdir by another thread", by.call(other, "fchdir", fd), 0)
+    const [now, wanted] = [kernel.proc(h.task.slot, P.Cwd) - 1, kernel.file(h.task.slot, fd)]
+    f.equal("the inode where the program works", inodeBehind(h, now), inodeBehind(h, wanted))
     if (ends) h.world.processes.end(other.slot, THREAD_OVER)
   }
+}
+function inodeBehind({ world: { kernel, store, at } }: Hand, file: number): number {
+  const handle = at.handle + handleOfRow(kernel.words, file) * HandleField.WORDS
+  return store[handle + HandleField.INODE]!
 }
 /** Makes two directories in the one at `path`, which the program has open as 0 and 1 then. It works in the first. */
 function makeTwo(
@@ -477,10 +489,9 @@ const [SMALL, FEW_LEFT] = [128, 20]
 const PAGES_AT_ONCE = 64
 /** No case here waits as often. */
 const TOO_OFTEN = 400
-function positionOf({ task, world: { files, kernel } }: Hand, fd: number): number {
-  const handle = handleOfRow(kernel.words, kernel.file(task.slot, fd))
-  const at = files.at.handle + handle * HandleField.WORDS + HandleField.POSITION
-  return new Float64Array(files.w.buffer, files.w.byteOffset)[at >> 1]!
+function positionOf({ task, world }: Hand, fd: number): number {
+  const { kernel } = world
+  return positionAt(world, handleOfRow(kernel.words, kernel.file(task.slot, fd)))
 }
 /** Each page of a file has bytes of its own. */
 const markOf = (page: number): number => 1 + (page % 250)
@@ -851,7 +862,7 @@ const cases: Cases = {
       away: Away,
     ): string => {
       const { h } = cold
-      const { calls: host, kernel } = h.world
+      const { by, kernel } = h.world
       cold.gives("mkdir", () => mkdir(h, path), 0)
       makeTwo(f, cold, path, (path, index) => {
         cold.gives("mkdir", () => mkdir(h, `${path}/in`), 0)
@@ -860,7 +871,7 @@ const cases: Cases = {
         makeFile(cold, `${path}/long`, LONG + index)
         cold.gives("a listener", () => listenAt(h, unix(`${path}/door`), DOORS + index), 0)
       })
-      f.equal("the number to start at", host.dup(h.task, 0, NUMBER, true, false), NUMBER)
+      f.equal("the number to start at", by.dup(h.task, 0, NUMBER, true, false), NUMBER)
       told = ""
       const park = (): void => {
         cold.serve()
@@ -877,7 +888,7 @@ const cases: Cases = {
       f.equal(`${what}: the second file that it still keeps`, second, 0)
       if (what === "chdir") cold.gives("stat", () => tells(stat(h, "."), () => toldOf(h)), 0)
       cold.gives("chdir", () => chdir(h, "/"), 0)
-      for (const fd of [0, 1, NUMBER, DOORS, DOORS + 1]) f.equal("close", host.close(h.task, fd), 0)
+      for (const fd of [0, 1, NUMBER, DOORS, DOORS + 1]) f.equal("close", by.close(h.task, fd), 0)
       return told
     }
     /** Those that wait a second time. */
@@ -1803,30 +1814,39 @@ const cases: Cases = {
     const cold = new Cold(f)
     const { h } = cold
     const child = childOf(h, h.task)
-    inRustAlone(h)
-    const does = (what: string, action: FileAction, want = 0, park?: () => void): void => {
+    /** `there` is what the child has got then, or where it works. */
+    const does = (
+      what: string,
+      action: FileAction,
+      want: number,
+      there?: string,
+      park?: () => void,
+    ): void => {
       cold.near.forget()
       cold.gives(what, forChild(f, child, action), want, park)
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
       const left = cold.words[cold.question + LoadField.STATE]
       if (chosen !== Core.TYPESCRIPT) f.equal(`${what}: the question that is left`, left, 0)
+      if (there !== undefined) f.equal(`${what}: which one`, given(cold, child, action), at(there))
     }
+    const at = (path: string): string => whereIs(cold, h.task, (h) => stat(h, path))
     const opens = (path: string, fd: number, oflags: number = LibcOpen.READ): FileAction => {
       return { kind: FileActionKind.OPEN, fd, path, oflags, mode: 0o600 }
     }
     const MAKES = LibcOpen.WRITE | (Open.CREAT << LibcOpen.OFLAGS_SHIFT)
     const goesTo = (path: string): FileAction => ({ kind: FileActionKind.CHDIR, path })
     // The names of a directory stay in memory while something in it is in use, so each of these is of another directory.
-    does("a file", opens("/home/u/file", 5), 5)
-    does("a file in the place of that", opens("/home/v/secret", 5), 5)
-    does("a new file", opens("/home/u/pub/made", 6, MAKES), 6)
+    does("a file", opens("/home/u/file", 5), 5, "/home/u/file")
+    does("a file in the place of that", opens("/home/v/secret", 5), 5, "/home/v/secret")
+    does("a new file", opens("/home/u/pub/made", 6, MAKES), 6, "/home/u/pub/made")
     does("a file that isn't there", opens("/open/nothing", 7), -Errno.NOENT)
-    does("a directory", goesTo("/open/d"))
+    does("a directory", goesTo("/open/d"), 0, "/open/d")
     does("a directory from there that isn't there", goesTo("../../etc/no"), -Errno.NOENT)
-    does("a file from there", opens("../../etc/passwd", 7), 7)
-    const gone = goesTo("/home/u/pub/deep/er")
-    does("a directory that the disk can't bring", gone, -Errno.IO, () => cold.answer(-Errno.IO))
-    does("the same once it can", gone)
+    does("a file from there", opens("../../etc/passwd", 7), 7, "/etc/passwd")
+    const far = "/home/u/pub/deep/er"
+    const refuses = (): void => cold.answer(-Errno.IO)
+    does("a directory that the disk can't bring", goesTo(far), -Errno.IO, "/open/d", refuses)
+    does("the same once it can", goesTo(far), 0, far)
     f.isWhole(h)
   },
   "a start that has waited for a save goes on, also when a later save fails"(f) {
@@ -1834,7 +1854,6 @@ const cases: Cases = {
     const { h, words } = cold
     const child = childOf(h, h.task)
     const by = new Unfinished(h.task.slot)
-    inRustAlone(h)
     const makes: FileAction = {
       kind: FileActionKind.OPEN,
       fd: 5,
@@ -1849,6 +1868,13 @@ const cases: Cases = {
     const goes: FileAction = { kind: FileActionKind.CHDIR, path: "/open/d" }
     cold.gives("its directory", forChild(f, child, goes, by), 0)
     f.equal("it waited for that", cold.parks, 0)
+    for (const [action, path] of [
+      [makes, "/open/made"],
+      [goes, "/open/d"],
+    ] as const) {
+      const wanted = whereIs(cold, h.task, (h) => stat(h, path))
+      f.equal(`the child has ${path}`, given(cold, child, action), wanted)
+    }
     f.isWhole(h)
   },
 }

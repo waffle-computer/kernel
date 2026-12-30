@@ -110,7 +110,7 @@ class Caller extends EventProgram {
   /** What a call needs that is right. */
   prepare(): Opened {
     const { h } = this
-    h.world.files.makeDirs("/open/folder")
+    h.world.root.mkdir("/open/folder")
     const file = h.open("/open/file", { flags: Open.CREAT, write: true })
     const folder = h.open("/open/folder")
     putText(this.bytes, PATH, "/open/file")
@@ -427,7 +427,7 @@ function readsAndWrites(f: Findings): void {
   const { folder } = caller.prepare()
   const written = caller.openToWrite("/open/file")
   const read = h.open("/open/file")
-  h.world.files.device("/dev/full", Device.FULL)
+  h.world.root.device("/dev/full", Device.FULL)
   const nothing = caller.openToWrite("/dev/null")
   const full = caller.openToWrite("/dev/full")
   f.equal("a pipe", caller.pipe(), 0)
