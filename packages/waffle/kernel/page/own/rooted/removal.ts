@@ -71,7 +71,9 @@ export class Removal {
   private removeNow(): number {
     const { files, walk } = this
     const { directory, name } = walk
-    return isDirectory(walk) ? inTypeScript(files).rmdir(directory, name) : inTypeScript(files).unlink(directory, name)
+    return isDirectory(walk)
+      ? inTypeScript(files).rmdir(directory, name)
+      : inTypeScript(files).unlink(directory, name)
   }
 
   private removeInRust(rust: PageFilesInRust): number | undefined {

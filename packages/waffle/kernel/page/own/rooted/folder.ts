@@ -259,7 +259,8 @@ export class Folder {
 
   async makeDir(path: string, mode: number): Promise<void> {
     const bits = mode & ~UMASK
-    const make: Change = ({ directory, step }) => inTypeScript(this.files).mkdir(directory, step, bits)
+    const make: Change = ({ directory, step }) =>
+      inTypeScript(this.files).mkdir(directory, step, bits)
     await this.at(path, End.NAME, ({ user }) => user, make, makingDir(bits))
   }
   /** With all directories that it needs. Each is one hold, and each begins at the folder again. */
@@ -284,7 +285,8 @@ export class Folder {
       return walk.user
     }
     const bits = mode & ~UMASK
-    const make = (): number => (isDone ? 0 : inTypeScript(files).mkdir(walk.directory, walk.name, bits))
+    const make = (): number =>
+      isDone ? 0 : inTypeScript(files).mkdir(walk.directory, walk.name, bits)
     const inRust = (rust: PageFilesInRust): number | undefined =>
       isDone ? 0 : makingDir(bits)(rust, walk)
     must(await steps.lookAndChange(look, make, inRust), path)
@@ -300,7 +302,8 @@ export class Folder {
       source,
       [from, to],
       look,
-      (old, next) => inTypeScript(this.files).link(old.directory, old.step, next.directory, next.step),
+      (old, next) =>
+        inTypeScript(this.files).link(old.directory, old.step, next.directory, next.step),
       (files, path, other, beside) => files.link(path, other, beside),
     )
   }
@@ -323,7 +326,8 @@ export class Folder {
       this,
       [from, to],
       look,
-      (old, next) => inTypeScript(this.files).rename(old.directory, old.step, next.directory, next.step),
+      (old, next) =>
+        inTypeScript(this.files).rename(old.directory, old.step, next.directory, next.step),
       (files, path, other, beside) => files.rename(path, other, beside),
     )
   }

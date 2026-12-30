@@ -75,7 +75,11 @@ export class PageTurns {
   private async releaseHeld(): Promise<void> {
     const { files, page } = this
     const isTooLate = page.lastCalls.waiting(page.w)
-    await page.lock.whenFree(() => files.givePagesBack(), undefined, () => isTooLate(false))
+    await page.lock.whenFree(
+      () => files.givePagesBack(),
+      undefined,
+      () => isTooLate(false),
+    )
   }
 
   private async finish(step: Step): Promise<number> {

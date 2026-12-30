@@ -81,7 +81,9 @@ async function openAt(steps: Steps, root: number, name: string): Promise<number 
     return user < 0 || !walk.isThere || isOwn(walk.found) ? user : -StoreErrno.EXIST
   }
   const change = (): number =>
-    walk.isThere ? inTypeScript(files).open(root, name, DIRECTORY, 0) : inTypeScript(files).mkdir(root, name, Mode.OWN)
+    walk.isThere
+      ? inTypeScript(files).open(root, name, DIRECTORY, 0)
+      : inTypeScript(files).mkdir(root, name, Mode.OWN)
   const inRust = (rust: PageFilesInRust): number | undefined =>
     walk.again((path, asked) =>
       walk.isThere

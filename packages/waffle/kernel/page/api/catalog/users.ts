@@ -20,12 +20,16 @@ export interface Used {
   readonly interpreters: readonly string[] | undefined
 }
 /** What this needs of the tables. */
-type ComparisonFiles = Pick<Files, "actFor" | "pathNow" | "patient" | "stat"> & { readonly inRust?: undefined }
+type ComparisonFiles = Pick<Files, "actFor" | "pathNow" | "patient" | "stat"> & {
+  readonly inRust?: undefined
+}
 export interface UserTables {
   readonly kernel: Pick<Kernel, "procHigh" | "proc"> & {
     readonly commands: Pick<Kernel["commands"], "of">
   }
-  readonly files: ComparisonFiles | Pick<Extract<PageFiles, { inRust: FilesInRust }>, "inRust" | "patient">
+  readonly files:
+    | ComparisonFiles
+    | Pick<Extract<PageFiles, { inRust: FilesInRust }>, "inRust" | "patient">
 }
 interface Running {
   readonly path: string
