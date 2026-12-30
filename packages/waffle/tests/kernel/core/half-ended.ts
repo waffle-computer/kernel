@@ -15,6 +15,8 @@ import {
   Signal,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
+import { LockTaken } from "../../../kernel/tables/lock.ts"
+import { type PageCore, retryIfHeld } from "../../../kernel/core/page.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { copyInto, copyOf, restore, type Tables, tablesOf } from "../compared-tables.ts"
@@ -30,9 +32,11 @@ import {
   kill,
   made,
   moved,
+  net,
   pipe,
   read,
   setsid,
+  socketPair,
   wait,
   wordAt,
 } from "./programs.ts"
@@ -50,6 +54,10 @@ const PROC = "runtime_proc"
 const [ANSWER, ENDED_PID, ENDED_STATUS] = [256, 256, 264] as const
 /** The descriptors. Only the child can write to the pipe once a case has begun. */
 const [READER, WRITER, MASTER, SLAVE] = [0, 1, 2, 3] as const
+/** They take the numbers of the writer and the slave, which are closed by then. */
+const [SENDER, RECEIVER] = [WRITER, SLAVE] as const
+/** What a message takes: the numbers of its files, and its bytes. */
+const [FILES, BYTES] = [1024, 1040] as const
 
 function must(what: string, isRight: boolean): void {
   if (!isRight) throw new Error(what)
@@ -186,6 +194,17 @@ function beginAtTerminal(): Scene {
   for (const fd of [WRITER, SLAVE]) must(`the caller closes ${fd}`, close(h, fd) === 0)
   return { h, child }
 }
+/** The same, but only a message has that master, in the queue of the socket `RECEIVER`. */
+function beginAtSentTerminal(): Scene {
+  const scene = beginAtTerminal()
+  const { h } = scene
+  must("two sockets", socketPair(h) === 0)
+  wordAt(h, FILES, MASTER)
+  const sent = net(h, "sendmsg", SENDER, BYTES, 1, 0, 0, 0, FILES, 1, ANSWER)
+  must("the master is in a message", sent === 0)
+  for (const fd of [MASTER, SENDER]) must(`the caller closes ${fd}`, close(h, fd) === 0)
+  return scene
+}
 const firstLeaves = ({ h, child }: Scene): void =>
   endProcess(h.world.kernel, child.slot, THREAD_OVER)
 /** The first thread has left, and nobody has begun the other one. A signal ends the process in the call of whoever sends it. */
@@ -234,6 +253,12 @@ const ENDS: Readonly<Record<string, End>> = {
     call: (h) => close(h, MASTER),
     signal: Signal.HUP,
   },
+  // The change is over by then, and the files that it leaves close before others get the lock.
+  "the last close of a socket with its terminal in a message": {
+    begin: beginAtSentTerminal,
+    call: (h) => close(h, RECEIVER),
+    signal: Signal.HUP,
+  },
 }
 type Tried = (f: Findings, scene: Scene, tries: Tries, signal: Signal) => Promise<void>
 const afterEnd = ({ begin, call, signal }: End, tried: Tried, worker = WORKER): Case => {
@@ -280,19 +305,26 @@ const cutAgain =
     if (f.wrong.length === 0) f.isTrue(`only ${again} steps more`, again > FEW_STEPS)
   }
 const nextCallRepairs = cutAgain((h, _, { world }) => kill(h.with(world).as(0), h.task.pid, 0))
-/** No descriptor of these programs. */
-const NOT_OPEN = 9
-/** What the page calls next. It has its core only from call to call, and none while it has the lock. */
-const NEXT_OF_PAGE: Readonly<Record<string, (page: World) => unknown>> = {
+/** What the page does next. It has its core only from call to call, and none while it has the lock. */
+const NEXT_OF_PAGE: Readonly<Record<string, (core: PageCore) => unknown>> = {
   "it waits for the lock": ({ kernel }) => kernel.awaitLock(),
-  "it makes a call in Rust": ({ processes }) => processes.tryClose(PARENT, NOT_OPEN),
+  async "it comes to its next change"(core) {
+    try {
+      retryIfHeld(core, "make the next change")
+    } catch (error) {
+      if (!(error instanceof LockTaken)) throw error
+    }
+    // The page repairs it before anything else gets a turn.
+    await Promise.resolve()
+  },
 }
-const pageRepairs = (next: (page: World) => unknown): Tried =>
+const pageRepairs = (next: (core: PageCore) => unknown): Tried =>
   cutAgain((_, __, { world }) => {
     const { kernel } = world
-    kernel.pageCore = coreOf(world)
+    const core = coreOf(world)
+    kernel.pageCore = core
     kernel.core = undefined
-    next(world)
+    return next(core)
   })
 const burialRepairs = cutAgain(async (_, tries) => {
   const page = tries.other(PAGE_OWNER)
