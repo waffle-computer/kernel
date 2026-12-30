@@ -3,6 +3,7 @@
  * which answers where a program would sleep. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/needs.ts [CASE...]`.
  */
+import { expectProgramClosed } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
@@ -1744,6 +1745,7 @@ const cases: Cases = {
         return bytes.length
       } finally {
         file.close()
+        expectProgramClosed(world.calls, facts.handle)
       }
     }
     cold.gives("the program after its header", load, source.length)
@@ -1794,6 +1796,7 @@ const cases: Cases = {
     near.forget()
     cold.gives("one that the disk can't bring", reads, -Errno.IO, () => cold.answer(-Errno.IO))
     programs.close(task.slot, handle, by)
+    expectProgramClosed(world.calls, handle)
     f.isWhole(h)
   },
   "a parent waits for what the disk has to bring before its child has its files and its directory"(

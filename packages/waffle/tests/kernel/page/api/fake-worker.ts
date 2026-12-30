@@ -20,6 +20,7 @@ import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { Durable } from "../../../../kernel/tables/store.ts"
 import { Errno, exited, NONE, P, PAGE_OWNER, signaled } from "../../../../kernel/tables/layout.ts"
+import { expectProgramClosed } from "../../program-files.ts"
 import { programsFor } from "../../../../kernel/worker/starting.ts"
 import { formatFiles, hasBegun, Kernel } from "../../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
@@ -169,6 +170,7 @@ class FakeWorker {
         if (!source) return await this.readHead(slot, handle, by)
       } finally {
         files.close(slot, handle, by)
+        expectProgramClosed(this.world.calls, handle)
       }
       const errno = await this.brought(slot, row, source)
       if (errno < 0) return errno
