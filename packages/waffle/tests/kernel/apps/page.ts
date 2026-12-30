@@ -2,7 +2,7 @@
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Pending, type Supplier } from "../../../kernel/late/pending.ts"
 import { fillOnPage } from "../../../kernel/page/own/fill-on-page.ts"
-import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
+import type { PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { createHost, startFor } from "../processes.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -17,7 +17,7 @@ export interface Page {
   readonly host: SuspendHost
   readonly pageCore: PageInRust | undefined
   readonly files: PageFiles
-  readonly kernel: Scheduler
+  readonly kernel: PageOwner
   /** The row of the page among the processes. */
   readonly self: number
   start(path: string, more?: Partial<StartRequest>): number
