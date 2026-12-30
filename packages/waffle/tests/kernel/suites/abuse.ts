@@ -2,7 +2,7 @@
 import type { BrokenCall, Fault } from "../../../../../lab/combined/broken-call.ts"
 import type { MemoryLimits } from "../../../kernel/tables/process.ts"
 import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
-import { isInRust } from "../core/files.ts"
+import { coreFile, isInRust } from "../core/files.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, type Ended, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -10,6 +10,7 @@ import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { build, call, constant, memoryAt, padded } from "../worker/module.ts"
+import { saidByAll } from "./all-workers.ts"
 import { print } from "./script-cases.ts"
 
 const FOUR = { workers: 4, warm: 4 }
@@ -142,14 +143,6 @@ async function insists(
   if (isRight && wrong.length === 0) return undefined
   return JSON.stringify({ out, err, status, neighbour, wrong })
 }
-/** What all Workers have said about their programs. Any of them can have the one that asks. */
-async function saidByAll(page: KernelPage): Promise<string> {
-  const count = await page.call<number>("workers")
-  const asked = Array.from({ length: count }, (_, number) =>
-    page.call<string>("on", number, "diagnostics"),
-  )
-  return (await Promise.all(asked)).join("")
-}
 /**
  * Asks again and again for a program that is larger than any may be. Small commands of others go on beside it, and a kill ends it.
  * It asks without a rest, so the page may not hear of each refusal.
@@ -245,10 +238,17 @@ function brokenOnce(): BrokenCall {
  */
 const UNTIL_BROKEN = `echo begun >begun; until [ -e broken ]; do : >tried; done
 echo went on >beside; read -r line <beside; echo $line`
+const BEGUN = "until [ -s begun ]; do clear; done >/dev/null; cat begun"
 /** The change that broke down is taken back, so the directory that it had begun to remove is there. */
 const AFTER_BROKEN = ": >broken; [ ! -d caught ] || echo caught"
-const inTime = <T>(asked: Promise<T>): Promise<T | undefined> =>
-  Promise.race([asked, Bun.sleep(MOST_WAIT_MS).then(() => undefined)])
+/** The case has so long. It ends before its limit, so that the fresh page after it is there for the next one. */
+const BESIDE_MS = 30_000
+/** Where the Worker looks for the build whose calls can break down. No page has it otherwise. */
+const CHECKED = /^\/core\/(checked\/kernel\.wasm)$/
+async function checkedCore(path: string): Promise<Response | undefined> {
+  const [, file] = CHECKED.exec(path) ?? []
+  return file ? new Response(await coreFile(file)) : undefined
+}
 /** In which Worker the only program is. Those who start one have no parent. */
 async function workerOfShell(page: KernelPage): Promise<number | undefined> {
   for (const end = performance.now() + MOST_WAIT_MS; performance.now() < end;) {
@@ -263,15 +263,20 @@ async function workerOfShell(page: KernelPage): Promise<number | undefined> {
  * The call of a program breaks down with the lock, while a shell in the other Worker waits for that. The program can't go on, and the
  * shell gets the lock.
  */
-async function besideBroken(page: KernelPage): Promise<string | undefined> {
+async function breaksBeside(page: KernelPage): Promise<string | undefined> {
+  const isLate = Bun.sleep(BESIDE_MS).then(() => undefined)
+  const inTime = <T>(asked: Promise<T>): Promise<T | undefined> => Promise.race([asked, isLate])
   const shell = page.sh(UNTIL_BROKEN)
+  // It ends with the page when the case is wrong before anybody waits for it.
+  shell.catch(() => {})
   const worker = await workerOfShell(page)
   if (worker === undefined) return "the shell does not begin"
   // The Worker of the shell hears nothing from the page until that ends.
   const inOther = <T>(...asked: readonly unknown[]): Promise<T | undefined> =>
     inTime(page.call<T>("on", 1 - worker, ...asked))
-  if (!(await inOther("sh", "until [ -s begun ]; do clear; done >/dev/null")))
-    return "the shell does not come to its loop"
+  const begun = await inOther<Ended>("sh", BEGUN)
+  if (begun?.status !== 0 || begun.out !== "begun\n")
+    return `the shell does not come to its loop: ${JSON.stringify(begun)}`
   const broken = await inOther<BrokenCall>("brokenCall")
   if (!broken) return "the program whose call breaks down does not end"
   if (!Bun.deepEquals(broken, brokenOnce())) return `it broke down so: ${JSON.stringify(broken)}`
@@ -280,8 +285,20 @@ async function besideBroken(page: KernelPage): Promise<string | undefined> {
   if (!answer) return "the shell still waits for the lock"
   const wrong = await page.call<readonly string[]>("pageAudit")
   const isRight = answer.out === "went on\n" && next.out === (isInRust() ? "caught\n" : "")
-  if (isRight && wrong.length === 0) return undefined
+  const haveEnded = answer.status === 0 && next.status === 0
+  if (isRight && haveEnded && wrong.length === 0) return undefined
   return JSON.stringify({ answer, next, wrong })
+}
+/** A wrong case leaves programs that never end, so the next one gets a fresh page. */
+async function besideBroken(page: KernelPage): Promise<string | undefined> {
+  let isRight = false
+  try {
+    const wrong = await breaksBeside(page)
+    isRight = wrong === undefined
+    return wrong
+  } finally {
+    if (!isRight) await page.again()
+  }
 }
 /** Ends at once. */
 const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] = []) =>
@@ -449,7 +466,7 @@ async function abuse(run: TestRun): Promise<void> {
     Object.entries(tests).map(([name, work]) => ({ name: `${part}: ${name}`, work })),
   )
   if (chosen.length === 0) return
-  const page = await KernelPage.open(run)
+  const page = await KernelPage.open(run, { respond: checkedCore })
   await page.boot(WAYS[part])
   for (const { name, work } of chosen) {
     const answer = async (): Promise<string | undefined> => {
