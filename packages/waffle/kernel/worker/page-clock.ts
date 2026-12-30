@@ -5,7 +5,7 @@
  * next ones take microseconds.
  */
 import { now, setShared, sharedNow } from "../../store/clock.ts"
-import { sleep } from "../core.ts"
+import { sleep } from "../tables/sleep.ts"
 
 const TURN = 0
 /** Where the page puts its time, as a double. */

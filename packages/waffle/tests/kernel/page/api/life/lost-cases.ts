@@ -3,7 +3,7 @@ import type { Machine, StartMachine } from "../../../../../kernel/page/api/page.
 import { startMachine } from "../../../../../kernel/page/own/machine.ts"
 import type { CommandResult, RunningCommand } from "../../../../../kernel/page/types/commands.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { P, ProcState } from "../../../core.ts"
+import { P, ProcState } from "../../../../../kernel/tables/layout.ts"
 import { DASH, ENV, type PageCase, sleep, textOf } from "../case.ts"
 import { sh } from "./in-page.ts"
 import { inVolume, leftBy, printed, until, withRuntime } from "./tools.ts"

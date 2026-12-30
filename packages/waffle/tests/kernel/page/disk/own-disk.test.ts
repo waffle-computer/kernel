@@ -19,15 +19,10 @@ import {
   UnsupportedFormatError,
   type VfsError,
 } from "../../../../vfs/runtime-error.ts"
-import {
-  DiskHold,
-  Durable,
-  FileState,
-  formatFiles,
-  Head,
-  kernelLayout,
-  StoreErrno as Errno,
-} from "../../core.ts"
+import { DiskHold, Durable, FileState, Head } from "../../../../kernel/tables/store.ts"
+import { formatFiles } from "../../core.ts"
+import { kernelLayout } from "../../../../kernel/tables/memory.ts"
+import { Errno } from "../../../../kernel/tables/files.ts"
 import { memoryFor } from "../api/memory.ts"
 import { LoopFile } from "../../../store/disk-day.ts"
 import { playTime } from "../../../store/disk/played-time.ts"

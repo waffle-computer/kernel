@@ -1,12 +1,8 @@
 /** A program with threads that forks, with real shared memories and no program in them. Somebody else may want all that there is. */
-import {
-  type Kernel,
-  MAX_MEMORIES,
-  type MemoryRoom,
-  MemoryState,
-  NONE,
-  type Task,
-} from "../../../kernel/core.ts"
+import type { Kernel } from "../../../kernel/core.ts"
+import { MAX_MEMORIES, MemoryState, NONE } from "../../../kernel/tables/layout.ts"
+import type { MemoryRoom } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { Instances } from "../../../kernel/worker/instances/instances.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { Room } from "../../../kernel/worker/instances/room.ts"

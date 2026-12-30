@@ -2,7 +2,7 @@
  * What comes out of a pipe, compared with what went in. The simulator sees where each call has put its bytes and from where another
  * one has taken them, so any number of writers and readers can be compared byte by byte.
  */
-import { Errno, NONE, PIPE_BUF } from "../../../kernel/core.ts"
+import { Errno, NONE, PIPE_BUF } from "../../../../kernel/tables/layout.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"

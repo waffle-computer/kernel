@@ -14,20 +14,12 @@ import { type Beside, PageCore } from "../../../kernel/core/page.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kernel/core/tables.ts"
-import {
-  DISK_OWNER,
-  FileType,
-  FIRST_PROCESS_LOAD,
-  Head,
-  Kernel,
-  LoadField,
-  NO_PROGRAM,
-  PAGE,
-  PAGE_OWNER,
-  ROOT_UID,
-  StoreErrno as Errno,
-  type StoreStat as Stat,
-} from "../../kernel/core.ts"
+import { DISK_OWNER, PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
+import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { Head, LoadField, PAGE } from "../../../kernel/tables/store.ts"
+import { Kernel } from "../../kernel/core.ts"
+import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import {
   type Answering,
   type Calls,

@@ -16,7 +16,8 @@ import type { Caller } from "../../../kernel/graphics/calls.ts"
 import { Connection } from "../../../kernel/graphics/connection.ts"
 import type { Link } from "../../../kernel/graphics/messages.ts"
 import { Questions } from "../../../kernel/graphics/questions.ts"
-import { type Kernel, P, PROC_BASE } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { makeWorld, WORKER } from "../world.ts"
 
 export const RING_BYTES = 4096

@@ -1,7 +1,8 @@
 /** The table of files with an adapter, as the page and a Worker see it. */
 import { expect, test } from "bun:test"
 import { Adapted, type AdaptedFile, makeAdapted, NO_ADAPTER } from "../../../kernel/late/adapted.ts"
-import { newStat, Time, versionOf } from "../core.ts"
+import { newStat, Time } from "../../../kernel/tables/files.ts"
+import { versionOf } from "../../../kernel/worker/task/program-facts.ts"
 
 const [BUN, BASH] = [1, 2]
 const WORDS = [Time.CONTENTS, Time.CONTENTS + 1]

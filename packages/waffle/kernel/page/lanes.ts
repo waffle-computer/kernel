@@ -11,7 +11,7 @@ import type {
   ToLaneWorker,
 } from "../lane/messages.ts"
 import type { Adapted, AdaptedFile } from "../late/adapted.ts"
-import { LANES } from "../core.ts"
+import { LANES } from "../tables/layout.ts"
 import type { WorkerSetup } from "../worker/join.ts"
 import { Runners, type RunnersOptions } from "./runners.ts"
 

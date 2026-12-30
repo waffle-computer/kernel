@@ -2,15 +2,13 @@
 import {
   G,
   I as Pipe,
-  LockKind,
-  LockMode,
-  ModuleRows,
-  NO_END,
   NONE,
   PIPE_BASE,
   SMALL_PIPE_BYTES,
-  SocketState,
-} from "../../core.ts"
+} from "../../../../kernel/tables/layout.ts"
+import { LockKind, LockMode, NO_END } from "../../../../kernel/tables/file-locks.ts"
+import { ModuleRows } from "../../core.ts"
+import { SocketState } from "../../../../kernel/tables/sockets.ts"
 import { blockAt, heldIn, type Lists, type Part, type Seen, waiting } from "./seen.ts"
 import { ending, type Fields, fieldsOf, isSaid, mask, named, rowOf, type Tell } from "./words.ts"
 

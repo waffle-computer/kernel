@@ -1,6 +1,6 @@
 /** A page that is left while a real disk Worker saves on another thread. */
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { isDirty } from "../core.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
 import { chooseForFile } from "../scene.ts"
 import { WORKER } from "../world.ts"
 import { PlayedBrowser } from "./played-browser.ts"

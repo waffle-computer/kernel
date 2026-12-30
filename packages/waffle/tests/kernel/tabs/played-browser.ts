@@ -5,13 +5,13 @@ import {
   Durable,
   END,
   FileState,
-  formatFiles,
   Head,
   InodeField,
   layoutOf,
-  ROOT_INO,
-  type StoreSizes,
-} from "../core.ts"
+  type Sizes as StoreSizes,
+} from "../../../kernel/tables/store.ts"
+import { formatFiles } from "../core.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import type { SystemOptions } from "../../../kernel/page/system.ts"
 import { DiskNews, type FromDisk, type Lost, type ToDisk } from "../../../kernel/tabs/news.ts"

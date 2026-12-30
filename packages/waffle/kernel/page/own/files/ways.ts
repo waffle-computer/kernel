@@ -1,6 +1,7 @@
 /** Making directories. A start needs that for what it mounts, and the other calls of the page come later. */
 import { Errno } from "../../../../vfs/errno.ts"
-import { type Files, FileType, ROOT_INO, StoreErrno } from "../../../core.ts"
+import type { Files } from "../../../core.ts"
+import { FileType, ROOT_INO, Errno as StoreErrno } from "../../../tables/files.ts"
 import { above, toStore } from "./paths.ts"
 import { ROOT } from "./rights.ts"
 import { failure, isErrno, type Steps } from "./steps.ts"

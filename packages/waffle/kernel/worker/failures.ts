@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** What fails in a Worker outside of any program. The page hears of an error of the Worker, and of nothing else. */
-import { Condemned } from "../core.ts"
+import { Condemned } from "../tables/process.ts"
 
 export function tellFailures(): void {
   addEventListener("error", (event) => {

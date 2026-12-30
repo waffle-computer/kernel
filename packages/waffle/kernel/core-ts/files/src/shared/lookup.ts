@@ -1,49 +1,46 @@
-/**
- * The only path lookup. It reads a path straight from a program's memory, four bytes at a time and without a string, and
- * a Worker remembers whole paths with their answers. What it has not seen goes name by name through the shared tables.
- * It takes no lock, and it can run inside a change as long as that has not begun with the names.
- */
-import { Errno, FileType, OpenFlag, ROOT_INO } from "../store.ts"
+import { Errno, FileType, OpenFlag, ROOT_INO, OUTSIDE, May } from "../../../../tables/files.ts"
 import type { ComputedFiles } from "./computed.ts"
-import {
-  COMPUTED, DentryField as D, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LONGEST_NAME, LONGEST_PATH, ModeFlag, MOST_LINK_TEXT, NAME_LENGTH, ON_DISK, OVERFLOW_WORDS,
-  OverflowField as O, PAGE,
-} from "./layout.ts"
-import { hashOf, Mix } from "./name-hash.ts"
-
+import { COMPUTED, DentryField as D, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LONGEST_NAME, LONGEST_PATH, ModeFlag, MOST_LINK_TEXT, NAME_LENGTH, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PAGE } from "../../../../tables/store.ts"
+import { hashOf, Mix } from "../../../../tables/name-hash.ts"
 /** Instead of an answer: only the disk knows the names of the directory in `Who.ABSENT`. Never an errno. */
 export const NAMELESS = -100_002
+
 /** Nobody has this name, in a directory where that is not the last word: see `ModeFlag`. Never an errno. */
 export const UNKNOWN = -100_003
-/** The path has led to a directory that is no part of the tables, and goes on as `Lookup.outside` says. Never an errno. */
-export const OUTSIDE = -100_006
+
 /** In `Outside.from`: the path came to the directory from outside of it. */
 export const FROM_ELSEWHERE = -1
 
+
 const SLASH = 47
+
 const SLASHES = 0x2f2f2f2f
+
 const LOWEST_BITS = 0x01010101
+
 const HIGHEST_BITS = 0x80808080
+
 const DOT = 0x2e
+
 const DOT_DOT = 0x2e2e
+
 /** Bytes of a path that is not in a program's memory, or of what a link says. */
 const LONGEST = 4096
+
 /** So many links in one path are followed, whether one leads to the next or they lie side by side. */
 const LINKS_MAX = 40
+
 /** Four bytes are read at once, so a path needs this much memory behind it. */
 const SLACK = 8
+
 /** Where the memory of `Lookup.text` ends. */
 export const TEXT_LIMIT = LONGEST + SLACK
+
 const SEARCH_BY_ALL = 0o111
+
 /** Without an answer so often, a lookup takes the lock. */
 const TRIES = 64
-/** Permission bits of one of owner, group and others. */
-export enum May {
-  /** To look up names in a directory, or to start a program. */
-  SEARCH = 1,
-  WRITE = 2,
-  READ = 4,
-}
+
 /** What the last name of a path is. */
 export enum Last {
   /** There is none, as in `/`. */
@@ -52,6 +49,7 @@ export enum Last {
   DOT_DOT = 2,
   NAME = 3,
 }
+
 
 /** One remembered path. */
 enum Entry {
@@ -68,12 +66,18 @@ enum Entry {
   PATH = 8,
   WORDS = 32,
 }
+
 const HOLDS = 256
+
 const HOLDS_FOR_BOTH = 3 * HOLDS
+
 const ENTRY_BITS = 10
+
 const LONGEST_KEPT = (Entry.WORDS - Entry.PATH) * 4
 
+
 const low = (bytes: number): number => (1 << (bytes << 3)) - 1
+
 
 /** What a lookup needs besides the path, and what it leaves. In a typed array, because a number above 30 bits in a variable costs an allocation in V8. */
 export enum Who {
@@ -103,6 +107,7 @@ export enum Who {
   WORDS = 14,
 }
 
+
 /** Where the last path went that the tables could not follow to its end. */
 export interface Outside {
   /** The inode of the directory where it left them, or 0 when nobody has written here since it was cleared. */
@@ -112,6 +117,7 @@ export interface Outside {
   /** What is left of the path, one character for each byte. Links on the way are in it as far as they were followed. */
   rest: string
 }
+
 /** What a lookup needs beside the tables. */
 export interface Around {
   /** For a lookup that others disturb again and again. */
@@ -122,6 +128,7 @@ export interface Around {
   /** Why the name in `Lookup.name` is missing, in a directory where it may still come. */
   unknown(directory: number): number
 }
+
 
 /**
  * Where a path is: `length` bytes from `path` on in `view`, whose memory ends at `limit`. It is not empty. It is read more
@@ -164,6 +171,7 @@ export interface Lookup {
   /** 0, or why this user cannot open `ino` with these flags. */
   refusal(ino: number, flags: number): number
 }
+
 
 /** Once in each Worker. An engine then takes the tables for what they are, constants, and puts their address into the code. */
 export function makeLookup(w: Int32Array, layout: Layout, around: Around): Lookup {

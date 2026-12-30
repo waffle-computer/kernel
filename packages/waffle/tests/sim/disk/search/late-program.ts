@@ -1,10 +1,5 @@
-import {
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  StoreErrno as Errno,
-  type StoreSizes,
-} from "../../../kernel/core.ts"
+import { OpenFlag, ROOT_INO, Errno } from "../../../../kernel/tables/files.ts"
+import { PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
 import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
 import { APART } from "../../../../store/disk/flushes.ts"

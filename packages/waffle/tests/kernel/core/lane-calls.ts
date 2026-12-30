@@ -22,15 +22,17 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
-import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import {
   DentryField as D,
   HandleField,
   LOAD_ROOM,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+  Head,
+  InodeField,
+} from "../../../kernel/tables/store.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { compileForLanes, loadModules, modulesFrom } from "../../../kernel/core/load.ts"
@@ -40,21 +42,11 @@ import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import type { Args } from "../../../kernel/lane/room.ts"
 import { Kind, SHAPES, type Shape } from "../../../kernel/lane/shapes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import {
-  Change,
-  Errno,
-  F,
-  Head,
-  I as Pipe,
-  InodeField,
-  MaskChange,
-  ModuleRows,
-  P,
-  PIPE_BASE,
-  type Question,
-  Ready,
-  Signal,
-} from "../core.ts"
+import { Change } from "../../../kernel/tables/watches.ts"
+import { Errno, F, I as Pipe, P, PIPE_BASE, Signal } from "../../../kernel/tables/layout.ts"
+import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
+import { ModuleRows } from "../core.ts"
+import type { Question } from "../../../kernel/worker/task/questions.ts"
 import { AT_CWD } from "../world.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { TimedCore } from "./checked.ts"

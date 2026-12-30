@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { Access, Errno } from "../core.ts"
+import { Access, Errno } from "../../../kernel/tables/layout.ts"
 import { AT_CWD, Callers } from "../callers.ts"
 import { Program } from "../compare/program.ts"
 import { chooseForFile } from "../scene.ts"

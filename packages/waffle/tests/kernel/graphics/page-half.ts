@@ -23,7 +23,8 @@ import {
   createInProcessDisplayWorker,
   mockDomEnvironment,
 } from "../../fixtures/display/mock-display.ts"
-import { type Kernel, P, ProcState } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { P, ProcState } from "../../../kernel/tables/layout.ts"
 import { makeWorld, newWorker, type OTHER, WORKER } from "../world.ts"
 
 /** As much as a page needs for one, and not enough for two. */

@@ -1,9 +1,33 @@
+import { expect } from "bun:test"
 import { APART } from "../../../store/disk/flushes.ts"
-import { StoreErrno } from "../../kernel/core.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import type { RunReport } from "../engine.ts"
 import type { CaseName } from "./cases.ts"
 import { OpKind } from "./model.ts"
 import { notesOf } from "./trace.ts"
+import type { Interruption } from "./writer.ts"
+
+const interrupted: Partial<Record<CaseName, OpKind>> = {
+  "emptying-ends-between-two-steps": OpKind.EMPTY,
+  "missing-contents-are-cut-to-a-part": OpKind.TRUNCATE,
+  "update-ends-between-two-steps": OpKind.INSTALL,
+  "cutting-ends-between-two-steps": OpKind.TRUNCATE,
+}
+
+const isInterruption = (note: unknown): note is Interruption =>
+  typeof note === "object" && note !== null && "interrupted" in note
+
+/** Only these directed cases guarantee that shortening the file needs another step. */
+export function expectInterruption(name: CaseName, report: RunReport): void {
+  const kind = interrupted[name]
+  if (kind === undefined) return
+  const stops = notesOf(report).filter(isInterruption)
+  expect(stops).toHaveLength(1)
+  const stop = stops[0]!
+  expect(stop.interrupted).toBe(kind)
+  expect(stop.left).toBeGreaterThan(stop.wanted)
+  expect(stop.left).toBeLessThan(stop.before)
+}
 
 /** What the programs of a case hear of their `fsync`s, and the page of a loss. */
 export const Heard = { SAVED: "0", FAILED: "EIO", DOUBT: "the page hears of a loss" } as const

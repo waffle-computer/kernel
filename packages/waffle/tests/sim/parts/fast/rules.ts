@@ -1,5 +1,6 @@
 /** What must hold for calls that take the lock by themselves, while one of those who make them is ended. */
-import { IS_RETIRED, NONE } from "../../../kernel/core.ts"
+import { IS_RETIRED } from "../../../../kernel/tables/store.ts"
+import { NONE } from "../../../../kernel/tables/layout.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { PartRules } from "../rules.ts"

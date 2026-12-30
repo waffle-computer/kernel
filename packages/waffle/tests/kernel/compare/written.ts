@@ -4,17 +4,10 @@
  * or as the written answer says.
  */
 import { differences, type Tables } from "../compared-tables.ts"
-import {
-  G,
-  Head,
-  MAX_WORKERS,
-  ModuleRows,
-  P,
-  ProcState,
-  type Task,
-  W,
-  WORKER_BASE,
-} from "../core.ts"
+import { G, MAX_WORKERS, P, ProcState, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import { ModuleRows } from "../core.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { Case } from "./case.ts"
 import {
   beginning,

@@ -1,40 +1,15 @@
-/** Advisory locks on files, as on Linux: `flock` for an open file, and ranges of bytes for a process or an open file. */
 import type { DescriptorLocks, Kernel } from "../../combined/kernel/kernel.ts"
-import { F, FileKind, G, isStored, LIST_WORDS, MOST_PROCS, NONE, P, PROC_BASE } from "../../combined/kernel/layout.ts"
+import { F, FileKind, G, isStored, LIST_WORDS, MOST_PROCS, NONE, P, PROC_BASE } from "../../../tables/layout.ts"
 import { claim } from "./events.ts"
-import { Lock as L, LOCK_BASE, LOCK_LISTS, LOCK_WAIT_BASE, LockWait as Q, MAX_LOCKS } from "./rows.ts"
-
-/** Whose a lock is. The first kind knows only the others of its kind, and the other two know each other. */
-export enum LockKind {
-  FLOCK = 1,
-  PROCESS = 2,
-  FILE = 3,
-}
-/** As in `struct flock` of the C library. */
-export enum LockMode {
-  READ = 0,
-  WRITE = 1,
-  NONE = 2,
-}
-export enum LockErrno {
-  AGAIN = 6,
-  DEADLK = 16,
-  NOLCK = 46,
-}
-/** The last byte of a range without an end. */
-export const NO_END = Number.MAX_SAFE_INTEGER
+import { Lock as L, LOCK_BASE, LOCK_LISTS, LOCK_WAIT_BASE, LockWait as Q, MAX_LOCKS } from "../../../tables/rows.ts"
+import { LockKind, LockMode, LockErrno, type LockRequest } from "../../../tables/file-locks.ts"
 const HIGH = 2 ** 32
+
 const KIND_SHIFT = 24
+
 /** A change makes at most two rows: the lock itself, and the rest of one that it cuts in two. */
 const MOST_NEW = 2
 
-export interface LockRequest {
-  readonly kind: LockKind
-  readonly inode: number
-  readonly mode: LockMode
-  readonly start: number
-  readonly end: number
-}
 export interface HeldLock {
   mode: LockMode
   /** -1 for a lock of an open file. */
@@ -42,6 +17,7 @@ export interface HeldLock {
   start: number
   end: number
 }
+
 
 export class Locks implements DescriptorLocks {
   constructor(readonly kernel: Kernel) {
@@ -225,5 +201,7 @@ export class Locks implements DescriptorLocks {
     this.kernel.set(at + 1, Math.floor(value / HIGH))
   }
 }
+
 const waitOf = (slot: number): number => LOCK_WAIT_BASE + slot * Q.WORDS
+
 const listOf = (inode: number): number => LOCK_WAIT_BASE + MOST_PROCS * Q.WORDS + ((inode >>> 0) % LOCK_LISTS) * LIST_WORDS

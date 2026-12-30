@@ -4,19 +4,17 @@ import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { AskField, fileAt, LoadField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { AskField, fileAt, LoadField, Head } from "../../../kernel/tables/store.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
 import {
-  Disposition,
-  Head,
   newStat,
-  P,
-  type Question,
   ROOT_INO,
   SOURCE_WORDS,
-  type StoreStat,
-  THREAD_OVER,
-} from "../core.ts"
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
+import { P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import type { Question } from "../../../kernel/worker/task/questions.ts"
 import { AT_CWD, newWorker, OTHER, type World } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import { Asleep, Program } from "./program.ts"

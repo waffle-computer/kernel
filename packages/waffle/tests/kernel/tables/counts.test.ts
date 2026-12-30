@@ -1,23 +1,21 @@
 import { expect, test } from "bun:test"
 import { countsOf } from "../audit/counts.ts"
 import { diskLost, handlesOf, orphansOf } from "../audit/handles.ts"
+import { BLOCK_BASE, HandleField as H, MAX_FILES } from "../core.ts"
 import {
-  BLOCK_BASE,
   F,
   FILE_BASE,
   FileKind,
-  HandleField as H,
-  Head,
   I,
-  kernelLayout,
-  Kind,
-  MAX_FILES,
   P,
   PAGE_OWNER,
   PIPE_BASE,
   PROC_BASE,
   ProcState,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
 
 const at = kernelLayout({ processes: 32, pipes: 16, blocks: 32, pages: 64, rows: 64 })
 const IN_USE = 1

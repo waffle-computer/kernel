@@ -1,14 +1,8 @@
 import { checkDisk } from "../../../kernel/audit/disk.ts"
-import {
-  Head,
-  isSaved,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  type SharedStore,
-  StoreErrno as Errno,
-  type StoreSizes,
-} from "../../../kernel/core.ts"
+import { Head, PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
+import { isSaved } from "../../../../kernel/tables/disk.ts"
+import { OpenFlag, ROOT_INO, Errno } from "../../../../kernel/tables/files.ts"
+import type { SharedStore } from "../../../kernel/core.ts"
 import { VolumeError } from "../../../../store/disk/damage.ts"
 import { type DiskFile, HandleLost } from "../../../../store/disk/disk-file.ts"
 import { TurnCheck, TurnWitness } from "./checks.ts"

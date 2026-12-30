@@ -1,5 +1,6 @@
 /** The calls of a thread at a descriptor that another thread may change, whichever core the kernel has. */
-import { Errno, F, type Kernel, NONE, WOULD_BLOCK } from "../../../kernel/core.ts"
+import { Errno, F, NONE, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
+import type { Kernel } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import { isEnding, untilWoken } from "../tables.ts"
 

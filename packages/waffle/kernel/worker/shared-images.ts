@@ -6,14 +6,9 @@
  * time that the same program, or another thread of it, runs there.
  */
 import { PROGRAM_MAX_MEMORY_PAGES } from "../../memory/shared-memory-limits.ts"
-import {
-  type Kernel,
-  MAX_MEMORIES,
-  type MemoryNeeds,
-  type MemoryRow,
-  MemoryState,
-  NONE,
-} from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { MAX_MEMORIES, MemoryState, NONE } from "../tables/layout.ts"
+import type { MemoryNeeds, MemoryRow } from "../tables/process.ts"
 import type { MemoryBudget } from "./instances/memory-budget.ts"
 import { hasNoMemory, NoRoom, NotHeardYet } from "./instances/refusal.ts"
 import type { HostOptions } from "./options.ts"

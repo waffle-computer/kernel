@@ -1,6 +1,6 @@
 /** Why a program gets no instance, and whether it may get one later. */
 import { ENOEXEC, ENOMEM } from "../../abi/wire.ts"
-import { Errno } from "../../core.ts"
+import { Errno } from "../../tables/layout.ts"
 import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
 
 /**

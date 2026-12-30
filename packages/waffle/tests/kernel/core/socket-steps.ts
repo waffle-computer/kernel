@@ -12,7 +12,7 @@ import {
   TIMEVAL_BYTES,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 
 const NET = "runtime_net"
 /** With the types of the arguments, as in `gate.ts`. */

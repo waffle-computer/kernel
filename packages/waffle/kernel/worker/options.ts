@@ -1,5 +1,6 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
-import type { Around, CombinedCalls, CoreModules, Question, RustCore } from "../core.ts"
+import type { Around, CombinedCalls, CoreModules, RustCore } from "../core.ts"
+import type { Question } from "./task/questions.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission/admitted.ts"
 import type { MemoryLimits } from "./instances/memory-budget.ts"

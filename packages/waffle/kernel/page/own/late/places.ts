@@ -3,20 +3,18 @@
  * in the directory where it has come to, whatever links have led there. So the page looks where each prefix leads, marks the
  * directories there, and can say later which prefix a missing name belongs to.
  */
+import { FactsText, type PageFilesInRust, PathHow } from "../../../core.ts"
 import {
-  FactsText,
   FileType,
-  Head,
   newStat,
-  nextTurn,
   OpenFlag,
-  type PageFilesInRust,
-  PathHow,
   ROOT_INO,
-  StoreErrno,
-  type StoreStat,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
   Time,
-} from "../../../core.ts"
+} from "../../../tables/files.ts"
+import { Head } from "../../../tables/store.ts"
+import { nextTurn } from "../../../tables/sleep.ts"
 import { nsAt } from "../../../../store/time.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { within } from "../files/paths.ts"

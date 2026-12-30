@@ -1,15 +1,13 @@
+import { FileType, ROOT_INO, SOURCE_WORDS } from "../../kernel/tables/files.ts"
+import { NO_CUT } from "../../kernel/tables/store.ts"
 import {
-  FileType,
-  ROOT_INO,
-  SOURCE_WORDS,
-  NO_CUT,
-  type RecordSink as Changes,
+  type Changes,
   eachRecord,
   Saved,
   SavedName,
   TIME_WORDS,
   TYPE_SHIFT,
-} from "../../kernel/core.ts"
+} from "../log/records.ts"
 import { eachPlace, Item } from "./items.ts"
 import { VALUE_WORDS } from "./node.ts"
 import { SEGMENT_BLOCKS } from "./space.ts"

@@ -1,4 +1,5 @@
-import { F, FILE_BASE, ModuleRows } from "../core.ts"
+import { F, FILE_BASE } from "../../../kernel/tables/layout.ts"
+import { ModuleRows } from "../core.ts"
 import type { KernelTables } from "./processes.ts"
 
 const {

@@ -14,9 +14,8 @@ import {
   SetTime,
   writeU64,
 } from "../abi/wire.ts"
+import { alarmOf, type AlarmSetting } from "../tables/alarms.ts"
 import {
-  alarmOf,
-  type AlarmSetting,
   type CombinedCalls,
   chmodOpen,
   fchdir,
@@ -26,8 +25,8 @@ import {
   setAlarm,
   setPathTimes,
   truncatePath,
-  type Task,
 } from "../core.ts"
+import type { Task } from "../worker/task/task.ts"
 import { seldomFor } from "./seldom.ts"
 
 const ITIMER_BYTES = 32

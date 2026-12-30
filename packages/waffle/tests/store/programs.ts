@@ -10,25 +10,18 @@ import type { SharedDisk } from "../../store/disk/disk.ts"
 import { putNs, TIME_NOW } from "../../store/time.ts"
 import { AT_CWD, Callers, type Seen } from "../kernel/callers.ts"
 import { type InWorld, Program } from "../kernel/compare/program.ts"
+import { Access, F } from "../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../kernel/tables/memory.ts"
+import { FOLLOW } from "../../kernel/abi/file-calls.ts"
+import { HandleField, type PageLoader } from "../kernel/core.ts"
+import { Head, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState } from "../../kernel/tables/store.ts"
 import {
-  Access,
-  F,
-  FIRST_PROCESS_LOAD,
-  FOLLOW,
-  HandleField,
-  Head,
-  type KernelLayout,
-  LOAD_NAMES,
-  LOAD_ROOM,
-  LoadField,
-  LoadState,
   OpenFlag,
-  type PageLoader,
-  StoreErrno,
-  type StoreStat,
-  type Task,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
   Time,
-} from "../kernel/core.ts"
+} from "../../kernel/tables/files.ts"
+import type { Task } from "../../kernel/worker/task/task.ts"
 import { WORKER, type World } from "../kernel/world.ts"
 
 /** Leave the first Wasm page for arguments and results. */

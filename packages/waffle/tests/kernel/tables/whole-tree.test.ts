@@ -1,7 +1,7 @@
 import { afterAll, expect, onTestFinished, test } from "bun:test"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { pageAt } from "../audit/map.ts"
-import { InodeField, PAGE, PAGE_WORDS } from "../core.ts"
+import { InodeField, PAGE, PAGE_WORDS } from "../../../kernel/tables/store.ts"
 import { treeOf, timesIn, unlike } from "../core/whole-tree.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { chooseForFile } from "../scene.ts"

@@ -1,16 +1,8 @@
 /** Shared memories for tests that make no real ones. */
 import { HostCalls } from "../../kernel/core/host-calls.ts"
-import {
-  type Kernel,
-  type MemoryLimits,
-  type MemoryNeeds,
-  type MemoryRoom,
-  MemoryState,
-  NONE,
-  P,
-  W,
-  WORKER_BASE,
-} from "./core.ts"
+import type { Kernel } from "./core.ts"
+import type { MemoryLimits, MemoryNeeds, MemoryRoom } from "../../kernel/tables/process.ts"
+import { MemoryState, NONE, P, W, WORKER_BASE } from "../../kernel/tables/layout.ts"
 
 /** More than any test needs. */
 export const ALL_ROOM: MemoryRoom = { shared: 2 ** 30, all: 2 ** 30 }

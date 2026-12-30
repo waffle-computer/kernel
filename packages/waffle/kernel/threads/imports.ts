@@ -13,7 +13,10 @@ import {
 import { GOES_ON } from "../abi/imports.ts"
 import { STATFS_BYTES, writeRoom } from "../abi/room.ts"
 import { Clock, clockErrno, EFAULT, EINVAL, type GuestMemory, writeNs } from "../abi/wire.ts"
-import { type CombinedCalls, type Room, RoomKind, WaitResult, type Task } from "../core.ts"
+import type { CombinedCalls } from "../core.ts"
+import { type Room, RoomKind } from "../tables/disk.ts"
+import { WaitResult } from "../tables/process.ts"
+import type { Task } from "../worker/task/task.ts"
 
 /** The program stops with a trap, as the engine's own instruction would. */
 const TRAP = -1

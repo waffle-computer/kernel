@@ -1,4 +1,5 @@
-import { checksum, PAGE } from "../../kernel/core.ts"
+import { checksum } from "../log/checksum.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { Damaged, Outdated, Trouble, VolumeError } from "./damage.ts"
 import { type DiskFile, LOOKS_MOST, readAt, Unreadable } from "./disk-file.ts"
 import { APART, isRecordThereFrom, isThereFrom } from "./flushes.ts"

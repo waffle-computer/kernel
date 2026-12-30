@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
-import { USER } from "../core.ts"
+import { USER } from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { Disk } from "./api/files/file-runtime.ts"

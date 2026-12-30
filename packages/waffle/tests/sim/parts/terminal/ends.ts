@@ -1,5 +1,5 @@
 /** Why programs end, stop, and hear of errors. */
-import { Errno, Signal } from "../../../kernel/core.ts"
+import { Errno, Signal } from "../../../../kernel/tables/layout.ts"
 import type { Note, Rules } from "../../threads.ts"
 import {
   Asks,

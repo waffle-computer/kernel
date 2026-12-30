@@ -1,18 +1,11 @@
 /** The files as a page uses them. Whoever has a page wait for them does it here, and so no longer than the end of its runtime allows. */
 import { Whence } from "../abi/wire.ts"
 import { PageTurns } from "./own/page-turns.ts"
-import {
-  type DirSink,
-  Files,
-  DiskState,
-  Durable,
-  Head,
-  StoreErrno,
-  type KernelLayout,
-  PAGE_OWNER,
-  type PageFilesInRust,
-  type StoreStat,
-} from "../core.ts"
+import { type DirSink, Files, type PageFilesInRust } from "../core.ts"
+import { DiskState, Durable, Head } from "../tables/store.ts"
+import { Errno as StoreErrno, type Stat as StoreStat } from "../tables/files.ts"
+import type { KernelLayout } from "../tables/memory.ts"
+import { PAGE_OWNER } from "../tables/layout.ts"
 import type { LastCalls } from "./own/last-calls.ts"
 
 const DISK_PRESENT = 0

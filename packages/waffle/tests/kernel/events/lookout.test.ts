@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, jest, spyOn, test } from "bun:test"
 import { Lookout } from "../../../kernel/events/lookout.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
-import { nextTurn } from "../core.ts"
+import { nextTurn } from "../../../kernel/tables/sleep.ts"
 
 const FIRST_LOOK_MS = 4
 const LONG_MS = 10_000

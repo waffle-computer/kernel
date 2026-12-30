@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
-import { Errno, Signal } from "../core.ts"
+import { Errno, Signal } from "../../../kernel/tables/layout.ts"
 import { isInRust } from "../core/files.ts"
 import { boot } from "./one-file/world.ts"
 import { ownCore } from "./own-core.ts"

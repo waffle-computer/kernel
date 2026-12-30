@@ -5,7 +5,8 @@ import { AREAS, buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"
 import { memories } from "../core/version.ts"
-import type { Kernel, KernelLayout } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Beside, workerOn } from "./beside.ts"
 
 const inRust = sourceOf(buildOf(Core.RUST, coreFile))

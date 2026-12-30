@@ -2,24 +2,26 @@
  * What every Worker does with programs: compile and start them, lend an instance to a forked child, and
  * give it back. How a program waits is the business of `suspend-host.ts` and `lane/lane-host.ts`.
  */
+import { makeTask, type Preparing, type Task, type ThreadEntry } from "./task/task.ts"
+import { act as applyAction, type Lifecycle } from "./task/spawn.ts"
 import { BLOCK, type ExecRequest, GONE, type SpawnRequest } from "../abi/calls.ts"
 import { candidates } from "../abi/exec-request.ts"
 import { causeOf, clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EAGAIN, ENOEXEC, ENOMEM } from "../abi/wire.ts"
 import { type StartedAs, unpackStart } from "./start-request.ts"
+import { alarmOf } from "../tables/alarms.ts"
+import { FileType, newStat, ROOT_INO, type Stat } from "../tables/files.ts"
 import {
-  alarmOf,
-  FileType,
-  newStat,
-  ROOT_INO,
-  type StoreStat as Stat,
   CombinedCalls,
-  type Lifecycle,
   type RustCore,
   type Files,
-  type JobRequest,
   type Kernel,
+  hasBegun,
+  TIME_UNITS,
+} from "../core.ts"
+import type { JobRequest } from "../tables/process.ts"
+import {
   exited,
   F,
   FD_PREOPEN,
@@ -32,17 +34,11 @@ import {
   Signal,
   signaled,
   THREAD_OVER,
-  Waiter,
   wasSignaled,
-  hasBegun,
-  isBeginning,
-  notStarted,
-  type Preparing,
-  Task,
-  type ThreadEntry,
-  Unfinished,
-  TIME_UNITS,
-} from "../core.ts"
+} from "../tables/layout.ts"
+import { Waiter, Unfinished } from "./task/unfinished.ts"
+import { isBeginning } from "../tables/apps.ts"
+import { notStarted } from "../abi/child-status.ts"
 import { page } from "../graphics/questions.ts"
 import type { KnownMemory, SharedImages } from "./shared-images.ts"
 import { compileNow } from "./compile.ts"
@@ -932,7 +928,7 @@ export abstract class Host implements Lifecycle {
   protected adoptTask(slot: number): Task {
     const { kernel } = this
     const home = kernel.proc(slot, P.Home)
-    const task = new Task(slot, kernel.proc(home, P.Pid), home, kernel.proc(slot, P.Thread))
+    const task = makeTask(slot, kernel.proc(home, P.Pid), home, kernel.proc(slot, P.Thread))
     task.ran = kernel.timeOf(slot, false) / TIME_UNITS
     task.alarm = alarmOf(kernel, slot)
     this.startClock(task)
@@ -1577,7 +1573,12 @@ export abstract class Host implements Lifecycle {
     const { request, unfinished } = preparing
     const child = this.childOf(preparing)
     while (preparing.done < request.fileActions.length) {
-      const result = this.calls.act(child, request.fileActions[preparing.done]!, unfinished)
+      const result = applyAction(
+        this.calls,
+        child,
+        request.fileActions[preparing.done]!,
+        unfinished,
+      )
       if (result < 0) return result
       preparing.done++
     }

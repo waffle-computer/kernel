@@ -1,5 +1,5 @@
 /** Asks the handler of `servePending` for the contents of a file. */
-import { StoreErrno, newStat } from "../../../core.ts"
+import { Errno as StoreErrno, newStat } from "../../../tables/files.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import { hexOf } from "../../../late/source.ts"
 import type { PendingHandler } from "../../types/pending.ts"

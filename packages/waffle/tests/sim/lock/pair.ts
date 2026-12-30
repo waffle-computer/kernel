@@ -1,5 +1,6 @@
 /** Two words that only change together, under the lock, and what is noted of a change that code in Rust makes to them. */
-import { BLOCK_BYTES, DISK_OWNER, Head, WORD_BYTES } from "../../kernel/core.ts"
+import { BLOCK_BYTES, DISK_OWNER, WORD_BYTES } from "../../../kernel/tables/layout.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { AT, TABLES_BYTES } from "./tables.ts"
 import { LOCK, LockWatch } from "./watch.ts"
 

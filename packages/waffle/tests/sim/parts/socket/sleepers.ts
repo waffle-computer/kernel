@@ -2,7 +2,8 @@
  * Nobody sleeps on while its call could go on. The kernel calls everybody who waits for what has changed, so this holds for each of
  * several. That somebody was called is what the simulator saw, and not what the kernel notes about those who wait.
  */
-import { KernelRows as K, LOCK_OWNER } from "../../../kernel/core.ts"
+import { KernelRows as K } from "../../../kernel/core.ts"
+import { LOCK_OWNER } from "../../../../kernel/tables/store.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Comes } from "./model.ts"
 import type { Party } from "./party.ts"

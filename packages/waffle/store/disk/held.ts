@@ -1,4 +1,4 @@
-import { PAGE } from "../../kernel/core.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { APART, isThereFrom } from "./flushes.ts"
 import { SEGMENT_BLOCKS, type Space } from "./space.ts"
 

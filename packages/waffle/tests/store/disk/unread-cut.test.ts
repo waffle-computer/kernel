@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { StoreErrno as Errno } from "../../kernel/core.ts"
+import { Errno } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { Outdated } from "../../../store/disk/damage.ts"
 import { Unreadable } from "../../../store/disk/disk-file.ts"

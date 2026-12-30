@@ -5,7 +5,7 @@ import { sharedDirectories } from "../../../../../kernel/page/api/mounts/directo
 import { Directories } from "../../../../../kernel/page/own/directories.ts"
 import { Ending } from "../../../../../kernel/page/own/ending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
-import { newStat, StoreErrno } from "../../../core.ts"
+import { newStat, Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { failOnce, offline } from "../later-page.ts"
 import { endAll, start } from "../rooted/product.ts"

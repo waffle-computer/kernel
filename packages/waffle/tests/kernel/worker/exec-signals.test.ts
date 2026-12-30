@@ -2,12 +2,14 @@
  * A signal comes before a thread runs another program, or while the threads of its process leave the old one, or after that. What
  * must come out is what Linux does.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { condemn } from "./children.ts"
 import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Ended, Program } from "../compare/program.ts"
-import { MaskChange, P, Signal, THREAD_OVER, Task } from "../core.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
+import { P, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
 import { newWorker } from "../world.ts"
 import {
@@ -223,7 +225,7 @@ test("a thread has taken a signal and has to leave before the handler begins: th
 test("a taken signal counts as handled when the C library begins the handler, and not before", () => {
   const all = caught()
   const { page, pid, slot, second } = all
-  const program = new Program(newWorker(page.memory, page.at, FIRST, [new Task(slot, pid)]), false)
+  const program = new Program(newWorker(page.memory, page.at, FIRST, [makeTask(slot, pid)]), false)
   const taken = (): number => page.proc(slot, P.Taken)
   /** What the C library does, and `then` comes before the handler. */
   const begins = (then = (): void => {}): unknown => {

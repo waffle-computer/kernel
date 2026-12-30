@@ -2,7 +2,7 @@
  * Calls at a pipe that nobody waits for. Such a call never sleeps, and hears that nothing goes only when that was so while it
  * looked. What it found then is what the simulator saw of the pipe, and not what the call says.
  */
-import { BLOCK_BYTES, NONE, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, NONE, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../../kernel/tables/layout.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"

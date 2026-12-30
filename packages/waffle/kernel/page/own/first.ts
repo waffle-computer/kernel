@@ -1,5 +1,6 @@
 /** The start of process number 1. */
-import { Errno, G, type Kernel, startLocked } from "../../core.ts"
+import { Errno, G } from "../../tables/layout.ts"
+import { type Kernel, startLocked } from "../../core.ts"
 
 /**
  * Starts a program as process number 1 of its system, in one step: nobody finds it there under another number. Its page, group,

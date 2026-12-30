@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test"
-import { Head, OpenFlag, PAGE, ROOT_INO, type SharedStore, StoreErrno } from "../../kernel/core.ts"
+import { Head, PAGE } from "../../../kernel/tables/store.ts"
+import { OpenFlag, ROOT_INO, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import type { SharedStore } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"

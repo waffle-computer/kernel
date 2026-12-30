@@ -1,56 +1,50 @@
-/**
- * `/proc`. Only its root is an inode, so that other names lead there. Everything in it is computed when somebody looks, by
- * the Worker that looks, from the tables that all share. Nothing is stored, and no other Worker is asked.
- *
- * A file has a number from `COMPUTED` on, made of the process and what it is about the process. So a handle, a working
- * directory and `st_ino` need nothing else, and a number never means another process later.
- */
 import { sharedNow } from "../../../store/clock.ts"
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { Access, F, FILE_ACCESS, FileKind, isStored, LAST_PID, MAX_FDS, NONE, P, ProcState } from "../combined/kernel/layout.ts"
+import { Access, F, FILE_ACCESS, FileKind, isStored, LAST_PID, MAX_FDS, NONE, P, ProcState } from "../../tables/layout.ts"
 import type { ComputedFiles } from "../files/src/shared/computed.ts"
-import { COMPUTED, InodeField as I, ModeFlag, MountField as M } from "../files/src/shared/layout.ts"
-import { OUTSIDE } from "../files/src/shared/lookup.ts"
-import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
-import { type DirSink, Errno, FileType, OpenFlag, ROOT_INO, type Stat, Time } from "../files/src/store.ts"
-import { nsAt } from "../files/src/time.ts"
+import { COMPUTED, InodeField as I, ModeFlag, MountField as M } from "../../tables/store.ts"
+import { OUTSIDE, Errno, FileType, OpenFlag, ROOT_INO, type Stat, Time } from "../../tables/files.ts"
+import { mountRow, volumesOf } from "../../tables/mounts.ts"
+import type { DirSink } from "../files/src/store.ts"
+import { nsAt } from "../../../store/time.ts"
 import { OPEN_FILE } from "./open-file.ts"
 import { text } from "./proc-text.ts"
-
+import { Entry, ENTRIES } from "../../tables/commands.ts"
 export { OPEN_FILE }
 
-/** What a file is about its process. Those of no process are about the machine. */
-export enum Entry {
-  /** The root itself, which is an inode. */
-  TOP = 0,
-  SELF, CPUINFO, LOADAVG, MEMINFO, MACHINE_STAT, UPTIME, SYS, SYS_KERNEL, OSRELEASE, PID_MAX,
-  PROCESS, CMDLINE, COMM, CWD, EXE, FDS, ROOT, STAT, STATM, STATUS, TASKS,
-  TASK, TASK_COMM, TASK_STAT, TASK_STATUS,
-  /** Descriptor 0. The others follow. */
-  FD = 64,
-}
-/** More than `Entry.FD` and all descriptors. */
-export const ENTRIES = 2048
 const NS_PER_MS = 1e6
+
 /** What the store answers below this is no errno, and whoever asked it knows what to do then. */
 const LOWEST_ERRNO = -4095
 
+
 const ESRCH = -71
+
 const EINVAL = -Errno.INVAL
+
 const ENOENT = -Errno.NOENT
+
 /** Linux still has the name that a deleted file had, and puts this after it. */
 const NAMELESS = "/ (deleted)"
+
 /** What Linux says about every link to an open file. */
 const FD_LINK_SIZE = 64
+
 const May = { READ: 4, WRITE: 2, SEARCH: 1 } as const
+
 /** Where a listing goes on. Fixed names come first, then processes or descriptors by number. */
 enum Cookie { DOT = 1, DOTS = 2, FIXED = 3, NUMBERED = 256 }
 
+
 interface Shape { readonly in: Entry; readonly name: string; readonly type: number; readonly mode: number }
+
 const file = (parent: Entry, name: string, mode = 0o444): Shape => ({ in: parent, name, type: FileType.FILE, mode })
+
 const link = (parent: Entry, name: string): Shape => ({ in: parent, name, type: FileType.LINK, mode: 0o777 })
+
 const directory = (parent: Entry, name: string, mode = 0o555): Shape => ({ in: parent, name, type: FileType.DIR, mode })
+
 /** In the order in which a listing has them. A name with a number in it is empty here. */
 const SHAPES: ReadonlyMap<Entry, Shape> = new Map<Entry, Shape>([
   [Entry.SELF, link(Entry.TOP, "self")],
@@ -79,14 +73,19 @@ const SHAPES: ReadonlyMap<Entry, Shape> = new Map<Entry, Shape>([
   [Entry.TASK_STAT, file(Entry.TASK, "stat")],
   [Entry.TASK_STATUS, file(Entry.TASK, "status")],
 ])
+
 /** Those about one thread. Their number is made of the thread's own, and the first thread has that of its process. */
 const OF_THREADS: ReadonlySet<Entry> = new Set([Entry.TASK, Entry.TASK_COMM, Entry.TASK_STAT, Entry.TASK_STATUS])
+
 /** What is left of a process that has ended, until its parent has asked. */
 const OF_ZOMBIES: ReadonlySet<Entry> = new Set([Entry.PROCESS, Entry.COMM, Entry.FDS, Entry.STAT, Entry.STATM, Entry.STATUS, Entry.TASKS, Entry.TASK, Entry.TASK_COMM, Entry.TASK_STAT, Entry.TASK_STATUS])
 
+
 const nodeOf = (pid: number, entry: number): number => COMPUTED + pid * ENTRIES + entry
+
 /** Digits without a zero in front, or -1. */
 const numberIn = (name: string): number => (/^(?:0|[1-9]\d{0,8})$/.test(name) ? Number(name) : -1)
+
 
 export class Proc implements ComputedFiles {
   /** Notes in the tables how long a thread of this Worker has run until now, and its size. Others are up to a slice behind. */
@@ -441,6 +440,7 @@ export class Proc implements ComputedFiles {
     return from.length
   }
 }
+
 /** Copies what comes after `from`, and answers how much that was. */
 function copied(all: Uint8Array, from: number, into: Uint8Array): number {
   const bytes = all.subarray(from, from + into.length)

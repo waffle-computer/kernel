@@ -2,17 +2,11 @@
 import { BLOCK, type ExecRequest } from "../abi/calls.ts"
 import { HEAD_BYTES, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
-import {
-  type CombinedCalls,
-  F,
-  NONE,
-  P,
-  type ProgramFacts,
-  ProgramFiles,
-  type Rounds,
-  type Task,
-  Unfinished,
-} from "../core.ts"
+import { type CombinedCalls, ProgramFiles } from "../core.ts"
+import { F, NONE, P } from "../tables/layout.ts"
+import type { ProgramFacts } from "./task/program-facts.ts"
+import type { Rounds, Task } from "./task/task.ts"
+import { Unfinished } from "./task/unfinished.ts"
 import { NO_ADAPTER } from "../late/adapted.ts"
 import type { MemoryBudget } from "./instances/memory-budget.ts"
 import type { KnownPrograms } from "./known-programs.ts"

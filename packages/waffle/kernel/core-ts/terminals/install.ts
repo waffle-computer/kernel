@@ -1,7 +1,7 @@
 /** Import this first in a page or a Worker: it adds what is in this folder to every kernel that is made afterwards. */
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { modules } from "../combined/modules.ts"
+import { modules } from "../../modules.ts"
 import { addEventCalls, eventImports, eventTables, type EventTables } from "./event-calls.ts"
 import { addFifoCalls, fifoImports } from "./fifo-calls.ts"
 import { Fifos } from "./kernel/fifos.ts"

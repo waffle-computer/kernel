@@ -4,10 +4,10 @@
  * Bun, where programs and a disk can share a thread.
  */
 import { DISK as recorded } from "./answers/together.ts"
-import { FileType, newStat, OpenFlag, ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
+import { FileType, newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
+import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
   AskField,
@@ -16,14 +16,8 @@ import {
   NAME_LENGTH,
   OVERFLOW_WORDS,
   OverflowField,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import {
-  DISK_OWNER,
-  G,
   Head,
   InodeField,
-  Kernel,
-  type KernelLayout,
   layoutOf,
   LoadField,
   LoadState,
@@ -31,8 +25,9 @@ import {
   PAGE_WORDS,
   PageField,
   PageState,
-  SharedStore,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import { Kernel, SharedStore } from "../core.ts"
 import { freeNames, IDLE_INODE, IDLE_NAME, type Tables, unusedPages } from "../compared-tables.ts"
 import { answering, type DiskSide } from "../world.ts"
 import type { Dice } from "./dice.ts"

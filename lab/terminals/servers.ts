@@ -1,13 +1,9 @@
 /** Requests from the page to servers in here, over ordinary connections. */
 import { HttpMethod } from "../../packages/waffle/browser/net/net-constants.ts"
-import {
-  type PreviewRequest,
-  type ResponseHead,
-  ResponseParser,
-  type ResponseSink,
-  serializeRequest,
-} from "../../packages/waffle/browser/net/http1.ts"
-import { type Kernel, NetErrno, Network, NETWORK_BASE } from "../../packages/waffle/kernel/core.ts"
+import { type PreviewRequest, type ResponseHead, ResponseParser, type ResponseSink, serializeRequest } from "../../packages/waffle/browser/net/http1.ts"
+import type { Kernel } from "../../packages/waffle/kernel/core.ts"
+import { NetErrno } from "../../packages/waffle/kernel/tables/sockets.ts"
+import { Network, NETWORK_BASE } from "../../packages/waffle/kernel/tables/rows.ts"
 import { listenersOf } from "../../packages/waffle/tests/kernel/audit/sockets.ts"
 import { Lookout } from "../../packages/waffle/kernel/events/lookout.ts"
 import { listeningIn } from "../../packages/waffle/kernel/sockets/listening.ts"
