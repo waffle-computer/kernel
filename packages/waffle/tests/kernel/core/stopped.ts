@@ -203,6 +203,8 @@ const CORE = 4
 /** Where a thread waits. */
 const WORD = 64
 const NAMES_COME = "/open/names"
+/** Why some calls have no step at which their Worker can be lost. */
+const ONE_LOOK = "it looks once, without the lock, and changes nothing"
 
 // ---- Processes ----
 
@@ -1700,12 +1702,13 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => closesAtExec(h, 0),
     quiet: true,
+    neverStops: ONE_LOOK,
   },
-  // Rust looks a second time with the lock, because TypeScript empties a place for a moment.
   "ask in a thread whether a number without a file closes at exec": {
     prepare: (h) => void thread(h, true),
     call: (h) => closesAtExec(h, 0),
     quiet: true,
+    neverStops: ONE_LOOK,
   },
   "write a file at the end from now on": {
     prepare: (h) => void h.open("/home/u/file"),
@@ -2509,6 +2512,7 @@ async function tryEnd(
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
     for (const text of afterwards?.(hand.with(judge)) ?? []) say(text)
   }
+  if (steps === 0 && bad.length === 0) bad.push(`${name}: there was nothing to stop at`)
   return {
     steps,
     bad,
