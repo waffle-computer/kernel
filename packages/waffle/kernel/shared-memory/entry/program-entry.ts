@@ -407,7 +407,7 @@ export class ProgramEntry {
       if (failure !== undefined) return failure instanceof RangeError ? ENOMEM : EIO
     }
     return {
-      before: () => running.waiting(turns.before()),
+      before: () => turns.before(),
       fill: (range, file) => turns.fill(range, file),
     }
   }

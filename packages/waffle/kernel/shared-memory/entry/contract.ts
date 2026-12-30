@@ -78,7 +78,8 @@ export type WorkImports = Readonly<
 >
 /** A thread as `mapping_work` sees it. */
 export interface WorkingThread {
-  before(): Steps<void, Pause>
+  /** Yields the wait for a buffer too. Whoever asks for that gets the errno when it never comes, and can leave this there. */
+  before(): Steps<void>
   fill(range: MappingRange, file: HeldPart): void
 }
 /** The file calls that meet a mapping. One for each seat. */

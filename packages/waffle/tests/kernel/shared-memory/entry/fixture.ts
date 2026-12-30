@@ -142,13 +142,7 @@ export class Rig {
       kernel,
       buffers: {
         get: () => (this.hasBuffer ? this.buffer : undefined),
-        request: () => {
-          this.events.push("request")
-          if (this.isLost) return new Promise(() => {})
-          const errno = this.refusal ?? 0
-          if (errno === 0) this.hasBuffer = true
-          return Promise.resolve(errno)
-        },
+        request: () => this.request(),
       },
       partAt: (_caller, address) => (address >= MAPPED && address < MAPPED + PAGE ? PART : 0),
       caller: (slot) => core.caller(slot),
@@ -181,6 +175,15 @@ export class Rig {
       }),
       work: () => ({ mapping_work: nothing, mapping_futex: nothing }),
     }
+  }
+
+  /** What the page answers when somebody needs the buffer. */
+  request(): Promise<number> {
+    this.events.push("request")
+    if (this.isLost) return new Promise(() => {})
+    const errno = this.refusal ?? 0
+    if (errno === 0) this.hasBuffer = true
+    return Promise.resolve(errno)
   }
 
   private turns({ run }: TurnsOf): ThreadTurns {

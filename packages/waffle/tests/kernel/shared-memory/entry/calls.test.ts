@@ -8,6 +8,7 @@ import { ATOMIC_FENCE } from "../../../../kernel/shared-memory/exchange/atomic.t
 import { Errno, P, Signal } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
+import type { Steps, Wait } from "../../../../kernel/shared-memory/entry/contract.ts"
 import { MAPPED, OUT, PAGE, PRIVATE, Rig } from "./fixture.ts"
 
 const chosen = await chooseForFile(afterAll)
@@ -31,6 +32,48 @@ function heldOnce(rig: Rig) {
     await promise
   }
   return { hold: promise, asleep }
+}
+
+/** `mapping_work` with one exchange. When a buffer never comes, it leaves that and answers why. */
+function mappingWork(rig: Rig): WebAssembly.ImportValue {
+  const { seat, entry } = rig.place
+  const { kernel } = rig.world
+  const { slot } = rig.task
+  let steps: Steps<number> | undefined
+  let refused = 0
+  function* exchange(): Steps<number> {
+    const thread = yield* entry!.working()
+    if (typeof thread === "number") return thread
+    yield* thread.before()
+    return 0
+  }
+  async function over(wait: Wait): Promise<void> {
+    if ("settles" in wait) await wait.settles
+    else refused = await rig.request()
+    kernel.wakeProcess(slot)
+  }
+  function answered(errno: number): number {
+    steps = undefined
+    refused = 0
+    return errno
+  }
+  return rig.placement.blocking(
+    seat,
+    entry!.staying({
+      arity: 0,
+      restart: Restart.NOINTR,
+      interrupted: () => EINTR,
+      isQuiet: () => true,
+      call() {
+        steps ??= exchange()
+        const step = refused === 0 ? steps.next() : steps.return(refused)
+        if (step.done) return answered(step.value)
+        kernel.parkedAt = kernel.proc(slot, P.Wake)
+        void over(step.value)
+        return BLOCK
+      },
+    }),
+  )
 }
 
 inRust(
@@ -332,6 +375,56 @@ inRust(
     expect(rig.thread!.isIn).toBe(true)
   },
 )
+
+inRust(
+  "a buffer that never comes is the answer of mapping_work, unless the memory is torn",
+  async () => {
+    const rig = await Rig.started()
+    const work = mappingWork(rig)
+    rig.isPatient = true
+    rig.hasBuffer = false
+    rig.refusal = Errno.NOMEM
+    expect(await rig.run("", work, [])).toBe(Errno.NOMEM)
+    expect(rig.task.over).toBeUndefined()
+    expect(rig.thread!.isIn).toBe(true)
+    const events = rig.take()
+    expect(events).not.toContain("leave")
+    expect(events.filter((event) => event === "request")).toHaveLength(1)
+    rig.refusal = 0
+    expect(await rig.run("", work, [])).toBe(0)
+    expect(rig.take()).not.toContain("leave")
+
+    rig.hasBuffer = false
+    rig.onSleep = () => (rig.fault = new Error("half an exchange"))
+    await expect(rig.run("", work, [])).rejects.toBe(LEAVE)
+    expect(rig.task.over).toBe(Signal.KILL)
+  },
+)
+
+inRust("a handler that sleeps right after mapping_work is out meanwhile", async () => {
+  const rig = await Rig.started()
+  const { kernel } = rig.world
+  const { seat, entry } = rig.place
+  expect(await rig.run("", mappingWork(rig), [])).toBe(0)
+  rig.take()
+  let hasSlept = false
+  const sleeps = rig.placement.blocking(seat, {
+    arity: 0,
+    restart: Restart.SYS,
+    interrupted: () => EINTR,
+    call() {
+      if (hasSlept) return 0
+      hasSlept = true
+      kernel.parkedAt = kernel.proc(rig.task.slot, P.Wake)
+      return BLOCK
+    },
+  })
+  rig.onSleep = () => expect(rig.thread!.isIn).toBe(false)
+  const handler = entry!.aroundHandlers(sleeps as unknown as () => number)
+  expect(await rig.run("", handler as unknown as WebAssembly.ImportValue, [])).toBe(0)
+  expect(rig.take().filter((event) => event === "leave")).toHaveLength(1)
+  expect(rig.thread!.isIn).toBe(true)
+})
 
 inRust(
   "a call that gives way is out meanwhile, and goes on by itself after what it had to bring",
