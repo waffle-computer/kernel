@@ -28,7 +28,14 @@ test("a session starts in the child selected by the caller", () => {
   const slot = forkProcess(kernel, parent.slot)
   expect(slot).toBeGreaterThanOrEqual(0)
   const shell = makeTask(slot, kernel.proc(slot, P.Pid))
-  expect(() => by.expectSessionLeader(shell)).toThrow("does not lead its session and group")
+  try {
+    by.expectSessionLeader(shell)
+    throw new Error("the child already leads a session")
+  } catch (error) {
+    if (!(error instanceof Error)) throw error
+    expect(error.constructor).toBe(Error)
+    expect(error.message).toBe(`process ${shell.pid} does not lead its session and group`)
+  }
   by.beginSession(shell)
   expect(kernel.proc(slot, P.Session)).toBe(shell.pid)
   expect(seat.proc).toBe(parent)

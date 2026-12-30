@@ -126,7 +126,7 @@ export class Callers {
   changeSignal(by: Task, signal: number, mode: SignalMode): number {
     const answer = this.invoke(by, "signal", [signal, mode])
     if (answer === Ended.LEFT) return GONE
-    if (typeof answer !== "number") throw new Error(`no signal reply: ${answer}`)
+    if (answer === GONE || typeof answer !== "number") throw new Error(`no signal reply: ${answer}`)
     return answer
   }
   /** Set up an idle program before sending a signal or giving it a terminal. */

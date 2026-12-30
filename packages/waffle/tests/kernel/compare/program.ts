@@ -246,7 +246,7 @@ export class Program<In extends InWorld = World> {
   }
   /** A signal sent by the system, also on Linux. */
   signalProcess(pid: number, signal: number): number {
-    return new HostSignals(this.kernel).trySignal(pid, signal)
+    return new HostSignals(this.kernel).kill(pid, signal)
   }
   signalGroup(group: number, signal: number): number {
     return new HostSignals(this.kernel).tryGroup(group, signal)
