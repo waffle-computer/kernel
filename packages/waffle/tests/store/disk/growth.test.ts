@@ -4,7 +4,7 @@ import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { expectPages, expectRemoved, expectSync } from "./checked.ts"
+import { expectDiskCore, expectPages, expectRemoved, expectSync } from "./checked.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
@@ -40,6 +40,7 @@ class Files {
   private readonly random: (end: number) => number
   constructor(seed: number) {
     const { store, disk } = mounted(this.file, SIZES)
+    expectDiskCore(disk)
     this.store = store
     this.disk = disk
     this.random = randomFrom(seed)
@@ -72,10 +73,11 @@ class Files {
   }
   /** What a new page finds after a crash that loses everything that was not flushed. */
   checkSaved(): void {
-    const { store } = mounted(
+    const { store, disk } = mounted(
       this.file.crashed(() => false),
       SIZES,
     )
+    expectDiskCore(disk)
     for (let file = 0; file < FILES; file++) {
       const path = `/${file}`
       const first = file * FILE_PAGES
@@ -251,6 +253,7 @@ test("a volume with very many names keeps room for its next tree when its file g
   const sizes = { inodes: 4096, pages: 256 }
   const file = new MemoryFile()
   const { store, disk } = mounted(file, sizes)
+  expectDiskCore(disk)
   const create = OpenFlag.CREAT | OpenFlag.WRITE
   for (let i = 0; i < DIRECTORIES; i++) {
     expect(store.mkdir(`/d${i}`, 0o755)).toBe(0)

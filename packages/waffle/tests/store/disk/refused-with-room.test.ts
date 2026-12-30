@@ -3,7 +3,7 @@ import { OpenFlag, PAGE, StoreErrno } from "../../kernel/core.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { expectPages, expectSync } from "./checked.ts"
+import { expectDiskCore, expectPages, expectSync } from "./checked.ts"
 import { mounted, type Sizes } from "../mounted.ts"
 
 await chooseForFile(afterAll)
@@ -26,6 +26,7 @@ test.each([
   const file = new MemoryFile()
   file.limit = MIB * SEGMENT
   const { store, disk } = mounted(file, SIZES)
+  expectDiskCore(disk)
   const { space, index } = disk.volume
   /** Blocks for contents, beside four segments, the pages in memory and a new tree with its map. */
   const left = (): number =>
@@ -68,10 +69,11 @@ test.each([
   expectSync(store)
   expect(store.close(big)).toBe(0)
 
-  const { store: saved } = mounted(
+  const { store: saved, disk: reopened } = mounted(
     file.crashed(() => false),
     SIZES,
   )
+  expectDiskCore(reopened)
   for (let i = 0; i < FILES; i++) {
     expect(saved.open(name(0, i), OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
     const fd = saved.open(name(1, i), OpenFlag.READ, 0)
