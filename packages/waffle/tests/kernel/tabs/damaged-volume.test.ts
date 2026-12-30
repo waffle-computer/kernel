@@ -6,6 +6,7 @@ import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import { writtenOver } from "../../store/leaves.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { sizeOf } from "../../store/one-value.ts"
+import { Core } from "../core/builds.ts"
 import { memoryFor } from "../page/api/memory.ts"
 import { LATE, neededIn, TREES_APART } from "../page/disk/apart.ts"
 import {
@@ -21,7 +22,9 @@ import {
 import { chooseForFile } from "../scene.ts"
 import { LINE, PAGE_LOCK, type PlayedVolume } from "./played-disk-worker.ts"
 
-await chooseForFile(afterAll)
+const core = await chooseForFile(afterAll)
+// The real script of the disk Worker has no pauses to give to a build that asks for them.
+const testInWorker = test.skipIf(core !== Core.RUST)
 
 /** Only for a Worker that never answers. */
 const HANG_MS = 120_000
@@ -56,7 +59,7 @@ async function start(volume: PlayedVolume) {
   const { news } = await answer(disk, { lineUp: LINE }, isNews(DiskNews.MINE, DiskNews.FAILED))
   expect(news).toBe(DiskNews.MINE)
   const tables = memoryFor(AT)
-  const { memory, core } = tables
+  const { memory } = tables
   const mount: DiskSetup = {
     version: TABLES_VERSION,
     memory,
@@ -66,7 +69,7 @@ async function start(volume: PlayedVolume) {
     pageLock: PAGE_LOCK,
     memoryPages: AT.pages,
     programs: programsOf(IMAGE),
-    core,
+    core: tables.core,
   }
   const mounted = await answer(disk, { mount }, isNews(DiskNews.MOUNTED, DiskNews.FAILED))
   const started = mounted.news === DiskNews.MOUNTED ? await said(install(tables, IMAGE)) : undefined
@@ -74,7 +77,7 @@ async function start(volume: PlayedVolume) {
 }
 const STARTED = { mounted: DiskNews.MOUNTED, started: DONE }
 
-test.each(TREES_APART)(
+testInWorker.each(TREES_APART)(
   "a tab goes by the tree that has the folders of its start: %s",
   async (_, make) => {
     const apart = make()
@@ -84,7 +87,7 @@ test.each(TREES_APART)(
     expect({ mounted, started }).toEqual(STARTED)
   },
 )
-test.each(TREES_APART)(
+testInWorker.each(TREES_APART)(
   "a tab looks again when the device doesn't give what its start needs: %s",
   async (_, make) => {
     const apart = make()
