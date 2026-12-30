@@ -11,7 +11,7 @@ use crate::streams::give_pages_back;
 use crate::turns::{caller, turns};
 use crate::{disk, host};
 use abi::layout::{Errno, answer, area};
-use abi::mappings::Resize;
+use abi::mappings::{Progress, Resize};
 use abi::{Answer, Failure, Numbered, Refusal, RefusalOf, Reply};
 
 mod kernel {
@@ -116,6 +116,9 @@ struct Steps {
     before: u32,
     /// How often this step has asked the disk.
     asked: u32,
+    /// The file has the length that the call wants. Others may have made it longer since, so the call must not begin anew: that would take away
+    /// what they have written.
+    is_cut: bool,
 }
 impl Steps {
     #[inline(always)]
@@ -128,6 +131,7 @@ impl Steps {
             part: NO_PART,
             before: NO_PART,
             asked: 0,
+            is_cut: false,
         }
     }
     #[inline(always)]
@@ -135,8 +139,12 @@ impl Steps {
         loop {
             let ended = match self.make().result() {
                 Ok(0) => Some(Ended::Ready),
-                Ok(_) => self.go_on(),
+                Ok(said) => {
+                    self.is_cut |= said == Progress::Published as u32;
+                    self.go_on()
+                }
                 Err(RefusalOf::Errno(failure)) => Some(self.end_of(failure)),
+                Err(RefusalOf::Busy) if self.must_end() => Some(self.end_cut()),
                 Err(RefusalOf::Busy) => {
                     host::wait_for_lock();
                     None
@@ -195,8 +203,23 @@ impl Steps {
             errno => Some(self.fail(errno)),
         }
     }
+    /// Whoever may not sleep makes a call that has to wait once more from its start, and this one can't be.
+    #[inline(always)]
+    fn must_end(&self) -> bool {
+        self.is_cut && !host::may_sleep()
+    }
+    /// The file is as short as the caller wants it. What is left in the homes is behind its end, and every growth clears that.
+    #[inline(always)]
+    fn end_cut(&self) -> Ended {
+        // It takes no lock by now, so it doesn't wait for that either.
+        self.state.abandon(self.fd);
+        Ended::Ready
+    }
     #[inline(always)]
     fn wait(&mut self, part: u32) -> Option<Ended> {
+        if self.must_end() {
+            return Some(self.end_cut());
+        }
         let may_sleep = host::may_sleep();
         if !may_sleep {
             // The page leaves this call with an exception, and a lane with an errno. Both make it once more from its start.
@@ -235,6 +258,9 @@ impl Steps {
     }
     #[inline(always)]
     fn fail(&self, errno: i32) -> Ended {
+        if self.must_end() {
+            return self.end_cut();
+        }
         self.state.abandon(self.fd);
         Ended::Failed(Failure::of(errno))
     }

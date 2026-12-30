@@ -2,10 +2,11 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
-import { EAGAIN } from "../../../../core/control/errno.ts"
+import { EAGAIN, EIO } from "../../../../core/control/errno.ts"
 import { FdFlag, Open } from "../../../../kernel/abi/wire.ts"
 import { AREA, ASKED } from "../../../../kernel/core/area.ts"
 import { LockTaken } from "../../../../kernel/core-ts/files/src/shared/lock.ts"
+import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import { Head, P, type RustCore, STEP_PAGES } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { makeWorld } from "../../world.ts"
@@ -15,6 +16,7 @@ import { CREATE, PAGE } from "../disk-volume.ts"
 import { PART } from "../mapping-resize/host.ts"
 import { BUFFER, Program } from "../program.ts"
 import { rename } from "../programs.ts"
+import { Take } from "./homes.ts"
 import { BOTH, filled, OTHER_PATH } from "./mapped-file.ts"
 import {
   allInUse,
@@ -170,6 +172,95 @@ inRust("an append waits for the last page, which only the disk has", () => {
     homes.over()
   }
 })
+
+const OPEN = "an open with O_TRUNC"
+const CUTS: Readonly<Record<string, Way[1]>> = {
+  ftruncate: ({ program, fd }) => program.resize(fd, 0),
+  truncate: ({ program }) => program.truncate(PATH, 0),
+  [OPEN]: ({ program }) => program.open(PATH, BOTH, 0, Open.TRUNC),
+}
+/** What somebody else adds as soon as the file is empty. */
+const ADDED = 4
+/** The first step only begins, and the second one gives the file its length. */
+const CUT_STEP = 2
+function atStep({ homes }: Mappings, step: number, then: () => void): void {
+  const { after } = homes
+  let made = 0
+  homes.after = (name) => {
+    after(name)
+    if (name === "mapping_resize" && ++made === step) then()
+  }
+}
+/** The parts are free again, and the file shows nothing of what the cut may have left in them. */
+function growsClean(file: Mappings): void {
+  file.homes.maySleep = true
+  file.homes.after = () => {}
+  file.homes.refuses = () => Take.HELD
+  expect(file.program.resize(file.fd, PART + SIZE)).toBe(0)
+  expect(file.bytesAt(0, PART + SIZE)).toEqual(filled(PART + SIZE, 0))
+  file.homes.over()
+}
+for (const [name, cut] of Object.entries(CUTS)) {
+  inRust(`${name} that waits for a part keeps what came after its cut`, () => {
+    const file = two(PART + SIZE)
+    const { homes, parts, busy, resizeBeside } = file
+    const { part } = parts[1]!
+    busy(part, Busy.Take)
+    let waits = 0
+    homes.onWait = () => {
+      waits++
+      busy(part, Busy.Release)
+    }
+    atStep(file, CUT_STEP, () => resizeBeside(ADDED))
+    expect(cut(file)).toBe(0)
+    expect(waits).toBe(1)
+    expect(file.size()).toBe(ADDED)
+    homes.over()
+    growsClean(file)
+  })
+  inRust(`${name} that may not wait is over with its cut, and keeps what came after it`, () => {
+    for (const refusal of [Take.IN_USE, EIO]) {
+      const file = two(PART + SIZE)
+      const { homes, parts, resizeBeside } = file
+      homes.maySleep = false
+      homes.refuses = (part) => (part === parts[1]!.part ? refusal : Take.HELD)
+      // Whoever begins anew gets the part then.
+      homes.onWait = () => {
+        homes.refuses = () => Take.HELD
+      }
+      atStep(file, CUT_STEP, () => resizeBeside(ADDED))
+      expect(cut(file)).toBe(0)
+      expect(file.size()).toBe(ADDED)
+      homes.over()
+      growsClean(file)
+    }
+  })
+  inRust(`${name} that finds the lock taken after its cut keeps what came after that`, () => {
+    // Free again for the end of the call, or only after it. An open needs the lock at its end, to let go of its file. Only the page
+    // can't wait for that, and it is refused before such an open has begun.
+    for (const isShort of name === OPEN ? [true] : [true, false]) {
+      const file = two(PART + SIZE)
+      const { h, homes, resizeBeside } = file
+      const { mutex } = h.other.kernel
+      const drop = (): void => {
+        homes.otherHolder = 0
+        mutex.drop()
+      }
+      homes.maySleep = h.world.kernel.mutex.mayPark = false
+      atStep(file, CUT_STEP, () => {
+        resizeBeside(ADDED)
+        expect(mutex.tryTake()).toBe(true)
+        homes.otherHolder = h.world.lockHolder
+      })
+      if (isShort) atStep(file, CUT_STEP + 1, drop)
+      expect(cut(file)).toBe(0)
+      if (!isShort) drop()
+      expect(file.size()).toBe(ADDED)
+      homes.over()
+      growsClean(file)
+    }
+  })
+}
 
 inRust("the steps begin with what the page has said beside the truncate", () => {
   const file = two()
