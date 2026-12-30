@@ -434,6 +434,8 @@ export class System {
     const { name = `page-${Math.random()}` } = options
     const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
+    let opening: Promise<OpenFiles> | undefined
+    const cancel = volume && source && !options.startDisk ? new AbortController() : undefined
     try {
       const { bytes, vouched, adapted } = image
       counted?.add(
@@ -446,7 +448,8 @@ export class System {
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }
-      const opening = openFiles(memory, at, image, withCore, pageLock, bell)
+      const disk = cancel ? { ...withCore, signal: duringOpen(cancel, signal) } : withCore
+      opening = openFiles(memory, at, image, disk, pageLock, bell)
       // While the disk Worker opens the volume, the page thread is free of program downloads.
       if (volume) page.core?.makeReady()
       const { own, brought } = await opening
@@ -459,7 +462,12 @@ export class System {
     } catch (error) {
       const broken = page.kernel.broken.found()
       if (system) await system.stopFailedStart()
-      else void endMemory(options, [lifeLock(pageLock.name)])
+      else {
+        cancel?.abort()
+        // The disk may already have opened. An externally supplied Worker stays with its owner.
+        void opening?.then(({ own }) => own?.end(), () => {}).catch(options.onError ?? console.error)
+        void endMemory(options, [lifeLock(pageLock.name)])
+      }
       pageLock.release()
       throw broken ?? error
     }
@@ -1280,6 +1288,10 @@ async function endMemory(
   const exits = await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
   counted.end(exits.every(({ status }) => status === "fulfilled"))
 }
+function duringOpen(cancel: AbortController, signal?: AbortSignal): AbortSignal {
+  return signal ? AbortSignal.any([signal, cancel.signal]) : cancel.signal
+}
+
 interface OpenFiles {
   /** Only a page's own one is ended by its system. */
   readonly own?: OwnDisk
