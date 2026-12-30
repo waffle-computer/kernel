@@ -1,8 +1,10 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
+import { GONE } from "../../../kernel/abi/calls.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { wordsOf } from "../../../kernel/core/source.ts"
-import { DISK_OWNER, Errno, P, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { DISK_OWNER, Errno, P, Signal, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { DiskCore } from "../../../kernel/core/disk/disk.ts"
 import { Core, modulesFor } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
@@ -10,7 +12,15 @@ import { coreFile } from "../core/files.ts"
 import { chooseCore, diskCore, diskWorker, forgetCore, prepareCore } from "../core/version.ts"
 import { countPages } from "../given-memory.ts"
 import { besideHost, chooseForFile } from "../scene.ts"
-import { AT_CWD, makeWorld, newProgramMemory, newWorkerWith, OTHER, type World } from "../world.ts"
+import {
+  AT_CWD,
+  makeWorld,
+  maskIn,
+  newProgramMemory,
+  newWorkerWith,
+  OTHER,
+  type World,
+} from "../world.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
@@ -207,4 +217,22 @@ inRust("the selected host decides whether an idle Worker can retire", () => {
   } finally {
     retire.mockRestore()
   }
+})
+
+test("unblocking a fatal signal reports the exit and leaves the next caller a clean seat", () => {
+  const world = makeWorld()
+  const { calls, guest, seat, signals, tasks } = world
+  const set = 256
+  const old = 264
+  const term = 1n << BigInt(Signal.TERM - 1)
+  guest.view.setBigUint64(set, term, true)
+  expect(maskIn(world, MaskChange.Block, set, old)).toBe(0)
+  expect(signals.kill(seat.proc.pid, Signal.TERM)).toBe(0)
+  expect(calls.gone(seat.proc)).toBe(false)
+  expect(maskIn(world, MaskChange.Unblock, set, old)).toBe(GONE)
+  expect(guest.view.getBigUint64(old, true)).toBe(term)
+  expect(calls.gone(seat.proc)).toBe(true)
+  seat.proc = tasks[1]!
+  expect(maskIn(world, MaskChange.Set, 0, old)).toBe(0)
+  expect(guest.view.getBigUint64(old, true)).toBe(0n)
 })
