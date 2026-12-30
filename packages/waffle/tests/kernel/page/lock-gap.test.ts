@@ -36,10 +36,13 @@ function scene() {
   if (files.inRust) expect(files.inRust.isThere("/")).toBe(0)
   const undertaker = new Undertaker(page, files)
   const dead = workerOn(page.memory, page.at, DEAD, [])
-  dead.kernel.begin()
+  dead.jobs.begin()
   const task = newTask(dead, ROOT)
-  dead.by.pipe(task)
+  const [read, write] = dead.by.pipe(task)
   const { slot } = task
+  expect(dead.kernel.file(slot, read)).toBeGreaterThanOrEqual(0)
+  expect(dead.kernel.file(slot, write)).toBeGreaterThanOrEqual(0)
+  expect(read).not.toBe(write)
   const eager = new LockKeeper(page, EAGER)
   const system = Object.assign(Object.create(System.prototype) as object, {
     kernel: page,

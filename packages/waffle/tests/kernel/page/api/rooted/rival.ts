@@ -1,30 +1,32 @@
 /** A program that changes the tree while the page works in it. It runs in the page's own thread, so nothing is left to chance. */
 import { expect } from "bun:test"
-import type { Files } from "../../../core.ts"
+import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
+import { holderOf } from "../../../lock-keeper.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import type { Someone } from "../../beside.ts"
 
 /** Calls `act` whenever the lock is free for others: before every step of the page, and each time that a step takes it. */
-export function betweenHolds(files: Files, act: (gap: number) => void): () => void {
-  const begin = files.begin.bind(files)
+export function betweenHolds(files: PageFiles, act: (gap: number) => void): () => void {
   const patient = files.patient.bind(files)
   let gap = 0
   let isActing = false
   const letOthers = (): void => {
-    if (isActing || files.lock.held()) return
+    if (isActing || holderOf(files) !== 0) return
     isActing = true
     act(gap++)
     isActing = false
-  }
-  files.begin = () => {
-    letOthers()
-    begin()
   }
   files.patient = (work) =>
     patient(() => {
       letOthers()
       return work()
     })
+  if (files.inRust) return () => void (files.patient = patient)
+  const begin = files.begin.bind(files)
+  files.begin = () => {
+    letOthers()
+    begin()
+  }
   return () => void Object.assign(files, { begin, patient })
 }
 
