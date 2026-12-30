@@ -1,7 +1,10 @@
 /** What `readRects` has to answer, found by a loop over single bytes. */
 import type { ReadRectsRequest } from "../../../../../kernel/page/types/files.ts"
 
-export function packed(bytes: Uint8Array, request: Omit<ReadRectsRequest, "handle">): Uint8Array {
+export function packed(
+  bytes: Uint8Array,
+  request: Omit<ReadRectsRequest, "handle">,
+): Uint8Array<ArrayBuffer> {
   const { offset, stride, bytesPerPixel, rects } = request
   const out: number[] = []
   for (const { x, y, width, height } of rects)

@@ -51,9 +51,7 @@ testInRust("the page and a port see a mapped part, and the sender's position sta
       expect(receiver.close(fd)).toBe(0)
     }
     const sent = { slot: receiver.task.slot, fd, close }
-    const kept = await (
-      await pixels.load()
-    ).retain((signal) => retainPixelFile(page, sent, signal))
+    const kept = await (await pixels.load()).retain((signal) => retainPixelFile(page, sent, signal))
     const calls = pixelsOf(page)
     const opened = await calls.openReadFileHandle(PATH)
     expect(opened).not.toBe(kept)
