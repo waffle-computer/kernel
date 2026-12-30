@@ -874,7 +874,7 @@ function cutWhileReplaced(
       bad.push(`${what}, at step ${step}: it goes on to TypeScript`)
   })
 }
-/** Either file can answer. Neither needs the TypeScript core. */
+/** Either file can answer. */
 function switchKind(use: string, bad: string[]): string {
   const h = new Hand(false)
   const { open, call, name } = changes[use]!

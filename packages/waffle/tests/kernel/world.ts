@@ -394,8 +394,8 @@ export function worldOn(
 
 const NS_PER_MS = 1_000_000n
 /**
- * Everything that was made since the clock stands has one time from now on. Each change is a little later than the one before, and how
- * many changes a list takes is up to the core that makes it. So this comes before the tables of two cores are compared.
+ * Everything that was made since the clock stands has one time from now on. Each change is a little later than the one before. So this
+ * comes before the tables of two worlds are compared.
  */
 export function inOneMoment({ store, at }: World): void {
   const times = new BigInt64Array(store.buffer, store.byteOffset, store.length >> 1)

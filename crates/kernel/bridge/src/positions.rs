@@ -5,7 +5,7 @@ use crate::program::{Path, Span, bad_address};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
-use crate::{Here, errno_of, once_free_long, registers};
+use crate::{Here, errno_of, once_free_long_here, registers};
 use abi::MORE;
 use abi::layout::{Whence, step};
 
@@ -18,7 +18,7 @@ mod kernel {
         pub safe fn truncate(caller: u32, fd: i32, size: i64, how: u32) -> Reply;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
+/// For files in a folder of the computer.
 mod slow {
     // SAFETY: the program was made for these types. The host looks at every address.
     #[link(wasm_import_module = "slow")]
@@ -38,10 +38,11 @@ mod slow {
 fn seek(fd: i32, offset: i64, whence: i32, out: u32) -> Here<()> {
     turns(0);
     let Some(out) = Span::of(out, size_of::<u64>() as u32) else {
-        return bad_address();
+        return Some(bad_address());
     };
-    let position =
-        once_free_long(|| crate::onward::on_file(fd, kernel::seek(caller(), fd, offset, whence)))?;
+    let position = once_free_long_here(|| {
+        crate::onward::on_file(fd, kernel::seek(caller(), fd, offset, whence))
+    })?;
     Some(position.map(|position| out.put_long::<0>(position)))
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_seek")]
@@ -63,19 +64,11 @@ pub extern "C" fn fd_tell(fd: i32, out: u32) -> Done {
 pub extern "C" fn fd_filestat_set_size(fd: i32, size: i64) -> Done {
     const CALL: Call = Call::SetSizeOpen;
     turns(0);
-    match resize_open(fd, size) {
+    let mut tries = Tries::new(Handled::GoesOn).saying(step::MORE);
+    match cut(&mut tries, fd, size) {
         Some(resized) => finish(CALL, 0, errno_of(resized)),
         None => elsewhere(CALL, 0, 0, || slow::fd_filestat_set_size(fd, size)),
     }
-}
-#[inline(always)]
-fn resize_open(fd: i32, size: i64) -> Here<()> {
-    let mut tries = Tries::new(Handled::GoesOn).saying(step::MORE);
-    let resized = cut(&mut tries, fd, size);
-    if resized.is_none() {
-        tries.hand_over(0, fd);
-    }
-    resized
 }
 /// Goes on with a long file that `O_TRUNC` has begun to empty. The first step was allowed to, so nothing stops the others.
 #[inline(never)]

@@ -68,7 +68,7 @@ const USR1 = 10
 /** Names of a new terminal, of the first one and of one that nobody has made. */
 const [NEW, SIDE, NO_SIDE] = ["/dev/ptmx", "/dev/first", "/dev/second"] as const
 
-/** That none of these calls needed the TypeScript core. */
+/** That the kernel's module made all of these calls. */
 function isInRust(f: Findings, { world: { kernel } }: Hand, ...others: readonly string[]): void {
   if (!(kernel.core instanceof CheckedCore)) return
   const { calls } = kernel.core.tally

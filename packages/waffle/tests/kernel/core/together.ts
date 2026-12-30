@@ -644,7 +644,7 @@ const STOPS: ReadonlySet<number> = new Set([Signal.STOP, STOP_FROM_KEYS])
 const LENGTHS = [
   0, 1, 5, 8, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 5000, 16_384, 70_000, 200_000,
 ] as const
-/** So much goes into a file in one change with both cores. Rust makes one change of a longer write too, see `long-writes.ts`. */
+/** What the recorded histories write into a file at once is no longer than this. For longer writes see `long-writes.ts`. */
 export const FILE_WRITE = AREA.STAGE_BYTES
 const WATCH_BITS = [0, 0, EpollBit.ET, EpollBit.ONESHOT] as const
 /** Seconds. No program here ever gets so far, so only a signal ends such a sleep. */
@@ -677,13 +677,13 @@ function putPieces(
   })
 }
 /**
- * What the programs of a seed do. The two cores differ on purpose in a few places, and there Rust does what Linux does. No seed
- * may come to one, and the seeds together have the rest. `borders.ts` has cases for what is left out here.
+ * What the programs of a seed do. Their histories are recorded, so another choice here needs new ones. `borders.ts` has cases for what
+ * is left out.
  */
 export interface Habits {
-  /** With threads the TypeScript core makes a call of each piece of a list, and Rust one of the whole list. */
+  /** Then a write has only one piece. */
   readonly hasThreads: boolean
-  /** A write of which a part is out ends with that part when a handler has run. In TypeScript it goes on after some signals. */
+  /** A write of which a part is out ends with that part when a handler has run. So these are short. */
   readonly hasHandlers: boolean
   /** They also have events, timers, signals and epolls, and watch files. */
   readonly watches: boolean
@@ -691,11 +691,11 @@ export interface Habits {
   readonly talks: boolean
   /** What changes is noted for a disk Worker, though there is none. */
   readonly isDurable: boolean
-  /** Open files wait for bytes and processes don't. When both do, Rust finds circles that TypeScript doesn't. */
+  /** Open files wait for bytes and processes don't. */
   readonly filesWait?: boolean
   /**
-   * In Rust names leave memory, and stay away until a program asks. Then the tables differ, and so does who waits for the disk. The
-   * answers have to be the same.
+   * Names leave the memory of the first build, and stay away until a program asks. Then the tables differ, and so does who waits for
+   * the disk. The answers have to be the same.
    */
   readonly namesAreAway?: boolean
   /** Another volume, how many pages it may have, and who may make files there. Without a word only the first user. */
@@ -727,7 +727,7 @@ export const habitsOf = (seed: number): Habits => ({
   isDurable: false,
 })
 type Pieces = readonly (readonly [at: number, length: number])[]
-/** Only the first piece can be outside. With another one Rust moves nothing, and TypeScript what is before it. */
+/** Only the first piece can be outside. */
 function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
   let at = BUFFER + dice.below(9)
   return lengths.map((wanted, index) => {
@@ -739,10 +739,8 @@ function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
   })
 }
 /**
- * A list that is longer than `PIPE_BUF` is written in pieces by the TypeScript core, and one of them may find no room where a
- * part of the list has. Each piece for a file is a change of its own there, and has its own time. Each piece that somebody types is
- * one too, and a signal key takes back only the echo of its own piece. The end of a longer write waits there until there is room for
- * all of it. That shows when a second writer waits, for whom less is enough.
+ * As the recorded histories have them: a file and a terminal get one piece, several pieces are no longer than `PIPE_BUF` together, and
+ * neither is a write beside handlers or a second writer.
  */
 function piecesToWrite(
   dice: Dice,
@@ -764,7 +762,6 @@ function piecesToWrite(
     }),
   )
 }
-/** After a piece that it could fill, the TypeScript core looks for more, and stays on the list of those who wait. */
 const piecesToRead = (dice: Dice): Pieces => piecesFrom(dice, [dice.of(LENGTHS)])
 /** Up to four descriptors, and sometimes a clock that is due at once or never. */
 function questionsFrom(dice: Dice): readonly Asked[] {
@@ -1086,7 +1083,7 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
         [WaitId.PID, pidOf(dice.of(Array.from(side.runners.values())))],
         [WaitId.PGID, dice.rarely(2) ? 0 : task.pid],
       ] as const)
-      // Always for ended children too. Without them the TypeScript core waits when all have ended, where Rust says so.
+      // For ended children too, or for nothing at all, as in the recorded histories.
       const events = dice.of([
         WaitOption.EXITED,
         WaitOption.EXITED,

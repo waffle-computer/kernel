@@ -166,7 +166,7 @@ export function handles({ h, program }: Talker, signal: Signal, answer: number):
 }
 export const interrupt = ({ task, world: { kernel } }: Hand): void =>
   void new HostSignals(kernel).kill(task.pid, Signal.INT)
-/** That these calls needed nothing of the TypeScript core. */
+/** That the kernel's module made these calls. */
 export function isInRust(
   f: Findings,
   { world: { kernel } }: Hand,

@@ -156,8 +156,13 @@ export class ProgramFinder {
 
   /** 0 when it is certain which program is at the first name that can start. `BLOCK` until then, or why there is none. */
   find(p: Task, start: Starting): number {
-    // What follows needs no directory any more, and may keep the program's file in the same place.
-    return this.calls.letGo(p, this.search(p, start))
+    while (!start.program) {
+      const errno = start.file ? this.examine(p, start, start.file) : this.follow(p, start)
+      if (errno === BLOCK) return BLOCK
+      const why = errno === 0 ? 0 : start.goOn(errno)
+      if (why !== 0) return why
+    }
+    return 0
   }
   /** The file that `p` has open for its next program, or its process for the threads of the one that it runs. */
   openFor(p: Task, slot = p.slot): ProgramFile | undefined {
@@ -178,15 +183,6 @@ export class ProgramFinder {
     return known === NONE ? this.programs.in(key) : this.programs.of(known)
   }
 
-  private search(p: Task, start: Starting): number {
-    while (!start.program) {
-      const errno = start.file ? this.examine(p, start, start.file) : this.follow(p, start)
-      if (errno === BLOCK) return BLOCK
-      const why = errno === 0 ? 0 : start.goOn(errno)
-      if (why !== 0) return why
-    }
-    return 0
-  }
   /** Follow the name to a file, and open that unless it is certain already what is in it. */
   private follow(p: Task, start: Starting): number {
     const { elsewhere } = this

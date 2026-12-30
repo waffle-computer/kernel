@@ -123,24 +123,6 @@ export class TaskCalls {
   letGoOfKept(slot: number): void {
     if (this.kernel.proc(slot, P.Uses) !== 0) this.kernel.releaseFiles(slot)
   }
-  /** A call that has begun goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
-  goOnWith(p: Task, fd: number): void {
-    const file = this.kernel.proc(p.slot, P.Uses) - 1
-    if (file >= 0) p.uses.push({ fd, file })
-  }
-  /** The same for a call with paths, which keeps the directories where they start. */
-  goOnFrom(p: Task, from: number, to: number): void {
-    this.goOnWith(p, from)
-    const file = this.kernel.proc(p.slot, P.UsesToo) - 1
-    if (file >= 0) p.uses.push({ fd: to, file })
-  }
-  /** What an import answers. Unless it has to wait, its open files are not used any more. */
-  letGo<Result>(p: Task, result: Result): Result {
-    if (p.uses.length === 0 || result === BLOCK) return result
-    p.uses.length = 0
-    this.kernel.releaseFiles(p.slot)
-    return result
-  }
   /** Nobody can read what a program writes. */
   brokenPipe(p: Task): number {
     // As on Linux, it is for the thread that wrote.

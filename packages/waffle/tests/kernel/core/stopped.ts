@@ -1545,8 +1545,6 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: worksWhereNamesCome,
     call: (h) => {
       h.world.files.questions.tell = () => {}
-      // Each try begins the call anew.
-      h.task.uses.length = 0
       waits(() => stat(h, "coming"))
     },
     several: true,

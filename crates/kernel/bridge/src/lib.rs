@@ -5,8 +5,9 @@
 //! With the feature `lane` it is something else: one instance for all programs in Workers of their own, which the kernel's memory
 //! never reaches. What takes the place of a program's memory then is said in `program`.
 //!
-//! Every exported function has the signature of the import it stands in for. What the kernel answers with `NotHere`, and anything
-//! unusual, goes on to the import that was there before, as if this module did not exist.
+//! Every exported function has the signature of the import it stands in for. A call that is about a folder of the computer goes on to
+//! the import that was there before, as if this module did not exist: whoever has mounted the folder has put its calls there. Every
+//! other call is made here. Behind a lane JavaScript makes the first kind when this module is through with the call.
 //!
 //! `program`, `registers`, `turns` and `host` have what is unsafe: they touch the program's memory, pass more to a call than Rust
 //! can, have this module's globals, and know what JavaScript offers. In the files of the features only the names and types of
@@ -16,7 +17,7 @@
     feature = "lane",
     expect(
         dead_code,
-        reason = "what only the calls have that a lane leaves to TypeScript"
+        reason = "what only the calls have that a program behind a lane doesn't make here"
     )
 )]
 #![feature(asm_experimental_arch)]
@@ -64,7 +65,7 @@ mod turns;
 mod volumes;
 mod waits;
 
-use abi::layout::answer;
+use abi::layout::Errno;
 use abi::{Answer, Failure, LongAnswer, RefusalOf, Reply};
 use onward::Led;
 use program::Path;
@@ -75,18 +76,38 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
-/// What came of a call here. `None` when it is for the import that was there before.
+/// What came of a call that can be about a folder of the computer. `None` when it is, and then the import that was there before makes
+/// it.
 type Here<T> = Option<Result<T, Failure>>;
 
 /// Makes a call of the kernel, and again for as long as it cannot get the lock, or until the disk has brought what it needs.
 #[inline(always)]
-fn once_free(mut call: impl FnMut() -> Answer) -> Here<u32> {
-    until_free(|| call().result())
+fn once_free(mut call: impl FnMut() -> Answer) -> Result<u32, Failure> {
+    or_no_answer(until_free(|| call().result()))
 }
 /// The same for one with a [`LongAnswer`].
 #[inline(always)]
-fn once_free_long(mut call: impl FnMut() -> LongAnswer) -> Here<u64> {
+fn once_free_long(mut call: impl FnMut() -> LongAnswer) -> Result<u64, Failure> {
+    or_no_answer(until_free(|| call().result()))
+}
+/// The same for a call that can be about a folder of the computer.
+#[inline(always)]
+fn once_free_here(mut call: impl FnMut() -> Answer) -> Here<u32> {
     until_free(|| call().result())
+}
+#[inline(always)]
+fn once_free_long_here(mut call: impl FnMut() -> LongAnswer) -> Here<u64> {
+    until_free(|| call().result())
+}
+/// How a call ends that the kernel can't make, and nobody else either. Nothing that a program does brings that about.
+#[inline(always)]
+fn no_answer() -> Failure {
+    Errno::EIO.into()
+}
+/// For a call that is about no folder of the computer, or for which the kernel answers itself when it is.
+#[inline(always)]
+fn or_no_answer<T>(came: Here<T>) -> Result<T, Failure> {
+    came.unwrap_or_else(|| Err(no_answer()))
 }
 #[inline(always)]
 fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Here<T> {
@@ -95,8 +116,9 @@ fn until_free<T>(mut call: impl FnMut() -> Result<T, RefusalOf<Failure>>) -> Her
         match call() {
             Ok(value) => return Some(Ok(value)),
             Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
+            Err(RefusalOf::Outside) => return None,
             // Calls with a path have `Starts` for the last one.
-            Err(RefusalOf::NotHere | RefusalOf::Outside | RefusalOf::FromPage) => return None,
+            Err(RefusalOf::NotHere | RefusalOf::FromPage) => return Some(Err(no_answer())),
             Err(RefusalOf::Busy) => host::wait_for_lock(),
             Err(RefusalOf::Needs) => {
                 if let Err(failure) = disk::bring(asked) {
@@ -124,13 +146,8 @@ fn errno_of<T>(result: Result<T, Failure>) -> i32 {
 }
 /// What the kernel would have answered to a step, when somebody else has found out that it can't be made.
 #[inline(always)]
-fn replied(came: Here<Reply>) -> Reply {
-    let answer = match came {
-        Some(Ok(reply)) => return reply,
-        Some(Err(failure)) => -failure.number(),
-        None => answer::NOT_HERE,
-    };
-    Reply::with(Answer::from_number(answer), 0)
+fn replied(came: Result<Reply, Failure>) -> Reply {
+    came.unwrap_or_else(|failure| Reply::with(Answer::from_number(-failure.number()), 0))
 }
 /// The result, or the errno below zero, as Waffle's own imports return it.
 #[inline(always)]

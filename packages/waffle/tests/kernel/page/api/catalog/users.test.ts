@@ -72,7 +72,7 @@ async function linkedShell() {
   })
   return { users, seen, files, filesystem }
 }
-/** The core in TypeScript notes the path as the script says it, and the one in Rust that of the file. */
+/** The path as the script says it, and that of the file, which the kernel notes. */
 for (const path of ["/bin/sh", "/usr/bin/shell"])
   test(`a script is in use while a link runs it, for a process that is seen as ${path} only after the look at the files`, async () => {
     const { users, seen } = await linkedShell()

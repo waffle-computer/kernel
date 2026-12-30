@@ -602,7 +602,7 @@ fn is_no_directory(known: &Result<Goal, Errno>) -> bool {
 }
 // Rows and descriptors
 
-/// A free row for an open file. The last ones are for the page, and TypeScript gives those out.
+/// A free row for an open file. The last ones are for the page.
 #[inline(always)]
 pub fn free_file(quiet: Quiet, me: Caller) -> Option<Fresh<FileId>> {
     let kept = if me.process.is_page().get() {

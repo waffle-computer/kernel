@@ -37,14 +37,6 @@ fn tell_who(me: Caller, directory: Option<InodeId>) -> &'static OutsideFacts {
     to.device().put(file_system::FILES + volume);
     to
 }
-/// The host may not take the next call for one in a folder, whatever is left from a path that has led there.
-#[unsafe(no_mangle)]
-pub extern "C" fn outside_over(caller: u32) {
-    let area = Caller::of(caller).area();
-    for side in [Side::First, Side::Second] {
-        left(area, side).directory().put(None);
-    }
-}
 /// A listing that waited for names can refer to its kept directory instead of the
 /// original descriptor. Resolve it just as the listing does, even after a replacement.
 #[unsafe(no_mangle)]
