@@ -13,6 +13,7 @@ import {
   stageProgram,
   stagedProgramFiles,
   validatePreparedProgram,
+  waffleLibcProfileImports,
   wasiBuildConfiguration,
   wasiSysrootCommand,
 } from "./program-build-tools.ts"
@@ -98,6 +99,11 @@ test("the command harness answers every kernel import libc.a and waffle-process.
       importsOf(RUNTIME_FS).filter((name) => !Object.hasOwn(filesystem, name)),
       [],
       "runtime_fs imports a command can link but the harness does not answer",
+    )
+    assert.deepEqual(
+      importsOf(RUNTIME_FS).filter((name) => !waffleLibcProfileImports.has(name)),
+      [],
+      "runtime_fs imports of Waffle's libc profile that the check of stock programs does not know",
     )
     const timers = imports.filter((name) => TIMER_IMPORTS.includes(name))
     assert.deepEqual(timers.toSorted(), TIMER_IMPORTS.toSorted(), "libc.a's timer imports")

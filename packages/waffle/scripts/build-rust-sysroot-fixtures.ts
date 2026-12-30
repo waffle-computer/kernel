@@ -141,6 +141,7 @@ const threadsFixture: FixtureSpec = {
     "runtime_proc.thread_exit:function",
     "runtime_proc.signal:function",
     "runtime_fs.nprocessors:function",
+    "runtime_fs.sysinfo:function",
     "runtime_fs.path_open_mode:function",
     "runtime_fs.fd_filestat_ext:function",
     "runtime_fs.getcwd:function",

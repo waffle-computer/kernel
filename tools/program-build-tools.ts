@@ -1537,6 +1537,9 @@ export const waffleLibcProfileImports: ReadonlySet<string> = new Set([
   "sem_post",
   "sem_getvalue",
   "sync",
+  "path_statfs",
+  "fd_statfs",
+  "sysinfo",
 ])
 
 const retiredRuntimeFsImports: ReadonlySet<string> = new Set([
