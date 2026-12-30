@@ -83,7 +83,7 @@ function beEager({ page, files, words, eager }: Scene) {
     setTimeout(finish, HELD_MS, left)
   }
   files.lock.onDropped = page.mutex.onDropped = begin
-  const places = files.inRust?.placesOf(files) ?? files
+  const places = files.inRust ? files.inRust.placesOf(files) : files
   const step = (): number => {
     const errno = places.makeDirs("/a/b")
     // Rust gives the lock back inside the call, without going through SharedLock.drop.
@@ -114,8 +114,12 @@ const free = async ({ page }: Scene): Promise<void> => {
 
 test("whoever has waited for the lock has it, also when the page uses a file meanwhile", async () => {
   const { page, files } = scene()
-  const waited = page.whenTaken(() => page.mutex.held())
-  const places = files.inRust?.placesOf(files) ?? files
+  const waited = page.mutex.whenTaken(() => {
+    const held = page.mutex.held()
+    page.mutex.drop()
+    return held
+  })
+  const places = files.inRust ? files.inRust.placesOf(files) : files
   expect(await places.patient(() => places.makeDirs("/a"))).toBe(0)
   expect(await waited).toBe(true)
   expectDirectories(files, ["a"])

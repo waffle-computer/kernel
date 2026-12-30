@@ -9,7 +9,7 @@ import {
   type Starter,
   startWhenNeeded,
 } from "../../../kernel/page/memory-files.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
 import { WorkerStarts } from "../../../kernel/worker-starts.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { Programs } from "../../store/programs.ts"
@@ -445,7 +445,7 @@ test("nothing waits for a save, and nothing is called saved", () => {
 function filesOf({ memory, at, core }: ReturnType<typeof world>): PageFiles {
   const page = new Kernel(memory, at, PAGE_OWNER)
   page.mutex.mayPark = false
-  return new PageFiles(memory, at, NO_END, pageCore(page, core)?.files)
+  return pageFiles(memory, at, NO_END, pageCore(page, core)?.files)
 }
 
 /** Resolves when the page would start its Worker. */

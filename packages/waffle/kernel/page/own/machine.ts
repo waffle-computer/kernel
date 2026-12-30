@@ -8,7 +8,6 @@
  */
 import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
-import { addedTo } from "../../core-install.ts"
 import { PAGE } from "../../tables/store.ts"
 import type { Supplier } from "../../late/pending.ts"
 import { SystemImage } from "../../late/system-image.ts"
@@ -67,7 +66,7 @@ export async function startSystem(
     files,
     core: system.core,
     image: new SystemImage(system.image),
-    watches: () => addedTo(kernel).watches,
+    watches: () => system.watches,
     bring: (...file) => system.pending.bringContents(...file),
     serveGraphics: (desk) => void (system.desk = desk),
     dropGraphics: (worker, gone) => system.dropGraphics(worker, gone),

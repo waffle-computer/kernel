@@ -25,7 +25,7 @@ export async function nameMachine(root: AsRoot, id: string): Promise<void> {
   )
 }
 async function hasName(root: AsRoot, wanted: Uint8Array): Promise<boolean> {
-  const { files } = root
+  const files = root.comparison
   // One byte more, so that a longer one is another one.
   const bytes = new Uint8Array(wanted.length + 1)
   const open = (): number => files.open(ROOT_INO, MACHINE_ID, OpenFlag.READ, 0)

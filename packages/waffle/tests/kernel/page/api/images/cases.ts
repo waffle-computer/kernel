@@ -54,7 +54,7 @@ export const imagesCases: readonly PageCase[] = [
       second: "two\n0",
       started: ["two", "committed", "two\n0", true],
       back: "one\n0",
-      again: ["one", "one\n0", true],
+      again: ["one", true, Errno.ESTALE, "one\n0", true],
     },
     async got(place) {
       await place.runtime.dispose()
@@ -70,13 +70,14 @@ export const imagesCases: readonly PageCase[] = [
         const first = await nameIn(own)
         const running = own.runtime.run(SHELL, ["-c", STAYS], { env: ENV })
         while (!(await filesystem.stat("/work/runs"))) await sleep(LOOK_MS)
-        await select(root, "two", "forward", (await selected(root)).version)
+        const { version: original } = await selected(root)
+        const forward = await select(root, "two", "forward", original)
         const second = await nameIn(own)
         await filesystem.writeFile("/work/go-on", "")
         const stays = textOf((await running).stdout.bytes)
-        return { untouched, first, stays, second }
+        return { untouched, original, forward, first, stays, second }
       })
-      const { untouched, ...told } = before
+      const { untouched, original, forward, ...told } = before
       const after = await inOwn(options, async (own) => {
         const root = await own.runtime.filesystem.root("/")
         const { id, version } = await selected(root)
@@ -87,8 +88,18 @@ export const imagesCases: readonly PageCase[] = [
       })
       const again = await inOwn(options, async (own) => {
         const root = await own.runtime.filesystem.root("/")
-        const { id } = await selected(root)
-        return [id, await nameIn(own), (await bothOf(root)) === untouched]
+        const current = await selected(root)
+        const replay = await select(root, "two", "forward", original)
+        const stale = await errnoOf(select(root, "two", "later", original))
+        const unchanged = JSON.stringify(await selected(root)) === JSON.stringify(current)
+        const recorded = JSON.stringify(replay) === JSON.stringify(forward)
+        return [
+          current.id,
+          recorded,
+          stale,
+          await nameIn(own),
+          unchanged && (await bothOf(root)) === untouched,
+        ]
       })
       return { ...told, ...after, again }
     },

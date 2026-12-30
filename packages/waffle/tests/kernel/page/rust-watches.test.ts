@@ -1,5 +1,4 @@
 /** A selected Rust core must never leave an inotify queue or terminal owned by the other core. */
-import { tryCreateHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { PathRows } from "../core/path-rows.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
@@ -10,16 +9,25 @@ import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { addConsole } from "../../../kernel/devices/console.ts"
 import { CONSOLE } from "../../../kernel/devices/number.ts"
-import { folderOf, folderOnPage } from "../../../kernel/node/folder/install.ts"
+import { pageFolder } from "../../../kernel/node/folder/install.ts"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { PageTerminals } from "../../../kernel/page/own/terminals.ts"
 import { Errno as Vfs } from "../../../vfs/errno.ts"
-import { pageStore } from "./page-store.ts"
+import { pageStore, type PageStore } from "./page-store.ts"
 
 const selected = await chooseForFile(afterAll)
 const inRust = test.skipIf(selected === Core.TYPESCRIPT)
 const listener = { onBatch() {} }
+
+function whileHeld<T>({ mutex }: PageStore["page"], work: () => T): T {
+  expect(mutex.tryTake()).toBe(true)
+  try {
+    return work()
+  } finally {
+    mutex.drop()
+  }
+}
 
 function unavailable() {
   const store = pageStore()
@@ -46,8 +54,9 @@ inRust("a missing instance cannot open a watch in the other core", async () => {
 })
 
 inRust("a page without a free process reports which watch failed", async () => {
-  const { page, watches } = pageStore()
-  while (tryCreateHost(page, PAGE_OWNER) >= 0);
+  const { core, watches } = pageStore()
+  const rust = core!.needed
+  while (rust.createHost() >= 0);
   try {
     await expect(watches.watch("/", listener)).rejects.toMatchObject({ errno: Vfs.EAGAIN })
   } finally {
@@ -56,12 +65,12 @@ inRust("a page without a free process reports which watch failed", async () => {
 })
 
 inRust("a busy watch read retries in Rust and delivers the event once", async () => {
-  const { watches, page, lock, beside } = pageStore()
+  const { watches, core, lock, beside } = pageStore()
   const names: (string | null)[] = []
   const leave = await watches.watch("/", {
     onBatch: ({ events }) => names.push(...events.map(({ name }) => name)),
   })
-  const fallback = spyOn(page, "tryUpdate")
+  const take = spyOn(core!.watches, "take")
   try {
     expect(beside.system.mkdir("/one")).toBe(0)
     lock.take()
@@ -69,9 +78,10 @@ inRust("a busy watch read retries in Rust and delivers the event once", async ()
     lock.drop()
     await flush
     expect(names).toEqual(["one"])
-    expect(fallback).not.toHaveBeenCalled()
+    expect(take.mock.results[0]?.value).toBeUndefined()
+    expect(take.mock.results.some(({ value }) => typeof value === "number" && value > 0)).toBe(true)
   } finally {
-    fallback.mockRestore()
+    take.mockRestore()
     await leave()
     watches.stop()
   }
@@ -145,7 +155,7 @@ inRust("keys and notes use Rust even when the page has the lock", () => {
   const typed = spyOn(core!.ready!, "typeKeys")
   const served = spyOn(core!.ready!, "lookAfter")
   try {
-    page.update(() => {
+    whileHeld(page, () => {
       expect(side.type(terminal, Uint8Array.of(65))).toBe(1)
       expect(page.mutex.held()).toBe(true)
       expect(served).not.toHaveBeenCalled()
@@ -164,8 +174,8 @@ inRust("a note waits for an instance without failing a committed update", () => 
   const before = page.words[G.Marks]!
   const pending = 1 << 1
   Atomics.or(page.words, G.Notes, pending)
-  const answer = page.update(() => {
-    page.set(G.Marks, before + 1)
+  const answer = whileHeld(page, () => {
+    page.words[G.Marks] = before + 1
     return "done"
   })
   expect(answer).toBe("done")
@@ -192,11 +202,11 @@ inRust("keys left during a failed start arrive when there is an instance again",
   )
   page.pageCore = later
   expect(later.ready).toBeUndefined()
-  expect(page.update(() => worker.typeKeys(terminal, Uint8Array.of(65, 13)))).toBe(2)
+  expect(whileHeld(page, () => worker.typeKeys(terminal, Uint8Array.of(65, 13)))).toBe(2)
   expect(page.words[G.Notes]).not.toBe(0)
   now = 60_000
   expect(later.ready).toBe(worker)
-  page.update(() => {})
+  whileHeld(page, () => {})
   const echo = new Uint8Array(8)
   const count = later.terminals.look(terminal, echo)
   expect(echo.slice(0, count)).toEqual(Uint8Array.of(65, 13, 10))
@@ -207,7 +217,7 @@ inRust("keys left during a failed start arrive when there is an instance again",
 
 inRust("the page still closes files of mounted folders after releasing the lock", () => {
   const { page, core } = pageStore()
-  folderOnPage.tables!(page)
+  const folder = pageFolder(page)
   const rust = core!.ready!
   page.pageCore = new PageInRust(
     page,
@@ -215,9 +225,9 @@ inRust("the page still closes files of mounted folders after releasing the lock"
     () => {},
     () => rust,
   )
-  const closes = spyOn(folderOf(page), "closeNow")
+  const closes = spyOn(folder, "closeNow")
   try {
-    page.update(() => {})
+    whileHeld(page, () => {})
     expect(closes).toHaveBeenCalledTimes(1)
   } finally {
     closes.mockRestore()
@@ -242,12 +252,13 @@ inRust("a file change hands the page's keys to Rust after dropping the lock", ()
   const { core, files, page } = pageStore()
   const side = core!.terminals
   const terminal = side.make(24, 80, 0, false)
-  files.begin()
+  expect(files.lock).toBe(page.mutex)
+  expect(files.lock.tryTake()).toBe(true)
   try {
     expect(side.type(terminal, Uint8Array.of(65))).toBe(1)
     expect(page.words[G.Notes]).not.toBe(0)
   } finally {
-    files.end()
+    files.lock.drop()
   }
   expect(page.words[G.Notes]).toBe(0)
   side.askEnd(terminal)

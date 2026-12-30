@@ -1,0 +1,160 @@
+/** Real page startup and shutdown. The browser supplies the Worker and releases its lifetime lock. */
+import { expect, spyOn, test } from "bun:test"
+import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
+import { Bell } from "../../../kernel/lane/layout.ts"
+import { System } from "../../../kernel/page/system.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { G, HOME, LANES, NO_BIRTH, PAGE_OWNER, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
+import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
+import { SharedMemoryLedger } from "../../../memory/reservations.ts"
+import { BrokenTable, type CoreModules, Files, Kernel, PageInRust } from "../core.ts"
+import { Core, buildOf, coreNamed } from "../core/builds.ts"
+import { CheckedCore } from "../core/checked.ts"
+import { coreFile } from "../core/files.ts"
+import { sourceOf } from "../core/source.ts"
+import { LockKeeper } from "../lock-keeper.ts"
+import { BROKEN, noteBroken } from "./broken-note.ts"
+import { PlayedLocks, PlayedWorker } from "./played.ts"
+
+const selected = coreNamed(process.env.LAB_CORE)
+class CheckedPage extends PageInRust {
+  constructor(kernel: TableOwner, modules: CoreModules, report: (error: unknown) => void) {
+    super(kernel, modules, report, () => new CheckedCore(modules, kernel))
+  }
+}
+
+function choice() {
+  if (selected === Core.TYPESCRIPT) return {}
+  const source = sourceOf(buildOf(selected, coreFile))
+  const page = selected === Core.RUST ? PageInRust : CheckedPage
+  return { core: { ...source, PageInRust: page } }
+}
+
+async function start() {
+  const locks = new PlayedLocks()
+  const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
+  const counted = new CountedMemory(ledger.openRuntime(defaultSharedMemoryPlatform))
+  const workers: PlayedWorker[] = []
+  const errors: unknown[] = []
+  const broken: Error[] = []
+  const system = await System.boot({
+    ...choice(),
+    workers: 1,
+    locks,
+    counted,
+    firstPrograms: async () => ({ rows: [], image: { entries: [], bytes: new SharedArrayBuffer(0) } }),
+    makeWorker() {
+      const worker = new PlayedWorker()
+      workers.push(worker)
+      queueMicrotask(() => worker.onmessage?.({ data: { ready: true } }))
+      return worker as unknown as Worker
+    },
+    onError: (error) => errors.push(error),
+    onBroken: (error) => broken.push(error),
+  })
+  return { system, workers, locks, ledger, errors, broken }
+}
+
+async function released({ workers, locks, ledger }: Awaited<ReturnType<typeof start>>): Promise<void> {
+  while (ledger.snapshot().reservedBytes || locks.held.size) await Bun.sleep(1)
+  expect(workers.every((worker) => worker.isEnded)).toBe(true)
+  expect(ledger.snapshot().reservedBytes).toBe(0)
+}
+
+test("the page and lane have distinct owners and only the selected kernel receives calls", async () => {
+  const run = await start()
+  const { system, ledger } = run
+  const { kernel, files, core, bell } = system
+  try {
+    expect(ledger.snapshot().reservedBytes).toBeGreaterThan(0)
+    expect(kernel.worker).toBe(PAGE_OWNER)
+    expect(kernel.mutex.mayPark).toBe(false)
+    expect(bell.worker).toBe(LANES)
+    expect(bell.worker).not.toBe(kernel.worker)
+    if (selected === Core.TYPESCRIPT) {
+      expect(kernel).toBeInstanceOf(Kernel)
+      expect(files).toBeInstanceOf(Files)
+      expect(system.watches).toBeDefined()
+      expect(core).toBeUndefined()
+    } else {
+      expect(kernel).toBeInstanceOf(PageInRust.Owner)
+      expect(kernel).not.toBeInstanceOf(Kernel)
+      expect(files).not.toBeInstanceOf(Files)
+      expect(system.watches).toBeUndefined()
+      expect(files.inRust).toBe(core!.files)
+      expect(kernel.pageCore).toBe(core)
+      expect(core!.kernel).toBe(kernel)
+      expect(core!.needed instanceof CheckedCore).toBe(selected !== Core.RUST)
+    }
+    const wake = WORKER_BASE + LANES * W.WORDS + W.Wake
+    const before = kernel.words[wake]!
+    const rings = bell.words[Bell.Rings]!
+    kernel.wakeWorker(LANES)
+    expect(kernel.words[wake]).toBe(before + 1)
+    expect(bell.words[Bell.Rings]).toBe(rings + 1)
+  } finally {
+    expect(await system.stop()).toBe(true)
+    await released(run)
+  }
+  expect(run.errors).toEqual([])
+})
+
+test("a lost lock holder is recovered once before the same Worker number starts again", async () => {
+  const run = await start()
+  const { system, workers } = run
+  const { kernel, memory, at } = system
+  const recovery = spyOn(kernel, "recover")
+  try {
+    const original = new TableOwner(memory, at, HOME)
+    const stamp = kernel.words[WORKER_BASE + HOME * W.WORDS + W.Birth]!
+    expect(stamp).not.toBe(NO_BIRTH)
+    expect(original.isAllowed(stamp)).toBe(true)
+    const before = kernel.words[G.Blocks]!
+    const lost = new LockKeeper(kernel, HOME)
+    lost.take()
+    lost.cutOff(G.Blocks, before + 1)
+    expect(kernel.words[G.Blocks]).toBe(before + 1)
+    const burial = await system.kill(HOME, false)
+    expect(burial).toMatchObject({ held: true, undone: 1 })
+    expect(kernel.words[G.Blocks]).toBe(before)
+    expect(kernel.mutex.holder).toBe(0)
+    expect(original.isAllowed(stamp)).toBe(false)
+    expect(() => original.heed()).toThrow(Condemned)
+    await system.start(HOME)
+    workers[0]!.vanish()
+    const next = new TableOwner(memory, at, HOME)
+    const birth = kernel.words[WORKER_BASE + HOME * W.WORDS + W.Birth]!
+    expect(birth).not.toBe(stamp)
+    expect(birth).not.toBe(NO_BIRTH)
+    expect(next.isAllowed(birth)).toBe(true)
+    next.awaitLock()
+    expect(recovery).toHaveBeenCalledTimes(1)
+    expect(workers).toHaveLength(2)
+    expect(workers[1]!.isEnded).toBe(false)
+  } finally {
+    recovery.mockRestore()
+    await system.stop()
+    await released(run)
+  }
+  expect(run.errors).toEqual([])
+})
+
+test("a broken table with no wake ends the page and reports the same error once", async () => {
+  const run = await start()
+  const { system, broken, errors } = run
+  try {
+    noteBroken(system.kernel)
+    while (!broken.length) await Bun.sleep(1)
+    expect(system.kernel.broken.found()).toBe(broken[0])
+    expect(broken[0]).toBeInstanceOf(BrokenTable)
+    expect(broken[0]?.message).toBe(BROKEN)
+    expect(errors).toEqual(broken)
+    expect(broken).toHaveLength(1)
+    expect(await system.stop()).toBe(false)
+    expect(system.isCutShort).toBe(true)
+  } finally {
+    await system.stop()
+    await released(run)
+  }
+})

@@ -69,7 +69,7 @@ import {
 import { type VolumeCore, Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
 import { leftInMemory } from "../core.ts"
 import { LockErrno, LockKind, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
 import { newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
@@ -956,7 +956,7 @@ async function emptyWhileSomebodySwaps(
   const { memory } = h.world.kernel
   const page = pageOf(h.world, PAGE_ITSELF)
   const { kernel } = page.world
-  const files = new PageFiles(memory, h.world.at, new LastCalls(0), page.files)
+  const files = pageFiles(memory, h.world.at, new LastCalls(0), page.files)
   const steps = new Steps(files)
   let hasLooked = false
   let swaps = 0
@@ -1977,7 +1977,7 @@ const cases: Readonly<Record<string, Case>> = {
     const cold = new ColdPage()
     const { files: rust, core } = cold.page
     const { kernel, at } = cold.h.world
-    const files = new PageFiles(kernel.memory, at, new LastCalls(0), rust)
+    const files = pageFiles(kernel.memory, at, new LastCalls(0), rust)
     // Nobody has anything in these directories in use, so their names can leave.
     const [FIRST, DIRECTORY] = ["/home/u/pub/deep", "/home/u/pub/more"]
     const SECOND = `${DIRECTORY}/file`

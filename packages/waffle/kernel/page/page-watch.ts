@@ -1,5 +1,7 @@
 /** Watching files from the page, for `runtime.filesystem.watch`. All watches of a page share one queue. */
-import { type Kernel, type FileWatches, watchPath, type WatchesInRust } from "../core.ts"
+import { type FileWatches, watchPath, type WatchesInRust } from "../core.ts"
+import type { PageOwner } from "../core/page-in-rust.ts"
+import { inTypeScript } from "./own/page-in-typescript.ts"
 import { Change, Bit, Event, EVENT_BYTES, InotifyState } from "../tables/watches.ts"
 import { ROOT_INO } from "../tables/files.ts"
 import { Inotify, INOTIFY_BASE } from "../tables/rows.ts"
@@ -37,9 +39,9 @@ export class PageWatches {
   private isAsking = false
   private isOver = false
   constructor(
-    private readonly kernel: Kernel,
+    private readonly kernel: PageOwner,
     private readonly files: PageFiles,
-    private readonly watches: FileWatches,
+    private readonly watches: FileWatches | undefined,
     /** The same calls in Rust, when the system has that core. */
     private readonly inRust?: WatchesInRust | undefined,
   ) {}
@@ -48,11 +50,10 @@ export class PageWatches {
   async watch(path: string, options: WatchOptions): Promise<() => Promise<void>> {
     const watcher = { ...options, events: [] }
     const mask = WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0)
-    const add = (): number => this.add(path, mask)
     const number = await this.files.patient(() => {
       const given = this.inRust
         ? this.addInRust(this.inRust, path, mask)
-        : this.files.withNames(() => this.kernel.update(add))
+        : this.add(path, mask)
       if (given > 0) this.enter(given, watcher)
       return given
     })
@@ -79,12 +80,17 @@ export class PageWatches {
   }
   private add(path: string, mask: number): number {
     const { files, watches } = this
-    files.actFor(0, 0)
-    const inotify = this.inotify ?? watches.open(InotifyState.PAGE)
-    // None is free now, and the next call may find one.
-    if (inotify < 0) return inotify
-    this.inotify = inotify
-    return watchPath(files, watches, inotify, ROOT_INO, path, mask)
+    if (files.inRust || !watches) throw new Error("no comparison watch tables")
+    const kernel = inTypeScript(this.kernel)
+    const add = (): number => {
+      files.actFor(0, 0)
+      const inotify = this.inotify ?? watches.open(InotifyState.PAGE)
+      // None is free now, and the next call may find one.
+      if (inotify < 0) return inotify
+      this.inotify = inotify
+      return watchPath(files, watches, inotify, ROOT_INO, path, mask)
+    }
+    return files.withNames(() => kernel.update(add))
   }
   private addInRust(inRust: WatchesInRust, path: string, mask: number): number {
     if (this.inotify === undefined) {
@@ -98,11 +104,11 @@ export class PageWatches {
     const all = this.watchers.get(number)
     if (!all?.delete(watcher) || all.size > 0) return
     this.forget(number)
-    const remove = (): number => this.watches.remove(this.inotify!, number)
+    const remove = (): number => this.watches!.remove(this.inotify!, number)
     await this.files.patient(() => {
       // Somebody may have begun to watch the same file meanwhile.
       if (this.watchers.has(number)) return 0
-      return this.inRust ? this.inRust.remove(number) : this.kernel.update(remove)
+      return this.inRust ? this.inRust.remove(number) : inTypeScript(this.kernel).update(remove)
     })
   }
   /** With nobody left the page no longer looks. The next watch begins that again. */
@@ -151,8 +157,8 @@ export class PageWatches {
     }
     let count = 0
     try {
-      const isFree = this.kernel.tryUpdate(() => {
-        count = this.watches.takeFor(this.inotify!, this.buffer)
+      const isFree = inTypeScript(this.kernel).tryUpdate(() => {
+        count = this.watches!.takeFor(this.inotify!, this.buffer)
       })
       return isFree ? count : undefined
     } finally {
