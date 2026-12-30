@@ -129,10 +129,15 @@ ${FORK}${FORK}`
 const BOTH = "got kept\ngot kept\n"
 const LOOK_MS = 10
 
-/** The app of a package. It answers with the same buffer each time, which it may use for something else in between. */
+/** What the page says of a program whose file is gone, when no package may be asked for it. */
+const NOBODY =
+  "Error: the file of a program that wants to fork was changed or deleted, and no package can bring it again"
+
+/** The app of a package. It answers with the same buffer each time. */
 interface App {
-  readonly buffer: Uint8Array
   hasProgram: boolean
+  /** It uses the buffer for something else as soon as the page has had it in hand. */
+  reusesBuffer: boolean
   loads: number
 }
 interface Lost {
@@ -155,10 +160,12 @@ async function losing(
   await place.runtime.dispose()
   const prepared = { ...(await receiptOfBuild()), copies: [NOWHERE, NOWHERE] }
   const buffer = new Uint8Array(await readFile(outside.all!.shell.wasm))
-  const app: App = { buffer, hasProgram: true, loads: 0 }
+  const app: App = { hasProgram: true, reusesBuffer: false, loads: 0 }
   const source = async (): Promise<Uint8Array> => {
     app.loads++
     if (!app.hasProgram) throw new Error("no program there")
+    // The page gets the answer first, and it still computes the hash then.
+    if (app.reusesBuffer) setImmediate(() => buffer.fill(0))
     return buffer
   }
   const heard: string[] = []
@@ -250,14 +257,22 @@ export const copiesCases: readonly PageCase[] = [
       }),
   },
   {
-    name: "it does so too when the app has used the buffer of the program for something else",
-    right: [BOTH, 2, []],
+    name: "a fork fails when the program had lost its file before its package was uninstalled, and the shell goes on",
+    right: [" kept\n kept\n", 1, [NOBODY, NOBODY]],
     got: (place) =>
       losing(place, async (lost) => {
         await lost.runtime.filesystem.remove(PATH)
-        const going = await uninstall(lost)
-        lost.app.buffer.fill(0)
-        return going
+        return uninstall(lost)
+      }),
+  },
+  {
+    name: "a fork gets the program from its package again although the app uses the buffer for something else at once",
+    right: [BOTH, 2, []],
+    got: (place) =>
+      losing(place, async ({ runtime, app }) => {
+        app.reusesBuffer = true
+        await runtime.filesystem.remove(PATH)
+        return {}
       }),
   },
 ]
