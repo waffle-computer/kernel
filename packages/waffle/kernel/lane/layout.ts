@@ -35,8 +35,11 @@ export enum Flag {
  * with its answer.
  *
  * The page may give it to the program too, but only of a Worker that it ends itself. That one can sleep until then, and what it asked
- * last is lost. When a Worker has ended without the page, the turn stays as it is: what the program asked last can be how it has
- * ended, which `LaneHost.lose` still reads. Its answer then gives the turn back.
+ * last is lost. When a Worker has ended without the page, the turn stays as it is, because what the program asked last can be how it
+ * ends. `LaneHost.lose` reads that, and its answer gives the turn back.
+ *
+ * Such a last word counts when nothing of the program can run any more after it. An exit that a signal handler comes before is none
+ * yet: a program that loses its Worker then ends as if by SIGKILL, like one on Linux that is killed in a handler.
  */
 export enum Turn {
   Program = 0,

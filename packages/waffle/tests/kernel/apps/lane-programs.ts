@@ -32,6 +32,7 @@ const indexOf = (name: string): number => ALWAYS.findIndex((each) => each.name =
 export const SIGNAL = indexOf("signal")
 export const SUSPEND = indexOf("sigsuspend")
 export const EXIT = indexOf("proc_exit")
+export const WRITE = indexOf("fd_write")
 /** What a handler does first: it takes the signal, or that would still be there afterwards. */
 export const CLAIM = indexOf("claim_signal")
 /** Has nothing to do with signals, so it doesn't ask by itself whether its program is stopped. */

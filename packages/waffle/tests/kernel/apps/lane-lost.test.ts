@@ -4,8 +4,8 @@
  */
 import { afterEach, expect, test } from "bun:test"
 import { notStarted } from "../../../kernel/abi/child-status.ts"
-import { ENOEXEC, ENOMEM, SignalMode } from "../../../kernel/abi/wire.ts"
-import { FAULT, Reply, Special, WINDOW_START } from "../../../kernel/lane/layout.ts"
+import { ENOEXEC, ENOMEM, SignalMode, Signal as WireSignal } from "../../../kernel/abi/wire.ts"
+import { FAULT, Handled, Reply, Special, WINDOW_START } from "../../../kernel/lane/layout.ts"
 import { INIT_PID, Over } from "../../../kernel/tables/apps.ts"
 import {
   asleepAt,
@@ -32,6 +32,7 @@ import {
   SIGNAL,
   type StartedAs,
   SUSPEND,
+  WRITE,
 } from "./lane-programs.ts"
 import { PageRunners } from "./page-runners.ts"
 
@@ -39,7 +40,10 @@ const HANG_MS = 30_000
 /** One for which a program has a handler. */
 const HANDLED = Signal.HUP
 const STATUS = 3
+/** Of an exit in a handler that runs before one with `STATUS`. */
+const INNER_STATUS = 5
 const CANNOT_START = 126
+const STDERR = 2
 const KILLED = signaled(Signal.KILL)
 
 interface Scene extends Programs {
@@ -106,7 +110,7 @@ const handles: Prepare = async (_, program) => {
 }
 const claims = async (program: Program): Promise<void> =>
   void expect(await program.call(CLAIM, WINDOW_START)).toBe(Reply.Done)
-/** It has said only that it runs, unless that is still to come. */
+/** Code of the program could still run after what it has said last. */
 const LOST: Readonly<Record<string, Prepare>> = {
   "has a Worker and has not said a word": () => {},
   "says its first word": async ({ holdTurn }, program) => {
@@ -140,16 +144,52 @@ const LOST: Readonly<Record<string, Prepare>> = {
     await holdTurn()
     program.ask(GROUP, 0)
   },
-  "jumped out of the handler that ran before its end, and went on": async (scene, program) => {
+  "raises SIGABRT, and nobody has seen that": async ({ holdTurn }, program) => {
     await begins(program)
+    await program.call(SIGNAL, WireSignal.ABRT, SignalMode.IGNORE)
+    await holdTurn()
+    program.ask(SIGNAL, WireSignal.ABRT, SignalMode.RAISE)
+  },
+  "called exit, which nobody has seen, and a signal handler comes first": async (
+    scene,
+    program,
+  ) => {
+    await begins(program)
+    await isDue(scene, program)
+    await scene.holdTurn()
+    program.ask(EXIT, STATUS)
+  },
+  "called exit while it was stopped, and a signal handler comes first": async (scene, program) => {
+    await begins(program)
+    await isDue(scene, program)
+    await scene.stop(program)
+    await scene.holdTurn()
+    program.ask(EXIT, STATUS)
+  },
+  "called exit, and runs a signal handler first": exitsInHandler,
+  "makes a call in that handler": async (scene, program) => {
     await exitsInHandler(scene, program)
-    program.depth = 0
     expect(await program.call(GROUP, 0)).toBe(Reply.Done)
   },
-  "jumped out of that handler, and makes a call that nobody has seen": async (scene, program) => {
-    await begins(program)
+  "makes one there that nobody has seen": async (scene, program) => {
     await exitsInHandler(scene, program)
-    program.depth = 0
+    await scene.holdTurn()
+    program.ask(GROUP, 0)
+  },
+  "returns from that handler, and nobody has seen that": async (scene, program) => {
+    await exitsInHandler(scene, program)
+    await scene.holdTurn()
+    program.ask(Special.Handled, Handled.RAN)
+  },
+  "called exit in that handler too, and jumped back to it out of another one": async (
+    scene,
+    program,
+  ) => {
+    await jumpsBack(scene, program)
+    expect(await program.call(GROUP, 0)).toBe(Reply.Done)
+  },
+  "did that, and makes a call that nobody has seen": async (scene, program) => {
+    await jumpsBack(scene, program)
     await scene.holdTurn()
     program.ask(GROUP, 0)
   },
@@ -157,15 +197,26 @@ const LOST: Readonly<Record<string, Prepare>> = {
 const begins = async (program: Program): Promise<void> =>
   void expect(await program.call(Special.Begins)).toBe(Reply.Done)
 /** A signal with a handler has come, so that runs before the program ends. */
-const isDue: Prepare = async ({ kill, until }, program) => {
-  await program.call(SIGNAL, HANDLED, SignalMode.HANDLE)
-  kill(program.pid, HANDLED)
+async function isDue({ kill, until }: Scene, program: Program, signal = HANDLED): Promise<void> {
+  await program.call(SIGNAL, signal, SignalMode.HANDLE)
+  kill(program.pid, signal)
   await until("it is to handle a signal", () => program.isWanted)
 }
-const exitsInHandler: Prepare = async (scene, program) => {
+/** It has called exit, and a handler runs before that. */
+async function exitsInHandler(scene: Scene, program: Program): Promise<void> {
+  await begins(program)
   await isDue(scene, program)
   expect(await program.call(EXIT, STATUS)).toBe(Reply.Handle)
   await claims(program)
+}
+/** It has called exit in that handler too, and jumped out of the one that ran before that. Its first exit is still to come. */
+async function jumpsBack(scene: Scene, program: Program): Promise<void> {
+  await exitsInHandler(scene, program)
+  await isDue(scene, program, Signal.INT)
+  expect(await program.call(EXIT, INNER_STATUS)).toBe(Reply.Handle)
+  await claims(program)
+  expect(program.depth).toBe(2)
+  program.depth = 1
 }
 
 test(
@@ -241,13 +292,22 @@ const LAST_WORDS: Readonly<Record<string, LastWord>> = {
     status: signaled(Signal.SEGV),
   },
   "it returned or called exit": { prepare: begun, says: [EXIT, STATUS], status: exited(STATUS) },
-  "it called exit, and a signal is to be handled first": {
+  "it aborted, and SIGABRT was ignored": {
+    async prepare(_, program) {
+      await begins(program)
+      await program.call(SIGNAL, WireSignal.ABRT, SignalMode.IGNORE)
+      expect(await program.call(SIGNAL, WireSignal.ABRT, SignalMode.RAISE)).toBe(Reply.Done)
+    },
+    says: [SIGNAL, WireSignal.ABRT, SignalMode.ABORT],
+    status: signaled(WireSignal.ABRT),
+  },
+  "it aborted, and another signal was to be handled": {
     async prepare(scene, program) {
       await begins(program)
       await isDue(scene, program)
     },
-    says: [EXIT, STATUS],
-    status: exited(STATUS),
+    says: [SIGNAL, WireSignal.ABRT, SignalMode.ABORT],
+    status: signaled(WireSignal.ABRT),
   },
   "it called exit while it was stopped": {
     async prepare(scene, program) {
@@ -291,6 +351,11 @@ const LAST_WORDS: Readonly<Record<string, LastWord>> = {
     says: [EXIT, STATUS],
     status: exited(STATUS),
   },
+  "it called exit in the handler that ran before its exit": {
+    prepare: exitsInHandler,
+    says: [EXIT, INNER_STATUS],
+    status: exited(INNER_STATUS),
+  },
   "its adapter failed": { says: [Special.Refuses, 0], status: notStarted(ENOEXEC), refused: 1 },
   "it got no memory": { says: [Special.NoMemory], status: notStarted(ENOMEM) },
   "its adapter failed after exec": {
@@ -321,7 +386,7 @@ const ORDERS: Readonly<Record<string, Order>> = {
     program.askSilently(...says)
     lose(program)
   },
-  // An answer can be that the program is gone, that it is to handle a signal first, or that it may write why it can't run.
+  // An answer can be that the program is gone, or that it may write why it can't run.
   "was seen before the loss": async ({ until, isAsleep, lose }, program, says) => {
     program.ask(...says)
     await until("it is seen", () => program.isAnswered || isAsleep(program))
@@ -376,57 +441,36 @@ for (const [when, order] of Object.entries(ORDERS)) {
     )
 }
 
-/** What a program still does after it has said how it ends. */
-const BEFORE_ITS_END: Readonly<Record<string, Omit<LastWord, "says"> & { prepare: Prepare }>> = {
-  "makes a call in the handler that runs before": {
-    async prepare(scene, program) {
-      await begins(program)
-      await exitsInHandler(scene, program)
-    },
-    status: exited(STATUS),
-  },
-  "makes one there that nobody has seen": {
-    async prepare(scene, program) {
-      await begins(program)
-      await exitsInHandler(scene, program)
-      await scene.holdTurn()
-      program.ask(GROUP, 0)
-    },
-    status: exited(STATUS),
-  },
-  "returns from that handler": {
-    async prepare(scene, program) {
-      await begins(program)
-      await exitsInHandler(scene, program)
-      await scene.holdTurn()
-      program.ask(Special.Handled, 0)
-    },
-    status: exited(STATUS),
-  },
-  "writes that it got no memory after exec": {
-    as: afterExec,
-    async prepare(scene, program) {
-      expect(await program.call(Special.NoMemory)).toBe(Reply.Done)
-      await scene.holdTurn()
-      program.ask(GROUP, 0)
-    },
-    status: exited(CANNOT_START),
-  },
-}
 test(
-  "a program that has said how it ends does so, whatever it does before that",
+  "a program that gets no memory after exec keeps that status while it writes why",
   async () => {
     const scene = await open()
-    const got: Record<string, number> = {}
-    for (const [runner, [what, { as, prepare }]] of Object.entries(BEFORE_ITS_END).entries()) {
-      const program = await scene.assign(runner, as)
-      await prepare(scene, program)
-      scene.lose(program)
-      got[what] = await endOf(scene, program)
-    }
-    const right = Object.entries(BEFORE_ITS_END).map(([what, { status }]) => [what, status])
-    expect(got).toEqual(Object.fromEntries(right))
+    const program = await scene.assign(0, afterExec)
+    expect(await program.call(Special.NoMemory)).toBe(Reply.Done)
+    await scene.holdTurn()
+    program.ask(WRITE, STDERR)
+    scene.lose(program)
+    expect(await endOf(scene, program)).toBe(exited(CANNOT_START))
     expect(auditKernel(scene.kernel)).toEqual([])
+  },
+  HANG_MS,
+)
+test(
+  "a program that was killed before its last word ends by that signal",
+  async () => {
+    const scene = await open()
+    const { assign, holdTurn, kernel, kill, lose } = scene
+    for (const [runner, prepare] of [begun, exitsInHandler].entries()) {
+      const program = await assign(runner)
+      await prepare(scene, program)
+      await holdTurn()
+      kill(program.pid, Signal.KILL)
+      expect(kernel.proc(kernel.find(program.pid), P.Kill)).toBe(Signal.KILL)
+      program.ask(EXIT, INNER_STATUS)
+      lose(program)
+      expect(await endOf(scene, program)).toBe(KILLED)
+    }
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )

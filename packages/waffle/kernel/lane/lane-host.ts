@@ -6,7 +6,7 @@ import { deadlineOf, type Task } from "../worker/task/task.ts"
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EAGAIN, ENOEXEC, ENOMEM, Signal } from "../abi/wire.ts"
+import { EAGAIN, ENOEXEC, ENOMEM, Signal, SignalMode } from "../abi/wire.ts"
 import {
   type BlockingImport,
   causeOf,
@@ -118,16 +118,10 @@ interface Served {
   readonly shape: Shape
 }
 
-/** The call with which a program ends, also when it only returns. */
+/** The call with which a program ends, also when it only returns. A signal handler that is due runs first. */
 const EXIT = "proc_exit"
-/** How a program ends that has said so, and still does something before that. */
-interface Said {
-  readonly status: number
-  /** So many signal handlers ran when it said so, or `NO_HANDLER`. Whoever jumps out of a later one takes it back. */
-  readonly handlers: number
-}
-/** None runs before that end, so nobody can take it back. */
-const NO_HANDLER = -1
+/** What `abort` calls last. No handler runs before that end. */
+const SIGNAL = "signal"
 
 interface Handling {
   returned(flags: number): void
@@ -151,8 +145,8 @@ class Runner {
   /** The number of the one that its program has or will have. Its Worker loads no other, because each can change the realm. */
   adapter = NO_ADAPTER
   seat: Seat<Task> | undefined
-  /** It has called `proc_exit`, which a signal handler can still come before, or can't run its program after `exec`, and writes why. */
-  said: Said | undefined
+  /** It has no memory for its program after `exec`, and still writes that. No code of the program will run. */
+  isWithoutProgram = false
   /** Its program counts as running, so a stop is only reported once this Worker takes that back. */
   runs = false
   /** The wake word of its process, as the program last heard of it. */
@@ -420,18 +414,20 @@ export class LaneHost extends Host {
     else this.leave(runner, LEAVE)
   }
   /**
-   * The status that a lost program has given itself, if it has. It may have asked for its end right before its Worker was gone. That
-   * is still in its lane, or this Worker has seen it already. Nothing holds it back any more: a signal handler that is due could only
-   * run in the lost Worker, and a stop holds only what could go on.
+   * The status that a lost program has given itself, if it has. It may have asked for its end right before its Worker was gone, and
+   * that is still in its lane. It counts when nothing of the program can run any more after it, see `Turn`. A stop doesn't matter,
+   * because it holds only what could go on.
    */
   private lastWord(runner: Runner, p: Task): number | undefined {
-    const { words, served, said, began } = runner
-    if (Atomics.load(words, L.Turn) !== Turn.Kernel) return said?.status
+    const { words, served, began, isWithoutProgram } = runner
+    if (isWithoutProgram) return exited(CANNOT_START)
+    if (Atomics.load(words, L.Turn) !== Turn.Kernel) return undefined
     const index = words[L.Import]!
     if (!began) return index === Special.Begins ? undefined : this.whyNotBegun(runner, p)
     if (index === Special.Ended) return endOf(runner)
-    if (served[index]?.name === EXIT) return exited(words[L.Args]!)
-    return said && words[L.Depth]! > said.handlers ? said.status : undefined
+    const name = served[index]?.name
+    if (name === EXIT && !this.kernel.isDue(p.slot)) return exited(words[L.Args]!)
+    return name === SIGNAL && isAbort(runner) ? signaled(Signal.ABRT) : undefined
   }
   private waitingFor(adapter: number): Runner | undefined {
     return this.runners.find((each) => !each.task && each.adapter === adapter)
@@ -617,7 +613,7 @@ export class LaneHost extends Host {
     const isOver = this.calls.gone(p)
     const hasNoMemory = runner.words[L.Import] === Special.NoMemory
     if (hasNoMemory && !isOver && !isBeginning(this.kernel, p.slot)) {
-      runner.said = { status: this.notBegun(p, ENOMEM), handlers: NO_HANDLER }
+      runner.isWithoutProgram = true
       return this.done(runner, CANNOT_START)
     }
     const status = this.whyNotBegun(runner, p)
@@ -664,10 +660,8 @@ export class LaneHost extends Host {
   }
   /** The call that waits for the innermost handler is over. It says so in a microtask, and then the program's new call is made. */
   private dropCall(runner: Runner): void {
-    const { handling, said } = runner
     runner.moving = true
-    handling.pop()!.jumped()
-    if (said && handling.length <= said.handlers) runner.said = undefined
+    runner.handling.pop()!.jumped()
   }
   private rejected(runner: Runner, error: unknown): void {
     if (error !== JUMPED) return this.leave(runner, error)
@@ -680,8 +674,6 @@ export class LaneHost extends Host {
    * an `open` may only then come to its second half, and that waits too.
    */
   private serve(runner: Runner, served: Served, args: readonly (number | bigint)[]): void {
-    if (served.name === EXIT)
-      runner.said = { status: exited(Number(args[0])), handlers: runner.handling.length }
     this.kernel.soonest = Infinity
     const now = served.call(...args) as number
     const late = this.takeLate()
@@ -983,6 +975,11 @@ function endOf({ words }: Runner): number {
   const signal = words[L.Args]!
   if (signal === 0) return exited(words[L.Args + WORDS_PER_ARGUMENT]!)
   return signal === (Signal.SEGV as number) ? signaled(signal) : exited(FAULT)
+}
+/** Whether a call of `signal` ends its program whatever that has set. `abort` raises the signal before, and that can return. */
+function isAbort({ words }: Runner): boolean {
+  const mode = words[L.Args + WORDS_PER_ARGUMENT]! & SignalMode.MASK
+  return words[L.Args] === (Signal.ABRT as number) && mode === (SignalMode.ABORT as number)
 }
 /** The arguments of a call, copied out of the lane, which the program may go on writing. */
 const argumentsOf = (shape: Shape, words: Int32Array, wide: BigInt64Array): (number | bigint)[] =>
