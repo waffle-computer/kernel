@@ -83,7 +83,7 @@ function start(given: LaneStart): void {
   const { memory, at, core, module, bell, image, adapters, spins, isStuck, hold } = given
   const { coreOf } = ownCore(isStuck ? stuck : (Usual) => Usual)
   const binding = fixtureBinding({ memory, at, number: LANES, bell, birth: BIRTH }, core, coreOf)
-  host = new LaneHost(binding, new SystemImage(image), {
+  host = new (holdsWakes(hold))(binding, new SystemImage(image), {
     spare: 1,
     awaitsFirst: adapters.length === 0,
     spins,

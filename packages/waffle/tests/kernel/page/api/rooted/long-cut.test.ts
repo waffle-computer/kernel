@@ -46,32 +46,29 @@ const cases = Object.entries(WAYS).flatMap(([what, [size, cut]]) =>
   Array.from({ length: STEPS }, (_, busy) => ({ what, size, cut, busy })),
 )
 for (const { what, size, cut, busy } of cases)
-  test(
-    `${what} is whole though somebody has the lock at look ${busy + 1} on the clock`,
-    async () => {
-      const runtime = await start(ROOM)
-      const { filesystem, memory, at } = runtime
-      const root = await filesystem.root("/")
-      const bytes = new Uint8Array(LONG).fill(7)
-      await filesystem.writeFile("/log", bytes)
-      const reader = await root.open("log", { access: "read" })
-      const lock = new LockKeeper({ memory, at }, RIVAL)
-      const clock = clockOf(runtime)
-      let [looks, taken] = [0, 0]
-      clock.beforeTime = () => {
-        if (looks++ !== busy || holderOf({ memory, at }) !== 0) return
-        taken++
-        lock.take()
-        // When the step is over. The disk shares this thread and would sleep for the lock in its next turn.
-        queueMicrotask(() => lock.drop())
-      }
-      await cut(root)
-      clock.beforeTime = undefined
-      if (busy === 0) expect(taken).toBe(1)
-      expect((await reader.stat()).size).toBe(BigInt(size))
-      const left = (await filesystem.readFile("/log"))!
-      expect(Buffer.compare(left, bytes.subarray(0, size))).toBe(0)
-      await reader.close()
-      await root.close()
-    },
-  )
+  test(`${what} is whole though somebody has the lock at look ${busy + 1} on the clock`, async () => {
+    const runtime = await start(ROOM)
+    const { filesystem, memory, at } = runtime
+    const root = await filesystem.root("/")
+    const bytes = new Uint8Array(LONG).fill(7)
+    await filesystem.writeFile("/log", bytes)
+    const reader = await root.open("log", { access: "read" })
+    const lock = new LockKeeper({ memory, at }, RIVAL)
+    const clock = clockOf(runtime)
+    let [looks, taken] = [0, 0]
+    clock.beforeTime = () => {
+      if (looks++ !== busy || holderOf({ memory, at }) !== 0) return
+      taken++
+      lock.take()
+      // When the step is over. The disk shares this thread and would sleep for the lock in its next turn.
+      queueMicrotask(() => lock.drop())
+    }
+    await cut(root)
+    clock.beforeTime = undefined
+    if (busy === 0) expect(taken).toBe(1)
+    expect((await reader.stat()).size).toBe(BigInt(size))
+    const left = (await filesystem.readFile("/log"))!
+    expect(Buffer.compare(left, bytes.subarray(0, size))).toBe(0)
+    await reader.close()
+    await root.close()
+  })

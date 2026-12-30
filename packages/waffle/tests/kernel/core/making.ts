@@ -20,15 +20,13 @@ import { NearDisk } from "../late/near-disk.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { Device } from "../../../kernel/abi/file-calls.ts"
 import type { PageLoader } from "../../../store/disk/disk-loads.ts"
-import { HandleField, MAX_FILES, type RustCore } from "../core.ts"
+import { HandleField, MAX_FILES, type RustCore, SIZE_MOST } from "../core.ts"
 import {
-  DIRECT_PAGES,
   Head,
   InodeField,
   ModeFlag,
   MountField,
   PAGE,
-  PAGE_WORDS,
   STEP_PAGES,
 } from "../../../kernel/tables/store.ts"
 import { HOME, PAGE_OWNER, USER } from "../../../kernel/tables/layout.ts"
@@ -49,8 +47,6 @@ import { chooseCore } from "./version.ts"
 import { unmount } from "./volume-calls.ts"
 import { timesIn, treeOf, unlike } from "./whole-tree.ts"
 
-/** The largest file that the pages of numbers can lead to. */
-const SIZE_MOST = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
 const STEPS = 60
 const LATER = 1000
 /** So often a list with a mount is made again until it changes nothing. */

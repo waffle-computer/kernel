@@ -1,4 +1,6 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
+import { DIRECT_PAGES, PAGE, PAGE_WORDS } from "../../kernel/tables/store.ts"
+
 export { failForGood, loseDisk } from "../../store/disk/answers.ts"
 export * from "../../kernel/core.ts"
 export { RustCore } from "../../kernel/core/core.ts"
@@ -15,6 +17,8 @@ export {
   TERMINAL_BASE,
 } from "./core/row-layout.ts"
 
+/** The largest file that the pages of numbers can lead to. */
+export const SIZE_MOST = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
 /** What `flock` can ask for. */
 export enum Flock {
   SHARED = 1,

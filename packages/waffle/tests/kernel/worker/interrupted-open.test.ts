@@ -302,15 +302,13 @@ function openWhileBusy(busy: number) {
   return { world, long, page, count, open, handle, isRefused, steps: step }
 }
 
-test(
-  "the page finds the lock taken: its open cuts nothing, keeps nothing, and works later",
-  () => {
-    const { world, long, page, count, open, handle, isRefused } = openWhileBusy(1)
-    expect(isRefused).toBe(true)
-    expect([handle, openCount(world), opensOf(world)]).toEqual([undefined, count, 0])
-    expect(world.root.look(LOG)).toEqual(long)
-    expect(lastByte(world, long.size)).toBe(1)
-    expect(broken(world)).toEqual([])
+test("the page finds the lock taken: its open cuts nothing, keeps nothing, and works later", () => {
+  const { world, long, page, count, open, handle, isRefused } = openWhileBusy(1)
+  expect(isRefused).toBe(true)
+  expect([handle, openCount(world), opensOf(world)]).toEqual([undefined, count, 0])
+  expect(world.root.look(LOG)).toEqual(long)
+  expect(lastByte(world, long.size)).toBe(1)
+  expect(broken(world)).toEqual([])
 
   const later = open()
   expect(later).toBeGreaterThan(0)

@@ -180,30 +180,27 @@ test("a user writes the file between two steps: that stays, without a source", (
   expect(written).toEqual([0, 1])
 })
 
-test(
-  "somebody brings the bytes of the new version too early: it is whole nevertheless",
-  () => {
-    const contents = { bytes: image.programs[NEW]!, source: image.sourceOf(NEW) }
-    const answers: number[] = []
-    atEachStep(
-      ({ other, world, ino }) => {
-        const filling = { row: world.rowOf(TOOL), file: ino, program: NO_PROGRAM }
-        const rust = other.kernel.core
-        if (!(rust instanceof RustCore)) throw new Error("no core for the bytes")
-        let first = 0
-        do first = rust.bringStep(0, { ...filling, first }, contents)
-        while (first > 0)
-        answers.push(first)
-      },
-      (scene, at, steps) => {
-        // With all its bytes in the store it no longer needs a source.
-        const source = at >= steps ? NO_SOURCE : NEW
-        expect([at, seen(scene, TOOL)]).toEqual([at, { ...wholeOf(scene.ino, NEW), source }])
-        expect([at, answers.at(-1)]).toEqual([at, 0])
-      },
-    )
-  },
-)
+test("somebody brings the bytes of the new version too early: it is whole nevertheless", () => {
+  const contents = { bytes: image.programs[NEW]!, source: image.sourceOf(NEW) }
+  const answers: number[] = []
+  atEachStep(
+    ({ other, world, ino }) => {
+      const filling = { row: world.rowOf(TOOL), file: ino, program: NO_PROGRAM }
+      const rust = other.kernel.core
+      if (!(rust instanceof RustCore)) throw new Error("no core for the bytes")
+      let first = 0
+      do first = rust.bringStep(0, { ...filling, first }, contents)
+      while (first > 0)
+      answers.push(first)
+    },
+    (scene, at, steps) => {
+      // With all its bytes in the store it no longer needs a source.
+      const source = at >= steps ? NO_SOURCE : NEW
+      expect([at, seen(scene, TOOL)]).toEqual([at, { ...wholeOf(scene.ino, NEW), source }])
+      expect([at, answers.at(-1)]).toEqual([at, 0])
+    },
+  )
+})
 
 test("a rename before or after it: the moved file is one whole version", () => {
   atEachStep(
