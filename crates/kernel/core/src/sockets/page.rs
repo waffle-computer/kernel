@@ -3,12 +3,12 @@
 use super::connections::begin_listening;
 use super::datagrams::sender_of_first;
 use super::paths::bind_for;
-use super::{fail, wake_all, with_socket};
+use super::{connected, fail, with_socket};
 use crate::calls::begin;
 use crate::groups::processes;
 use crate::path::Who;
 use crate::pipes::is_broken;
-use abi::layout::{Errno, SocketState, SocketType, socket_facts};
+use abi::layout::{Errno, SocketType, socket_facts};
 use abi::{Answer, Numbered, Small};
 use ground::ids::SocketId;
 use ground::lock::Locked;
@@ -56,9 +56,7 @@ fn settle_for(me: Locked, own: &Socket, program: &Socket, errno: i32) {
         let error = Errno::from_number(errno).unwrap_or(Errno::ECONNABORTED);
         return fail(me, program, error);
     }
-    me.set(program.state(), SocketState::Connected);
-    me.set(program.marks(), program.marks().get().and(Marks::FRESH));
-    wake_all(me, program);
+    connected(me, program);
 }
 /// Makes a file with the name on the stage, in the directory that the page says beside the call, and gives the socket that name. The
 /// file belongs to this user, who must be allowed to make it. On the stage is its number then.

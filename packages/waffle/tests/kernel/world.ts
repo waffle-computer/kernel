@@ -1,4 +1,8 @@
 /** A small kernel without programs, on which the five calls can be tried. */
+import { expectProgramClosed, openedProgram } from "./program-files.ts"
+import { programsFor } from "../../kernel/worker/starting.ts"
+import { ProgramStarts } from "./program-start.ts"
+import { WorkerJobs } from "./worker-jobs.ts"
 import { endProcess, programTask, setProcessWord } from "./processes.ts"
 import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
@@ -16,7 +20,6 @@ import {
   Files,
   Kernel,
   Locks,
-  ProgramFiles,
   newMemory,
   fiveCalls,
   formatFiles,
@@ -41,7 +44,8 @@ import type { BellOf } from "../../kernel/tables/process.ts"
 import type { Lifecycle } from "../../kernel/worker/task/spawn.ts"
 import { Device, FileSystem, type FiveCalls } from "../../kernel/abi/file-calls.ts"
 import { P } from "../../kernel/tables/layout.ts"
-import type { Task } from "../../kernel/worker/task/task.ts"
+import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
+import { NO_THREAD, Unfinished } from "../../kernel/worker/task/unfinished.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
 import { Callers, Root, type Seen } from "./callers.ts"
@@ -116,6 +120,8 @@ export class World implements Parts {
   readonly store: Int32Array
   /** What any process does, by the name of the call. */
   readonly by = new Callers(this)
+  readonly jobs: WorkerJobs
+  readonly programs: ProgramStarts
   /** What root does, and what was there before a test begins. */
   readonly root = new Root(this)
   readonly maker: Maker
@@ -135,6 +141,8 @@ export class World implements Parts {
     this.guest = guest
     this.calls = calls
     this.kernel = kernel
+    this.jobs = new WorkerJobs(kernel)
+    this.programs = new ProgramStarts(kernel)
     this.files = files
     this.tasks = tasks
     this.five = five
@@ -336,10 +344,18 @@ export function newWorker(
   return newWorkerWith(own, memory, at, worker, tasks, step, lifecycle, bell)
 }
 /** The Worker is about to start the program at `path`, so it has that file open itself. */
-export function opensProgram({ files }: Pick<World, "files">, path: string): void {
+export function opensProgram({ kernel, files, calls }: World, path: string, task?: Task): void {
+  if (task) {
+    openedProgram(calls, programsFor(calls).open(task, path, new Unfinished(task.slot)))
+    return
+  }
+  if (kernel.core) {
+    openedProgram(calls, kernel.core.openProgram(NO_THREAD, path, new Unfinished(NO_THREAD)))
+    return
+  }
   files.actFor(0, 0)
   const handle = files.open(ROOT_INO, path, OpenFlag.PATH, 0)
-  if (handle < 0) throw new Error(`no program: ${handle}`)
+  if (!(handle > 0)) throw new Error(`no program: ${handle}`)
 }
 /**
  * The Worker is in the middle of a long write, for which it has taken so many pages. Those come first that the disk still waits for,
@@ -471,12 +487,19 @@ export function newTask({ kernel, by }: Pick<World, "kernel" | "by">, { uid, gid
 }
 
 /** The call of the thread `slot` keeps the file of a program, as a start does for another Worker. Answers 0, or why it can't. */
-export function keepProgram({ calls, files }: World, slot: number): number {
-  calls.actFor(slot)
-  const opened = files.open(ROOT_INO, "/bin/tool", OpenFlag.PATH, 0)
-  const errno = new ProgramFiles(calls).keep(slot, opened)
-  files.close(opened)
-  return errno
+export function keepProgram({ calls, kernel }: World, slot: number): number {
+  const programs = programsFor(calls)
+  const task = makeTask(slot, kernel.proc(slot, P.Pid), kernel.proc(slot, P.Home))
+  const by = new Unfinished(slot)
+  const opened = openedProgram(calls, programs.open(task, "/bin/tool", by))
+  try {
+    const answer = programs.keep(slot, opened.handle)
+    if (answer === 0 && kernel.proc(slot, P.Uses) === 0) throw new Error("program not kept")
+    return answer
+  } finally {
+    programs.close(slot, opened.handle, by)
+    expectProgramClosed(calls, opened.handle)
+  }
 }
 /** The program that `slot` runs is a file, which stays open for it. */
 export function runsFile(world: World, slot: number): void {

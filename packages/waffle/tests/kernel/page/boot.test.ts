@@ -1,4 +1,5 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
+import { WorkerJobs } from "../worker-jobs.ts"
 import { diskLost } from "../audit/handles.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { DISK_OWNER, HOME } from "../../../kernel/tables/layout.ts"
@@ -323,11 +324,12 @@ test("a Worker that can't be told what to do is ended, and its number is free ag
     throw noMemory
   })
   const asking = workerOf(system, HOME)
-  asking.needsSpare = true
-  asking.demandWorker()
+  const jobs = new WorkerJobs(asking)
+  jobs.setSpare(true)
+  jobs.demandWorker()
   await until(() => failures.length > 0)
   telling.mockRestore()
-  asking.needsSpare = false
+  jobs.setSpare(false)
   expect(failures).toEqual([noMemory])
   expect(workers.map(({ isEnded }) => isEnded)).toEqual([false, true])
   expect(Array.from(system.remotes.keys())).toEqual([HOME])

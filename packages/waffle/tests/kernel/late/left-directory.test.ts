@@ -38,9 +38,9 @@ const CALLS: Readonly<Record<string, (world: World, task: Task) => number>> = {
 /** A process with two threads whose page can bring names into `/open`. */
 function scene(isThreaded: boolean) {
   const world = makeWorld()
-  const { calls, files, kernel, seat } = world
+  const { calls, files, seat } = world
   const task = seat.proc
-  const other = isThreaded ? thread({ kernel, task } as Parameters<typeof thread>[0]) : NONE
+  const other = isThreaded ? thread({ world, task }) : NONE
   for (const path of [BEFORE, AFTER]) files.awaitNames(path)
   const asked: Question[] = []
   files.questions.tell = (question) => void asked.push(question)
