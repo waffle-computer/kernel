@@ -73,12 +73,7 @@ fn enter(locked: Locked, thread: &Process, memory: MemoryId) -> Result<u32, Refu
     Ok(now)
 }
 
-fn leave(
-    locked: Locked,
-    thread: &Process,
-    memory: MemoryId,
-    entered: u32,
-) -> Result<(), Refusal> {
+fn leave(locked: Locked, thread: &Process, memory: MemoryId, entered: u32) -> Result<(), Refusal> {
     let is_recent = memory.row().turn().load().wrapping_sub(entered) <= 1;
     if !is_recent || !thread.in_turn().is(side(entered)) {
         return Err(Errno::EINVAL.into());
@@ -284,7 +279,8 @@ pub extern "C" fn mapping_copy(caller: u32, after: u32) -> Answer {
 
 // Who can exchange a part
 
-pub(super) const FREE: i32 = 0;
+/// What `Busy` says while nobody has the part.
+pub(super) const UNHELD: i32 = 0;
 
 pub(super) fn known(part: MemoryObjectId, owner: Owner) -> &'static Word<u32> {
     let [low, high, other] = part.part().known();
@@ -303,7 +299,7 @@ pub(crate) fn holds(_: Quiet, owner: Owner, part: MemoryObjectId) -> bool {
 /// put back by an undo, even when the releasing Worker dies before returning.
 fn unlock(owner: Owner, part: MemoryObjectId) -> bool {
     let busy = part.part().busy();
-    if busy.load() != owner.word() || !busy.without_lock().replace(owner.word(), FREE) {
+    if busy.load() != owner.word() || !busy.without_lock().replace(owner.word(), UNHELD) {
         return false;
     }
     busy.notify(u32::MAX);
@@ -364,7 +360,7 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
     // wait the locked check must still precede the first access to its bytes.
     let took = action == Busy::Take
         && part.row().kind().load() == Some(MemoryObjectKind::Part)
-        && busy.without_lock().replace(FREE, me.worker.word());
+        && busy.without_lock().replace(UNHELD, me.worker.word());
     let answer: Result<_, Refusal> = lock::with(&mut outside, me.worker, |locked| {
         usable(locked.quiet(), me, part)?;
         let holder = busy.load();
@@ -376,7 +372,7 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
         if holder == me.worker.word() {
             return Err(Errno::EDEADLK.into());
         }
-        if holder == FREE {
+        if holder == UNHELD {
             return Err(Errno::EAGAIN.into());
         }
         Ok(holder)

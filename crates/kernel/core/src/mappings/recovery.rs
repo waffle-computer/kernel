@@ -95,7 +95,7 @@ pub(crate) fn recover(locked: Locked, gone: WorkerId) {
             continue;
         }
         // The Worker could have cleared Busy and died before notifying.
-        if !released && id.part().busy().load() == turns::FREE {
+        if !released && id.part().busy().load() == turns::UNHELD {
             id.part().busy().notify(u32::MAX);
         }
         locked.set(word, word.get() & !bit);
@@ -121,7 +121,7 @@ pub(crate) fn restore(locked: Locked, lender: &Process, memory: MemoryId) {
         return;
     }
     for id in Maps::all(memory) {
-        let bits = id.row().flags().load() & (flags::MAY_WRITE | flags::WRITE | flags::LAST);
+        let bits = id.row().flags().load() & (flags::MAY_WRITE | flags::WRITABLE | flags::LAST);
         change_flags(locked, id, bits);
     }
     turns::reset(locked, lender, memory);

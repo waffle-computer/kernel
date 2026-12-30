@@ -40,7 +40,7 @@ pub(crate) fn drop_map(locked: Locked, id: MemoryMapId) {
         remove(locked, memory.row().maps(), id, false);
     }
     remove(locked, part.maps(), id, true);
-    if row.flags().load() & (flags::WRITE | flags::MAY_WRITE) != 0 {
+    if row.flags().load() & (flags::WRITABLE | flags::MAY_WRITE) != 0 {
         let Some(file) = part.of_file().get() else {
             ground::trap()
         };

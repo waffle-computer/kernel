@@ -59,7 +59,10 @@ const _: MappingWait = mapping_wait;
 #[unsafe(no_mangle)]
 pub extern "C" fn mapping_wait(caller: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
-    lock::with(&mut outside, me.worker, |locked| look(locked.quiet(), me, Step(how))).into()
+    lock::with(&mut outside, me.worker, |locked| {
+        look(locked.quiet(), me, Step(how))
+    })
+    .into()
 }
 
 #[inline(always)]
