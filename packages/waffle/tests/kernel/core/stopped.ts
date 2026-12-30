@@ -314,6 +314,8 @@ interface Halves {
   give_pages_back(caller: number): number
   take_to_fill(caller: number, ...filling: Filling): number
   fill(caller: number, ...filling: Filling): number
+  written(caller: number, fd: number, how: number): bigint
+  leave_written(caller: number, opened: bigint, whole: number, end: number): number
 }
 /** A row and the number of its file, a program counted from 1, and a page of it. */
 type Filling = readonly [row: number, file: number, program: number, first: number]
