@@ -7,13 +7,20 @@ import { cleanEnvironment } from "./environment.ts"
 import { withStopSignal } from "./stop-signal.ts"
 import { RUST_NIGHTLY } from "./target.ts"
 
-const source = join(import.meta.dir, "getrandom")
-const patch = source + ".patch"
+const source = join(import.meta.dir, "ports")
+const lock = join(source, "Cargo.lock")
+const crates = ["filetime", "getrandom"]
+const patches = crates.map((name) => join(import.meta.dir, name + ".patch"))
+const { package: packages } = Bun.TOML.parse(await readFile(lock, "utf8")) as {
+  package: { name: string; version: string }[]
+}
+const ports = packages.filter((pkg) => crates.includes(pkg.name))
 const config = ".cargo/config.toml"
-const versions = ["0.2.17", "0.3.4", "0.4.3"]
 
 function contents(directory: string) {
-  const files = versions.flatMap((version) => inventory(join(directory, `getrandom-${version}`)))
+  const files = ports.flatMap(({ name, version }) =>
+    inventory(join(directory, `${name}-${version}`)),
+  )
   files.push(join(directory, config))
   return fingerprint(
     files.map((path) => relative(directory, path)),
@@ -43,8 +50,8 @@ async function populate(
   await runOwned(args, { cwd: source, env: cleanEnvironment(), signal })
 
   const lines = ["[patch.crates-io]"]
-  for (const version of versions) {
-    const name = `getrandom-${version}`
+  for (const { name: pkg, version } of ports) {
+    const name = `${pkg}-${version}`
     const crate = join(directory, name)
     await rename(join(inputs, name), crate)
     await rm(join(crate, ".cargo-checksum.json"))
@@ -58,20 +65,20 @@ async function populate(
     )
     assert.notEqual(pinned, original)
     await writeFile(manifest, pinned)
-    lines.push(`"${name}" = { package = "getrandom", path = "${name}" }`)
+    lines.push(`"${name}" = { package = "${pkg}", path = "${name}" }`)
   }
   await rm(inputs, { recursive: true })
   const env = { PATH: process.env.PATH, GIT_CEILING_DIRECTORIES: directory }
-  await runOwned(["git", "apply", patch], { cwd: directory, env, signal })
+  await runOwned(["git", "apply"].concat(patches), { cwd: directory, env, signal })
   await mkdir(join(directory, ".cargo"))
   await writeFile(join(directory, config), lines.join("\n") + "\n")
   await writeFile(join(directory, "sources.sha256"), contents(directory))
 }
 
 async function stage(offline: boolean, signal: AbortSignal) {
-  const revision = fingerprint(versions, [join(source, "Cargo.lock"), patch])
+  const revision = fingerprint(ports, [lock].concat(patches))
   const key = fingerprint(revision, [import.meta.path, join(source, "Cargo.toml")])
-  const destination = join(cache, "getrandom", key)
+  const destination = join(cache, "ports", key)
   await publish({
     destination,
     signal,
@@ -84,5 +91,5 @@ async function stage(offline: boolean, signal: AbortSignal) {
 
 const args = process.argv.slice(2)
 if (args.length && (args.length !== 1 || args[0] !== "--offline"))
-  throw new Error("Usage: bun tools/rust-sdk/getrandom.ts [--offline]")
+  throw new Error("Usage: bun tools/rust-sdk/ports.ts [--offline]")
 console.log(await withStopSignal((signal) => stage(args.length > 0, signal)))

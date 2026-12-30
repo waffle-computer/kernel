@@ -1,5 +1,5 @@
---- a/src/lib.rs
-+++ b/src/lib.rs
+--- a/filetime-0.2.29/src/lib.rs
++++ b/filetime-0.2.29/src/lib.rs
 @@ -48,5 +48,5 @@
          #[path = "windows.rs"]
          mod imp;
@@ -7,8 +7,8 @@
 +    } else if #[cfg(all(target_family = "wasm", not(unix)))] {
          #[path = "wasm.rs"]
          mod imp;
---- a/src/unix/mod.rs
-+++ b/src/unix/mod.rs
+--- a/filetime-0.2.29/src/unix/mod.rs
++++ b/filetime-0.2.29/src/unix/mod.rs
 @@ -22,5 +22,5 @@
                          target_os = "solaris",
                          target_os = "illumos",

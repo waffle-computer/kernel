@@ -1,6 +1,5 @@
 use filetime::FileTime;
-use memmap2::{MmapMut, MmapOptions};
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::os::unix::fs::symlink;
 
@@ -21,7 +20,11 @@ fn timestamps() -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(target_family = "wasm")]
 fn mappings() -> io::Result<()> {
+    use memmap2::{MmapMut, MmapOptions};
+    use std::fs::File;
+
     const PAGE: usize = 65536;
     let mut bytes = MmapMut::map_anon(PAGE)?;
     assert!(bytes.iter().all(|&b| b == 0));
@@ -81,7 +84,11 @@ fn compress() {
 
 fn main() -> io::Result<()> {
     timestamps()?;
-    mappings()?;
+    #[cfg(target_family = "wasm")]
+    {
+        mappings()?;
+        println!("mappings ok");
+    }
     compress();
     sqlite::rollback();
     println!("unix dependencies ok");
