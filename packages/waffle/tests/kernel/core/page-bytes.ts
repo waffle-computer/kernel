@@ -2,13 +2,14 @@
  * Files whose contents are elsewhere: a program of the system image, or what the page brings when somebody wants it. The test is the
  * page and has the image. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/page-bytes.ts [CASE...]`.
  */
+import { openedProgram } from "../program-files.ts"
+import { programsFor } from "../../../kernel/worker/starting.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
-import { ProgramFiles } from "../../../kernel/core-ts/combined/program-files.ts"
 import { Unfinished, NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { Disposition } from "../../../kernel/tables/process.ts"
 import { Errno, Signal } from "../../../kernel/tables/layout.ts"
@@ -547,9 +548,9 @@ const cases: Record<string, Case> = {
     const page = new System()
     page.promise()
     const { task, world } = page.h
-    const files = new ProgramFiles(world.calls)
-    const tool = files.open(task, TOOL, new Unfinished(task.slot))
-    if (typeof tool === "number") throw new Error(`open: ${tool}`)
+    const files = programsFor(world.calls)
+    const first = new Unfinished(task.slot)
+    const tool = openedProgram(world.calls, files.open(task, TOOL, first))
     f.equal("what stands for it", tool.source!.join(), standsFor(0).join())
     const part = new Uint8Array(100)
     f.equal("read", files.read(task.slot, tool.handle, part, 5, new Unfinished(task.slot)), 100)
@@ -559,15 +560,14 @@ const cases: Record<string, Case> = {
       files.read(task.slot, tool.handle, part, LONG, new Unfinished(task.slot)),
       0,
     )
-    files.close(task.slot, tool.handle)
+    files.close(task.slot, tool.handle, first)
 
     const own = files.open(task, PATH, new Unfinished(task.slot))
     // Nobody may execute what the page has promised here.
     f.equal("open of a file without the right", own, -Errno.ACCES)
-    page.own.root.chmod(PATH, 0o777)
-    const late = files.open(task, PATH, new Unfinished(task.slot))
-    if (typeof late === "number") throw new Error(`open: ${late}`)
+    f.equal("make executable", page.own.root.chmod(PATH, 0o777), 0)
     const by = new Unfinished(task.slot)
+    const late = openedProgram(world.calls, files.open(task, PATH, by))
     f.equal("bring", files.bring(late.handle, by), BLOCK)
     f.equal("bring without an answer", files.bring(late.handle, by), BLOCK)
     const [question] = page.questions
@@ -581,7 +581,7 @@ const cases: Record<string, Case> = {
       part.slice(0, CONTENTS.length),
       new Uint8Array(CONTENTS.length).fill(OF_PAGE),
     )
-    files.close(task.slot, late.handle)
+    files.close(task.slot, late.handle, by)
     page.state = 0
     page.hasAsked(f, "")
   },

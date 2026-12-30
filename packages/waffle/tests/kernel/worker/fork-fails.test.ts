@@ -1,4 +1,5 @@
 /** A fork that fails halfway ends only the program that asked for it: the others in its Worker go on, and so does the Worker. */
+import { WorkerJobs } from "../worker-jobs.ts"
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { ContinuationAbi } from "../../../interrupt/continuation-abi.ts"
 import { EIO, ENOMEM } from "../../../kernel/abi/wire.ts"
@@ -55,7 +56,7 @@ async function bootOne(
 ) {
   const host = await bootReleased({ diagnostic: () => {}, ...options })
   // Without it nobody waits in the queue.
-  if (options.spread === Spread.CROWDED) host.kernel.room = 1
+  if (options.spread === Spread.CROWDED) new WorkerJobs(host.kernel).setRoom(1)
   return host
 }
 /** Even a shell that reports the right child status must finish its own work. */
@@ -159,9 +160,9 @@ async function exhausted(host: SuspendHost, worker: number): Promise<void> {
 /** The first Worker has nothing to do, and can go on with a saved shell. */
 async function homeIsIdle(host: SuspendHost): Promise<void> {
   const { id } = await host.programFor("dash")
-  const home = (await besideHost(host, 0)).kernel
-  for (const kind of [Job.Resume, Job.ResumeWhole]) home.addModule(id, kind)
-  home.begin()
+  const { jobs } = await besideHost(host, 0)
+  for (const kind of [Job.Resume, Job.ResumeWhole]) jobs.addModule(id, kind)
+  jobs.begin()
 }
 /** It computes for more than one slice. */
 const COMPUTES = "(i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done); echo parent"

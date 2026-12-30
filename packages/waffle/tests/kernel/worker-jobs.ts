@@ -12,10 +12,7 @@ import {
 } from "../../kernel/tables/layout.ts"
 import type { JobRequest } from "../../kernel/tables/process.ts"
 import type { Kernel } from "./core.ts"
-
-function completed(reply: boolean | void, what: string): void {
-  if (reply !== true) throw new Error(`the host did not ${what}`)
-}
+import { completed } from "./host-reply.ts"
 
 function workerWord(kernel: Kernel, word: W, worker = kernel.worker): number {
   return Atomics.load(kernel.words, WORKER_BASE + worker * W.WORDS + word)

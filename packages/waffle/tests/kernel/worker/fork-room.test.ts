@@ -2,6 +2,8 @@
  * What a program with threads hears when it forks. Its child has its memory, and as soon as that waits the parent needs another one.
  * It can hear that there is none only before, so what it needs is kept until then.
  */
+import { ProgramStarts } from "../program-start.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { afterAll, expect, test } from "bun:test"
 import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
@@ -113,13 +115,14 @@ test("the competing Worker takes the last shared page and the remaining ordinary
 
 test("a thread that exits leaves the memory kept for another thread's fork", () => {
   const { kernel, room, parent, image, child, greedy } = begin({ rows: 1 })
-  kernel.begin()
+  const jobs = new WorkerJobs(kernel)
+  jobs.begin()
   const program = 0
-  kernel.addModule(program, Job.Thread)
-  const id = kernel.spawnThread(parent.slot, program, 0)
+  jobs.addModule(program, Job.Thread)
+  const id = new ProgramStarts(kernel).spawnThread(parent.slot, program, 0)
   expect(id).toBeGreaterThan(0)
-  const thread = makeTask(kernel.nextJob(), parent.pid, parent.home, id)
-  kernel.finishJob(thread.slot)
+  const thread = makeTask(jobs.nextJob(), parent.pid, parent.home, id)
+  jobs.finishJob(thread.slot)
   expect(room.toFork(parent, image, true)).toBe(FORKED)
   thread.over = THREAD_OVER
   room.drop(thread)

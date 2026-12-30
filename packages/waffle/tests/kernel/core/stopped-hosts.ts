@@ -1,4 +1,6 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
+import { closePreparedProgram, openedProgram } from "../program-files.ts"
+import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { endApp } from "../apps/trees.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
@@ -10,7 +12,7 @@ import { App, APP_BASE } from "../../../kernel/tables/rows.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { hasBegun, ProgramFiles, ringAlarm, setAlarm } from "../core.ts"
+import { hasBegun, ringAlarm, setAlarm } from "../core.ts"
 import {
   NONE,
   P,
@@ -84,11 +86,13 @@ const OPENS: Readonly<Record<string, Stop>> = {
   },
 }
 const PROGRAM = "/open/program"
-const programFiles = (h: Hand): ProgramFiles => new ProgramFiles(h.world.calls)
+const programFiles = (h: Hand) => programsFor(h.world.calls)
 /** Somebody has had it open before. So the handle that the call takes and gives back is on the list of free ones already. */
 function putProgram(h: Hand): void {
   h.world.root.put(PROGRAM, new Uint8Array(100), 0o755)
-  h.world.by.close(h.task, h.open(PROGRAM))
+  const fd = h.open(PROGRAM)
+  if (fd < 0 || h.world.by.close(h.task, fd) !== 0)
+    throw new Error("cannot prepare a closed handle")
 }
 const openProgram = (h: Hand): ProgramFacts | number =>
   programFiles(h).open(h.task, PROGRAM, new Unfinished(h.task.slot))
@@ -98,9 +102,8 @@ function hasOpen(h: Hand, worker: number): void {
   putProgram(h)
   const { world } = h
   if (worker !== WORKER) h.with(newWorker(world.kernel.memory, world.at, worker, world.tasks))
-  const facts = openProgram(h)
+  const facts = openedProgram(h.world.calls, openProgram(h))
   h.with(world)
-  if (typeof facts === "number") throw new Error(`no program: ${facts}`)
   opened = facts.handle
 }
 /** What a start does with the file of its program. */
@@ -113,7 +116,7 @@ const SEARCHES: Readonly<Record<string, Stop>> = {
   },
   "close the open file of a program": {
     prepare: (h) => hasOpen(h, WORKER),
-    call: (h) => programFiles(h).close(h.task.slot, opened),
+    call: (h) => closePreparedProgram(h.world.calls, h.task.slot, opened),
   },
 }
 const MASKS: Readonly<Record<string, Stop>> = {
@@ -161,9 +164,9 @@ const MASKS: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       const { kernel } = h.world
       const { slot, pid } = childOf(h, h.task, OTHER)
-      kernel.setRunning(slot, true)
+      h.world.programs.setRunning(slot, true)
       kernel.kill(pid, Signal.STOP)
-      kernel.setRunning(slot, false)
+      h.world.programs.setRunning(slot, false)
     },
     call: (h) => h.world.kernel.stoodStill(theChild(h)),
     wakes: true,
@@ -190,7 +193,7 @@ const TOOL: StartRequest = {
 const REQUEST = packStart(TOOL)
 const WITH_TERMINAL = packStart({ ...TOOL, terminal: 0 })
 const system = (h: Hand): void => {
-  h.world.kernel.beFirst(h.task.slot)
+  h.world.programs.beFirst(h.task.slot)
   childOf(h, h.task, OTHER)
 }
 /** An app of the caller and of one that lives in another Worker. */
@@ -290,7 +293,7 @@ const PAGES: Readonly<Record<string, Stop>> = {
     prepare: app,
     call: (h) => hasBegun(h.world.kernel, h.task.slot),
   },
-  "be the first process": { call: (h) => h.world.kernel.beFirst(h.task.slot) },
+  "be the first process": { call: (h) => h.world.programs.beFirst(h.task.slot) },
   "turn a system off": {
     prepare: system,
     call: (h) => h.world.kernel.reboot(RebootCommand.POWER_OFF),

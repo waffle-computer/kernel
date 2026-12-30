@@ -1215,7 +1215,7 @@ const cases: Readonly<Record<string, Case>> = {
     kernel.changeMask(task.slot, MaskChange.Block, 1 << Signal.INT)
     kill(h, task.pid, Signal.INT)
     const second = thread(h, task, true)
-    kernel.replace(second, START, NEXT)
+    h.world.programs.replace(second, START, NEXT)
     // As in the page while it has the lock.
     kernel.pageCore = { ready: undefined }
     kernel.core = undefined
@@ -1541,7 +1541,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a program that was told to end doesn't hear that it can't start a thread"(f) {
     const h = new Hand(false)
     const { kernel, calls } = h.world
-    calls.spawnThread = (p, argument) => kernel.spawnThread(p.slot, 0, argument)
+    calls.spawnThread = (p, argument) => h.world.programs.spawnThread(p.slot, 0, argument)
     const program = new Program(h, 1, threadsMemory())
     f.isTrue("a thread starts", (program.startThread(1) ?? 0) > 0)
     kernel.kill(h.task.pid, Signal.TERM)
@@ -2253,7 +2253,9 @@ const cases: Readonly<Record<string, Case>> = {
     const [second, other] = [new Program(h), new Program(h)]
     other.by = childOf(h, h.task, WORKER)
     second.by = secondThread(h)
-    onFirstWait(second, () => kernel.replace(h.task.slot, NEXT_PROGRAM, NEXT_RUNS, WORKER))
+    onFirstWait(second, () =>
+      h.world.programs.replace(h.task.slot, NEXT_PROGRAM, NEXT_RUNS, WORKER),
+    )
     let left: unknown
     try {
       second.open(FIFO, Rights.READ)
