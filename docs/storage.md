@@ -470,6 +470,12 @@ If a truncate or another allocation's rollback removes pages during the call, Wa
 the whole range again. A successful call can therefore grow the file after a truncate. Repeated
 truncates can keep the call from finishing. Ordinary writes let it continue.
 
+Near capacity, `posix_fallocate` can return `ENOSPC` even when the range fits. This can happen
+if another writer fills holes while the disk Worker saves changes, both during the first count
+and during a recount. Waffle recounts only once so ordinary writes cannot keep it counting
+forever. The refusal leaves the file's size and data as other writers left them. Retrying after
+the writes and saves finish can succeed.
+
 Unlike Linux tmpfs, Waffle can keep some pages charged after a failed call. If another file takes
 the remaining space between batches, Waffle returns the pages it can still identify as untouched
 additions from the last batch. Earlier batches can stay charged. A write to the same file or a
