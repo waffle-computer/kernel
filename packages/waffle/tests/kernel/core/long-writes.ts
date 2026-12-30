@@ -1240,6 +1240,8 @@ function loseAt(
     const what = `${write.way}, stopped at step ${last} of ${steps}`
     f.equal(`${what}: it is lost`, run(last), -1)
     if (judge.files.lock.holder === WORKER + 1) repair.with(judge, WORKER)
+    // Whoever calls next would wait for ever.
+    if (judge.files.lock.holder !== 0) throw new Error(`${what}: the lock did not come back`)
     if (heldBy(h, WORKER) !== 0) count.held++
     bury(judge, WORKER)
     f.equal(`${what}: pages that it still has`, heldBy(h, WORKER), 0)
