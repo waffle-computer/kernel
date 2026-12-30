@@ -132,7 +132,18 @@ export enum Socket {
   Accessed = Mode + 1,
   Modified = Accessed + 2,
   Changed = Modified + 2,
-  WORDS = Changed + 2,
+  /** Open files that came with bytes in its `In` pipe: the first and the last, each a row of `PassedFile` plus one. */
+  FirstPassed = Changed + 2,
+  LastPassed = FirstPassed + 1,
+  /** In how many of those rows it is itself. */
+  InFlight = LastPassed + 1,
+  /** How many sockets have it as their `Peer`. A closed one keeps its row and its name until the last of them lets go. */
+  Peers = InFlight + 1,
+  /** The user and the group beside `PeerPid`. A listener has its own in all three, for those that connect. */
+  PeerUser = Peers + 1,
+  PeerGroup = PeerUser + 1,
+  /** An even number, for the times. */
+  WORDS = PeerGroup + 1,
 }
 export const MAX_SOCKETS = 1024
 /** What all sockets share. */
@@ -143,7 +154,26 @@ export enum Network {
   Listeners = 1,
   /** Where the next search for a free port begins, or 0 before the first. */
   NextPort = 2,
-  WORDS = 3,
+  /** Files of messages that nobody can take any more. Whoever has the lock closes them before it gives the lock back. */
+  FirstDropped = 3,
+  LastDropped = 4,
+  /** How many files are on their way, and how many of those are Unix sockets. */
+  Passed = 5,
+  SocketsPassed = 6,
+  /** 1 when there may be a socket that only messages have, so somebody has to search for those. */
+  SearchDue = 7,
+  WORDS = 8,
+}
+/** An open file in a message over a Unix socket. It counts as one in `F.Refs`. The rows are at `PASSED_FILE_BASE`. */
+export enum PassedFile {
+  /** The open file plus one, or 0 when the row is free. */
+  File = 0,
+  /** The next one in the queue, a row plus one. */
+  Next = 1,
+  /** The first byte of its message in the pipe, and the one behind the last, as the pipe counts them. */
+  From = 2,
+  Until = 3,
+  WORDS = 4,
 }
 /** The ports that a socket gets when it asks for none. */
 export const FIRST_FREE_PORT = 32768

@@ -38,6 +38,7 @@ import {
   Caller,
   Claimed,
   DiskList,
+  END_MESSAGE,
   FolderFile,
   GoesOn,
   InputDemand,
@@ -388,6 +389,7 @@ const features: readonly Numbers[] = [
   states("EpollControl", Ctl),
   fields("socket", rows.Socket),
   fields("network", rows.Network),
+  fields("passed_file", rows.PassedFile),
   fields("datagram", rows.Datagram),
   fields("lock", rows.Lock),
   fields("lock_wait", rows.LockWait),
@@ -468,7 +470,12 @@ const program: readonly Numbers[] = [
   }),
 ]
 /** Where the core can find the tables broken. The page says these names, see `placeNames`, so the module has no text. */
-export const PLACES = { EntryWithoutChild: 1, DirtyEntryWithoutParent: 2 } as const
+export const PLACES = {
+  EntryWithoutChild: 1,
+  DirtyEntryWithoutParent: 2,
+  QueuedRowWithoutFile: 3,
+  DroppedRowWithoutFile: 4,
+} as const
 
 const core: readonly Numbers[] = [
   states("Place", PLACES),
@@ -476,7 +483,7 @@ const core: readonly Numbers[] = [
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
-  unsigned("moved", { NEEDS_MORE }),
+  unsigned("moved", { END_MESSAGE, NEEDS_MORE }),
   values("open_how", OpenHow),
   unsigned("open_has", OpenHas),
   unsigned("spawn_how", SpawnHow),

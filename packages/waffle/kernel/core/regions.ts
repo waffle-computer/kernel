@@ -2,7 +2,7 @@
  * The tables of features that are still to come. Each has its room here, so that a feature adds only what its rows hold. The
  * first word of a row is 0 when the row is free, and each row or pair of rows has a cache line of its own.
  */
-import { PROCESS_FILES_OPEN } from "../tables/rows.ts"
+import { PassedFile, PROCESS_FILES_OPEN } from "../tables/rows.ts"
 import { MODULE_BASE, MODULE_WORDS } from "../tables/layout.ts"
 
 /** Named semaphores. A list of who waits takes 33 of the words. */
@@ -23,6 +23,8 @@ export const PROCESS_TIMER_WORDS = 16
 /** Which process listens at a port that the page can show. */
 export const MAX_PORTS = 256
 export const PORT_WORDS = 8
+/** Open files in messages. When 1024 are on their way, one more message may still bring as many as one has. */
+export const MAX_PASSED_FILES = 1280
 
 export const SEMAPHORE_BASE = (PROCESS_FILES_OPEN + 16) & ~15
 export const MEMORY_OBJECT_BASE = SEMAPHORE_BASE + MAX_SEMAPHORES * SEMAPHORE_WORDS
@@ -30,8 +32,9 @@ export const MEMORY_MAP_BASE = MEMORY_OBJECT_BASE + MAX_MEMORY_OBJECTS * MEMORY_
 export const QUEUED_SIGNAL_BASE = MEMORY_MAP_BASE + MAX_MEMORY_MAPS * MEMORY_MAP_WORDS
 export const PROCESS_TIMER_BASE = QUEUED_SIGNAL_BASE + MAX_QUEUED_SIGNALS * QUEUED_SIGNAL_WORDS
 export const PORT_BASE = PROCESS_TIMER_BASE + MAX_PROCESS_TIMERS * PROCESS_TIMER_WORDS
+export const PASSED_FILE_BASE = PORT_BASE + MAX_PORTS * PORT_WORDS
 /** From here on nothing is given out. */
-export const UNUSED_BASE = PORT_BASE + MAX_PORTS * PORT_WORDS
+export const UNUSED_BASE = PASSED_FILE_BASE + MAX_PASSED_FILES * PassedFile.WORDS
 if (UNUSED_BASE > MODULE_BASE + MODULE_WORDS)
   throw new RangeError("the tables of features are too small")
 

@@ -64,6 +64,15 @@ export const Step = {
   IN_PLACE: 512,
   /** This call asked the disk for pages and will consume the reply in the thread's load row. */
   DISK: 1024,
+  /**
+   * Only for sockets, and only beside a single step: the module beside a program has bits of its own from here on, see `Tries`. The files
+   * that come with the bytes close with `exec`.
+   */
+  CLOEXEC: 2048,
+  /** As above. Whoever reads knows `END_MESSAGE`. */
+  REPORT_FILES: 4096,
+  /** As above. From this bit on it says how many files the step sends, or has room for. */
+  FILES_SHIFT: 16,
 } as const
 
 /** The lists of the disk Worker on which a row belongs once its file is saved, see `NameCache`. A bit each. */
@@ -98,6 +107,8 @@ export const Shown = {
 } as const
 /** A bit beside the count of a step that has read some bytes, when the call still waits for more of them. */
 export const NEEDS_MORE = 1 << 30
+/** Another one, when files came with these bytes. The read ends here, also one that waits for more. */
+export const END_MESSAGE = 1 << 29
 
 /** What a call needs that only the page or the system image has. */
 export const Wants = {

@@ -10,6 +10,7 @@ pub mod memory_groups;
 pub mod memory_objects;
 pub mod mounts;
 pub mod notices;
+pub mod passing;
 pub mod processes;
 pub mod sockets;
 pub mod store;
