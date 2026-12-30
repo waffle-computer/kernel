@@ -34,6 +34,7 @@ import { Outside } from "../../../kernel/sockets/outside.ts"
 import { PAGE_DATAGRAM_BYTES, type Server } from "../../../kernel/sockets/tables.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { workerOn } from "../page/beside.ts"
+import { Sockets } from "../page/sockets.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
 import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
@@ -329,18 +330,41 @@ test("a gateway whose name server could not be loaded fails, and the next one lo
   await outside.stop()
 })
 
-test("a name server that finds its port taken gives its sockets back, and the next gateway has it", async () => {
-  const { page, core } = newPage(at)
-  const way = { resolve: () => Promise.reject(new Error("nobody asks")) }
-  // No program gets this port, so somebody else has a name server of its own.
-  const other = await Outside.start(page, { core })
-  await other.gateway(way)
-  const outside = await Outside.start(page, { core })
-  await expect(outside.gateway(way)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
-  await other.stop()
-  expect(await outside.gateway(way)).toBeGreaterThan(0)
-  await outside.stop()
-})
+const namesOnly = { resolve: () => Promise.reject(new Error("nobody asks")) }
+async function anotherServer(kernel: PageOwner, core?: PageInRust): Promise<() => Promise<void>> {
+  const other = await Outside.start(kernel, { core })
+  await other.gateway(namesOnly)
+  return () => other.stop()
+}
+/** No program gets the port of a name server, so only these can have it. Each answers how it gives the port back. */
+const HOLDERS = {
+  "another name server of the page": ({ page, core }: ReturnType<typeof newPage>) =>
+    anotherServer(page, core),
+  "a process in a Worker": async ({ page }: ReturnType<typeof newPage>) => {
+    const one = workerOn(page.memory, at, 0, [])
+    if (!one.kernel.core) return anotherServer(comparisonKernel(one.kernel))
+    // Rust has a name server only in the page, but this process may have the port too.
+    const slot = createHost(one.kernel)
+    const sockets = new Sockets(one, makeTask(slot, page.proc(slot, P.Pid)))
+    // Only for connections, so the name server has its socket for datagrams by the time that it fails.
+    const fd = sockets.open(Domain.INET4, SocketType.STREAM)
+    expect(sockets.bind(fd, here(DNS_PORT))).toBe(0)
+    return async () => endProcess(one.kernel, slot, 0)
+  },
+}
+test.each(Object.entries(HOLDERS))(
+  "a name server whose port %s has gives its sockets back, and the next gateway has it",
+  async (_, holds) => {
+    const tables = newPage(at)
+    const { page, core } = tables
+    const letGo = await holds(tables)
+    const outside = await Outside.start(page, { core })
+    await expect(outside.gateway(namesOnly)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
+    await letGo()
+    expect(await outside.gateway(namesOnly)).toBeGreaterThan(0)
+    await outside.stop()
+  },
+)
 
 /** A server of the page, and how a program connects to it. */
 async function serving() {
