@@ -6,7 +6,6 @@
 //! because every program waits for it.
 //!
 //! No program can make these calls. See `kernel/core/facts.ts` for where all of it is.
-use crate::attributes::node_behind;
 use crate::calls::{Behind, Caller, begin, can_be_path};
 use crate::names::is_within;
 use crate::path::{Who, charge_links, count_links_anew, lay_out_link, size_of_link};
@@ -52,7 +51,7 @@ fn at_path(quiet: Quiet, caller: u32, bytes: u32, wants: u32) -> Packed<Result<(
     let area = me.area();
     area.facts().have().put(0);
     count_links_anew(area);
-    let told = look(area, bytes).and_then(|end| {
+    let told = look(quiet, area, bytes).and_then(|end| {
         tell_name(area, end);
         let owner = end.owner(area.asked().at(0));
         tell(
@@ -75,18 +74,18 @@ fn at_path(quiet: Quiet, caller: u32, bytes: u32, wants: u32) -> Packed<Result<(
     Packed::new(told)
 }
 #[inline(always)]
-fn look(area: &'static Area, bytes: u32) -> Result<End, Refusal> {
+fn look(quiet: Quiet, area: &'static Area, bytes: u32) -> Result<End, Refusal> {
     if bytes > 0 {
         can_be_path(bytes)?;
     }
-    Path::seen(area, area.asked().at(0), bytes)
+    Path::seen(quiet, area, area.asked().at(0), bytes)
 }
 #[inline(never)]
 fn behind(quiet: Quiet, caller: u32, fd: i32, wants: u32) -> Packed<Result<(), Refusal>> {
     let me = Caller::of(caller);
     let facts = me.area().facts();
     facts.have().put(0);
-    let told = opened(me, fd).and_then(|node| {
+    let told = opened(quiet, me, fd).and_then(|node| {
         facts.name_bytes().put(0);
         facts.kept_by().put(0);
         let Node::Stored(inode) = node else {
@@ -97,13 +96,13 @@ fn behind(quiet: Quiet, caller: u32, fd: i32, wants: u32) -> Packed<Result<(), R
     Packed::new(told)
 }
 #[inline(always)]
-fn opened(me: Caller, fd: i32) -> Result<Node, Refusal> {
+fn opened(quiet: Quiet, me: Caller, fd: i32) -> Result<Node, Refusal> {
     let file = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
     // Everything else has no row that could be told of.
-    let Behind::Store = Behind::of(file.kind().get()) else {
+    let Behind::Store = Behind::of(Some(file.open_kind(quiet))) else {
         return Err(Errno::EXDEV.into());
     };
-    node_behind(file)
+    Ok(file.open_handle(quiet).open_node(quiet))
 }
 /// What is in `/proc` has no row either, but it has a path.
 #[inline(always)]
@@ -204,18 +203,18 @@ fn tell(
 /// Whether this directory is the top of a mounted volume, or has one below it. By the rows and not by the paths: that is one moment, and
 /// a path can be too long to be said.
 #[inline(never)]
-fn has_volumes(_: Quiet, directory: InodeId) -> bool {
+fn has_volumes(quiet: Quiet, directory: InodeId) -> bool {
     VolumeId::used()
         .filter(|volume| volume.row().state().is(MountState::Mounted))
         .filter_map(|volume| volume.row().root().get())
-        .any(|root| is_within(root, directory))
+        .any(|root| is_within(quiet, root, directory))
 }
 #[inline(always)]
 fn tell_file(area: &Area, inode: InodeId) -> Result<(), Refusal> {
     let (row, facts) = (inode.row(), area.facts());
     // Nobody changes it now, so it can always be read.
     if !read_row(area, facts.found(), inode, row.seq().get()) {
-        return Err(Refusal::NotHere);
+        ground::broken(ground::Place::UnreadableInode, inode.number());
     }
     if let Some(name) = TerminalName::at(row) {
         if !name.is_there() {

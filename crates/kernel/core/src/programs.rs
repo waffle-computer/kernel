@@ -212,7 +212,7 @@ pub extern "C" fn forget_program(caller: u32, handle: i32) -> Answer {
             return Err(Refusal::from(Errno::EBADF));
         }
         let (handle, _) = opened(handle)?;
-        release_handle(locked, Some(handle));
+        release_handle(locked, handle);
         Ok(())
     })
     .into()
