@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { DiskHold, FileState, Head } from "../../../kernel/tables/store.ts"
-import { failForGood } from "../../../kernel/core.ts"
+import { failForGood } from "../../../store/disk/answers.ts"
 import { isInDoubt } from "../../../kernel/tables/disk.ts"
 import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { DiskNews } from "../../../kernel/tabs/news.ts"
