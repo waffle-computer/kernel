@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { BRIDGE_SECTION } from "../kernel/abi/module-shape.ts"
 import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
@@ -83,10 +84,31 @@ test.each(["bun", "node"])(
     const suffix = host === "node" ? "/dist/testing/filesystem.js" : "/testing/filesystem.ts"
     const script = `
       import assert from "node:assert/strict"
-      import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem"
+      import files from "node:fs/promises"
+      const read = files.readFile
+      const loaded = []
+      files.readFile = (url, ...options) => {
+        if (url instanceof URL && url.pathname.endsWith(".wasm")) loaded.push(url.href)
+        return read(url, ...options)
+      }
+      const compile = WebAssembly.compile
+      const broken = new Error("could not compile")
+      let attempts = 0
+      let cores = 0
+      WebAssembly.compile = async bytes => {
+        if (++attempts === 1) throw broken
+        const module = await compile(bytes)
+        if (WebAssembly.Module.customSections(module, "${BRIDGE_SECTION}").length) cores++
+        return module
+      }
+      const { createTestFilesystem } = await import("@waffle-os/runtime/testing/filesystem")
+      assert.deepEqual(loaded, [])
+      assert.equal(attempts, 0)
+      await assert.rejects(createTestFilesystem(), error =>
+        error.cause === broken && error.url.endsWith("/kernel/core/kernel.wasm"))
       const entry = import.meta.resolve("@waffle-os/runtime/testing/filesystem")
       assert.ok(entry.endsWith("${suffix}"), entry)
-      for (const storage of ["memory", "disk"]) {
+      await Promise.all(["memory", "disk"].map(async storage => {
         const fs = await createTestFilesystem({ storage })
         try {
           const root = await fs.root("/")
@@ -97,7 +119,10 @@ test.each(["bun", "node"])(
         } finally {
           await fs.dispose()
         }
-      }
+      }))
+      assert.equal(cores, 1)
+      const core = new URL("../kernel/core/kernel.wasm", entry).href
+      assert.deepEqual(loaded, [core, core])
       console.log("done")`
     const flags = host === "node" ? ["--input-type=module"] : []
     const result = execFileSync(host, flags.concat("--eval", script), {

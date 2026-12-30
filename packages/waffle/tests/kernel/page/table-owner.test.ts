@@ -6,6 +6,7 @@ import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { LockKeeper } from "../lock-keeper.ts"
+import { diskFrom } from "../../../kernel/core/disk/disk.ts"
 import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { Durable, Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
@@ -15,7 +16,6 @@ import { Files, Kernel } from "../core.ts"
 import { WORKER } from "../workers.ts"
 import { isInRust } from "../core/files.ts"
 import { transparent } from "../core/sim.ts"
-import { diskFrom } from "../hosts/core-from-in-rust.ts"
 import { noteBroken } from "./broken-note.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 
@@ -160,7 +160,7 @@ test.skipIf(!isInRust())("the disk leaves pending keys alone after finding broke
   const { disk, rust, host, terminal } = openTerminal()
   const { modules } = host
   const sim = transparent(modules.tables, () => {})
-  const begin = diskFrom(modules, disk, { sim: { ...sim } })!
+  const begin = diskFrom(modules, disk, { sim: { ...sim } })
   begin()
   // The same disk serves a key while the tables are whole.
   disk.take()
