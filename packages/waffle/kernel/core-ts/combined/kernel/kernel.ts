@@ -1897,10 +1897,13 @@ export class Kernel extends TableOwner {
     this.stopWaiting(slot)
     this.set(row + P.Active, 0)
     this.passOn(row, ~words[row + P.Blocked]!)
+    const holder = words[process + P.Still]! - 1
+    // Its Worker may have ended while it held the others. Its process can go on with another program, and nobody would hold that.
+    if (holder === slot) this.set(process + P.Still, 0)
     if (slot === home) this.leaveFirst(row, status)
     else this.dropThread(slot)
-    // A `fork` may be waiting until this one runs no more.
-    if (words[process + P.Still] !== 0) this.wakeThreads(home)
+    // A `fork` may be waiting until this one runs no more, or until it lets the others go on.
+    if (holder !== NONE) this.wakeThreads(home)
     this.finishWhenLeft(home)
     standsStill(this, home)
   }

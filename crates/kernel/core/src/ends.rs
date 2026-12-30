@@ -244,13 +244,19 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     stop_waiting(me, row);
     me.set(row.active(), false);
     pass_on(me, home, SignalSet::ALL.without(row.blocked().get()));
+    let still = process.still();
+    // A `fork` may be waiting until this one runs no more, or until it lets the others go on.
+    let is_held = !still.is(None);
+    // Its Worker may have ended while it held the others. Its process can go on with another program, and nobody would hold that.
+    if still.is(Some(slot)) {
+        me.set(still, None);
+    }
     if slot == home {
         leave_first(me, row, status);
     } else {
         drop_thread(me, slot);
     }
-    // A `fork` may be waiting until this one runs no more.
-    if !process.still().is(None) {
+    if is_held {
         wake_threads(me, home);
     }
     finish_or_go_on(me, home, now);
