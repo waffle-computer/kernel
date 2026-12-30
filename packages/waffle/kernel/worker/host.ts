@@ -29,7 +29,7 @@ import {
   THREAD_OVER,
   wasSignaled,
 } from "../tables/layout.ts"
-import type { Binding, WorkerCalls } from "./binding.ts"
+import type { Binding, WorkerCalls } from "./task/binding.ts"
 import { Waiter, Unfinished } from "./task/unfinished.ts"
 import { isBeginning } from "../tables/apps.ts"
 import { notStarted } from "../abi/child-status.ts"

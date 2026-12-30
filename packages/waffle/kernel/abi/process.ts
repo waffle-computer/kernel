@@ -3,7 +3,7 @@ import { EINVAL, SignalMode } from "./wire.ts"
 import { handles } from "./handling.ts"
 import { P, Signal as Sig } from "../tables/layout.ts"
 import type { Task } from "../worker/task/task.ts"
-import type { WorkerCalls } from "../worker/binding.ts"
+import type { WorkerCalls } from "../worker/task/binding.ts"
 /** What `kill` calls all processes but the caller and number 1. */
 export const EVERYBODY = -1
 

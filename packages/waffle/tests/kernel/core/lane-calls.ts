@@ -613,7 +613,7 @@ const cases: Cases = {
       [USR1, 0],
     ] as const) {
       const lanes = new Lanes()
-      const { files, kernel, root } = lanes.h.world
+      const { files, wakes, root } = lanes.h.world
       const questions: Question[] = []
       const what = `signal ${signal}`
       root.awaitNames(BROUGHT)
@@ -637,7 +637,7 @@ const cases: Cases = {
       await lanes.settle()
       f.equal(`${what}: handlers`, handled, 1)
       root.mkdir(`${BROUGHT}/new`)
-      if (files.questions.answer(questions[0]!, 0)) kernel.wakeProcess(program.seat.proc.slot)
+      if (files.questions.answer(questions[0]!, 0)) wakes.wakeProcess(program.seat.proc.slot)
       f.equal(`${what}: stat`, await lanes.through(looking), answer)
       f.equal(`${what}: questions`, questions.map((question) => question.name).join(), "new")
       f.equal(`${what}: calls in TypeScript`, lanes.missed.join(), "")
@@ -823,7 +823,7 @@ const cases: Cases = {
     const waiting = first.call(PROC, "waitid", WaitId.ALL, 0, WaitOption.EXITED, OUT)
     disturb()
     await lanes.settle()
-    lanes.h.world.kernel.end(second.seat.proc.slot, 0)
+    lanes.h.world.processes.end(second.seat.proc.slot, 0)
     f.equal("waitid", await lanes.through(waiting), 0)
     const words = Array.from({ length: 8 }, (_, i) => first.view.getInt32(OUT + i * 4, true))
     f.isTrue(`the child ${second.pid} in ${words.join()}`, words.includes(second.pid))
@@ -1213,7 +1213,7 @@ const cases: Cases = {
   // Made from the start again, it would add its bytes twice.
   async "a write that waits until the disk has it is made once"(f) {
     const { lanes, first, disturb } = two(new Lanes(true))
-    const { files, kernel } = lanes.h.world
+    const { files, wakes } = lanes.h.world
     const flags = FdFlag.APPEND | FdFlag.SYNC
     f.equal("open", await first.open(SAVED, RIGHT_WRITE, Open.CREAT, flags), 0)
     const fd = first.out
@@ -1240,7 +1240,7 @@ const cases: Cases = {
         disturb()
         files.w[Head.SYNC_ERRNO] = errno
         files.w[Head.SYNC_DONE] = wanted
-        kernel.wakeDiskWaiters()
+        wakes.diskAnswered()
         f.equal(what, await lanes.through(writing), errno)
         f.equal(`${what}: its count`, first.out, errno === 0 ? 10 : 0)
       }
@@ -1320,7 +1320,7 @@ const cases: Cases = {
     const { kernel } = lanes.h.world
     const reading = second.read(reads, 100)
     f.equal("a call of the other one", first.now(PROC, "getpid"), first.pid)
-    kernel.kill(second.pid, Signal.KILL)
+    lanes.h.world.signals.kill(second.pid, Signal.KILL)
     const thrown = await lanes.through(reading).catch((error: unknown) => error)
     f.isTrue("the call never returns", thrown === LEAVE)
     f.equal("a kept file", kernel.proc(second.seat.proc.slot, P.Uses), 0)

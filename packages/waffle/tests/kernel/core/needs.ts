@@ -11,7 +11,7 @@ import { handleOf as handleOfRow } from "../audit/files.ts"
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { HEAD_BYTES } from "../../../kernel/abi/exec-request.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { Open, Whence, SignalMode } from "../../../kernel/abi/wire.ts"
 import { NO_ADAPTER } from "../../../kernel/late/adapted.ts"
 import { MemoryBudget } from "../../../kernel/worker/instances/memory-budget.ts"
 import { ProgramFile, StoredContents } from "../../../kernel/worker/program-file.ts"
@@ -42,7 +42,6 @@ import {
   Signal,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { failForGood, HandleField, leftInMemory, loseDisk } from "../core.ts"
 import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
@@ -166,10 +165,10 @@ class Cold {
   }
   /** The disk Worker is gone, as the page finds out. */
   lose(): void {
-    const { at, kernel } = this.h.world
+    const { at, wakes } = this.h.world
     this.isLost = true
     loseDisk(this.words, at, DISK_OWNER + 1)
-    kernel.wakeDiskWaiters()
+    wakes.diskAnswered()
   }
   /** From now on the disk has no room for more. `isNews`: something has changed since it found that out. */
   fillUp(isNews: boolean): void {
@@ -192,7 +191,7 @@ class Cold {
     this.f.isTrue("the program has a question", this.isAsked)
     words[question + LoadField.ERRNO] = errno
     words[question + LoadField.STATE] = LoadState.DONE
-    this.h.world.kernel.wakeDiskWaiters()
+    this.h.world.wakes.diskAnswered()
   }
   look(path: string): ReturnType<Hand["look"]> {
     this.f.equal(
@@ -426,7 +425,7 @@ function anotherThread(f: Findings, h: Hand): (fd: number, ends?: boolean) => vo
       0,
     )
     calls.letGo(other, 0)
-    if (ends) h.world.kernel.end(other.slot, THREAD_OVER)
+    if (ends) h.world.processes.end(other.slot, THREAD_OVER)
   }
 }
 /** Makes two directories in the one at `path`, which the program has open as 0 and 1 then. It works in the first. */
@@ -1618,18 +1617,17 @@ const cases: Cases = {
   "a signal comes while a call waits for names, and the call goes on"(f) {
     const cold = new Cold(f)
     const { h } = cold
-    const { kernel } = h.world
     const program = new Program(h)
-    kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let handled = 0
     program.place.seat.dispatch = () => {
-      if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+      if (h.world.signals.claimSignal(h.task.slot) !== Signal.INT) return 0
       handled++
       return RAN
     }
     let parks = 0
     program.onPark = () => {
-      if (++parks === 1) kernel.kill(h.task.pid, Signal.INT)
+      if (++parks === 1) h.world.signals.kill(h.task.pid, Signal.INT)
       else cold.serve()
     }
     cold.near.forget()

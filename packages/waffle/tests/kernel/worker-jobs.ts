@@ -1,6 +1,8 @@
 /** Workers that a test plays on the program's own tables. */
 import { JobFor } from "../../kernel/core/shared-numbers.ts"
 import {
+  BLOCK_BASE,
+  BLOCK_BYTES,
   G,
   Job,
   NONE,
@@ -21,6 +23,53 @@ function workerWord(kernel: Kernel, word: W, worker = kernel.worker): number {
 /** The same host as the Worker under test. An incomplete Rust answer is never a second call. */
 export class WorkerJobs {
   constructor(private readonly kernel: Kernel) {}
+
+  /** A full table is an answer. A returned range must already belong to this thread. */
+  tryReserve(slot: number, bytes: number): number {
+    const { kernel } = this
+    const first = (kernel.core ?? kernel).reserve(slot, bytes)
+    if (first === NONE) return first
+    const end = first + Math.ceil(bytes / BLOCK_BYTES)
+    if (!Number.isInteger(first) || first < 0 || end > kernel.at.blocks)
+      throw new Error(`invalid first block: ${first}`)
+    for (let i = first; i < end; i++) {
+      if (kernel.words[BLOCK_BASE + i] !== slot + 1)
+        throw new Error(`block ${i} was not reserved for thread ${slot}`)
+    }
+    return first
+  }
+
+  reserve(slot: number, bytes: number): number {
+    const first = this.tryReserve(slot, bytes)
+    if (first === NONE) throw new Error("no blocks for the job")
+    return first
+  }
+
+  releaseBlocks(first: number, bytes: number): void {
+    const { kernel } = this
+    if (!kernel.core) return kernel.releaseBlocks(first, bytes)
+    completed(kernel.core.releaseBlocks(first, bytes), "release the job blocks")
+    const end = first + Math.ceil(bytes / BLOCK_BYTES)
+    for (let i = first; i < end; i++) {
+      if (kernel.words[BLOCK_BASE + i] !== 0) throw new Error(`block ${i} was not released`)
+    }
+  }
+
+  retire(worker: number, stamp: number): boolean {
+    const { kernel } = this
+    if (!kernel.core) return kernel.retire(worker, stamp)
+    const retired = kernel.core.endResting(worker, stamp)
+    if (typeof retired !== "boolean") throw new Error("missing retirement reply")
+    if (retired && workerWord(kernel, W.State, worker) !== WorkerState.Dead)
+      throw new Error(`Worker ${worker} is still available`)
+    return retired
+  }
+
+  dismissAll(): void {
+    const { kernel } = this
+    if (!kernel.core) return kernel.dismissAll()
+    completed(kernel.core.dismissAll(), "dismiss the Workers")
+  }
 
   begin(): void {
     const { kernel } = this

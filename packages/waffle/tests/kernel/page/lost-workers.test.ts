@@ -397,7 +397,7 @@ class Losses {
   /** The page looks at what it has to do now and then, and always when somebody asks for a Worker. */
   private async look(): Promise<void> {
     const { looks } = this.clock
-    new WorkerJobs(system.kernel).demandWorker()
+    system.kernel.demandWorker()
     await until(() => this.clock.looks > looks)
   }
   /** Until the page is done with the last one of this number, which `end` ends. */

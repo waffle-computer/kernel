@@ -1,4 +1,5 @@
 /** The next program begins with the signal mask of the thread that called exec, whatever the other threads and their Workers do meanwhile. */
+import { HostSignals } from "../host-signals.ts"
 import { condemn } from "./children.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Condemned, MaskChange } from "../../../kernel/tables/process.ts"
@@ -43,15 +44,18 @@ function masked(): Scene {
 
 /** What the first thread may still do with its mask until it sees that it has to go. */
 const CHANGES: Readonly<Record<string, (first: Thread) => void>> = {
-  "blocks more": ({ kernel, slot }) => kernel.changeMask(slot, MaskChange.Block, bits(USR1)),
-  "blocks nothing": ({ kernel, slot }) => kernel.changeMask(slot, MaskChange.Set, 0),
-  "waits with another mask": ({ kernel, slot }) => void kernel.suspend(slot, 0),
+  "blocks more": ({ kernel, slot }) =>
+    new HostSignals(kernel).changeMask(slot, MaskChange.Block, bits(USR1)),
+  "blocks nothing": ({ kernel, slot }) =>
+    new HostSignals(kernel).changeMask(slot, MaskChange.Set, 0),
+  "waits with another mask": ({ kernel, slot }) => void new HostSignals(kernel).suspend(slot, 0),
   "waits with another mask, and has its own again": ({ kernel, slot }) => {
-    kernel.suspend(slot, 0)
-    kernel.endSuspend(slot)
+    const signals = new HostSignals(kernel)
+    signals.suspend(slot, 0)
+    signals.endSuspend(slot)
   },
   "puts its signals off, because it ends by itself": ({ kernel, slot }) =>
-    void kernel.critical(slot, 1),
+    void new HostSignals(kernel).critical(slot, true),
 }
 /** `change` comes before the exec, or as the last thing that the first thread does. */
 function maskAfter(

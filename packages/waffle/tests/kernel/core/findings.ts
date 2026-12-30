@@ -125,7 +125,7 @@ export function answerAll({ world }: Hand, errno = 0): void {
     w[row + LoadField.ERRNO] = errno
     w[row + LoadField.STATE] = LoadState.DONE
   }
-  world.kernel.wakeDiskWaiters()
+  world.wakes.diskAnswered()
 }
 
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */

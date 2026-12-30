@@ -20,7 +20,6 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import type { Kernel } from "../core.ts"
 import { Start } from "../../../kernel/tables/apps.ts"
-import { WaitFor } from "../../../kernel/tables/process.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import { broken, makeWorld, newWorker, OTHER } from "../world.ts"
@@ -38,10 +37,10 @@ const { words, at, tasks } = world
 let step: (() => void) | undefined
 const stepped = (number: number) =>
   newWorker(world.kernel.memory, at, number, tasks, () => step?.())
-const { kernel: page } = stepped(PAGE_OWNER)
+const { kernel: page, processes: pageProcesses } = stepped(PAGE_OWNER)
 /** The number of that Worker. Nobody else here has it. */
 const RUNNER = 4
-const { kernel: worker, jobs } = stepped(RUNNER)
+const { kernel: worker, jobs, processes } = stepped(RUNNER)
 /** Another Worker, which recovers what one has left. */
 const { kernel: other } = newWorker(world.kernel.memory, at, OTHER, tasks)
 const self = createHost(page, PAGE_OWNER)
@@ -207,13 +206,13 @@ test.each<[string, () => number, number]>([
 
 test("a tree has all that its first process starts, wherever that goes and whoever ends first", () => {
   const { app, slot } = begin()
-  const child = worker.fork(slot)
+  const child = processes.fork(slot)
   world.by.call(taskOf(child), "setsid")
-  const grandchild = worker.fork(child)
+  const grandchild = processes.fork(child)
   const stranger = begin()
   expect(appCount(page, app)).toBe(3)
-  worker.end(slot, exited(0))
-  worker.end(child, exited(0))
+  processes.end(slot, exited(0))
+  processes.end(child, exited(0))
   expect(appCount(page, app)).toBe(1)
   expect(endApp(page, app, Signal.KILL)).toBe(0)
   expect(page.proc(grandchild, P.Kill)).toBe(Signal.KILL)
@@ -224,9 +223,9 @@ test("one that is being killed has no more children, and one that got another si
   const { app, slot } = begin()
   expect(world.by.call(taskOf(slot), "signal", Signal.TERM, SignalMode.HANDLE)).toBe(0)
   expect(endApp(page, app, Signal.TERM)).toBe(0)
-  expect(worker.fork(slot)).toBeGreaterThan(0)
+  expect(processes.tryFork(slot)).toBeGreaterThan(0)
   expect(endApp(page, app, Signal.KILL)).toBe(0)
-  expect(worker.fork(slot)).toBe(-Errno.AGAIN)
+  expect(processes.tryFork(slot)).toBe(-Errno.AGAIN)
   expect(appCount(page, app)).toBe(2)
 })
 test("a signal that nobody has is refused, and hits nobody", () => {
@@ -250,14 +249,12 @@ test("a command that no Worker has taken yet can be killed", () => {
 })
 test("the page is woken when the last one ends, also when that is nobody's child", () => {
   const { app, slot } = begin()
-  const child = worker.fork(slot)
-  worker.end(slot, exited(3))
-  const status = new Int32Array(2)
-  expect(page.wait(self, WaitFor.Any, 0, true, status)).toBe(0)
-  expect(Array.from(status)).toEqual([app, exited(3)])
+  const child = processes.fork(slot)
+  processes.end(slot, exited(3))
+  expect(pageProcesses.collect(self, app)).toBe(exited(3))
   const before = wakes()
   expect(appCount(page, app)).toBe(1)
-  worker.end(child, exited(0))
+  processes.end(child, exited(0))
   expect(isOver(child)).toBe(true)
   expect(wakes()).toBe(before + 1)
   expect(appCount(page, app)).toBe(0)
@@ -266,16 +263,16 @@ test("the page is woken when the last one ends, also when that is nobody's child
 })
 test("nobody gets the number of a tree that still has somebody", () => {
   const { app, slot } = begin()
-  const child = worker.fork(slot)
+  const child = processes.fork(slot)
   world.by.call(taskOf(child), "setsid")
-  worker.end(slot, exited(0))
-  page.wait(self, WaitFor.Any, 0, true, new Int32Array(2))
+  processes.end(slot, exited(0))
+  expect(pageProcesses.collect(self, app)).toBe(exited(0))
   expect(page.find(app)).toBe(NONE)
   // As after four million processes.
   words[G.PidsAgain] = 1
   words[G.NextPid] = app
   expect(start()).not.toBe(app)
-  worker.end(child, exited(0))
+  processes.end(child, exited(0))
   words[G.NextPid] = app
   expect(start()).toBe(app)
   expect(appCount(page, app)).toBe(1)
@@ -307,20 +304,20 @@ const COUNTED: Record<string, () => () => unknown> = {
   "a start": () => () => start(),
   "a fork": () => {
     const { slot } = begin()
-    return () => worker.fork(slot)
+    return () => processes.tryFork(slot)
   },
   "the end of one of two": () => {
     const { slot } = begin()
-    worker.fork(slot)
-    return () => worker.end(slot, exited(0))
+    processes.fork(slot)
+    return () => processes.end(slot, exited(0))
   },
   "the end of the last": () => {
     const { slot } = begin()
-    return () => worker.end(slot, exited(0))
+    return () => processes.end(slot, exited(0))
   },
   "the kill of a tree": () => {
     const { app, slot } = begin()
-    worker.fork(slot)
+    processes.fork(slot)
     return () => endApp(page, app, Signal.KILL)
   },
 }
@@ -339,7 +336,7 @@ testSteps.each(Object.entries(COUNTED))(
 )
 test("a Worker that ends takes its processes out of their trees", async () => {
   const { app, slot } = begin()
-  worker.fork(slot)
+  processes.fork(slot)
   const before = wakes()
   page.condemn(RUNNER)
   expect(appCount(page, app)).toBe(0)

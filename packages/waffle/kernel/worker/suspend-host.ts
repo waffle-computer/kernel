@@ -14,8 +14,7 @@ import {
   type Placement,
 } from "../abi/placement.ts"
 import { alarmOf } from "../tables/alarms.ts"
-import type { Binding, WorkerCalls } from "./binding.ts"
-import { comparison } from "./comparison.ts"
+import { type Binding, type WorkerCalls, comparison } from "./task/binding.ts"
 import type { CombinedCalls, Files, Kernel } from "../core.ts"
 import { G, HOME, Job, NONE, P, Signal, signaled } from "../tables/layout.ts"
 import { Unfinished } from "./task/unfinished.ts"

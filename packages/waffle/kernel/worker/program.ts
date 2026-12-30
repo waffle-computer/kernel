@@ -1,4 +1,4 @@
-import type { WorkerCalls } from "./binding.ts"
+import type { WorkerCalls } from "./task/binding.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
 import { wrapped } from "../abi/gate.ts"

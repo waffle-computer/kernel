@@ -8,7 +8,7 @@ import { Access, EBADF, Open } from "../../abi/wire.ts"
 import type { Task } from "./task.ts"
 import type { Unfinished } from "./unfinished.ts"
 import { CANCEL_BIT, toBits } from "../../abi/process.ts"
-import type { WorkerCalls } from "../binding.ts"
+import type { WorkerCalls } from "./binding.ts"
 import type { Kernel } from "../../core.ts"
 /** libc's flags for `open`: those of Preview 1's descriptors, its other ones from bit 12 on, and libc's own above them. */
 export enum LibcOpen {
@@ -62,14 +62,14 @@ export interface Lifecycle {
 
 /** The row of the child, or why there is none. */
 export function spawnChild(
-  calls: { readonly kernel: { readonly changes: Pick<Kernel, "spawnChild"> } },
+  changes: Pick<Kernel, "spawnChild">,
   p: Task,
   { beginsSession, group, signalMask, signalDefault }: SpawnRequest,
 ): number {
   const mask = signalMask === undefined ? undefined : toBits(signalMask)
   // The signal of `pthread_cancel` has no handler that a child could have.
   const defaults = toBits(signalDefault & ~CANCEL_BIT)
-  return calls.kernel.changes.spawnChild(p.slot, { beginsSession, group, mask, defaults })
+  return changes.spawnChild(p.slot, { beginsSession, group, mask, defaults })
 }
 
 /** One `posix_spawn` file action, in the child. */

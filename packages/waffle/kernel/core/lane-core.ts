@@ -29,7 +29,7 @@ import {
 } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EINTR, MOST_PIECES } from "../abi/wire.ts"
-import type { WorkerCalls } from "../worker/binding.ts"
+import type { WorkerCalls } from "../worker/task/binding.ts"
 import { PIPE_BUF } from "../tables/layout.ts"
 import type { Task } from "../worker/task/task.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
