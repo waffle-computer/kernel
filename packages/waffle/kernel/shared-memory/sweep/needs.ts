@@ -64,16 +64,23 @@ interface DiskNeed {
   readonly asked: number
 }
 
+/** What a volume brings into memory for its own Worker. */
+export interface DiskLoader extends PageLoader {
+  /** It may write changed pages for that. */
+  room(pages: number): number
+  /** The same without a write: only pages that are saved leave. */
+  savedRoom(pages: number): number
+}
+
 /**
  * The disk Worker brings it itself. It would wait for ever for an answer to its own question. To make room it can write changed pages,
- * so that happens only while `mayWrite` says so.
+ * but only while `mayWrite` says so. Else the next save of the disk has to come first.
  */
 export function bringFromDisk(
   { stage }: RustCore,
-  loader: PageLoader,
+  loader: DiskLoader,
   mayWrite: () => boolean,
 ): Needs<DiskNeed> {
-  const makeRoom = (pages: number): number => loader.room?.(pages) ?? -ENOSPC
   const [of, at, many] = [AREA.NEED_OF, AREA.NEED_FIRST, AREA.NEED_COUNT].map((word) =>
     areaWords(stage, word, 1),
   ) as [Int32Array, Int32Array, Int32Array]
@@ -85,8 +92,11 @@ export function bringFromDisk(
       if (first < 0 && first !== LOAD_ROOM) return -ENOSPC
       const errno = first === LOAD_ROOM ? -ENOSPC : loader.load(inode, first, count)
       if (errno !== -ENOSPC) return errno
-      while (!mayWrite()) yield { settles: pause() }
-      return makeRoom(count)
+      while (!mayWrite()) {
+        if (loader.savedRoom(count) === Answer.DONE) return Answer.DONE
+        yield { turn: true }
+      }
+      return loader.room(count)
     },
   }
 }

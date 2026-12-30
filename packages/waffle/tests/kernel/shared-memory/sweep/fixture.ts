@@ -15,7 +15,7 @@ import { PageProgress, PageTransfer } from "../../../../kernel/shared-memory/pag
 import { PageSweep } from "../../../../kernel/shared-memory/sweep/page.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../../memory/reservations.ts"
-import { InodeField, Job, Kernel, P, PAGE_OWNER, RustCore } from "../../core.ts"
+import { G, InodeField, Job, Kernel, P, PAGE_OWNER, RustCore, WaitResult } from "../../core.ts"
 import { Operation, PAGE, PROT } from "../../core/mapping-fixture.ts"
 import { diskCore } from "../../core/version.ts"
 import { giveMemory } from "../../given-memory.ts"
@@ -32,6 +32,8 @@ const ROOMY = 64 * PAGE
 export const NEVER_MS = 600_000
 const WAIT_MS = 5000
 const LOOK_MS = 2
+/** Whoever never waits for anything asks for ever, and then no timer ends the test either. */
+const RETIRES_MOST = 1000
 const PROGRAM = 0
 const NOW = 0
 
@@ -51,6 +53,10 @@ interface Threads {
   spawn_thread(caller: number, program: number, ...args: number[]): number
   next_job(caller: number, most: number, now: number): number
   finish_job(caller: number): number
+}
+interface Futex {
+  enter_wait(caller: number, address: number): number
+  leave_wait(caller: number): number
 }
 interface Alone {
   ask_disk_alone(caller: number, asked: number): bigint
@@ -96,6 +102,8 @@ export class Scene {
   readonly ledger: SharedMemoryLedger
   readonly recipients = new Map<number, Recipient>()
   readonly errors: unknown[] = []
+  /** How often the page has tried to let a part go. */
+  retires = 0
   readonly sweep: PageSweep
   readonly program: WorkerBuffers
   private readonly serve: () => void
@@ -134,13 +142,23 @@ export class Scene {
     })
     this.sweep = new PageSweep({
       kernel: this.kernel,
-      page: { ready: this.agent },
+      page: { ready: this.countedAgent() },
       homes: this.page,
       failed,
       ...(lookMs !== undefined && { lookMs }),
     })
     this.program = this.join(core)
     this.before = this.inUse()
+  }
+
+  private countedAgent(): RustCore {
+    const { kernel } = this.agent
+    const retire = kernel.mapping_retire as (...args: number[]) => number
+    const mapping_retire = (...args: number[]): number => {
+      if (++this.retires > RETIRES_MOST) throw new Error("tries to let a part go for ever")
+      return retire(...args)
+    }
+    return Object.create(this.agent, { kernel: { value: { ...kernel, mapping_retire } } })
   }
 
   forWorker(number: number): RustCore {
@@ -191,8 +209,12 @@ export class Scene {
   }
   /** All that the mappings have taken was given back. */
   async isBack(): Promise<void> {
-    await until(`${this.inUse()} are ${this.before}`, () => this.inUse() === this.before)
+    await this.isFree()
     expect(this.errors).toEqual([])
+  }
+  /** The same where the page had something to complain about. */
+  async isFree(): Promise<void> {
+    await until(`${this.inUse()} are ${this.before}`, () => this.inUse() === this.before)
   }
   get reserved(): number {
     return this.ledger.snapshot().reservedBytes
@@ -315,8 +337,19 @@ export class Scene {
   resize(fd: number, size: number): void {
     expect(this.world.by.truncate(this.world.seat.proc, fd, size)).toBe(0)
   }
+  /** Another thread of the program sleeps on a futex in the file. This wakes it. */
+  sleepOn({ part, address }: Mapping): () => void {
+    const calls = this.core.kernel as unknown as Futex
+    const waiter = this.sibling()
+    expect(calls.enter_wait(waiter, address)).toBe(part)
+    return () => {
+      expect(calls.leave_wait(waiter)).toBe(WaitResult.Changed)
+      // As the page's own bell does it for a change that was made in its thread.
+      Atomics.notify(this.world.words, G.OverWake)
+    }
+  }
   /** Another thread of the program, in the same Worker. */
-  sibling(): number {
+  private sibling(): number {
     const { core, caller, world } = this
     const calls = core.kernel as unknown as Threads
     core.beReady()

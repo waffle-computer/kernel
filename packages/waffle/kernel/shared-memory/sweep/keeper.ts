@@ -69,7 +69,9 @@ export class PartKeeper<T> {
     for (;;) {
       const answer = yield* this.letGo(subject, given)
       if (answer === RETIRED) return this.left(part, given)
-      if (answer !== Answer.DONE || !(yield* this.isOurs(subject))) return answer
+      // Whoever uses it still has the bytes in the buffer, and the last one that stops asks for the next sweep.
+      if (answer !== Answer.DONE || this.owner.rows.isInUse(part)) return answer
+      if (!(yield* this.isOurs(subject))) return answer
       const errno = yield* this.save(part)
       given = this.mayGiveUp(errno) ? yield* this.rescue(subject) : undefined
       if (errno !== Answer.DONE && !given) return errno
@@ -174,9 +176,15 @@ export class PartKeeper<T> {
         const errno = yield* this.wanted(caller, part, needs, result)
         if (errno < 0) return errno
       } else if (result === Answer.BUSY) yield* lockWait(core)
+      else if (result === -EAGAIN && (yield* this.isStill(subject, buffer))) yield { turn: true }
       else if (result !== PageProgress.More) return result
       else if (givesTurns) yield { turn: true }
     }
+  }
+
+  /** Its holder let the part go in the moment between two looks. What the pass has done until now stays done. */
+  private *isStill(subject: Subject, buffer: SharedArrayBuffer): Waiting<boolean> {
+    return this.owner.homes.get(subject.part) === buffer && Boolean(yield* this.dirty(subject))
   }
 
   private *wanted(

@@ -9,6 +9,7 @@ import { FIRST_VOLUME, G, Head, InodeField, type KernelLayout } from "../../core
 import { PartState } from "../calls.ts"
 
 const NO_MAPS = 0
+const NO_WAITERS = 0
 const IS_THERE = 0
 const INT64_WORDS = BigInt64Array.BYTES_PER_ELEMENT / Int32Array.BYTES_PER_ELEMENT
 
@@ -62,6 +63,14 @@ export class PartRows {
       (sum, { row }) => sum + Number(this.long(row, MemoryPart.Brings)),
       0,
     )
+  }
+
+  /** Some program maps it, or a thread sleeps on a futex in its file. */
+  isInUse(part: number): boolean {
+    const row = rowOf(part)
+    if (Atomics.load(this.words, row + MemoryPart.Maps) !== NO_MAPS) return true
+    const file = Atomics.load(this.words, row + MemoryPart.OfFile)
+    return file !== 0 && Atomics.load(this.words, rowOf(file) + MemoryObject.Waiters) !== NO_WAITERS
   }
 
   isLeaving(part: number): boolean {

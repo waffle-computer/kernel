@@ -1,4 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
+import { EAGAIN } from "../../../../core/control/errno.ts"
 import { Busy, MappingCalls } from "../../../../kernel/shared-memory/calls.ts"
 import type { ToPage } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { drive, pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
@@ -7,7 +8,7 @@ import { askDisk } from "../../../../kernel/shared-memory/sweep/needs.ts"
 import { PartRows } from "../../../../kernel/shared-memory/sweep/rows.ts"
 import { mappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
 import { AT_CWD } from "../../world.ts"
-import { G, InodeField, LANES, PAGE_WORDS, WaitResult } from "../../core.ts"
+import { G, InodeField, LANES, PAGE_WORDS, type RustCore } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import { OTHER } from "../../workers.ts"
@@ -30,7 +31,7 @@ function opened(size = PAGE, path = PATH): number {
   return fd
 }
 /** A keeper of the program's Worker that gives others a turn between two stretches. */
-function keeperOf({ core, program }: Scene) {
+function keeperOf({ core: own, program }: Scene, core = own) {
   const owner = { core: () => core, rows: rowsOf(scene), homes: program, needs: askDisk }
   return new PartKeeper({ ...owner, isDisk: false, givesTurns: true })
 }
@@ -71,6 +72,38 @@ inRust("bytes that come after the save began stay for the next one", async () =>
   await scene.isBack()
   expect(scene.read(fd, 5)).toBe(9)
   expect(scene.read(fd, LONG - PIECE)).toBe(1)
+})
+
+inRust("a holder that lets go between two looks costs a save nothing", async () => {
+  scene = new Scene()
+  const fd = opened(LONG)
+  const mapping = await scene.map(fd, LONG)
+  const { part } = mapping
+  for (let at = 0; at < LONG; at += PIECE) scene.write(part, at, 1)
+  const { kernel } = scene.core
+  const take = kernel.mapping_busy as (...args: number[]) => number
+  let isGone = false
+  const mapping_busy = (...args: number[]): number => {
+    if (!isGone) return take(...args)
+    isGone = false
+    return -EAGAIN
+  }
+  const core: RustCore = Object.create(scene.core, {
+    kernel: { value: { ...kernel, mapping_busy } },
+  })
+  const steps = keeperOf(scene, core).save(part)
+  expect(steps.next().value).toEqual({ turn: true })
+  scene.write(part, 5, 9)
+  isGone = true
+  const driver = { request: (id: number) => scene.program.request(id), isOver: () => false }
+  expect(await drive(steps, driver)).toBe(0)
+  expect(isGone).toBe(false)
+  // A pass from the start would have the later byte too.
+  expect(scene.isDirty(part)).toBe(true)
+  scene.unmap(mapping)
+  storageOf(scene).sweep()
+  await scene.isBack()
+  expect(scene.read(fd, 5)).toBe(9)
 })
 
 inRust("two saves of one part at once both end, and neither loses a byte", async () => {
@@ -177,22 +210,15 @@ inRust("the last thread that waits on a file starts the sweep that it held up", 
   const mapping = await scene.map(fd)
   scene.write(mapping.part, 9, 2)
   scene.sweep.wake()
-  const calls = scene.core.kernel as unknown as {
-    enter_wait(caller: number, address: number): number
-    leave_wait(caller: number): number
-  }
-  const waiter = scene.sibling()
-  expect(calls.enter_wait(waiter, mapping.address)).toBe(mapping.part)
+  const wakeUp = scene.sleepOn(mapping)
   scene.unmap(mapping)
   storageOf(scene).sweep()
   scene.sweep.wake()
   await pause()
   expect(scene.state(mapping.part)).toBe(PartState.Full)
   const seen = scene.world.words[G.OverWake]
-  expect(calls.leave_wait(waiter)).toBe(WaitResult.Changed)
+  wakeUp()
   expect(scene.world.words[G.OverWake]).not.toBe(seen)
-  // As the page's own bell does it for a change that was made in its thread.
-  Atomics.notify(scene.world.words, G.OverWake)
   await scene.isBack()
   expect(scene.read(fd, 9)).toBe(2)
 })
