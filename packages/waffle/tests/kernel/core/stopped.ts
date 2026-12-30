@@ -1856,7 +1856,7 @@ function hasAnother(h: Hand): void {
   going(
     h,
     () => {
-      kernel.close(lost.slot, 0)
+      h.world.processes.close(lost.slot, 0)
       h.open("/open/b", { write: true })
       locksAll(h, 0)
       h.world.five.dup(2, 9, 0)
@@ -1867,7 +1867,7 @@ function hasAnother(h: Hand): void {
     },
     lost,
   )
-  kernel.close(h.task.slot, 1)
+  h.world.processes.close(h.task.slot, 1)
   const theirs = newWorker(kernel.memory, at, GONE, tasks)
   opensProgram(theirs, "/bin/tool", h.task)
   h.unlink("/bin/tool")
@@ -1934,8 +1934,8 @@ const ends: Readonly<Record<string, End>> = {
       pipe(h)
       h.open("/etc")
       const reader = child(h)
-      for (const fd of [1, 2]) h.world.kernel.close(reader.slot, fd)
-      h.world.kernel.close(h.task.slot, 0)
+      for (const fd of [1, 2]) h.world.processes.close(reader.slot, fd)
+      h.world.processes.close(h.task.slot, 0)
     },
     call: (h) => h.world.five.dup(2, 1, DupFlag.EXACT),
   },
@@ -1951,7 +1951,7 @@ const ends: Readonly<Record<string, End>> = {
       const watching = new Watching(h)
       watching.control(watching.create(), Ctl.ADD, 0)
       // It keeps the epoll, and not the file that is watched.
-      h.world.kernel.close(child(h).slot, 0)
+      h.world.processes.close(child(h).slot, 0)
     },
     call: (h) => h.world.five.dup(1, 0, DupFlag.EXACT),
   },

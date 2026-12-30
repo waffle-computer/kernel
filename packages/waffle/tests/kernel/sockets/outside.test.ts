@@ -3,7 +3,7 @@ import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { socketWord } from "../audit/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
-import { createHost, setProcessWord } from "../processes.ts"
+import { createHost, ProcessCalls, setProcessWord } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/net/dns-message.ts"
 import { NetConnectError } from "../../../browser/net/outbound.ts"
@@ -558,7 +558,7 @@ test("a call that Rust can't go on with says first what it has moved", async () 
   const { page, core, outside, listener, dial } = await serving()
   dial()
   const connection = await outside.accept(listener)
-  afterOneStep(core, () => page.close(outside.slot, connection.fd))
+  afterOneStep(core, () => new ProcessCalls(page).close(outside.slot, connection.fd))
   const sent = await connection.send(new Uint8Array(3 * BYTES_AT_ONCE))
   expect(sent).toBe(core ? BYTES_AT_ONCE : 3 * BYTES_AT_ONCE)
   await outside.stop()

@@ -34,7 +34,7 @@ class Ends {
     this.meeting = new Meeting(f)
     const { h, slot } = this.meeting
     this.page = new Interrupted(coreOf(pageBeside(h.world)), slot)
-    const pairs = h.world.kernel.pipes(slot, 1)
+    const pairs = h.world.processes.pipes(slot, 1)
     if (typeof pairs === "number") throw new Error(`no pipe: ${pairs}`)
     ;[this.from, this.to] = pairs[0]!
   }
@@ -77,7 +77,7 @@ export const PAGE_PIPE_CASES: Cases = {
       ends.reads(pattern(size))
     }
     ends.writes(pattern(LONG))
-    f.equal("the end of the writer", meeting.h.world.kernel.close(meeting.slot, to), 0)
+    f.equal("the end of the writer", meeting.h.world.processes.close(meeting.slot, to), 0)
     ends.reads(pattern(LONG))
     f.equal("a read after the last one", page.read(from, TOO_MUCH), 0)
     ends.isWhole()
@@ -119,7 +119,7 @@ export const PAGE_PIPE_CASES: Cases = {
     meeting.wakes("a long read", () => ends.reads(pattern(TOO_MUCH).subarray(0, BLOCK_BYTES)))
     f.equal("the read before the next write", page.read(from, 1), BLOCK)
     meeting.wakes("a write", () => ends.writes(pattern(LONG)))
-    kernel.close(meeting.slot, from)
+    meeting.h.world.processes.close(meeting.slot, from)
     f.equal("a write for nobody", page.write(to, pattern(LONG)), -Errno.PIPE)
     f.equal("signals", kernel.waitingSignals(meeting.slot), 0)
     f.equal("a write into no pipe", page.write(50, pattern(1)), -Errno.BADF)

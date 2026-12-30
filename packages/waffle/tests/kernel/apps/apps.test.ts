@@ -20,7 +20,6 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import type { Kernel } from "../core.ts"
 import { Start } from "../../../kernel/tables/apps.ts"
-import { WaitFor } from "../../../kernel/tables/process.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import { broken, makeWorld, newWorker, OTHER } from "../world.ts"
@@ -38,7 +37,7 @@ const { words, at, tasks } = world
 let step: (() => void) | undefined
 const stepped = (number: number) =>
   newWorker(world.kernel.memory, at, number, tasks, () => step?.())
-const { kernel: page } = stepped(PAGE_OWNER)
+const { kernel: page, processes: pageProcesses } = stepped(PAGE_OWNER)
 /** The number of that Worker. Nobody else here has it. */
 const RUNNER = 4
 const { kernel: worker, jobs, processes } = stepped(RUNNER)
@@ -252,9 +251,7 @@ test("the page is woken when the last one ends, also when that is nobody's child
   const { app, slot } = begin()
   const child = processes.fork(slot)
   processes.end(slot, exited(3))
-  const status = new Int32Array(2)
-  expect(page.wait(self, WaitFor.Any, 0, true, status)).toBe(0)
-  expect(Array.from(status)).toEqual([app, exited(3)])
+  expect(pageProcesses.collect(self, app)).toBe(exited(3))
   const before = wakes()
   expect(appCount(page, app)).toBe(1)
   processes.end(child, exited(0))
@@ -269,7 +266,7 @@ test("nobody gets the number of a tree that still has somebody", () => {
   const child = processes.fork(slot)
   world.by.call(taskOf(child), "setsid")
   processes.end(slot, exited(0))
-  page.wait(self, WaitFor.Any, 0, true, new Int32Array(2))
+  expect(pageProcesses.collect(self, app)).toBe(exited(0))
   expect(page.find(app)).toBe(NONE)
   // As after four million processes.
   words[G.PidsAgain] = 1

@@ -22,7 +22,7 @@ import {
   P,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { MaskChange, WaitFor } from "../../../kernel/tables/process.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
 import { PAGE } from "../../../kernel/tables/store.ts"
 import { Change, ALL_CHANGES, Bit } from "../../../kernel/tables/watches.ts"
 import { Flag, SIGNAL_RECORD } from "../../../kernel/tables/events.ts"
@@ -392,7 +392,7 @@ const cases: Cases = {
     const below = childOf(h, child)
     kernel.ran(below.slot, 50 * HOUR + 1)
     endProcess(kernel, below.slot, 0)
-    f.equal("its own child", kernel.wait(child.slot, WaitFor.Any, 0, false, new Int32Array(2)), 0)
+    f.equal("its own child", h.world.processes.collect(child.slot, below.pid), 0)
     f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
     const second = thread(h, child, true)
     kernel.ran(child.slot, 20 * HOUR + 2)

@@ -1,7 +1,7 @@
 /** A program without code. What it passes to the kernel is put into its memory, and its imports are called one by one. */
 import { HostSignals } from "../host-signals.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
-import { forkProcess, setProcessWord, childSlot, endProcess } from "../processes.ts"
+import { forkProcess, setProcessWord, endProcess, ProcessCalls } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
@@ -265,9 +265,7 @@ export class Program<In extends InWorld = World> {
   }
   /** A child for `posix_spawn`, which is as after `fork` where `start` says nothing else. */
   spawn(start: Partial<ChildStart>): Task | number {
-    const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
-    const slot = (this.kernel.core ?? this.kernel).spawnChild(this.task.slot, { ...same, ...start })
-    return this.born(childSlot(this.kernel, this.task.slot, slot), OTHER)
+    return this.born(new ProcessCalls(this.kernel).trySpawn(this.task.slot, start), OTHER)
   }
   private born(slot: number, worker: number): Task | number {
     const { kernel } = this

@@ -365,7 +365,7 @@ export function tryAll(
   /** What is wrong once the Worker that goes on has made one more call. */
   const nextCall = (): readonly string[] => {
     left = Infinity
-    doomed.kernel.close(tasks[GROUP]!.slot, next)
+    doomed.processes.close(tasks[GROUP]!.slot, next)
     // The core in Rust makes that change by itself. What TypeScript has noted shows only when it closes something too.
     closeAlone(doomed, handle)
     const wrong = broken(judge, orphansOf(judge.files, OTHER))

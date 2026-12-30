@@ -1,4 +1,7 @@
 /** Process setup on the same tables and with the same host as the program under test. */
+import type { PipePair } from "../../kernel/core/host-calls.ts"
+import { type ChildStart, WaitEvent, WaitFor } from "../../kernel/tables/process.ts"
+import { WaitHow } from "../../kernel/core/shared-numbers.ts"
 import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
 import { type Kernel, startLocked } from "../../kernel/core.ts"
 import { Over } from "../../kernel/tables/apps.ts"
@@ -103,6 +106,55 @@ export class ProcessCalls {
 
   tryFork(parent: number): number {
     return forkProcess(this.kernel, parent)
+  }
+
+  trySpawn(parent: number, start: Partial<ChildStart>): number {
+    const { kernel } = this
+    const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
+    const slot = (kernel.core ?? kernel).spawnChild(parent, { ...same, ...start })
+    return childSlot(kernel, parent, slot)
+  }
+
+  /** The fixture already knows which child finished. Never park the runner for a missing reply. */
+  collect(parent: number, expected: number): number {
+    const { kernel } = this
+    if (kernel.core) {
+      const how = WaitHow.RETURNS | (WaitEvent.Ended << WaitHow.EVENTS_SHIFT)
+      const waited = kernel.core.wait(parent, WaitFor.Any, 0, how)
+      if (!waited || waited.answer < 0 || waited.value !== expected || !Number.isInteger(waited.status))
+        throw new Error(`no exit status for child ${expected}`)
+      return waited.status
+    }
+    const status = new Int32Array(2)
+    const answer = kernel.wait(parent, WaitFor.Any, 0, false, status)
+    if (answer !== 0 || status[0] !== expected) throw new Error(`no exit status for child ${expected}`)
+    return status[1]!
+  }
+
+  tryClose(slot: number, fd: number): number {
+    const { kernel } = this
+    const result = (kernel.core ?? kernel).close(slot, fd)
+    if (result === undefined) throw new Error("missing descriptor close reply")
+    if (result === 0 && kernel.file(slot, fd) >= 0) throw new Error(`descriptor ${fd} is still open`)
+    return result
+  }
+
+  close(slot: number, fd: number): number {
+    const result = this.tryClose(slot, fd)
+    if (result !== 0) throw new Error(`could not close descriptor ${fd}: ${result}`)
+    return result
+  }
+
+  pipes(slot: number, count: number): readonly PipePair[] | number {
+    const { kernel } = this
+    const pairs = (kernel.core ?? kernel).pipes(slot, count)
+    if (typeof pairs === "number" && pairs < 0) return pairs
+    if (!Array.isArray(pairs) || pairs.length !== count) throw new Error("missing pipe ends")
+    for (const [read, write] of pairs) {
+      if (read === write || kernel.file(slot, read) < 0 || kernel.file(slot, write) < 0)
+        throw new Error("invalid pipe ends")
+    }
+    return pairs
   }
 
   reboot(command: number): number {

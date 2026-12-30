@@ -927,10 +927,9 @@ const cases: Readonly<Record<string, Case>> = {
   "a spawned child that may not have its group is not there"(f) {
     const h = new Hand(false)
     h.open("/etc")
-    const { kernel } = h.world
     const before = processes(h)
     const spawn = (start: Partial<ChildStart>): number =>
-      kernel.spawnChild(h.task.slot, {
+      h.world.processes.trySpawn(h.task.slot, {
         beginsSession: false,
         group: 0,
         mask: 0,

@@ -447,8 +447,8 @@ function closeTogether(bad: string[]): string[] {
     h.open("/etc")
     const helper = secondThread(h)
     let theirs: number | undefined
-    const act = ({ world: { kernel } }: Hand): void =>
-      void (theirs = kernel.close(helper.slot, closes))
+    const act = ({ world }: Hand): void =>
+      void (theirs = world.processes.tryClose(helper.slot, closes))
     return atEachStep(name, h, OWN, act, (step) => {
       const answer = call(h)
       if (!isRight(answer, theirs)) bad.push(`${name}, at step ${step}: ${answer} and ${theirs}`)
@@ -725,7 +725,7 @@ function lookWhileClosed(bad: string[]): string {
   unlink(h, PATH)
   const helper = secondThread(h)
   const act = (other: Hand): void => {
-    if (other.world.kernel.close(helper.home, OWN) < 0) throw new Error("it stays open")
+    other.world.processes.close(helper.home, OWN)
     fill(other, HOLLOW, new Uint8Array())
     if (truncate(other, HOLLOW, LENGTH) !== 0) throw new Error("it stays empty")
   }

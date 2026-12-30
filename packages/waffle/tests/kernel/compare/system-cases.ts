@@ -33,7 +33,7 @@ function fillAll(call: () => number): void {
   while (call() >= 0);
 }
 const severalPipes = (p: Program, count = 3): Answer => {
-  const made = p.kernel.pipes(p.task.slot, count)
+  const made = p.world.processes.pipes(p.task.slot, count)
   if (typeof made === "number") return made
   return made.flat().reduce((all, fd) => all * 100 + fd, 0)
 }
@@ -54,8 +54,8 @@ const HOSTS: Cases = {
   "several pipes with room for one": {
     prepare: (p) => {
       isPage(p)
-      while (typeof p.kernel.pipes(p.task.slot, 1) !== "number");
-      for (const fd of [0, 1]) p.kernel.close(p.task.slot, fd)
+      while (typeof p.world.processes.pipes(p.task.slot, 1) !== "number");
+      for (const fd of [0, 1]) p.world.processes.close(p.task.slot, fd)
     },
     call: severalPipes,
   },

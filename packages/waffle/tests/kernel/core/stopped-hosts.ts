@@ -48,9 +48,9 @@ function isSignaled({ task, world }: Hand): void {
   world.by.setSignal(task, Signal.INT, SignalMode.HANDLE)
   world.signals.kill(task.pid, Signal.INT)
 }
-function spawn({ task, world: { kernel } }: Hand, start: Partial<ChildStart>): void {
-  const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
-  kernel.spawnChild(task.slot, { ...same, ...start })
+function spawn({ task, world }: Hand, start: Partial<ChildStart>): void {
+  const slot = world.processes.trySpawn(task.slot, start)
+  if (slot < 0) throw new Error(`spawn failed: ${slot}`)
 }
 const SPAWNS: Readonly<Record<string, Stop>> = {
   "spawn a child with a session": {

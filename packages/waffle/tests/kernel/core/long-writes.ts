@@ -720,7 +720,7 @@ const cases: Cases = {
     const write = long(Way.POSITION, STEP + 5000)
     inTheMiddleOf(
       () => team.write(one, write),
-      () => void h.world.kernel.close(h.task.slot, position),
+      () => void h.world.processes.close(h.task.slot, position),
     )
     team.model.put(100, write.bytes)
     const got = team.contents()
