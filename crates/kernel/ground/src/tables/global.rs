@@ -27,12 +27,6 @@ macro_rules! globals {
 pub fn processors() -> u32 {
     at::processors()
 }
-/// All that programs could ever share: the tables, the contents of files and the pipes, in bytes.
-#[inline(always)]
-pub fn memory_bytes() -> u64 {
-    const PAGE_BITS: u32 = 16;
-    (core::arch::wasm32::memory_size(0) as u64) << PAGE_BITS
-}
 /// # Safety
 ///
 /// The caller must ensure that `place` is not 0, aligned for `T`, and that all of a `T` is in the memory there.
