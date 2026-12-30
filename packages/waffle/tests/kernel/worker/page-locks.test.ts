@@ -1,7 +1,7 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { auditStore, stopIfUnsaved } from "../page-locks.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
-import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
+import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { Errno, G, LANES } from "../../../kernel/tables/layout.ts"
 import { isInRust } from "../core/files.ts"
 import { pageStore } from "../page/page-store.ts"

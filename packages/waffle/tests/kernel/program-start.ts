@@ -70,7 +70,12 @@ export class ProgramStarts {
     const { kernel } = this
     const home = kernel.proc(slot, P.Home)
     const before = kernel.proc(home, P.Threads)
-    const id = (kernel.core ?? comparisonKernel(kernel)).spawnThread(slot, module, argument, version)
+    const id = (kernel.core ?? comparisonKernel(kernel)).spawnThread(
+      slot,
+      module,
+      argument,
+      version,
+    )
     if (Number.isInteger(id) && id < 0) return id
     if (!Number.isInteger(id) || id === 0 || kernel.proc(home, P.Threads) !== before + 1)
       throw new Error(`thread ${id} was not created for process ${home}`)

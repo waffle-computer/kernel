@@ -43,7 +43,8 @@ function counted(kernel: Scheduler, word: W.Pages | W.Memories, change: number):
   return reply
 }
 
-export const countPages = (kernel: Scheduler, pages: number): number => counted(kernel, W.Pages, pages)
+export const countPages = (kernel: Scheduler, pages: number): number =>
+  counted(kernel, W.Pages, pages)
 export const countMemories = (kernel: Scheduler, change: number): number =>
   counted(kernel, W.Memories, change)
 
@@ -59,7 +60,7 @@ class Reservations {
 
   constructor(given: Scheduler | HostCalls) {
     this.tables = given instanceof HostCalls ? undefined : given
-    this.host = given instanceof HostCalls ? given : given.core ?? comparisonKernel(given)
+    this.host = given instanceof HostCalls ? given : (given.core ?? comparisonKernel(given))
   }
   protected completed(reply: true | void, what: string): void {
     if (this.host instanceof HostCalls && reply !== true)

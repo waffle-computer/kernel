@@ -17,7 +17,12 @@ export function comparisonKernel(kernel: Scheduler): Kernel {
 }
 
 /** A small kernel starts synchronously. A real page keeps the request until the lock is free. */
-export function startFor(kernel: Scheduler, slot: number, request: Uint8Array, first = false): number {
+export function startFor(
+  kernel: Scheduler,
+  slot: number,
+  request: Uint8Array,
+  first = false,
+): number {
   const { core } = kernel
   if (!core) {
     const start = first ? startFirst : startLocked
@@ -40,7 +45,9 @@ export function tryCreateHost(
   gid = ROOT_UID,
 ): number {
   const { core } = kernel
-  const slot = core ? core.createHost(uid, gid) : comparisonKernel(kernel).createHost(worker, uid, gid)
+  const slot = core
+    ? core.createHost(uid, gid)
+    : comparisonKernel(kernel).createHost(worker, uid, gid)
   if (!Number.isInteger(slot) || slot >= kernel.at.processes)
     throw new Error(`invalid host slot: ${slot}`)
   if (slot < 0) return slot

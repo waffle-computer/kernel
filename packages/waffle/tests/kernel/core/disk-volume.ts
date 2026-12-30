@@ -8,7 +8,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { DIRECT_PAGES, Head, InodeField, PAGE_WORDS } from "../../../kernel/tables/store.ts"
 import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
-import { Kernel } from "../core.ts"
+import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { StillWaits } from "../still-waits.ts"
@@ -84,7 +84,7 @@ export class Volume {
   constructor(rows = ROWS) {
     const made: { disk: SharedDisk; core: Interrupted }[] = []
     const open = (memory: SharedArrayBuffer, at: KernelLayout): void => {
-      const kernel = new Kernel(memory, at, DISK_OWNER)
+      const kernel = new TableOwner(memory, at, DISK_OWNER)
       const core = new Interrupted(diskCore(kernel, () => this.onStep?.()))
       const disk = openVolume(
         memory,
