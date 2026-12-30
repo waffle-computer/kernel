@@ -621,10 +621,6 @@ fn resize_open(
         if step.is_later() {
             return cut_on(edit, me, opened(me, fd, step)?, size_of_file(size)?, ms);
         }
-        // A step that goes on has its file already.
-        if me.thread.uses().is(None) {
-            me.file(fd)?;
-        }
         let file = opened(me, fd, step)?;
         can_resize(file.row())?;
         let size = size_of_file(size)?;
@@ -662,9 +658,13 @@ fn cut_on(edit: Edit, me: Caller, file: FileId, size: f64, ms: f64) -> Result<bo
     }
     Ok(is_more_left)
 }
-/// Whether a program may change the size of what it has open.
+/// Whether a program may change the size of what it has open. A call that has waited asks this of the file that it keeps, and another
+/// thread may have put that there just before the wait.
 #[inline(always)]
 fn can_resize(row: &File) -> Result<(), Refusal> {
+    if row.flags().get().is_path_only() {
+        return Err(Errno::EBADF.into());
+    }
     let kind = row.kind();
     Behind::of(kind.get()).stored_or(Errno::EINVAL)?;
     let has_size = kind.is(FileKind::Regular) || kind.is(FileKind::Computed);

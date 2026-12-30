@@ -1,14 +1,17 @@
 /**
- * A write of more bytes than the stage holds, whose descriptor gets a file after the call has found something else there. Pages for the
- * bytes are taken only for a file, and everything else goes over the stage in several steps. So the call begins anew then. All of its
- * bytes go to what it finds at last, and into a file as one change. On Linux the call takes the open file once, at its start or when a
- * handler has run, so the program can't tell the two apart.
+ * What comes to the descriptor of a call after that has looked there.
+ *
+ * A write of more bytes than the stage holds takes pages for them only when there is a file, and everything else goes over the stage in
+ * several steps. So the call begins anew when it finds a file later. All of its bytes go to what it finds at last, and into a file as one
+ * change. On Linux the call takes the open file once, at its start or when a handler has run, so the program can't tell the two apart.
+ *
+ * A file that grows waits for the disk when that is full, and keeps what is at the descriptor then. That can be only a name by now.
  * In a process of its own: `LAB_CORE=rust-loads bun packages/waffle/tests/kernel/core/found-late.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Device } from "../../../kernel/abi/file-calls.ts"
-import { ESPIPE, FdFlag, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
-import { Access, P } from "../../../kernel/tables/layout.ts"
+import { ESPIPE, FdFlag, Open, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { Access, Errno, P } from "../../../kernel/tables/layout.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { HostSignals } from "../host-signals.ts"
 import { AT_CWD, stopClock } from "../world.ts"
@@ -22,10 +25,13 @@ import { secondThread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
 
 const [FIRST, SECOND, THIRD] = ["/open/first", "/open/second", "/open/third"] as const
+const LINK = "/open/link"
 const OWNER = 0
 /** More than two steps over the stage, and less than a pipe holds. */
 const LONG = 20_000
 const PIPE_BYTES = 65536
+/** A file on a full disk, and what it should be. */
+const [SIZE, LONGER] = [40_000, 42_000] as const
 const BOTH = (Access.Read | Access.Write) as Access
 /** What a program's dispatcher answers after a handler with `SA_RESTART`. */
 const RAN_AND_RESTARTS = 3
@@ -45,13 +51,13 @@ interface First {
   readonly got: (() => Uint8Array) | undefined
   readonly hasNoPlaces?: boolean
 }
-type Open = (h: Hand) => First
+type Opener = (h: Hand) => First
 function openedAt({ world: { by }, task }: Hand, path: string): number {
   const fd = by.open(task, AT_CWD, path, true, 0, BOTH, 0, 0)
   if (fd < 0) throw new Error(`open ${path}: ${fd}`)
   return fd
 }
-const firsts: Readonly<Record<string, Open>> = {
+const firsts: Readonly<Record<string, Opener>> = {
   "a pipe": ({ world: { by }, task }) => {
     const [from, fd] = by.pipe(task)
     if (by.setFlags(task, from, FdFlag.NONBLOCK) !== 0) throw new Error("the pipe would wait")
@@ -87,7 +93,7 @@ function missed({ world: { kernel } }: Hand, name: string): number {
  * look at the old row can find that nothing is open there, or already the wrong file.
  */
 const race =
-  (how: CallName, open: Open): Case =>
+  (how: CallName, open: Opener): Case =>
   (f) => {
     // Only a volume that is saved counts its changes.
     const h = new Hand(true)
@@ -143,6 +149,47 @@ const race =
     for (const [what, times] of Object.entries(seen)) f.isTrue(`never: ${what}`, times > 0)
   }
 
+/**
+ * The disk had no room, and something has changed since. So a file can only grow once that is saved. At some step another thread puts a
+ * link there that `O_PATH` has opened. The call changes the file or says that this one has no size, whichever it finds.
+ */
+const grows: Case = (f) => {
+  const h = new Hand(true)
+  const { root, store } = h.world
+  root.put(FIRST, new Uint8Array(SIZE), 0o666)
+  root.symlink(SECOND, LINK)
+  const fd = openedAt(h, FIRST)
+  const name = h.open(LINK, { flags: Open.PATH, nofollow: true })
+  if (name < 0) throw new Error(`open ${LINK}: ${name}`)
+  const helper = secondThread(h)
+  store[Head.FULL] = Errno.NOSPC
+  store[Head.FULL_AT] = store[Head.CHANGES]! - 1
+  const seen = { grown: 0, refused: 0, "refused after a wait": 0 }
+  const replace = ({ world }: Hand): void => {
+    if (world.by.dup(helper, name, fd, true, false) !== fd) throw new Error("dup2")
+  }
+  const save = (): void => {
+    const { kernel, store: w } = h.world
+    w[Head.FULL] = 0
+    w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+    kernel.wakeDiskWaiters()
+  }
+  atEachStep("ftruncate", h, OWNER, replace, (step) => {
+    const program = new Program(h)
+    const waits = onWaits(program, save)
+    const errno = program.resize(fd, LONGER)
+    const at = `step ${step}`
+    const isRefused = errno === Errno.BADF
+    f.equal(`${at}: errno`, errno, isRefused ? Errno.BADF : 0)
+    f.equal(`${at}: the size`, root.look(FIRST).size, isRefused ? SIZE : LONGER)
+    f.equal(`${at}: left to somebody else`, missed(h, "fd_filestat_set_size"), 0)
+    f.equal(`${at}: a file that the thread keeps`, h.world.kernel.proc(h.task.slot, P.Uses), 0)
+    seen[isRefused ? "refused" : "grown"]++
+    if (isRefused && waits() > 0) seen["refused after a wait"]++
+  })
+  for (const [what, times] of Object.entries(seen)) f.isTrue(`never: ${what}`, times > 0)
+}
+
 /** The pipe is full. The handler of a signal puts a file in its place, and then the call begins anew by itself. */
 const handled =
   (isThreaded: boolean): Case =>
@@ -177,7 +224,7 @@ const handled =
     f.isWhole(h)
   }
 
-const races: Cases = Object.fromEntries(
+const writes: Cases = Object.fromEntries(
   (Object.keys(calls) as CallName[]).flatMap((how) =>
     Object.entries(firsts).map(([name, open]) => [
       `another thread puts a file in the place of ${name} at each step of a ${how}`,
@@ -185,6 +232,10 @@ const races: Cases = Object.fromEntries(
     ]),
   ),
 )
+const races: Cases = {
+  ...writes,
+  "another thread puts only a name in the place of a file that grows on a full disk": grows,
+}
 const handlers: Cases = {
   "a handler puts a file in the place of a full pipe": handled(false),
   "a handler puts a file in the place of a full pipe, and there are two threads": handled(true),
