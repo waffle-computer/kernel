@@ -1505,9 +1505,8 @@ write behind the first pages of a file in memory
 write a file in memory when the cache gets full
   before: memory #dbadc3bc, files #7db196fe, names #990ecaa7, processes #4f6157f3, rest #13ad6913
   after: calls #44025d51, memory #38216743, files #a19231d4
-  stopped between 1: files #30ae1add
+  stopped between 1: files #539ccc01
   with a disk, before: memory #dbadc3bc, files #cdbf2c9f, names #3978dd55, processes #4f6157f3, rest #13ad6913
-  with a disk, stopped between 1: files #539ccc01
 
 write a file in memory when the maps of such files take half of the cache
   before: memory #2cccfbcf, files #87664561, names #a81e3433, processes #a1f85adf, rest #bd79ddf0
