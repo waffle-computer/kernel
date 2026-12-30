@@ -47,6 +47,7 @@ mod messages;
 mod names;
 mod notices;
 mod onward;
+mod passing;
 mod paths;
 mod polls;
 mod positions;

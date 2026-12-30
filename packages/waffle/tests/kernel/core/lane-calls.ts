@@ -1303,7 +1303,9 @@ const cases: Cases = {
     f.equal("open", await first.open("/open/b", RIGHT_READ | RIGHT_WRITE), 0)
     const fd = first.out
     const pages = new Set<string>()
-    lanes.onCall = (name) => void pages.add(name)
+    lanes.onCall = (name) => {
+      if (name.endsWith("_pages")) pages.add(name)
+    }
     first.bytes.set(all.subarray(0, one), BUFFER + 1)
     first.bytes.set(all.subarray(one), BUFFER + PIPE_BYTES)
     const pieces = first.list([BUFFER + 1, one], [BUFFER + PIPE_BYTES, other])

@@ -415,7 +415,7 @@ pub fn read_pieces(
     let mut brought = Span::NONE;
     let end = loop {
         let wanted = total - done;
-        let reply = read(done, wanted, tries.how());
+        let reply = read(done, wanted, tries.how() | step::REPORT_FILES);
         #[cfg(not(feature = "lane"))]
         if ends_with == EndsWith::Nothing
             && let Some(fd) = stream
@@ -443,7 +443,9 @@ pub fn read_pieces(
             Tried::NotHere => break None,
         };
         let needs_more = came & moved::NEEDS_MORE != 0;
-        let came = came & !moved::NEEDS_MORE;
+        let ends_message = came & moved::END_MESSAGE != 0;
+        let came = came & !(moved::NEEDS_MORE | moved::END_MESSAGE);
+        tries.has_files(ends_message);
         let put = put_down(stream, &mut pieces, &mut brought, came, tries.how());
         let Some(placed) = put else {
             tries.over_the_stage();
@@ -454,6 +456,10 @@ pub fn read_pieces(
             // Another thread has changed the list, or the bytes went over it. What had no place is lost unless it is still in its
             // pipe, and the call says so if nothing had one.
             break Some(Err(Errno::EFAULT.into()));
+        }
+        // As on Linux, also for one that waits for everything. The next step would write over the numbers of the files.
+        if ends_message {
+            break Some(Ok(()));
         }
         if needs_more {
             if tries.hands_on(done) {

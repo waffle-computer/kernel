@@ -78,6 +78,8 @@ mod state {
 }
 // The highest bit of `layout::step`.
 const _: () = assert!(step::DISK <= state::HOW);
+// Only beside one step. In `Tries::state` these bits mean something else.
+const _: () = assert!((step::CLOEXEC | step::REPORT_FILES) & state::HOW == 0);
 impl Drop for Tries {
     #[inline(always)]
     fn drop(&mut self) {
@@ -139,6 +141,13 @@ impl Tries {
     pub fn has_done_a_part(&mut self, bytes: u32) {
         self.state |= state::ENDS | state::FILE;
         self.goes_on(bytes);
+    }
+    /// Whether open files came with the bytes. Those that the program has no room for are closed by now, and one may have been the last
+    /// of an unlinked file. What is left of that goes when the call lets go, because it can wait for the lock: until then the numbers of
+    /// the others are only in the area of this Worker. Without a branch, or the compiler makes the way behind it twice.
+    #[inline(always)]
+    pub fn has_files(&mut self, have_come: bool) {
+        self.state |= u32::from(have_come) * state::FILE;
     }
     /// The call has moved so many bytes and needs more, for which it may have to wait. Behind a lane this try is over if it can't,
     /// see `again`. Then it leaves the next one all that the thread has kept for the call.

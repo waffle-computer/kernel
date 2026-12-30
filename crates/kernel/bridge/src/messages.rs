@@ -1,5 +1,6 @@
 //! `send` and `recv` with all that belongs to them. The bytes of a connection go the way of `read` and `write`. A datagram arrives
 //! as a whole or not at all, so its steps change nothing that anybody sees before the last one.
+use crate::passing::{Array, Files};
 use crate::program::{LONGEST_CALL, Pieces, Span};
 use crate::sockets::{NamePlace, no_place, socket_type, staged_address};
 use crate::streams::{
@@ -10,7 +11,7 @@ use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Tried, let_go_of_files};
 use crate::{Here, again, host, once_free};
 use abi::layout::{Errno, SocketType, answer, area, feature, message, step, wire};
-use abi::{Answer, Failure, RefusalOf};
+use abi::{Answer, Failure, RefusalOf, Reply};
 
 #[cfg(not(feature = "lane"))]
 pub(super) use kernel::peek;
@@ -93,7 +94,7 @@ const WORD: u32 = size_of::<u32>() as u32;
 
 #[unsafe(export_name = "runtime_net.send")]
 pub extern "C" fn send(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> Done {
-    let sent = send_message(fd, at, bytes, flags, 0, 0, out);
+    let sent = send_message(fd, Array::new(at, bytes), flags, 0, 0, Array::EMPTY, out);
     told(Call::Send, sent, || slow::send(fd, at, bytes, flags, out))
 }
 #[unsafe(export_name = "runtime_net.sendto")]
@@ -106,7 +107,15 @@ pub extern "C" fn sendto(
     to_bytes: u32,
     out: u32,
 ) -> Done {
-    let sent = send_message(fd, at, bytes, flags, to, to_bytes, out);
+    let sent = send_message(
+        fd,
+        Array::new(at, bytes),
+        flags,
+        to,
+        to_bytes,
+        Array::EMPTY,
+        out,
+    );
     told(Call::SendTo, sent, || {
         slow::sendto(fd, at, bytes, flags, to, to_bytes, out)
     })
@@ -123,10 +132,15 @@ pub extern "C" fn sendmsg(
     count: u32,
     out: u32,
 ) -> Done {
-    /// No open files go with a message yet, which is said as for a flag that nobody knows.
-    const UNKNOWN: i32 = -1;
-    let known = if count == 0 { flags } else { UNKNOWN };
-    let sent = send_message(fd, at, bytes, known, to, to_bytes, out);
+    let sent = send_message(
+        fd,
+        Array::new(at, bytes),
+        flags,
+        to,
+        to_bytes,
+        Array::new(fds, count),
+        out,
+    );
     told(Call::SendMessage, sent, || {
         slow::sendmsg(fd, at, bytes, flags, to, to_bytes, fds, count, out)
     })
@@ -170,23 +184,23 @@ fn on_socket(mut call: impl FnMut() -> Here<u32>) -> Answer {
 #[inline(never)]
 fn send_message(
     fd: i32,
-    at: u32,
-    bytes: u32,
+    data: Array,
     flags: i32,
     to: u32,
     to_bytes: u32,
+    control: Array,
     out: u32,
 ) -> Answer {
-    on_socket(|| send_from(fd, at, bytes, flags, to, to_bytes, out))
+    on_socket(|| send_from(fd, data, flags, to, to_bytes, control, out))
 }
 #[inline(always)]
 fn send_from(
     fd: i32,
-    at: u32,
-    bytes: u32,
+    data: Array,
     flags: i32,
     to: u32,
     to_bytes: u32,
+    control: Array,
     out: u32,
 ) -> Here<u32> {
     const KNOWN: i32 = message::DONTWAIT | message::NOSIGNAL;
@@ -196,14 +210,20 @@ fn send_from(
         Ok(kind) => kind == SocketType::Stream as u32,
         Err(failure) => return Some(Err(failure)),
     };
+    let (at, bytes) = data.parts();
+    let (fds, count) = control.parts();
     let (Some(from), Some(out)) = (Span::of(at, bytes), Span::of(out, WORD)) else {
         return no_place(fd);
     };
     if flags & !KNOWN != 0 {
         return Some(Err(Errno::ENOTSUP.into()));
     }
+    let files = match Files::sending(fds, count) {
+        Ok(files) => files,
+        Err(errno) => return Some(Err(errno.into())),
+    };
     let sent = if is_stream {
-        send_bytes(fd, from, bytes, flags, done.unwrap_or(0))?
+        send_bytes(fd, from, bytes, flags, done.unwrap_or(0), files)?
     } else {
         // Nobody waits to send one.
         let to = match address_of(to, to_bytes)? {
@@ -230,12 +250,14 @@ fn type_of(fd: i32, done: Option<u32>) -> Here<u32> {
 }
 /// Answers how many have gone. The try before this one has sent `done` of them.
 #[inline(always)]
-fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32, done: u32) -> Here<u32> {
+fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32, done: u32, files: Files) -> Here<u32> {
     let bytes = bytes.min(LONGEST_CALL);
     let mut tries = tries_for(bytes > WRITE_AT_ONCE)
         .saying(late_if(flags & message::DONTWAIT != 0))
         .behind(done);
-    let stream = Some(Stream {
+    // Files have to come into the queue in the same change as the first byte, and only `push` does both. A borrowed block goes into
+    // the pipe without it, so such a call goes over the stage.
+    let stream = files.is_empty().then_some(Stream {
         fd,
         is_socket: true,
     });
@@ -244,7 +266,7 @@ fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32, done: u32) -> Here<u3
         stream,
         Pieces::one(from),
         bytes,
-        |_, wanted, how| kernel::push(caller(), fd, wanted, how),
+        |done, wanted, how| kernel::push(caller(), fd, wanted, how | files.offer(done)),
     );
     tries.spend(moved.bytes);
     let is_broken = moved.is_broken() && moved.bytes == 0;
@@ -350,7 +372,7 @@ pub fn write_one(fd: i32, list: Pieces, total: u32) -> Moved {
 
 #[unsafe(export_name = "runtime_net.recv")]
 pub extern "C" fn recv(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> Done {
-    let came = receive_message(fd, at, bytes, flags, 0, 0, out);
+    let came = receive_message(fd, Array::new(at, bytes), flags, 0, 0, Array::EMPTY, out);
     told(Call::Receive, came, || {
         slow::recv(fd, at, bytes, flags, out)
     })
@@ -368,7 +390,15 @@ pub extern "C" fn recvfrom(
 ) -> Done {
     let came = match Span::of(out_flags, WORD) {
         Some(there) => {
-            let came = receive_message(fd, at, bytes, flags, from, from_bytes, out);
+            let came = receive_message(
+                fd,
+                Array::new(at, bytes),
+                flags,
+                from,
+                from_bytes,
+                Array::EMPTY,
+                out,
+            );
             put_flags(there, came);
             came
         }
@@ -394,11 +424,18 @@ pub extern "C" fn recvmsg(
 ) -> Done {
     let came = match (Span::of(out_flags, WORD), Span::of(out_count, WORD)) {
         (Some(flags_there), Some(count_there)) => {
-            let came = receive_message(fd, at, bytes, flags, from, from_bytes, out);
+            let came = receive_message(
+                fd,
+                Array::new(at, bytes),
+                flags,
+                from,
+                from_bytes,
+                Array::new(fds, room),
+                out,
+            );
             put_flags(flags_there, came);
-            // No open files come with a message yet.
-            if let (Ok(_), Some(count_there)) = (came.result(), count_there.unless_at_zero()) {
-                count_there.put_word::<0>(0);
+            if let (Ok(told), Some(count_there)) = (came.result(), count_there.unless_at_zero()) {
+                count_there.put_word::<0>(told >> step::FILES_SHIFT);
             }
             came
         }
@@ -414,30 +451,30 @@ pub extern "C" fn recvmsg(
 #[inline(always)]
 fn put_flags(there: Span, came: Answer) {
     if let (Ok(flags), Some(there)) = (came.result(), there.unless_at_zero()) {
-        there.put_word::<0>(flags);
+        there.put_word::<0>(flags & (message::CTRUNC | message::TRUNC) as u32);
     }
 }
-/// Answers the flags of what came. Not inlined, because three calls have it.
+/// Answers the flags of what came, and from `step::FILES_SHIFT` on how many files. Not inlined, because three calls have it.
 #[inline(never)]
 fn receive_message(
     fd: i32,
-    at: u32,
-    bytes: u32,
+    data: Array,
     flags: i32,
     from: u32,
     from_bytes: u32,
+    control: Array,
     out: u32,
 ) -> Answer {
-    on_socket(|| receive_to(fd, at, bytes, flags, from, from_bytes, out))
+    on_socket(|| receive_to(fd, data, flags, from, from_bytes, control, out))
 }
 #[inline(always)]
 fn receive_to(
     fd: i32,
-    at: u32,
-    bytes: u32,
+    data: Array,
     flags: i32,
     from: u32,
     from_bytes: u32,
+    control: Array,
     out: u32,
 ) -> Here<u32> {
     const KNOWN: i32 = message::PEEK
@@ -452,24 +489,27 @@ fn receive_to(
         Ok(kind) => kind == SocketType::Stream as u32,
         Err(failure) => return Some(Err(failure)),
     };
+    let (at, bytes) = data.parts();
+    let (fds, room) = control.parts();
     let places = (
         Span::of(at, bytes),
         Span::of(out, WORD),
         NamePlace::of(from, from_bytes),
+        Files::at(fds, room),
     );
-    let (Some(into), Some(out), Some(name)) = places else {
+    let (Some(into), Some(out), Some(name), Some(files)) = places else {
         return no_place(fd);
     };
     if flags & !KNOWN != 0 {
         return Some(Err(Errno::ENOTSUP.into()));
     }
     let (told_bytes, told_flags) = if is_stream {
-        let came = match receive_bytes(fd, into, bytes, flags, done.unwrap_or(0))? {
+        let came = match receive_bytes(fd, into, bytes, flags, done.unwrap_or(0), files)? {
             Ok(came) => came,
             Err(failure) => return Some(Err(failure)),
         };
         name.put_length(0);
-        (came, 0)
+        came
     } else {
         let came = match receive_one(fd, Pieces::one(into), bytes, how_of(flags))? {
             Ok(came) => came,
@@ -506,9 +546,16 @@ fn how_of(flags: i32) -> u32 {
     };
     peek | late_if(flags & message::DONTWAIT != 0)
 }
-/// Answers how many have come. The try before this one has put down `done` of them.
+/// Answers how many have come, and what there is to tell about the files with them. The try before this one has put down `done` bytes.
 #[inline(always)]
-fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32, done: u32) -> Here<u32> {
+fn receive_bytes(
+    fd: i32,
+    into: Span,
+    bytes: u32,
+    flags: i32,
+    done: u32,
+    files: Files,
+) -> Here<(u32, u32)> {
     let is_peek = flags & message::PEEK != 0;
     let (ends_with, all) = if flags & message::WAITALL != 0 && !is_peek {
         (EndsWith::Nothing, step::ALL | step::MORE)
@@ -519,14 +566,20 @@ fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32, done: u32) -> Here
     let mut tries = tries_to_read(&list, bytes)
         .saying(how_of(flags) | all)
         .behind(done);
+    let mut last = Reply::with(Answer::DONE, 0);
     let moved = read_pieces(
         &mut tries,
         Some(fd),
         list,
         bytes,
         ends_with,
-        |done, wanted, how| kernel::peek(caller(), fd, wanted, how, done),
+        |done, wanted, how| {
+            last = kernel::peek(caller(), fd, wanted, how | files.room(flags), done);
+            last
+        },
     );
+    // Before anything here can wait: the numbers are in the Worker's area, which other threads use meanwhile.
+    let received = files.take(last);
     tries.spend(moved.bytes);
     let Some(end) = moved.end else {
         // Whoever only looks begins anew.
@@ -534,7 +587,7 @@ fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32, done: u32) -> Here
         tries.hand_over(done, fd);
         return None;
     };
-    Some(ended(moved.bytes, end))
+    Some(ended(moved.bytes, end).map(|bytes| (bytes, received)))
 }
 /// A datagram that came.
 #[derive(Clone, Copy)]

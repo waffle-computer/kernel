@@ -35,8 +35,11 @@ export const PIECE_BYTES = 8
 export const PAGE = 4096
 /** The calls of the kernel that tell when the module makes them. */
 const WATCHED = [
+  "peek",
+  "push",
   "read",
   "read_at",
+  "reap",
   "receive",
   "send",
   "take_pages",

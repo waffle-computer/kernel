@@ -481,6 +481,8 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   staged: "an address",
   put: "bytes for the stage, which is the Worker's own",
   put_long: "bytes for the stage",
+  offer_file: "a number for the room for paths, which is the Worker's own",
+  received_files: "numbers from that room for the stage",
   take: "bytes from the stage",
   frozen_pages: "bytes for the stage",
   expect_names: "it only looks",
