@@ -1,5 +1,5 @@
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import { P } from "../../../kernel/core.ts"
+import { P } from "../../../../kernel/tables/layout.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"

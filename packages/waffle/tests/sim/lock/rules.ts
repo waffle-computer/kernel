@@ -1,5 +1,5 @@
 /** What holds for the lock whoever uses it, from what the simulator saw. */
-import { LOCK_WAITERS } from "../../kernel/core.ts"
+import { LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { Happened, type Note, type Rules } from "../threads.ts"
 import { AtWork } from "./at-work.ts"
 import { NOBODY, Owners } from "./owners.ts"

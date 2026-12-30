@@ -1,6 +1,7 @@
 /** Whether the handlers of a call were for a signal that asks the program to end, when several come. Then a download ends. */
 import { afterAll, describe, expect, test } from "bun:test"
-import { Disposition, Signal } from "../core.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import { Signal } from "../../../kernel/tables/layout.ts"
 import { makeWorld, type World } from "../world.ts"
 import { chooseForFile } from "../scene.ts"
 

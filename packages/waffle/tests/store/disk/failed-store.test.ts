@@ -1,6 +1,8 @@
 /** What programs hear of a store whose disk has failed in a flush. */
 import { afterAll, expect, test } from "bun:test"
-import { failForGood, FileState, Head, OpenFlag, StoreErrno } from "../../kernel/core.ts"
+import { failForGood } from "../../kernel/core.ts"
+import { FileState, Head } from "../../../kernel/tables/store.ts"
+import { OpenFlag, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
 import { Failed } from "../../../store/disk/head-values.ts"

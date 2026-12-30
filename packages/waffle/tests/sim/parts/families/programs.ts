@@ -1,15 +1,13 @@
+import type { Kernel } from "../../../kernel/core.ts"
+import { MaskChange, WaitEvent, WaitFor } from "../../../../kernel/tables/process.ts"
 import {
-  type Kernel,
-  MaskChange,
   P,
   Signal,
   THREAD_OVER,
-  WaitEvent,
-  WaitFor,
   WOULD_BLOCK,
   exited,
   signaled,
-} from "../../../kernel/core.ts"
+} from "../../../../kernel/tables/layout.ts"
 import type { Context } from "../../threads.ts"
 import { type Host, hostOf } from "../host.ts"
 import { maskOf, type SignalCalls, signalCallsFor } from "../mask/calls.ts"

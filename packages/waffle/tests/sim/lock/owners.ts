@@ -1,5 +1,5 @@
 /** Who has the lock, by what was stored in its word. */
-import { IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS } from "../../kernel/core.ts"
+import { IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { Happened, type Note, type Rules } from "../threads.ts"
 import { FROM_STOPPED, LockProperty } from "./properties.ts"
 import { Seen } from "./watch.ts"

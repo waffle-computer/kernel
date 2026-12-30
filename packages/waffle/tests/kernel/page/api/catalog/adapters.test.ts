@@ -9,7 +9,8 @@ import {
   type ProgramDefinition,
 } from "../../../../../kernel/page/types/programs.ts"
 import { PathRows } from "../../../core/path-rows.ts"
-import { newStat, StoreErrno, versionOf } from "../../../core.ts"
+import { newStat, Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
+import { versionOf } from "../../../../../kernel/worker/task/program-facts.ts"
 import { chooseForFile } from "../../../scene.ts"
 import {
   bytesOf,

@@ -1,5 +1,5 @@
 /** What the page asks for, by its own calls and by who has the lock, and whether its mark in `Head.TURNS` says the same. */
-import { LOCK_OWNER, LOCK_WAITERS, ONE_TURN, PAGE_WAITS } from "../../../kernel/core.ts"
+import { LOCK_OWNER, LOCK_WAITERS, ONE_TURN, PAGE_WAITS } from "../../../../kernel/tables/store.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Seen } from "../watch.ts"
 import { Call, N, type PageCall } from "./plan.ts"

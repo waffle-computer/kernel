@@ -5,7 +5,8 @@
  *
  * All Workers map this one table, for the same reason as `Vouched`: a message could still be on its way to a Worker that computes.
  */
-import { type ProgramFacts, type StoreStat as Stat, Time } from "../core.ts"
+import type { ProgramFacts } from "../worker/task/program-facts.ts"
+import { type Stat, Time } from "../tables/files.ts"
 import { nsAt } from "../../store/time.ts"
 
 /** No adapter has this number. */

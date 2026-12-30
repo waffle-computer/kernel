@@ -1,6 +1,11 @@
 /** Connections of all lengths, with queues that are often full. Only for the core in Rust. */
 import { join } from "node:path"
-import { BLOCK_BYTES, KEPT_BLOCKS, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
+import {
+  BLOCK_BYTES,
+  KEPT_BLOCKS,
+  PIPE_BUF,
+  SMALL_PIPE_BYTES,
+} from "../../../../kernel/tables/layout.ts"
 import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { AT } from "../../lock/tables.ts"

@@ -1,9 +1,9 @@
 /** Calls that few programs make: bytes at a place, times and sizes by name, and the alarm clock. */
-import { Access, EBADF, EINVAL, EISDIR, ESPIPE, SAVING_FLAGS } from "../abi/wire.ts"
-import { FileType, OpenFlag } from "../files/src/store.ts"
+import { Access, EBADF, EINVAL, EISDIR, ESPIPE, SAVING_FLAGS } from "../../abi/wire.ts"
+import { FileType, OpenFlag } from "../../tables/files.ts"
 import type { CombinedCalls } from "./calls.ts"
-import { F, FILE_ACCESS, FILE_PATH_ONLY, FileKind, isStored, P } from "./kernel/layout.ts"
-import type { Task } from "./task.ts"
+import { F, FILE_ACCESS, FILE_PATH_ONLY, FileKind, isStored, P } from "../../tables/layout.ts"
+import type { Task } from "../../worker/task/task.ts"
 
 /** The row of an open file that can be used with `access`, or `EBADF`. */
 function openFor(calls: CombinedCalls, p: Task, fd: number, access: number): number {

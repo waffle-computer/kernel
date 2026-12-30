@@ -3,7 +3,7 @@
  * WebKit loses some `Atomics.waitAsync` wake-ups, so it also looks by itself: soon after something happened,
  * and then less and less often.
  */
-import { type Kernel } from "../core.ts"
+import type { Kernel } from "../core.ts"
 
 const FIRST_LOOK_MS = 4
 const LAST_LOOK_MS = 250

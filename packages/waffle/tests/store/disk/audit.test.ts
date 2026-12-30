@@ -7,11 +7,10 @@ import {
   DIRECT_PAGES,
   Head,
   InodeField as I,
-  newStat,
-  OpenFlag,
   PAGE,
   PAGE_WORDS,
-} from "../../kernel/core.ts"
+} from "../../../kernel/tables/store.ts"
+import { newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../mounted.ts"

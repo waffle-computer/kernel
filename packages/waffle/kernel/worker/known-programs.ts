@@ -1,5 +1,5 @@
 /** The programs that a Worker has met: those with a number, which all Workers know, and those that are only in files. */
-import { NONE } from "../core.ts"
+import { NONE } from "../tables/layout.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { Program } from "./program.ts"
 

@@ -5,25 +5,18 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import { Waiter } from "../../../kernel/core-ts/late/askings.ts"
-import { fillWaiting } from "../../../kernel/late/filled.ts"
 import {
-  Durable,
-  Errno,
-  FIRST_PROCESS_LOAD,
-  formatFiles,
-  Head,
-  LoadField,
-  LoadState,
-  MAX_FDS,
-  newStat,
+  Waiter,
   NO_PROGRAM,
   NO_THREAD,
-  OpenFlag,
-  PAGE_OWNER,
-  ROOT_INO,
   Unfinished,
-} from "../core.ts"
+} from "../../../kernel/worker/task/unfinished.ts"
+import { fillWaiting } from "../../../kernel/late/filled.ts"
+import { Durable, Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
+import { Errno, MAX_FDS, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { formatFiles } from "../core.ts"
+import { newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { newWorker, OTHER, stopClock, type World, worldOn } from "../world.ts"
 import { coreFile } from "./files.ts"

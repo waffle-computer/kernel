@@ -1,7 +1,7 @@
 /** What a call has answered and written into the memory of its program, in words. */
 import * as errnos from "../../../../core/control/errno.ts"
 import { failureOf } from "../../../../kernel/lane/shapes.ts"
-import { STAT_BYTES } from "../../core.ts"
+import { STAT_BYTES } from "../../../../kernel/abi/file-calls.ts"
 import { type Answer, BUFFER, importOf, type Program, type Room, UNTOUCHED } from "../program.ts"
 import { bytesIn } from "./bytes.ts"
 import { entriesIn } from "./entries.ts"

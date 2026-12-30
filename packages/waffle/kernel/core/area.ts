@@ -1,7 +1,7 @@
 /** What each instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
-import { MASK_WORDS } from "../core-ts/combined/kernel/layout.ts"
-import { SOURCE_WORDS } from "../core-ts/files/src/store.ts"
-import { MAX_INOTIFY } from "../core-ts/terminals/kernel/rows.ts"
+import { MASK_WORDS } from "../tables/layout.ts"
+import { SOURCE_WORDS } from "../tables/files.ts"
+import { MAX_INOTIFY } from "../tables/rows.ts"
 
 const ALIGNED = 64
 /** The longest path that Rust takes, and room after it for the vector steps of a search and for whole pieces of a link's text. */

@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { Access } from "../../../kernel/core.ts"
+import { Access } from "../../../../kernel/tables/layout.ts"
 import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"

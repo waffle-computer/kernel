@@ -10,7 +10,8 @@ import {
   type SharedMemoryPlatform,
 } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
-import { kernelLayout, NONE } from "../core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { NONE } from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedWorker } from "./played.ts"
 import { makeWorld } from "../world.ts"

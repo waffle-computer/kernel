@@ -2,7 +2,7 @@
  * A long write, and others who wait for the lock between two of its steps. One of them ends, is told to stop or stands still at
  * each access of theirs that others can notice, and after that somebody else goes on at each such access of anybody.
  */
-import { Head } from "../../../kernel/core.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
 import {
   type Case,
   Op,

@@ -1,197 +1,102 @@
-// The kernel's tables and the operations on them. Every Worker runs this code on the same shared
-// words. One lock guards all of it, and the file store too. Every change to a live word is first noted in the
-// undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
-import { AT_CWD } from "../../abi/calls.ts"
+import { AT_CWD } from "../../../abi/calls.ts"
 import { sharedNow } from "../../../../store/clock.ts"
-import { nsAt, putNs } from "../../../../store/time.ts"
-import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
-import { SharedLock, type UnderLock } from "../../files/src/shared/lock.ts"
+import { putNs } from "../../../../store/time.ts"
+import { Head, UNDO_PAIRS } from "../../../tables/store.ts"
+import { SharedLock } from "../../files/src/shared/lock.ts"
+import type { UnderLock } from "../../../tables/lock.ts"
 import { settle } from "../../files/src/shared/undo.ts"
 import { Commands } from "../../late/commands.ts"
-import { modules } from "../modules.ts"
+import { modules } from "../../../modules.ts"
 import { passAlarmOn } from "./alarms.ts"
-import { appOf, joinApp, leaveApp } from "./apps.ts"
-import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
+import { appOf } from "../../../tables/apps.ts"
+import { joinApp, leaveApp } from "./apps.ts"
+import { CONTINUED, SENT, stoppedBy } from "../../../abi/child-status.ts"
 import { afterEnd, beFirst, endEverybody, forceStop, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
-import {
-  Access,
-  asleepAt,
-  BLOCK_BASE,
-  BLOCK_BYTES,
-  ChildNews,
-  descriptorsIn,
-  Doing,
-  Errno,
-  exited,
-  F,
-  FD_CLOEXEC,
-  FD_FILE,
-  FD_PREOPEN,
-  FILE_ACCESS,
-  FILE_BASE,
-  FIRST_PID,
-  FIRST_UMASK,
-  FILE_FLAGS,
-  FILE_PATH_ONLY,
-  FileKind,
-  FIRST_ADDED_KIND,
-  Futex,
-  G,
-  I,
-  isStored,
-  Kept,
-  Job,
-  KEPT_BLOCKS,
-  KNOWN_BASE,
-  KNOWN_WORDS,
-  Knows,
-  LANES,
-  LEAVING,
-  M,
-  MAIN_THREAD,
-  MASK_WORDS,
-  MAX_FDS,
-  MAX_FILES,
-  MAX_MEMORIES,
-  MOST_PIPES,
-  MOST_PROCS,
-  MAX_SIGNAL,
-  LAST_PID,
-  MAX_TERMINALS,
-  MAX_THREADS,
-  MAX_WORKERS,
-  MEMORY_BASE,
-  MemoryState,
-  NO_BIRTH,
-  NONE,
-  P,
-  PIPE_BASE,
-  PIPE_BUF,
-  PROC_BASE,
-  ProcState,
-  PROGRAM_WORDS,
-  QUEUE_BASE,
-  ROOT_UID,
-  Signal,
-  signalIn,
-  signaled,
-  SMALL_PIPE_BYTES,
-  T,
-  TERMINAL_BASE,
-  TERMIOS_WORDS,
-  THREAD_OVER,
-  W,
-  WORKER_BASE,
-  WorkerState,
-  WOULD_BLOCK,
-  WORD_BYTES,
-} from "./layout.ts"
-import { beganIn, type KernelLayout } from "./memory.ts"
+import { Access, asleepAt, BLOCK_BASE, BLOCK_BYTES, ChildNews, descriptorsIn, Doing, Errno, exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FIRST_PID, FIRST_UMASK, FileKind, FIRST_ADDED_KIND, Futex, G, I, isStored, Kept, Job, KEPT_BLOCKS, KNOWN_BASE, KNOWN_WORDS, Knows, LANES, LEAVING, M, MAIN_THREAD, MASK_WORDS, MAX_FILES, MAX_MEMORIES, MAX_SIGNAL, LAST_PID, MAX_TERMINALS, MAX_THREADS, MAX_WORKERS, MEMORY_BASE, MemoryState, NO_BIRTH, NONE, P, PIPE_BASE, PIPE_BUF, PROC_BASE, ProcState, PROGRAM_WORDS, QUEUE_BASE, ROOT_UID, Signal, signalIn, signaled, SMALL_PIPE_BYTES, T, TERMINAL_BASE, TERMIOS_WORDS, THREAD_OVER, W, WORKER_BASE, WorkerState, WOULD_BLOCK, WORD_BYTES } from "../../../tables/layout.ts"
+import { beganIn, type KernelLayout } from "../../../tables/memory.ts"
 import { tellOfLife } from "./process-files.ts"
-import { Life } from "../../terminals/kernel/rows.ts"
+import { Life } from "../../../tables/rows.ts"
 import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
 import { BrokenTables } from "../../../core/broken-tables.ts"
 import { LongTime, longTime, stepsOf, TIME_UNITS } from "../../../core/long-times.ts"
 import { Answer, BrokenWord, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
-import type { Runs } from "../../late/commands.ts"
-import { ring } from "../../threads/lane/layout.ts"
-
+import type { Runs } from "../../../tables/commands.ts"
+import { ring } from "../../../lane/layout.ts"
+import { PIPE_TAG, QUARANTINE_TAG, MaskChange, Disposition, WaitEvent, WaitFor, Ready, WaitResult, Condemned, type MemoryNeeds, type MemoryLimits, type MemoryRoom, type JobRequest, type ChildStart, type BellOf } from "../../../tables/process.ts"
+import { Tables } from "../../../tables/readers.ts"
 const WORD_BITS = 32
-/** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
-const PIPE_TAG = MOST_PROCS + 1
-const QUARANTINE_TAG = PIPE_TAG + MOST_PIPES
-/** For blocks of modules beside the kernel, which check them themselves. */
-export const MODULE_TAG = QUARANTINE_TAG + MAX_WORKERS
+
 /** Blocks from `first` up to `end`. */
 interface Run { readonly first: number; readonly end: number }
+
 const NOTHING: Run = { first: 0, end: 0 }
+
 const NONBLOCK = 4
+
 /** What a Worker has to know about a program for a job of `kind`. */
 function knowledgeFor(kind: Job): Knows {
   if (kind === Job.Resume) return Knows.Forks
   return kind === Job.ResumeWhole ? Knows.AllForks : Knows.Start
 }
+
 /** More than all shared memories can have, so it is no limit. */
 const MOST_LIMIT = 0x7ffffffe
+
 /** The word with the bit of `module`, which is the number of a program in the image. */
 const knownAt = (worker: number, module: number, kind: Job): number => KNOWN_BASE + worker * KNOWN_WORDS + knowledgeFor(kind) * PROGRAM_WORDS + (module >>> 5)
+
 /** A process in the queue goes to a busy Worker after this time when no other Worker is on its way. The page may be too busy to start one. */
 const PATIENCE_MS = 100
+
 /** So long it waits for one that is. Most browsers need less, but a start can also fail without a word. */
 const START_PATIENCE_MS = 1000
+
 const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
+
 /** Calls `on` with the number of each bit of `mask`, the lowest first, counted from `base`. */
 function eachOf(mask: number, base: number, on: (index: number) => void): void {
   for (let left = mask; left !== 0; left &= left - 1) on(base + lowest(left))
 }
+
 const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
+
 /** The byte beside the word of one of its times. */
 const byteOf = (slot: number, which: LongTime): number => (rowOf(slot) + P.LongTimes) * WORD_BYTES + which
 
+
 const bitOf = (signal: number) => 1 << signal
+
 const hasBit = (mask: number, number: number): boolean => (mask & (1 << number)) !== 0
+
 /** Milliseconds for all agents of the page. Only differences mean something, and it wraps around. */
 const clock = (): number => sharedNow() | 0
+
 const UNCATCHABLE = bitOf(Signal.KILL) | bitOf(Signal.STOP)
+
 /** Nobody hears of it, because its parent has forgotten that child. */
 const NEVER_BEGAN = 127
+
 /** Signals without effect unless handled. */
 const DISCARDED = [Signal.CHLD, Signal.CONT, Signal.URG, Signal.WINCH, Signal.CANCEL]
   .reduce((mask, signal) => mask | bitOf(signal), 0)
+
 /** Mistakes of the program itself. */
 const FAULTS = [Signal.ILL, Signal.TRAP, Signal.BUS, Signal.FPE, Signal.SEGV, Signal.SYS]
   .reduce((mask, signal) => mask | bitOf(signal), 0)
+
 /** Of several signals that would end a process, the one it takes first, as on Linux. */
 const takenFirst = (mask: number) => lowest(mask & bitOf(Signal.KILL) || mask & FAULTS || mask)
-export enum MaskChange {
-  Block = 0,
-  Unblock = 1,
-  Set = 2,
-}
-export enum Disposition {
-  Default = 0,
-  Ignore = 1,
-  Handle = 2,
-}
-/** What `wait` tells about them. */
-export enum WaitEvent {
-  Ended = 1,
-  Stopped = 2,
-  Continued = 4,
-}
-/** Which children `wait` looks at. */
-export enum WaitFor {
-  Any = 0,
-  Pid = 1,
-  Group = 2,
-}
-/** `poll` bits. */
-export enum Ready {
-  In = 1,
-  Out = 4,
-  Err = 8,
-  Hup = 16,
-  Invalid = 32,
-  /** The other side sends no more. Only those who ask with `WANT_END` are told. */
-  End = 0x2000,
-}
+
 export interface PollRequest {
   readonly fd: number
   readonly want: number
   revents: number
 }
 
-/** What a wait for a word of a program's memory answers, with the numbers that Wasm has for it. */
-export enum WaitResult {
-  Woken = 0,
-  Changed = 1,
-  Late = 2,
-}
 /** A mask that lets nothing through. */
 const ALL_SIGNALS = -1
 
-export class Condemned extends Error {}
 /** What the file store does inside a change of the kernel. The lock is held. */
 export interface Handles {
   /** The last descriptor of an open file is gone, and its handle goes in the same change. */
@@ -216,6 +121,7 @@ export interface Handles {
   /** The core in Rust undoes or finishes such a change of this Worker next. What is noted here about it goes. */
   forgetChange(): void
 }
+
 /** A kind of open file that a module beside the kernel looks after. The lock is held in all of these. */
 export interface FileType {
   /** `poll` bits that hold now, of those that `want` asks for, and the ones that are always told. */
@@ -231,6 +137,7 @@ export interface FileType {
   /** Nobody has this file any more, but its row is not free: a Worker is about to tell the host, see `tell_later` in `ground/src/lock.rs`. */
   isUntold?(file: number): boolean
 }
+
 /** Locks on files, for a kernel that has them. It hears about closing only while there are any. The lock is held. */
 export interface DescriptorLocks {
   /** A process has closed one of its descriptors of this file. */
@@ -240,74 +147,11 @@ export interface DescriptorLocks {
   /** The thread waits for no lock any more. */
   stopWaiting(slot: number): void
 }
-/** What a program with threads needs to run in a memory of its own, in pages of 64 KiB. */
-export interface MemoryNeeds {
-  /** Memories that will do when nobody has them, and those that are best, a bit each. */
-  readonly useful: number
-  readonly preferred: number
-  /** What it has there at first, and what it may have when the memory is new. */
-  readonly pages: number
-  readonly most: number
-  /** So many more the engine may add to each, see `reservedFor`. */
-  readonly spare: number
-  readonly tables: number
-}
-/** In pages of 64 KiB. */
-export interface MemoryLimits {
-  readonly pages: number
-  /** What only small programs get, so that a shell and its commands still work when a large one has taken the rest. */
-  readonly spare: number
-  /** The most that a small program has. */
-  readonly small: number
-  /**
-   * For all memories that threads share, together. An engine may never give one back, so the kernel keeps them for later
-   * programs, and what one program made it grow to is gone for programs with a memory of their own.
-   */
-  readonly shared: number
-}
-/** So many pages all shared memories may have together, and so many all programs. */
-export interface MemoryRoom {
-  readonly shared: number
-  readonly all: number
-}
-export interface MemoryRow {
-  readonly state: MemoryState
-  /** What a program may have in it, what it has itself, and that with what is kept for whoever gets it. */
-  readonly most: number
-  readonly size: number
-  readonly counts: number
-}
-export interface JobRequest {
-  readonly kind: Job
-  readonly module: number
-  readonly block: number
-  readonly value: number
-  readonly bytes: number
-  readonly arena: number
-  readonly from: number
-}
+
 
 type UpToSeven = readonly [unknown?, unknown?, unknown?, unknown?, unknown?, unknown?, unknown?]
 
-/** A bell and the Worker that sleeps on it. */
-/** What the child of a `posix_spawn` doesn't have from its parent. */
-export interface ChildStart {
-  readonly beginsSession: boolean
-  /** 0 for one of its own. */
-  readonly group: number | undefined
-  /** The signals that it holds back, a bit each. */
-  readonly mask: number | undefined
-  /** Those that it neither handles nor ignores. */
-  readonly defaults: number
-}
-export interface BellOf {
-  readonly worker: number
-  readonly words: Int32Array
-}
-
-export class Kernel {
-  readonly words: Int32Array
-  readonly bytes: Uint8Array
+export class Kernel extends Tables {
   /** The caller's wake word as it was when an operation answered WOULD_BLOCK. */
   parkedAt = 0
   /** A process of this Worker may go on. */
@@ -375,15 +219,14 @@ export class Kernel {
   readonly began: number
 
   constructor(
-    readonly memory: SharedArrayBuffer,
+    memory: SharedArrayBuffer,
     /** Of the store, which has the lock and the undo log. */
-    readonly at: KernelLayout,
+    at: KernelLayout,
     readonly worker: number,
     /** What one Worker sleeps on instead of its wake word, because programs without the tables wake it too. */
     readonly bell?: BellOf,
   ) {
-    this.words = new Int32Array(memory)
-    this.bytes = new Uint8Array(memory)
+    super(memory, at)
     this.commands = new Commands(this.words, at.processes)
     this.began = beganIn(memory)[0]!
     this.mutex = new SharedLock(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
@@ -658,8 +501,7 @@ export class Kernel {
     const lines: string[] = [`lock ${this.mutex.holder}`]
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       if (this.proc(slot, P.State) === ProcState.Free) continue
-      const fields = ["State", "Status", "Pid", "Parent", "Home", "Worker", "Kill", "Pending", "Blocked", "Caught", "Job", "Wake", "Suspended", "Critical", "Threads", "Futex", "Exit", "Still", "Active"] as const
-      lines.push(`${slot}: ${fields.map((name) => `${name} ${this.proc(slot, P[name])}`).join(", ")}`)
+      lines.push(`${slot}: State ${this.proc(slot, P.State)}, Status ${this.proc(slot, P.Status)}, Pid ${this.proc(slot, P.Pid)}, Parent ${this.proc(slot, P.Parent)}, Home ${this.proc(slot, P.Home)}, Worker ${this.proc(slot, P.Worker)}, Kill ${this.proc(slot, P.Kill)}, Pending ${this.proc(slot, P.Pending)}, Blocked ${this.proc(slot, P.Blocked)}, Caught ${this.proc(slot, P.Caught)}, Job ${this.proc(slot, P.Job)}, Wake ${this.proc(slot, P.Wake)}, Suspended ${this.proc(slot, P.Suspended)}, Critical ${this.proc(slot, P.Critical)}, Threads ${this.proc(slot, P.Threads)}, Futex ${this.proc(slot, P.Futex)}, Exit ${this.proc(slot, P.Exit)}, Still ${this.proc(slot, P.Still)}, Active ${this.proc(slot, P.Active)}`)
     }
     for (let worker = 0; worker < MAX_WORKERS; worker++) {
       const row = WORKER_BASE + worker * W.WORDS
@@ -683,19 +525,6 @@ export class Kernel {
   countMemories(change: number): number {
     const at = WORKER_BASE + this.worker * W.WORDS + W.Memories
     return this.core?.countMemories(change) ?? Atomics.add(this.words, at, change) + change
-  }
-  /** What the programs of all Workers have together, in pages. An ended Worker's count until `recover`. */
-  memoryHeld(): number {
-    return this.heldIn(W.Pages)
-  }
-  /** How many memories the programs of all Workers have. Those that threads share are not among them. */
-  memoriesHeld(): number {
-    return this.heldIn(W.Memories)
-  }
-  private heldIn(word: W.Pages | W.Memories): number {
-    let all = 0
-    for (let worker = 0; worker < MAX_WORKERS; worker++) all += Atomics.load(this.words, WORKER_BASE + worker * W.WORDS + word)
-    return all
   }
   /**
    * Count `pages` more, unless all programs would then have more than `most` with the memories that threads share. Two that ask at
@@ -826,16 +655,6 @@ export class Kernel {
     for (let worker = 0; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)
     this.wakeEveryone()
   }
-
-  /** The number of a process of `worker` that has to end and is still there, or `NONE`. A stopped one only ends once it goes on. Only a hint. */
-  dyingIn(worker: number): number {
-    const { words } = this
-    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
-      const row = rowOf(slot)
-      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && this.isEnding(slot)) return words[row + P.Pid]!
-    }
-    return NONE
-  }
   private endWorkerProcesses(worker: number, blockTag: number): void {
     const { words } = this
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
@@ -915,13 +734,6 @@ export class Kernel {
       this.wakeWorker(worker)
     }
   }
-
-  // Blocks of shared data: pipe buffers, arguments and fork memory
-
-  /** Where a block begins, in bytes. */
-  blockAt(block: number): number {
-    return this.at.blockBytes + block * BLOCK_BYTES
-  }
   allocate(count: number, tag: number, isForPage = false): number {
     const { blocks } = this.at
     const end = isForPage ? blocks : blocks - Kept.Blocks
@@ -982,19 +794,11 @@ export class Kernel {
     this.free(first, Math.ceil(bytes / BLOCK_BYTES))
   }
 
-  data(block: number, bytes: number): Uint8Array {
-    return new Uint8Array(this.memory, this.blockAt(block), bytes)
-  }
-
   // Processes
 
   /** Whether this is the page's own agent. It may take the last rows of each table, see `Kept`. */
   private isPage(slot: number): boolean {
     return slot !== NONE && this.words[rowOf(slot) + P.IsPage] !== 0
-  }
-  /** From this row on, no process has one. Whoever looks at all of them stops here. */
-  get procHigh(): number {
-    return this.words[G.ProcHigh]!
   }
   /** Nobody has this row any more. */
   private vacate(slot: number): void {
@@ -1883,15 +1687,6 @@ export class Kernel {
   private setpgidLocked(caller: number, slot: number, group: number): number {
     return setpgid(this, caller, slot, group)
   }
-  /** Its process is stopped. Only going on changes that, or its end. */
-  isStopped(slot: number): boolean {
-    const kill = this.proc(slot, P.Kill)
-    return kill !== Signal.KILL && kill !== LEAVING && this.proc(this.proc(slot, P.Home), P.Stopped) !== 0
-  }
-  /** It has to leave its program. When it is stopped, only once it goes on. */
-  isEnding(slot: number): boolean {
-    return this.proc(slot, P.Kill) !== 0 && !this.isStopped(slot)
-  }
 
   /** What a process does with a signal, for all of its threads. */
   dispose(slot: number, signal: number, how: Disposition, noChildWait: boolean, noChildStop = false): number {
@@ -2084,29 +1879,8 @@ export class Kernel {
     this.set(row + P.Taken, 0)
     if (words[home + P.After] !== Job.None) this.set(home + P.Shared, words[home + P.Shared]! | bitOf(taken))
   }
-
-  // Threads
-
-  /** The row of the process that a thread belongs to. */
-  homeOf(slot: number): number {
-    return this.proc(slot, P.Home)
-  }
-  /** The thread after `slot` in its process, or NONE. The first is the row of the process itself. */
-  nextThread(slot: number): number {
-    return this.words[rowOf(slot) + P.NextThread]! - 1
-  }
   wakeThreads(home: number): void {
     for (let slot = home; slot !== NONE; slot = this.nextThread(slot)) this.wakes.push(rowOf(slot) + P.Wake)
-  }
-  /** Whether the process of `slot` has more than one thread. */
-  hasThreads(slot: number): boolean {
-    return this.proc(this.proc(slot, P.Home), P.Threads) !== 0
-  }
-  /** The row of a thread by its number inside the process of `slot`, or NONE. */
-  threadOf(slot: number, thread: number): number {
-    let at = this.proc(slot, P.Home)
-    while (at !== NONE && this.proc(at, P.Thread) !== thread) at = this.nextThread(at)
-    return at
   }
 
   /**
@@ -2115,10 +1889,6 @@ export class Kernel {
    */
   spawnThread(caller: number, module: number, argument: number, version = 0n): number {
     return this.core?.spawnThread(caller, module, argument, version) ?? this.change(this, this.spawnThreadLocked, caller, module, argument, version)
-  }
-  /** The `version` that this thread was started with. */
-  versionFor(slot: number): bigint {
-    return nsAt(this.words, rowOf(slot) + P.Version)
   }
   private spawnThreadLocked(caller: number, module: number, argument: number, version: bigint): number {
     const { words } = this
@@ -2315,10 +2085,6 @@ export class Kernel {
   /** The process of `slot` runs that from now on, as `/proc` tells it. */
   runs(slot: number, runs: Runs): void {
     if (!this.core?.runs(slot, runs)) this.commands.runs(this.proc(slot, P.Home), runs)
-  }
-  /** How the process of `slot` ends, for a thread that was told to leave. */
-  exitOf(slot: number): number {
-    return this.proc(this.proc(slot, P.Home), P.Exit) - 1
   }
 
   /** Sends a signal to one thread of the caller's process. 0 only looks for it. */
@@ -2738,34 +2504,9 @@ export class Kernel {
     this.set(row + M.Size, size)
     if (this.words[row + M.State] !== MemoryState.Kept) this.set(row + M.Counts, size)
   }
-  /** How many pages all shared memories have, with what is kept for some. */
-  sharedHeld(): number {
-    let all = 0
-    for (let at = MEMORY_BASE + M.Counts; at < QUEUE_BASE; at += M.WORDS) all += Atomics.load(this.words, at)
-    return all
-  }
-  /** The same without what is kept. Nobody can give that up. */
-  sharedMade(): number {
-    let all = 0
-    for (let at = MEMORY_BASE + M.Size; at < QUEUE_BASE; at += M.WORDS) all += Atomics.load(this.words, at)
-    return all
-  }
-  /** How many pages the page lets shared memories become beside those that are there, of which each may get so many to `spare`. */
-  memoryLeft(spare: number): number {
-    const limit = Atomics.load(this.words, G.MemoryLimit) - 1
-    if (limit === NONE) return Infinity
-    let left = limit
-    for (let row = MEMORY_BASE; row < QUEUE_BASE; row += M.WORDS) if (Atomics.load(this.words, row + M.State) !== MemoryState.None) left -= Atomics.load(this.words, row + M.Maximum) + spare
-    return left
-  }
   /** For the page: they may become so large together. */
   limitMemories(pages: number): void {
     Atomics.store(this.words, G.MemoryLimit, Math.max(0, Math.min(pages, MOST_LIMIT)) + 1)
-  }
-  /** What the table says of a memory. Another Worker may change it meanwhile. */
-  memoryAt(memory: number): MemoryRow {
-    const word = (at: M): number => Atomics.load(this.words, MEMORY_BASE + memory * M.WORDS + at)
-    return { state: word(M.State), most: word(M.Maximum), size: word(M.Size), counts: word(M.Counts) }
   }
   /** This Worker has received that memory. */
   learnMemory(memory: number): void {
@@ -2786,16 +2527,6 @@ export class Kernel {
     this.set(rowOf(to) + P.Memory, this.words[rowOf(from) + P.Memory]!)
     this.set(rowOf(from) + P.Memory, 0)
     this.freeKeptOf(to)
-  }
-  memoryOf(slot: number): number {
-    return this.proc(this.proc(slot, P.Home), P.Memory) - 1
-  }
-  /** Where the size of the program in a memory is written. */
-  memorySizeAt(memory: number): { readonly words: Int32Array; readonly at: number } {
-    return { words: this.words, at: MEMORY_BASE + memory * M.WORDS + M.Pages }
-  }
-  memoryPages(memory: number): number {
-    return Atomics.load(this.words, MEMORY_BASE + memory * M.WORDS + M.Pages)
   }
   setMemoryPages(memory: number, pages: number): void {
     if (!this.core?.setMemoryPages(memory, pages)) Atomics.store(this.words, MEMORY_BASE + memory * M.WORDS + M.Pages, pages)
@@ -2861,17 +2592,6 @@ export class Kernel {
   /** The disk Worker has answered. */
   wakeDiskWaiters(): void {
     for (let i = 0; i < this.at.maskWords; i++) if (Atomics.load(this.words, G.DiskWait + i) !== 0) return this.change(this, this.wakeWaiters, G.DiskWait)
-  }
-
-  /** The row of a process, or NONE. */
-  find(pid: number): number {
-    for (let slot = 0, end = this.procHigh; slot < end; slot++)
-      if (this.proc(slot, P.State) !== ProcState.Free && this.proc(slot, P.Pid) === pid && this.proc(slot, P.Home) === slot) return slot
-    return NONE
-  }
-
-  proc(slot: number, field: P): number {
-    return Atomics.load(this.words, PROC_BASE + slot * P.WORDS + field)
   }
 
   setProc(slot: number, field: P, value: number): void {
@@ -2953,25 +2673,6 @@ export class Kernel {
     const row = PROC_BASE + slot * P.WORDS
     if (fd >= this.words[row + P.FdHigh]!) this.set(row + P.FdHigh, fd + 1)
     this.set(row + P.Fds + fd, word)
-  }
-
-  /** All descriptors of a process are below this one. */
-  fdHigh(slot: number): number {
-    return this.words[PROC_BASE + slot * P.WORDS + P.FdHigh]!
-  }
-  /** The description behind a descriptor, or -1. */
-  file(slot: number, fd: number): number {
-    if (fd < 0 || fd >= MAX_FDS) return NONE
-    return (this.words[PROC_BASE + slot * P.WORDS + P.Fds + fd]! & FD_FILE) - 1
-  }
-
-  fdWord(slot: number, fd: number): number {
-    if (fd < 0 || fd >= MAX_FDS) return 0
-    return this.words[PROC_BASE + slot * P.WORDS + P.Fds + fd]!
-  }
-
-  fileWord(file: number, field: F): number {
-    return this.words[FILE_BASE + file * F.WORDS + field]!
   }
 
   /** Inside a change of the store that opens a file: the free descriptor `fd` leads to `file`, a free row, from now on. */
@@ -3381,9 +3082,6 @@ export class Kernel {
   private freeTerminalLocked(terminal: number): void {
     this.set(TERMINAL_BASE + terminal * T.WORDS + T.State, 0)
   }
-  terminalWord(terminal: number, field: T): number {
-    return Atomics.load(this.words, TERMINAL_BASE + terminal * T.WORDS + field)
-  }
   setTerminalWord(terminal: number, field: T, value: number): void {
     this.change(this, this.setTerminalLocked, TERMINAL_BASE + terminal * T.WORDS + field, value)
   }
@@ -3536,5 +3234,6 @@ export class Kernel {
     }
   }
 }
+
 
 export { exited }

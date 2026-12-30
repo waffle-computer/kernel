@@ -7,20 +7,18 @@ import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
 import {
   type Around,
-  type BellOf,
   type CoreModules,
   RustCore,
   Files,
   Kernel,
-  type KernelLayout,
-  kernelLayout,
   newMemory,
-  newStat,
-  ROOT_INO,
   wordsOf,
-  Durable,
   formatFiles,
 } from "./core.ts"
+import type { BellOf } from "../../kernel/tables/process.ts"
+import { type KernelLayout, kernelLayout } from "../../kernel/tables/memory.ts"
+import { newStat, ROOT_INO } from "../../kernel/tables/files.ts"
+import { Durable } from "../../kernel/tables/store.ts"
 import { coreNamed, Core, modulesFor } from "./core/builds.ts"
 import { CheckedCore } from "./core/checked.ts"
 import { coreFile } from "./core/files.ts"

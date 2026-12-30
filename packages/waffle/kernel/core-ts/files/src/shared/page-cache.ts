@@ -1,15 +1,14 @@
-import { Errno } from "../store.ts"
+import { Errno } from "../../../../tables/files.ts"
 import { freePage, type Locked } from "./changes.ts"
-import { checksum } from "./checksum.ts"
-import { type DiskFile, HandleLost } from "./disk-file.ts"
-import type { Index } from "./index.ts"
+import { checksum } from "../../../../../store/log/checksum.ts"
+import { type DiskFile, HandleLost } from "../../../../../store/disk/disk-file.ts"
+import type { Index } from "../../../../../store/disk/index.ts"
 import type { MemoryPages } from "./memory-pages.ts"
-import { COLD_MAP, DIRECT_PAGES, fileAt, Head, InodeField as I, type Layout, MapPage, NO_CUT, PAGE, PAGE_WORDS, PageField as P } from "./layout.ts"
-
-/** Consecutive pages that one load brings in, at most. */
-export const LOAD_AHEAD = 64
+import { COLD_MAP, DIRECT_PAGES, fileAt, Head, InodeField as I, type Layout, MapPage, NO_CUT, PAGE, PAGE_WORDS, PageField as P } from "../../../../tables/store.ts"
+import { LOAD_AHEAD, mapFor, firstOf } from "../../../../tables/disk.ts"
 /** Pages that are copied before others get the lock. */
 const STEP_COPIES = 64
+
 
 /** Pages that are saved can leave memory, and come back when a program needs them. So can the maps that name them. */
 export class PageCache {
@@ -217,6 +216,7 @@ export class PageCache {
   }
 }
 
+
 /** A free page, or 0. With the lock held, as the next two. */
 export function takePage(w: Int32Array, at: Layout): number {
   let page = w[Head.PAGE_FREE]!
@@ -225,6 +225,7 @@ export function takePage(w: Int32Array, at: Layout): number {
   if (page !== 0) w[Head.PAGES_LEFT]!--
   return page
 }
+
 export function fillPage(w: Int32Array, at: Layout, page: number, row: number, index: number, block: number): void {
   const r = at.pageTable + page * P.WORDS
   w[r + P.STATE] = 0
@@ -233,6 +234,7 @@ export function fillPage(w: Int32Array, at: Layout, page: number, row: number, i
   w[r + P.PLACE] = block
   w[r + P.USED] = 0
 }
+
 /** Change one page of a file's map so that a reader at work reads again. */
 export function repoint(w: Int32Array, at: Layout, row: number, slot: number, to: number): void {
   const sequence = at.inode + row * I.WORDS + I.SEQ
@@ -241,37 +243,32 @@ export function repoint(w: Int32Array, at: Layout, row: number, slot: number, to
   Atomics.store(w, sequence, w[sequence]! + 1)
 }
 
+
 /** Word `within` of the map page that `pointer` names, or 0 for a missing one, or `COLD_MAP`. `pointer` may be such an answer itself. */
 function wordOf(w: Int32Array, at: Layout, pointer: number, within: number): number {
   const page = pointer <= 0 ? pointer : w[pointer]!
   return page <= 0 ? page : at.page + page * PAGE_WORDS + within
 }
+
 /** The word that names page `index` of the file with inode `r`, 0 when a map page on the way is missing, or `COLD_MAP`. */
 export function slotOf(w: Int32Array, at: Layout, r: number, index: number): number {
   if (index < DIRECT_PAGES) return r + I.DIRECT + index
   return wordOf(w, at, pointerOf(w, at, r, mapFor(index)), (index - DIRECT_PAGES) % PAGE_WORDS)
 }
+
 /** The word that names a map page, with the same answers. */
 function pointerOf(w: Int32Array, at: Layout, r: number, map: number): number {
   if (map === MapPage.FIRST) return r + I.INDIRECT
   return map === MapPage.MAPS ? r + I.DOUBLE : wordOf(w, at, r + I.DOUBLE, MapPage.OTHERS - map)
 }
-/** Which map page names page `index` of a file. Those further on in a file have lower numbers. */
-export function mapFor(index: number): number {
-  const which = Math.floor((index - DIRECT_PAGES) / PAGE_WORDS)
-  return which <= 0 ? MapPage.FIRST : MapPage.OTHERS - which + 1
-}
-/** The first page of a file that entry `entry` of a map page leads to. */
-export function firstOf(map: number, entry = 0): number {
-  if (map === MapPage.FIRST) return DIRECT_PAGES + entry
-  return map === MapPage.MAPS ? DIRECT_PAGES + (entry + 1) * PAGE_WORDS : DIRECT_PAGES + (MapPage.OTHERS - map + 1) * PAGE_WORDS + entry
-}
+
 /** The map page to bring in next on the way to page `index`, or 0. */
 function coldMapFor(w: Int32Array, at: Layout, r: number, index: number): number {
   if (index < DIRECT_PAGES || slotOf(w, at, r, index) !== COLD_MAP) return 0
   const map = mapFor(index)
   return map !== MapPage.FIRST && w[r + I.DOUBLE] === COLD_MAP ? MapPage.MAPS : map
 }
+
 /** Note in a file's inode that there can be maps for its pages up to `last`, without making them. */
 export function markCold(w: Int32Array, r: number, last: number): void {
   if (last >= DIRECT_PAGES) w[r + I.INDIRECT] = COLD_MAP

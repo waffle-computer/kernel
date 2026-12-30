@@ -5,7 +5,7 @@ import { Pending } from "../../../../../kernel/late/pending.ts"
 import { serve } from "../../../../../kernel/page/own/late/serving.ts"
 import type { PendingFile } from "../../../../../kernel/page/types/pending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
-import { OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
+import { OpenFlag, ROOT_INO, Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { endAll, fill, forever, optionsFor, type Reader, soon, start } from "./reader.ts"
 import { chooseForFile } from "../../../scene.ts"
 

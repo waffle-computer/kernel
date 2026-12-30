@@ -17,18 +17,15 @@ import {
   PROC_BASE,
   T,
   TERMINAL_BASE,
-} from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import {
-  InodeField,
-  LOCK_NUMBER,
-  UNDO_PAIRS,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+  PAGE_OWNER,
+} from "../../../kernel/tables/layout.ts"
+import * as rows from "../../../kernel/tables/rows.ts"
+import { InodeField, LOCK_NUMBER, UNDO_PAIRS, Head } from "../../../kernel/tables/store.ts"
 import { addressesOf, roomOf, type Tables } from "../../../kernel/core/tables.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { AREA, ROOM } from "../../../kernel/core/area.ts"
 import { GroupRow, GroupsHead } from "../../../kernel/core/memory-groups.ts"
-import { Head, type KernelLayout, PAGE_OWNER } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type InWorker, watch } from "./version.ts"

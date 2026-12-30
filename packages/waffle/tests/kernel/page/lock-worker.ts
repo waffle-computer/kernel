@@ -1,5 +1,6 @@
 /** Plays a Worker that writes much, or one that is asleep on the lock, for `lock-turns.test.ts`. */
-import { Head, LOCK_WAITERS, SharedLock } from "../core.ts"
+import { Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
+import { SharedLock } from "../core.ts"
 
 export const Side = { Writer: "writer", Sleeper: "sleeper" } as const
 export interface Played {

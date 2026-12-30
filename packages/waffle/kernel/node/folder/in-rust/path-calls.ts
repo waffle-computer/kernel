@@ -18,7 +18,7 @@ import {
   pickTime,
   SetTime,
 } from "../../../abi/wire.ts"
-import { type Room, RoomKind } from "../../../core.ts"
+import { type Room, RoomKind } from "../../../tables/disk.ts"
 import { GoesOn } from "../../../core/shared-numbers.ts"
 import { changeMode, changeTimes, cutAt } from "../attributes.ts"
 import type { Changes } from "../changes.ts"

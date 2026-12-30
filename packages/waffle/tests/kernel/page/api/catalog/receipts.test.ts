@@ -8,7 +8,7 @@ import { receiptsOf, vouchForAll } from "../../../../../kernel/page/api/catalog/
 import { sourceOf } from "../../../../../kernel/late/source.ts"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { FOREIGN } from "../../../../../kernel/late/vouched.ts"
-import { NONE } from "../../../core.ts"
+import { NONE } from "../../../../../kernel/tables/layout.ts"
 import { bytesOf, endWorlds, failureOf, one, receiptFor, wasmOf, World } from "./world.ts"
 import { chooseForFile } from "../../../scene.ts"
 

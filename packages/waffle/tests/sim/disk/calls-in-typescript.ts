@@ -1,18 +1,9 @@
 /** The kernel's core in TypeScript under the programs of a volume. It goes with that core. */
 import { BLOCK as WAIT } from "../../../kernel/abi/calls.ts"
-import {
-  Files,
-  Head,
-  LOAD_NAMES,
-  LOAD_ROOM,
-  LoadField,
-  LoadState,
-  ROOT_INO,
-  SharedLock,
-  StoreErrno as Errno,
-  type StoreStat as Stat,
-  Waiter,
-} from "../../kernel/core.ts"
+import { Files, SharedLock } from "../../kernel/core.ts"
+import { Head, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState } from "../../../kernel/tables/store.ts"
+import { ROOT_INO, Errno, type Stat } from "../../../kernel/tables/files.ts"
+import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
 import {
   type Answering,
   type Calls,

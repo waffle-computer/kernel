@@ -20,7 +20,7 @@ import {
   type RuntimeLocalListener,
 } from "../../../../../kernel/page/types/network.ts"
 import { Outside } from "../../../../../kernel/sockets/outside.ts"
-import { PAGE_OWNER } from "../../../core.ts"
+import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { socketsAtWork } from "../../sockets.ts"
 import { fileRuntime, type FileRuntime } from "../files/file-runtime.ts"

@@ -1,21 +1,14 @@
 /** Programs beside the page, on the same tables: what they change, and what they see. Nothing of it is there before a test asks for it. */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { forkProcess, setProcessWord } from "../processes.ts"
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
 import type { Order } from "../../../kernel/core/making.ts"
 import { AT_CWD, Callers, type Root, type Seen } from "../callers.ts"
 import { Ended } from "../compare/program.ts"
-import {
-  Access,
-  F,
-  FileKind,
-  type KernelLayout,
-  P,
-  ProcState,
-  type Question,
-  type RustCore,
-  Task,
-  USER,
-} from "../core.ts"
+import { Access, F, FileKind, P, ProcState, USER } from "../../../kernel/tables/layout.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import type { Question } from "../../../kernel/worker/task/questions.ts"
+import type { RustCore } from "../core.ts"
 import { answering, newTask, newWorker, type User, type World } from "../world.ts"
 
 /** A Worker of the page's tables, with the core that the test file has chosen. */
@@ -172,7 +165,7 @@ export class Beside {
   /** The program of a process that a test has already. */
   programIn(slot: number): Someone {
     const { world } = this
-    return new Someone(world, new Task(slot, world.kernel.proc(slot, P.Pid)))
+    return new Someone(world, makeTask(slot, world.kernel.proc(slot, P.Pid)))
   }
   /** Whom its programs ask for what is still to come. */
   set onQuestion(tell: (question: Question) => void) {
@@ -187,7 +180,7 @@ export class Beside {
     const { kernel } = this.world
     const slot = forkProcess(kernel, parent.slot)
     if (slot < 0) throw new Error(`no child: ${slot}`)
-    return this.keep(new Task(slot, kernel.proc(slot, P.Pid)))
+    return this.keep(makeTask(slot, kernel.proc(slot, P.Pid)))
   }
   private programOf(user: User): Someone {
     const known = this.programs.get(user)

@@ -1,6 +1,6 @@
 /** Volumes that a random number of changes, saves and new trees have made, and what each commit of them had. */
 import { expect } from "bun:test"
-import { newStat } from "../../kernel/core.ts"
+import { newStat } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { leavesOf, NEVER, SIZES } from "../leaves.ts"

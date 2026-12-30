@@ -7,10 +7,21 @@ import { Guest } from "../../kernel/abi/wire.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { inTypeScript, type MakeHelpers } from "../../store/disk/helpers.ts"
 import { check } from "./audit/store.ts"
+import { beganIn, type KernelLayout, type Sizes, kernelLayout } from "../../kernel/tables/memory.ts"
+import { bucketOf } from "../../kernel/tables/name-hash.ts"
 import {
-  beganIn,
-  bucketOf,
   freeSlot,
+  leftInMemory,
+  CombinedCalls,
+  Files,
+  Kernel,
+  Locks,
+  ProgramFiles,
+  newMemory,
+  fiveCalls,
+  formatFiles,
+} from "./core.ts"
+import {
   DentryField as D,
   DentryFlag,
   Durable,
@@ -18,36 +29,19 @@ import {
   FIRST_VOLUME,
   Head,
   InodeField as I,
-  leftInMemory,
   LOCK_NUMBER,
   MountField,
   PageField,
   PageState,
   ON_DISK,
-  mountRow,
-  ROOT_INO,
-  SOURCE_WORDS,
-  type BellOf,
-  CombinedCalls,
-  type Lifecycle,
-  Device,
-  Files,
-  FileType,
-  Kernel,
-  Locks,
-  OpenFlag,
-  P,
-  ProgramFiles,
-  type KernelLayout,
-  type Sizes,
-  FileSystem,
-  kernelLayout,
-  newMemory,
-  type Task,
-  fiveCalls,
-  type FiveCalls,
-  formatFiles,
-} from "./core.ts"
+} from "../../kernel/tables/store.ts"
+import { mountRow } from "../../kernel/tables/mounts.ts"
+import { ROOT_INO, SOURCE_WORDS, FileType, OpenFlag } from "../../kernel/tables/files.ts"
+import type { BellOf } from "../../kernel/tables/process.ts"
+import type { Lifecycle } from "../../kernel/worker/task/spawn.ts"
+import { Device, FileSystem, type FiveCalls } from "../../kernel/abi/file-calls.ts"
+import { P } from "../../kernel/tables/layout.ts"
+import type { Task } from "../../kernel/worker/task/task.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
 import { Callers, Root, type Seen } from "./callers.ts"

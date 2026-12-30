@@ -1,17 +1,17 @@
-import { ALONE, Change, OF_OPEN_FILES, type Witness } from "./witness.ts"
-import { type DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat, type Store, Time } from "../store.ts"
-import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
+import { ALONE, OF_OPEN_FILES, type Witness } from "./witness.ts"
+import { Change } from "../../../../tables/watches.ts"
+import { type DirSink, LockKind, type Store } from "../store.ts"
+import { Errno, FileType, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat, Time, May } from "../../../../tables/files.ts"
+import { highOf, lowOf, putNs, TIME_NOW } from "../../../../../store/time.ts"
 import type { ComputedFiles } from "./computed.ts"
-import {
-  BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, type Layout,
-  fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, NAME_LENGTH, OVERFLOW_WORDS,
-  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
-} from "./layout.ts"
-import { isDirty, isInDoubt, isSaved, leftInMemory, type Room, roomOf } from "./disk-state.ts"
-import { SharedLock, type UnderLock } from "./lock.ts"
-import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
-import { hasOwnRoom, type MemoryCount, mostInMemory, mountRow } from "./mounts.ts"
-import { sleep } from "./sleep.ts"
+import { BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, Durable, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES } from "../../../../tables/store.ts"
+import { isDirty, isInDoubt, isSaved, type Room } from "../../../../tables/disk.ts"
+import { leftInMemory, roomOf } from "./disk-state.ts"
+import { SharedLock } from "./lock.ts"
+import type { UnderLock } from "../../../../tables/lock.ts"
+import { Last, type Lookup, makeLookup, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
+import { hasOwnRoom, type MemoryCount, mostInMemory, mountRow } from "../../../../tables/mounts.ts"
+import { sleep } from "../../../../tables/sleep.ts"
 import { settle, undoAll } from "./undo.ts"
 
 /** What programs and others hear of `AUX`. The number of a slot means nothing outside. */

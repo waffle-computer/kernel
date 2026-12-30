@@ -3,14 +3,9 @@
  * gives up, and ends one of them. Two words change together under the lock, so whoever comes in while they differ sees a
  * change that is only half done.
  */
-import {
-  Condemned,
-  Files,
-  Kernel,
-  PAGE_OWNER,
-  SharedLock,
-  WORD_BYTES,
-} from "../../../kernel/core.ts"
+import { Condemned } from "../../../../kernel/tables/process.ts"
+import { Files, Kernel, SharedLock } from "../../../kernel/core.ts"
+import { PAGE_OWNER, WORD_BYTES } from "../../../../kernel/tables/layout.ts"
 import { onlyWaits, PairInRust } from "../../rust/core.ts"
 import type { Context, Subject, WasmContext } from "../../threads.ts"
 import { COUNT, FIRST, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"

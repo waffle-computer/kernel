@@ -1,4 +1,6 @@
-import { Access, ENXIO, Errno, HandleField, KernelRows, ModuleRows } from "../../../kernel/core.ts"
+import { Access, Errno } from "../../../../kernel/tables/layout.ts"
+import { ENXIO } from "../../../../kernel/abi/wire.ts"
+import { HandleField, KernelRows, ModuleRows } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"

@@ -1,5 +1,11 @@
 /** A writer between two of its steps: whether somebody who waited has had the lock before it takes the lock again. */
-import { IS_RETIRED, LOCK_OWNER, LOCK_WAITERS, ONE_TURN, PAGE_WAITS } from "../../../kernel/core.ts"
+import {
+  IS_RETIRED,
+  LOCK_OWNER,
+  LOCK_WAITERS,
+  ONE_TURN,
+  PAGE_WAITS,
+} from "../../../../kernel/tables/store.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { ASIDE_FOR_PAGE, type LockRules } from "../rules.ts"
 import { NOBODY } from "../owners.ts"

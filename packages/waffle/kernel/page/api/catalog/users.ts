@@ -1,15 +1,13 @@
 /** Who runs a program. An uninstalled one may still be running, and what it needs has to stay as long. */
+import type { FilesInRust, Kernel } from "../../../core.ts"
 import {
-  type FilesInRust,
   FileType,
-  type Kernel,
   newStat,
-  P,
-  ProcState,
   ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-} from "../../../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
+import { P, ProcState } from "../../../tables/layout.ts"
 import { FactsText } from "../../../core/facts.ts"
 import { lookLater } from "../../../events/page-waits.ts"
 import { within } from "../../own/files/paths.ts"

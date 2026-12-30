@@ -1,5 +1,5 @@
 /** A visit short enough for the waiting program to miss all of it. */
-import { Access } from "../../../kernel/core.ts"
+import { Access } from "../../../../kernel/tables/layout.ts"
 import type { Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"

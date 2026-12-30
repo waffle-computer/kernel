@@ -1,6 +1,6 @@
 /** Plays a disk Worker for `parking.test.ts` whose last save takes longer than a page usually waits. */
 import { setFileState } from "../../../../../store/disk/disk-hold.ts"
-import { DiskHold, FileState, Head } from "../../../core.ts"
+import { DiskHold, FileState, Head } from "../../../../../kernel/tables/store.ts"
 
 const SAVE_MS = 400
 

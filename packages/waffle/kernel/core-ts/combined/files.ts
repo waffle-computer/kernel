@@ -2,24 +2,23 @@
  * What the joined kernel needs from the file store beyond its interface: positions that processes share,
  * devices, directories to work in, and waits that stop one program instead of a whole Worker.
  */
-import { BLOCK } from "../abi/calls.ts"
-import { Whence } from "../abi/wire.ts"
-import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../files/src/store.ts"
-import { Change } from "../files/src/shared/witness.ts"
-import {
-  COMPUTED, DentryField as D, DentryFlag, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField,
-  NAME_REMOVED, PAGE, ROOM_TRIES,
-} from "../files/src/shared/layout.ts"
-import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
-import { LockTaken } from "../files/src/shared/lock.ts"
-import { May, OUTSIDE, UNKNOWN, Who } from "../files/src/shared/lookup.ts"
+import { BLOCK } from "../../abi/calls.ts"
+import { Whence } from "../../abi/wire.ts"
+import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat, May, OUTSIDE } from "../../tables/files.ts"
+import { Change } from "../../tables/watches.ts"
+import { COMPUTED, DentryField as D, DentryFlag, Durable, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, NAME_REMOVED, PAGE, ROOM_TRIES } from "../../tables/store.ts"
+import { mountRow, volumesOf } from "../../tables/mounts.ts"
+import { LockTaken } from "../../tables/lock.ts"
+import { UNKNOWN, Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, isUnfinished, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
-import { Askings, Waiter } from "../late/askings.ts"
+import { Askings } from "../late/askings.ts"
+import { Waiter } from "../../worker/task/unfinished.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
 import { Questions } from "../late/questions.ts"
-import { Condemned, type Handles } from "./kernel/kernel.ts"
-import { MAX_FILES, USER } from "./kernel/layout.ts"
-import { FIRST_PROCESS_LOAD, type KernelLayout } from "./kernel/memory.ts"
+import { Condemned } from "../../tables/process.ts"
+import type { Handles } from "./kernel/kernel.ts"
+import { MAX_FILES, USER } from "../../tables/layout.ts"
+import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../tables/memory.ts"
 
 /** Set in a mode when anybody may start the file. */
 const STARTABLE = 0o111

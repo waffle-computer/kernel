@@ -1,6 +1,6 @@
 /** One look of the page at a file, see `facts.ts`. */
-import { HAS_SOURCE } from "../core-ts/files/src/shared/layout.ts"
-import { Errno, FileType, newStat, type Stat, Time } from "../core-ts/files/src/store.ts"
+import { HAS_SOURCE } from "../tables/store.ts"
+import { Errno, FileType, newStat, type Stat, Time } from "../tables/files.ts"
 import { AREA } from "./area.ts"
 import type { RustCore } from "./core.ts"
 import { FACTS, FactsHave, FactsText } from "./facts.ts"

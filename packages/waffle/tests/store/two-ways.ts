@@ -10,7 +10,7 @@ import type { Emptied } from "../../store/disk/emptied.ts"
 import { Item } from "../../store/disk/items.ts"
 import { R, readRoots } from "../../store/disk/root.ts"
 import type { Needs } from "../../store/disk/volume.ts"
-import { PAGE } from "../kernel/core.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import {
   filled,
   FOURTH,

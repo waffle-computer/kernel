@@ -1,9 +1,12 @@
 /** The streams of a command on real pipes. The test is the program at their other ends. */
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import type { StreamOptions, Streams } from "../../../../../kernel/page/api/streams.ts"
-import { openStreams } from "../../../../../kernel/page/api/streams.ts"
+import {
+  type StreamOptions,
+  type Streams,
+  openStreams,
+} from "../../../../../kernel/page/api/streams.ts"
 import type { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import { nextTurn } from "../../../core.ts"
+import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
 import { EventsInRust } from "../../../../../kernel/core/events-in-rust.ts"
 import { type OwnPage, openPage } from "./page-process.ts"
 import { chooseForFile } from "../../../scene.ts"

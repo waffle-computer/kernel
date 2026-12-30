@@ -7,18 +7,13 @@ import {
   FILE_BASE,
   FileKind,
   G,
-  HandleField,
-  Head,
-  InodeField as I,
-  LineWord,
-  MAX_FILES,
-  ModuleRows,
   P,
-  PageField,
   T,
-  TERMINAL_BASE,
   WORD_BYTES,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { HandleField, MAX_FILES, ModuleRows, TERMINAL_BASE } from "../core.ts"
+import { Head, InodeField as I, PageField } from "../../../kernel/tables/store.ts"
+import { L as LineWord } from "../../../kernel/tables/terminal.ts"
 import { FT_DIR, FT_FILE } from "../../../kernel/abi/wire.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import { orphansOf } from "../audit/handles.ts"

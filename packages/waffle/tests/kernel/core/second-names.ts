@@ -5,7 +5,9 @@
  */
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Change, FOLLOW, StoreErrno } from "../core.ts"
+import { Change } from "../../../kernel/tables/watches.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"

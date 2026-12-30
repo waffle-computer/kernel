@@ -9,16 +9,16 @@ import {
   DiskState,
   Durable,
   FIRST_VOLUME,
-  formatFiles,
   Head,
   type Layout,
   LoadField,
   LoadState,
   MEMORY_PAGES,
   MountField,
-  StoreErrno as Errno,
-  mountRow,
-} from "../core.ts"
+} from "../tables/store.ts"
+import { formatFiles } from "../core.ts"
+import { Errno } from "../tables/files.ts"
+import { mountRow } from "../tables/mounts.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 
 /** WebKit loses some wake-ups. The first one comes long before the last page is gone, so this need not be often. */

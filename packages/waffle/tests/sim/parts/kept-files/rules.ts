@@ -3,7 +3,7 @@
  * as the call needs it, and no longer. The rules know what the descriptor stands for from the thread that changes it, and which
  * pipe a call was at from what the simulator saw.
  */
-import { Errno } from "../../../kernel/core.ts"
+import { Errno } from "../../../../kernel/tables/layout.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Note, Rules } from "../../threads.ts"

@@ -11,18 +11,19 @@ import {
   InodeField as I,
   MountField,
   MountState,
-  mountRow,
-  volumesOf,
+  PAGE,
+} from "../../../kernel/tables/store.ts"
+import { mountRow, volumesOf } from "../../../kernel/tables/mounts.ts"
+import {
   FileType,
   newStat,
-  PAGE,
-  type PageLoader,
   ROOT_INO,
   Time,
-  TYPE_SHIFT,
-  type StoreStat,
-  WORD_BYTES,
-} from "../core.ts"
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
+import type { PageLoader } from "../core.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
+import { WORD_BYTES } from "../../../kernel/tables/layout.ts"
 import { FileRows } from "./file-rows.ts"
 
 /** Of the head: how much of it all volumes have together. */

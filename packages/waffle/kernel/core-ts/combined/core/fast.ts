@@ -14,19 +14,20 @@
  * `home` is the row of a process, which has its descriptors, its directory and its user. `slot` is the one of a thread,
  * which has its signal mask and the open file that its call uses. For a process with one thread they are the same.
  */
-import { AT_CWD } from "../../abi/calls.ts"
-import { SLOW } from "../../abi/gate.ts"
-import { Access, accessOf, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
-import { blocksOf, COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../files/src/shared/layout.ts"
+import { AT_CWD } from "../../../abi/calls.ts"
+import { SLOW } from "../../../abi/gate.ts"
+import { Access, accessOf, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../../abi/wire.ts"
+import { blocksOf, COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../../tables/store.ts"
 import { NAMELESS, TEXT_LIMIT, UNKNOWN, Who } from "../../files/src/shared/lookup.ts"
-import { Change, OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
-import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
+import { Change } from "../../../tables/watches.ts"
+import { OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
+import { FileType, OpenFlag, ROOT_INO } from "../../../tables/files.ts"
 import { OPEN_FILE } from "../../late/open-file.ts"
-import { type Kernel, MaskChange } from "../kernel/kernel.ts"
-import { descriptorsIn, Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../kernel/layout.ts"
-import { Device, FileSystem } from "../devices.ts"
+import type { Kernel } from "../kernel/kernel.ts"
+import { MaskChange } from "../../../tables/process.ts"
+import { descriptorsIn, Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../../../tables/layout.ts"
+import { Device, FileSystem, DupFlag, FOLLOW, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "../../../abi/file-calls.ts"
 import type { Files } from "../files.ts"
-import { DupFlag, FOLLOW, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
 
 const SLASH = 47
 /** The contents of the file in `Beside.wanted` have to come first, from the page or from the system image. Never an errno. */

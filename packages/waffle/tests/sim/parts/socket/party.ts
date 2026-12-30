@@ -1,5 +1,5 @@
 /** What the rules know of one process, and of the call that it is in. */
-import { Errno } from "../../../kernel/core.ts"
+import { Errno } from "../../../../kernel/tables/layout.ts"
 import { Comes, type End, type Result } from "./model.ts"
 import { N } from "./plan.ts"
 

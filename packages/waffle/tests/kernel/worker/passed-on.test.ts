@@ -2,6 +2,7 @@
  * A Worker with nothing to do makes empty memories for the next new programs. Once the programs of a page have seven, that of
  * one that has run only once goes to the next new one. Only with the core in Rust.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { countMemories, countPages } from "../given-memory.ts"
 import { expect, test } from "bun:test"
 import { ENV, run, sh } from "./driver.ts"
@@ -11,7 +12,7 @@ import { Slots } from "../../../kernel/worker/instances/slots.ts"
 import { type Image, type Program, sizeOf } from "../../../kernel/worker/program.ts"
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
-import { Signal, Task } from "../core.ts"
+import { Signal } from "../../../kernel/tables/layout.ts"
 import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { besideHost, sceneOf } from "../scene.ts"
@@ -305,7 +306,7 @@ testInRust("a saved program without room begins in no empty memory", async () =>
   expect((await sh(host, "", { argv: ["/usr/bin/clear"] })).status).toBe(0)
   expect(await afterwards(host)).toMatchObject({ held: 3 })
   const program = await host.programFor("dash")
-  const p = new Task(0, 1)
+  const p = makeTask(0, 1)
   /** All that is left, with the page that such a memory has. */
   const most = (): number => 1000 - kernel.memoryHeld() + 1 - program.tables
   const pages = most()
@@ -333,7 +334,7 @@ for (const over of [0, 1])
       const program = await host.programFor("bash")
       // The memory of `clear` counts already, and its table goes.
       const pages = memory.pages - program.tables
-      const get = () => instances.get(program, new Task(0, 1), pages + over)
+      const get = () => instances.get(program, makeTask(0, 1), pages + over)
       if (over > 0) expect(get).toThrow(NoRoom)
       else {
         const image = get()

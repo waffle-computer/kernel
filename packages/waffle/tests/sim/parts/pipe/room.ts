@@ -2,7 +2,7 @@
  * A pipe has a block of its own, or only its small ring, and says how many bytes it has room for. When that is too much, a write goes
  * on over the end of its ring and into the one of the next pipe.
  */
-import { BLOCK_BYTES, NONE, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, NONE, SMALL_PIPE_BYTES } from "../../../../kernel/tables/layout.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { Saw } from "./plan.ts"

@@ -1,19 +1,19 @@
 /** The calls of the module that a Worker makes by itself, and not for a call of a program. */
-import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
-import type {
-  ChildStart,
-  JobRequest,
-  Kernel,
-  MemoryLimits,
-  MemoryNeeds,
-  MemoryRoom,
-} from "../core-ts/combined/kernel/kernel.ts"
-import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../core-ts/combined/kernel/layout.ts"
+import type { AlarmSetting } from "../tables/alarms.ts"
+import {
+  type ChildStart,
+  type JobRequest,
+  type MemoryLimits,
+  type MemoryNeeds,
+  type MemoryRoom,
+  WaitResult,
+} from "../tables/process.ts"
+import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
+import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../tables/layout.ts"
 import type { BrokenTables } from "./broken-tables.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
-import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
+import { NAME_BYTES, type Runs } from "../tables/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { byteString } from "../abi/wire.ts"
 import { AREA, PROGRAM } from "./area.ts"
@@ -30,8 +30,8 @@ import {
   Step,
   TakenOver,
 } from "./shared-numbers.ts"
-import { keyOf, type ProgramFacts } from "../core-ts/combined/program-files.ts"
-import { type Filling, NO_THREAD, Unfinished } from "../core-ts/combined/unfinished.ts"
+import { keyOf, type ProgramFacts } from "../worker/task/program-facts.ts"
+import { type Filling, NO_THREAD, Unfinished } from "../worker/task/unfinished.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */

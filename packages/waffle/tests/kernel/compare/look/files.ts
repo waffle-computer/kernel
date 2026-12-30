@@ -5,28 +5,24 @@ import {
   DentryFlag,
   DIRECT_PAGES,
   DiskState,
-  FileKind,
-  FileSystem,
-  FileType,
-  HandleField as H,
   Head,
   InodeField as I,
-  MAX_FILES,
   ModeFlag,
   MountField,
-  mountRow,
   MountState,
   NAME_LENGTH,
   NAME_REMOVED,
-  OpenFlag,
   OverflowField,
   PAGE,
   PAGE_WORDS,
   PageField,
   PageState,
-  ROOT_INO,
-  WORD_BYTES,
-} from "../../core.ts"
+} from "../../../../kernel/tables/store.ts"
+import { FileKind, WORD_BYTES } from "../../../../kernel/tables/layout.ts"
+import { FileSystem } from "../../../../kernel/abi/file-calls.ts"
+import { FileType, OpenFlag, ROOT_INO } from "../../../../kernel/tables/files.ts"
+import { HandleField as H, MAX_FILES } from "../../core.ts"
+import { mountRow } from "../../../../kernel/tables/mounts.ts"
 import type { Tables } from "../../compared-tables.ts"
 import { bytesIn, digest, digestOfText, shortened } from "./bytes.ts"
 import type { Said } from "./look.ts"

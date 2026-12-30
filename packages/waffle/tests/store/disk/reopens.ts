@@ -5,7 +5,9 @@ import { expect } from "bun:test"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Ended, Program } from "../../kernel/compare/program.ts"
 import { programTask } from "../../kernel/processes.ts"
-import { Access, begin, DISK_OWNER, Head, kernelLayout } from "../../kernel/core.ts"
+import { Access, DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { begin, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { diskSide } from "../../kernel/disk-side.ts"
 import {
   AT_CWD,

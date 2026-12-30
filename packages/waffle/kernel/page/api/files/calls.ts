@@ -1,5 +1,5 @@
 /** The plain file calls of the page, once their arguments are checked and the system runs. */
-import { NONE } from "../../../core.ts"
+import { NONE } from "../../../tables/layout.ts"
 import { toStore } from "../../own/files/paths.ts"
 import { bringLate, isPending } from "../../own/late/elsewhere.ts"
 import { PageStore } from "../../own/store.ts"

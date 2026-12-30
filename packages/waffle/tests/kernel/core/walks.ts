@@ -6,7 +6,7 @@
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { Head } from "../core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { copyOf, restore, type Tables, tablesOf } from "../compared-tables.ts"
 import { broken, clock, LONG, newTask, newWorker, OTHER, WORKER } from "../world.ts"
 import {

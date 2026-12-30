@@ -1,18 +1,11 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
 import { diskLost } from "../audit/handles.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import {
-  DISK_OWNER,
-  Durable,
-  formatFiles,
-  Head,
-  HOME,
-  type KernelLayout,
-  kernelLayout,
-  loseDisk,
-  PAGE,
-  ROOT_INO,
-} from "../core.ts"
+import { DISK_OWNER, HOME } from "../../../kernel/tables/layout.ts"
+import { Durable, Head, PAGE } from "../../../kernel/tables/store.ts"
+import { formatFiles, loseDisk } from "../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { isInRust } from "../core/files.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"

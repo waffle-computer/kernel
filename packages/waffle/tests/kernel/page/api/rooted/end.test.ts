@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { Open } from "../../../../../kernel/abi/wire.ts"
-import { StoreErrno } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { isInRust } from "../../../core/files.ts"
 import { Disk, errnoOf, fileRuntime } from "../files/file-runtime.ts"
 import {

@@ -1,7 +1,7 @@
 /** What programs want from the page: it answers them in the tables. */
-import { FIRST_PROCESS_LOAD } from "../core-ts/combined/kernel/memory.ts"
-import { AskField, Head, LoadField } from "../core-ts/files/src/shared/layout.ts"
-import type { Question } from "../core-ts/late/questions.ts"
+import { FIRST_PROCESS_LOAD } from "../tables/memory.ts"
+import { AskField, Head, LoadField } from "../tables/store.ts"
+import type { Question } from "../worker/task/questions.ts"
 import type { PageCore } from "./page.ts"
 
 export class QuestionsInRust {

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { OpenFlag, PAGE, ROOT_INO, type StoreSizes as Sizes } from "../../kernel/core.ts"
+import { OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { PAGE, type Sizes } from "../../../kernel/tables/store.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted } from "../in-typescript.ts"

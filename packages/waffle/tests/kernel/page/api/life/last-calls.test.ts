@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { LastCalls } from "../../../../../kernel/page/own/last-calls.ts"
 import { letGo, setFileState, takeBack } from "../../../../../store/disk/disk-hold.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
-import { FileState } from "../../../core.ts"
+import { FileState } from "../../../../../kernel/tables/store.ts"
 import { machineOf } from "./machine.ts"
 import { chooseForFile } from "../../../scene.ts"
 

@@ -1,7 +1,7 @@
 /** How the threads of a runtime get the table, and what the page does with it when one of them ends. */
 import type { MessagePort } from "node:worker_threads"
 import { receiveMessageOnPort } from "node:worker_threads"
-import { sleep } from "../../core.ts"
+import { sleep } from "../../tables/sleep.ts"
 import type { Computer } from "./computer.ts"
 import type { Shared } from "./open-files.ts"
 import { Table, TURNS } from "./table.ts"

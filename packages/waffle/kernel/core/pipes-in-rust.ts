@@ -5,8 +5,8 @@
  * The page makes these calls without the module that is beside every program, which would copy the bytes once more. All steps of a
  * call come without a pause. So its descriptor stays the same meanwhile, and nobody has to keep the open file.
  */
-import { PIPE_BUF } from "../core-ts/combined/kernel/layout.ts"
-import { unlessTaken } from "../core-ts/files/src/shared/lock.ts"
+import { PIPE_BUF } from "../tables/layout.ts"
+import { unlessTaken } from "../tables/lock.ts"
 import type { RustCore } from "./core.ts"
 import type { PageCore } from "./page.ts"
 import { Answer, Shown, Step } from "./shared-numbers.ts"

@@ -1,7 +1,7 @@
 /** A Worker that takes part in the event loop hears of what others do, until it stops. */
 import { afterEach, beforeEach, expect, jest, test } from "bun:test"
 import { WakeListener } from "../../../kernel/worker/wake-listener.ts"
-import { nextTurn } from "../core.ts"
+import { nextTurn } from "../../../kernel/tables/sleep.ts"
 
 const LONG_MS = 10_000
 beforeEach(() => jest.useFakeTimers())

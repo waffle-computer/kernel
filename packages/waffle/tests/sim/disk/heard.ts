@@ -1,5 +1,5 @@
 import { APART } from "../../../store/disk/flushes.ts"
-import { StoreErrno } from "../../kernel/core.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import type { RunReport } from "../engine.ts"
 import type { CaseName } from "./cases.ts"
 import { OpKind } from "./model.ts"

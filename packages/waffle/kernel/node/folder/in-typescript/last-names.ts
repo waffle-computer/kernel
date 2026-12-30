@@ -1,7 +1,8 @@
 /** Calls that change names, with the core in TypeScript. It gets each path again once that has left the folder. */
 import { Stat } from "../../../abi/calls.ts"
 import { ENOENT, EXDEV } from "../../../abi/wire.ts"
-import type { CombinedCalls, Task } from "../../../core.ts"
+import type { CombinedCalls } from "../../../core.ts"
+import type { Task } from "../../../worker/task/task.ts"
 import { Arrived } from "../core.ts"
 import { directoryOf, type Named, nameOf, SLASH, split } from "../last-names.ts"
 import type { Paths } from "../paths.ts"

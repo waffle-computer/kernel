@@ -1,6 +1,7 @@
 /** Which files nobody has any more once a folder of the top directory is gone. */
 import { afterAll, expect, test } from "bun:test"
-import { InodeField, newStat, OpenFlag } from "../../kernel/core.ts"
+import { InodeField } from "../../../kernel/tables/store.ts"
+import { newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { onlyBelow } from "../../../store/disk/only-below.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Sizes } from "../mounted.ts"

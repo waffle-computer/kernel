@@ -8,21 +8,15 @@ import type {
   SpawnCommandOptions,
 } from "../../../../../kernel/page/types/commands.ts"
 import { FdFlag, Open } from "../../../../../kernel/abi/wire.ts"
+import { Access, Errno, F, G, MAX_TERMINALS, T } from "../../../../../kernel/tables/layout.ts"
+import type { KernelLayout } from "../../../../../kernel/tables/memory.ts"
+import { Lflag, TermiosWord } from "../../../../../kernel/tables/termios.ts"
 import {
-  Access,
-  Errno,
-  F,
-  G,
-  type KernelLayout,
-  Lflag,
-  LineWord,
-  MAX_TERMINALS,
+  L as LineWord,
   PTY_MAJOR,
-  T,
-  TERMINAL_BASE,
-  TerminalRow,
-  TermiosWord,
-} from "../../../core.ts"
+  Y as TerminalRow,
+} from "../../../../../kernel/tables/terminal.ts"
+import { TERMINAL_BASE } from "../../../core.ts"
 import { type Behaviour, type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { ENDS_OF_A_START, endOf, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"

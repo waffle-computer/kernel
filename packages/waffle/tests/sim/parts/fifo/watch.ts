@@ -1,17 +1,8 @@
 /** Look at committed changes, including one whose Worker died before it could give the lock back. */
-import {
-  DentryField,
-  F,
-  FD_FILE,
-  HandleField,
-  Head,
-  I,
-  InodeField,
-  KernelRows,
-  ModuleRows,
-  P,
-  ROOT_INO,
-} from "../../../kernel/core.ts"
+import { DentryField, Head, InodeField } from "../../../../kernel/tables/store.ts"
+import { F, FD_FILE, I, P } from "../../../../kernel/tables/layout.ts"
+import { HandleField, KernelRows, ModuleRows } from "../../../kernel/core.ts"
+import { ROOT_INO } from "../../../../kernel/tables/files.ts"
 import { CallWatch } from "../calls.ts"
 import { AT, rowOf } from "../tables.ts"
 import { MOST, Saw, slotOf } from "./plan.ts"

@@ -1,5 +1,5 @@
 /** Orders that depend on when somebody takes the kernel's lock or gives it back. */
-import { LOCK_OWNER } from "../../kernel/core.ts"
+import { LOCK_OWNER } from "../../../kernel/tables/store.ts"
 import type { Access, Case, Outcome, Switch } from "../engine.ts"
 import type { Note } from "../threads.ts"
 import { Scripted } from "./scripted.ts"

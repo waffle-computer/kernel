@@ -1,4 +1,5 @@
-import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
+import { checksum } from "../log/checksum.ts"
+import { PAGE, PAGE_WORDS } from "../../kernel/tables/store.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"
 import type { Space } from "./space.ts"
 import { type MapPlace, mapBlocksFor, NextMap, writeMap } from "./space-map.ts"

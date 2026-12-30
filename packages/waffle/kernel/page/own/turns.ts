@@ -1,4 +1,4 @@
-import { nextTurn } from "../../core.ts"
+import { nextTurn } from "../../tables/sleep.ts"
 
 /** So much of one command goes through the page in one turn. Then others get theirs. */
 const TURN_BYTES = 256 * 1024

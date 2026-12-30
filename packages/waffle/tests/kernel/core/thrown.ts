@@ -14,24 +14,15 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
-import {
-  Condemned,
-  DentryField as D,
-  Disposition,
-  Errno,
-  G,
-  Head,
-  type Kernel,
-  Master,
-  Over,
-  P,
-  ProcState,
-  ROOT_INO,
-  Signal,
-  THREAD_OVER,
-} from "../core.ts"
+import { Condemned, Disposition } from "../../../kernel/tables/process.ts"
+import { DentryField as D, Head } from "../../../kernel/tables/store.ts"
+import { Errno, G, P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
+import { Master } from "../../../kernel/tables/terminal.ts"
+import { Over } from "../../../kernel/tables/apps.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { answering, AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { FileRows } from "./file-rows.ts"

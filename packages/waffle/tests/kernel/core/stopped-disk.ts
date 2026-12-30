@@ -18,9 +18,11 @@ import {
   PAGE,
   PAGE_WORDS,
   PageField,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { eachRecord, Saved, SavedName } from "../../../kernel/core-ts/files/src/shared/records.ts"
-import { type Copy, DISK_OWNER, Head, P } from "../core.ts"
+  Head,
+} from "../../../kernel/tables/store.ts"
+import { eachRecord, Saved, SavedName } from "../../../store/log/records.ts"
+import type { Copy } from "../../../kernel/tables/disk.ts"
+import { DISK_OWNER, P } from "../../../kernel/tables/layout.ts"
 import type { Tables } from "../compared-tables.ts"
 import { LONG, newWorker, OTHER, type World } from "../world.ts"
 import {

@@ -1,5 +1,5 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { MemoryState, NONE } from "../core.ts"
+import { MemoryState, NONE } from "../../../kernel/tables/layout.ts"
 import { isInRust } from "../core/files.ts"
 import {
   ALL_ROOM,

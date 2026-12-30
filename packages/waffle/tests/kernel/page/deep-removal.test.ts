@@ -1,7 +1,7 @@
 /** Trees that are deeper than the page keeps directories open. The way back up is another one when a program changes it meanwhile. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../vfs/errno.ts"
-import { StoreErrno } from "../core.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { aroundSteps } from "./after-look.ts"
 import { errnoOf, type FileRuntime } from "./api/files/file-runtime.ts"

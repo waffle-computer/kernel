@@ -1,8 +1,9 @@
 /** What `stopped.ts` tries with sockets: calls and ends that are cut short at every step. */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { BLOCK_BYTES, type Task } from "../core.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
+import { BLOCK_BYTES } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { OTHER } from "../world.ts"
 import { childOf, thread } from "./relatives.ts"
 import {
@@ -12,7 +13,7 @@ import {
   SocketOption,
   TypeFlag,
 } from "../../../kernel/abi/socket-wire.ts"
-import { Domain, Shut, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Domain, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
 import { close, net, netWith, read, socketPair, waits, write } from "./programs.ts"
 import { ADDRESS, FLAGS, inet, LENGTH, RESULT, unix, VALUE } from "./socket-steps.ts"
 

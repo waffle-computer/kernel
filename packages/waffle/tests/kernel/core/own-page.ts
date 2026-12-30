@@ -6,7 +6,9 @@ import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { ActsAs, PathHow } from "../../../kernel/core/shared-numbers.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../kernel/page/page-files.ts"
-import { Head, PAGE_OWNER, ROOT_INO, type StoreStat } from "../core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { ROOT_INO, type Stat as StoreStat } from "../../../kernel/tables/files.ts"
 import { newWorker, type World } from "../world.ts"
 
 const fail = (error: unknown): never => {

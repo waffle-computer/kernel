@@ -6,32 +6,34 @@
 import { packStart, type StartRequest } from "../../worker/start-request.ts"
 import {
   BrokenTable,
-  Access,
   appCount,
   CombinedCalls,
   endApp,
+  type Kernel,
+  type PageInRust,
+  type PipePair,
+  type ProcessInRust,
+  startLocked,
+  unlessTold,
+} from "../../core.ts"
+import {
+  Access,
   Errno,
   F,
   FD_PREOPEN,
   I,
-  type Kernel,
-  type Lifecycle,
   MAX_SIGNAL,
   NONE,
   P,
-  type PageInRust,
   PIPE_BASE,
-  type PipePair,
-  type ProcessInRust,
   PROC_BASE,
-  ROOT_INO,
-  startLocked,
-  type UnderLock,
-  unlessTold,
   USER,
-  WaitFor,
   WOULD_BLOCK,
-} from "../../core.ts"
+} from "../../tables/layout.ts"
+import type { Lifecycle } from "../../worker/task/spawn.ts"
+import { ROOT_INO } from "../../tables/files.ts"
+import type { UnderLock } from "../../tables/lock.ts"
+import { WaitFor } from "../../tables/process.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { PageFiles } from "../page-files.ts"
 import { KernelError } from "./kernel-error.ts"

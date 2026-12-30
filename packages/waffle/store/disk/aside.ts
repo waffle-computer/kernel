@@ -1,4 +1,4 @@
-import { PAGE, PAGE_WORDS } from "../../kernel/core.ts"
+import { PAGE, PAGE_WORDS } from "../../kernel/tables/store.ts"
 import { HandleLost } from "./disk-file.ts"
 import type { SegmentLog } from "./segment-log.ts"
 import { ASIDE, RESERVE, SEGMENT_BLOCKS, SegmentUse, type Space, writeAll } from "./space.ts"

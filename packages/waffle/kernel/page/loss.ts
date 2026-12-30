@@ -7,7 +7,7 @@ import {
   VfsError,
   VfsErrorCode,
 } from "../../vfs/runtime-error.ts"
-import { FileState } from "../core.ts"
+import { FileState } from "../tables/store.ts"
 import type { DiskTrouble } from "./disk-messages.ts"
 import type { PageFiles } from "./page-files.ts"
 

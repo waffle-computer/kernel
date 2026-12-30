@@ -1,5 +1,6 @@
 /** With the core in TypeScript, the page makes a file with the number of the socket, and then gives the socket the number of the file. */
-import { Domain, newAddress, newStat, OpenFlag, StoreErrno } from "../../../core.ts"
+import { Domain, newAddress } from "../../../tables/sockets.ts"
+import { newStat, OpenFlag, Errno as StoreErrno } from "../../../tables/files.ts"
 import type { Connection, Outside } from "../../../sockets/outside.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { Directories } from "../directories.ts"

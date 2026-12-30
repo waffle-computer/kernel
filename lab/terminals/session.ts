@@ -1,7 +1,12 @@
 /** Starts a program as the first of a new session on a new terminal. The page types at it and draws it. */
+import { makeTask, type Task } from "../../packages/waffle/kernel/worker/task/task.ts"
 import { createHost, setProcessWord } from "../../packages/waffle/tests/kernel/processes.ts"
-import { Access, FD_PREOPEN, FILE_ACCESS, type Kernel, Master, P, ROOT_INO, type RustCore, Task, type Terminals, USER, WaitFor } from "../../packages/waffle/kernel/core.ts"
-import { type ExitStatus, type Runner } from "../combined/driver.ts"
+import { Access, FD_PREOPEN, FILE_ACCESS, P, USER } from "../../packages/waffle/kernel/tables/layout.ts"
+import type { Kernel, RustCore, Terminals } from "../../packages/waffle/kernel/core.ts"
+import { Master } from "../../packages/waffle/kernel/tables/terminal.ts"
+import { ROOT_INO } from "../../packages/waffle/kernel/tables/files.ts"
+import { WaitFor } from "../../packages/waffle/kernel/tables/process.ts"
+import type { ExitStatus, Runner } from "../combined/driver.ts"
 import { block, environment } from "../combined/host.ts"
 
 export interface SessionPlan {
@@ -46,7 +51,7 @@ export async function openSession(runner: Runner, terminals: Terminals, { argv, 
   if (terminal < 0) throw new Error(`no terminal: ${terminal}`)
   // It only waits for the first program, as `init` does for a login shell.
   const slot = createHost(kernel, kernel.worker, user, user)
-  const me = new Task(slot, kernel.proc(slot, P.Pid))
+  const me = makeTask(slot, kernel.proc(slot, P.Pid))
   me.outside = true
   setProcessWord(kernel, slot, P.Gateway, gateway)
   const failed = await files.patient(() => calls.enter(slot, ROOT_INO, cwd))

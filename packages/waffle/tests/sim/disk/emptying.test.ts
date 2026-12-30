@@ -5,21 +5,10 @@
 import { expect, test } from "bun:test"
 import { BLOCK as WAIT } from "../../../kernel/abi/calls.ts"
 import { check } from "../../kernel/audit/store.ts"
-import {
-  Files,
-  kernelLayout,
-  newMemory,
-  PAGE,
-  STEP_PAGES,
-  SharedLock,
-  stepPages,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  SOURCE_WORDS,
-  Durable,
-  formatFiles,
-} from "../../kernel/core.ts"
+import { Files, newMemory, SharedLock, stepPages, formatFiles } from "../../kernel/core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { PAGE, STEP_PAGES, Durable } from "../../../kernel/tables/store.ts"
+import { newStat, OpenFlag, ROOT_INO, SOURCE_WORDS } from "../../../kernel/tables/files.ts"
 
 const at = kernelLayout({ processes: 32, pipes: 16, blocks: 32, rows: 64, pages: 2048 })
 /** Three steps to empty it, and many more to fill it. */

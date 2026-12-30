@@ -4,7 +4,7 @@
  */
 import type { Case } from "../case.ts"
 import { changesOf } from "../look/look.ts"
-import type { Task } from "../../core.ts"
+import type { Task } from "../../../../kernel/worker/task/task.ts"
 import { callsIn, USER_NAMES } from "../written.ts"
 import { NotOnLinux } from "./call.ts"
 import { lookAt } from "./look.ts"

@@ -1,6 +1,6 @@
 /** Writes down what happens to the lock, to the word that counts turns, and to the marks that tell Workers to stop, in the moment in which it happens. */
 import type { Watch, Watching } from "../threads.ts"
-import { Head, IS_RETIRED, PAGE_WAITS } from "../../kernel/core.ts"
+import { Head, IS_RETIRED, PAGE_WAITS } from "../../../kernel/tables/store.ts"
 import { AT } from "./tables.ts"
 
 /** Kinds of notes, beyond those of any program. */

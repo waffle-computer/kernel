@@ -1,5 +1,5 @@
 /** The page's side of a system that has started. */
-import { ROOT_INO } from "../../core.ts"
+import { ROOT_INO } from "../../tables/files.ts"
 import type { Life, Machine, Started } from "../api/page.ts"
 import { PageWatches } from "../page-watch.ts"
 import { unlessAborted } from "../../late/aborts.ts"

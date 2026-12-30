@@ -1,5 +1,5 @@
 /** Who sleeps for the lock or for a turn, and whether anybody still has to tell them. */
-import { LOCK_WAITERS, ONE_TURN } from "../../kernel/core.ts"
+import { LOCK_WAITERS, ONE_TURN } from "../../../kernel/tables/store.ts"
 import { Happened, type Note } from "../threads.ts"
 import { For, Seen, wordOf } from "./watch.ts"
 

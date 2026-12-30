@@ -6,8 +6,6 @@ import { TurnProperty } from "./properties.ts"
 const { LOCK, TURNS } = Source
 const { ALONE, FREE, LIMITED, WOKEN } = LockProperty
 const { ANSWERED, ASKED, COUNTED, EARNED, KEPT, MARK, NEXT, PAGE, SHORT, STOPPED } = TurnProperty
-const COUNT = "    Atomics.add(this.words, Head.TURNS, ONE_TURN)\n"
-const TELL = "    Atomics.notify(this.words, Head.TURNS)\n"
 const TAKE_BACK = "    Atomics.and(this.words, Head.TURNS, ~PAGE_WAITS)\n"
 const WAKE_NEXT = "    Atomics.notify(this.words, Head.LOCK, 1)\n"
 const WORKER_TAKES_BACK = `    if (this.mayPark) Atomics.and(this.words, Head.TURNS, ~PAGE_WAITS)\n`
@@ -24,15 +22,15 @@ export const faults = [
   fault(
     "wait-noted-in-two-steps",
     ALONE,
-    LOCK,
+    Source.WAIT,
     "if (marked !== seen && Atomics.compareExchange(w, Head.LOCK, seen, marked) !== seen) return 0",
     "if (marked !== seen) Atomics.store(w, Head.LOCK, marked)",
   ),
   fault(
     "taken-from-one-at-work",
     ALONE,
-    LOCK,
-    "    if (seen !== 0 && (Atomics.load(w, Head.RETIRED + (seen & LOCK_NUMBER)) & IS_RETIRED) === 0) return false\n",
+    Source.WAIT,
+    "  if (seen !== 0 && (Atomics.load(w, Head.RETIRED + (seen & LOCK_NUMBER)) & IS_RETIRED) === 0)\n    return undefined\n",
     "",
   ),
   // As before the change "Make each change of the page in the step in which it gets the lock".
@@ -69,17 +67,17 @@ export const faults = [
   fault(
     "sleeps-and-the-lock-does-not-say-so",
     WOKEN,
-    LOCK,
-    "    const marked = seen | LOCK_WAITERS\n",
-    "    const marked = seen\n",
+    Source.WAIT,
+    "  const marked = seen | LOCK_WAITERS\n",
+    "  const marked = seen\n",
   ),
   // Beside what anybody may do: note in the lock that they wait.
   fault(
     "wait-of-others-taken-back",
     ALONE,
-    LOCK,
-    "    const marked = seen | LOCK_WAITERS\n",
-    "    const marked = seen ^ LOCK_WAITERS\n",
+    Source.WAIT,
+    "  const marked = seen | LOCK_WAITERS\n",
+    "  const marked = seen ^ LOCK_WAITERS\n",
   ),
   fault(
     "another-one-told-to-stop",
@@ -96,7 +94,13 @@ export const faults = [
     "  stepAside(): void {\n    if (!this.hadWaiters) return\n",
     "  stepAside(): void {\n    if (this.hadWaiters) return\n",
   ),
-  fault("turn-counted-and-not-told", WOKEN, LOCK, COUNT + TELL, COUNT),
+  fault(
+    "turn-counted-and-not-told",
+    WOKEN,
+    Source.WAIT,
+    "  Atomics.add(words, Head.TURNS, ONE_TURN)\n  Atomics.notify(words, Head.TURNS)\n",
+    "  Atomics.add(words, Head.TURNS, ONE_TURN)\n",
+  ),
   fault(
     "had-a-turn-and-counts-none",
     COUNTED,
@@ -160,12 +164,18 @@ export const faults = [
   fault(
     "others-who-sleep-passed-over",
     NEXT,
-    LOCK,
-    "if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) !== seen)",
-    "if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine) !== seen)",
+    Source.WAIT,
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, worker.mine | LOCK_WAITERS) !== seen)",
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, worker.mine) !== seen)",
   ),
   // The page waits, and somebody else sees to it that nobody waits for the page
-  fault("turn-of-a-worker-takes-the-mark-back", PAGE, LOCK, COUNT, COUNT + WORKER_TAKES_BACK),
+  fault(
+    "turn-of-a-worker-takes-the-mark-back",
+    PAGE,
+    LOCK,
+    "countTurn(this.words, this.countsTurns)",
+    "countTurn(this.words, this.countsTurns); if (this.mayPark && this.countsTurns) Atomics.and(this.words, Head.TURNS, ~PAGE_WAITS)",
+  ),
   fault(
     "winner-takes-the-mark-back",
     PAGE,
@@ -214,31 +224,31 @@ export const faults = [
   fault(
     "page-asks-and-leaves-no-mark",
     ASKED,
-    LOCK,
-    "    Atomics.or(this.words, Head.TURNS, PAGE_WAITS)\n",
+    Source.WAIT,
+    "  Atomics.or(words, Head.TURNS, PAGE_WAITS)\n",
     "",
   ),
   fault(
     "page-takes-its-mark-back-and-counts-no-turn",
     COUNTED,
-    LOCK,
-    `${TAKE_BACK}    this.countTurn()\n`,
-    TAKE_BACK,
+    Source.WAIT,
+    "  Atomics.and(words, Head.TURNS, ~PAGE_WAITS)\n  countTurn(words, countsTurns)\n",
+    "  Atomics.and(words, Head.TURNS, ~PAGE_WAITS)\n",
   ),
   fault(
     "page-asks-and-the-lock-does-not-say-so",
     ASKED,
-    LOCK,
-    "    this.noteWaiter()\n    if (performance.now() - begin < EAGER_MS)",
-    "    if (performance.now() - begin < EAGER_MS)",
+    Source.WAIT,
+    "  noteWaiter(words)\n  if (performance.now() - begin < EAGER_MS)",
+    "  if (performance.now() - begin < EAGER_MS)",
   ),
   // Beside the exception for a turn that the page counts because it gives up.
   fault(
     "page-counts-a-turn-with-every-look",
     EARNED,
-    LOCK,
-    "    this.noteWaiter()\n    if (performance.now() - begin < EAGER_MS)",
-    "    this.noteWaiter()\n    this.countTurn()\n    if (performance.now() - begin < EAGER_MS)",
+    Source.WAIT,
+    "  noteWaiter(words)\n  if (performance.now() - begin < EAGER_MS)",
+    "  noteWaiter(words)\n  countTurn(words, true)\n  if (performance.now() - begin < EAGER_MS)",
   ),
   fault(
     "page-counts-a-turn-without-a-wait",
@@ -250,16 +260,16 @@ export const faults = [
   fault(
     "sleeper-leaves-the-mark-of-the-page",
     MARK,
-    LOCK,
-    "    this.parks++\n",
-    "    this.parks++\n    Atomics.or(this.words, Head.TURNS, PAGE_WAITS)\n",
+    Source.WAIT,
+    "  worker.parks++\n",
+    "  worker.parks++\n  Atomics.or(w, Head.TURNS, PAGE_WAITS)\n",
   ),
   fault(
     "mark-stays-when-the-page-is-done",
     MARK,
-    LOCK,
-    `  endLooking(): void {\n${TAKE_BACK}`,
-    "  endLooking(): void {\n",
+    Source.WAIT,
+    "  Atomics.and(words, Head.TURNS, ~PAGE_WAITS)\n",
+    "",
   ),
   fault(
     "mark-stays-when-the-page-never-comes",
@@ -271,21 +281,9 @@ export const faults = [
   fault(
     "mark-stays-when-a-call-throws",
     MARK,
-    LOCK,
-    `        if (result !== undefined) return result
-      }
-    } finally {
-      // Also when \`work\` throws, or a writer steps aside for a page that doesn't come.
-      this.endLooking()
-    }
-`,
-    `        if (result === undefined) continue
-        this.endLooking()
-        return result
-      }
-    } finally {
-    }
-`,
+    Source.WAIT,
+    "      if (result !== undefined) return result\n    }\n  } finally {\n    // Also when `work` throws, or a writer steps aside for a page that doesn't come.\n    page.endLooking()\n  }\n",
+    "      if (result === undefined) continue\n      page.endLooking()\n      return result\n    }\n  } finally {\n  }\n",
   ),
   fault(
     "page-gives-up-without-a-limit",
