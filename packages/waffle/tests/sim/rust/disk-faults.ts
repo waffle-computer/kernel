@@ -106,10 +106,10 @@ const inPrograms: readonly DiskDefect[] = [
     replace: "",
   },
   {
-    // In between, the size is not that of the contents any more. One step takes at most 256 pages away. This comes after the one
-    // before, because its text is a part of that one.
+    // In between, the size is not that of the contents any more, and nobody can read what is left. One step takes at most 256 pages
+    // away. This comes after the one before, because its text is a part of that one.
     name: "hash-stays-until-the-file-is-empty",
-    caughtBy: DiskCheck.STATE,
+    caughtBy: DiskCheck.REPLIES,
     foundIn: "emptying-ends-between-two-steps",
     file: Crate.WRITES,
     find: "source_of(inode).is_some()",
@@ -127,11 +127,20 @@ const inPrograms: readonly DiskDefect[] = [
   {
     // The new contents then have the old ones behind them.
     name: "update-keeps-old-pages",
-    caughtBy: DiskCheck.GIVES,
+    caughtBy: DiskCheck.CONTENTS,
     foundIn: "old-contents-had-begun-to-arrive",
     file: Crate.MAKING,
     find: "        let left = cut_pages(edit, file, most_named(row), 0);\n",
     replace: "        let left = 0;\n",
+  },
+  {
+    // An update was cut off, and the next start finds the new contents and doesn't know of what is left of the old ones.
+    name: "update-that-was-cut-off-is-saved-as-it-is",
+    caughtBy: DiskCheck.CONTENTS,
+    foundIn: "update-ends-between-two-steps",
+    file: Crate.DISK_TAKE,
+    find: "    renewals::finish(edit, inode);\n",
+    replace: "",
   },
   {
     // As if what somebody has said about a file of their own were the system image's.
