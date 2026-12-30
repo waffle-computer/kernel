@@ -45,9 +45,11 @@ beforeEach(() => {
   })
   const elsewhere = programsIn(world.calls)
   const { proc } = world.seat
-  const files = new ProgramFiles(world.calls)
+  const { core } = world.kernel
+  const files = core ? undefined : new ProgramFiles(world.calls)
   function look(path: string): number {
-    const found = files.find(proc, path, new Unfinished(proc.slot))
+    const by = new Unfinished(proc.slot)
+    const found = core ? core.findProgram(proc.slot, path, by) : files!.find(proc, path, by)
     if (typeof found === "number") return found
     throw new Error(`${path} is in the store`)
   }
@@ -77,7 +79,8 @@ test("a thread keeps only the last program that it was about to start", () => {
     program.close()
   }
   expect(openIn(tree)).toEqual(before.concat(tree.at("tool")))
-  kernel.releaseFiles(slot)
+  if (kernel.core) expect(kernel.core.releaseFiles(slot)).toBe(true)
+  else kernel.releaseFiles(slot)
   expect(openIn(tree)).toEqual(before)
 })
 test("a program that was written to while it was read isn't started", () => {

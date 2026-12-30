@@ -137,7 +137,7 @@ test.if(core === Core.CHECKED || core === Core.LOADS)(
       files.w[question + LoadField.STATE] = LoadState.DONE
       files.w[inode + InodeField.ABSENT] = 0
       files.w[inode + InodeField.COUNT] = 0
-      kernel.wakeDiskWaiters()
+      expect(rust.endDiskWaits()).toBe(true)
     })
     // The first lock looks up the stored directory. The next keeps the start of the listing.
     world.meanwhile = () => {
@@ -154,7 +154,7 @@ test.if(core === Core.CHECKED || core === Core.LOADS)(
 const SetLock = { PROCESS: 1, FILE: 4 } as const
 /** Only then does a call keep a file that it waits for. */
 function hasThreads({ kernel, seat }: World): void {
-  kernel.setProc(seat.proc.home, P.Threads, 1)
+  setProcessWord(kernel, seat.proc.home, P.Threads, 1)
   seat.proc.threaded = true
 }
 /** Replace the descriptor as the kernel takes the lock again, after the host supplied the range. */

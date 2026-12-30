@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
 import { isolationRules } from "../audit/isolation.ts"
-import { holderOf } from "../lock-keeper.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { brokenRules, brokenRulesIn, brokenRulesLocked } from "../audit/rules.ts"
 import { Change, InotifyState } from "../../../kernel/tables/watches.ts"
 import {
@@ -126,8 +126,9 @@ test("the simulator reads the same isolation diagnostics without a kernel, and t
   expect(wrong).toEqual(brokenRules(kernel, files))
   const message = `P9: process row ${slot} is to end by 0, depth -1`
   expect(wrong).toContain(message)
-  kernel.mutex.take()
-  expect(brokenRulesLocked(kernel, files)).toContain(message)
+  const lock = new LockKeeper(kernel, kernel.worker)
+  lock.take()
+  expect(brokenRulesLocked(kernel, { memory: kernel.memory, at, w: files.w, lock })).toContain(message)
   expect(holderOf(kernel)).toBe(0)
 })
 
@@ -174,7 +175,8 @@ test("a live audit that throws still gives the lock back", () => {
       throw new Error("cannot read the kernel")
     },
   }
-  kernel.mutex.take()
-  expect(() => brokenRulesLocked(unreadable, files)).toThrow("cannot read the kernel")
+  const lock = new LockKeeper(kernel, kernel.worker)
+  lock.take()
+  expect(() => brokenRulesLocked(unreadable, { memory: kernel.memory, at, w: files.w, lock })).toThrow("cannot read the kernel")
   expect(holderOf(kernel)).toBe(0)
 })

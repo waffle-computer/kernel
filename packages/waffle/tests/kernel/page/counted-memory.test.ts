@@ -11,7 +11,8 @@ import {
 } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
-import { G, NONE } from "../../../kernel/tables/layout.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
+import { G, NONE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedWorker } from "./played.ts"
 import { pageStore } from "./page-store.ts"
@@ -180,7 +181,8 @@ test("the page publishes the memory limit immediately, even while it holds the l
     expect(page.memoryLeft(0)).toBe(expected)
   }
   expect(word()).toBe(0)
-  page.mutex.take()
+  const lock = new LockKeeper(page, PAGE_OWNER)
+  lock.take()
   try {
     new PageAllowance(counted, owner)
     expect(word()).toBe(101)
@@ -191,10 +193,10 @@ test("the page publishes the memory limit immediately, even while it holds the l
     limit(-1, 0)
     limit(Infinity, 0x7fff_fffe)
     limit(32, 32)
-    expect(page.mutex.held()).toBe(true)
+    expect(holderOf(page)).toBe(PAGE_OWNER + 1)
     if (publish) expect(publish.mock.calls).toEqual([[100], [98], [100], [-1], [Infinity], [32]])
   } finally {
-    page.mutex.drop()
+    lock.drop()
     publish?.mockRestore()
     counted.end()
   }
