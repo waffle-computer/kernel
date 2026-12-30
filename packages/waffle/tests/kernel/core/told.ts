@@ -48,7 +48,7 @@ withKind()
 /** The first two descriptors of the caller are in the folder, and so is its directory. */
 function isInFolder(h: Hand, fdFlags = 0): void {
   const { world } = h
-  const folder = mountOutside(world.files)
+  const folder = mountOutside(world)
   openInFolder(world, folder, { ticket: PLACE })
   openInFolder(world, folder, { fd: 0, ticket: FIRST, fdFlags })
   openInFolder(world, folder, { fd: 1, ticket: SECOND, fdFlags })
@@ -414,7 +414,7 @@ export const TOLD_STOPS: Readonly<Record<string, Stop>> = {
   },
   "begin a program that files in a folder of the computer are closed for": {
     prepare: (h) => isInFolder(h, FD_CLOEXEC),
-    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    call: (h) => h.world.programs.prepareExec(h.task.slot),
     several: true,
   },
 }

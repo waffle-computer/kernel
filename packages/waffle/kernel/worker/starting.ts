@@ -117,7 +117,7 @@ const NO_BYTES = new Uint8Array(0)
 type ProgramStore = OpenPrograms & Pick<ProgramFiles, "find" | "open" | "bring">
 
 /** A Worker chooses once. A missing answer halfway through a start cannot reopen a file by name. */
-function programsFor(calls: WorkerCalls): ProgramStore {
+export function programsFor(calls: WorkerCalls): ProgramStore {
   const { core } = calls.kernel
   if (!core) {
     if ("fast" in calls) return new ProgramFiles(calls)

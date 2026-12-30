@@ -3,6 +3,8 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
+import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
+import { requiredVolumes } from "./volume-calls.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { setProcessWord } from "../processes.ts"
@@ -11,6 +13,7 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import {
   EINTR,
   FdFlag,
+  FT_DIR,
   Open,
   Resource,
   SignalMode,
@@ -56,7 +59,6 @@ import {
   Head,
 } from "../../../kernel/tables/store.ts"
 import { MaskChange, Ready, Disposition } from "../../../kernel/tables/process.ts"
-import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
@@ -120,6 +122,7 @@ import {
   lock,
   mkdir,
   mkfifo,
+  moved,
   openAs,
   pipe,
   poll,
@@ -205,18 +208,17 @@ function child(h: Hand, worker: number = OTHER): Task {
   return task
 }
 function thread(h: Hand, runs: boolean): number {
-  const { kernel } = h.world
-  kernel.addModule(0, Job.Thread)
-  kernel.begin()
-  kernel.setIdle(false)
+  h.world.jobs.addModule(0, Job.Thread)
+  h.world.jobs.begin()
+  h.world.jobs.setIdle(false)
   const { slot } = h.task
-  const number = kernel.spawnThread(slot, 0, 0)
+  const number = h.world.programs.spawnThread(slot, 0, 0)
   if (number < 0) throw new Error(`a thread: ${number}`)
   h.task.threaded = true
   if (!runs) return NONE
-  const at = kernel.nextJob()
+  const at = h.world.jobs.nextJob()
   if (at === NONE) throw new Error("nobody took the thread")
-  kernel.finishJob(at)
+  h.world.jobs.finishJob(at)
   return at
 }
 function as(h: Hand, task: Task): Hand {
@@ -246,12 +248,15 @@ function takeBlocks(h: Hand): () => void {
   return () => kernel.releaseBlocks(first, bytes)
 }
 
-const LOCKED = "/open/a"
 /** The caller and another process each have the same file open, as the first descriptor. */
 function opened(h: Hand): Task {
   const other = child(h)
-  openAs(h, LOCKED, Rights.BOTH)
-  going(h, () => openAs(h, LOCKED, Rights.BOTH), other)
+  const open = (): void => {
+    const fd = openAs(h, LOCKED, Rights.BOTH)
+    if (fd !== 0) throw new Error(`expected the first descriptor for the lock, got ${fd}`)
+  }
+  open()
+  going(h, open, other)
   return other
 }
 /** The caller writes into a FIFO and another process reads from it, each with its first descriptor. */
@@ -269,8 +274,11 @@ function waitsForAll(h: Hand, other: Task): void {
 }
 /** As when the page closes a file of its own that no process has open. */
 function dropRanges({ task, world: { kernel } }: Hand, inode: number): void {
-  if (kernel.core) kernel.core.unlockRanges(task.slot, inode)
-  else kernel.update(() => addedTo(kernel).locks.descriptorClosed(task.slot, NONE, inode))
+  requireRanges(kernel, task.slot, inode, 2)
+  if (kernel.core) {
+    if (!kernel.core.unlockRanges(task.slot, inode)) throw new Error("no unlock reply")
+  } else kernel.update(() => addedTo(kernel).locks.descriptorClosed(task.slot, NONE, inode))
+  requireRanges(kernel, task.slot, inode, 0)
 }
 /** A signal waits for the caller, and the call that it makes next ends with that. */
 function interrupted(h: Hand): void {
@@ -391,8 +399,6 @@ function worksWhereNamesCome(h: Hand): void {
   chdir(h, NAMES_COME)
   thread(h, true)
 }
-const volumes = ({ world: { files, kernel } }: Hand): Volumes =>
-  new Volumes(files, kernel.core as RustCore | undefined)
 /** A file of `/proc` that is the same at every try. */
 function aText(h: Hand): void {
   h.addProc()
@@ -832,11 +838,15 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "the page drops the ranges of a file": {
     prepare: (h) => {
+      replaceLocked(h)
       const other = opened(h)
-      for (const start of [0, 20]) lock(h, 0, Command.SET, LockMode.READ, [start, 10])
+      for (const start of [0, 20]) {
+        const reply = lock(h, 0, Command.SET, LockMode.READ, [start, 10])
+        if (reply !== 0) throw new Error(`could not lock byte ${start}: ${reply}`)
+      }
       waitsForAll(h, other)
     },
-    call: (h) => dropRanges(h, h.look(LOCKED).ino),
+    call: (h) => dropRanges(h, h.world.rowOf(h.look(LOCKED))),
     wakes: true,
   },
   "dup over the last descriptor of a file with locks": {
@@ -1072,20 +1082,29 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => h.addProc(),
     call: (h) => h.open("/proc/self/stat"),
   },
-  "mount a volume": { call: (h) => volumes(h).mount("/open/d") },
+  "mount a volume": { call: (h) => requiredVolumes(h.world).mount("/open/d") },
   "mount /proc": {
     prepare: (h) => h.world.root.mkdir("/proc"),
-    call: (h) => volumes(h).mount("/proc", { computed: true }),
+    call: (h) => requiredVolumes(h.world).mount("/proc", { computed: true }),
   },
   // Its files go in changes of their own.
   "unmount a volume with files": {
     prepare: (h) => {
-      volumes(h).mount("/open/d")
-      for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) mkdir(h, path)
-      fill(h, h.open("/open/d/one/file", { flags: Open.CREAT, write: true }), 9000)
-      h.world.five.close(0)
+      requiredVolumes(h.world).mount("/open/d")
+      for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) {
+        if (mkdir(h, path) !== 0) throw new Error(`could not create ${path}`)
+        if (h.look(path).type !== FT_DIR) throw new Error(`missing directory ${path}`)
+      }
+      const path = "/open/d/one/file"
+      const length = 9000
+      const fd = h.open(path, { flags: Open.CREAT, write: true })
+      if (fd < 0) throw new Error(`could not open the mounted file: ${fd}`)
+      if (fill(h, fd, length) !== 0 || moved(h) !== length)
+        throw new Error("could not write the mounted file")
+      if (h.world.five.close(fd) !== 0) throw new Error("could not close the mounted file")
+      if (h.look(path).size !== length) throw new Error("the mounted file has the wrong size")
     },
-    call: (h) => volumes(h).unmount("/open/d"),
+    call: (h) => requiredVolumes(h.world).unmount("/open/d"),
     several: true,
   },
   // It also notes how long the machine has had nothing to do, and that depends on when it is tried.
@@ -1515,11 +1534,11 @@ const single: Readonly<Record<string, Stop>> = {
       for (const fd of files) kernel.useFile(h.task.slot, fd)
       for (const fd of files) by.close(h.task, fd)
     },
-    call: (h) => h.world.kernel.releaseFiles(h.task.slot),
+    call: (h) => h.world.programs.releaseFiles(h.task.slot),
   },
   "close the program that was read": {
     prepare: (h) => runsFile(h.world, h.task.slot),
-    call: (h) => h.world.kernel.closeProgram(h.task.slot),
+    call: (h) => h.world.programs.closeProgram(h.task.slot),
   },
   "close a file at exec": { prepare: (h) => void h.open("/etc"), call: (h) => closeAtExec(h, 0) },
   "ask in a thread whether a file closes at exec": {
@@ -1571,7 +1590,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "begin a program that a pipe is closed for": {
     prepare: (h) => void pipe(h, 1),
-    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    call: (h) => h.world.programs.prepareExec(h.task.slot),
     several: true,
   },
   chdir: { call: (h) => chdir(h, "/homel") },
@@ -1621,7 +1640,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "give a process to another Worker": {
     prepare: aChild,
-    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    call: (h) => h.world.jobs.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
   "give a process whose program was a file to another Worker": {
@@ -1629,27 +1648,37 @@ const single: Readonly<Record<string, Stop>> = {
       aChild(h)
       runsFile(h.world, LAST.at)
     },
-    call: (h) => h.world.kernel.giveJob(LAST.at, OTHER, START),
+    call: (h) => h.world.jobs.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
   "take a process": {
     prepare: (h) => {
       aChild(h)
-      h.world.kernel.begin()
-      h.world.kernel.giveJob(LAST.at, WORKER, START)
+      h.world.jobs.begin()
+      h.world.jobs.giveJob(LAST.at, WORKER, START)
     },
-    call: (h) => h.world.kernel.nextJob(),
+    call: (h) => {
+      const taken = h.world.jobs.nextJob()
+      if (taken !== LAST.at) throw new Error(`took job ${taken} instead of ${LAST.at}`)
+    },
   },
   "finish a job": {
     prepare: (h) => {
       const { kernel } = h.world
       aChild(h)
-      const [block, bytes] = [kernel.reserve(LAST.at, 2 * BLOCK_BYTES), 2 * BLOCK_BYTES]
-      kernel.giveJob(LAST.at, WORKER, { ...START, block, bytes })
+      const bytes = 2 * BLOCK_BYTES
+      const block = kernel.reserve(LAST.at, bytes)
+      if (block === NONE) throw new Error("no blocks for the job")
+      h.world.jobs.giveJob(LAST.at, WORKER, { ...START, block, bytes })
     },
-    call: (h) => h.world.kernel.finishJob(LAST.at),
+    call: (h) => {
+      const { kernel } = h.world
+      const before = kernel.words[G.Blocks]!
+      h.world.jobs.finishJob(LAST.at)
+      if (before - kernel.words[G.Blocks]! !== 2) throw new Error("the job kept its blocks")
+    },
   },
-  "learn a program": { call: (h) => h.world.kernel.addModule(77, Job.Exec) },
+  "learn a program": { call: (h) => h.world.jobs.addModule(77, Job.Exec) },
   "reserve blocks": { call: (h) => h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES) },
   "give blocks back": {
     prepare: (h) => void h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES),
@@ -1662,7 +1691,7 @@ const single: Readonly<Record<string, Stop>> = {
     },
     // It may close many files, each for itself.
     several: true,
-    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    call: (h) => h.world.programs.prepareExec(h.task.slot),
   },
   // Whoever writes something down for readers that take no lock can't take it back, in this case and in the next two: what a
   // process runs, the program of a thread, and the size of a memory.
@@ -1671,12 +1700,12 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       LAST.at = thread(h, true)
     },
-    call: (h) => h.world.kernel.replace(LAST.at, START, NEXT),
+    call: (h) => h.world.programs.replace(LAST.at, START, NEXT),
     wakes: true,
   },
   "another thread": {
     several: true,
-    call: (h) => h.world.kernel.spawnThread(h.task.slot, 0, 0),
+    call: (h) => h.world.programs.spawnThread(h.task.slot, 0, 0),
   },
   "hold the other threads": {
     prepare: (h) => void thread(h, true),
@@ -1813,7 +1842,7 @@ function goesOn(h: Hand, task: Task): void {
   const { kernel } = h.world
   let left: number = NONE
   going(h, () => (left = thread(h, true)), task)
-  kernel.replace(left, START, NEXT)
+  h.world.programs.replace(left, START, NEXT)
   kernel.end(left, 0)
 }
 /**
@@ -1841,7 +1870,7 @@ function hasAnother(h: Hand): void {
   )
   kernel.close(h.task.slot, 1)
   const theirs = newWorker(kernel.memory, at, GONE, tasks)
-  opensProgram(theirs, "/bin/tool")
+  opensProgram(theirs, "/bin/tool", h.task)
   h.unlink("/bin/tool")
   takesPages(theirs, GONE, 3)
   going(h, () => waits(() => read(h, 0, 100)), h.task)
@@ -2075,7 +2104,7 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       const { kernel } = h.world
       LAST.at = grandchild(h, Signal.TSTP)
-      kernel.setRunning(kernel.proc(LAST.at, P.Parent), true)
+      h.world.programs.setRunning(kernel.proc(LAST.at, P.Parent), true)
     },
     slot: () => LAST.at,
   },
@@ -2152,7 +2181,7 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       const { kernel } = h.world
       LAST.at = thread(h, true)
-      kernel.setRunning(LAST.at, true)
+      h.world.programs.setRunning(LAST.at, true)
       kernel.kill(h.task.pid, Signal.STOP)
     },
     slot: () => LAST.at,
@@ -2260,7 +2289,7 @@ async function tryEnd(
     at,
     tasks,
   } = hand.world
-  kernel.beFirst(0)
+  hand.world.programs.beFirst(0)
   for (const { slot } of tasks) setProcessWord(kernel, slot, P.Worker, OTHER)
   const me = child(hand, WORKER)
   tasks.push(me)
