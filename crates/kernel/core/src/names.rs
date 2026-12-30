@@ -477,10 +477,10 @@ fn move_name(
             None => None,
         };
         // What Linux asks, in its order. First whether one of them is somewhere in the other.
-        if is_directory(inode) && is_within(to, inode) {
+        if is_directory(inode) && is_within(edit.quiet(), to, inode) {
             return Err(Errno::EINVAL.into());
         }
-        if over.is_some_and(|(_, old)| is_directory(old) && is_within(from, old)) {
+        if over.is_some_and(|(_, old)| is_directory(old) && is_within(edit.quiet(), from, old)) {
             return Err(Errno::ENOTEMPTY.into());
         }
         if (source.has_slash || target.has_slash) && !is_directory(inode) {
@@ -553,14 +553,14 @@ fn tell_of_move(me: Locked, inode: InodeId, from: EntryId, to: EntryId) {
 }
 /// Whether a directory is another one, or somewhere below it.
 #[inline(never)]
-pub fn is_within(directory: InodeId, other: InodeId) -> bool {
+pub fn is_within(_: Quiet, directory: InodeId, other: InodeId) -> bool {
     let mut at = directory;
     while at != other {
         if at == InodeId::ROOT {
             return false;
         }
         let Some(parent) = at.row().parent().get() else {
-            ground::trap();
+            ground::broken(ground::Place::DirectoryWithoutParent, at.number());
         };
         at = parent;
     }

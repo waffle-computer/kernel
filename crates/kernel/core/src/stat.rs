@@ -230,7 +230,7 @@ fn look_locked(quiet: Quiet, me: Caller, question: Question) -> Result<&'static 
         Ending::File(Node::Stored(inode)) => {
             let row = inode.row();
             if !read_row(area, out, inode, row.seq().get()) {
-                return Err(Refusal::NotHere);
+                ground::broken(ground::Place::UnreadableInode, inode.number());
             }
             let name = TerminalName::at(row);
             if name.is_some_and(|name| !name.is_there()) {
@@ -328,7 +328,7 @@ fn stat_by_name(
     let is_whole = area.links().is(0);
     let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0 && !has_asked && is_whole;
     let path = Head64::at(area.path(Side::First));
-    let mut walk = Walk::new(area, Who { uid, gid }, Everywhere);
+    let mut walk = Walk::new(area, Who { uid, gid }, Everywhere, None);
     let walked = walk.follow_stored(start, bytes, follow);
     if can_keep {
         // What was here is written over.
