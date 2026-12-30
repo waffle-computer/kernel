@@ -1,7 +1,7 @@
 import { basename } from "node:path"
 import { tmpdir } from "node:os"
 import { fileURLToPath } from "node:url"
-import { MEDIA_ERRNO, MEDIA_LIMITS } from "../browser/media/protocol.js"
+import { MEDIA_ERRNO } from "../browser/media/protocol.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { GpuQualificationLifecycle } from "./gpu-browser-qualification.js"
 
@@ -117,11 +117,11 @@ async function runEngine(
       const pastLimit = result.mainResult.pastLimit
       if (
         !pastLimit.supported ||
-        pastLimit.accepted <= MEDIA_LIMITS.maxHeldOutputsUnbounded ||
+        pastLimit.accepted === 0 ||
         pastLimit.delivered !== pastLimit.accepted
       ) {
         throw new Error(
-          `${engine} decoder lost frames past the limit: ${JSON.stringify(pastLimit)}`,
+          `${engine} decoder lost frames of accepted input: ${JSON.stringify(pastLimit)}`,
         )
       }
       const strip = result.stripResult.stripResult

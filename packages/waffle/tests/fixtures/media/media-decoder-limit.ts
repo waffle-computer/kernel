@@ -10,9 +10,8 @@ import type { WorkerGuestClient } from "./media-guest-client.js"
 
 const WIDTH = 128
 const HEIGHT = 128
-/** One less than the limit: the most a program can hold and still send input. */
-const HELD_FRAMES = MEDIA_LIMITS.maxHeldOutputsUnbounded - 1
-const BURST_CHUNKS = MEDIA_LIMITS.maxHeldOutputsUnbounded
+/** Enough that the program has to release frames before the decoder takes the last chunks. */
+const CHUNKS = MEDIA_LIMITS.maxHeldOutputsUnbounded * 2
 const FRAME_US = 33_333
 
 interface EncodedVideo {
@@ -80,12 +79,11 @@ function encodeVideo(
     bitrate: 300_000,
     framerate: 30,
   })
-  const count = HELD_FRAMES + BURST_CHUNKS
-  for (let index = 0; index < count; index++) encodeFrame(client, stash, codecId, index)
+  for (let index = 0; index < CHUNKS; index++) encodeFrame(client, stash, codecId, index)
   flushCodec(client, stash, codecId)
   let description: string | undefined
   const chunks = []
-  for (let index = 0; index < count; index++) {
+  for (let index = 0; index < CHUNKS; index++) {
     const { meta } = client.awaitMatching(
       (r) => r.opcode === MediaReplyOpcode.OUTPUT_CHUNK && Number(r.meta.codecId) === codecId,
       stash,
@@ -110,8 +108,9 @@ function encodeVideo(
 }
 
 /**
- * Holds as many decoded frames as a program may while it still sends input, then sends a queue
- * full of chunks. Every chunk the service accepts must come back as a frame.
+ * Sends chunks as fast as the decoder takes them and holds frames until it is refused for them.
+ * Every chunk the service accepts must come back as a frame, however fast the decoder is and
+ * however many chunks it needs before the first one.
  */
 export function runDecoderPastLimit(
   client: WorkerGuestClient,
@@ -125,36 +124,55 @@ export function runDecoderPastLimit(
     codedHeight: HEIGHT,
     ...(video.description ? { descriptionBase64: video.description } : {}),
   })
-  const submit = (chunk: EncodedVideo["chunks"][number]) =>
-    client.send(
-      MediaCommandOpcode.SUBMIT_CHUNK,
-      { codecId, chunkType: chunk.chunkType, timestamp: chunk.timestamp },
-      chunk.bytes,
-    )
-  const statusOf = (request: number) =>
-    client.awaitMatching((r) => r.requestId === request, stash, "decoder input").status
-  const isFrame = (r: DecodedMediaReply) =>
-    r.opcode === MediaReplyOpcode.OUTPUT_VIDEO_FRAME && Number(r.meta.codecId) === codecId
-
-  const frames: DecodedMediaReply[] = []
-  for (const chunk of video.chunks.slice(0, HELD_FRAMES)) {
-    const status = statusOf(submit(chunk))
-    if (status !== 0) throw new Error(`Decoder input failed: ${status}`)
-    frames.push(client.awaitMatching(isFrame, stash, "decoded frame to hold"))
+  const isOwn = (r: DecodedMediaReply, opcode: MediaReplyOpcode) =>
+    r.opcode === opcode && Number(r.meta.codecId) === codecId
+  const isFrame = (r: DecodedMediaReply) => isOwn(r, MediaReplyOpcode.OUTPUT_VIDEO_FRAME)
+  const held: number[] = []
+  let delivered = 0
+  const take = (frame: DecodedMediaReply) => {
+    held.push(Number(frame.meta.outputId))
+    delivered++
   }
-  const requests = video.chunks.slice(HELD_FRAMES).map(submit)
-  const statuses = requests.map(statusOf)
-  const accepted = statuses.filter((status) => status === 0).length
-  if (statuses.some((status) => status !== 0 && status !== MEDIA_ERRNO.again)) {
-    throw new Error(`Decoder input failed: ${statuses.join(", ")}`)
+  /** After `EAGAIN`: gives a frame back if it holds too many, else waits for a frame or for room. */
+  const makeRoom = () => {
+    if (held.length >= MEDIA_LIMITS.maxHeldOutputsUnbounded) {
+      client.send(MediaCommandOpcode.RELEASE_FRAME, { codecId, outputId: held.shift()! })
+      return
+    }
+    const next = client.awaitMatching(
+      (r) => isFrame(r) || isOwn(r, MediaReplyOpcode.CODEC_READY),
+      stash,
+      "a frame or room for input",
+    )
+    if (isFrame(next)) take(next)
+  }
+
+  let accepted = 0
+  for (const chunk of video.chunks) {
+    for (;;) {
+      const request = client.send(
+        MediaCommandOpcode.SUBMIT_CHUNK,
+        { codecId, chunkType: chunk.chunkType, timestamp: chunk.timestamp },
+        chunk.bytes,
+      )
+      const { status } = client.awaitMatching(
+        (r) => r.requestId === request,
+        stash,
+        "decoder input",
+      )
+      if (status === 0) break
+      if (status !== MEDIA_ERRNO.again) throw new Error(`Decoder input failed: ${status}`)
+      makeRoom()
+    }
+    accepted++
   }
   flushCodec(client, stash, codecId)
-  for (let index = stash.length - 1; index >= 0; index--) {
-    if (stash[index]!.opcode === MediaReplyOpcode.CODEC_ERROR) {
-      throw new Error(`The decoder failed: ${JSON.stringify(stash[index]!.meta)}`)
+  for (const reply of stash.splice(0)) {
+    if (isOwn(reply, MediaReplyOpcode.CODEC_ERROR)) {
+      throw new Error(`The decoder failed: ${JSON.stringify(reply.meta)}`)
     }
-    if (isFrame(stash[index]!)) frames.push(stash.splice(index, 1)[0]!)
+    if (isFrame(reply)) take(reply)
   }
   client.send(MediaCommandOpcode.CODEC_CLOSE, { codecId })
-  return { supported: true, accepted: HELD_FRAMES + accepted, delivered: frames.length }
+  return { supported: true, accepted, delivered }
 }

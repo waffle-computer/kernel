@@ -441,6 +441,19 @@ function onCodecOutput(
   if (ran === ServiceRun.closed) closeIfDecoder()
 }
 
+/** Past `maxNativeOutputs` this ends the decoder and closes its frames. Other codecs go on. */
+function holdDecodedOutput(
+  ctx: CodecOpsContext,
+  slot: MediaCodecSlot,
+  kind: "video" | "audio",
+  resource: VideoFrameLike | AudioDataLike,
+): PinnedOutputRecord | undefined {
+  if (ctx.slots.hasNativeOutputRoom(slot)) return ctx.slots.pinDecodedOutput(slot, kind, resource)
+  safeCloseResource(resource)
+  faultCodecSlot(ctx, slot, MEDIA_ERRNO.nospc, "Too many decoded outputs are held")
+  return undefined
+}
+
 function handleDecodedVideoFrame(
   ctx: CodecOpsContext,
   slot: MediaCodecSlot,
@@ -452,7 +465,8 @@ function handleDecodedVideoFrame(
     faultCodecSlot(ctx, slot, MEDIA_ERRNO.notsup, "Unsupported or null VideoFrame pixel format")
     return
   }
-  const record = ctx.slots.pinDecodedOutput(slot, "video", frame)
+  const record = holdDecodedOutput(ctx, slot, "video", frame)
+  if (!record) return
   let allocSize = 0
   try {
     allocSize = frame.allocationSize()
@@ -490,7 +504,8 @@ function handleDecodedAudioData(
     faultCodecSlot(ctx, slot, MEDIA_ERRNO.notsup, "Unsupported AudioData sample format")
     return
   }
-  const record = ctx.slots.pinDecodedOutput(slot, "audio", data)
+  const record = holdDecodedOutput(ctx, slot, "audio", data)
+  if (!record) return
   ctx.emit({
     opcode: MediaReplyOpcode.OUTPUT_AUDIO_DATA,
     requestId: 0,
@@ -1146,6 +1161,18 @@ export function pumpSlotEncodedOutputs(ctx: CodecOpsContext, slot: MediaCodecSlo
       next.releaseCredit()
     }
   }
+}
+
+/** Wakes a program that waits after `EAGAIN`, also when the codec made room without any output. */
+export function announceInputRoom(ctx: CodecOpsContext, slot: MediaCodecSlot): void {
+  if (!ctx.slots.takeInputReady(slot, ctx.credit.availableStagingBytes)) return
+  ctx.emit({
+    opcode: MediaReplyOpcode.CODEC_READY,
+    requestId: 0,
+    status: 0,
+    retryDisposition: RetryDisposition.NONE,
+    meta: { codecId: slot.id },
+  })
 }
 
 function completeFlushIfDrained(

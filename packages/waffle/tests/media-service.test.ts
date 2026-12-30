@@ -643,8 +643,8 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
     }
   })
 
-  test("mixed batch [A, B] returns correlated per-command status, null frame format emits -ENOTSUP, and reply-ring exhaustion terminates cleanly with GPU_TERMINAL.resource", async () => {
-    const { codecs, host, owner, grant, driver, connId } = await openConnectedPair({
+  test("mixed batch [A, B] returns correlated per-command status, null frame format emits -ENOTSUP, and a full reply ring keeps the connection", async () => {
+    const { codecs, host, owner, driver, connId } = await openConnectedPair({
       bounded: true,
       replyBytes: 4096,
     })
@@ -695,14 +695,22 @@ describe("MediaService codec epochs, continuous admission, strips, reset, and cr
       expect(errReply.opcode).toBe(MediaReplyOpcode.CODEC_ERROR)
       expect(errReply.status).toBe(MEDIA_ERRNO.notsup)
 
-      // Reply-ring exhaustion: emit many replies into 4 KiB reply ring without draining -> GPU_TERMINAL.resource!
+      // The 4 KiB reply ring has no room for this many answers, and the program doesn't read any.
+      const sent: number[] = []
       for (let i = 0; i < 120; i++) {
-        driver.sendCommand(connId, MediaCommandOpcode.RESET, { codecId })
+        sent.push(driver.sendCommand(connId, MediaCommandOpcode.RESET, { codecId }).requestId)
       }
       host.service()!.pumpOnce()
       await flushMicrotasks(4)
-      const cmdRing = new RecordRing(grant.connection.shared.commands, GPU_COMMAND_HEADER_BYTES)
-      expect(cmdRing.terminal()?.reason).toBe(GPU_TERMINAL.resource)
+      const answered: number[] = []
+      while (answered.length < sent.length) {
+        const { status, replies: more } = driver.drainReplies(connId)
+        expect(status).toBe(0)
+        expect(more.length).toBeGreaterThan(0)
+        answered.push(...more.map((reply) => reply.requestId))
+        host.service()!.pumpOnce()
+      }
+      expect(answered).toEqual(sent)
     } finally {
       await owner.dispose()
     }

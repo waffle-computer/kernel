@@ -114,7 +114,16 @@ A decoder refuses a chunk with `-EAGAIN` while the program holds 8 of its output
 memory has a budget, as on iPhone) or while that many chunks wait in the browser's queue. An output
 is held until it is released and its ranges are read. The limit applies to input only: every chunk that was
 accepted still delivers its outputs, so more than 8 can be held for a while, most of all during a
-flush. After `-EAGAIN`, release outputs or wait for replies, then send the same chunk again.
+flush. After `-EAGAIN`, release outputs or wait for replies, then send the same chunk again. When
+there is room for it, the reply `CODEC_READY` (5118) with the codec's ID comes, also if the decoder
+gave no output. Encoders do the same.
+
+One decoder can have at most 48 outputs open. A program that stops at `-EAGAIN` doesn't get there.
+Past it that decoder fails with `CODEC_ERROR` and `-ENOSPC`, its outputs are released, and the other
+codecs go on.
+
+Replies that don't fit in the completion queue wait and keep their order. Once 256 KiB of them wait,
+the program's next commands wait too, so `append` can block until `completions` has read some.
 
 `append` waits for room in the command queue. A signal ends that wait with `-EINTR` while nothing of
 the command is written, and the program can send it again. Once part of it is written, `append`

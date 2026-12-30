@@ -48,6 +48,14 @@ export const MEDIA_LIMITS = objectFreeze({
   maxHeldOutputsBounded: 4,
   maxHeldOutputsUnbounded: 8,
   maxInFlightBoundedCap: 8,
+  /**
+   * Decoded frames one decoder may have open. A program that stops at `EAGAIN` can't reach it: it
+   * holds at most 7, sends at most 8 more, and a decoder keeps at most 16 to put them in order
+   * (H.264 and HEVC) and 16 that it decodes at the same time (FFmpeg and Chromium). That makes 47.
+   */
+  maxNativeOutputs: 48,
+  /** Replies that wait for room in the reply ring before a connection's commands wait too. */
+  maxUnsentReplyBytes: 256 * 1024,
   defaultFlushDrainTimeoutMs: 5000,
   defaultJoinTimeoutMs: 2000,
   defaultRetireTimeoutMs: 5000,
@@ -90,6 +98,7 @@ export const MediaReplyOpcode = objectFreeze({
   CODEC_CLOSED: 5115,
   CODEC_ERROR: 5116,
   CLOSED: 5117,
+  CODEC_READY: 5118,
 } as const)
 export type MediaReplyOpcode = (typeof MediaReplyOpcode)[keyof typeof MediaReplyOpcode]
 
