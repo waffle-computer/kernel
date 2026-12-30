@@ -214,7 +214,6 @@ async function follows(page: KernelPage, way: string): Promise<string | undefine
   if (out === "the last one\n" && rested >= RESTS && wrong.length === 0) return undefined
   return JSON.stringify({ out, rested, wrong })
 }
-const OTHER_WORKER = 1
 const MOST_WAIT_MS = 15_000
 const LOOK_MS = 20
 const JOBS = 3
@@ -229,24 +228,43 @@ function brokenOnce(): BrokenCall {
   }
   return { code: 1, signal: 0, faults: [fault], releases: [true] }
 }
-/** Takes the lock again and again, and goes on when the page has heard how the other program has ended. */
-const UNTIL_BROKEN = `echo begun >begun; until [ -e broken ]; do clear; done >/dev/null
-echo went on >beside; cat beside`
+/**
+ * Takes the lock again and again, and goes on when the page has heard how the other program has ended. It starts no program and never
+ * waits, so its Worker always has something to do, and takes nobody else.
+ */
+const UNTIL_BROKEN = `echo begun >begun; until [ -e broken ]; do : >tried; done
+echo went on >beside; read -r line <beside; echo $line`
 /** The change that broke down is taken back, so the directory that it had begun to remove is there. */
 const AFTER_BROKEN = ": >broken; [ ! -d caught ] || echo caught"
 const inTime = <T>(asked: Promise<T>): Promise<T | undefined> =>
   Promise.race([asked, Bun.sleep(MOST_WAIT_MS).then(() => undefined)])
+/** In which Worker the only program is. Those who start one have no parent. */
+async function workerOfShell(page: KernelPage): Promise<number | undefined> {
+  for (const end = performance.now() + MOST_WAIT_MS; performance.now() < end; ) {
+    const where = await page.call<string>("whereabouts")
+    const worker = /Parent \d+,.*? Worker (\d+)/.exec(where)?.[1]
+    if (worker !== undefined) return Number(worker)
+    await Bun.sleep(LOOK_MS)
+  }
+  return undefined
+}
 /**
- * The call of a program breaks down with the lock, while a shell in the first Worker waits for that. The program can't go on, and the
+ * The call of a program breaks down with the lock, while a shell in the other Worker waits for that. The program can't go on, and the
  * shell gets the lock.
  */
 async function besideBroken(page: KernelPage): Promise<string | undefined> {
   const shell = page.sh(UNTIL_BROKEN)
-  await page.sh("until [ -s begun ]; do clear; done >/dev/null")
-  const broken = await inTime(page.call<BrokenCall>("on", OTHER_WORKER, "brokenCall"))
+  const worker = await workerOfShell(page)
+  if (worker === undefined) return "the shell does not begin"
+  // The Worker of the shell hears nothing from the page until that ends.
+  const inOther = <T>(...asked: readonly unknown[]): Promise<T | undefined> =>
+    inTime(page.call<T>("on", 1 - worker, ...asked))
+  if (!(await inOther("sh", "until [ -s begun ]; do clear; done >/dev/null")))
+    return "the shell does not come to its loop"
+  const broken = await inOther<BrokenCall>("brokenCall")
   if (!broken) return "the program whose call breaks down does not end"
   if (!Bun.deepEquals(broken, brokenOnce())) return `it broke down so: ${JSON.stringify(broken)}`
-  const next = await inTime(page.sh(AFTER_BROKEN))
+  const next = await inOther<Ended>("sh", AFTER_BROKEN)
   const answer = next && (await inTime(shell))
   if (!answer) return "the shell still waits for the lock"
   const wrong = await page.call<readonly string[]>("pageAudit")
