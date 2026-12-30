@@ -141,11 +141,7 @@ export class Replacing {
       const old = area.get(id)
       if (old && old.request !== request)
         throw new VfsErrnoError(Errno.EINVAL, "The operation was used for another request")
-      const receipt =
-        old ??
-        (await this.inTurn(area, () =>
-          this.carryOut({ area, folder, order, id }, request, candidate),
-        ))
+      const receipt = old ?? (await this.carryOut({ area, folder, order, id }, request, candidate))
       const saved = order.isDurable ? await this.session.saving.all() : undefined
       await candidate.used(area)
       const mutation = this.mutations.get(receipt) ?? this.changes
@@ -178,21 +174,35 @@ export class Replacing {
     request: string,
     candidate: Candidate,
   ): Promise<Receipt> {
-    const { area, id } = from
-    await area.clean()
+    const { area, order } = from
+    // A failed cleanup must not let repeated attempts pile up more waiting files.
+    if (area.needsCleanup) await this.inTurn(area, () => area.clean())
     const file = await candidate.wait(area)
-    let receipt: Receipt
     try {
-      receipt = await this.tryOut({ ...from, file }, request)
+      // Save the waiting file before taking a turn. Other writes can share this save or pass it.
+      if (order.isDurable) await this.session.saving.sync()
+      return await this.inTurn(area, () => this.publish({ ...from, file }, request))
     } catch (error) {
-      area.refuse(id, file, candidate.keepOnRefusal)
-      await area.clean().catch(() => {})
+      if (!candidate.keepOnRefusal) await area.release(file).catch(() => {})
       throw error
     }
-    // A failed cleanup cannot undo a move. Retry it before the next publication or on restart.
-    area.keep(id, receipt)
-    await area.clean().catch(() => {})
-    return receipt
+  }
+  /** Only the record, move and retirement must be in the same order on the page and after restart. */
+  private async publish(job: Job, request: string): Promise<Receipt> {
+    const { area, id, file } = job
+    // Another publication may have left a record while this one was preparing its file.
+    if (area.needsCleanup) await area.clean()
+    try {
+      const receipt = await this.tryOut(job, request)
+      area.keep(id, receipt)
+      return receipt
+    } catch (error) {
+      area.refuse(id, file)
+      throw error
+    } finally {
+      // A failed cleanup cannot undo a move or replace the original error.
+      if (area.needsCleanup) await area.clean().catch(() => {})
+    }
   }
   private async tryOut(job: Job, request: string): Promise<Receipt> {
     const { area, file, id, order } = job
@@ -258,8 +268,6 @@ export class Replacing {
         ),
       )
     }
-    // When the disk is full, that has to come out before anybody sees the file.
-    if (order.isDurable) await this.session.saving.sync()
     must(await this.steps.lookAndChange(look, change, inRust), order.path)
     return same !== undefined
   }

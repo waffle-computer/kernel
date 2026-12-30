@@ -6,6 +6,7 @@
  * link that nobody follows, because a link and its text are made in one change too. So the directory tells after a crash how
  * far the page came: when a record's file still waits here, nothing has happened, and when it is gone, all has.
  */
+import { Errno } from "../../../../vfs/errno.ts"
 import {
   ActsAs,
   FIRST_VOLUME,
@@ -22,7 +23,7 @@ import {
 } from "../../../core.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
-import { failure, must, type Steps } from "../files/steps.ts"
+import { failure, isErrno, must, type Steps } from "../files/steps.ts"
 import { byName } from "./folder.ts"
 import { End, Links } from "./walk.ts"
 import { walkerOf } from "./walker.ts"
@@ -95,7 +96,7 @@ async function openAt(steps: Steps, root: number, name: string): Promise<number 
 }
 
 /** One record can remain after a failed cleanup. A refused stage still belongs to its caller. */
-type Refused = { readonly id: string; readonly file: string; keepFile: boolean }
+type Refused = { readonly id: string; readonly file: string }
 
 export class Area {
   private readonly records = new Map<string, Receipt>()
@@ -104,6 +105,12 @@ export class Area {
   /** The ID of an expired receipt, or a refused request whose record must go before its file. */
   private cleanup: string | Refused | undefined
 
+  /** A batch can leave several files if both the save and the subsequent unlinks fail. */
+  private readonly abandoned = new Set<string>()
+
+  get needsCleanup(): boolean {
+    return this.cleanup !== undefined || this.abandoned.size > 0
+  }
   get hasForgotten(): boolean {
     return this.marked || typeof this.cleanup === "string"
   }
@@ -158,9 +165,14 @@ export class Area {
     done.sort(([, one], [, other]) => one.order - other.order)
     this.marked = names.includes(FORGOTTEN)
     for (const [id, receipt] of done) {
-      this.keep(id, receipt)
       if (this.cleanup) await this.clean()
+      this.keep(id, receipt)
     }
+    // If the first expiration marker doesn't fit, the extra record proves the move until there is room.
+    if (this.cleanup)
+      await this.clean().catch((error) => {
+        if (!isErrno(error, Errno.ENOSPC)) throw error
+      })
   }
   private async names(): Promise<string[]> {
     const { files } = this.steps
@@ -238,7 +250,7 @@ export class Area {
     return name
   }
   /** Nothing happens when it is not here any more. */
-  async remove(name: string): Promise<void> {
+  private async remove(name: string): Promise<void> {
     const errno = await this.steps.attempt(
       () => this.steps.files.unlink(this.row, name),
       ROOT,
@@ -273,27 +285,35 @@ export class Area {
     this.records.delete(oldest!)
     this.cleanup = oldest
   }
-  refuse(id: string, file: string, keepFile: boolean): void {
-    this.cleanup = { id, file, keepFile }
+  refuse(id: string, file: string): void {
+    this.cleanup = { id, file }
   }
-  /** An aborted stage may still be the evidence that its move failed. */
+  /** An abandoned file may still be the evidence that its move failed. */
   async release(file: string): Promise<void> {
     const pending = this.cleanup
-    if (typeof pending !== "object" || pending.file !== file) return this.remove(file)
-    pending.keepFile = false
+    if (typeof pending === "object" && pending.file === file) {
+      this.abandoned.add(file)
+      return
+    }
+    try {
+      await this.remove(file)
+    } catch (error) {
+      this.abandoned.add(file)
+      throw error
+    }
   }
   /** Finish this before admitting another record. A crash before the unlink must still report expiration. */
   async clean(): Promise<void> {
     const pending = this.cleanup
-    if (!pending) return
     if (typeof pending === "string") {
       if (!this.marked) await this.steps.step(FORGOTTEN, () => this.symlink(FORGOTTEN, FORGOTTEN))
       this.marked = true
       await this.remove(Kind.RECORD + pending)
-    } else {
-      await this.takeBack(pending.id)
-      if (!pending.keepFile) await this.remove(pending.file)
-    }
+    } else if (pending) await this.takeBack(pending.id)
     this.cleanup = undefined
+    for (const file of this.abandoned) {
+      await this.remove(file)
+      this.abandoned.delete(file)
+    }
   }
 }

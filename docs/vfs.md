@@ -260,6 +260,8 @@ A replacement can have conditions, which are checked in the same step:
 | `ifSingleLink` | `EAGAIN`   | The file has a second name, which would keep the old contents. |
 
 With `durability: "durable"` the call is done when the disk has the change. Files in memory fail with `ENOTSUP`.
+While the disk saves a staged file, another operation can publish first. If the order matters, await one replacement
+before starting the next.
 
 `operation` names a request. If the page closes before you get an answer, repeat the request with the same `operation`.
 Each volume remembers the last 256 replacements that gave a file or symlink its new name, in the order of those moves.

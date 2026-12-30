@@ -293,3 +293,51 @@ test("a failed eviction preserves the published answer and blocks further growth
   expect(await next.reconcile("B")).toEqual(expired)
   expect((await next.reconcile("last")).status).toBe("committed")
 })
+
+test("a replacement between two restarts remains newer than the first 256", async () => {
+  const file = new MemoryFile()
+  await full(file)
+  const saved = new MemoryFile(file.crashed(() => false))
+  await endAll()
+  const { filesystem } = await start({ disk: Disk.CALM, file: saved })
+  const second = await filesystem.root("/")
+  const { version } = await second.replaceFile("a", bytesOf("between"), durable("between"))
+  const third = await (await afterCrash(saved)).filesystem.root("/")
+  await third.replaceSymlink("other", "a", durable("after"))
+  expect(await third.reconcile("B")).toEqual(expired)
+  expect((await third.reconcile("2")).status).toBe("committed")
+  expect(await third.reconcile("between")).toMatchObject({ receipt: { version } })
+})
+
+test("a full disk after the 257th move still answers for the last 256 operations", async () => {
+  const file = new MemoryFile()
+  const { all, root } = await full(file)
+  let refused = 0
+  const withoutRoom = (runtime: FileRuntime) =>
+    around(runtime.files, "symlink", (call, { given }) => {
+      if (given[0] !== "forgotten") return call()
+      refused++
+      return -StoreErrno.NOSPC
+    })
+  const restore = withoutRoom(all)
+  const { version } = await root
+    .replaceFile("last", bytesOf("last"), durable("last"))
+    .finally(restore)
+  expect(refused).toBe(1)
+  expect(await root.reconcile("A")).toEqual(expired)
+  const next = await afterCrash(file)
+  const again = await next.filesystem.root("/")
+  const stop = withoutRoom(next)
+  try {
+    expect(await again.reconcile("last")).toMatchObject({ receipt: { version } })
+    expect(await again.reconcile("A")).toEqual(expired)
+    expect(await errnoOf(again.replaceSymlink("other", "a", visible("extra")))).toBe(Errno.ENOSPC)
+    expect(refused).toBeGreaterThan(1)
+    expect(waiting(next)).toEqual([])
+  } finally {
+    stop()
+  }
+  await again.replaceSymlink("other", "a", visible("extra"))
+  expect(await again.reconcile("B")).toEqual(expired)
+  expect(await names(again, AREA)).toHaveLength(LIMIT + 1)
+})

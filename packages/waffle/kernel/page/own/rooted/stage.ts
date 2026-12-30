@@ -132,7 +132,7 @@ export class Contents extends Made {
     try {
       await writeAll(file, this.bytes, name)
     } catch (error) {
-      await area.remove(name)
+      await area.release(name).catch(() => {})
       throw error
     } finally {
       await file.close()

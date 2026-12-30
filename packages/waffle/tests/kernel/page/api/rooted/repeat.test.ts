@@ -164,7 +164,11 @@ for (const staged of [false, true])
     const { all, root } = await begin(file)
     const { files } = all
     const stage = staged ? await stageOf(root, BODY) : undefined
-    file.isDiskFull = true
+    let moveInRust: boolean | undefined
+    const allowMove = around(files, "rename", (_, { isInRust }) => {
+      moveInRust = isInRust
+      return -StoreErrno.ACCES
+    })
     let refusedInRust: boolean | undefined
     const restore = around(files, "unlink", (call, { given, isInRust }) => {
       const name = given[isInRust ? 0 : 1]
@@ -177,15 +181,19 @@ for (const staged of [false, true])
       const refused = stage
         ? root.replaceFile("a", stage, options)
         : root.replaceFile("a", bytesOf(BODY), options)
-      expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
+      expect(await errnoOf(refused)).toBe(Errno.EACCES)
+      expect(moveInRust).toBe(Boolean(files.inRust))
       expect(refusedInRust).toBe(Boolean(files.inRust))
     } finally {
       restore()
-      file.isDiskFull = false
+      allowMove()
     }
     await stage?.abort()
     await root.sync()
-    const next = await afterCrash(file)
+    const beforeCleanup = file.crashed(() => false)
+    await root.replaceSymlink("other", "a", visible("next"))
+    expect(waiting(all)).toEqual([])
+    const next = await afterCrash(beforeCleanup)
     const again = await next.filesystem.root("/")
     expect(await again.reconcile(operation)).toEqual({ status: "not-committed" })
     expect(await errnoOf(again.stat("a"))).toBe(Errno.ENOENT)
