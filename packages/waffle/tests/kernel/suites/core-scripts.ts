@@ -127,6 +127,9 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["typed-over", Core.CHECKED],
   ["thrown", Core.CHECKED],
   ["thrown", Core.RUST],
+  // Only these two stop at each step.
+  ["half-ended", Core.CHECKED],
+  ["half-ended", Core.TYPESCRIPT],
   ["proc-linux", Core.CHECKED],
   ["proc-linux", Core.RUST],
   ["proc-later", Core.CHECKED],

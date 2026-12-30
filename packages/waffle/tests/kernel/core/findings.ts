@@ -37,6 +37,18 @@ export class Findings {
 }
 export type Case = (f: Findings) => void | Promise<void>
 export type Cases = Readonly<Record<string, Case>>
+/** The core in TypeScript keeps its faults. This shows that a case sees one, and that the fault is still there. */
+export const hasToFail =
+  (run: Case): Case =>
+  async (f) => {
+    const own = new Findings()
+    try {
+      await run(own)
+    } catch (error) {
+      own.isTrue(String(error), false)
+    }
+    f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
+  }
 
 /** What the first process waits for the disk to bring: a page, or one of the numbers beside those. */
 export function askedFor({ world: { words, at }, task }: Hand): number | undefined {
