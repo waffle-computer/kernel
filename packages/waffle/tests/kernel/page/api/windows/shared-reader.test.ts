@@ -118,6 +118,44 @@ test("a read without any open file is EBADF, or EINVAL for a wrong image", async
   const wrong = filesystem.readRects({ ...request, stride: 1 })
   await expect(wrong).rejects.toMatchObject({ errno: Errno.EINVAL })
 })
+test("a first read keeps the request of its call, although the reader has to load", async () => {
+  for (const [x, later, errno] of [
+    [0, 300, Errno.EBADF],
+    [300, 0, Errno.EINVAL],
+  ] as const) {
+    const { page, filesystem } = pageWith()
+    await page.started
+    const rect = { x, y: 0, width: 1, height: 1 }
+    const reading = failureOf(filesystem.readRects({ ...image, handle: 1, rects: [rect] }))
+    rect.x = later
+    expect(await reading).toMatchObject({ errno })
+  }
+  const { page, filesystem } = pageWith()
+  await page.started
+  const request = { ...image, handle: 1 }
+  const reading = failureOf(filesystem.readRects(request))
+  request.stride = 1
+  expect(await reading).toMatchObject({ errno: Errno.EBADF })
+})
+test("a wrong first request loads nothing, and each request is looked at once", async () => {
+  const { filesystem, download } = pageWith()
+  const wrong = await failureOf(filesystem.readRects({ ...image, handle: 1, stride: 1 }))
+  expect(wrong).toMatchObject({ errno: Errno.EINVAL })
+  expect(download).toHaveBeenCalledTimes(0)
+  let looks = 0
+  const request = {
+    ...image,
+    get handle() {
+      looks++
+      return 1
+    },
+  }
+  expect(await failureOf(filesystem.readRects(request))).toMatchObject({ errno: Errno.EBADF })
+  expect(looks).toBe(1)
+  expect(await filesystem.openReadFileHandle("/image")).toBe(1)
+  expect(bytesOf(await filesystem.readRects(request))).toEqual(wanted)
+  expect(looks).toBe(2)
+})
 test("the caller may change a request right after the call", async () => {
   const { filesystem } = pageWith()
   const handle = await filesystem.openReadFileHandle("/image")
@@ -136,6 +174,7 @@ test("after the page's end nothing is loaded any more", async () => {
   const late = [
     filesystem.openReadFileHandle("/image"),
     filesystem.readRects({ ...image, handle: 1 }),
+    filesystem.readRects({ ...image, handle: 1, stride: 1 }),
     filesystem.createReadRectsPort(),
     pixels.load(),
   ]
@@ -171,6 +210,7 @@ test("the end closes files of the page and of listeners once, and one that arriv
   // The listener doesn't know that the page was faster.
   await pixels.loaded?.closeReadFileHandle(kept)
   expect([file.closes, sent.closes, late.closes]).toEqual([1, 1, 1])
+  expect(await failureOf(pixels.load())).toMatchObject(OVER)
 })
 test("the end cancels a direct read and lets go of its file afterwards", async () => {
   const { filesystem, file, end } = pageWith()

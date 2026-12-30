@@ -4,7 +4,7 @@ import type { Ending } from "../../own/ending.ts"
 import type { ReadRectsRequest } from "../../types/files.ts"
 import type { PixelsApi } from "../windows.ts"
 import { copyImage, type PixelFile } from "./copy.ts"
-import { layoutOf } from "./layout.ts"
+import { type Layout, layoutOf } from "./layout.ts"
 import { drawingPort } from "./port.ts"
 
 interface Held {
@@ -75,7 +75,11 @@ export class PixelReads implements PixelsApi {
 
   private async read(request: unknown, signal: AbortSignal): Promise<ArrayBuffer> {
     this.ending.mustGoOn()
-    const layout = layoutOf(request)
+    return this.readLayout(layoutOf(request), signal)
+  }
+
+  /** For a request that `layoutOf` has checked already, as the page does before it loads this reader. */
+  async readLayout(layout: Layout, signal = this.ending.signal): Promise<ArrayBuffer> {
     const held = this.held.get(layout.handle)
     if (!held) throw new VfsErrnoError(Errno.EBADF, "Unknown read file handle")
     return tracked(copyImage(held.file, layout, signal), held.reads)

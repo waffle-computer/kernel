@@ -5,6 +5,7 @@ import type { Program } from "../own/process.ts"
 import { loading } from "../runtime-files.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
 import type { Page } from "./page.ts"
+import { layoutOf } from "./pixels/layout.ts"
 import { pixelsFor } from "./pixels/registry.ts"
 import type { OpenDisplay } from "./windows/open.ts"
 
@@ -57,9 +58,11 @@ export function pixelsOf(page: Page, pixels = pixelsFor(page)): PixelsApi {
     // A page that has loaded nothing has no file open either.
     closeReadFileHandle: async (handle) => pixels.loaded?.closeReadFileHandle(handle),
     readRects: async (request) => {
-      // A loaded reader copies the request before this returns. The caller may change it right after the call.
+      page.ending.mustGoOn()
+      // This copies the request before anything waits. The caller may change it right after the call.
+      const layout = layoutOf(request)
       const reads = pixels.loaded ?? (await pixels.load())
-      return reads.readRects(request)
+      return reads.readLayout(layout)
     },
     createReadRectsPort: async () => (await pixels.load()).createReadRectsPort(),
   }
