@@ -9,18 +9,22 @@ import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { ENOBUFS } from "../../../core/control/errno.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
 import { orphansOf } from "../audit/handles.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { Dice } from "./dice.ts"
 import { Channel } from "./file-channel.ts"
-import type { Cases, Findings } from "./findings.ts"
+import { coreFile } from "./files.ts"
+import { type Cases, type Findings, runCases } from "./findings.ts"
 import { unix } from "./socket-steps.ts"
+import { chooseCore } from "./version.ts"
 
 const SEEDS = [23, 101, 887, 4099]
 const STEPS = 160
-/** Each step of a close is tried by itself there, which takes long. */
-const INTERRUPTED = SEEDS.slice(0, 2)
+/** Each step of a close is tried by itself, which takes long. So these histories are short, and there are only a few. */
+const INTERRUPTED = { steps: 20, histories: 2, tried: 40, held: 4 }
 /** So many descriptors at most, so that the sockets meet each other again and again. */
 const MANY = 24
 const MOST_FILES = 4
@@ -120,7 +124,7 @@ function replay(f: Findings, h: Hand, seed: number, steps: number): Circles {
   return circles
 }
 
-export const circles: Cases = {
+const circles: Cases = {
   "sockets sent through each other at random leave nothing behind"(f) {
     const seen: Record<string, number> = {}
     for (const seed of SEEDS) {
@@ -137,17 +141,30 @@ export const circles: Cases = {
   },
 }
 
+/** A history up to its last descriptor. */
+function upToTheLast(f: Findings, h: Hand, seed: number): number {
+  const history = replay(f, h, seed, INTERRUPTED.steps)
+  history.closeDownTo(1)
+  return history.open[0]!
+}
+/** Seeds with which the last descriptor holds files in messages, so that its close has more to do than its own socket. */
+function worthwhile(f: Findings): readonly number[] {
+  const found: number[] = []
+  for (let seed = 1; seed <= INTERRUPTED.tried && found.length < INTERRUPTED.histories; seed++) {
+    const h = new Hand(false)
+    upToTheLast(f, h, seed)
+    if (h.world.kernel.words[NETWORK_BASE + Network.Passed]! >= INTERRUPTED.held) found.push(seed)
+  }
+  f.equal("histories whose last descriptor holds files", found.length, INTERRUPTED.histories)
+  return found
+}
 /** Only the checked build stops at each store. */
-export const interruptedCircles: Cases = {
+const interruptedCircles: Cases = {
   "the last close of random circles goes on after an interruption"(f) {
-    for (const seed of INTERRUPTED) {
+    for (const seed of worthwhile(f)) {
       let last = -1
       const stop: Stop = {
-        prepare(h) {
-          const history = replay(f, h, seed, STEPS / 4)
-          history.closeDownTo(1)
-          last = history.open[0]!
-        },
+        prepare: (h) => void (last = upToTheLast(f, h, seed)),
         call: (h) => new Channel(f, h).close(last),
         several: true,
       }
@@ -160,3 +177,10 @@ export const interruptedCircles: Cases = {
     }
   },
 }
+
+const chosen = coreNamed(process.env.LAB_CORE)
+await chooseCore(chosen, coreFile)
+await runCases(
+  chosen === Core.CHECKED ? { ...circles, ...interruptedCircles } : circles,
+  () => false,
+)

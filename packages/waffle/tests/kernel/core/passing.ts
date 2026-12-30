@@ -14,7 +14,6 @@ import { Channel } from "./file-channel.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
 import { socketWord } from "./gateways.ts"
-import { circles, interruptedCircles } from "./passing-circles.ts"
 import { histories, interruptedHistories } from "./passing-histories.ts"
 import { interrupted, signals } from "./passing-interruptions.ts"
 import { lifetimes } from "./passing-lifetimes.ts"
@@ -61,7 +60,6 @@ const cases: Cases = {
   ...lifetimes,
   ...pending,
   ...signals,
-  ...circles,
   "random sends, peeks, short receives and closes preserve each reference": histories,
   "quick-close loses the last outside reference": (f) => self(f, false),
   "quick-dup2 loses the last outside reference": (f) => self(f, true),
@@ -195,7 +193,6 @@ await chooseCore(chosen, coreFile)
 const checked: Cases = {
   ...cases,
   ...interrupted,
-  ...interruptedCircles,
   "random histories interrupted on receive or peek are atomic": interruptedHistories,
 }
 await runCases(chosen === Core.CHECKED ? checked : cases, () => false)
