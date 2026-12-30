@@ -10,8 +10,10 @@ const LEFT: c_int = 10;
 const RIGHT: c_int = LEFT + 1;
 const TEMP: c_int = RIGHT + 1;
 const HIGH: c_int = TEMP + 1;
+const INHERIT: c_int = 0;
 
 pub fn child() {
+    let flag: c_int = std::env::args().nth(2).unwrap().parse().unwrap();
     unsafe {
         for (fd, expected) in [(LEFT, b'R'), (RIGHT, b'L')] {
             let mut byte = 0u8;
@@ -26,12 +28,23 @@ pub fn child() {
         assert_eq!(sigprocmask(SIG_SETMASK, ptr::null(), &mut mask), 0);
         assert_eq!(sigismember(&mask, SIGUSR1), 1);
         assert_eq!(sigismember(&mask, SIGUSR2), 0);
+        let pid = getpid();
         let parent = getppid();
-        let session = getsid(0);
-        let group = getpgrp();
-        assert!(parent > 0 && session > 0 && group > 0);
-        assert_eq!(session, getsid(parent));
-        assert_eq!(group, getpgid(parent));
+        assert!(pid > 0 && parent > 0);
+        let session = getsid(parent);
+        let group = getpgid(parent);
+        assert!(session > 0 && group > 0);
+        assert_ne!(pid, session);
+        assert_ne!(pid, group);
+        let (expected_sid, expected_pgid) = match flag {
+            INHERIT => (session, group),
+            POSIX_SPAWN_SETPGROUP => (session, pid),
+            POSIX_SPAWN_SETSID => (pid, pid),
+            _ => panic!("unexpected spawn flag {flag}"),
+        };
+        assert_eq!(getsid(0), expected_sid);
+        assert_eq!(getpgid(0), expected_pgid);
+        assert_eq!(getpgrp(), expected_pgid);
     }
 }
 
@@ -54,12 +67,21 @@ fn swap(actions: &mut posix_spawn_file_actions_t, left: c_int, right: c_int) {
 pub fn check() -> io::Result<()> {
     fs::write("left", b"L")?;
     fs::write("right", b"R")?;
+    for flag in [INHERIT, POSIX_SPAWN_SETPGROUP, POSIX_SPAWN_SETSID] {
+        spawn_and_wait(flag)?;
+    }
+    Ok(())
+}
+
+fn spawn_and_wait(flag: c_int) -> io::Result<()> {
     let left = File::open("left")?;
     let right = File::open("right")?;
     let path = CString::new(COMMAND).unwrap();
+    let mode = CString::new(flag.to_string()).unwrap();
     let argv = [
         path.as_ptr().cast_mut(),
         c"spawn-child".as_ptr().cast_mut(),
+        mode.as_ptr().cast_mut(),
         ptr::null_mut(),
     ];
     let envp = [ptr::null_mut()];
@@ -73,27 +95,21 @@ pub fn check() -> io::Result<()> {
         assert_eq!(sigemptyset(&mut mask), 0);
         assert_eq!(sigaddset(&mut mask, SIGUSR1), 0);
         assert_eq!(posix_spawnattr_setsigmask(&mut attr, &mask), 0);
+        assert_eq!(posix_spawnattr_setpgroup(&mut attr, 0), 0);
+        let flags = (flag | POSIX_SPAWN_SETSIGMASK) as c_short;
+        assert_eq!(posix_spawnattr_setflags(&mut attr, flags), 0);
         let mut pid = 0;
-        let launch = |pid: &mut pid_t, attr: &posix_spawnattr_t| {
+        assert_eq!(
             posix_spawn(
-                pid,
+                &mut pid,
                 path.as_ptr(),
                 &actions,
-                attr,
+                &attr,
                 argv.as_ptr(),
                 envp.as_ptr(),
-            )
-        };
-        for flag in [POSIX_SPAWN_SETSID, POSIX_SPAWN_SETPGROUP] {
-            assert_eq!(posix_spawnattr_setflags(&mut attr, flag as c_short), 0);
-            assert_eq!(launch(&mut pid, &attr), ENOSYS);
-            no_children();
-        }
-        assert_eq!(
-            posix_spawnattr_setflags(&mut attr, POSIX_SPAWN_SETSIGMASK as c_short),
+            ),
             0
         );
-        assert_eq!(launch(&mut pid, &attr), 0);
         assert_eq!(posix_spawnattr_destroy(&mut attr), 0);
         assert_eq!(posix_spawn_file_actions_destroy(&mut actions), 0);
         assert!(pid > 0);
@@ -101,6 +117,8 @@ pub fn check() -> io::Result<()> {
         assert_eq!(waitpid(pid, &mut status, 0), pid);
         assert!(WIFEXITED(status));
         assert_eq!(WEXITSTATUS(status), EXIT_SUCCESS);
+        assert_eq!(waitpid(pid, &mut status, WNOHANG), -1);
+        assert_eq!(*__errno_location(), ECHILD);
         no_children();
     }
     Ok(())
