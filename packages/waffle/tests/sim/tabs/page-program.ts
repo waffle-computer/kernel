@@ -119,7 +119,7 @@ async function startMachine(
   const watchEnd = new AbortController()
   let isLost = false
   let isStopped = false
-  const stop = async (own: OwnDisk, gone: Promise<void>): Promise<boolean> => {
+  const stop = async (own: OwnDisk, gone: Promise<void>): Promise<true | string> => {
     isStopped = true
     // Its programs have ended.
     words = undefined
@@ -128,7 +128,7 @@ async function startMachine(
     const isFree = own.end()
     pageLock.release()
     await isFree
-    return isKept || isLost
+    return isKept || isLost || "The disk did not save the files."
   }
   try {
     await unlessAborted(pageLock.held, signal)

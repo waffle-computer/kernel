@@ -1,7 +1,7 @@
 /** What the browser cases about a runtime's life share: what a page has left, played disks and somebody who looks at it. */
 import { pageSharedMemoryLedger } from "../../../../../memory/reservations.ts"
 import { defaultSharedMemoryPlatform } from "../../../../../memory/platform.ts"
-import type { PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import { type PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import type { StartMachine } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
@@ -156,6 +156,20 @@ export const hangingDisk = (Made = Worker): Worker =>
     }`,
     Made,
   )
+/** The writes all return, but the flush that would confirm the marked change does not. */
+export const hangingFlush = (): Worker =>
+  changedDisk(`
+    const { flush } = prototype
+    let marked = false
+    prototype.write = function (from, options) {
+      marked ||= isMarked(from)
+      return write.call(this, from, options)
+    }
+    prototype.flush = function () {
+      if (!marked) return flush.call(this)
+      postMessage(${JSON.stringify(HANGS)})
+      for (;;) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
+    }`)
 /** Never comes back from its first write, so nothing is ever saved. */
 export const deadDisk = (): Worker =>
   changedDisk(`
@@ -260,7 +274,8 @@ export async function isInLine(name: string): Promise<boolean> {
 /** Somebody who looks at the page, played by the test. */
 export class Eyes implements PageView {
   private listener: (sight: Sight) => void = () => {}
-  isHidden = (): boolean => false
+  private hidden = false
+  isHidden = (): boolean => this.hidden
   isStoppedWhenHidden = (): boolean => true
   /** So long it waits for the last save when it is left. */
   constructor(readonly lastSaveMs?: number) {}
@@ -269,6 +284,8 @@ export class Eyes implements PageView {
     return () => (this.listener = () => {})
   }
   see(sight: Sight): void {
+    if (sight === Sight.Hidden) this.hidden = true
+    if (sight === Sight.Visible) this.hidden = false
     this.listener(sight)
   }
 }
