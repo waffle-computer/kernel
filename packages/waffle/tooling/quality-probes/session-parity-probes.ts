@@ -75,24 +75,13 @@ async function assertProjectionParity(
 async function fileMutationParityProbes(workspace: ProbeWorkspace): Promise<void> {
   const { kernelSeed } = workspace
   const map = await seededOwnershipMap(workspace)
-  await writeFile(
-    kernelSeed,
-    'export type { AddedImport } from "../../kernel/abi/imports.js";\n',
-  )
-  await assertOwnersParity(
-    "same-path violation write",
-    {},
-    1,
-    "imports kernel/abi/imports.ts",
-  )
+  await writeFile(kernelSeed, 'export type { AddedImport } from "../../kernel/abi/imports.js";\n')
+  await assertOwnersParity("same-path violation write", {}, 1, "imports kernel/abi/imports.ts")
   await writeFile(kernelSeed, "export const clean = 1;\n")
   await assertOwnersParity("same-path overwrite to clean", ownersOptions(map), 0)
   await rm(kernelSeed)
   await assertOwnersParity("deleted file", ownersOptions(map), 0)
-  await writeFile(
-    kernelSeed,
-    'export type { AddedImport } from "../../kernel/abi/imports.js";\n',
-  )
+  await writeFile(kernelSeed, 'export type { AddedImport } from "../../kernel/abi/imports.js";\n')
   await assertOwnersParity(
     "recreated file with caller violation",
     ownersOptions(map),
