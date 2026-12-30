@@ -1513,16 +1513,14 @@ const cases: Readonly<Record<string, Case>> = {
   "the page sees a closed pipe end and a writer with no readers"(f) {
     const h = new Hand(false)
     const page = pageOf(h.world, pageProcess(h.world))
-    const { kernel } = page.world
     page.pipe()
     const unopened = 50
     f.equal("reader with a writer", page.events.hasEnded(READ, true), 0)
     f.equal("writer with a reader", page.events.hasEnded(WRITE, true), 0)
     f.equal("unopened", page.events.hasEnded(unopened, true), 1)
     f.equal("the wait", page.events.hasEnded(WRITE, false), BLOCK)
-    const wakes = kernel.proc(page.slot, P.Wake)
-    h.other.processes.close(page.slot, READ)
-    f.isTrue("nobody woke the page", kernel.proc(page.slot, P.Wake) !== wakes)
+    const woken = wokenBy(h.world, () => works(h.other.processes.close(page.slot, READ)))
+    f.equal("woken by the end of the reader", woken.join(), String(page.slot))
     f.equal("the wait afterwards", page.events.hasEnded(WRITE, false), 1)
     f.equal("closed reader", page.events.hasEnded(READ, true), 1)
     f.equal("writer without a reader", page.events.hasEnded(WRITE, true), 1)
@@ -1703,13 +1701,11 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a read of an empty pipe is made again when there is something"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const page = pageOf(h.world, pageProcess(h.world))
     page.pipe()
     f.equal("the first read", page.read(0), BLOCK)
-    const wakes = kernel.proc(page.slot, P.Wake)
-    f.equal("the write", page.write(1, 100, 9), 100)
-    f.isTrue("nobody woke the page", kernel.proc(page.slot, P.Wake) !== wakes)
+    const woken = wokenBy(h.world, () => f.equal("the write", page.write(1, 100, 9), 100))
+    f.equal("woken by the write", woken.join(), String(page.slot))
     f.equal("the second read", page.read(0), 100)
     f.equal("its bytes", page.got(100).join(), new Uint8Array(100).fill(9).join())
     f.equal("the third read", page.read(0), BLOCK)
@@ -1961,10 +1957,8 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a lock that somebody has is there for the page when they give it back"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const page = pageOf(h.world, pageProcess(h.world))
     const rival = new Rival(h)
-    const wakes = (): number => kernel.proc(page.slot, P.Wake)
     openLocked(page)
     const all = [
       { kind: LockKind.FLOCK, ask: (mayWait: boolean) => page.flock(LockMode.WRITE, mayWait) },
@@ -1977,9 +1971,8 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`${kind}: the other one's lock`, rival.lock(kind, LockMode.WRITE, [0, 5]), 0)
       f.equal(`${kind}: without waiting`, ask(false), -LockErrno.AGAIN)
       f.equal(`${kind}: the first try`, ask(true), BLOCK)
-      const before = wakes()
-      f.equal(`${kind}: the rival gives up the lock`, rival.lock(kind, LockMode.NONE, ALL_BYTES), 0)
-      f.isTrue(`${kind}: nobody woke the page`, wakes() !== before)
+      const woken = wokenBy(h.world, () => works(rival.lock(kind, LockMode.NONE, ALL_BYTES)))
+      f.equal(`${kind}: woken by the rival's end`, woken.join(), String(page.slot))
       f.equal(`${kind}: the second try`, ask(true), 0)
       f.equal(`${kind}: the other one`, rival.lock(kind, LockMode.READ, [9, 9]), -LockErrno.AGAIN)
     }
