@@ -13,7 +13,7 @@ import {
   Lflag,
   PtyFlag,
 } from "../../../kernel/tables/termios.ts"
-import { L, Master, Y, PTMX, PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
+import { L, Master, Y, PTMX, PTY_MAJOR, RINGS } from "../../../kernel/tables/terminal.ts"
 import { ENXIO, Open, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
 import {
   FD_CLOEXEC,
@@ -145,12 +145,27 @@ function pageMeanwhile(h: Hand) {
   /** All that is left, piece by piece. The last piece comes with the end of the terminal. */
   const drain = (): string => {
     let text = ""
-    while (isHeld(h))
+    while (isHeld(h)) {
       text += new TextDecoder().decode(takeRest(kernel, h.task.slot, FIRST, OUT_RING))
+      if (text.length > OUT_RING)
+        throw new Error(
+          `nobody prints, and the page gets ${text.length} bytes from a ring of ${OUT_RING}`,
+        )
+    }
     return text
   }
   const type = (keys: string): number => terminals.type(FIRST, new TextEncoder().encode(keys))
   return { terminals, look, drain, type }
+}
+/** The page pastes until there is no room. Nobody reads, so the terminal takes no more than its rings hold. */
+function pasteAll(page: ReturnType<typeof pageSide>, keys: Uint8Array): void {
+  let typed = 0
+  for (let count = page.type(FIRST, keys); count > 0; count = page.type(FIRST, keys)) {
+    typed += count
+    if (typed > RINGS.raw + RINGS.read)
+      throw new Error(`nobody reads, and the terminal takes ${typed} keys`)
+  }
+  if (typed === 0) throw new Error("the terminal takes no keys")
 }
 /** Whether the page still has the terminal. */
 const isHeld = ({ world: { kernel } }: Hand): boolean =>
@@ -1110,7 +1125,7 @@ const cases: Readonly<Record<string, Case>> = {
       const fd = pageTerminal(h, false)
       program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
       const keys = new Uint8Array(KEY_RING).fill(0x61)
-      while (page.type(FIRST, keys) > 0) continue
+      pasteAll(page, keys)
       words[G.Screens] = 0
       const wakes = words[G.ScreenWake]!
       program.list([BUFFER, KEY_RING])
@@ -1131,7 +1146,7 @@ const cases: Readonly<Record<string, Case>> = {
     const fd = pageTerminal(h, false)
     program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
     const keys = new Uint8Array(KEY_RING).fill(0x61)
-    while (page.type(FIRST, keys) > 0) continue
+    pasteAll(page, keys)
     const taken = TERMINAL_BASE + FIRST * T.WORDS + T.Rules + L.Taken
     const before = words[taken]!
     program.list([BUFFER, KEY_RING])
