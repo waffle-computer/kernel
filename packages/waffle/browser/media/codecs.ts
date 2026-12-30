@@ -1,4 +1,5 @@
 import { MediaAudioSampleFormat, MediaCodecKind, MediaVideoPixelFormat } from "./protocol.js"
+import { soundDecoderConfig } from "./sound-config.js"
 
 /** All WebCodecs `VideoPixelFormat` strings accepted by `browser/media`. */
 export const SUPPORTED_VIDEO_PIXEL_FORMATS = [
@@ -317,7 +318,9 @@ export async function probeCodecConfig(
   rawConfig: Record<string, unknown>,
   env: MediaCodecEnvironment,
 ): Promise<{ readonly supported: boolean; readonly config: Record<string, unknown> }> {
-  const normalized = normalizeCodecConfig(kind, rawConfig, env.isWebKit ?? false)
+  const checked = soundDecoderConfig(kind, rawConfig)
+  if (!checked) return { supported: false, config: rawConfig }
+  const normalized = normalizeCodecConfig(kind, checked, env.isWebKit ?? false)
   const ctor = codecConstructorFor(kind, env)
   if (!ctor || typeof ctor.isConfigSupported !== "function")
     return { supported: false, config: normalized }
@@ -495,6 +498,11 @@ export function validateVideoPlaneLayout(
     offset = nextOffset
   }
   return { ok: true, planes: packed, totalBytes: offset }
+}
+
+/** Memory that a decoded sound output holds. */
+export function decodedAudioBytes(format: SupportedAudioSampleFormat, data: AudioDataLike): number {
+  return data.numberOfFrames * data.numberOfChannels * audioBytesPerSample(format)
 }
 
 function audioBytesPerSample(format: SupportedAudioSampleFormat): number {

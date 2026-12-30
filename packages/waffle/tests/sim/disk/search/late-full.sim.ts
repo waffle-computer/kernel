@@ -1,9 +1,4 @@
-import { testFaults, testSeeds } from "../../seed-tests.ts"
 import { lateSuites } from "./late.ts"
+import { testFull } from "./late-tests.ts"
 
-const SEEDS = 30
-const [, , , full, fullEnds] = lateSuites
-
-testSeeds(full, SEEDS)
-testSeeds(fullEnds, SEEDS)
-testFaults(fullEnds, ["freed-block-used-at-once"])
+testFull(lateSuites[3], lateSuites[4])

@@ -46,6 +46,8 @@ export class News {
   }
   add(note: Note): void {
     const { actor, kind, a, b } = note
+    if (actor === this.reader && (kind === N.GOT || kind === N.READ_ENDS || kind === N.FAILED))
+      return this.endsWait()
     // When that is undone, it is on the list again.
     if (kind === Saw.WAITING && ((a ^ b) & this.bit) !== 0)
       this.tells((b & this.bit) === 0 ? actor : NOBODY)
@@ -97,8 +99,8 @@ export class News {
   forgets(): void {
     this.since = undefined
   }
-  /** Its process is stopped. It waits for no keys until it has looked again, and it does that by itself when it goes on. */
-  stops(): void {
+  /** The read returned or the process stopped. Neither needs a wake until another try blocks. */
+  endsWait(): void {
     this.isWaiting = false
     this.forgets()
   }

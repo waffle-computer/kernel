@@ -1,3 +1,4 @@
+import { OpenClaim, OpenControl, OpenStatus } from "../../browser/display/protocol.js"
 import { attachServiceAccess } from "../../browser/display/service-readers.js"
 import type {
   AudioDataLike,
@@ -15,7 +16,7 @@ import {
   type MediaGuest,
   type MediaSignalHooks,
 } from "../../browser/media/guest.js"
-import type { MediaWorkerLike } from "../../browser/media/owner.js"
+import { createMediaOwner, type MediaWorkerLike } from "../../browser/media/owner.js"
 import {
   MEDIA_ARENA_LAYOUT,
   MediaServiceMessageType,
@@ -647,4 +648,45 @@ export async function flushMicrotasks(turns = 8): Promise<void> {
   for (let i = 0; i < turns; i++) {
     await new Promise<void>((resolve) => setTimeout(resolve, 0))
   }
+}
+
+/** Opens one granted connection against fake codecs, as a program on this thread. */
+export async function openConnectedPair(options?: {
+  readonly bounded?: boolean
+  readonly flushDrainTimeoutMs?: number
+  readonly commandBytes?: number
+  readonly replyBytes?: number
+  readonly uploadArenaBytes?: number
+  readonly downloadArenaBytes?: number
+  readonly allowSmallTestArena?: boolean
+}) {
+  const codecs = createFakeCodecController()
+  const host = createInProcessMediaHost({
+    env: codecs.env,
+    bounded: options?.bounded ?? true,
+    flushDrainTimeoutMs: options?.flushDrainTimeoutMs ?? 80,
+  })
+  const owner = createMediaOwner(() => {}, {
+    workerFactory: host.workerFactory,
+    retireTimeoutMs: 250,
+    joinTimeoutMs: 120,
+  })
+  const grant = owner.media.grant({
+    commandBytes: options?.commandBytes,
+    replyBytes: options?.replyBytes,
+    uploadArenaBytes: options?.uploadArenaBytes,
+    downloadArenaBytes: options?.downloadArenaBytes,
+    allowSmallTestArena: options?.allowSmallTestArena,
+  })
+  const driver = new GuestMediaDriver(grant.connection)
+  // Open asynchronously: mark status open via host message loop by letting MessageChannel deliver.
+  const control = new Int32Array(grant.connection.shared.control, 0, 16)
+  // Because GuestMediaDriver runs on the same thread in unit tests, simulate open handshake:
+  grant.connection.port.postMessage({ type: "open", id: grant.connection.shared.id })
+  await flushMicrotasks()
+  if (Atomics.load(control, OpenControl.status) !== OpenStatus.open) {
+    throw new Error("The media connection did not open")
+  }
+  Atomics.store(control, OpenControl.claim, OpenClaim.open)
+  return { codecs, host, owner, grant, driver, connId: grant.connection.shared.id }
 }

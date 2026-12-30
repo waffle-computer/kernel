@@ -267,7 +267,7 @@ class Story {
     this.passesOn(program)
     if (!this.isReader(program)) return
     this.reader.stops()
-    this.news.stops()
+    this.news.endsWait()
   }
   private changes(change: Changed): void {
     const call = this.calls.get(change.actor)

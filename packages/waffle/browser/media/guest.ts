@@ -156,10 +156,9 @@ function createMediaImports(context: {
       for (;;) {
         live()
         synchronize(entry)
-        if (interruptPending && interruptPending()) {
-          cancelWriter()
-          return -EINTR
-        }
+        // A signal ends the wait only while nothing is written. The service can't use half a
+        // command, and a caller that repeats a batch would send its first commands twice.
+        if (interruptPending && interruptPending() && writer.withdraw()) return -EINTR
         const seen = entry.commands.sequence()
         const result = writer.advance()
         if (result === "done") return 0
