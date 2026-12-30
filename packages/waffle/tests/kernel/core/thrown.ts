@@ -351,8 +351,7 @@ function breakDown(f: Findings, { call, keeps, after }: Broken): void {
   if (keeps !== undefined)
     f.isTrue("the call has not kept its file", kernel.proc(victim.slot, keeps) !== 0)
   bury(f, h, victim.slot, other)
-  if (keeps !== undefined)
-    f.equal("what the call still keeps", kernel.proc(victim.slot, keeps), 0)
+  if (keeps !== undefined) f.equal("what the call still keeps", kernel.proc(victim.slot, keeps), 0)
   next.fill(0)
   next.list([BUFFER, LONG])
   f.equal("a read of the file", next.read(file), 0)
@@ -398,11 +397,7 @@ function leaderOf(h: Hand): number {
   return terminal
 }
 /** Whether the call had the lock at that step, or `undefined` when it is over before that. */
-function cutWhileTyping(
-  f: Findings,
-  call: (h: Hand) => number,
-  step: number,
-): boolean | undefined {
+function cutWhileTyping(f: Findings, call: (h: Hand) => number, step: number): boolean | undefined {
   const h = new Hand(false)
   const { at, kernel, tasks } = h.world
   const terminal = leaderOf(h)
@@ -413,8 +408,7 @@ function cutWhileTyping(
   const other = newWorker(kernel.memory, at, OTHER, tasks)
   // It plays the page, which leaves a note when somebody else has the lock.
   other.kernel.mutex.mayPark = false
-  const runs = (): boolean =>
-    other.kernel.proc(tasks[LEADER]!.slot, P.State) === ProcState.Running
+  const runs = (): boolean => other.kernel.proc(tasks[LEADER]!.slot, P.State) === ProcState.Running
   h.with(doomed).as(0)
   left = step
   let answer: number | undefined
