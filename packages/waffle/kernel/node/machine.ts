@@ -58,7 +58,7 @@ export const startWithPrograms =
     try {
       const machine = await startSystem(around, onError, life, supplies)
       const folders = new Folders(machine.kernel, life.memory, threads)
-      const stop = async (): Promise<boolean> => {
+      const stop = async () => {
         try {
           return await machine.stop()
         } finally {

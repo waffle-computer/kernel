@@ -220,5 +220,7 @@ async function save(started: Started | undefined, volume: string | undefined): P
   const { process, notices, stop } = started
   await process.stop()
   notices.stop()
-  if (!(await stop())) throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, notSaved(volume))
+  const saved = await stop()
+  if (saved !== true)
+    throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, `${notSaved(volume)}. ${saved}`)
 }

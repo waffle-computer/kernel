@@ -30,7 +30,8 @@ const NOW = THEN + 1_000_000_001
 
 export interface Stop {
   prepare?(h: Hand): void
-  call(h: Hand): unknown
+  /** Only the uninterrupted control can make extra calls to check the result. */
+  call(h: Hand, inSweep?: boolean): unknown
   /** Finish the interrupted call and check its rows once the lock is free. */
   afterStop?(judge: World, before: Tables): readonly string[]
   /** It is several changes, each whole in itself. Then the tables only have to be right. */
@@ -353,7 +354,7 @@ export function tryAll(
     left = steps
     isLeft = false
     try {
-      call(hand.with(doomed))
+      call(hand.with(doomed), steps !== Infinity)
       return false
     } catch (error) {
       if (!(error instanceof Stopped) || !isLeft) throw error

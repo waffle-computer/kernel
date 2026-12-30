@@ -163,7 +163,7 @@ const startMachine: StartMachine = async (_options, onError, life) => {
     remember: (program) => system.remembered?.note([program]),
     openLanes: () => system.openLanes(),
     packedProblem,
-    stop: () => system.stop(),
+    stop: async () => (await system.stop()) || system.saveFailure,
   }
 }
 type Loaded = { readonly startMachine: StartMachine }
