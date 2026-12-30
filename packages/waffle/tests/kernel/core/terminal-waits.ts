@@ -13,7 +13,7 @@ import {
   Lflag,
   PtyFlag,
 } from "../../../kernel/tables/termios.ts"
-import { L, Y, PTMX, PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
+import { L, Master, Y, PTMX, PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
 import { ENXIO, Open, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
 import {
   FD_CLOEXEC,
@@ -33,7 +33,7 @@ import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
-import { type Case, type Findings, runCases } from "./findings.ts"
+import { type Case, type Findings, onWaits, runCases } from "./findings.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { toRead, toWrite } from "./polling.ts"
 import { Asleep, BUFFER, OUT, Program } from "./program.ts"
@@ -43,11 +43,14 @@ import {
   isOpen,
   leaveNote,
   makeForPage,
-  pageAsks,
+  makeTerminal,
+  openSide,
   pageSide,
+  takeRest,
   terminalWord,
   typesUnseen,
 } from "./page-terminals.ts"
+import { pageBeside } from "./page-world.ts"
 import { raw } from "./with-terminals.ts"
 
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
@@ -71,16 +74,6 @@ function isInRust(f: Findings, { world: { kernel } }: Hand, ...others: readonly 
   const { calls } = kernel.core.tally
   for (const name of ["fd_read", "fd_write", "tty_ioctl", "tty_openpt"].concat(others))
     f.equal(`${name}, calls in TypeScript`, calls[name]!.missed, 0)
-}
-/** The waits run `acts` one after the other, and the program is not there to wait for more. */
-function onWaits(program: Program, ...acts: readonly (() => void)[]): () => number {
-  let waits = 0
-  program.onPark = () => {
-    const act = acts[waits++]
-    if (!act) throw new Asleep("it waits again")
-    act()
-  }
-  return () => waits
 }
 /** From now on another process makes the program's calls. It has the same open files, and a thread has only one call at a time. */
 const byChild = (h: Hand, program: Program): Task => (program.by = childOf(h, h.task, WORKER))
@@ -138,6 +131,29 @@ function endsAtOnce(f: Findings, h: Hand): void {
   endProcess(kernel, task.slot, THREAD_OVER)
 }
 type Four = [Program, Program, Program, Program]
+/** Longer than what the page takes at once, and no two places in it look alike. */
+const LAST = Array.from({ length: 2000 }, (_, i) => String(i).padStart(5, "0")).join("")
+/** The page beside the program, which types and looks while another Worker has the lock. */
+function pageMeanwhile(h: Hand) {
+  const { kernel } = pageBeside(h.world)
+  kernel.mutex.mayPark = false
+  const terminals = pageSide(kernel)
+  const look = (most: number): string => {
+    const into = new Uint8Array(most)
+    return new TextDecoder().decode(into.subarray(0, terminals.look(FIRST, into)))
+  }
+  /** All that is left, piece by piece. The last piece comes with the end of the terminal. */
+  const drain = (): string => {
+    let text = ""
+    while (isHeld(h)) text += new TextDecoder().decode(takeRest(kernel, h.task.slot, FIRST, OUT_RING))
+    return text
+  }
+  const type = (keys: string): number => terminals.type(FIRST, new TextEncoder().encode(keys))
+  return { terminals, look, drain, type }
+}
+/** Whether the page still has the terminal. */
+const isHeld = ({ world: { kernel } }: Hand): boolean =>
+  terminalWord(kernel, FIRST, Y.Master) === Master.PAGE
 /** What a new terminal has. */
 const settings = (): Uint8Array => new Uint8Array(defaultTermios().buffer)
 /** The descriptor of a terminal that the page shows. */
@@ -961,15 +977,84 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
-  "a poll finds the end of the input where nobody ever types"(f) {
+  "a poll finds the end of the input where nobody ever types, and the page gets what was printed"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
     const program = new Program(h)
-    const [, slave] = program.terminal(PtyFlag.NOCTTY)
-    pageAsks(kernel, FIRST, Y.InputOver, 1)
-    f.equal("poll", program.poll(toRead(slave), toWrite(slave)), 0)
+    f.equal("the terminal", makeTerminal(kernel, true), FIRST)
+    const side = openSide(kernel, h.task.slot, FIRST, false)
+    f.equal("poll", program.poll(toRead(side), toWrite(side)), 0)
     f.equal("the answers", program.heard, "1 in, 2 out")
-    f.equal("read", program.readText(slave), "")
+    f.equal("read", program.readText(side), "")
+    f.equal("print", program.writeText(side, "last\n"), 0)
+    f.equal("read again", program.readText(side), "")
+    f.equal("the output", pageMeanwhile(h).drain(), "last\n")
+    f.equal("print after the end", program.writeText(side, "x"), Errno.IO)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "the last output comes once when a note about its terminal arrives while another Worker has the lock"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const { words } = h.world.kernel
+    const [program, reader] = [new Program(h), new Program(h)]
+    const fd = pageTerminal(h, false)
+    byChild(h, reader)
+    program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
+    f.equal("print", program.writeText(fd, LAST), 0)
+    const page = pageMeanwhile(h)
+    const { mutex } = h.other.kernel
+    let seen = ""
+    const waits = onWaits(reader, () => {
+      mutex.take()
+      f.equal("keys", page.type("keys"), 4)
+      seen = page.look(100)
+      f.equal("who has the lock", mutex.holder, h.other.kernel.worker + 1)
+      f.equal("the note", words[G.Notes], 1 << FIRST)
+      mutex.drop()
+      f.equal("the note afterwards", words[G.Notes], 0)
+      f.isTrue("the terminal is over too soon", isHeld(h))
+    })
+    f.equal("read", reader.readText(fd), "keys")
+    f.equal("waits", waits(), 1)
+    f.equal("the same keys again", reader.readText(fd), "waits")
+    f.equal("what came first", seen, LAST.slice(0, 100))
+    f.equal("the rest", page.drain(), LAST.slice(100))
+    f.equal("what comes after it", page.look(OUT_RING), "")
+    f.equal("read after the end", reader.readText(fd), "")
+    f.equal("print after the end", program.writeText(fd, "x"), Errno.IO)
+    f.isWhole(h)
+    isInRust(f, h)
+  },
+  "the page's end waits for the lock, and the keys and the output before it are not lost"(f) {
+    const h = new Hand(false)
+    const { words } = h.world.kernel
+    const [program, reader] = [new Program(h), new Program(h)]
+    const fd = pageTerminal(h, false)
+    byChild(h, reader)
+    program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
+    f.equal("print", program.writeText(fd, LAST), 0)
+    const page = pageMeanwhile(h)
+    const { mutex } = h.other.kernel
+    let seen = ""
+    const waits = onWaits(reader, () => {
+      mutex.take()
+      f.equal("keys", page.type("keys"), 4)
+      page.terminals.askEnd(FIRST)
+      f.isTrue("the terminal is over before anybody may change it", isHeld(h))
+      seen = page.look(100)
+      f.equal("the note", words[G.Notes], 1 << FIRST)
+      mutex.drop()
+      f.equal("the note afterwards", words[G.Notes], 0)
+      f.isTrue("the terminal is not over", !isHeld(h))
+    })
+    f.equal("read", reader.readText(fd), "keys")
+    f.equal("waits", waits(), 1)
+    f.equal("read after the end", reader.readText(fd), "")
+    f.equal("print after the end", program.writeText(fd, "x"), Errno.IO)
+    f.equal("all of the output", seen + page.look(OUT_RING), LAST)
+    f.equal("what comes after it", page.look(OUT_RING), "")
     f.isWhole(h)
     isInRust(f, h)
   },
