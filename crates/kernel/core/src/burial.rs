@@ -3,7 +3,7 @@
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
 use crate::calls::begin;
-use crate::cuts::drop_kept_of;
+use crate::cuts::drop_charged_of;
 use crate::ends::{close_orphan, give_up_blocks, hand_over, leave, let_go, release_handle};
 use crate::jobs::running_in;
 use crate::long_writes::free_held;
@@ -183,7 +183,7 @@ fn end_programs(edit: Edit, gone: WorkerId, stops: bool, now: Moment) {
         };
         give_up_blocks(me, slot, keeper);
         me.savepoint();
-        drop_kept_of(edit, row);
+        drop_charged_of(edit, row);
         leave(me, slot, Status::ended_by(Signal::KILL), now);
         me.savepoint();
     }

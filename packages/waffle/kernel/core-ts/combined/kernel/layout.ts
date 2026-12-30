@@ -281,7 +281,10 @@ export enum P {
   Stops = 89,
   /** For a process: the shared memory in which it goes on or begins its next program, as a row number plus one, see `MemoryState.Kept`. */
   KeptMemory = 90,
-  /** The inode that a `truncate` by name of this thread cuts in several steps, or 0. It counts as open meanwhile. Only the core in Rust does that. */
+  /**
+   * The inode whose length a call of this thread changes in several steps, or 0. It counts as open meanwhile. Above 0 a `truncate` by
+   * name cuts it. Below 0 a resize has charged pages behind its end. Only the core in Rust does that.
+   */
   Cuts = 91,
   /** The wait list of this thread's blocking file call in Rust, or zero between calls. */
   WaitList = 92,

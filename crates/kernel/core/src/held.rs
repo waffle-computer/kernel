@@ -143,12 +143,13 @@ pub fn make_way(locked: Locked, me: Caller) {
     }
 }
 
-/// The call is over, or a handler runs in the middle of it. It keeps up to two files, and the one that it makes longer or shorter.
+/// The call is over, or a handler runs in the middle of it. It keeps up to two files, and one with pages
+/// that a resize has charged. That of a `truncate` which has cut a part stays until that call is over.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    if !me.thread.cuts().is(None)
-        && let Err(refusal) = cuts::drop_kept(caller)
+    if me.thread.cuts().get().charged().is_some()
+        && let Err(refusal) = cuts::drop_charged(caller)
     {
         return Err::<(), _>(refusal).into();
     }

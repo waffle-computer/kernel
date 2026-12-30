@@ -342,15 +342,19 @@ export class Mapped {
   private readonly pageCaller: number
   private readonly pageCore: TimedCore
   private readonly workers: number[]
-  private places = 1
+  private places: number
 
   constructor(
     readonly world: World,
     readonly fd: number,
+    /** Where in memory its first part goes, counted in parts. With another file the process has that memory already. */
+    place?: number,
   ) {
     const { kernel, at, tasks, seat } = world
     this.host = Host.of(world, this.homes)
-    this.host.core.setMemoryPages(giveMemory(kernel, seat.proc.slot, PAGES, PAGES), PAGES)
+    this.places = place ?? 1
+    if (place === undefined)
+      this.host.core.setMemoryPages(giveMemory(kernel, seat.proc.slot, PAGES, PAGES), PAGES)
     const { core } = newWorker(kernel.memory, at, PAGE_OWNER, tasks).kernel
     assert.ok(core instanceof TimedCore)
     this.pageCore = core

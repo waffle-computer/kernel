@@ -21,6 +21,7 @@ import {
   writesFewer,
 } from "./mapping-resize/abandoned.ts"
 import { type Host, Lost, Need, PART, PIECE } from "./mapping-resize/host.ts"
+import { afterJump, besideCut, thenAnother } from "./mapping-resize/kept.ts"
 import {
   appendsThenStops,
   everyStopOfWrite,
@@ -440,6 +441,9 @@ const cases: Cases = {
   },
   "a call that ends between any two steps leaves nothing charged": abandoned,
   "a call goes on after a handler has let go of its file": goesOn,
+  "a call stops without a word before one for another file": thenAnother,
+  "a handler in the middle of a long cut stops a resize of its own": besideCut,
+  "a resize works after a handler has jumped out of a long cut": afterJump,
   "another thread charges anew what goes with an abandoned call": besideAnother,
   "a call is abandoned while the map of its file is only on disk": besideMapOnDisk,
   "a write that has got shorter leaves nothing charged": writesFewer,

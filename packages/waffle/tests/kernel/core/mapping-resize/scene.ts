@@ -8,10 +8,11 @@ import { Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Head, PAGE } from "../../core.ts"
 import { OTHER, type World } from "../../world.ts"
 import type { Findings } from "../findings.ts"
-import { close, open } from "../programs.ts"
+import { close, open, truncate } from "../programs.ts"
 import { type Home, Host, Mapped, PART } from "./host.ts"
 
 export const PATH = "/open/mapped"
+const PLAIN = "/open/plain"
 export const PAGES_OF_PART = PART / PAGE
 /** Of the tables, for a file with more pages than one change can free. */
 export const MANY_PAGES = 1024
@@ -30,6 +31,9 @@ interface Setup {
   readonly limit?: number
   readonly world?: World
   readonly isSealable?: boolean
+  readonly path?: string
+  /** Another file of the same program is mapped below this place. */
+  readonly place?: number
   /** Runs before the file is made. */
   readonly before?: (h: Hand) => void
 }
@@ -50,17 +54,20 @@ export class Scene {
   readonly mapped: Mapped
   readonly host: Host
   readonly homes: Home[]
+  readonly path: string
   constructor(
     readonly f: Findings,
-    { bytes = 0, size = bytes, parts = [0, PART], limit, world, isSealable, before }: Setup = {},
+    setup: Setup = {},
   ) {
+    const { bytes = 0, size = bytes, parts = [0, PART], limit, world, isSealable, before } = setup
+    this.path = setup.path ?? PATH
     const h = new Hand(false)
     this.h = world ? h.with(world) : h
     if (limit !== undefined) this.h.world.root.mount("/open", limit, 0o777)
     before?.(this.h)
-    this.fd = isSealable ? memfd(this.h.world) : open(this.h, PATH, Open.CREAT)
+    this.fd = isSealable ? memfd(this.h.world) : open(this.h, this.path, Open.CREAT)
     assert.ok(this.fd >= 0, `open: ${this.fd}`)
-    this.mapped = new Mapped(this.h.world, this.fd)
+    this.mapped = new Mapped(this.h.world, this.fd, setup.place)
     this.host = this.mapped.host
     this.host.writeAll(this.fd, 0, filled(bytes, OLD))
     f.equal("first length", this.host.resize(this.fd, size), 0)
@@ -100,12 +107,15 @@ export class Scene {
   }
   /** The mappings hold the file too, which the check of the tables would find. */
   finish(): void {
+    this.close()
+    this.f.isWhole(this.h)
+  }
+  close(): void {
     const { calls, caller } = this.host
     // As at the end of a call. A Worker that is gone may have left something in the row of the thread.
     this.f.equal("let go", calls.let_go(caller), 0)
     this.mapped.unmap()
     this.f.equal("close", close(this.h, this.fd), 0)
-    this.f.isWhole(this.h)
   }
 }
 
@@ -126,4 +136,11 @@ export function reserveBehind(s: Scene, pages: number): void {
     ;[needed, contents, , , losses, available] = slots.slice()
   }
   f.equal("let go", calls.let_go(caller), 0)
+}
+
+/** Another file, which nobody has mapped, gets its length by its path. */
+export function makesPlain({ h }: Scene): number {
+  const fd = open(h, PLAIN, Open.CREAT)
+  if (fd < 0) return fd
+  return close(h, fd) || truncate(h, PLAIN, PAGE)
 }

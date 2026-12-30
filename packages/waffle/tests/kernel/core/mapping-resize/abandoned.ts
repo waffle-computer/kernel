@@ -20,10 +20,12 @@ import { makeWorld, newWorker, OTHER, type World } from "../../world.ts"
 import { type Findings, fileRow } from "../findings.ts"
 import { childOf, thread } from "../relatives.ts"
 import { Volume } from "../disk-volume.ts"
+import { keptBy, Owner, wordOf } from "../kept-file.ts"
 import { Host, Lost, Need, PART, PIECE } from "./host.ts"
 import {
   filled,
   leaveBehindEnd,
+  makesPlain,
   MANY_PAGES,
   NEW,
   OLD,
@@ -43,19 +45,19 @@ export function byPath(s: Scene, host: Host, slot: number, size: number): number
   const { kernel, files, at } = h.world
   f.equal("ask", valueOf(host.calls.truncate(host.caller, fd, BigInt(size), Step.WHOLE)), 1)
   f.equal("tag", host.tag, Need.Resize)
-  const row = fileRow(h, PATH)
-  setProcessWord(kernel, slot, P.Cuts, row)
+  const row = fileRow(h, s.path)
+  setProcessWord(kernel, slot, P.Cuts, wordOf({ toCut: row }))
   files.w[at.inode + row * InodeField.WORDS + InodeField.OPENS]! += 1
   return host.steppedResize(KEPT).errno
 }
 
-interface Caller {
+export interface Caller {
   readonly host: Host
   readonly slot: number
   readonly fd: number
 }
 type Grow = (s: Scene, by: Caller, size: number) => number
-const byDescriptor: Grow = (_, { host, fd }, size) => host.resize(fd, size)
+export const byDescriptor: Grow = (_, { host, fd }, size) => host.resize(fd, size)
 const ways: Readonly<Record<string, Grow>> = {
   ftruncate: byDescriptor,
   "a far pwrite": (_, { host, fd }, size) => host.write(fd, size - 1, filled(1, 0)) - 1,
@@ -79,10 +81,10 @@ const grounds: Readonly<Record<string, () => Ground>> = {
     return { world: h.world, settle: () => assert.equal(disk.commit(), 0) }
   },
 }
-const callerOf = (s: Scene): Caller => ({ host: s.host, slot: s.h.task.slot, fd: s.fd })
+export const callerOf = (s: Scene): Caller => ({ host: s.host, slot: s.h.task.slot, fd: s.fd })
 
 /** Whether the call was still under way after `at` steps. It never goes on then. */
-function stopsAfter(at: number, s: Scene, by: Caller, grow: Grow, size = BOTH): boolean {
+export function stopsAfter(at: number, s: Scene, by: Caller, grow: Grow, size = BOTH): boolean {
   by.host.between = (steps) => {
     if (steps === at) throw new Lost()
   }
@@ -97,11 +99,11 @@ function stopsAfter(at: number, s: Scene, by: Caller, grow: Grow, size = BOTH): 
   }
 }
 /** The file is as before, and somebody can change its length again. */
-function isDropped(s: Scene, what: string, from: number, left: number, slot: number): void {
+export function isDropped(s: Scene, what: string, from: number, left: number, slot: number): void {
   const { f, h } = s
   f.equal(`${what}: length`, s.size, from)
   f.equal(`${what}: pages that files can have`, s.left, left)
-  f.equal(`${what}: the file that the thread keeps`, h.world.kernel.proc(slot, P.Cuts), 0)
+  f.equal(`${what}: what the thread keeps`, keptBy(h.world.kernel, slot).owner, Owner.Nothing)
   f.equal(`${what}: grow`, s.resize(BOTH), 0)
   s.shows(`${what}: the old bytes`, 0, from, OLD)
   s.shows(`${what}: the rest`, from, BOTH, 0)
@@ -118,9 +120,10 @@ interface Ending {
   readonly by: (s: Scene, child: Task | undefined) => Caller
   readonly end: (s: Scene, by: Caller) => void
 }
+const JUMP = "a handler that jumps out"
 const endings: readonly Ending[] = [
   {
-    name: "a handler that jumps out",
+    name: JUMP,
     by: callerOf,
     end: ({ f }, { host }) => f.equal("let go", host.calls.let_go(host.caller), 0),
   },
@@ -165,13 +168,17 @@ function buries({ h, f }: Scene): void {
 
 /** A call that ends between any two of its steps leaves nothing charged. */
 export function abandoned(f: Findings): void {
+  const calls = Object.entries(ways).flatMap(([name, grow]) =>
+    lengths.map(([from, to]) => ({
+      name: `${name} from ${from} to ${to}`,
+      from,
+      grow: (s: Scene, by: Caller) => grow(s, by, to),
+    })),
+  )
   for (const ending of endings)
     for (const [place, make] of Object.entries(grounds))
-      for (const [name, grow] of Object.entries(ways))
-        for (const [from, to] of lengths) {
-          const what = `${ending.name}, ${name} from ${from} to ${to}, ${place}`
-          everyStep(f, what, ending, make, (s, by) => grow(s, by, to), from)
-        }
+      for (const { name, from, grow } of calls)
+        everyStep(f, `${ending.name}, ${name}, ${place}`, ending, make, grow, from)
 }
 function everyStep(
   f: Findings,
@@ -198,7 +205,10 @@ function everyStep(
       return
     }
     hasCharged ||= s.left < left
+    const { owner } = keptBy(world.kernel, by.slot)
     ending.end(s, by)
+    // A `truncate` by its path that has charged nothing yet keeps its file, as an ordinary one does. The next one ends that.
+    if (ending.name === JUMP && owner === Owner.ToCut) f.equal("the next", makesPlain(s), 0)
     settle()
     isDropped(s, `${name}, after step ${at}`, from, left, by.slot)
     s.finish()
@@ -227,18 +237,19 @@ function returnsAfter(
   const s = new Scene(f, { bytes: from })
   leaveBehindEnd(s, from)
   const { host } = s
-  let came = false
+  let [came, isAnew] = [false, false]
   host.between = (steps) => {
     if (steps !== at) return
     came = true
+    // A path counts again when the pages have gone. Nothing has changed by then, so the bridge begins that call anew.
+    const { owner } = keptBy(s.h.world.kernel, s.h.task.slot)
+    isAnew = name === "truncate" && owner === Owner.Charged
     f.equal("let go", host.calls.let_go(host.caller), 0)
   }
   const by = callerOf(s)
   const call = (): number => (to < from ? host.resize(s.fd, to) : grow(s, by, to))
   const what = `${name} from ${from} to ${to}, a handler after step ${at}`
   const errno = call()
-  // A path counts again after a handler. So the bridge begins that call anew.
-  const isAnew = came && name === "truncate"
   f.equal(what, errno, isAnew ? -Errno.BADF : 0)
   if (isAnew) f.equal(`${what}, anew`, call(), 0)
   f.equal(`${what}: length`, s.size, to)

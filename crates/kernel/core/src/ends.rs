@@ -2,7 +2,7 @@
 use crate::alarms::pass_alarm_on;
 use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin, is_stored};
-use crate::cuts::{drop_kept, end_cut};
+use crate::cuts::{drop_charged, end_cut};
 use crate::epoll;
 use crate::exec::go_on;
 use crate::fifos;
@@ -46,7 +46,7 @@ use ground::word::{OrZero, Word};
 #[unsafe(no_mangle)]
 pub extern "C" fn end(caller: u32, status: i32, now: Moment) -> Answer {
     // In steps of its own. What a lost Worker had is dropped by whoever buries it.
-    if let Err(refusal) = drop_kept(caller) {
+    if let Err(refusal) = drop_charged(caller) {
         return Err::<(), _>(refusal).into();
     }
     let (me, mut outside) = begin(caller);

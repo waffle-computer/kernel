@@ -49,7 +49,7 @@ export function losesWorker(s: Scene, act: () => void, at = 1, look?: () => void
 }
 
 /** Pages with the bytes of another file are free, and the next file gets them. */
-function leaveForeign(h: Hand): void {
+export function leaveForeign(h: Hand): void {
   const calls = Host.of(h.world, new Map())
   const fd = open(h, "/open/foreign", Open.CREAT)
   if (fd < 0) throw new Error(`open: ${fd}`)

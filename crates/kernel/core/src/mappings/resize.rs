@@ -9,7 +9,7 @@
 use super::access::{self, Part};
 use super::backing::Exposed;
 use crate::calls::{Caller, begin};
-use crate::cuts::{drop_kept, end_cut, keep};
+use crate::cuts::{drop_charged, drop_other, end_charged, end_cut, note_charged};
 use crate::held::{Step, opened};
 use crate::inodes::{dirty_inode, lacks_room, no_room};
 use crate::memory_files::seals;
@@ -24,7 +24,7 @@ use ground::Cut;
 use ground::edit::{Edit, edit};
 use ground::host;
 use ground::ids::{HandleId, InodeId, Node, Owner};
-use ground::lock::{Outside, Quiet};
+use ground::lock::{self, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::Area;
 use ground::tables::store::{Inode, PAGE_BYTES};
@@ -37,7 +37,8 @@ const READY: i32 = RESIZE + 1;
 const PREPARED: i32 = READY + 1;
 
 /// The thread keeps the file of a `truncate` by its path. When a handler has
-/// run since, it keeps none, and that call begins anew.
+/// run since and pages were charged, it keeps none. Nothing has changed by
+/// then, and that call begins anew.
 const KEPT: i32 = -1;
 
 const _: MappingResize = mapping_resize;
@@ -257,7 +258,7 @@ struct Target {
 #[inline(always)]
 fn target_of(me: Caller, fd: i32) -> Result<Target, Refusal> {
     if fd == KEPT {
-        let inode = me.thread.cuts().get().ok_or(Errno::EBADF)?;
+        let inode = me.thread.cuts().get().inode().ok_or(Errno::EBADF)?;
         return Ok(Target {
             inode,
             handle: None,
@@ -328,6 +329,9 @@ fn take_step(edit: Edit, caller: u32, fd: i32, ms: f64) -> Packed<Result<bool, H
 fn one_step(edit: Edit, me: Caller, fd: i32, ms: f64) -> Result<bool, Halt> {
     let mut plan = Plan::load(me.area())?;
     let target = target_of(me, fd)?;
+    if drop_other(edit, me.thread, target.inode) {
+        return Ok(true);
+    }
     let more = plan.step(edit, me, target, ms).map_err(|halt| match halt {
         Halt::Cold(page) => Need::Page(target.inode, page).note(me.area()).into(),
         halt => halt,
@@ -341,8 +345,15 @@ fn one_step(edit: Edit, me: Caller, fd: i32, ms: f64) -> Result<bool, Halt> {
 /// that it has charged go. A length that is published stays.
 #[inline(never)]
 fn give_up(caller: u32, fd: i32) -> Result<(), Refusal> {
-    drop_kept(caller)?;
+    drop_charged(caller)?;
     let (me, mut outside) = begin(caller);
+    if fd == KEPT {
+        // The page names no version beside a path.
+        return lock::with(&mut outside, me.worker, |locked| {
+            end_cut(locked, me.thread);
+            Ok(())
+        });
+    }
     let Seen { since, own, .. } = Seen::load(me.area());
     if since == own {
         return Ok(());
@@ -400,7 +411,7 @@ impl Plan {
             return Err(Errno::EAGAIN.into());
         }
         let grows = self.goal != Goal::Size;
-        if grows && self.prepare(edit, me, inode, ms)? {
+        if grows && self.prepare(edit, me, target, ms)? {
             if self.seen.since != 0 {
                 self.seen.own = inode.row().contents().get();
             }
@@ -449,7 +460,8 @@ impl Plan {
     /// Charges the pages and clears the homes. Answers whether there is more of
     /// that to do. If not, this same edit can show all up to the end.
     #[inline(always)]
-    fn prepare(&mut self, edit: Edit, me: Caller, inode: InodeId, ms: f64) -> Result<bool, Halt> {
+    fn prepare(&mut self, edit: Edit, me: Caller, target: Target, ms: f64) -> Result<bool, Halt> {
+        let inode = target.inode;
         let row = inode.row();
         if self.goal == Goal::Grow {
             seals::allow_size(edit.quiet(), inode, self.end as f64)?;
@@ -462,7 +474,7 @@ impl Plan {
             return Err(no_room(edit, volume, 0).into());
         }
         if self.cursor == NOWHERE {
-            if reserve(edit, me.number(), inode, self.old, self.end, ms).unpack()? {
+            if reserve(edit, me.number(), target, self.old, self.end, ms).unpack()? {
                 return Ok(true);
             }
             self.cursor = self.old;
@@ -473,7 +485,7 @@ impl Plan {
         self.cursor = self.cursor.max(self.end);
         // A part that came meanwhile begins with zeros behind the end, but
         // nobody has charged pages for it.
-        reserve(edit, me.number(), inode, self.old, self.end, ms).unpack()
+        reserve(edit, me.number(), target, self.old, self.end, ms).unpack()
     }
 
     /// Has the host clear the next home in this range, if there is one.
@@ -500,20 +512,21 @@ impl Plan {
     }
 }
 
-/// Charges the next batch, if a page is missing. From then on the thread keeps
-/// the file: whoever ends the call before its time has to find those pages.
+/// Charges the next batch, if a page is missing, and notes that: whoever ends
+/// the call before its time has to find those pages.
 #[inline(never)]
 fn reserve(
     edit: Edit,
     caller: u32,
-    inode: InodeId,
+    Target { inode, handle }: Target,
     from: u64,
     end: u64,
     ms: f64,
 ) -> Packed<Result<bool, Halt>> {
     let charged = Exposed { inode, from, end }.reserve(edit, ms);
     if matches!(charged, Ok(true)) {
-        keep(edit, Caller::of(caller).thread, inode);
+        let thread = Caller::of(caller).thread;
+        note_charged(edit, thread, inode, handle.is_none());
     }
     Packed::new(charged)
 }
@@ -523,8 +536,13 @@ fn reserve(
 fn finish(edit: Edit, me: Caller, target: Target) {
     let Target { inode, handle } = target;
     match handle {
-        Some(handle) => tell_open(*edit, told::WRITTEN, inode, handle),
-        None => tell(*edit, told::WRITTEN, inode, By::Unknown, 0),
+        Some(handle) => {
+            tell_open(*edit, told::WRITTEN, inode, handle);
+            end_charged(*edit, me.thread);
+        }
+        None => {
+            tell(*edit, told::WRITTEN, inode, By::Unknown, 0);
+            end_cut(*edit, me.thread);
+        }
     }
-    end_cut(*edit, me.thread);
 }

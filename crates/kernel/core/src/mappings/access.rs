@@ -5,7 +5,7 @@ use super::backing::back;
 use super::resize;
 use super::{CREATING, UPGRADING, turns};
 use crate::calls::Caller;
-use crate::cuts::end_cut;
+use crate::cuts::end_charged;
 use crate::memory_files::{self, seals};
 use crate::needs::{Need, TRANSFER};
 use crate::pages::{Halt, Spared, give_back, page_index, pages_of};
@@ -229,7 +229,7 @@ pub(crate) fn write(
         // With this edit the pages that were charged for it are in the file. A
         // write that has got shorter leaves some to the end of its call.
         if pages_of(end as f64) >= me.area().need_count().get() {
-            end_cut(*edit, me.thread);
+            end_charged(*edit, me.thread);
         }
     }
     let Some(part) = home else {
