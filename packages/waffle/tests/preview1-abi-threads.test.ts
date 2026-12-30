@@ -200,7 +200,7 @@ test("mapped atomics require a supervised rewrite with or without a pthread entr
     params: [I32, I32, I64, I64],
     results: [I64],
   }
-  const imports = [atomic, wait32, wait64]
+  const imports: readonly FunctionImport[] = [atomic, wait32, wait64]
   const single = threadedModule({ imports, threadStart: null })
   expect(reasonOf(source(single))).toBe("unsupported import runtime_proc.__waffle_atomic")
   expect(admitted(single)).toEqual({ valid: true })
