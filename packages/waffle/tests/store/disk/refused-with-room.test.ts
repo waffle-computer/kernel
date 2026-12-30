@@ -3,7 +3,7 @@ import { OpenFlag, PAGE, StoreErrno } from "../../kernel/core.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { expectDiskCore, expectPages, expectSync } from "./checked.ts"
+import { expectCommit, expectDiskCore, expectPages } from "./checked.ts"
 import { mounted, type Sizes } from "../mounted.ts"
 
 await chooseForFile(afterAll)
@@ -18,6 +18,22 @@ const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 const MIB = 24
 const FILES = 1500
 const name = (round: number, i: number): string => "/" + `${round}-${i}-`.padEnd(200, "x")
+
+/** What would survive a crash now, before any later sync can save the same names. */
+function expectSaved(file: MemoryFile, pages: number): void {
+  const { store: saved, disk: reopened } = mounted(
+    file.crashed(() => false),
+    SIZES,
+  )
+  expectDiskCore(reopened)
+  for (let i = 0; i < FILES; i++) {
+    expect(saved.open(name(0, i), OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
+    const fd = saved.open(name(1, i), OpenFlag.READ, 0)
+    expect(fd).toBeGreaterThan(0)
+    expect(saved.close(fd)).toBe(0)
+  }
+  expectPages(saved, "/big", Array<number>(pages).fill(1))
+}
 
 test.each([
   ["no tree", false],
@@ -36,7 +52,7 @@ test.each([
     expect(fd).toBeGreaterThan(0)
     expect(store.close(fd)).toBe(0)
   }
-  expectSync(store)
+  expectCommit(store, disk)
   const big = store.open("/big", NEW, 0o644)
   expect(big).toBeGreaterThan(0)
   let pages = 0
@@ -50,12 +66,12 @@ test.each([
   for (let i = 0; i < 6; i++) {
     while (disk.step());
     add(1)
-    expectSync(store)
+    expectCommit(store, disk)
   }
   disk.checkpointAt = Infinity
   while (space.segments < MIB || left() > 250) {
     add(32)
-    expectSync(store)
+    expectCommit(store, disk)
   }
   if (isTreeOnItsWay) {
     disk.checkpointAt = 0
@@ -63,22 +79,12 @@ test.each([
     disk.checkpointAt = Infinity
   }
   for (let i = 0; i < FILES; i++) expect(store.rename(name(0, i), name(1, i))).toBe(0)
-  expectSync(store)
+  expectCommit(store, disk)
+  expectSaved(file, pages)
   expect(left()).toBeGreaterThan(200)
   add(1)
-  expectSync(store)
+  expectCommit(store, disk)
   expect(store.close(big)).toBe(0)
 
-  const { store: saved, disk: reopened } = mounted(
-    file.crashed(() => false),
-    SIZES,
-  )
-  expectDiskCore(reopened)
-  for (let i = 0; i < FILES; i++) {
-    expect(saved.open(name(0, i), OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
-    const fd = saved.open(name(1, i), OpenFlag.READ, 0)
-    expect(fd).toBeGreaterThan(0)
-    expect(saved.close(fd)).toBe(0)
-  }
-  expectPages(saved, "/big", Array<number>(pages).fill(1))
+  expectSaved(file, pages)
 })

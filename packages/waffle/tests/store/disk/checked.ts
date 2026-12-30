@@ -18,6 +18,13 @@ export function expectSync(store: Programs, answer = 0): void {
   expect(store.sync()).toBe(answer)
 }
 
+/** A sync after a write or rename must put the changes in the log before returning. */
+export function expectCommit(store: Programs, disk: SharedDisk): void {
+  const before = disk.commits
+  expectSync(store)
+  expect(disk.commits).toBeGreaterThan(before)
+}
+
 export function expectRemoved(store: Programs, path: string, answer = 0): void {
   expect(store.unlink(path)).toBe(answer)
   expect(store.stat(path, false, newStat())).toBe(-Errno.NOENT)

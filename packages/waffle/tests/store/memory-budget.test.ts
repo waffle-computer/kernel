@@ -20,7 +20,7 @@ import {
 import { diskSide } from "../kernel/disk-side.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { newWorker, tablesFor, WORKER } from "../kernel/world.ts"
-import { expectDiskCore } from "./disk/checked.ts"
+import { expectDiskCore, expectPages } from "./disk/checked.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { Programs } from "./programs.ts"
 
@@ -79,13 +79,17 @@ function mountedAt(store: Programs, path: string): number {
 function fill(store: Programs, path: string, most: number): number {
   const handle = store.open(path, NEW, 0o644)
   expect(handle).toBeGreaterThan(0)
+  const values: number[] = []
   let pages = 0
   for (; pages < most; pages++) {
-    const written = store.write(handle, new Uint8Array(PAGE), pages * PAGE)
+    const value = 1 + (pages % 255)
+    const written = store.write(handle, new Uint8Array(PAGE).fill(value), pages * PAGE)
     if (written === FULL) break
     expect(written).toBe(PAGE)
+    values.push(value)
   }
   expect(store.close(handle)).toBe(0)
+  expectPages(store, path, values)
   return pages
 }
 /** Files of one page, until there is no room. Answers how many. */
@@ -93,7 +97,8 @@ function fillPages(store: Programs, path: string): number {
   for (let count = 0; ; count++) {
     const handle = store.open(`${path}/${count}`, NEW, 0o644)
     expect(handle).toBeGreaterThan(0)
-    const written = store.write(handle, new Uint8Array(PAGE), 0)
+    const written = store.write(handle, new Uint8Array(PAGE).fill(1), 0)
+    expect(store.size(handle)).toBe(written === PAGE ? PAGE : 0)
     expect(store.close(handle)).toBe(0)
     if (written === PAGE) continue
     expect(written).toBe(FULL)
@@ -113,6 +118,7 @@ test.each([12, CACHE / 2 + 12, CACHE * 2])(
     expect(taken()).toBe(memoryPages)
     expect([fill(store, "/m/b", 1), fill(store, "/n/b", 1)]).toEqual([0, 0])
     expect(fill(store, "/saved", 20)).toBe(20)
+    expect(taken()).toBe(memoryPages)
     expect(store.unlink("/m/a")).toBe(0)
     expect(fill(store, "/n/b", 9)).toBe(5)
     expect(check(store)).toEqual([])

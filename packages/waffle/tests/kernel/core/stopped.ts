@@ -12,6 +12,7 @@ import { addedTo } from "../../../kernel/core-install.ts"
 import {
   EINTR,
   FdFlag,
+  FT_DIR,
   Open,
   Resource,
   SignalMode,
@@ -126,6 +127,7 @@ import {
   lock,
   mkdir,
   mkfifo,
+  moved,
   openAs,
   pipe,
   poll,
@@ -1095,9 +1097,18 @@ const single: Readonly<Record<string, Stop>> = {
   "unmount a volume with files": {
     prepare: (h) => {
       requiredVolumes(h.world).mount("/open/d")
-      for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) mkdir(h, path)
-      fill(h, h.open("/open/d/one/file", { flags: Open.CREAT, write: true }), 9000)
-      h.world.five.close(0)
+      for (const path of ["/open/d/one", "/open/d/one/two", `/open/d/${LONG}2`]) {
+        if (mkdir(h, path) !== 0) throw new Error(`could not create ${path}`)
+        if (h.look(path).type !== FT_DIR) throw new Error(`missing directory ${path}`)
+      }
+      const path = "/open/d/one/file"
+      const length = 9000
+      const fd = h.open(path, { flags: Open.CREAT, write: true })
+      if (fd < 0) throw new Error(`could not open the mounted file: ${fd}`)
+      if (fill(h, fd, length) !== 0 || moved(h) !== length)
+        throw new Error("could not write the mounted file")
+      if (h.world.five.close(fd) !== 0) throw new Error("could not close the mounted file")
+      if (h.look(path).size !== length) throw new Error("the mounted file has the wrong size")
     },
     call: (h) => requiredVolumes(h.world).unmount("/open/d"),
     several: true,

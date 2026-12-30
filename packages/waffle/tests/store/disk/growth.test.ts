@@ -4,7 +4,7 @@ import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
-import { expectDiskCore, expectPages, expectRemoved, expectSync } from "./checked.ts"
+import { expectCommit, expectDiskCore, expectPages, expectRemoved } from "./checked.ts"
 import { mounted } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
@@ -262,7 +262,7 @@ test("a volume with very many names keeps room for its next tree when its file g
       expect(h).toBeGreaterThan(0)
       expect(store.close(h)).toBe(0)
     }
-    expectSync(store)
+    expectCommit(store, disk)
   }
   // More than the segments that stay free beside what is promised.
   expect(disk.volume.index.tree.nodes).toBeGreaterThan(6 * SEGMENT_BLOCKS)
@@ -272,7 +272,7 @@ test("a volume with very many names keeps room for its next tree when its file g
   const pieces = 200
   for (let i = 0; i < pieces; i++) {
     expect(store.write(h, piece, i * piece.length)).toBe(piece.length)
-    expectSync(store)
+    expectCommit(store, disk)
   }
   expect(store.size(h)).toBe(pieces * piece.length)
   expect(store.close(h)).toBe(0)
