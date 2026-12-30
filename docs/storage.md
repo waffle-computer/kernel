@@ -2,9 +2,10 @@
 
 ## Before you upgrade
 
-This checkout opens `memory` and `opfs` roots. The [OPFS catalog](adr/011-opfs-workspaces.md)
-cannot discover IndexedDB workspaces. [Export old data before upgrading](reference/compatibility.md#move-an-existing-workspace)
-and keep the original until you verify the restored files.
+This version can't read workspaces that 0.0.212 or an older version saved. A start under the name of
+one in OPFS fails with `UNSUPPORTED_FORMAT` and leaves it as it is. IndexedDB workspaces are not found
+at all. [Copy the files out with the old version](reference/compatibility.md#move-an-existing-workspace),
+and keep the original until you have compared the restored files.
 
 ## A runtime's own workspace
 
@@ -186,6 +187,7 @@ volume's file only if that open fails `CORRUPT_DISK`:
 | Damage in the volume's records, or in names that a start needs    | Deletes the volume                          |
 | A volume that opens                                               | Fails `EINVAL`                              |
 | A volume of a newer build, or a file that is no volume            | Fails `UNSUPPORTED_FORMAT`                  |
+| Only a workspace that 0.0.212 or an older version saved           | Fails `UNSUPPORTED_FORMAT`                  |
 | A read that fails, even when the volume is damaged too            | Fails `EIO`                                 |
 | A file that a closing page still holds after 20 seconds           | Fails `STORAGE_HANDOFF_TIMEOUT`             |
 | Storage that the browser denies                                   | Fails `STORAGE_UNAVAILABLE`                 |

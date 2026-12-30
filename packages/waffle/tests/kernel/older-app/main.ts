@@ -1,5 +1,7 @@
 /** An app that has version 0.0.212 of the package, and saves files. Its types are today's, so it uses only what both versions have. */
 import { createRuntime, type Runtime } from "@waffle-os/runtime"
+import { backUp } from "../../../examples/move-workspace.ts"
+import { describeTree, layTree } from "./tree.ts"
 
 const FOLDER = "/work"
 /** More than one block, and no two blocks alike. */
@@ -30,6 +32,20 @@ const ops = {
     const isRight = bytes.length === wanted.length && bytes.every((byte, i) => byte === wanted[i])
     const note = textOf((await files.readFile("note")).bytes)
     return [note, isRight, textOf(await files.readlink("link"))]
+  },
+  async lay(): Promise<readonly string[]> {
+    const files = await root()
+    await layTree(files)
+    return describeTree(files)
+  },
+  /** The backup as an address with everything in it, for another page. */
+  async backUp(): Promise<string> {
+    const backup = await backUp(await root())
+    const reader = new FileReader()
+    const read = new Promise((resolve) => reader.addEventListener("load", resolve, { once: true }))
+    reader.readAsDataURL(backup)
+    await read
+    return String(reader.result)
   },
   stop: (): Promise<void> => runtime!.dispose(),
 }

@@ -106,27 +106,46 @@ async function staysWhole(
     unlike("what the old version reads", read, WRITTEN)
   )
 }
+/** As `docs/reference/compatibility.md` says. */
+async function moves(tab: TestPage): Promise<string | undefined> {
+  const [laid, backup] = await inOlder(tab, async (ask) => {
+    await ask("start", "move")
+    const all = [await ask("lay"), await ask("backUp")] as const
+    await ask("stop")
+    return all
+  })
+  const ask = askIn<PackageOps>(tab)
+  const options = { filesystem: { storage: "opfs", name: "move-2" } } as const
+  const why = await ask("start", options)
+  if (why !== undefined) return why
+  await ask("restore", backup)
+  await ask("stop")
+  await tab.reload()
+  await ask("start", options)
+  const restored = await ask("describe")
+  await ask("stop")
+  return unlike("the restored files", restored, laid)
+}
 
 interface Case {
   readonly name: string
-  readonly workspace: string
-  readonly isDisposed: boolean
+  work(tab: TestPage): Promise<string | undefined>
 }
 const CASES: readonly Case[] = [
-  { name: "a workspace that was closed", workspace: "notes", isDisposed: true },
+  { name: "a workspace that was closed", work: (tab) => staysWhole(tab, "notes", true) },
   {
     name: "a workspace whose page was closed without the end of its runtime",
-    workspace: "my.app 100% ü",
-    isDisposed: false,
+    work: (tab) => staysWhole(tab, "my.app 100% ü", false),
   },
+  { name: "its files move to a new workspace", work: moves },
 ]
 async function olderWorkspace(run: TestRun): Promise<void> {
   const chosen = run.choose(CASES)
   if (chosen.length === 0) return
   const respond = (path: string): Promise<Response | undefined> => olderFile(run.plan.folder, path)
   const tab = await TestPage.open(run, Site.Package, { ready: GLOBAL, respond })
-  for (const { name, workspace, isDisposed } of chosen)
-    await run.test(name, () => staysWhole(tab, workspace, isDisposed), {
+  for (const { name, work } of chosen)
+    await run.test(name, () => work(tab), {
       limitMs: LIMIT_MS,
       recover: () => tab.reload(),
     })

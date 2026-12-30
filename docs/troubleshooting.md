@@ -108,7 +108,7 @@ The workspace's own bytes are damaged, or its extent files remain with no `meta`
 
 ## `VfsError` with code `UNSUPPORTED_FORMAT`
 
-The workspace was written by a newer or unsupported diskfs format. Waffle does not read or migrate that format and leaves the data untouched. Delete the old OPFS directory or open a different `filesystem.name`. See [Filesystem storage](vfs.md#formats).
+Another version of Waffle saved the workspace, and this one can't read it. The data is untouched. When 0.0.212 or an older version saved it, the message says so: [copy the files out with that version](reference/compatibility.md#move-an-existing-workspace), or open another `filesystem.name`. When a newer version saved it, open it with that one. Don't clear the site's data to get past this error, because that deletes the files. See [Filesystem storage](vfs.md#formats).
 
 ## Unsupported import such as `runtime_proc.cwd`
 
