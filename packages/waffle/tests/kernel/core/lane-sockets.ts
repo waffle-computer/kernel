@@ -357,9 +357,10 @@ const cases: Cases = {
     for (const call of ["send", "receive"])
       for (const [name, send, receive] of ways) {
         const what = `${name} while others have the lock for ${call}`
-        busyAt(lanes, call)
+        const waitEntries = busyAt(lanes, call)
         await second.mustEnd(what, send())
         await first.mustEnd(`${what}, and the receive`, receive())
+        f.isTrue(`${what}: entered the lock wait`, waitEntries() > 0)
         f.isTrue(`${what}: the bytes`, isSame(first.came, all))
       }
     isOver()
@@ -550,14 +551,13 @@ const cases: Cases = {
   },
   async "a program in the background changes the terminal when its handler says so"(f) {
     const lanes = new Lanes()
-    const { kernel } = lanes.h.world
-    const { slot } = lanes.h.task
-    kernel.setsid(slot)
+    const { by } = lanes.h.world
+    by.expectSessionLeader(lanes.h.task)
     const shell = new Talker(f, lanes, lanes.program())
     const [, slave] = shell.terminal()
     const job = new Talker(f, lanes, lanes.child())
     const { pid } = job.behind
-    kernel.setpgid(slot, job.behind.seat.proc.slot, pid)
+    by.setGroup(lanes.h.task, pid, pid)
     let ran = 0
     const settings = raw(7, 0)
     job.behind.handle(Signal.TTOU, () => void ran++)

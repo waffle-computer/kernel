@@ -447,7 +447,7 @@ describe("AudioPcmRing and WaffleAudioMixerEngine", () => {
     expect(engine.process([[]], [[]])).toBe(true)
     expect(ring.availableFrames()).toBe(0)
 
-    // Feed 2 quanta from mono input into stereo capture slot (ch1 zero-filled).
+    // Feed 2 quanta from mono input into stereo capture slot (both channels get it).
     const monoIn = new Float32Array(128)
     for (let i = 0; i < 128; i++) monoIn[i] = (i + 1) * 0.002
     expect(engine.process([[monoIn]], [[]])).toBe(true)
@@ -465,7 +465,7 @@ describe("AudioPcmRing and WaffleAudioMixerEngine", () => {
     const floats = new Float32Array(dst.buffer, dst.byteOffset, 256)
     for (let i = 0; i < 128; i++) {
       expect(Math.abs(floats[i * 2]! - (i + 1) * 0.002)).toBeLessThan(1e-6)
-      expect(floats[i * 2 + 1]).toBe(0)
+      expect(floats[i * 2 + 1]).toBe(floats[i * 2]!)
     }
 
     // Capture DROP advances guest readFrame directly to writeFrame.

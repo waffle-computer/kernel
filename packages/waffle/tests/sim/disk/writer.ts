@@ -234,13 +234,18 @@ export class Writer {
     const most = this.volume.longestChange
     const { stamp = op.fill || UNIQUE + this.past.latest } = this.underway
     const bytes = stamped(op.length, stamp)
-    for (let { done } = this.underway; done < bytes.length; done += most) {
+    let { done } = this.underway
+    while (done < bytes.length) {
       this.underway = { ...this.underway, done, stamp }
       const part = bytes.subarray(done, done + most)
       const at = op.at + done
       const wrote = this.volume.write(handle, part, at)
-      this.changed(op, wrote, (model) => model.wrote(op.path, part.subarray(0, wrote), at))
-      if (wrote !== part.length) return
+      // The page may have used its smaller staging area. A successful short write leaves the rest of the request to us.
+      if (!Number.isInteger(wrote) || wrote === 0 || wrote > part.length)
+        throw new Error(`write of ${part.length} bytes answered ${wrote}`)
+      const apply = (model: Model) => model.wrote(op.path, part.subarray(0, wrote), at)
+      if (!this.changed(op, wrote, apply)) return
+      done += wrote
     }
   }
 

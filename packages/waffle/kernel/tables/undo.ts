@@ -3,9 +3,10 @@
  * value first, and then how many words are noted. Addresses count from the start of the whole memory, so that anyone
  * can undo what anyone else left half done, whichever tables it was in and whichever language wrote it.
  */
-import { Head, InodeField as I, type Layout } from "../../../../tables/store.ts"
+import { Head, InodeField as I, type Layout } from "./store.ts"
 
 const store = Atomics.store
+const EMPTY_LOG = 0
 
 /** Whether `address`, in the whole memory, is a word that is odd while something changes. */
 export function isSequenceWord(at: Layout, address: number): boolean {
@@ -19,7 +20,8 @@ export function closeSequences(all: Int32Array, at: Layout, count: number): void
   const log = at.base + at.undo
   for (let i = 0; i < count; i++) {
     const address = all[log + i * 2]!
-    if (isSequenceWord(at, address) && (all[address]! & 1) !== 0) store(all, address, all[address]! + 1)
+    if (isSequenceWord(at, address) && (all[address]! & 1) !== 0)
+      store(all, address, all[address]! + 1)
   }
 }
 
@@ -47,6 +49,6 @@ export function settle(all: Int32Array, at: Layout): number {
   const count = Atomics.load(all, at.base + Head.UNDO)
   if (count < 0) closeSequences(all, at, -count)
   else undoAll(all, at, count)
-  store(all, at.base + Head.UNDO, 0)
+  store(all, at.base + Head.UNDO, EMPTY_LOG)
   return count
 }

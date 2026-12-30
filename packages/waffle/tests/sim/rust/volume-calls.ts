@@ -16,7 +16,7 @@ import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kernel/core/tables.ts"
 import { DISK_OWNER, PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
 import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
-import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Head, LoadField, PAGE } from "../../../kernel/tables/store.ts"
 import { Kernel } from "../../kernel/core.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
@@ -97,6 +97,7 @@ const isCallOfDisk = (entry: [string, unknown]): entry is [string, Call] =>
 class SteppedCore extends RustCore {
   declare readonly kernel: WebAssembly.Exports
   endsAfterStep = false
+  afterStep: (() => void) | undefined
   /** Programs and the page's own calls share one process with the page's exact file modes. */
   readonly slot: number
   constructor(modules: CoreModules, kernel: Kernel, planted: number) {
@@ -105,7 +106,10 @@ class SteppedCore extends RustCore {
     if (this.slot < 0) throw new Error(`the page cannot start its process: ${this.slot}`)
     const cut = this.kernel.truncate as unknown as Truncate
     const truncate: Truncate = (caller, fd, size, how) => {
-      if (this.endsAfterStep && (how & Step.LATER) !== 0) throw new Ended()
+      if ((how & Step.LATER) !== 0) {
+        if (this.endsAfterStep) throw new Ended()
+        this.afterStep?.()
+      }
       return cut(caller, fd, size, how)
     }
     const make = this.kernel.make_all as unknown as MakeAll
@@ -197,6 +201,9 @@ class CallsInRust implements Calls {
     this.files = new FilesInRust(this.page, this.slot)
     this.lists = new ListsInRust(this.page)
     this.rows = new FileRows(tables)
+  }
+  set afterStep(step: () => void) {
+    this.core.afterStep = step
   }
   get endsAfterStep(): boolean {
     return this.core.endsAfterStep
@@ -310,17 +317,17 @@ class CallsInRust implements Calls {
     if (!this.isWaiting) this.bringing = undefined
     return next
   }
+  /** A single call by a competing filler. The caller can stop between any two steps. */
+  fillPart({ row, ino, source }: Stat, bytes: Uint8Array, first: number): number {
+    const filling = { row, file: ino, program: NO_PROGRAM, first }
+    return this.made("fill", () => this.files.fill(filling, { bytes, source }), true)
+  }
   /** Each step has to know how long the contents are. Only the last one hears that some are missing. */
-  private fillStep(
-    { row, source, size }: Stat,
-    given: Uint8Array,
-    { file, first }: Bringing,
-  ): number {
+  private fillStep(waiting: Stat, given: Uint8Array, { first }: Bringing): number {
     const most = this.tables.at.pages / PARTS_OF_A_STEP
     const canBeLast = (first + most) * PAGE >= given.length
-    const bytes = canBeLast ? given : lengthened(given, size)
-    const filling = { row, file, program: NO_PROGRAM, first }
-    return this.made("fill", () => this.files.fill(filling, { bytes, source }), true)
+    const bytes = canBeLast ? given : lengthened(given, waiting.size)
+    return this.fillPart(waiting, bytes, first)
   }
 
   // ---- Files and names ----
@@ -357,6 +364,11 @@ class CallsInRust implements Calls {
   }
   truncate(handle: number, length: number): number {
     return this.made("truncate", () => this.files.truncate(handle, length))
+  }
+  size(handle: number): number {
+    const found = this.made("size", () => this.files.statOpen(handle))
+    if (typeof found === "number") throw new Error(`cannot read the size of ${handle}: ${found}`)
+    return found.size
   }
   names(handle: number): string[] | number {
     return this.made<string[] | number>("readdir", () => {
@@ -407,20 +419,22 @@ class CallsInRust implements Calls {
 
 /** All tables of a kernel are there, and the one process that makes the calls. `check` hears what is wrong with a call. */
 export const coreInRust =
-  ({ modules, planted }: BuiltCore, check: Check): ProgramCore =>
-  (pages): CoreTables => {
-    const at = joinedLayout(pages)
-    const core = newTables(at, NO_WORKERS)
-    const tables = { memory: core.tables.buffer as unknown as SharedArrayBuffer, at }
-    const all = { ...modules, ...core }
-    return {
-      ...tables,
-      diskParts: (onUnlocked) => {
-        const kernel = new Kernel(tables.memory, at, DISK_OWNER)
-        onlyWaits(kernel)
-        const disk = new DiskCore(new PausingCore(all, kernel, planted, onUnlocked))
-        return { make: inRust(disk), answered: () => disk.answered() }
-      },
-      callsWith: (disk) => new CallsInRust(tables, all, planted, disk, check),
-    }
-  }
+  (core: BuiltCore, check: Check): ProgramCore =>
+  (pages) =>
+    rustTables(core, check, joinedLayout(pages))
+
+export function rustTables({ modules, planted }: BuiltCore, check: Check, at: KernelLayout) {
+  const core = newTables(at, NO_WORKERS)
+  const tables = { memory: core.tables.buffer as unknown as SharedArrayBuffer, at }
+  const all = { ...modules, ...core }
+  return {
+    ...tables,
+    diskParts: (onUnlocked) => {
+      const kernel = new Kernel(tables.memory, at, DISK_OWNER)
+      onlyWaits(kernel)
+      const disk = new DiskCore(new PausingCore(all, kernel, planted, onUnlocked))
+      return { make: inRust(disk), answered: () => disk.answered() }
+    },
+    callsWith: (disk) => new CallsInRust(tables, all, planted, disk, check),
+  } satisfies CoreTables
+}

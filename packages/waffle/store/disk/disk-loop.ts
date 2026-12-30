@@ -1,6 +1,7 @@
 import { Errno } from "../../kernel/tables/files.ts"
 import { isDirty, isInDoubt } from "../../kernel/tables/disk.ts"
-import { loseDisk, type PageLoader } from "../../kernel/core.ts"
+import type { PageLoader } from "../../kernel/core.ts"
+import { loseDisk } from "./answers.ts"
 import {
   DiskHold,
   DiskState,

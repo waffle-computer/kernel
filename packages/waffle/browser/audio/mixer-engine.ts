@@ -27,6 +27,50 @@ interface AttachedWorkletSlot {
 }
 
 const UNROLL_STEP = 4
+const MONO_CHANNELS = 1
+const STEREO_CHANNELS = 2
+const QUAD_CHANNELS = 4
+const SURROUND_CHANNELS = 6
+const EQUAL_POWER = Math.SQRT1_2
+
+/** One input channel added to one output channel. */
+interface ChannelGain {
+  readonly from: number
+  readonly to: number
+  readonly gain: number
+}
+
+/**
+ * How Web Audio plays each layout on two speakers (channelInterpretation "speakers"). 5.1 is left,
+ * right, center, low frequencies, surround left, surround right, and the low frequencies are left out.
+ * https://webaudio.github.io/web-audio-api/#ChannelLayouts
+ */
+const SPEAKER_MIXES: Readonly<Record<number, readonly ChannelGain[]>> = Object.freeze({
+  [MONO_CHANNELS]: [
+    { from: 0, to: 0, gain: 1 },
+    { from: 0, to: 1, gain: 1 },
+  ],
+  [QUAD_CHANNELS]: [
+    { from: 0, to: 0, gain: 0.5 },
+    { from: 2, to: 0, gain: 0.5 },
+    { from: 1, to: 1, gain: 0.5 },
+    { from: 3, to: 1, gain: 0.5 },
+  ],
+  [SURROUND_CHANNELS]: [
+    { from: 0, to: 0, gain: 1 },
+    { from: 2, to: 0, gain: EQUAL_POWER },
+    { from: 4, to: 0, gain: EQUAL_POWER },
+    { from: 1, to: 1, gain: 1 },
+    { from: 2, to: 1, gain: EQUAL_POWER },
+    { from: 5, to: 1, gain: EQUAL_POWER },
+  ],
+})
+
+/** A layout without a speaker mix keeps its first two channels, as Web Audio's "discrete" does. */
+const DISCRETE_MIX: readonly ChannelGain[] = Object.freeze([
+  { from: 0, to: 0, gain: 1 },
+  { from: 1, to: 1, gain: 1 },
+])
 const UINT32_OVERFLOW_GUARD = 0
 
 function bumpWake(header: Int32Array): void {
@@ -79,48 +123,26 @@ function mixDeinterleaveStereo(
   }
 }
 
-function mixDeinterleaveMono(
-  pcm: Float32Array,
-  readFrame: number,
-  mask: number,
-  frameCount: number,
-  out0: Float32Array,
-): void {
-  let frame = 0
-  const unrolledEnd = frameCount - (frameCount % UNROLL_STEP)
-  for (; frame < unrolledEnd; frame += UNROLL_STEP) {
-    out0[frame]! += pcm[(readFrame + frame) & mask]!
-    out0[frame + 1]! += pcm[(readFrame + frame + 1) & mask]!
-    out0[frame + 2]! += pcm[(readFrame + frame + 2) & mask]!
-    out0[frame + 3]! += pcm[(readFrame + frame + 3) & mask]!
-  }
-  for (; frame < frameCount; frame++) {
-    out0[frame]! += pcm[(readFrame + frame) & mask]!
-  }
-}
-
-function mixDeinterleaveGeneral(
+function mixChannel(
   pcm: Float32Array,
   readFrame: number,
   mask: number,
   frameCount: number,
   channels: number,
-  output: readonly Float32Array[],
+  from: number,
+  gain: number,
+  out: Float32Array,
 ): void {
-  const activeChannels = channels < output.length ? channels : output.length
-  for (let ch = 0; ch < activeChannels; ch++) {
-    const channelOut = output[ch]!
-    let frame = 0
-    const unrolledEnd = frameCount - (frameCount % UNROLL_STEP)
-    for (; frame < unrolledEnd; frame += UNROLL_STEP) {
-      channelOut[frame]! += pcm[((readFrame + frame) & mask) * channels + ch]!
-      channelOut[frame + 1]! += pcm[((readFrame + frame + 1) & mask) * channels + ch]!
-      channelOut[frame + 2]! += pcm[((readFrame + frame + 2) & mask) * channels + ch]!
-      channelOut[frame + 3]! += pcm[((readFrame + frame + 3) & mask) * channels + ch]!
-    }
-    for (; frame < frameCount; frame++) {
-      channelOut[frame]! += pcm[((readFrame + frame) & mask) * channels + ch]!
-    }
+  let frame = 0
+  const unrolledEnd = frameCount - (frameCount % UNROLL_STEP)
+  for (; frame < unrolledEnd; frame += UNROLL_STEP) {
+    out[frame]! += pcm[((readFrame + frame) & mask) * channels + from]! * gain
+    out[frame + 1]! += pcm[((readFrame + frame + 1) & mask) * channels + from]! * gain
+    out[frame + 2]! += pcm[((readFrame + frame + 2) & mask) * channels + from]! * gain
+    out[frame + 3]! += pcm[((readFrame + frame + 3) & mask) * channels + from]! * gain
+  }
+  for (; frame < frameCount; frame++) {
+    out[frame]! += pcm[((readFrame + frame) & mask) * channels + from]! * gain
   }
 }
 
@@ -133,17 +155,23 @@ function mixPlaybackFrames(
   output: readonly Float32Array[] | undefined,
 ): void {
   if (!output || output.length === 0 || frameCount <= 0) return
-  if (channels === 2 && output.length >= 2) {
+  if (channels === STEREO_CHANNELS && output.length >= STEREO_CHANNELS) {
     mixDeinterleaveStereo(pcm, readFrame, mask, frameCount, output[0]!, output[1]!)
     return
   }
-  if (channels === 1 && output.length >= 1) {
-    mixDeinterleaveMono(pcm, readFrame, mask, frameCount, output[0]!)
-    return
+  const mix = SPEAKER_MIXES[channels] ?? DISCRETE_MIX
+  for (let idx = 0; idx < mix.length; idx++) {
+    const { from, to, gain } = mix[idx]!
+    const out = output[to]
+    if (out) mixChannel(pcm, readFrame, mask, frameCount, channels, from, gain, out)
   }
-  mixDeinterleaveGeneral(pcm, readFrame, mask, frameCount, channels, output)
 }
 
+/**
+ * One and two channels convert as they do for playback: a mono microphone fills both sides of a
+ * stereo stream, as native sound systems do, and a stereo one is averaged into a mono stream. Other
+ * layouts keep their channels, and those the microphone doesn't have stay silent.
+ */
 function interleaveCaptureFrames(
   input: readonly Float32Array[],
   pcm: Float32Array,
@@ -152,12 +180,19 @@ function interleaveCaptureFrames(
   frameCount: number,
   channels: number,
 ): void {
-  const inputChannels = input.length
-  for (let frame = 0; frame < frameCount; frame++) {
-    const base = ((writeFrame + frame) & mask) * channels
-    for (let ch = 0; ch < channels; ch++) {
-      const source = ch < inputChannels ? input[ch] : undefined
-      pcm[base + ch] = source ? source[frame]! : 0
+  if (channels === MONO_CHANNELS && input.length === STEREO_CHANNELS) {
+    const left = input[0]!
+    const right = input[1]!
+    for (let frame = 0; frame < frameCount; frame++) {
+      pcm[(writeFrame + frame) & mask] = (left[frame]! + right[frame]!) * 0.5
+    }
+    return
+  }
+  const spreadsMono = channels === STEREO_CHANNELS && input.length === MONO_CHANNELS
+  for (let ch = 0; ch < channels; ch++) {
+    const source = spreadsMono ? input[0] : input[ch]
+    for (let frame = 0; frame < frameCount; frame++) {
+      pcm[((writeFrame + frame) & mask) * channels + ch] = source ? source[frame]! : 0
     }
   }
 }
@@ -270,6 +305,9 @@ function processCaptureSlot(
   quantum: number,
 ): void {
   const header = slot.header
+  // A recording that has ended stays attached until its detach, and the input can already be another
+  // microphone by then. The page records the end before it connects one.
+  if (Atomics.load(header, AudioHeaderWord.TERMINAL_ERRNO) !== AudioAtomicValue.ZERO) return
   const capacity = Atomics.load(header, AudioHeaderWord.CAPACITY_FRAMES) >>> 0
   const channels = Atomics.load(header, AudioHeaderWord.CHANNELS) >>> 0
   if (capacity === 0 || channels === 0) return

@@ -1,6 +1,6 @@
 /** TypeScript checks O_NONBLOCK again after every wake. */
-import { Clock, FdFlag, TIMER_ABSTIME } from "../../../kernel/abi/wire.ts"
-import { MaskChange, Disposition } from "../../../kernel/tables/process.ts"
+import { Clock, FdFlag, TIMER_ABSTIME, SignalMode } from "../../../kernel/abi/wire.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
 import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Errno, P, Signal } from "../../../kernel/tables/layout.ts"
 import { WORKER } from "../world.ts"
@@ -32,15 +32,16 @@ function whileReading(f: Findings, open: (p: WatchProgram) => number): void {
   const reader = new WatchProgram(h)
   const fd = open(reader)
   const other = childOf(h, h.task, WORKER)
-  kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
-  reader.place.seat.dispatch = () => (kernel.claimSignal(h.task.slot) === Signal.INT ? HANDLED : 0)
+  h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+  reader.place.seat.dispatch = () =>
+    h.world.signals.claimSignal(h.task.slot) === Signal.INT ? HANDLED : 0
   const waits = onWaits(
     reader,
     () => {
       f.equal("set the flag", by.setFlags(other, fd, FdFlag.NONBLOCK), 0)
       kernel.starve(false)
     },
-    () => kernel.kill(h.task.pid, Signal.INT),
+    () => h.world.signals.kill(h.task.pid, Signal.INT),
   )
   reader.list([BUFFER, 256])
   f.equal("only the signal ends the read", reader.read(fd), Errno.INTR)
@@ -108,20 +109,20 @@ export const waitCases: Cases = {
     eventsOf(h.world)
     const reader = new WatchProgram(h)
     const other = new WatchProgram(h)
-    const { kernel, by } = h.world
+    const { by } = h.world
     const fd = reader.signalfd(-1, setOf(Signal.HUP))!
-    kernel.changeMask(h.task.slot, MaskChange.Block, (1 << Signal.INT) | (1 << Signal.HUP))
+    h.world.signals.changeMask(h.task.slot, MaskChange.Block, (1 << Signal.INT) | (1 << Signal.HUP))
     other.by = secondThread(h)
     const waits = onWaits(
       reader,
       () => {
         f.equal("set the flag", by.setFlags(other.by!, fd, FdFlag.NONBLOCK), 0)
-        kernel.kill(h.task.pid, Signal.INT)
+        h.world.signals.kill(h.task.pid, Signal.INT)
         // Updating the mask wakes the file's list as well as the process.
         f.equal("change mask", other.signalfd(fd, setOf(Signal.INT)), fd)
         f.equal("first signal", other.takeSignals(fd), "2 0 0 0")
       },
-      () => kernel.kill(h.task.pid, Signal.INT),
+      () => h.world.signals.kill(h.task.pid, Signal.INT),
     )
     f.equal("second signal", reader.takeSignals(fd), "2 0 0 0")
     f.equal("waits", waits(), 2)
@@ -198,9 +199,9 @@ export const waitCases: Cases = {
     const waits = parks(reader, () => {
       f.isTrue("the call notes its list", list() !== 0)
       f.equal("set the flag", by.setFlags(other.program.by!, one, FdFlag.NONBLOCK), 0)
-      kernel.kill(h.task.pid, Signal.STOP)
+      h.world.signals.kill(h.task.pid, Signal.STOP)
       f.equal("the list after the stop", list(), 0)
-      kernel.kill(h.task.pid, Signal.CONT)
+      h.world.signals.kill(h.task.pid, Signal.CONT)
     })
     f.equal("receive", reader.receive(one), Errno.AGAIN)
     f.equal("waits", waits(), 1)
@@ -220,7 +221,7 @@ export const waitCases: Cases = {
       // The test's own end of a wait that nobody ends.
     }
     f.isTrue("the call notes its list", list() !== 0)
-    h.world.kernel.end(child.slot, 0)
+    h.world.processes.end(child.slot, 0)
     f.equal("the list after the end", list(), 0)
   },
 }

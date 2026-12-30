@@ -92,6 +92,17 @@ or for one that was closed.
 | `control(id, op, 0)`                      | Request drain (1) or drop buffered frames (2).                                                                                                   |
 | `close(id)`                               | Release the stream.                                                                                                                              |
 
+Playback goes to two speakers. A stream with 1, 2, 4 or 6 channels is mixed as Web Audio does for
+[speakers](https://webaudio.github.io/web-audio-api/#ChannelLayouts): mono plays on both sides, and
+the center of a 5.1 stream (left, right, center, low frequencies, surround left, surround right) is
+in both. Any other stream plays its first two channels only. A mono microphone fills both channels of a stereo
+recording, and a stereo microphone is averaged into a mono one. Other recordings get silence in the
+channels that the microphone doesn't have.
+
+When the microphone is unplugged or its permission is withdrawn, `read` and `wait` on its streams return
+`-ENODEV`. Close such a stream and open another one to record from the microphone the browser offers
+then.
+
 ### Media connections
 
 `runtime_media.open(0, out)` writes the image's connection ID to `out`. Threads share

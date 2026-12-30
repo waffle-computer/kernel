@@ -1,6 +1,6 @@
 /** Whether the handlers of a call were for a signal that asks the program to end, when several come. Then a download ends. */
+import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { afterAll, describe, expect, test } from "bun:test"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { Signal } from "../../../kernel/tables/layout.ts"
 import { makeWorld, type World } from "../world.ts"
 import { chooseForFile } from "../scene.ts"
@@ -21,12 +21,12 @@ const ways: readonly Way[] = ["claim_signal", "signal(0, 0)"]
 
 function scene(way: Way) {
   const world = makeWorld()
-  const { calls, kernel, seat } = world
+  const { calls, seat } = world
   const task = seat.proc
-  for (const signal of [INT, ALRM]) kernel.dispose(task.slot, signal, Disposition.Handle, false)
+  for (const signal of [INT, ALRM]) world.by.setSignal(task, signal, SignalMode.HANDLE)
   /** A handler for `signal` begins. */
   const takes = (signal: Signal): void => {
-    expect(kernel.kill(task.pid, signal)).toBe(0)
+    expect(world.signals.kill(task.pid, signal)).toBe(0)
     expect(Math.abs(WAYS[way](world))).toBe(signal)
   }
   return { begins: () => calls.handling(task), takes }
