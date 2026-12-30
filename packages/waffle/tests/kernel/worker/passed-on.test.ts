@@ -212,10 +212,12 @@ async function full(): Promise<Host> {
 }
 function isRight({ kernel, slots, counters }: Host): void {
   expect(counters.starved).toBeGreaterThan(0)
-  // The other Workers hear of it.
-  expect(kernel.words[G.Starving]).toBeGreaterThan(0)
   expect(kernel.memoryHeld()).toBe(slots.held)
   expect(auditKernel(kernel)).toEqual([])
+}
+/** The other Workers are to give up what they only keep, because it was not enough that this one did. */
+function askedOthers({ kernel }: Host): void {
+  expect(kernel.words[G.Starving]).toBeGreaterThan(0)
 }
 testReleased("memories that wait for the next program go before a start fails", async () => {
   const host = await full()
@@ -226,6 +228,7 @@ testReleased("memories that wait for the next program go before a start fails", 
     err: "",
   })
   isRight(host)
+  askedOthers(host)
 })
 const EXIT = { module: "wasi_snapshot_preview1", name: "proc_exit", params: [I32], results: [] }
 testReleased("they go before the file of a program is too large to read", async () => {
@@ -302,6 +305,7 @@ testInRust("none are made while a program waits for room, or after it has found 
   expect(error).toBeInstanceOf(KernelError)
   expect(error).toMatchObject({ errno: Errno.NOMEM })
   expect(host.counters.starved).toBeGreaterThan(0)
+  askedOthers(host)
   expect(await afterwards(host)).toEqual({ ahead: 2, held: 0 })
   countPages(host.kernel, -others)
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
