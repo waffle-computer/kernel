@@ -14,7 +14,6 @@ import { formatFiles, Kernel, type PageLoader, PageInRust } from "../core.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { SOURCE_WORDS, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { check } from "../audit/store.ts"
-import { isInRust } from "../core/files.ts"
 import { treeOf, unlike } from "../core/whole-tree.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { LockKeeper } from "../lock-keeper.ts"
@@ -30,7 +29,6 @@ const KEEPER = PAGE_OWNER + 3
 /** So many that their names take several parts of the list. */
 const NAMES = 60
 const text = new TextEncoder()
-const testInRust = test.skipIf(!isInRust())
 
 /** A system with these programs, each at a path in `/usr/bin` and one in `/bin`. `version` says which bytes they have. */
 const imageOf = (names: readonly string[], version: number): SystemImage =>
@@ -266,7 +264,7 @@ test("a start makes the directory that a link names, and puts the programs there
   close()
 })
 
-testInRust("with the core in Rust nothing of it is made in TypeScript", async () => {
+test("with the core in Rust nothing of it is made in TypeScript", async () => {
   const { files } = pageOn(new MemoryFile())
   const used = new Set<string>()
   /** What the page has beside the core: when to do a step again, and whether files are saved. */
@@ -282,7 +280,7 @@ testInRust("with the core in Rust nothing of it is made in TypeScript", async ()
   expect(Array.from(used).toSorted()).toEqual(["inRust", "isDurable", "patient"])
 })
 
-testInRust("what somebody writes to a former program after the look at it stays", async () => {
+test("what somebody writes to a former program after the look at it stays", async () => {
   const { files, beside, close } = pageOn(new MemoryFile())
   await installImage(files, FIRST)
   const { system } = beside
@@ -307,7 +305,7 @@ testInRust("what somebody writes to a former program after the look at it stays"
   close()
 })
 
-testInRust.each([
+test.each([
   [new RangeError("no memory"), Errno.ENOMEM],
   [new Error("the kernel's module was built for other tables"), Errno.EIO],
 ])("a start without its core fails: %s", async (cause, errno) => {

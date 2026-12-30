@@ -33,7 +33,6 @@ import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { Command } from "../core/added.ts"
-import { isInRust } from "../core/files.ts"
 import { holdsTime } from "../core/findings.ts"
 import { putQuestions, toRead } from "../core/polling.ts"
 import { chooseForFile } from "../scene.ts"
@@ -72,8 +71,6 @@ import {
 } from "./guest-records.ts"
 
 await chooseForFile(afterAll)
-/** With the core in TypeScript nothing runs beside a program. */
-const inRust = test.skipIf(!isInRust())
 
 /** What a preparation, or a look at what has come of a call, needs beside the calls of the cases. */
 const HELPERS = [
@@ -100,7 +97,7 @@ const IMPORTS = Array.from(new Set(CASES.map(({ name }) => name).concat(HELPERS)
 const titleOf = ({ name, what }: Case): string => (what ? `${name} ${what}` : name)
 
 for (const one of CASES)
-  inRust(`${titleOf(one)}, while what it has read changes`, () =>
+  test(`${titleOf(one)}, while what it has read changes`, () =>
     holdsTime(() => {
       const { name, given } = one
       const s = new Records(IMPORTS)
@@ -114,8 +111,7 @@ for (const one of CASES)
         faults: [],
       })
       expect(tells()).toEqual(leaves)
-    }),
-  )
+    }))
 
 /** The first number may be in its place before the second one has none. */
 const TWO_ANSWERS: ReadonlySet<string> = new Set(
@@ -134,7 +130,7 @@ function refusedIn(s: Records, name: string, args: Args): ReturnType<Records["re
   }
 }
 for (const one of CASES)
-  inRust(`${titleOf(one)}, with an address outside the memory`, () => {
+  test(`${titleOf(one)}, with an address outside the memory`, () => {
     const { name, given, errno = FAULT } = one
     const s = new Records(IMPORTS, false)
     const { args } = given(s)
@@ -155,7 +151,7 @@ for (const one of CASES)
 /** It changes nothing, so it isn't among the cases, which look at what a call leaves. */
 const ACCESS = `${FS}.path_access`
 const asksForPasswd = (s: Records): Args => [AT_CWD, ...s.path(PASSWD), 4, FOLLOW]
-inRust("access says what the mode of the named file allows", () => {
+test("access says what the mode of the named file allows", () => {
   const [, owner] = USERS
   const [READS, RUNS] = [4, 1]
   for (const [path, how, answer] of [
@@ -173,7 +169,7 @@ inRust("access says what the mode of the named file allows", () => {
     expect([path, how, outcome.answer]).toEqual([path, how, answer])
   }
 })
-inRust("access with a path outside the memory is refused", () => {
+test("access with a path outside the memory is refused", () => {
   const s = new Records(IMPORTS, false)
   const args = asksForPasswd(s)
   for (const address of OUTSIDE)
@@ -182,7 +178,7 @@ inRust("access with a path outside the memory is refused", () => {
       { answer: failureOf(ACCESS, FAULT), changes: [] },
     ])
 })
-inRust("a directory with something in it stays", () => {
+test("a directory with something in it stays", () => {
   const s = new Records(IMPORTS)
   const args = [AT_CWD, ...s.path("/list")]
   expect(s.reads.call(`${WASI}.path_remove_directory`, args).answer).toBe(NOTEMPTY)
@@ -190,36 +186,33 @@ inRust("a directory with something in it stays", () => {
 })
 /** The bytes that are there when a second thread has changed all of these. None of them is a slash or a zero. */
 const flipped = (bytes: Uint8Array): Uint8Array => bytes.map((byte) => byte ^ 0xff)
-inRust(
-  "a program that changes a path finds each time the file that the path named, and so do others",
-  () => {
-    const s = new Records(IMPORTS)
-    const { by } = s.world
-    const make = (path: Uint8Array, size: number): void => {
-      const rights = RIGHT_READ | RIGHT_WRITE
-      const given = [AT_CWD, 0, path, Open.CREAT, rights, 0, 0, 0o644, undefined] as const
-      expect(by.call(s.task, "path_open_mode", ...given)).toBe(0)
-      expect(by.call(s.task, "path_truncate", AT_CWD, path, size)).toBe(0)
+test("a program that changes a path finds each time the file that the path named, and so do others", () => {
+  const s = new Records(IMPORTS)
+  const { by } = s.world
+  const make = (path: Uint8Array, size: number): void => {
+    const rights = RIGHT_READ | RIGHT_WRITE
+    const given = [AT_CWD, 0, path, Open.CREAT, rights, 0, 0, 0o644, undefined] as const
+    expect(by.call(s.task, "path_open_mode", ...given)).toBe(0)
+    expect(by.call(s.task, "path_truncate", AT_CWD, path, size)).toBe(0)
+  }
+  for (let i = 0; i < 20; i++) {
+    const text = `/open/a${String(i).padStart(2, "0")}`
+    const bytes = new TextEncoder().encode(text)
+    make(bytes, 1)
+    make(flipped(bytes), 2)
+    const path = s.args.text("path", text)
+    const out = s.room("facts", STAT_BYTES)
+    // Each look changes all of the path, so the next one is for the other file.
+    for (const [round, size] of [1n, 2n, 1n, 2n, 1n].entries()) {
+      const args = [AT_CWD, FOLLOW, ...path, out, STAT_BYTES]
+      expect(s.reads.call(`${FS}.path_filestat_ext`, args).answer).toBe(0)
+      expect([text, round, s.long(out + 32)]).toEqual([text, round, size])
+      expect(s.facts(text)).toMatchObject({ size: 1 })
     }
-    for (let i = 0; i < 20; i++) {
-      const text = `/open/a${String(i).padStart(2, "0")}`
-      const bytes = new TextEncoder().encode(text)
-      make(bytes, 1)
-      make(flipped(bytes), 2)
-      const path = s.args.text("path", text)
-      const out = s.room("facts", STAT_BYTES)
-      // Each look changes all of the path, so the next one is for the other file.
-      for (const [round, size] of [1n, 2n, 1n, 2n, 1n].entries()) {
-        const args = [AT_CWD, FOLLOW, ...path, out, STAT_BYTES]
-        expect(s.reads.call(`${FS}.path_filestat_ext`, args).answer).toBe(0)
-        expect([text, round, s.long(out + 32)]).toEqual([text, round, size])
-        expect(s.facts(text)).toMatchObject({ size: 1 })
-      }
-    }
-    expect(s.faults()).toEqual([])
-  },
-)
-inRust("a path that is too long is refused, and no more of it is read than of the longest", () => {
+  }
+  expect(s.faults()).toEqual([])
+})
+test("a path that is too long is refused, and no more of it is read than of the longest", () => {
   const LONG = 0x10000
   const calls = NAMES.map(({ name, given }) => ({ name, given: (s: Records) => given(s).args }))
   for (const { name, given } of calls.concat({ name: ACCESS, given: asksForPasswd })) {
@@ -298,32 +291,29 @@ const madeAs = (here: readonly string[], inRoot: readonly string[] = []): unknow
   isSame: true,
   faults: [],
 })
-inRust(
-  "an open makes the file that a path names, and a stat and another open find that one",
-  () => {
-    for (const changes of [false, true])
-      for (const name of ["new-file", LONG_NAME])
-        for (const path of [`/open/${name}`, name])
-          expect([changes, path, opensNew(changes, path)]).toEqual([changes, path, madeAs([name])])
-  },
-)
+test("an open makes the file that a path names, and a stat and another open find that one", () => {
+  for (const changes of [false, true])
+    for (const name of ["new-file", LONG_NAME])
+      for (const path of [`/open/${name}`, name])
+        expect([changes, path, opensNew(changes, path)]).toEqual([changes, path, madeAs([name])])
+})
 /** What a second thread makes a slash of. */
 const NO_SLASH = String.fromCharCode(0xd0)
 const RELATIVE = NO_SLASH + LONG_NAME.slice(1)
-inRust("the same for one that begins with a byte of which a slash can become", () => {
+test("the same for one that begins with a byte of which a slash can become", () => {
   expect(opensNew(false, RELATIVE)).toEqual(madeAs([RELATIVE]))
 })
 /**
  * The kernel takes the text of such a path from the first read, and whether it begins at the root from a second one. So the file is in
  * the root now. Once the path is read once, this is a case like the others.
  */
-inRust("while such a path changes, the file is made in the root", () => {
+test("while such a path changes, the file is made in the root", () => {
   expect(opensNew(true, RELATIVE)).toEqual(madeAs([], [RELATIVE]))
 })
 
 // Records
 
-inRust("times that are none change nothing", () => {
+test("times that are none change nothing", () => {
   const s = new Records(IMPORTS, false)
   const fd = s.made(`${PROC}.timerfd_create`, Clock.MONOTONIC, 0)
   const wrong = [
@@ -359,19 +349,16 @@ inRust("times that are none change nothing", () => {
       ])
   }
 })
-inRust(
-  "a sleep whose time is outside the memory is refused, also without a place for the rest",
-  () => {
-    const s = new Records(IMPORTS, false)
-    const [name, NO_REST] = [`${PROC}.clock_nanosleep`, 0]
-    for (const address of OUTSIDE)
-      expect([address, s.refused(name, [Clock.MONOTONIC, 0, address, NO_REST])]).toEqual([
-        address,
-        { answer: -FAULT, changes: [] },
-      ])
-  },
-)
-inRust("a length that is none, or too long for an address, is refused", () => {
+test("a sleep whose time is outside the memory is refused, also without a place for the rest", () => {
+  const s = new Records(IMPORTS, false)
+  const [name, NO_REST] = [`${PROC}.clock_nanosleep`, 0]
+  for (const address of OUTSIDE)
+    expect([address, s.refused(name, [Clock.MONOTONIC, 0, address, NO_REST])]).toEqual([
+      address,
+      { answer: -FAULT, changes: [] },
+    ])
+})
+test("a length that is none, or too long for an address, is refused", () => {
   const s = new Records(IMPORTS, false)
   const fd = s.socket(Domain.INET4, SocketType.STREAM)
   const address = s.args.input("address", HERE)
@@ -499,14 +486,14 @@ function sleeps(
   expect(s.faults()).toEqual([])
 }
 for (const [what, given] of Object.entries(SLEEPS))
-  inRust(`${what}, while what it has read changes`, () => {
+  test(`${what}, while what it has read changes`, () => {
     holdsTime(() => {
       const s = new Records(IMPORTS)
       sleeps(s, given(s))
     })
   })
 /** Before it sleeps, and after that, a poll asks the program for its questions again, so a program that changes them asks for something else. */
-inRust("ppoll has its mask while it sleeps, and tells what has an answer", () => {
+test("ppoll has its mask while it sleeps, and tells what has an answer", () => {
   const s = new Records(IMPORTS, false)
   holdsBack(s)
   const { reads, write } = watchedPipe(s)
@@ -598,7 +585,7 @@ const STARTED = {
   ],
 }
 const EXEC_FIELDS = 3
-inRust("a program is started as the request said when it was read", () => {
+test("a program is started as the request said when it was read", () => {
   const { s, asked } = starting(true)
   const { fields, through } = requestIn(s)
   const record = s.args.words("record", ...fields)
@@ -612,7 +599,7 @@ inRust("a program is started as the request said when it was read", () => {
   expect(next.s.reads.call(`${PROC}.exec`, [short, 12], { through: led }).answer).toBe(0)
   expect(next.asked).toEqual([WORDS])
 })
-inRust("the same for the text that released programs hand over", () => {
+test("the same for the text that released programs hand over", () => {
   const text = JSON.stringify({
     executable: "tool",
     argv: ["tool", "", "x"],
@@ -643,7 +630,7 @@ inRust("the same for the text that released programs hand over", () => {
     expect(asked).toEqual([request])
   }
 })
-inRust("a request that leads outside the memory starts nothing", () => {
+test("a request that leads outside the memory starts nothing", () => {
   const { s, asked } = starting(false)
   const { bytes } = s.args
   // A zero there would end a text.
@@ -671,7 +658,7 @@ inRust("a request that leads outside the memory starts nothing", () => {
 
 // The rest
 
-inRust("a lock keeps others out, and an event has the number that it began with", () => {
+test("a lock keeps others out, and an event has the number that it began with", () => {
   const [EXCLUSIVE, NO_WAIT] = [2, 4]
   const s = new Records(IMPORTS)
   const [, other] = s.world.tasks
@@ -709,7 +696,7 @@ function writes(s: Records, fd: number, text: string): void {
   const outcome = s.reads.call(`${WASI}.fd_write`, [fd, list, 1, count], { through: [bytes] })
   expect([outcome.answer, s.word(count)]).toEqual([0, text.length])
 }
-inRust("a terminal gets the lines that were typed", () => {
+test("a terminal gets the lines that were typed", () => {
   const s = new Records(IMPORTS, false)
   const master = terminal(s)
   s.well(`${PROC}.tty_ioctl`, master, Ioctl.TIOCSPTLCK, ...s.given(new Uint8Array(4)).slice(0, 1))
@@ -725,7 +712,7 @@ inRust("a terminal gets the lines that were typed", () => {
   expect(lines).toEqual(["some\ttext\n", "and \x1b[1m more\n", "\n"])
   expect(s.faults()).toEqual([])
 })
-inRust("a process gets the name that it writes", () => {
+test("a process gets the name that it writes", () => {
   const s = new Records(IMPORTS, false)
   const { root, by } = s.world
   root.mkdir("/proc")
@@ -752,27 +739,24 @@ const RETIRED = ["exec_access", "inherited_fd", "interrupted", "job_of", "kill_j
   .concat("pipe", "poll")
   .map((name) => `${PROC}.${name}`)
 const isPointer = ({ kind }: Part): boolean => kind !== Kind.I32 && kind !== Kind.I64
-inRust(
-  "no call throws because all of its addresses are outside the memory, and each says that it fails",
-  () => {
-    const names = Array.from(SHAPES)
-      .filter(([name, { parts }]) => parts.some(isPointer) && !RETIRED.includes(name))
-      .map(([name]) => name)
-      .filter((name) => !NOT_HERE.has(name))
-    expect(names.length).toBeGreaterThan(70)
-    const s = new Records(Array.from(new Set(names.concat(IMPORTS))), false)
-    const file = s.open("/open/a")
-    const wrong: string[] = []
-    for (const name of names)
-      for (const address of OUTSIDE) {
-        const answer = s.answerOf(name, outsideOf(name, file, address))
-        const isRefusal = typeof answer === "number" && failureOf(name, Math.abs(answer)) === answer
-        if (!isRefusal || answer === 0) wrong.push(`${name} at ${address}: ${answer}`)
-      }
-    expect(wrong).toEqual([])
-    expect(s.faults()).toEqual([])
-  },
-)
+test("no call throws because all of its addresses are outside the memory, and each says that it fails", () => {
+  const names = Array.from(SHAPES)
+    .filter(([name, { parts }]) => parts.some(isPointer) && !RETIRED.includes(name))
+    .map(([name]) => name)
+    .filter((name) => !NOT_HERE.has(name))
+  expect(names.length).toBeGreaterThan(70)
+  const s = new Records(Array.from(new Set(names.concat(IMPORTS))), false)
+  const file = s.open("/open/a")
+  const wrong: string[] = []
+  for (const name of names)
+    for (const address of OUTSIDE) {
+      const answer = s.answerOf(name, outsideOf(name, file, address))
+      const isRefusal = typeof answer === "number" && failureOf(name, Math.abs(answer)) === answer
+      if (!isRefusal || answer === 0) wrong.push(`${name} at ${address}: ${answer}`)
+    }
+  expect(wrong).toEqual([])
+  expect(s.faults()).toEqual([])
+})
 /** The file for its first argument, and the address for all that lead to memory. */
 function outsideOf(name: string, file: number, address: number): Args {
   const { parts, wide } = SHAPES.get(name)!

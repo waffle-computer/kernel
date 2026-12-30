@@ -26,7 +26,6 @@ import { CoreInRust, SECOND } from "../../../../../../kernel/node/folder/in-rust
 import { Left } from "../../../../../../kernel/node/folder/paths.ts"
 import { thread } from "../../../../compare/case.ts"
 import { type Given, Program } from "../../../../compare/program.ts"
-import { Core } from "../../../../core/builds.ts"
 import { FOLDER, mountProc } from "../../../../core/outside.ts"
 import { Access } from "../../../../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../../../../lock-keeper.ts"
@@ -173,25 +172,22 @@ test.each([
     expect(read).toEqual([EISDIR, EISDIR, 0])
     const readAt = [program.readAt(fd, 0, 4), program.readAt(fd, 0, 0), program.readAt(fd, 0, 0, 0)]
     // The core in TypeScript asks the directory all the same.
-    expect(readAt).toEqual([EISDIR, EISDIR, core === Core.TYPESCRIPT ? EISDIR : 0])
+    expect(readAt).toEqual([EISDIR, EISDIR, 0])
     const file = openFile("file")
     expect([program.read(file, 0), program.readAt(file, 0, 0)]).toEqual([0, 0])
     expect([program.readAt(file, 1, 2), moved()]).toEqual([0, TEXT.slice(1, 3)])
   },
 )
-test.if(core !== Core.TYPESCRIPT)(
-  "a file says how much of it is left to read, and is no terminal",
-  () => {
-    const fd = openFile("file")
-    const ask = (asked: number): unknown => program.call("tty_ioctl", fd, asked)
-    expect([ask(FIONREAD), program.word()]).toEqual([0, TEXT.length])
-    expect(program.read(fd, 4)).toBe(0)
-    expect([ask(FIONREAD), program.word()]).toEqual([0, TEXT.length - 4])
-    expect(ask(TCGETS)).toBe(-ENOTTY)
-    const onlyName = openFile("file", Access.Read, Open.PATH)
-    expect(program.call("tty_ioctl", onlyName, FIONREAD)).toBe(-EBADF)
-  },
-)
+test("a file says how much of it is left to read, and is no terminal", () => {
+  const fd = openFile("file")
+  const ask = (asked: number): unknown => program.call("tty_ioctl", fd, asked)
+  expect([ask(FIONREAD), program.word()]).toEqual([0, TEXT.length])
+  expect(program.read(fd, 4)).toBe(0)
+  expect([ask(FIONREAD), program.word()]).toEqual([0, TEXT.length - 4])
+  expect(ask(TCGETS)).toBe(-ENOTTY)
+  const onlyName = openFile("file", Access.Read, Open.PATH)
+  expect(program.call("tty_ioctl", onlyName, FIONREAD)).toBe(-EBADF)
+})
 test("times that make no sense and sizes below 0 change nothing", () => {
   const fd = openFile("file")
   const path = `${FOLDER}/file`
@@ -227,21 +223,18 @@ test("a path is as long as all that is left of it, with what its links say", () 
   expect([enter("/open/in/a"), enter(`${FOLDER}/out/d`)]).toEqual([0, 0])
   const long = [enter(`/open/in/${half}a`), enter(`${FOLDER}/out/${half}d`)]
   // In TypeScript only a path that leaves the folder is measured again.
-  expect(long).toEqual([core === Core.TYPESCRIPT ? 0 : -ENAMETOOLONG, -ENAMETOOLONG])
+  expect(long).toEqual([-ENAMETOOLONG, -ENAMETOOLONG])
 })
-test.if(core !== Core.TYPESCRIPT)(
-  "a path that is longer than its place in the core's memory is not written there",
-  () => {
-    const rust = world.kernel.core as RustCore
-    const area = areaOf(rust.modules, rust.around.at, rust.worker)
-    const before = area.slice()
-    const inFolder = new CoreInRust(rust)
-    const leave = (bytes: number): number => inFolder.leave(SECOND, new Left("x".repeat(bytes), 0))
-    expect(leave(AREA.LONGEST_PATH + 1)).toBe(-ENAMETOOLONG)
-    expect(Buffer.compare(area, before)).toBe(0)
-    expect(leave(AREA.LONGEST_PATH)).toBe(SECOND.goesOn)
-  },
-)
+test("a path that is longer than its place in the core's memory is not written there", () => {
+  const rust = world.kernel.core as RustCore
+  const area = areaOf(rust.modules, rust.around.at, rust.worker)
+  const before = area.slice()
+  const inFolder = new CoreInRust(rust)
+  const leave = (bytes: number): number => inFolder.leave(SECOND, new Left("x".repeat(bytes), 0))
+  expect(leave(AREA.LONGEST_PATH + 1)).toBe(-ENAMETOOLONG)
+  expect(Buffer.compare(area, before)).toBe(0)
+  expect(leave(AREA.LONGEST_PATH)).toBe(SECOND.goesOn)
+})
 test("what one call has found out counts for no other one", () => {
   const { by, root, seat } = world
   const { proc } = seat
@@ -259,27 +252,24 @@ test("what one call has found out counts for no other one", () => {
   expect(enter(AT_CWD, `/open/link${MANY_LINKS - 1}/d`)).toBeGreaterThan(directory)
   expect(enter(directory, "out/d")).toBeGreaterThan(directory)
 })
-test.if(core !== Core.TYPESCRIPT)(
-  "a call in the folder counts like any other one of its program, and many bytes as more of them",
-  () => {
-    const fd = openFile("file")
-    const rust = world.kernel.core as RustCore
-    const spend = rust.spend.bind(rust)
-    let spent = 0
-    rust.spend = (calls) => {
-      spent += calls
-      spend(calls)
-    }
-    const spentBy = (call: () => unknown): number => {
-      spent = 0
-      expect(call()).toBe(0)
-      return spent
-    }
-    expect(spentBy(() => program.call("path_access", AT_CWD, `${FOLDER}/file`, 0, FOLLOW))).toBe(1)
-    expect(spentBy(() => program.call("fd_tell", fd))).toBe(1)
-    expect(spentBy(() => program.writeAt(fd, 0, VERY_LONG))).toBe(1 + VERY_LONG / BYTES_PER_CALL)
-  },
-)
+test("a call in the folder counts like any other one of its program, and many bytes as more of them", () => {
+  const fd = openFile("file")
+  const rust = world.kernel.core as RustCore
+  const spend = rust.spend.bind(rust)
+  let spent = 0
+  rust.spend = (calls) => {
+    spent += calls
+    spend(calls)
+  }
+  const spentBy = (call: () => unknown): number => {
+    spent = 0
+    expect(call()).toBe(0)
+    return spent
+  }
+  expect(spentBy(() => program.call("path_access", AT_CWD, `${FOLDER}/file`, 0, FOLLOW))).toBe(1)
+  expect(spentBy(() => program.call("fd_tell", fd))).toBe(1)
+  expect(spentBy(() => program.writeAt(fd, 0, VERY_LONG))).toBe(1 + VERY_LONG / BYTES_PER_CALL)
+})
 test("a directory that has no name any more is gone once its process works in the folder", () => {
   const { by, root, seat } = world
   const { proc } = seat
@@ -290,30 +280,27 @@ test("a directory that has no name any more is gone once its process works in th
   expect(by.chdir(proc, FOLDER)).toBe(0)
   expect(() => world.rowOf(gone)).toThrow("has no row")
 })
-test.if(core !== Core.TYPESCRIPT)(
-  "a path that has left the folder arrives also when its call has to wait for the lock and begins anew",
-  () => {
-    const { by, kernel, seat } = world
-    const { proc } = seat
-    // The link of the tables is written over what was left of the path.
-    expect(by.symlink(proc, "/home/u", AT_CWD, "/open/link")).toBe(0)
-    tree.link("/open/link/file", "out")
-    const lock = new LockKeeper(kernel, OTHER)
-    let [reads, waits] = [0, 0]
-    own.textOf = (...given) => {
-      if (reads++ === 0) lock.take()
-      return computer.textOf(...given)
-    }
-    kernel.awaitLock = () => {
-      lock.drop()
-      waits++
-    }
-    const fd = openFile("out", Access.Read)
-    expect(fd).toBeGreaterThanOrEqual(0)
-    expect([waits, reads]).toEqual([1, 2])
-    expect(by.fstat(proc, fd)).toEqual(by.stat(proc, AT_CWD, "/home/u/file", true))
-  },
-)
+test("a path that has left the folder arrives also when its call has to wait for the lock and begins anew", () => {
+  const { by, kernel, seat } = world
+  const { proc } = seat
+  // The link of the tables is written over what was left of the path.
+  expect(by.symlink(proc, "/home/u", AT_CWD, "/open/link")).toBe(0)
+  tree.link("/open/link/file", "out")
+  const lock = new LockKeeper(kernel, OTHER)
+  let [reads, waits] = [0, 0]
+  own.textOf = (...given) => {
+    if (reads++ === 0) lock.take()
+    return computer.textOf(...given)
+  }
+  kernel.awaitLock = () => {
+    lock.drop()
+    waits++
+  }
+  const fd = openFile("out", Access.Read)
+  expect(fd).toBeGreaterThanOrEqual(0)
+  expect([waits, reads]).toEqual([1, 2])
+  expect(by.fstat(proc, fd)).toEqual(by.stat(proc, AT_CWD, "/home/u/file", true))
+})
 test("a program that says it will write needs no right for that", () => {
   const how = [FOLLOW, `${FOLDER}/file`, Open.WRITE_INTENT, BigInt(RIGHT_READ), 0n, 0] as const
   expect(program.call("path_open", AT_CWD, ...how)).toBe(0)

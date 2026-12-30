@@ -21,7 +21,7 @@ import { Errno, exited, NONE, P, signaled } from "../../../../kernel/tables/layo
 import { expectProgramClosed } from "../../program-files.ts"
 import { programsFor } from "../../../../kernel/worker/starting.ts"
 import { formatFiles, hasBegun, type Kernel } from "../../core.ts"
-import { comparisonKernel, completed } from "../../host-reply.ts"
+import { completed, selectedCore } from "../../host-reply.ts"
 import { isBeginning } from "../../../../kernel/tables/apps.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { notStarted } from "../../../../kernel/abi/child-status.ts"
@@ -123,8 +123,7 @@ class FakeWorker {
   /** As a real Worker says it: only the first program of an app has something to tell. */
   private begins(slot: number): void {
     const { kernel } = this
-    const { core } = kernel
-    if (!core) return hasBegun(comparisonKernel(kernel), slot)
+    const core = selectedCore(kernel)
     if (!isBeginning(kernel, slot)) return
     completed(core.hasBegun(slot), "say that the app has begun")
     if (isBeginning(kernel, slot)) throw new Error(`the app in slot ${slot} has not begun`)

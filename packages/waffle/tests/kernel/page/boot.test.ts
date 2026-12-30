@@ -7,7 +7,6 @@ import { Durable, Head, PAGE } from "../../../kernel/tables/store.ts"
 import { formatFiles, loseDisk } from "../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
-import { isInRust } from "../core/files.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
@@ -112,7 +111,7 @@ test(
 
 /** Who waits for the disk Worker tells of its loss, and so does the start that fails. */
 const TELLERS = 2
-test.skipIf(!isInRust()).each([
+test.each([
   { when: "right after that was told", isAtOnce: true, reason: BROKEN },
   { when: "while its end waits for the lock", isAtOnce: false, reason: ENDED },
 ])(

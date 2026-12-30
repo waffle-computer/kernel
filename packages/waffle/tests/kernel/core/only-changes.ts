@@ -1,6 +1,6 @@
 /**
  * What a timer, a `signalfd`, an `eventfd` and a pipe tell an `epoll` that wants to hear only of changes, and how far a timer counts.
- * The order is that of Linux. The core in TypeScript stays as it is, so most of this is only in Rust.
+ * The order is that of Linux.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/only-changes.ts [CASE...]`.
  */
 // First, before anybody keeps the clock.
@@ -13,7 +13,7 @@ import { Ctl, Flag, TimerFlag } from "../../../kernel/tables/events.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { comesDue, EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
@@ -119,7 +119,6 @@ const sleepsOn =
     isGood(f, h)
   }
 
-const TOLD = "a timer that has been told is due until somebody reads it"
 const REFUSALS = "a timer that is set wrongly is refused before anybody looks for it"
 const cases: Readonly<Record<string, Case>> = {
   "a timer that nobody reads"(f) {
@@ -175,7 +174,7 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, epoll, "nothing new", "")
     isGood(f, h)
   },
-  [TOLD](f) {
+  "a timer that has been told is due until somebody reads it"(f) {
     const [h, program] = programOf()
     const timer = program.timerfd(Clock.MONOTONIC)!
     try {
@@ -394,4 +393,4 @@ const cases: Readonly<Record<string, Case>> = {
 stopClock()
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
-await runCases(cases, (name) => core === Core.TYPESCRIPT && name !== TOLD)
+await runCases(cases, () => false)

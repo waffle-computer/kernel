@@ -16,15 +16,12 @@ import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { Access, USER } from "../../../kernel/tables/layout.ts"
 import { FileType } from "../../../kernel/tables/files.ts"
-import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { afterLook } from "./after-look.ts"
 import { machineOf } from "./api/life/machine.ts"
 import type { Beside, Someone } from "./beside.ts"
 
 await chooseForFile(afterAll)
-
-const testInRust = test.skipIf(!isInRust())
 const ID = "0123456789abcdef0123456789abcdef"
 const TOKYO = "Asia/Tokyo"
 const PATH = "/bin/tool"
@@ -76,7 +73,7 @@ function replace(program: Someone, path: string, bytes: Uint8Array): void {
   expect(program.close(fd)).toBe(0)
 }
 
-testInRust("nothing of the page's own files is made in TypeScript", async () => {
+test("nothing of the page's own files is made in TypeScript", async () => {
   const { files: real, beside } = machineOf()
   const { files, used } = watched(real)
   const root = new AsRoot(files)
@@ -101,7 +98,7 @@ testInRust("nothing of the page's own files is made in TypeScript", async () => 
   expect(Array.from(used).filter((name) => !ALLOWED.has(name))).toEqual([])
 })
 
-testInRust("a mount covers no other directory than the one that was seen", async () => {
+test("a mount covers no other directory than the one that was seen", async () => {
   const { files, beside } = machineOf()
   const mounts = mountsOf(files)
   expect(await files.inRust!.system.openDirectory(files, "/home")).toBeUndefined()
@@ -117,7 +114,7 @@ testInRust("a mount covers no other directory than the one that was seen", async
   expect(mounts.list()).toHaveLength(1)
 })
 
-testInRust("a mount says where a link has led", async () => {
+test("a mount says where a link has led", async () => {
   const { files, beside } = machineOf()
   const { system } = beside
   expect(system.mkdir("/real")).toBe(0)
@@ -126,7 +123,7 @@ testInRust("a mount says where a link has led", async () => {
   expect(mounted).toMatchObject({ place: "/real" })
 })
 
-testInRust("a folder for programs is made where a link leads", async () => {
+test("a folder for programs is made where a link leads", async () => {
   const { files, beside } = machineOf()
   const { system } = beside
   expect(system.symlink("/gone/shared", "/shared")).toBe(0)
@@ -134,7 +131,7 @@ testInRust("a folder for programs is made where a link leads", async () => {
   expect(system.stat("/gone/shared")).toMatchObject({ type: FileType.DIR, uid: USER })
 })
 
-testInRust("a mount goes also when a directory above it gets another name meanwhile", async () => {
+test("a mount goes also when a directory above it gets another name meanwhile", async () => {
   const { files, beside } = machineOf()
   const mounts = mountsOf(files)
   const { system } = beside
@@ -149,7 +146,7 @@ testInRust("a mount goes also when a directory above it gets another name meanwh
   expect(mounts.list()).toHaveLength(1)
 })
 
-testInRust("a program that somebody writes to right after the look at it stays", async () => {
+test("a program that somebody writes to right after the look at it stays", async () => {
   const { files, beside } = machineOf()
   const places = new Places(files.inRust!.placesOf(files), NO_PROGRAMS)
   expect(await places.take(PATH, FIRST)).toBe(true)

@@ -3,7 +3,6 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { Open } from "../../../../../kernel/abi/wire.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
-import { isInRust } from "../../../core/files.ts"
 import { Disk, errnoOf, fileRuntime } from "../files/file-runtime.ts"
 import {
   bytesOf,
@@ -60,30 +59,6 @@ test("a closed folder takes no calls, and its pages end", async () => {
   expect(await Promise.all(calls.map(errnoOf))).toEqual(calls.map(() => Errno.EBADF))
   expect(open()).toBe(before)
 })
-// Rust makes a file with all of its mode, in the same change.
-const testInSteps = test.skipIf(isInRust())
-testInSteps(
-  "a new file that cannot get its mode leaves nothing open, and nothing waits",
-  async () => {
-    const all = await start()
-    const { filesystem, files, open } = all
-    const root = await filesystem.root("/")
-    await root.replaceFile("a", bytesOf("x"), visible("1"))
-    const before = open()
-    if (files.inRust) throw new Error("Expected a two-step mode change")
-    const chmodOpen = files.chmodOpen.bind(files)
-    files.chmodOpen = () => -StoreErrno.IO
-    const mode = 0o4755
-    expect(await errnoOf(root.stageFile({ mode }))).toBe(Errno.EIO)
-    const request = { ...visible("2"), mode }
-    expect(await errnoOf(root.replaceFile("a", bytesOf("y"), request))).toBe(Errno.EIO)
-    expect(open()).toBe(before)
-    expect(waiting(all)).toEqual([])
-    files.chmodOpen = chmodOpen
-    await root.replaceFile("a", bytesOf("y"), request)
-    expect((await root.stat("a")).mode).toBe(mode)
-  },
-)
 test("whoever stops listing in the middle leaves nothing open", async () => {
   const { filesystem, open } = await start()
   await filesystem.mkdirp("/own")

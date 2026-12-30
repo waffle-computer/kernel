@@ -93,7 +93,7 @@ export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CA
   const rowOf = (pid: number): number => {
     const known = rows.get(pid)
     if (known !== undefined) return known
-    const row = createHost(kernel, WORKER)
+    const row = createHost(kernel)
     setProcessWord(kernel, row, P.Pid, pid)
     rows.set(pid, row)
     return row

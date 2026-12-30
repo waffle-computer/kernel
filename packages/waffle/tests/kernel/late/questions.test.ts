@@ -8,7 +8,6 @@ import { Errno, P, Signal } from "../../../kernel/tables/layout.ts"
 import type { PendingQuestions, Question } from "../../../kernel/worker/task/questions.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { type Answer, Ended, Program } from "../compare/program.ts"
-import { Core } from "../core/builds.ts"
 import { OwnPage } from "../core/own-page.ts"
 import { endProcess, setProcessWord } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
@@ -34,9 +33,8 @@ interface Asking {
   readonly task: Task
   readonly questions: PendingQuestions
 }
-/** The page answers with a core of its own when that is in Rust. In TypeScript it writes into the row itself. */
+/** The page answers with a core of its own. */
 function answersOf({ world, questions }: Omit<Asking, "task">, isReady: () => boolean) {
-  if (core === Core.TYPESCRIPT) return questions
   const page = new OwnPage(world).core
   const ask: PageCore["ask"] = (call) => (isReady() ? page.ask(call) : undefined)
   return new QuestionsInRust({ ask, kernel: page.kernel })
@@ -227,7 +225,7 @@ test("an answer is only for the process that has asked", () => {
   expect([woken(), woken(other), ask(INNER, other)]).toEqual([1, 1, TOLD])
 })
 
-test.skipIf(core === Core.TYPESCRIPT)("an answer waits until the page has its core", () => {
+test("an answer waits until the page has its core", () => {
   let isReady = false
   const { waiting, ask, answer, waits, woken } = scene({ isReady: () => isReady })
   expect(ask(OUTER)).toBe(WAITS)

@@ -318,7 +318,7 @@ class Rival {
   private readonly locks: LocksInRust
   constructor(h: Hand) {
     const { kernel } = h.other
-    this.slot = createHost(kernel, OTHER)
+    this.slot = createHost(kernel)
     const task = makeTask(this.slot, kernel.proc(this.slot, P.Pid), this.slot)
     const fd = h.other.by.open(task, AT_CWD, LOCKED, true, 0, Access.Read | Access.Write, 0, 0)
     if (fd !== 0) throw new Error(`the rival can't open the file: ${fd}`)
@@ -1305,7 +1305,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const { modules } = kernel.core as RustCore
     let [last, now] = [-1, 0]
-    for (let slot = 0; slot >= 0; slot = tryCreateHost(kernel, PAGE_OWNER)) last = slot
+    for (let slot = 0; slot >= 0; slot = tryCreateHost(kernel)) last = slot
     const makeCore = (): RustCore => kernel.core as RustCore
     const files = new FilesInRust(new PageCore(kernel, modules, fail, makeCore, () => now))
     const stat = newStat()

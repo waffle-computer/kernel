@@ -5,7 +5,6 @@ import { mustHaveVolume } from "../../../kernel/page/loss.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { isInRust } from "../core/files.ts"
 import { DentryField } from "../../../kernel/tables/store.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
@@ -19,8 +18,6 @@ import { bytesOf } from "./api/rooted/product.ts"
 import { BROKEN, noteBroken, uncaughtIn } from "./broken-note.ts"
 
 await chooseForFile(afterAll)
-
-const rustOnly = test.skipIf(!isInRust())
 const NAMED = `Error: ${BROKEN}`
 /** The page would have looked again by then. */
 const QUIET_MS = 30
@@ -79,7 +76,7 @@ test("a page that stands still between its two looks names the table, and no los
   expect(looks).toBe(2)
 })
 
-rustOnly("a call that waits for the disk names the table, and so do those behind it", async () => {
+test("a call that waits for the disk names the table, and so do those behind it", async () => {
   const { files, kernel } = machineOf()
   const begun: string[] = []
   const first = refusal(files.patient(() => (begun.push("first"), BLOCK)))
@@ -90,7 +87,7 @@ rustOnly("a call that waits for the disk names the table, and so do those behind
   expect(begun).not.toContain("second")
 })
 
-rustOnly("a call that finds the lock taken each time names the table", async () => {
+test("a call that finds the lock taken each time names the table", async () => {
   const { files, kernel } = machineOf()
   const waiting = refusal(
     files.patient(() => {
@@ -102,7 +99,7 @@ rustOnly("a call that finds the lock taken each time names the table", async () 
   expect(await waiting).toBe(NAMED)
 })
 
-rustOnly("the table is the reason, and not the end of the runtime or of the start", async () => {
+test("the table is the reason, and not the end of the runtime or of the start", async () => {
   const { files, kernel } = machineOf(undefined, new LastCalls(0, AbortSignal.abort()))
   const isThere = (steps: Steps): Promise<number> =>
     steps.attempt(neverInTypeScript, undefined, (rust) => rust.isThere("/bin"))
@@ -117,7 +114,7 @@ rustOnly("the table is the reason, and not the end of the runtime or of the star
   expect(await refusal(isThere(start))).toBe(NAMED)
 })
 
-rustOnly("a fill goes on with no further part, and lets the next call have its turn", async () => {
+test("a fill goes on with no further part, and lets the next call have its turn", async () => {
   const { filesystem, file, kernel, rust, end } = await withTool(new Uint8Array(4 * MIB))
   const fill = rust.fill.bind(rust)
   let parts = 0
@@ -139,7 +136,7 @@ rustOnly("a fill goes on with no further part, and lets the next call have its t
   }
 })
 
-rustOnly("a call in Rust finds the row, and every later call of the page names it", async () => {
+test("a call in Rust finds the row, and every later call of the page names it", async () => {
   const uncaught = await uncaughtIn(async () => {
     const { filesystem, files, root, file, end } = await withTool(bytesOf("first second"))
     const into = new Uint8Array(5)

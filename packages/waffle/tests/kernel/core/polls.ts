@@ -11,7 +11,7 @@ import { Ctl } from "../../../kernel/tables/events.ts"
 import { Ioctl } from "../../../kernel/tables/termios.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { Errno, F, I, P, PIPE_BASE, Signal } from "../../../kernel/tables/layout.ts"
-import { comparisonKernel } from "../host-reply.ts"
+import { selectedCore } from "../host-reply.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
@@ -66,16 +66,11 @@ function eventWith(h: Hand, low: number, high = 0): number {
 const signalFile = (h: Hand, signal: Signal): number =>
   new EventProgram(h).signalfd(-1, setOf(signal))!
 /** The page can make a pipe that wakes `source` with the first request for its bytes. Its ends are descriptors of `source`. Answers the reading one. */
-function deferredPipe(f: Findings, { world: { kernel, processes } }: Hand, source: number): number {
-  const { core } = kernel
-  const made = core ? core.pipes(source, 1, true) : processes.pipes(source, 1)
+function deferredPipe(f: Findings, { world: { kernel } }: Hand, source: number): number {
+  const made = selectedCore(kernel).pipes(source, 1, true)
   if (typeof made === "number") throw new Error(`no pipe: ${made}`)
   const read = made[0]![0]
   const row = PIPE_BASE + kernel.fileWord(kernel.file(source, read), F.Target) * I.WORDS + I.Source
-  if (!core) {
-    const owner = comparisonKernel(kernel)
-    owner.update(() => owner.set(row, source + 1))
-  }
   f.equal("who hears of the first request", kernel.words[row], source + 1)
   return read
 }

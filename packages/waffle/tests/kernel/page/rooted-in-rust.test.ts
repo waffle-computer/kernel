@@ -3,7 +3,6 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import type { LockRequest, RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { USER } from "../../../kernel/tables/layout.ts"
-import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { Disk, errnoOf } from "./api/files/file-runtime.ts"
 import {
@@ -23,8 +22,6 @@ import {
 import { InTypeScript } from "./in-typescript.ts"
 
 await chooseForFile(afterAll)
-
-const testInRust = test.skipIf(!isInRust())
 /** As many as a process can have, and some more. */
 const [MOST, TOO_MANY] = [1024, 1100] as const
 /** A folder in which only root makes names. So the page is root there, also behind its own links. */
@@ -91,7 +88,7 @@ async function replace(root: RootedFilesystem): Promise<void> {
   expect(await root.reconcile("1")).toMatchObject({ status: "committed" })
 }
 
-testInRust("nothing that the page does below a folder is made in TypeScript", async () => {
+test("nothing that the page does below a folder is made in TypeScript", async () => {
   const all = await start({ disk: Disk.CALM })
   const { root: system } = all.beside
   system.mkdir(OURS)
@@ -108,7 +105,7 @@ testInRust("nothing that the page does below a folder is made in TypeScript", as
   expect(inTypeScript.made()).toEqual([])
   expect(system.names(OURS).map(({ name }) => name)).toEqual(["to-a", "to-nothing"])
 })
-testInRust("behind a program's link, what the page makes for later is the user's", async () => {
+test("behind a program's link, what the page makes for later is the user's", async () => {
   const all = await start()
   const { user, system } = all.beside
   expect(system.mkdir(OURS)).toBe(0)
@@ -126,7 +123,7 @@ testInRust("behind a program's link, what the page makes for later is the user's
   expect(system.stat("/tmp/theirs/file")).toMatchObject({ uid: USER, gid: USER })
   expect(waiting(all)).toEqual([])
 })
-testInRust("all folders have one process for their open files, and that has a limit", async () => {
+test("all folders have one process for their open files, and that has a limit", async () => {
   const all = await start()
   const before = processes(all)
   const [root, tmp] = (await Promise.all(

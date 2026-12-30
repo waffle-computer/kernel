@@ -1,10 +1,6 @@
-/** The page's own process is over in the middle of its start, while somebody else keeps the lock. */
-import type { Kernel } from "../../../core.ts"
-import { comparisonKernel } from "../../../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import { isInRust } from "../../../core/files.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { noteBroken, uncaughtIn } from "../../broken-note.ts"
 import { machineOf } from "./machine.ts"
@@ -19,7 +15,7 @@ const OVER = "the page's process is over"
 async function openWithLock() {
   const { core, kernel, files, image } = machineOf()
   const holder = new LockKeeper(kernel, HOLDER)
-  const host: Pick<Kernel, "createHost"> = core?.needed ?? comparisonKernel(kernel)
+  const host: Pick<HostCalls, "createHost"> = core!.needed
   const create = host.createHost.bind(host)
   const creating = spyOn(host, "createHost").mockImplementation((...given) => {
     // As soon as the page has given it back.
@@ -41,16 +37,13 @@ test("a page's process that is given up in its start waits no more for the lock"
   expect(await opening).toContain(OVER)
   notices.stop()
 })
-test.skipIf(!isInRust())(
-  "it is given up, and then whoever has the lock finds a broken table: nobody waits for its end, so nobody hears of that",
-  async () => {
-    const { kernel, notices, opening, giveUp } = await openWithLock()
-    const uncaught = await uncaughtIn(async () => {
-      giveUp()
-      expect(await opening).toContain(OVER)
-      noteBroken(kernel)
-    })
-    expect(uncaught).toEqual([])
-    notices.stop()
-  },
-)
+test("it is given up, and then whoever has the lock finds a broken table: nobody waits for its end, so nobody hears of that", async () => {
+  const { kernel, notices, opening, giveUp } = await openWithLock()
+  const uncaught = await uncaughtIn(async () => {
+    giveUp()
+    expect(await opening).toContain(OVER)
+    noteBroken(kernel)
+  })
+  expect(uncaught).toEqual([])
+  notices.stop()
+})

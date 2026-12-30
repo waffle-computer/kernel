@@ -42,7 +42,7 @@ const RUNNER = 4
 const { kernel: worker, jobs, processes } = stepped(RUNNER)
 /** Another Worker, which recovers what one has left. */
 const { kernel: other } = newWorker(world.kernel.memory, at, OTHER, tasks)
-const self = createHost(page, PAGE_OWNER)
+const self = createHost(page)
 const taskOf = (slot: number): Task => makeTask(slot, page.proc(slot, P.Pid))
 const owner = taskOf(self)
 expect(world.by.chdir(owner, "/")).toBe(0)

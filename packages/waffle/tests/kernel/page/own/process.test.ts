@@ -1,5 +1,5 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
-import { comparisonKernel, createHost, endProcess } from "../../processes.ts"
+import { createHost, endProcess } from "../../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { Program, StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
@@ -55,9 +55,9 @@ class Rival {
     return hasLock
   }
 }
-/** Takes the lock when the page has reserved the blocks for a start. In TypeScript the whole start is one step, so never. */
+/** Takes the lock when the page has reserved the blocks for a start. */
 function afterReserving(): Rival {
-  const kernel = page.core?.needed ?? comparisonKernel(page.kernel)
+  const kernel = page.core!.needed
   const rival = new Rival()
   const reserve = kernel.reserve.bind(kernel)
   spyOn(kernel, "reserve").mockImplementation((slot, bytes) => {
@@ -179,17 +179,15 @@ test("somebody has the lock in the middle of a long write and a long read: what 
   expect(await taking).toEqual(sent)
 })
 test("somebody has the lock between two steps of a start: it goes on, and leaves nothing behind", async () => {
-  const { process, core } = page
+  const { process } = page
   const before = page.counts()
   const rival = afterReserving()
   const starting = process.start(PLAN, never)
   await Bun.sleep(5)
-  expect(rival.giveBack()).toBe(core !== undefined)
+  expect(rival.giveBack()).toBe(true)
   const program = (await starting)!
   expect(program.pid).toBeGreaterThan(0)
-  expect((page.core?.needed ?? comparisonKernel(page.kernel)).reserve).toHaveBeenCalledTimes(
-    core ? 1 : 0,
-  )
+  expect(page.core!.needed.reserve).toHaveBeenCalledTimes(1)
   endedBy(program.pid, KILL)
   expect(await program.over).toBe(KILL)
   await program.left
@@ -271,7 +269,7 @@ test("somebody has the lock between two steps of the start of process number 1",
 })
 test("the page gives everything up: every Worker is told to stop, and whoever sleeps is woken", () => {
   const { kernel } = page
-  const wakeAt = PROC_BASE + createHost(other, OTHER) * P.WORDS + P.Wake
+  const wakeAt = PROC_BASE + createHost(other) * P.WORDS + P.Wake
   const before = kernel.words[wakeAt]
   if (page.core) expect(page.core.needed.dismissAll()).toBe(true)
   else kernel.dismissAll()

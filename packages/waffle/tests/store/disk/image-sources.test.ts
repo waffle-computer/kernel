@@ -14,7 +14,6 @@ import {
   Errno as StoreErrno,
 } from "../../../kernel/tables/files.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
-import { Core } from "../../kernel/core/builds.ts"
 import { programOf } from "../../kernel/core/image.ts"
 import { OwnPage } from "../../kernel/core/own-page.ts"
 import { diskSide } from "../../kernel/disk-side.ts"
@@ -26,7 +25,7 @@ import { mounted, type Mounted, rescued } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 import { expectDiskCore, expectPages, expectRemoved, expectSync, putPages } from "./checked.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 const SIZES = { inodes: 256, pages: 256 }
 const OLD = Int32Array.from({ length: SOURCE_WORDS }, (_, i) => i + 1)
 const NEW = OLD.map((word) => -word)
@@ -134,34 +133,31 @@ for (const tree of [false, true]) {
     expect(checkDisk(after.store, after.disk)).toEqual([])
   })
 
-  test.skipIf(core === Core.TYPESCRIPT)(
-    `only the final fill clears the source in the ${where}`,
-    () => {
-      const first = open(new MemoryFile())
-      const paths = ["/arrives", "/half", "/emptied", "/removed"]
-      for (const path of paths) expect(pend(first.store, path, OLD, BYTES.length)).toBe(0)
-      expect(fill(first, "/arrives", 0)).toBe(PREFIX)
-      expect(fill(first, "/half", 0)).toBe(PREFIX)
-      const partial = reopen(first, tree)
-      const { store, disk } = partial
-      const files = paths.map((path) => fileAt(store, path, OLD, BYTES.length).ino)
-      expect(texts(disk)).toEqual(files.toSorted((a, b) => a - b))
-      for (const ino of files.slice(0, 2))
-        expect(disk.index.tree.find(ino, Item.BLOCKS, 0)).toBe(true)
-      expect(fill(partial, "/arrives", PREFIX)).toBe(0)
-      empty(store, "/emptied")
-      expectRemoved(store, "/removed")
-      const after = reopen(partial, tree)
-      const half = fileAt(after.store, "/half", OLD, BYTES.length)
-      expect(half.ino).toBe(files[1]!)
-      expect(after.disk.index.tree.find(half.ino, Item.BLOCKS, 0)).toBe(true)
-      expect(texts(after.disk)).toEqual([half.ino])
-      expect(after.store.stat("/removed", true, newStat())).toBe(-StoreErrno.NOENT)
-      expect(fileAt(after.store, "/emptied", undefined, 0).ino).toBe(files[2]!)
-      expect(fileAt(after.store, "/arrives", undefined, BYTES.length).ino).toBe(files[0]!)
-      expectBytes(after.store, "/arrives", BYTES)
-    },
-  )
+  test(`only the final fill clears the source in the ${where}`, () => {
+    const first = open(new MemoryFile())
+    const paths = ["/arrives", "/half", "/emptied", "/removed"]
+    for (const path of paths) expect(pend(first.store, path, OLD, BYTES.length)).toBe(0)
+    expect(fill(first, "/arrives", 0)).toBe(PREFIX)
+    expect(fill(first, "/half", 0)).toBe(PREFIX)
+    const partial = reopen(first, tree)
+    const { store, disk } = partial
+    const files = paths.map((path) => fileAt(store, path, OLD, BYTES.length).ino)
+    expect(texts(disk)).toEqual(files.toSorted((a, b) => a - b))
+    for (const ino of files.slice(0, 2))
+      expect(disk.index.tree.find(ino, Item.BLOCKS, 0)).toBe(true)
+    expect(fill(partial, "/arrives", PREFIX)).toBe(0)
+    empty(store, "/emptied")
+    expectRemoved(store, "/removed")
+    const after = reopen(partial, tree)
+    const half = fileAt(after.store, "/half", OLD, BYTES.length)
+    expect(half.ino).toBe(files[1]!)
+    expect(after.disk.index.tree.find(half.ino, Item.BLOCKS, 0)).toBe(true)
+    expect(texts(after.disk)).toEqual([half.ino])
+    expect(after.store.stat("/removed", true, newStat())).toBe(-StoreErrno.NOENT)
+    expect(fileAt(after.store, "/emptied", undefined, 0).ino).toBe(files[2]!)
+    expect(fileAt(after.store, "/arrives", undefined, BYTES.length).ino).toBe(files[0]!)
+    expectBytes(after.store, "/arrives", BYTES)
+  })
 }
 
 test("rescuing a missing source record preserves its neighbours", () => {
@@ -207,55 +203,49 @@ test("opening with truncation clears a source even when the size is already zero
   expect(check(store)).toEqual([])
 })
 
-test.skipIf(core === Core.TYPESCRIPT)(
-  "descriptor truncation clears a renewed image even when its size is already zero",
-  () => {
-    const tab = open(new MemoryFile())
-    const { store } = tab
-    for (const size of [0, 2_000_000]) {
-      const path = `/updated-${size}`
-      // An ordinary open would first bring the bytes. Hold the descriptor across the image change.
-      expect(imageFile(store, path, OLD, 0)).toBe(0)
-      expect(fill(tab, path, 0, new Uint8Array(0))).toBe(0)
-      fileAt(store, path, undefined, 0)
-      const fd = store.open(path, OpenFlag.WRITE, 0)
-      expect(fd).toBeGreaterThan(0)
-      expect(imageFile(store, path, NEW, size)).toBe(0)
-      fileAt(store, path, NEW, size)
-      expect(store.truncate(fd, 0)).toBe(0)
-      fileAt(store, path, undefined, 0)
-      expect(store.close(fd)).toBe(0)
-    }
-    expect(check(store)).toEqual([])
-  },
-)
+test("descriptor truncation clears a renewed image even when its size is already zero", () => {
+  const tab = open(new MemoryFile())
+  const { store } = tab
+  for (const size of [0, 2_000_000]) {
+    const path = `/updated-${size}`
+    // An ordinary open would first bring the bytes. Hold the descriptor across the image change.
+    expect(imageFile(store, path, OLD, 0)).toBe(0)
+    expect(fill(tab, path, 0, new Uint8Array(0))).toBe(0)
+    fileAt(store, path, undefined, 0)
+    const fd = store.open(path, OpenFlag.WRITE, 0)
+    expect(fd).toBeGreaterThan(0)
+    expect(imageFile(store, path, NEW, size)).toBe(0)
+    fileAt(store, path, NEW, size)
+    expect(store.truncate(fd, 0)).toBe(0)
+    fileAt(store, path, undefined, 0)
+    expect(store.close(fd)).toBe(0)
+  }
+  expect(check(store)).toEqual([])
+})
 
-test.skipIf(core === Core.TYPESCRIPT)(
-  "regrowth after renewal or truncation cannot expose a partial fill",
-  () => {
-    const tab = open(new MemoryFile())
-    const { store } = tab
-    for (const path of ["/other", "/emptied"]) {
-      expect(imageFile(store, path, OLD, BYTES.length)).toBe(0)
-      expect(fill(tab, path, 0)).toBe(PREFIX)
-    }
-    expectSync(store)
-    const prefix = programOf(100, 27)
-    expect(imageFile(store, "/other", NEW, prefix.length)).toBe(0)
-    expect(fill(tab, "/other", 0, prefix, NEW)).toBe(0)
-    empty(store, "/emptied")
-    for (const path of ["/other", "/emptied"]) {
-      const fd = store.open(path, OpenFlag.WRITE, 0)
-      expect(fd).toBeGreaterThan(0)
-      expect(store.truncate(fd, BYTES.length)).toBe(0)
-      expect(store.close(fd)).toBe(0)
-      const expected = new Uint8Array(BYTES.length)
-      if (path === "/other") expected.set(prefix)
-      expectBytes(store, path, expected)
-    }
-    expect(check(store)).toEqual([])
-  },
-)
+test("regrowth after renewal or truncation cannot expose a partial fill", () => {
+  const tab = open(new MemoryFile())
+  const { store } = tab
+  for (const path of ["/other", "/emptied"]) {
+    expect(imageFile(store, path, OLD, BYTES.length)).toBe(0)
+    expect(fill(tab, path, 0)).toBe(PREFIX)
+  }
+  expectSync(store)
+  const prefix = programOf(100, 27)
+  expect(imageFile(store, "/other", NEW, prefix.length)).toBe(0)
+  expect(fill(tab, "/other", 0, prefix, NEW)).toBe(0)
+  empty(store, "/emptied")
+  for (const path of ["/other", "/emptied"]) {
+    const fd = store.open(path, OpenFlag.WRITE, 0)
+    expect(fd).toBeGreaterThan(0)
+    expect(store.truncate(fd, BYTES.length)).toBe(0)
+    expect(store.close(fd)).toBe(0)
+    const expected = new Uint8Array(BYTES.length)
+    if (path === "/other") expected.set(prefix)
+    expectBytes(store, path, expected)
+  }
+  expect(check(store)).toEqual([])
+})
 
 test("distinct pending sources return with repeatedly evicted names", () => {
   const tab = open(new MemoryFile())

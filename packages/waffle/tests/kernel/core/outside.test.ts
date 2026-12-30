@@ -33,7 +33,6 @@ import type { Task } from "../../../kernel/worker/task/task.ts"
 import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 import { chooseForFile } from "../scene.ts"
 import { AT_CWD, makeWorld, USERS, type World } from "../world.ts"
-import { Core } from "./builds.ts"
 import {
   addKind,
   FOLDER,
@@ -51,8 +50,6 @@ import {
 } from "./outside.ts"
 
 const core = await chooseForFile(afterAll)
-// Linux checks whether a pipe can seek before checking access. TypeScript checks access first.
-const WRONG_PIPE_END = core === Core.TYPESCRIPT ? EBADF : ESPIPE
 const FD = 3
 /** By which locks know the file there. */
 const FILE = 9
@@ -85,7 +82,7 @@ beforeEach(() => {
   told.length = 0
 })
 
-/** From now on every call there is refused, by whoever knows the folder. The core in TypeScript does it by itself. */
+/** From now on every call there is refused, by whoever knows the folder. */
 function refuses(): void {
   refuseThere(world, (at) => void came.push(at))
   // Until then the programs have calls without anybody who knows the folder.
@@ -268,7 +265,7 @@ test("a read at a place asks whoever knows the file, once nothing else is wrong"
     [reads, writes, own, nobodyHas].map((fd) => program.readAt(fd, position, 4))
   expect(answers(-1)).toEqual([EINVAL, EINVAL, EINVAL, EINVAL])
   expect(asked).toEqual([])
-  expect(answers(5)).toEqual([ESPIPE, WRONG_PIPE_END, 0, EBADF])
+  expect(answers(5)).toEqual([ESPIPE, ESPIPE, 0, EBADF])
   expect(asked).toEqual([[4, 5]])
   expect(program.readAt(own, 9, 2)).toBe(0)
   expect(Array.from(program.moved())).toEqual([9, 9])
@@ -291,26 +288,16 @@ test("so does a write at a place", () => {
     [reads, writes, FD, own, nobodyHas].map((fd) => program.writeAt(fd, position, 4))
   expect(answers(-1)).toEqual([EINVAL, EINVAL, EINVAL, EINVAL, EINVAL])
   expect(asked).toEqual([])
-  expect(answers(5)).toEqual([WRONG_PIPE_END, ESPIPE, EBADF, 0, EBADF])
+  expect(answers(5)).toEqual([ESPIPE, ESPIPE, EBADF, 0, EBADF])
   expect(program.writeAt(own, 9, 4)).toBe(0)
   const [bytes] = asked[0]!
   const pieces: typeof asked = [
     [bytes, 5],
     [bytes, 9],
   ]
-  // The second one gets no more in than there is room. The core in TypeScript asks once more for the rest.
-  if (core === Core.TYPESCRIPT) pieces.push([bytes.slice(3), 12])
   expect(asked).toEqual(pieces)
   expect(Array.from(program.moved())).toEqual(bytes.slice(0, 3))
 })
-test.if(core === Core.TYPESCRIPT)(
-  "TypeScript finds no places in a file whose folder nobody has told it of",
-  () => {
-    const program = new Program(world, false)
-    openInFolder(world, folder, { fd: INSIDE, access: Access.Write })
-    expect([program.readAt(FD, 0, 4), program.writeAt(INSIDE, 0, 4)]).toEqual([ESPIPE, ESPIPE])
-  },
-)
 test("locks know a file that is not in the store by the number that its row says", () => {
   const program = new Program(world, false)
   const [one, same, other, none] = [FD, 4, 5, 6]
@@ -321,9 +308,8 @@ test("locks know a file that is not in the store by the number that its row says
   const flock = (fd: number, operation: number): unknown =>
     program.call("fd_flock", fd, operation | Flock.NONBLOCK)
   const answers = [one, same, other, none].map((fd) => flock(fd, Flock.EXCLUSIVE))
-  // Linux doesn't know such a descriptor either. The core in TypeScript says that the file can have no locks.
-  const notYet = core === Core.TYPESCRIPT ? EINVAL : EBADF
-  expect(answers).toEqual([0, EAGAIN, 0, notYet])
+  // Linux doesn't know such a descriptor either.
+  expect(answers).toEqual([0, EAGAIN, 0, EBADF])
   expect(flock(one, Flock.UNLOCK)).toBe(0)
   expect(flock(same, Flock.EXCLUSIVE)).toBe(0)
 })

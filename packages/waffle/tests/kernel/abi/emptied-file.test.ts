@@ -4,23 +4,16 @@
  */
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { closeOrphans } from "../in-typescript.ts"
-import { handlesOf, orphansOf } from "../audit/handles.ts"
+import { handlesOf } from "../audit/handles.ts"
 import "../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, Guest, Open, rightsOfAccess } from "../../../kernel/abi/wire.ts"
-import type { Files } from "../core.ts"
 import { Program } from "../compare/program.ts"
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
-import { LockTaken } from "../../../kernel/tables/lock.ts"
-import {
-  OpenFlag,
-  ROOT_INO,
-  SOURCE_WORDS,
-  Errno as StoreErrno,
-} from "../../../kernel/tables/files.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { P } from "../../../kernel/tables/layout.ts"
-import { PAGE, PAGE_WORDS, STEP_PAGES } from "../../../kernel/tables/store.ts"
+import { PAGE, PAGE_WORDS } from "../../../kernel/tables/store.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { Core } from "../core/builds.ts"
@@ -41,8 +34,6 @@ import {
 const core = await chooseForFile(afterAll)
 /** Of the two builds in Rust only one lets others come between the steps of the kernel. */
 const testSteps = test.skipIf(core === Core.RUST)
-/** What only TypeScript does, whichever core there is. */
-const testInTypeScript = test.skipIf(core !== Core.TYPESCRIPT)
 /** Longer than any of these takes on a busy machine. One that hangs ends then. */
 const HANG_MS = 120_000
 
@@ -53,13 +44,6 @@ const [PATH_AT, OUT_AT] = [4096, 512]
 /** One step looks at so many places for pages that a file needs three, though nearly all are empty here. */
 const [MAPS, STEPS] = [40, 3]
 const MAP_BYTES = PAGE_WORDS * PAGE
-const LONG = (MAPS - 1) * MAP_BYTES + 1
-
-/** A byte for every page of the file's map. */
-function fillMaps(files: Files, handle: number): void {
-  for (let map = 0; map < MAPS; map++)
-    expect(files.write(handle, new Uint8Array(1), map * MAP_BYTES)).toBe(1)
-}
 
 /** Keep a live descriptor so the name can change while we inspect the same inode. */
 function opened({ by, seat }: World, path: string): number {
@@ -140,21 +124,6 @@ interface Known {
   readonly handle: number
   readonly ino: number
   readonly size: number
-}
-/** The two files are there anew. A handle of the test keeps each, so that it can be looked at under any name. */
-function prepareComparison(files: Files): readonly [Known, Known] {
-  files.actFor(0, 0)
-  for (const path of [LOG, NEXT, MOVED]) files.unlink(ROOT_INO, path)
-  files.putNow(NEXT, new Uint8Array(NEXT_BYTES), MODE)
-  files.putNow(LOG, new Uint8Array(0), MODE)
-  const known = [LOG, NEXT].map((path) => files.open(ROOT_INO, path, OpenFlag.WRITE, 0))
-  fillMaps(files, known[0]!)
-  const held = (handle: number) => ({
-    handle,
-    ino: files.inodeOf(handle),
-    size: files.size(handle),
-  })
-  return [held(known[0]!), held(known[1]!)]
 }
 function prepare(world: World): readonly Known[] {
   const { root } = world
@@ -322,135 +291,3 @@ testSteps(
   },
   HANG_MS,
 )
-
-for (const [how, opens] of Object.entries(HOW))
-  testInTypeScript(
-    `${how} that breaks down while it empties a file leaves no handle in its Worker`,
-    () => {
-      const { world, other } = newScene()
-      prepareComparison(world.files).forEach(({ handle }) => world.files.close(handle))
-      const before = copyOf(tablesOf(world))
-      let kept = 0
-      // As the host does when a call has broken down.
-      const tidyUp = ({ kernel, files }: World): void => {
-        kernel.abandon()
-        kept += orphansOf(files, WORKER).length
-        files.closeKept()
-      }
-      for (let steps = 0; !isOverAfter(steps, world, opens, tidyUp); steps++) {
-        const { files } = other
-        expect([steps, files.lock.holder, orphansOf(files, WORKER)]).toEqual([steps, 0, []])
-        expect(broken(other)).toEqual([])
-        restore(tablesOf(world), before)
-      }
-      expect(kept).toBeGreaterThan(0)
-    },
-  )
-
-testInTypeScript(
-  "a page that finds the lock taken while it opens a file has not begun to empty it",
-  () => {
-    const { world, other } = newScene()
-    const { files } = world
-    const flags = OpenFlag.WRITE | OpenFlag.TRUNC
-    let isOver = false
-    for (let turn = 1; !isOver; turn++) {
-      const [long, next] = prepareComparison(files)
-      const { lock } = other.files
-      const done = atTurns(world, [turn], [() => void lock.take()])
-      files.lock.mayPark = false
-      let opened = 0
-      try {
-        opened = files.open(ROOT_INO, LOG, flags, 0)
-      } catch (error) {
-        expect(error).toBeInstanceOf(LockTaken)
-      }
-      isOver = done() < turn
-      files.lock.mayPark = true
-      if (lock.held()) lock.drop()
-      expect(files.size(long.handle)).toBe(opened > 0 ? 0 : LONG)
-      for (const handle of [long.handle, next.handle, opened].filter((each) => each > 0))
-        files.close(handle)
-      expect(isOver).toBe(opened > 0)
-    }
-    expect(broken(world)).toEqual([])
-  },
-)
-
-const sourceOf = (seed: number): Int32Array => new Int32Array(SOURCE_WORDS).fill(seed)
-/** More pages than one step takes away. */
-const BROUGHT = new Uint8Array((2 * STEP_PAGES + 10) * PAGE)
-const [OLD, NEW, THIRD] = [sourceOf(3), sourceOf(4), sourceOf(5)]
-const [NEW_SIZE, THIRD_SIZE, WRITTEN_SIZE] = [7000, 9000, 20]
-interface Installed {
-  readonly source: Int32Array | undefined
-  readonly size: number
-}
-/**
- * A new version replaces a program of the system that has its contents, and somebody does `act` before one of the steps. All
- * that the file is then. `act` gets the row of the file.
- */
-function installedMeanwhile(act: (others: Files, ino: number) => void): Installed[] {
-  const world = makeWorld(false, 4 * STEP_PAGES)
-  const { kernel, at, tasks, files } = world
-  const { files: others } = newWorker(kernel.memory, at, OTHER, tasks)
-  const met: Installed[] = []
-  let isOver = false
-  for (let turn = 1; !isOver; turn++) {
-    files.actFor(0, 0)
-    for (const path of [LOG, MOVED]) files.unlink(ROOT_INO, path)
-    expect(files.imageFile(LOG, OLD, BROUGHT.length)).toBe(0)
-    const kept = files.open(ROOT_INO, LOG, OpenFlag.PATH, 0)
-    const ino = files.inodeOf(kept)
-    expect(files.fillContents(ino, OLD, BROUGHT)).toBe(0)
-    others.actFor(0, 0)
-    const done = atTurns(world, [turn], [() => act(others, ino)])
-    expect(files.imageFile(LOG, NEW, NEW_SIZE)).toBe(0)
-    isOver = done() < turn
-    met.push({ source: files.sourceOf(ino), size: files.size(kept) })
-    files.close(kept)
-  }
-  expect(broken(world)).toEqual([])
-  return met
-}
-const IS_OLD: Installed = { source: undefined, size: BROUGHT.length }
-const IS_NEW: Installed = { source: NEW, size: NEW_SIZE }
-const IS_THIRD: Installed = { source: THIRD, size: THIRD_SIZE }
-const IS_WRITTEN: Installed = { source: undefined, size: WRITTEN_SIZE }
-/** The new version comes in this many steps. Before the first one it is still the old one, and after the last one nobody comes. */
-const INSTALL_STEPS = 3
-const always = (after: Installed): Installed[] =>
-  Array.from({ length: INSTALL_STEPS - 1 }, () => after).concat(IS_NEW)
-testInTypeScript(
-  "a program of the system that moves while a new version replaces it is one of the two as a whole",
-  () => {
-    const met = installedMeanwhile((others) =>
-      expect(others.rename(ROOT_INO, LOG, ROOT_INO, MOVED)).toBe(0),
-    )
-    expect(met).toEqual([IS_OLD].concat(always(IS_NEW)))
-  },
-)
-testInTypeScript(
-  "a third version that comes while a new one replaces a program of the system stays",
-  () => {
-    const met = installedMeanwhile((others) =>
-      expect(others.imageFile(LOG, THIRD, THIRD_SIZE)).toBe(0),
-    )
-    expect(met).toEqual([IS_NEW].concat(always(IS_THIRD)))
-  },
-)
-testInTypeScript("what a program writes stays when a new version of the file is on its way", () => {
-  const met = installedMeanwhile((others) => {
-    const handle = others.open(ROOT_INO, LOG, OpenFlag.WRITE | OpenFlag.TRUNC, 0)
-    expect(others.write(handle, new Uint8Array(WRITTEN_SIZE), 0)).toBe(WRITTEN_SIZE)
-    others.close(handle)
-  })
-  expect(met).toEqual([IS_WRITTEN].concat(always(IS_WRITTEN)))
-})
-testInTypeScript("a new version gets no contents before the old ones are gone", () => {
-  const met = installedMeanwhile((others, ino) => {
-    const result = others.fillContents(ino, NEW, new Uint8Array(NEW_SIZE))
-    expect([0, -StoreErrno.IO]).toContain(result)
-  })
-  expect(met).toEqual([IS_NEW].concat(always(IS_NEW)))
-})

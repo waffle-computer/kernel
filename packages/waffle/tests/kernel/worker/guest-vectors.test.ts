@@ -19,15 +19,12 @@ import { Access, Errno } from "../../../kernel/tables/layout.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
-import { isInRust } from "../core/files.ts"
 import { inet } from "../core/socket-steps.ts"
 import { chooseForFile } from "../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER } from "../world.ts"
 import { Arguments, bridgeOf, GuestReads, watchLoads, type Watched } from "./guest-reads.ts"
 
 await chooseForFile(afterAll)
-/** The core in TypeScript goes over a list once, and has no module whose reads could be seen. */
-const inRust = test.skipIf(!isInRust())
 
 const WASI = "wasi_snapshot_preview1"
 const NET = "runtime_net"
@@ -311,7 +308,7 @@ function expectRest(s: Changing, reads: number, all: Uint8Array, came: number): 
 
 for (const bytes of LENGTHS)
   for (const [change, act] of Object.entries(CHANGES)) {
-    inRust(`a write of ${bytes} bytes twice to a pipe, and ${change}`, () => {
+    test(`a write of ${bytes} bytes twice to a pipe, and ${change}`, () => {
       const s = new Changing()
       const pipe = s.pipe()
       s.leavesSecrets(pipe)
@@ -331,7 +328,7 @@ for (const bytes of LENGTHS)
       expectBytes(change, s.drain(pipe[0]), want)
       s.expectNextIsNew(change, pipe)
     })
-    inRust(`a write of ${bytes} bytes twice to a file, and ${change}`, () => {
+    test(`a write of ${bytes} bytes twice to a file, and ${change}`, () => {
       for (const name of [WRITE, PWRITE]) {
         const s = new Changing()
         const pipe = s.pipe()
@@ -361,12 +358,12 @@ for (const bytes of LENGTHS)
         s.expectNextIsNew(name, pipe)
       }
     })
-    inRust(`a read of ${bytes} bytes twice, and ${change}`, () => {
+    test(`a read of ${bytes} bytes twice, and ${change}`, () => {
       for (const from of Object.values(From)) readsChanged(from, bytes, act)
     })
   }
 
-inRust("what another thread does to bytes that a write has read makes no difference", () => {
+test("what another thread does to bytes that a write has read makes no difference", () => {
   for (const bytes of [10, ...LENGTHS]) {
     const s = new Changing()
     const pipe = s.pipe()
@@ -386,7 +383,7 @@ inRust("what another thread does to bytes that a write has read makes no differe
     s.expectNextIsNew(`${bytes}`, pipe)
   }
 })
-inRust("a write whose whole list turns into something else moves nothing", () => {
+test("a write whose whole list turns into something else moves nothing", () => {
   const world = makeWorld()
   const [reads, writes] = world.by.pipe(world.seat.proc)
   const io = new GuestReads(world, [WRITE], { changes: true })
@@ -411,7 +408,7 @@ const MEANWHILE: Readonly<Record<string, Change>> = {
   "is outside the memory": (list) => void (list[2] = 0xffff_fff0),
   "is as it was, and the first one is not": (list) => void (list[0] = list[1] = 1),
 }
-inRust("a write that waits ends with what it has written when its second piece changes", () => {
+test("a write that waits ends with what it has written when its second piece changes", () => {
   for (const [what, act] of Object.entries(MEANWHILE)) {
     const s = new Changing()
     const pipe = s.pipe()
@@ -441,7 +438,7 @@ inRust("a write that waits ends with what it has written when its second piece c
     s.expectNextIsNew(what, pipe)
   }
 })
-inRust("a write that waits in the middle of a piece has that piece as it was", () => {
+test("a write that waits in the middle of a piece has that piece as it was", () => {
   const bytes = PIPE_BYTES + SECOND_BYTES
   for (const length of [0, 1, PIPE_BYTES, 2 * bytes]) {
     const s = new Changing()
@@ -467,7 +464,7 @@ inRust("a write that waits in the middle of a piece has that piece as it was", (
 
 // Copies that somebody disturbs
 
-inRust("a read whose file is cut in the middle has no bytes of the file that got its pages", () => {
+test("a read whose file is cut in the middle has no bytes of the file that got its pages", () => {
   for (const [name, pages] of [
     [READ, 2],
     [PREAD, 2],
@@ -501,7 +498,7 @@ inRust("a read whose file is cut in the middle has no bytes of the file that got
     s.expectNextIsNew(what, pipe)
   }
 })
-inRust("a write has the bytes that it has read, whatever they are when the file gets them", () => {
+test("a write has the bytes that it has read, whatever they are when the file gets them", () => {
   for (const [bytes, call] of [
     [100, "kernel.write"],
     [20_000, "kernel.write_pages"],
@@ -526,7 +523,7 @@ inRust("a write has the bytes that it has read, whatever they are when the file 
 
 // Calls whose list stays
 
-inRust("reads and writes in pieces read their list and their bytes once, at a place too", () => {
+test("reads and writes in pieces read their list and their bytes once, at a place too", () => {
   for (const [short, long] of [
     [10, 20],
     [5000, 9000],
@@ -571,7 +568,7 @@ inRust("reads and writes in pieces read their list and their bytes once, at a pl
       expect(broken(world)).toEqual([])
     }
 })
-inRust("a write to a pipe goes on behind an empty piece", () => {
+test("a write to a pipe goes on behind an empty piece", () => {
   const world = makeWorld()
   const [reads, writes] = world.by.pipe(world.seat.proc)
   const io = new GuestReads(world, [WRITE], { changes: false })
@@ -597,7 +594,7 @@ const MOVES = [
   [WRITE, []],
   [PWRITE, [0n]],
 ] as const
-inRust("nothing moves when only the place for the count is outside the memory", () => {
+test("nothing moves when only the place for the count is outside the memory", () => {
   const POSITION = 3
   for (const [name, place] of MOVES)
     for (const outside of OUTSIDE) {
@@ -616,7 +613,7 @@ inRust("nothing moves when only the place for the count is outside the memory", 
       s.expectNextIsNew(what, pipe)
     }
 })
-inRust("nothing goes into a pipe or comes out of it when a piece is outside the memory", () => {
+test("nothing goes into a pipe or comes out of it when a piece is outside the memory", () => {
   const s = new Changing()
   const pipe = s.pipe()
   const [reads, writes] = pipe
@@ -730,7 +727,7 @@ function receives(
   )
   if (hasSender) expect([name, args.bytes[address]]).toEqual([name, Domain.INET4])
 }
-inRust("what comes through a connection is what was sent, by every call", () => {
+test("what comes through a connection is what was sent, by every call", () => {
   for (const bytes of [5, 5000, 20_000])
     for (const [send, receive] of WAYS) {
       const s = new Sockets()
@@ -745,7 +742,7 @@ inRust("what comes through a connection is what was sent, by every call", () => 
       expect(broken(s.world)).toEqual([])
     }
 })
-inRust("a datagram is what was sent, and one is not the next", () => {
+test("a datagram is what was sent, and one is not the next", () => {
   for (const bytes of [5, 5000])
     for (const [send, receive] of WAYS.filter(([name]) => name !== "send")) {
       const s = new Sockets()
@@ -763,7 +760,7 @@ inRust("a datagram is what was sent, and one is not the next", () => {
 
 // Behind a lane
 
-inRust("behind a lane a write that waits goes by its list as it is by then", async () => {
+test("behind a lane a write that waits goes by its list as it is by then", async () => {
   const { BUFFER, two, WASI: space, OUT } = await import("../core/behind-lanes.ts")
   const [FIRST_BYTES, REST] = [PIPE_BYTES, 10_000]
   const changes: Readonly<Record<string, Change>> = {

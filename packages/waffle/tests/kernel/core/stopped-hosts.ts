@@ -373,9 +373,9 @@ function begins({ task: { slot }, world: { kernel, words } }: Hand): void {
   if (words[APP_BASE + App.Begins] !== 0) throw new Error("the program still begins")
 }
 const PAGES: Readonly<Record<string, Stop>> = {
-  "a process of the page": { call: (h) => createHost(h.world.kernel, OTHER) },
+  "a process of the page": { call: (h) => createHost(h.world.kernel) },
   "the page's process begins in the root directory": {
-    prepare: (h) => void (host = createHost(h.world.kernel, OTHER)),
+    prepare: (h) => void (host = createHost(h.world.kernel)),
     call: settleIn,
   },
   "several pipes of the page": {

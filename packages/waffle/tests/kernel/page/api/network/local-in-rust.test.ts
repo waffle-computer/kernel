@@ -9,15 +9,12 @@ import { SocketFileInRust } from "../../../../../kernel/page/own/network/socket-
 import type { RuntimeLocalListener } from "../../../../../kernel/page/types/network.ts"
 import { type Connection, Outside } from "../../../../../kernel/sockets/outside.ts"
 import { NetErrno } from "../../../../../kernel/tables/sockets.ts"
-import { isInRust } from "../../../core/files.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { beforeUnlink } from "../../after-look.ts"
 import { InTypeScript } from "../../in-typescript.ts"
 import { machineOf } from "../life/machine.ts"
 
 await chooseForFile(afterAll)
-
-const testInRust = test.skipIf(!isInRust())
 const FOLDER = "/tmp"
 const PATH = `${FOLDER}/service`
 const ROOT = { pid: 7, uid: 0, gid: 0 }
@@ -50,7 +47,7 @@ async function world() {
   return { directories, file, files, listen, made, outside, root, system }
 }
 
-testInRust("a service comes and goes, and TypeScript changes nothing", async () => {
+test("a service comes and goes, and TypeScript changes nothing", async () => {
   const { directories, listen, made, outside, system } = await world()
   const listener = await listen()
   expect(system.stat(PATH)).toMatchObject({ uid: 0, gid: 0, mode: 0o600 })
@@ -62,13 +59,13 @@ testInRust("a service comes and goes, and TypeScript changes nothing", async () 
   expect(made()).toEqual([])
 })
 
-testInRust("a service of a user has no name where that user may make none", async () => {
+test("a service of a user has no name where that user may make none", async () => {
   const { listen, system } = await world()
   await expect(listen(NOBODY)).rejects.toMatchObject({ errno: Code.ACCES })
   expect(system.stat(PATH)).toBeLessThan(0)
 })
 
-testInRust("what somebody has put in the place of the file stays", async () => {
+test("what somebody has put in the place of the file stays", async () => {
   const { listen, system } = await world()
   const listener = await listen()
   expect(system.unlink(PATH)).toBe(0)
@@ -77,23 +74,20 @@ testInRust("what somebody has put in the place of the file stays", async () => {
   expect(system.stat(PATH)).toMatchObject({ size: 1 })
 })
 
-testInRust(
-  "a service closes although somebody changes the mode of its file each time",
-  async () => {
-    const { files, listen, root, system } = await world()
-    const listener = await listen()
-    let tries = 0
-    beforeUnlink(files, () => {
-      // One that begins anew each time is over too, once nobody changes the mode any more.
-      if (++tries <= MOST_CHANGES) expect(root.chmod(PATH, tries % 2 ? 0o644 : 0o600)).toBe(0)
-    })
-    await listener.close()
-    expect(tries).toBe(1)
-    expect(system.stat(PATH)).toBe(-StoreErrno.NOENT)
-  },
-)
+test("a service closes although somebody changes the mode of its file each time", async () => {
+  const { files, listen, root, system } = await world()
+  const listener = await listen()
+  let tries = 0
+  beforeUnlink(files, () => {
+    // One that begins anew each time is over too, once nobody changes the mode any more.
+    if (++tries <= MOST_CHANGES) expect(root.chmod(PATH, tries % 2 ? 0o644 : 0o600)).toBe(0)
+  })
+  await listener.close()
+  expect(tries).toBe(1)
+  expect(system.stat(PATH)).toBe(-StoreErrno.NOENT)
+})
 
-testInRust("what takes the place of the file right after the look at it stays", async () => {
+test("what takes the place of the file right after the look at it stays", async () => {
   const { files, listen, system } = await world()
   const replacing = [
     () => expect(system.write(PATH, Uint8Array.of(1))).toBe(1),
@@ -118,7 +112,7 @@ testInRust("what takes the place of the file right after the look at it stays", 
   expect(tries).toBe(replacing.length)
 })
 
-testInRust("a service closes when somebody else has removed its file", async () => {
+test("a service closes when somebody else has removed its file", async () => {
   const { files, listen, system } = await world()
   const rust = files.inRust!
   const folder = rust.look(FOLDER)
@@ -144,7 +138,7 @@ testInRust("a service closes when somebody else has removed its file", async () 
   }
 })
 
-testInRust("a service says why its file can't go", async () => {
+test("a service says why its file can't go", async () => {
   const { files, listen } = await world()
   const listener = await listen()
   const unlink = spyOn(files.inRust!, "unlink").mockReturnValue(-StoreErrno.IO)
@@ -152,7 +146,7 @@ testInRust("a service says why its file can't go", async () => {
   expect(unlink).toHaveBeenCalledTimes(1)
 })
 
-testInRust("a socket that was closed gives its name to no other", async () => {
+test("a socket that was closed gives its name to no other", async () => {
   const { file, outside, system } = await world()
   const own = await file()
   let said: unknown

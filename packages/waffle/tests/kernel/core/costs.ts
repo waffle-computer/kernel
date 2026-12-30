@@ -105,10 +105,7 @@ const DEEP = "/open/one/two/three/four"
 /** A kernel as a Worker of a page has it. The one of `../world.ts` can be stopped at each step, and that costs time. */
 async function newKernel(core: Core, bytesOf: BytesOf): Promise<WorkerCalls> {
   const at = kernelLayout({ pages: PAGES, processes: PROCESSES })
-  const modules =
-    core === Core.TYPESCRIPT
-      ? undefined
-      : await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
+  const modules = await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
   const memory = modules ? wordsOf(modules) : newMemory(at)
   formatFiles(memory, at, Durable.NO)
   const binding: Binding = modules

@@ -11,7 +11,7 @@ import type { Compiled } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootImage, pageFor } from "../check.ts"
 import type { Files } from "../core.ts"
-import { buildOf, Core, coreNamed } from "../core/builds.ts"
+import { buildOf, coreNamed } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import type { FromLane, ToLane } from "./lane-worker.ts"
 import type { OwnCore } from "./own-core.ts"
@@ -75,12 +75,9 @@ export const givesWorkers = (workers: Worker[]): Plan => ({
   },
 })
 
-/** Undefined for TypeScript, which needs nothing. */
-async function moduleForLanes(): Promise<WebAssembly.Module | undefined> {
+async function moduleForLanes(): Promise<WebAssembly.Module> {
   const core = coreNamed(process.env.LAB_CORE)
-  return core === Core.TYPESCRIPT
-    ? undefined
-    : compileForLanes(modulesFrom(buildOf(core, coreFile)))
+  return compileForLanes(modulesFrom(buildOf(core, coreFile)))
 }
 /** The page has a message for the Worker that answers, which reads it once its wake word has moved and its bell has rung. */
 function wakeLanes({ page }: ReturnType<typeof pageFor>, bell: Int32Array): void {

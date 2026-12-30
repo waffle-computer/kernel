@@ -40,7 +40,6 @@ class CheckedPage extends PageInRust {
 }
 
 function choice() {
-  if (selected === Core.TYPESCRIPT) return {}
   const source = sourceOf(buildOf(selected, coreFile))
   const page = selected === Core.RUST ? PageInRust : CheckedPage
   return { core: { ...source, PageInRust: page } }
@@ -94,21 +93,14 @@ test("the page and lane have distinct owners and only the selected kernel receiv
     expect(kernel.mutex.mayPark).toBe(false)
     expect(bell.worker).toBe(LANES)
     expect(bell.worker).not.toBe(kernel.worker)
-    if (selected === Core.TYPESCRIPT) {
-      expect(kernel).toBeInstanceOf(Kernel)
-      expect(files).toBeInstanceOf(Files)
-      expect(system.watches).toBeDefined()
-      expect(core).toBeUndefined()
-    } else {
-      expect(kernel).toBeInstanceOf(PageInRust.Owner)
-      expect(kernel).not.toBeInstanceOf(Kernel)
-      expect(files).not.toBeInstanceOf(Files)
-      expect(system.watches).toBeUndefined()
-      expect(files.inRust).toBe(core!.files)
-      expect(kernel.pageCore).toBe(core)
-      expect(core!.kernel).toBe(kernel)
-      expect(core!.needed instanceof CheckedCore).toBe(selected !== Core.RUST)
-    }
+    expect(kernel).toBeInstanceOf(PageInRust.Owner)
+    expect(kernel).not.toBeInstanceOf(Kernel)
+    expect(files).not.toBeInstanceOf(Files)
+    expect(system.watches).toBeUndefined()
+    expect(files.inRust).toBe(core!.files)
+    expect(kernel.pageCore).toBe(core)
+    expect(core!.kernel).toBe(kernel)
+    expect(core!.needed instanceof CheckedCore).toBe(selected !== Core.RUST)
     const wake = WORKER_BASE + LANES * W.WORDS + W.Wake
     const before = kernel.words[wake]!
     const rings = bell.words[Bell.Rings]!
@@ -181,101 +173,95 @@ test("a broken table with no wake ends the page and reports the same error once"
   }
 })
 
-test.skipIf(selected === Core.TYPESCRIPT)(
-  "retiring an idle Worker depends on the Rust decision and changes its state",
-  async () => {
-    const run = await start()
-    const { kernel, core, memory, at } = run.system
-    const rust = core!.needed
-    const retire = spyOn(rust, "endResting")
-    try {
-      const worker = new TableOwner(memory, at, HOME)
-      const Implementation = selected === Core.RUST ? RustCore : CheckedCore
-      const host = new Implementation(rust.modules, worker)
-      host.beReady()
-      const stamp = kernel.restingSince(HOME)
-      expect(stamp).not.toBe(NONE)
-      const slot = host.createHost()
-      expect(slot).toBeGreaterThanOrEqual(0)
-      expect(kernel.retire(HOME, stamp)).toBe(false)
-      expect(host.end(slot, 0)).toBe(false)
-      expect(kernel.retire(HOME, stamp + 1)).toBe(false)
-      expect(kernel.retire(HOME, stamp)).toBe(true)
-      expect(kernel.words[WORKER_BASE + HOME * W.WORDS + W.State]).toBe(WorkerState.Dead)
-      expect(retire.mock.calls).toEqual([
-        [HOME, stamp],
-        [HOME, stamp + 1],
-        [HOME, stamp],
-      ])
-    } finally {
-      retire.mockRestore()
-      await run.system.stop()
-      await released(run)
-    }
-  },
-)
+test("retiring an idle Worker depends on the Rust decision and changes its state", async () => {
+  const run = await start()
+  const { kernel, core, memory, at } = run.system
+  const rust = core!.needed
+  const retire = spyOn(rust, "endResting")
+  try {
+    const worker = new TableOwner(memory, at, HOME)
+    const Implementation = selected === Core.RUST ? RustCore : CheckedCore
+    const host = new Implementation(rust.modules, worker)
+    host.beReady()
+    const stamp = kernel.restingSince(HOME)
+    expect(stamp).not.toBe(NONE)
+    const slot = host.createHost()
+    expect(slot).toBeGreaterThanOrEqual(0)
+    expect(kernel.retire(HOME, stamp)).toBe(false)
+    expect(host.end(slot, 0)).toBe(false)
+    expect(kernel.retire(HOME, stamp + 1)).toBe(false)
+    expect(kernel.retire(HOME, stamp)).toBe(true)
+    expect(kernel.words[WORKER_BASE + HOME * W.WORDS + W.State]).toBe(WorkerState.Dead)
+    expect(retire.mock.calls).toEqual([
+      [HOME, stamp],
+      [HOME, stamp + 1],
+      [HOME, stamp],
+    ])
+  } finally {
+    retire.mockRestore()
+    await run.system.stop()
+    await released(run)
+  }
+})
 
-test.skipIf(selected === Core.TYPESCRIPT)(
-  "a page that fails during a disk open keeps the charge until the Worker drops its tables",
-  async () => {
-    const { core } = choice()
-    if (!core) throw new Error("no core selected")
-    const url = "https://example.test/runtime/kernel.wasm"
-    const failure = new WebAssembly.LinkError("incompatible kernel")
-    const locks = new PlayedLocks()
-    const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
-    const counted = new CountedMemory(ledger.openRuntime(defaultSharedMemoryPlatform))
-    const disk = new PlayedWorker()
-    const dropped = Promise.withResolvers<void>()
-    const failures: unknown[] = []
-    const messages = spyOn(disk, "postMessage").mockImplementation((message) => {
-      if (typeof message === "object" && message && "drop" in message) dropped.resolve()
+test("a page that fails during a disk open keeps the charge until the Worker drops its tables", async () => {
+  const { core } = choice()
+  if (!core) throw new Error("no core selected")
+  const url = "https://example.test/runtime/kernel.wasm"
+  const failure = new WebAssembly.LinkError("incompatible kernel")
+  const locks = new PlayedLocks()
+  const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
+  const counted = new CountedMemory(ledger.openRuntime(defaultSharedMemoryPlatform))
+  const disk = new PlayedWorker()
+  const dropped = Promise.withResolvers<void>()
+  const failures: unknown[] = []
+  const messages = spyOn(disk, "postMessage").mockImplementation((message) => {
+    if (typeof message === "object" && message && "drop" in message) dropped.resolve()
+  })
+  class WrongBuild extends PageInRust {
+    constructor(kernel: TableOwner, modules: CoreModules, report: (error: unknown) => void) {
+      super(kernel, modules, report, () => {
+        throw failure
+      })
+    }
+  }
+  try {
+    const opening = System.boot({
+      core: {
+        ...core,
+        addressOf: () => url,
+        getModule: () => core.getModule(CORE_FILE),
+        PageInRust: WrongBuild,
+      },
+      firstPrograms: async () => ({
+        rows: [],
+        image: { entries: [], bytes: new SharedArrayBuffer(0) },
+      }),
+      workers: 1,
+      volume: "wrong-build",
+      locks,
+      counted,
+      makeWorker: () => disk as unknown as Worker,
+      onError: (error) => failures.push(error),
     })
-    class WrongBuild extends PageInRust {
-      constructor(kernel: TableOwner, modules: CoreModules, report: (error: unknown) => void) {
-        super(kernel, modules, report, () => {
-          throw failure
-        })
-      }
-    }
-    try {
-      const opening = System.boot({
-        core: {
-          ...core,
-          addressOf: () => url,
-          getModule: () => core.getModule(CORE_FILE),
-          PageInRust: WrongBuild,
-        },
-        firstPrograms: async () => ({
-          rows: [],
-          image: { entries: [], bytes: new SharedArrayBuffer(0) },
-        }),
-        workers: 1,
-        volume: "wrong-build",
-        locks,
-        counted,
-        makeWorker: () => disk as unknown as Worker,
-        onError: (error) => failures.push(error),
-      })
-      await expect(opening).rejects.toBeInstanceOf(RuntimeFileError)
-      await expect(opening).rejects.toMatchObject({
-        cause: failure,
-        reason: RuntimeFileFailure.OTHER_VERSION,
-        url,
-      })
-      await dropped.promise
-      expect(messages).toHaveBeenCalledTimes(2)
-      expect(ledger.snapshot().reservedBytes).toBeGreaterThan(0)
-      disk.onmessage?.({ data: { dropped: true } })
-      while (ledger.snapshot().reservedBytes || locks.held.size) await Bun.sleep(1)
-      expect(disk.isEnded).toBe(true)
-      expect(failures).toEqual([])
-    } finally {
-      messages.mockRestore()
-      disk.terminate()
-    }
-  },
-)
+    await expect(opening).rejects.toBeInstanceOf(RuntimeFileError)
+    await expect(opening).rejects.toMatchObject({
+      cause: failure,
+      reason: RuntimeFileFailure.OTHER_VERSION,
+      url,
+    })
+    await dropped.promise
+    expect(messages).toHaveBeenCalledTimes(2)
+    expect(ledger.snapshot().reservedBytes).toBeGreaterThan(0)
+    disk.onmessage?.({ data: { dropped: true } })
+    while (ledger.snapshot().reservedBytes || locks.held.size) await Bun.sleep(1)
+    expect(disk.isEnded).toBe(true)
+    expect(failures).toEqual([])
+  } finally {
+    messages.mockRestore()
+    disk.terminate()
+  }
+})
 
 test("a negative slot cannot end the page process with the same low bits", async () => {
   const run = await start()

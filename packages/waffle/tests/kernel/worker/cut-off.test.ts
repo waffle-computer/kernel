@@ -1,8 +1,3 @@
-/**
- * A call of a program that is cut off in the middle of a change. The program ends by it, also one that catches all that can be
- * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
- */
-import { orphansOf } from "../audit/handles.ts"
 import { setProcessWord, endProcess, forkChild, ProcessCalls } from "../processes.ts"
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
@@ -11,22 +6,19 @@ import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { afterSteps, CombinedCalls, Files, Mishap } from "../core.ts"
+import { afterSteps, CombinedCalls, Mishap } from "../core.ts"
 import { Job, NONE, P, ProcState, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
-import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
 import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased as test } from "../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost, sceneOf } from "../scene.ts"
-import { broken } from "../world.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { auditFiles } from "../audit/files.ts"
 import {
   catching,
   EMPTIES,
   FRESH,
-  MAKES,
   QUIET,
   quiet,
   type Round,
@@ -42,8 +34,6 @@ const { skip } = anyTest
 /** The build that a page gets has no place where it could be cut off. */
 const testSteps = core === Core.RUST ? skip : test
 const testInRust = core === Core.CHECKED ? test : skip
-/** For what breaks down in a function of the TypeScript core, which a program on another core doesn't come to. */
-const testInTypeScript = core === Core.TYPESCRIPT ? test : skip
 
 testSteps(
   "a program that traps with the lock has given it back before anything else happens",
@@ -299,81 +289,8 @@ test("a program that breaks down while it starts another one leaves those alone 
   await untilLeft(host, count)
   expect(auditKernel(kernel)).toEqual([])
 })
-
-/** What only a call in TypeScript has: the store's transaction and the notes of its Worker. */
-function inTypeScript({ calls }: SuspendHost): CombinedCalls {
-  if (calls instanceof CombinedCalls) return calls
-  throw new Error("this Worker has no calls in TypeScript")
-}
-testInTypeScript(
-  "what a call that broke down has noted does not count for the next one",
-  async () => {
-    const host = await bootReleased()
-    const calls = inTypeScript(host)
-    const { files, kernel } = calls
-    await put(host, MAKES)
-    const SOMEBODY = 7
-    const { mkdir } = calls
-    calls.mkdir = () => {
-      calls.mkdir = mkdir
-      files.begin()
-      files.waiter = calls.halfOpen = SOMEBODY
-      return fault()
-    }
-    expect(await runIt(host, () => {})).toEqual(BROKEN)
-    expect([kernel.mutex.holder, files.waiter, calls.halfOpen]).toEqual([0, Waiter.NOBODY, 0])
-    expect(auditKernel(kernel)).toEqual([])
-  },
-)
-
-testInTypeScript("a call that breaks down between two steps no longer keeps the file", async () => {
-  const host = await bootReleased()
-  const { files, kernel } = inTypeScript(host)
-  await put(host, EMPTIES)
-  await fill(host)
-  const kept = (): number => orphansOf(files, kernel.worker).length
-  const before = kept()
-  let during = 0
-  const { emptyRest } = files
-  files.emptyRest = () => {
-    files.emptyRest = emptyRest
-    files.pauseStep()
-    during = kept()
-    files.begin()
-    return fault()
-  }
-  expect(await runIt(host, () => {})).toEqual(BROKEN)
-  expect([kernel.mutex.holder, during, kept()]).toEqual([0, before + 1, before])
-  expect(auditKernel(kernel)).toEqual([])
-})
-
-/** Files whose change breaks down before one of the words that it writes. */
-class Breaking extends Files {
-  /** So many words are written before that. */
-  left = Infinity
-  protected override set(address: number, value: number): void {
-    if (this.left-- === 0) return fault()
-    super.set(address, value)
-  }
-}
 /** So many words a program writes that makes a directory, removes it, and begins again. */
 const WORDS = 30
-testInTypeScript(
-  "a call that is cut off before any word of its change leaves no mark",
-  async () => {
-    const host = await bootReleased({ Files: Breaking })
-    await put(host, MAKES)
-    const calls = inTypeScript(host)
-    const files = calls.files as Breaking
-    for (let step = 0; step < WORDS; step++) {
-      const cutAt = (): void => void (files.left = step)
-      // Its end closes this file, and that is the next change of files here.
-      const ended = await runIt(host, cutAt, `exec ${PROGRAM} 5<${PROGRAM}`)
-      expect([step, ended, broken(calls)]).toEqual([step, BROKEN, []])
-    }
-    expect((await sh(host, "echo went on")).out).toBe("went on\n")
-  },
-)
 
 /** The one that has started the program, the program and its child. */
 const WITH_CHILD = 3

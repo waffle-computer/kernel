@@ -3,7 +3,6 @@ import { auditStore, stopIfUnsaved } from "../page-locks.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { Errno, G, LANES } from "../../../kernel/tables/layout.ts"
-import { isInRust } from "../core/files.ts"
 import { pageStore } from "../page/page-store.ts"
 import { stopSystem } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
@@ -52,7 +51,7 @@ test("stopping the system is visible to every Worker", () => {
   expect(words[G.Over]).toBe(Over.STOPPED)
 })
 
-test.skipIf(!isInRust())("the host cannot leave a stop for TypeScript to finish", () => {
+test("the host cannot leave a stop for TypeScript to finish", () => {
   const { kernel } = makeWorld()
   const refused = spyOn(kernel.core!, "forceStop").mockReturnValueOnce(undefined)
   try {

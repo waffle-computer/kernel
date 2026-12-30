@@ -81,22 +81,19 @@ function betweenAttempts(change: () => void) {
   return { program: new Program(world, false, undefined, runOther), turns: () => turns }
 }
 
-test.if(core !== Core.TYPESCRIPT)(
-  "a write retries with its own bytes after another program uses the stage",
-  () => {
-    const target = "/open/target"
-    const fd = open(world, `${FOLDER}/file`, Access.Write)
-    const { program, turns } = betweenAttempts(() => replace(fd, target, Access.Write, Open.CREAT))
-    const text = "the original bytes"
-    expect(program.writeText(fd, text)).toBe(0)
-    expect(turns()).toBe(1)
-    const reader = new Program(world, false)
-    expect(reader.read(open(world, target, Access.Read), text.length)).toBe(0)
-    expect(Buffer.from(reader.moved()).toString()).toBe(text)
-  },
-)
+test("a write retries with its own bytes after another program uses the stage", () => {
+  const target = "/open/target"
+  const fd = open(world, `${FOLDER}/file`, Access.Write)
+  const { program, turns } = betweenAttempts(() => replace(fd, target, Access.Write, Open.CREAT))
+  const text = "the original bytes"
+  expect(program.writeText(fd, text)).toBe(0)
+  expect(turns()).toBe(1)
+  const reader = new Program(world, false)
+  expect(reader.read(open(world, target, Access.Read), text.length)).toBe(0)
+  expect(Buffer.from(reader.moved()).toString()).toBe(text)
+})
 
-test.if(core !== Core.TYPESCRIPT)("a terminal retry stages its own window size again", () => {
+test("a terminal retry stages its own window size again", () => {
   const fd = open(world, `${FOLDER}/file`, Access.Write)
   const { program, turns } = betweenAttempts(() => {
     expect(other.by.close(other.seat.proc, fd)).toBe(0)
@@ -297,7 +294,7 @@ test.if(core === Core.CHECKED || core === Core.LOADS)(
   },
 )
 
-test.if(core !== Core.TYPESCRIPT)("a relative lock lets its file go when the host fails", () => {
+test("a relative lock lets its file go when the host fails", () => {
   const { kernel, seat } = world
   const fd = open(world, `${FOLDER}/file`, Access.Write)
   hasThreads(world)

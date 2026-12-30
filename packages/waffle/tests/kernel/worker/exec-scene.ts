@@ -22,7 +22,7 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import { type JobRequest, MaskChange } from "../../../kernel/tables/process.ts"
 import { formatFiles } from "../core.ts"
-import { comparisonKernel, completed } from "../host-reply.ts"
+import { completed, selectedCore } from "../host-reply.ts"
 import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { begin as beginSystem, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { valueOf } from "../../../kernel/abi/child-status.ts"
@@ -78,9 +78,8 @@ const forWorker = (worker: number): World =>
 const WORD_BITS = 32
 /** A Worker hears of a shared memory from the one that made it. Until then it gets no thread that runs in it. */
 function learnMemory(kernel: WorkerKernel, memory: number): void {
-  const { core, worker, words } = kernel
-  if (core) completed(core.learnMemory(memory), "learn of the memory")
-  else comparisonKernel(kernel).learnMemory(memory)
+  const { worker, words } = kernel
+  completed(selectedCore(kernel).learnMemory(memory), "learn of the memory")
   const known = MEMORY_BASE + memory * M.WORDS + M.Known + Math.floor(worker / WORD_BITS)
   if ((Atomics.load(words, known) & (1 << (worker % WORD_BITS))) === 0)
     throw new Error(`Worker ${worker} does not know memory ${memory}`)
@@ -102,7 +101,7 @@ export function scene() {
   }
   const { kernel: starter, jobs: starterJobs } = begin(STARTER, Job.Exec)
   starterJobs.setIdle(false)
-  const parent = createHost(starter, STARTER)
+  const parent = createHost(starter)
   const slot = forkProcess(starter, parent)
   expect(slot).toBeGreaterThanOrEqual(0)
   const { kernel: home, jobs: homeJobs, programs } = begin(FIRST, Job.Exec)
@@ -128,7 +127,7 @@ export function scene() {
   const second = addThread(SECOND)
   const third = addThread(THIRD)
   const { kernel: next, jobs: nextJobs } = begin(NEXT, Job.Exec)
-  const self = createHost(page, PAGE_OWNER)
+  const self = createHost(page)
   const pid = page.proc(slot, P.Pid)
   expect(pid).toBeGreaterThan(0)
   return { page, self, starter, parent, next, nextJobs, slot, pid, first, second, third }
@@ -264,8 +263,7 @@ export function pending(kernel: WorkerKernel, slot: number): number {
 
 /** A stopped process never runs a handler. A mask blocking everything would defer every due handler. */
 export function deliverable({ kernel, slot }: Thread): boolean {
-  if (!kernel.core) return comparisonKernel(kernel).deliverable(slot)
-  return !kernel.isStopped(slot) && kernel.core.holdsBack(slot, -1)
+  return !kernel.isStopped(slot) && selectedCore(kernel).holdsBack(slot, -1)
 }
 
 export const Who = { First: "first", Second: "second", Third: "third" } as const

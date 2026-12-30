@@ -14,7 +14,6 @@ import { Head, PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { handlesOf } from "../audit/handles.ts"
 import { copyInto, copyOf, restore, tablesOf } from "../compared-tables.ts"
-import { Core } from "../core/builds.ts"
 import { TimedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
 import { Image, programOf } from "../core/image.ts"
@@ -25,7 +24,6 @@ import { ALL_STEPS_HANG_MS, chooseForFile } from "../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 
 const core = await chooseForFile(afterAll)
-const testInRust = test.skipIf(core === Core.TYPESCRIPT)
 const steps = buildWithSteps(core)
 /** Everybody but the one that stops runs on the build that was asked for. Only the build with pauses can stop at each step. */
 const withSteps = test.skipIf(steps === undefined)
@@ -144,7 +142,7 @@ function atEachStep(
   }
 }
 
-testInRust("a renewal keeps the file and has nothing open", () => {
+test("a renewal keeps the file and has nothing open", () => {
   const scene = newScene()
   const count = handlesOf(scene.world.files).length
   renew(scene, 0, () => {})
@@ -153,7 +151,7 @@ testInRust("a renewal keeps the file and has nothing open", () => {
   expect(broken(scene.world)).toEqual([])
 })
 
-testInRust("a third version meanwhile: the order that ends last has the file", () => {
+test("a third version meanwhile: the order that ends last has the file", () => {
   atEachStep(
     ({ other }) => image.install(other, TOOL, THIRD),
     (scene, at, steps) => {
@@ -163,7 +161,7 @@ testInRust("a third version meanwhile: the order that ends last has the file", (
   )
 })
 
-testInRust("a user writes the file between two steps: that stays, without a source", () => {
+test("a user writes the file between two steps: that stays, without a source", () => {
   const written: number[] = []
   atEachStep(
     ({ other: { by, tasks } }, at) => {
@@ -182,32 +180,29 @@ testInRust("a user writes the file between two steps: that stays, without a sour
   expect(written.length).toBeGreaterThan(2)
 })
 
-testInRust(
-  "somebody brings the bytes of the new version too early: it is whole nevertheless",
-  () => {
-    const contents = { bytes: image.programs[NEW]!, source: image.sourceOf(NEW) }
-    const answers: number[] = []
-    atEachStep(
-      ({ other, world, ino }) => {
-        const filling = { row: world.rowOf(TOOL), file: ino, program: NO_PROGRAM }
-        const rust = other.kernel.core
-        if (!(rust instanceof RustCore)) throw new Error("no core for the bytes")
-        let first = 0
-        do first = rust.bringStep(0, { ...filling, first }, contents)
-        while (first > 0)
-        answers.push(first)
-      },
-      (scene, at, steps) => {
-        // With all its bytes in the store it no longer needs a source.
-        const source = at >= steps ? NO_SOURCE : NEW
-        expect([at, seen(scene, TOOL)]).toEqual([at, { ...wholeOf(scene.ino, NEW), source }])
-        // While the bytes of the old one go, it takes none of the new one.
-        const isRenewing = at > 0 && at < steps
-        expect([at, answers.at(-1)]).toEqual([at, isRenewing ? -Errno.IO : 0])
-      },
-    )
-  },
-)
+test("somebody brings the bytes of the new version too early: it is whole nevertheless", () => {
+  const contents = { bytes: image.programs[NEW]!, source: image.sourceOf(NEW) }
+  const answers: number[] = []
+  atEachStep(
+    ({ other, world, ino }) => {
+      const filling = { row: world.rowOf(TOOL), file: ino, program: NO_PROGRAM }
+      const rust = other.kernel.core
+      if (!(rust instanceof RustCore)) throw new Error("no core for the bytes")
+      let first = 0
+      do first = rust.bringStep(0, { ...filling, first }, contents)
+      while (first > 0)
+      answers.push(first)
+    },
+    (scene, at, steps) => {
+      // With all its bytes in the store it no longer needs a source.
+      const source = at >= steps ? NO_SOURCE : NEW
+      expect([at, seen(scene, TOOL)]).toEqual([at, { ...wholeOf(scene.ino, NEW), source }])
+      // While the bytes of the old one go, it takes none of the new one.
+      const isRenewing = at > 0 && at < steps
+      expect([at, answers.at(-1)]).toEqual([at, isRenewing ? -Errno.IO : 0])
+    },
+  )
+})
 
 /** Renames the old file before this step. Answers what is there afterwards. */
 function renamedBefore(at: (steps: number) => number) {
@@ -217,30 +212,26 @@ function renamedBefore(at: (steps: number) => number) {
   expect(broken(scene.world)).toEqual([])
   return scene
 }
-testInRust(
-  "a rename before the first step: the old file is whole, and the path has a new one",
-  () => {
-    const scene = renamedBefore(() => 0)
-    expect(seen(scene, MOVED)).toEqual(oldOf(scene.ino))
-    const { ino } = scene.world.root.look(TOOL)
-    expect(ino).not.toBe(scene.ino)
-    expect(seen(scene, TOOL)).toEqual(wholeOf(ino, NEW))
-  },
-)
-testInRust("a rename after the last step moves the new version", () => {
+test("a rename before the first step: the old file is whole, and the path has a new one", () => {
+  const scene = renamedBefore(() => 0)
+  expect(seen(scene, MOVED)).toEqual(oldOf(scene.ino))
+  const { ino } = scene.world.root.look(TOOL)
+  expect(ino).not.toBe(scene.ino)
+  expect(seen(scene, TOOL)).toEqual(wholeOf(ino, NEW))
+})
+test("a rename after the last step moves the new version", () => {
   const scene = renamedBefore((steps) => steps)
   expect(seen(scene, MOVED)).toEqual(wholeOf(scene.ino, NEW))
   expect(isThere(scene.world, TOOL)).toBe(false)
 })
-testInRust("a rename between two steps: the path has the whole new version", () => {
+test("a rename between two steps: the path has the whole new version", () => {
   const scene = renamedBefore(() => 1)
   const { ino } = scene.world.root.look(TOOL)
   expect(ino).not.toBe(scene.ino)
   expect(seen(scene, TOOL)).toEqual(wholeOf(ino, NEW))
 })
 // Each step looks for the file by its path again. The renamed one stays half renewed: the source of the new one, and other bytes.
-const failsInRust = core === Core.TYPESCRIPT ? test.skip : test.failing
-failsInRust("a rename between two steps: the renamed file is one whole version", () => {
+test.failing("a rename between two steps: the renamed file is one whole version", () => {
   const scene = renamedBefore(() => 1)
   expect([oldOf(scene.ino), wholeOf(scene.ino, NEW)]).toContainEqual(seen(scene, MOVED))
 })

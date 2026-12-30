@@ -8,7 +8,6 @@ import { Supplies } from "../../../../../kernel/page/own/supplies.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
-import { isInRust } from "../../../core/files.ts"
 import { endAll, start } from "../rooted/product.ts"
 import { chooseForFile } from "../../../scene.ts"
 
@@ -117,7 +116,7 @@ test("a prefix has its place where a link leads, and none when that is a file", 
 })
 
 for (const errno of [StoreErrno.NOENT, StoreErrno.NOTDIR, StoreErrno.LOOP])
-  test.skipIf(!isInRust())(`a lost directory scan is not cached after errno ${errno}`, async () => {
+  test(`a lost directory scan is not cached after errno ${errno}`, async () => {
     const { files, filesystem } = await start()
     await filesystem.mkdirp("/lib/deep")
     const places = new Places(files, () => ["/lib"])

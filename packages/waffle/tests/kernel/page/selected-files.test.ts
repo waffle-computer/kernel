@@ -12,7 +12,6 @@ import { DiskState, Head, PAGE } from "../../../kernel/tables/store.ts"
 import { Errno } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { Files, Kernel } from "../core.ts"
-import { Core } from "../core/builds.ts"
 import { handlesOf } from "../audit/handles.ts"
 import { emptyPage } from "./page-store.ts"
 import { chooseForFile } from "../scene.ts"
@@ -20,9 +19,7 @@ import { Disk, errnoOf } from "./api/files/file-runtime.ts"
 import { optionsFor } from "./api/late-files/reader.ts"
 import { afterCrash, bytesOf, durable, endAll, read, start } from "./api/rooted/product.ts"
 
-const selected = await chooseForFile(afterAll)
-const inRust = selected !== Core.TYPESCRIPT
-const rustOnly = test.skipIf(!inRust)
+await chooseForFile(afterAll)
 afterEach(endAll)
 
 function forbidden(): never {
@@ -40,8 +37,8 @@ function failClose(rust: PageFilesInRust) {
 
 test("a page can write and read without a Worker or a disk", async () => {
   const { page, files } = emptyPage()
-  expect(page instanceof Kernel).toBe(!inRust)
-  expect(files instanceof Files).toBe(!inRust)
+  expect(page instanceof Kernel).toBe(false)
+  expect(files instanceof Files).toBe(false)
   const { contents } = new PageStore(files)
   const before = handlesOf(files)
   const bytes = bytesOf("a page file")
@@ -70,20 +67,18 @@ test("a sync ticket names this request and wakes the disk", async () => {
 test("the selected owner publishes bytes and a durable receipt that survive reopen", async () => {
   const disk = new MemoryFile()
   const { kernel, files, filesystem } = await start({ disk: Disk.CALM, file: disk })
-  expect(kernel instanceof Kernel).toBe(!inRust)
-  expect(files instanceof Files).toBe(!inRust)
-  expect(files.inRust !== undefined).toBe(inRust)
+  expect(kernel instanceof Kernel).toBe(false)
+  expect(files instanceof Files).toBe(false)
+  expect(files.inRust !== undefined).toBe(true)
   expect(files.lock.mayPark).toBe(false)
-  if (inRust) expect(files.lock).toBe(kernel.mutex)
-  const traps = inRust
-    ? [
-        spyOn(Files.prototype, "patient").mockImplementation(forbidden),
-        spyOn(Files.prototype, "open").mockImplementation(forbidden),
-        spyOn(Files.prototype, "write").mockImplementation(forbidden),
-        spyOn(Files.prototype, "close").mockImplementation(forbidden),
-        spyOn(Files.prototype, "askSync").mockImplementation(forbidden),
-      ]
-    : []
+  expect(files.lock).toBe(kernel.mutex)
+  const traps = [
+    spyOn(Files.prototype, "patient").mockImplementation(forbidden),
+    spyOn(Files.prototype, "open").mockImplementation(forbidden),
+    spyOn(Files.prototype, "write").mockImplementation(forbidden),
+    spyOn(Files.prototype, "close").mockImplementation(forbidden),
+    spyOn(Files.prototype, "askSync").mockImplementation(forbidden),
+  ]
   const { w } = files
   const want = w[Head.SYNC_WANT]!
   const wake = w[Head.DISK_WAKE]!
@@ -112,7 +107,7 @@ test("the selected owner publishes bytes and a durable receipt that survive reop
   await next.close()
 })
 
-rustOnly("a short write reports its prefix, a failed close releases the handle once", async () => {
+test("a short write reports its prefix, a failed close releases the handle once", async () => {
   const { files, filesystem, open } = await start()
   const rust = files.inRust!
   const root = await filesystem.root("/work")
@@ -195,7 +190,7 @@ test.each([
   expect(await filesystem.readFile("/bin/tool")).toEqual(tool)
 })
 
-rustOnly("an aborted copy returns the held pages before the next file call", async () => {
+test("an aborted copy returns the held pages before the next file call", async () => {
   const { files, filesystem, kernel, open } = await start()
   const root = await filesystem.root("/work")
   const text = "x".repeat(PAGE + 1)
@@ -251,58 +246,55 @@ rustOnly("an aborted copy returns the held pages before the next file call", asy
   await root.close()
 })
 
-rustOnly(
-  "aborting between committed parts leaves the original file pending for a fresh fill",
-  async () => {
-    const { files, filesystem, open, kernel } = await start({ disk: Disk.CALM, pages: 256 })
-    const rust = files.inRust!
-    const root = await filesystem.root("/work")
-    const text = "a".repeat(2 * 1024 * 1024) + "end"
-    await root.createPending("data", await optionsFor(text))
-    const { stat } = (await new Steps(files).findWhole(ROOT_INO, "/work/data", false))!
-    const before = open()
-    const pending = new Pending(kernel, files, {}, fillOnPage(files))
-    const stop = new AbortController()
-    const aborted = new Error("cancel after the first part")
-    const fill = rust.fill.bind(rust)
-    const progress = spyOn(rust, "fill").mockImplementation((part, contents) => {
-      const next = fill(part, contents)
-      if (next !== undefined && next > 0) stop.abort(aborted)
-      return next
-    })
-    const bytes = bytesOf(text)
-    try {
-      const filling = pending.bringContents(stat.row, stat.source, stop.signal, { bytes })
-      await expect(filling).rejects.toBe(aborted)
-      expect(progress).toHaveBeenCalled()
-    } finally {
-      progress.mockRestore()
-    }
-    expect(open()).toBe(before)
-    expect(files.w[Head.HELD + PAGE_OWNER]).toBe(0)
+test("aborting between committed parts leaves the original file pending for a fresh fill", async () => {
+  const { files, filesystem, open, kernel } = await start({ disk: Disk.CALM, pages: 256 })
+  const rust = files.inRust!
+  const root = await filesystem.root("/work")
+  const text = "a".repeat(2 * 1024 * 1024) + "end"
+  await root.createPending("data", await optionsFor(text))
+  const { stat } = (await new Steps(files).findWhole(ROOT_INO, "/work/data", false))!
+  const before = open()
+  const pending = new Pending(kernel, files, {}, fillOnPage(files))
+  const stop = new AbortController()
+  const aborted = new Error("cancel after the first part")
+  const fill = rust.fill.bind(rust)
+  const progress = spyOn(rust, "fill").mockImplementation((part, contents) => {
+    const next = fill(part, contents)
+    if (next !== undefined && next > 0) stop.abort(aborted)
+    return next
+  })
+  const bytes = bytesOf(text)
+  try {
+    const filling = pending.bringContents(stat.row, stat.source, stop.signal, { bytes })
+    await expect(filling).rejects.toBe(aborted)
+    expect(progress).toHaveBeenCalled()
+  } finally {
+    progress.mockRestore()
+  }
+  expect(open()).toBe(before)
+  expect(files.w[Head.HELD + PAGE_OWNER]).toBe(0)
+  expect(files.isElsewhere(stat.row)).toBe(true)
+  // Queue a real rename behind the first committed part and ahead of the next one.
+  let move: Promise<number> | undefined
+  const rename = (): number => {
     expect(files.isElsewhere(stat.row)).toBe(true)
-    // Queue a real rename behind the first committed part and ahead of the next one.
-    let move: Promise<number> | undefined
-    const rename = (): number => {
-      expect(files.isElsewhere(stat.row)).toBe(true)
-      return rust.sure(rust.rename("/work/data", "/work/moved", { acts: ActsAs.Itself }))
-    }
-    const moving = spyOn(rust, "fill").mockImplementation((part, contents) => {
-      const next = fill(part, contents)
-      if (next !== undefined && next > 0) move ??= files.patient(rename)
-      return next
-    })
-    try {
-      const signal = new AbortController().signal
-      expect(await pending.bringContents(stat.row, stat.source, signal, { bytes })).toBe(0)
-      if (!move) throw new Error("The fill did not yield between parts")
-      expect(Math.abs(await move)).toBe(0)
-    } finally {
-      moving.mockRestore()
-    }
-    expect((await root.stat("moved")).ino).toBe(BigInt(stat.ino))
-    expect(await read(root, "moved", bytes.length)).toBe(text)
-    expect(open()).toBe(before)
-    await root.close()
-  },
-)
+    return rust.sure(rust.rename("/work/data", "/work/moved", { acts: ActsAs.Itself }))
+  }
+  const moving = spyOn(rust, "fill").mockImplementation((part, contents) => {
+    const next = fill(part, contents)
+    if (next !== undefined && next > 0) move ??= files.patient(rename)
+    return next
+  })
+  try {
+    const signal = new AbortController().signal
+    expect(await pending.bringContents(stat.row, stat.source, signal, { bytes })).toBe(0)
+    if (!move) throw new Error("The fill did not yield between parts")
+    expect(Math.abs(await move)).toBe(0)
+  } finally {
+    moving.mockRestore()
+  }
+  expect((await root.stat("moved")).ino).toBe(BigInt(stat.ino))
+  expect(await read(root, "moved", bytes.length)).toBe(text)
+  expect(open()).toBe(before)
+  await root.close()
+})

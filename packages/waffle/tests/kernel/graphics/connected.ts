@@ -18,7 +18,7 @@ import type { Link } from "../../../kernel/graphics/messages.ts"
 import { Questions } from "../../../kernel/graphics/questions.ts"
 import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { P, PROC_BASE } from "../../../kernel/tables/layout.ts"
-import { makeWorld, WORKER } from "../world.ts"
+import { makeWorld } from "../world.ts"
 
 export const RING_BYTES = 4096
 export const ID = 1
@@ -27,7 +27,7 @@ const shared = (bytes: number): SharedArrayBuffer => new SharedArrayBuffer(bytes
 /** Create the process after the test has chosen its core. */
 export function connections() {
   const { kernel } = makeWorld()
-  const slot = createHost(kernel, WORKER)
+  const slot = createHost(kernel)
   let pids = 0
   return () => connect(kernel, slot, ++pids)
 }

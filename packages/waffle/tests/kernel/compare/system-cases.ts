@@ -23,14 +23,14 @@ import { isBeginning } from "../../../kernel/tables/apps.ts"
 import { comparisonKernel, completed } from "../host-reply.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
 import { makeTerminal } from "../core/page-terminals.ts"
-import { newWorker, OTHER, WORKER } from "../world.ts"
+import { newWorker, OTHER } from "../world.ts"
 import { as, type Cases, joined, childOf, mask, open, pipe } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
 const [NOBODY, NOT_A_SIGNAL, FIRST_TERMINAL, ROOT_FD] = [9999, 77, 0, 3] as const
 const STATUS = 5 << 8
 
-const host = (p: Program): number => tryCreateHost(p.kernel, WORKER)
+const host = (p: Program): number => tryCreateHost(p.kernel)
 function fillAll(call: () => number): void {
   while (call() >= 0);
 }
@@ -50,7 +50,7 @@ const endResting = ({ world }: Program, stamp: number = SINCE): Answer =>
   Number(world.jobs.retire(RESTING, stamp))
 const HOSTS: Cases = {
   "a process of the page": { call: host },
-  "a process of the page for a user": { call: (p) => tryCreateHost(p.kernel, WORKER, 1000, 100) },
+  "a process of the page for a user": { call: (p) => tryCreateHost(p.kernel, 1000, 100) },
   "several pipes of the page": { prepare: isPage, call: severalPipes },
   "no pipe of the page": { prepare: isPage, call: (p) => severalPipes(p, 0) },
   "several pipes with room for one": {

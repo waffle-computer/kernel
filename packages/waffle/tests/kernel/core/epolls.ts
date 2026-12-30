@@ -55,7 +55,6 @@ const FEWEST_STEPS = 10
 const [SHORT_MS, LONG_MS] = [20, 100_000]
 const RAN_AND_RESTARTS = 1 | 2
 const LONG_LINE = `${"x".repeat(600)}\n`
-/** The TypeScript core tells the same room at each wait, for as long as there is some. */
 const ROOM_ON_TERMINAL = "room on a terminal is told once for each change"
 const LOST_NOTE = "a terminal key survives a Worker lost while serving the input note"
 const LOST_LINE =
@@ -715,9 +714,7 @@ const cases: Readonly<Record<string, Case>> = {
     const epoll = program.epoll()!
     const signals = program.signalfd(-1, setOf(Signal.INT))!
     h.world.signals.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
-    // The TypeScript sender never records the edge. Its level watch still sees the signal.
-    const edge = kernel.core ? EDGE : 0
-    program.watch(epoll, signals, Ready.In | edge)
+    program.watch(epoll, signals, Ready.In | EDGE)
     tells(f, program, epoll, "nothing", "")
     const absent = 30_000
     f.equal("no such process", h.world.signals.trySignal(absent, Signal.INT), -Errno.SRCH)
@@ -986,12 +983,4 @@ const cases: Readonly<Record<string, Case>> = {
 stopClock()
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
-// The TypeScript sender cannot broadcast to all other processes.
-const onlyInRust = new Set([ROOM_ON_TERMINAL, LOST_NOTE, LOST_LINE, BROADCAST])
-await runCases(
-  cases,
-  (name) =>
-    (core === Core.TYPESCRIPT && onlyInRust.has(name)) ||
-    // Only the build for tests can be cut off at any step.
-    (core !== Core.CHECKED && name === CUT_PRINT),
-)
+await runCases(cases, (name) => core !== Core.CHECKED && name === CUT_PRINT)

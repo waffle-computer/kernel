@@ -18,7 +18,6 @@ import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { handlesOf, orphansOf } from "../audit/handles.ts"
 import { copyInto, copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { ActsAs } from "../core.ts"
-import { Core } from "../core/builds.ts"
 import { TimedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
 import { OwnPage } from "../core/own-page.ts"
@@ -29,7 +28,6 @@ import { ALL_STEPS_HANG_MS, chooseForFile } from "../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, WORKER, type World } from "../world.ts"
 
 const core = await chooseForFile(afterAll)
-const testInRust = test.skipIf(core === Core.TYPESCRIPT)
 const steps = buildWithSteps(core)
 /** Everybody but the one that stops runs on the build that was asked for. Only the build with pauses can stop at each step. */
 const withSteps = test.skipIf(steps === undefined)
@@ -304,33 +302,29 @@ function openWhileBusy(busy: number) {
   return { world, long, page, count, open, handle, error }
 }
 
-testInRust(
-  "the page finds the lock taken: its open cuts nothing, keeps nothing, and works later",
-  () => {
-    const { world, long, page, count, open, handle, error } = openWhileBusy(1)
-    expect(error).toBeInstanceOf(LockTaken)
-    expect([handle, openCount(world), opensOf(world)]).toEqual([undefined, count, 0])
-    expect(world.root.look(LOG)).toEqual(long)
-    expect(lastByte(world, long.size)).toBe(1)
-    expect(broken(world)).toEqual([])
+test("the page finds the lock taken: its open cuts nothing, keeps nothing, and works later", () => {
+  const { world, long, page, count, open, handle, error } = openWhileBusy(1)
+  expect(error).toBeInstanceOf(LockTaken)
+  expect([handle, openCount(world), opensOf(world)]).toEqual([undefined, count, 0])
+  expect(world.root.look(LOG)).toEqual(long)
+  expect(lastByte(world, long.size)).toBe(1)
+  expect(broken(world)).toEqual([])
 
-    const later = open()
-    expect(later).toBeGreaterThan(0)
-    expect(world.root.look(LOG)).toMatchObject({ ino: long.ino, size: 0 })
-    expect([openCount(world), opensOf(world)]).toEqual([count + 1, 1])
-    expect(page.rust.close(later!)).toBe(0)
-    expect([openCount(world), opensOf(world), broken(world)]).toEqual([count, 0, []])
-  },
-)
+  const later = open()
+  expect(later).toBeGreaterThan(0)
+  expect(world.root.look(LOG)).toMatchObject({ ino: long.ino, size: 0 })
+  expect([openCount(world), opensOf(world)]).toEqual([count + 1, 1])
+  expect(page.rust.close(later!)).toBe(0)
+  expect([openCount(world), opensOf(world), broken(world)]).toEqual([count, 0, []])
+})
 
-testInRust("the page finds the lock taken between two steps: no handle is lost", () => {
+test("the page finds the lock taken between two steps: no handle is lost", () => {
   const { world, page, count, handle } = openWhileBusy(2)
   if (handle !== undefined) expect(page.rust.close(handle)).toBe(0)
   expect([openCount(world), opensOf(world), broken(world)]).toEqual([count, 0, []])
 })
 // The rest of the cut is given up without a word: `open` answers a handle, and most of the file is still there.
-const failsInRust = core === Core.TYPESCRIPT ? test.skip : test.failing
-failsInRust("an open of the page that answers a handle has emptied the file", () => {
+test.failing("an open of the page that answers a handle has emptied the file", () => {
   const { world, handle } = openWhileBusy(2)
   if (handle !== undefined) expect(world.root.look(LOG).size).toBe(0)
 })

@@ -21,9 +21,6 @@ import { secondThread } from "../core/relatives.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 
 await chooseForFile(afterAll)
-
-const testInRust = test.skipIf(!isInRust())
-const testStepsInRust = isInRust() ? testSteps : test.skip
 const [WAIT, STAT, READ, SLEEP] = [
   "__waffle_wait32",
   "path_filestat_ext",
@@ -129,7 +126,7 @@ const pageWaits = Object.values(PLACES).flatMap((place) =>
     .filter(({ name }) => place === PLACES.suspends || !KNOWN.has(name))
     .map((signal) => ({ place, ...signal })),
 )
-testInRust.each(pageWaits)(
+test.each(pageWaits)(
   "$place: a wait for the page and a handler of $name",
   async ({ place, name, whenItRan }) => {
     for (const [flags, answer] of [
@@ -154,33 +151,30 @@ testInRust.each(pageWaits)(
   },
 )
 
-testInRust(
-  "a stack that is put aside: a program that was stopped in a wait for the page",
-  async () => {
-    for (const [name, flags, answer] of [
-      ["INT", RAN, Errno.INTR],
-      ["INT", RAN_AND_RESTARTS, 0],
-      ["CHLD", RAN, 0],
-    ] as const) {
-      const page = new Page()
-      const { h } = page
-      const program = callerOf(page, PLACES.suspends)
-      const handled = handles(h, program, Signal[name], flags)
-      page.act = () => {
-        if (page.waits > 1) return brings(page)
-        h.world.signals.kill(h.task.pid, Signal.STOP)
-        expect(h.world.kernel.isStopped(h.task.slot)).toBe(true)
-        h.world.signals.kill(h.task.pid, Signal[name])
-        h.world.signals.kill(h.task.pid, Signal.CONT)
-      }
-      expect(await resultOf(program, () => program.stat(PATH))).toBe(answer)
-      expect(handled()).toBe(1)
-      expect(page.waits).toBe(answer === 0 ? 2 : 1)
-      expect(page.questions.length).toBe(1)
-      expectWhole(h, STAT)
+test("a stack that is put aside: a program that was stopped in a wait for the page", async () => {
+  for (const [name, flags, answer] of [
+    ["INT", RAN, Errno.INTR],
+    ["INT", RAN_AND_RESTARTS, 0],
+    ["CHLD", RAN, 0],
+  ] as const) {
+    const page = new Page()
+    const { h } = page
+    const program = callerOf(page, PLACES.suspends)
+    const handled = handles(h, program, Signal[name], flags)
+    page.act = () => {
+      if (page.waits > 1) return brings(page)
+      h.world.signals.kill(h.task.pid, Signal.STOP)
+      expect(h.world.kernel.isStopped(h.task.slot)).toBe(true)
+      h.world.signals.kill(h.task.pid, Signal[name])
+      h.world.signals.kill(h.task.pid, Signal.CONT)
     }
-  },
-)
+    expect(await resultOf(program, () => program.stat(PATH))).toBe(answer)
+    expect(handled()).toBe(1)
+    expect(page.waits).toBe(answer === 0 ? 2 : 1)
+    expect(page.questions.length).toBe(1)
+    expectWhole(h, STAT)
+  }
+})
 
 /** The page's rule is for one wait. After that a read is restarted when the handler says so, and a sleep never. */
 const nextWaits = Object.values(PLACES).flatMap((place) =>
@@ -190,7 +184,7 @@ const nextWaits = Object.values(PLACES).flatMap((place) =>
     when: isPrompt ? "answered before the call slept" : "brought a name",
   })),
 )
-testInRust.each(nextWaits)(
+test.each(nextWaits)(
   "$place: the next wait has its own rule after the page $when",
   async ({ place, isPrompt }) => {
     const AN_HOUR_MS = 3_600_000
@@ -277,7 +271,7 @@ function twoThreads() {
   return { h, second, onSignal, send, acts, wait, isOver }
 }
 
-testInRust.each([
+test.each([
   ["sleeps until its own wake", false],
   ["sleeps until its own wake, also when the thread was woken before", true],
 ] as const)("the handler of a thread that is put aside %s", async (_, isWokenBefore) => {
@@ -300,68 +294,59 @@ testInRust.each([
   isOver()
 })
 
-testInRust(
-  "the handler of a thread that is put aside doesn't sleep when its word has changed",
-  async () => {
-    const { onSignal, send, acts, wait, isOver } = twoThreads()
-    const inner: number[] = []
-    onSignal(async () => {
-      inner.push(await wait(INNER, 1))
-      return RAN
-    })
-    acts.push(send)
-    expect(await wait(OUTER)).toBe(WaitResult.Woken)
-    expect(inner).toEqual([WaitResult.Changed])
-    isOver()
-  },
-)
+test("the handler of a thread that is put aside doesn't sleep when its word has changed", async () => {
+  const { onSignal, send, acts, wait, isOver } = twoThreads()
+  const inner: number[] = []
+  onSignal(async () => {
+    inner.push(await wait(INNER, 1))
+    return RAN
+  })
+  acts.push(send)
+  expect(await wait(OUTER)).toBe(WaitResult.Woken)
+  expect(inner).toEqual([WaitResult.Changed])
+  isOver()
+})
 
-testInRust(
-  "a thread that is put aside keeps a wake that came before a signal whose handler doesn't run",
-  async () => {
-    const { second, onSignal, send, acts, wait, isOver } = twoThreads()
-    // Another thread takes the signal first.
-    onSignal(async () => 0)
-    acts.push(() => {
-      expect(second.wakeAt(OUTER, ALL)).toBe(1)
-      send()
-    })
-    // Nobody wakes it a second time.
-    expect(await wait(OUTER)).toBe(WaitResult.Woken)
-    isOver()
-  },
-)
+test("a thread that is put aside keeps a wake that came before a signal whose handler doesn't run", async () => {
+  const { second, onSignal, send, acts, wait, isOver } = twoThreads()
+  // Another thread takes the signal first.
+  onSignal(async () => 0)
+  acts.push(() => {
+    expect(second.wakeAt(OUTER, ALL)).toBe(1)
+    send()
+  })
+  // Nobody wakes it a second time.
+  expect(await wait(OUTER)).toBe(WaitResult.Woken)
+  isOver()
+})
 
-testInRust(
-  "a thread that is put aside keeps a wake that comes while it leaves its wait for a handler",
-  async () => {
-    const { h, second, onSignal, send, acts, wait, isOver } = twoThreads()
-    const core = h.world.kernel.core!
-    const leave = core.endWaitAt
-    onSignal(async () => 0)
-    let woken = 0
-    acts.push(() => {
-      send()
-      core.endWaitAt = (slot) => {
-        core.endWaitAt = leave
-        expect(slot).toBe(h.task.slot)
-        woken = second.wakeAt(OUTER, ALL)
-        return leave.call(core, slot)
-      }
-    })
-    try {
-      expect(await wait(OUTER)).toBe(WaitResult.Woken)
-    } finally {
+test("a thread that is put aside keeps a wake that comes while it leaves its wait for a handler", async () => {
+  const { h, second, onSignal, send, acts, wait, isOver } = twoThreads()
+  const core = h.world.kernel.core!
+  const leave = core.endWaitAt
+  onSignal(async () => 0)
+  let woken = 0
+  acts.push(() => {
+    send()
+    core.endWaitAt = (slot) => {
       core.endWaitAt = leave
+      expect(slot).toBe(h.task.slot)
+      woken = second.wakeAt(OUTER, ALL)
+      return leave.call(core, slot)
     }
-    expect(woken).toBe(1)
-    isOver()
-  },
-)
+  })
+  try {
+    expect(await wait(OUTER)).toBe(WaitResult.Woken)
+  } finally {
+    core.endWaitAt = leave
+  }
+  expect(woken).toBe(1)
+  isOver()
+})
 
 // A call that has done some of its work
 
-testInRust.each([
+test.each([
   ["another thread goes to another directory", false],
   // No later step waits, so the handler runs when the call is over.
   ["a signal comes whose handler goes to another directory", true],
@@ -423,7 +408,7 @@ const leftOf = (program: EventProgram, timer: number): number => {
   return Number(program.times.first) / NS_PER_MS
 }
 
-testInRust("a timer with a period never has more left than that, however often it was due", () => {
+test("a timer with a period never has more left than that, however often it was due", () => {
   const { h, program, timer } = ticking()
   const earliest = sharedNow()
   expect(program.setTime(timer, inMs(PERIOD_MS, PERIOD_MS))).toBe(0)
@@ -441,28 +426,25 @@ testInRust("a timer with a period never has more left than that, however often i
   expectWhole(h, "timerfd_gettime", "timerfd_settime")
 })
 
-testStepsInRust(
-  "a timer that is looked at in the moment when it is due has a whole period left",
-  () => {
-    const { h, program, timer } = ticking()
-    const { core } = h.world.kernel
-    if (!(core instanceof CheckedCore)) throw new Error("nobody can set the clock of this core")
-    let now = Math.ceil(sharedNow())
-    core.readMoment = () => now
-    expect(program.setTime(timer, inMs(PERIOD_MS, PERIOD_MS))).toBe(0)
-    const seen: number[] = []
-    const wanted: number[] = []
-    for (let look = 1; look <= PERIODS * PERIOD_MS; look++) {
-      now += STEP_MS
-      seen.push(leftOf(program, timer))
-      wanted.push(PERIOD_MS - ((look * STEP_MS) % PERIOD_MS))
-    }
-    expect(seen).toEqual(wanted)
-    expect(program.take(timer)).toBe(BigInt(PERIODS))
-    // Nobody looked for several periods, and the last of them ends now.
-    now += PERIODS * PERIOD_MS
-    expect(leftOf(program, timer)).toBe(PERIOD_MS)
-    expect(program.take(timer)).toBe(BigInt(PERIODS))
-    expectWhole(h, "timerfd_gettime", "timerfd_settime")
-  },
-)
+testSteps("a timer that is looked at in the moment when it is due has a whole period left", () => {
+  const { h, program, timer } = ticking()
+  const { core } = h.world.kernel
+  if (!(core instanceof CheckedCore)) throw new Error("nobody can set the clock of this core")
+  let now = Math.ceil(sharedNow())
+  core.readMoment = () => now
+  expect(program.setTime(timer, inMs(PERIOD_MS, PERIOD_MS))).toBe(0)
+  const seen: number[] = []
+  const wanted: number[] = []
+  for (let look = 1; look <= PERIODS * PERIOD_MS; look++) {
+    now += STEP_MS
+    seen.push(leftOf(program, timer))
+    wanted.push(PERIOD_MS - ((look * STEP_MS) % PERIOD_MS))
+  }
+  expect(seen).toEqual(wanted)
+  expect(program.take(timer)).toBe(BigInt(PERIODS))
+  // Nobody looked for several periods, and the last of them ends now.
+  now += PERIODS * PERIOD_MS
+  expect(leftOf(program, timer)).toBe(PERIOD_MS)
+  expect(program.take(timer)).toBe(BigInt(PERIODS))
+  expectWhole(h, "timerfd_gettime", "timerfd_settime")
+})

@@ -1344,7 +1344,6 @@ interface Builds {
 type MakeSides = (habits: Habits, move: Subject["move"]) => readonly [Side, Side]
 
 async function prepareSides({ core, bytesOf }: Builds): Promise<MakeSides> {
-  if (core === Core.TYPESCRIPT) throw new Error("the random programs require a Rust build")
   const reference = core === Core.RUST ? Core.CHECKED : Core.RUST
   const selectReference = await prepareCore(reference, bytesOf)
   const selectCore = await prepareCore(core, bytesOf)

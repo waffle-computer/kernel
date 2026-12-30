@@ -23,9 +23,7 @@ const WORKER = 6
 const scenes = new WeakMap<WorkerKernel, Promise<World>>()
 
 /**
- * All small kernels of this test file get the core that `LAB_CORE` names, or the one in TypeScript when what the file tries is only
- * there. Call it before the first test: with a core in Rust, no kernel is made without it. The next file may run in the same process,
- * and has to choose too, so this one forgets its core `atEnd`.
+ * Each test file selects a build before making any tables. Another file can run in the same process.
  */
 export async function chooseForFile(
   atEnd: typeof afterAll,

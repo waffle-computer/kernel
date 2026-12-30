@@ -1,5 +1,5 @@
 /**
- * What Linux says in `/proc` and TypeScript did not. In a process of its own:
+ * What Linux says in `/proc`. In a process of its own:
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-linux.ts [CASE...]`.
  */
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
@@ -26,7 +26,6 @@ import { TIME_UNITS } from "../../../kernel/core/long-times.ts"
 import { C } from "../../../kernel/tables/commands.ts"
 import { LONGEST_PATH } from "../../../kernel/tables/store.ts"
 import { answering, AT_CWD, clock, newWorker, OTHER, stopClock, type World } from "../world.ts"
-import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, runCases } from "./findings.ts"
 import { ARGUMENTS, LOOK, Look, ROOM } from "./proc-look.ts"
@@ -680,7 +679,7 @@ const cases: Readonly<Record<string, Case>> = {
     const look = new Look(f)
     const { kernel } = look.h.world
     const [names, load] = [look.names("/proc").join(), look.text("/proc/loadavg")]
-    const slot = createHost(kernel, OTHER)
+    const slot = createHost(kernel)
     f.isTrue(`a process of the page: ${slot}`, slot >= 0)
     const pid = kernel.proc(slot, P.Pid)
     for (const path of [`/proc/${pid}`, `/proc/${pid}/status`, `/proc/${pid}/fd`])
@@ -964,5 +963,4 @@ const cases: Readonly<Record<string, Case>> = {
 stopClock()
 still.now = () => clock.now
 await chooseCore(process.env.LAB_CORE, coreFile)
-const isOld = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
-await runCases(cases, () => isOld)
+await runCases(cases, () => false)

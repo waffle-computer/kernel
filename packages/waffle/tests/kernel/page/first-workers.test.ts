@@ -21,7 +21,7 @@ import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import { AREAS, Core, modulesFor } from "../core/builds.ts"
-import { coreFile, isInRust } from "../core/files.ts"
+import { coreFile } from "../core/files.ts"
 import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { formatFiles } from "../core.ts"
@@ -201,7 +201,7 @@ test("both Workers begin before the page has loaded what starts them, and the st
   expect(disk.linked.length).toBe(core ? 1 : 0)
   if (core) expect(disk.linked[0]).toBe(core)
   // What this one does in the tables, it does in the language of the programs' Workers. There is room for that.
-  expect(core !== undefined).toBe(isInRust())
+  expect(core !== undefined).toBe(true)
   if (core) expect(areaOf(core, at, DISK_OWNER)).toHaveLength(AREA.BYTES)
   disk.mounts()
   await finish()
@@ -211,7 +211,7 @@ test("both Workers begin before the page has loaded what starts them, and the st
     [PROGRAM, false],
   ])
 })
-test.skipIf(!isInRust())("only a waiting disk Worker gets the core before its setup", async () => {
+test("only a waiting disk Worker gets the core before its setup", async () => {
   const first = new FirstWorkers()
   first.begin(diskSource)
   const disk = from(DISK)[0]!
@@ -228,7 +228,7 @@ test.skipIf(!isInRust())("only a waiting disk Worker gets the core before its se
   expect(from(DISK)).toHaveLength(1)
 })
 
-test.skipIf(!isInRust())("a late preparation cannot send tables already given back", async () => {
+test("a late preparation cannot send tables already given back", async () => {
   const first = new FirstWorkers()
   first.begin(diskSource)
   const disk = from(DISK)[0]!
@@ -249,7 +249,7 @@ test.skipIf(!isInRust())("a late preparation cannot send tables already given ba
   expect(ledger.snapshot().reservedBytes).toBe(0)
 })
 
-test.skipIf(!isInRust())("a failed early send replaces only the disk Worker", async () => {
+test("a failed early send replaces only the disk Worker", async () => {
   const first = new FirstWorkers()
   first.begin(diskSource)
   first.begin(program)
@@ -291,7 +291,7 @@ function blockedStart(budget: number) {
 
 const tableSize = tableBytes(kernelLayout(), AREAS)
 const budget = tableSize + makeBell().byteLength
-test.skipIf(!isInRust())("a disk never gets a bell that would exceed the budget", async () => {
+test("a disk never gets a bell that would exceed the budget", async () => {
   const { disk, start, ledger } = blockedStart(tableSize)
   await expect(start).rejects.toBeInstanceOf(SharedMemoryAdmissionError)
   expect(disk.linked.length).toBe(0)
@@ -323,28 +323,22 @@ async function failedDownload(discarded: boolean): Promise<void> {
     next.end()
   }
 }
-const diskCase = test.skipIf(!isInRust())
-diskCase("a rejected download keeps the tables charged until the first disk confirms release", () =>
-  failedDownload(false),
-)
-diskCase("a discarded first disk keeps its charge until it confirms release", () =>
-  failedDownload(true),
-)
+test("a rejected download keeps the tables charged until the first disk confirms release", () =>
+  failedDownload(false))
+test("a discarded first disk keeps its charge until it confirms release", () =>
+  failedDownload(true))
 
-diskCase(
-  "a first disk canceled after setup returns its references before termination",
-  async () => {
-    const { runtime, word } = begin()
-    const disk = await told(DISK)
-    expect(disk.linked).toHaveLength(1)
-    const ending = runtime.dispose()
-    await expect(word).resolves.toBe("Runtime is disposed")
-    await ending.catch(() => {})
-    expect(disk.askedToDrop).toBe(true)
-    expect(disk.isEnded).toBe(true)
-    expect(locks.held.size).toBe(0)
-  },
-)
+test("a first disk canceled after setup returns its references before termination", async () => {
+  const { runtime, word } = begin()
+  const disk = await told(DISK)
+  expect(disk.linked).toHaveLength(1)
+  const ending = runtime.dispose()
+  await expect(word).resolves.toBe("Runtime is disposed")
+  await ending.catch(() => {})
+  expect(disk.askedToDrop).toBe(true)
+  expect(disk.isEnded).toBe(true)
+  expect(locks.held.size).toBe(0)
+})
 
 test("files in memory need no disk Worker, so none begins", async () => {
   const { word } = begin({})

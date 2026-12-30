@@ -119,7 +119,7 @@ export class Driver {
     } = runner
     this.kernel = kernel
     this.processes = new ProcessCalls(kernel)
-    const slot = createHost(kernel, kernel.worker, user, user)
+    const slot = createHost(kernel, user, user)
     this.slot = slot
     this.task = makeTask(slot, kernel.proc(slot, P.Pid))
     this.task.outside = true

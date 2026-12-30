@@ -14,7 +14,6 @@ import { NO_NUMBER } from "../../../kernel/node/folder/table.ts"
 import { FolderFile } from "../../../kernel/core/shared-numbers.ts"
 import { Access, F, FD_CLOEXEC, FILE_ACCESS, P } from "../../../kernel/tables/layout.ts"
 import { HandleField, Kernel, type RustCore } from "../core.ts"
-import { comparisonFiles } from "../in-typescript.ts"
 import type { WorkerCalls, WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { modules } from "../../../kernel/modules.ts"
@@ -130,7 +129,6 @@ export function mountProc(root: Root): void {
 /** The inode of the folder. */
 export function mountOutside(world: Pick<World, "files" | "kernel">): number {
   const volumes = requiredVolumes(world)
-  if (!world.kernel.core) comparisonFiles(world.files).actFor(0, 0)
   const volume = volumes.mount(FOLDER, { outside: true })
   return world.files.w[mountRow(volume) + MountField.ROOT]!
 }

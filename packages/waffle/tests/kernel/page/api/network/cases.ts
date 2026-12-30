@@ -269,7 +269,7 @@ export const networkCases: readonly PageCase[] = [
       // With the file that every system has.
       const own = await filesystem.readText(HOSTS)
       const local = await both("localhost")
-      const wanted = String(place.isInRust ? IN_ORDER : OLDER_ORDER)
+      const wanted = String(IN_ORDER)
       // `0.0.0.0` and its form for IPv6 are alike for Linux, so they stay in the order of the file.
       const lines = OLDER_ORDER.toReversed().map((address) => `${address} all.test\n`)
       await filesystem.writeFile(HOSTS, lines.join(""))

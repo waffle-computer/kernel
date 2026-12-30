@@ -75,7 +75,7 @@ export class Programs {
     this.w = world.store
     this.onSync = disk ? () => disk.commit() : () => 0
     this.loader = disk?.loader
-    this.task = programTask(kernel, worker)
+    this.task = programTask(kernel)
     // Each Worker has its own guest, so another can call while this one waits.
     this.program = new Program<InWorld>(world, false, world.guest.memory, () => this.waits())
     this.by = new Callers(world, this.program)
