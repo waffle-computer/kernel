@@ -34,7 +34,13 @@ export function coreNamed(name: string = Core.RUST): Core {
   if (!core) throw new Error(`no core is called ${name}`)
   return core
 }
-type InRust = Exclude<Core, typeof Core.TYPESCRIPT>
+export type InRust = Exclude<Core, typeof Core.TYPESCRIPT>
+/** The same for a file that only builds in Rust can run. */
+export function rustNamed(name?: string): InRust {
+  const core = coreNamed(name)
+  if (core === Core.TYPESCRIPT) throw new Error("missing test core")
+  return core
+}
 const FOLDERS: Readonly<Record<InRust, string>> = {
   [Core.RUST]: "plain",
   [Core.CHECKED]: "checked",

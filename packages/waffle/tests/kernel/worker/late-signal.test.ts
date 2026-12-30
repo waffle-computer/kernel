@@ -9,10 +9,9 @@ import { SLOW } from "../../../kernel/abi/gate.ts"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { processRow } from "../audit/processes.ts"
 import { watch } from "../core/version.ts"
-import { Kernel } from "../core.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
 import { P, THREAD_OVER, WORD_BYTES } from "../../../kernel/tables/layout.ts"
-import { comparisonKernel } from "../host-reply.ts"
+import { selectedCore } from "../host-reply.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { newWorker } from "../world.ts"
 import { Core } from "../core/builds.ts"
@@ -38,7 +37,6 @@ import {
 } from "./exec-scene.ts"
 
 const chosen = await chooseForFile(afterAll)
-const isInRust = chosen !== Core.TYPESCRIPT
 
 /** The second and the third thread let a caught signal through, and the first one doesn't. */
 function caught(): Scene {
@@ -126,8 +124,7 @@ test("nobody is woken when a thread blocks a signal that has not come", () => {
 
 /** The bridge uses the same Rust predicate for a wait as the Worker uses on return. */
 function holdsBack({ kernel, slot }: Thread, mask = -1): boolean {
-  if (kernel.core) return kernel.core.holdsBack(slot, mask)
-  return comparisonKernel(kernel).wouldHoldBack(slot, mask)
+  return selectedCore(kernel).holdsBack(slot, mask)
 }
 test("a wait holds signals back when its mask lets none of those through that are due", () => {
   const all = caught()
@@ -186,22 +183,11 @@ function resumeDuringLook(all: Scene): void {
 }
 test("a pending signal is seen across a stop and resume", () => {
   const all = caught()
-  const { page, second } = all
-  class GoesOn extends Kernel {
-    override isStopped(slot: number): boolean {
-      send(all, CONT)
-      return super.isStopped(slot)
-    }
-  }
+  const { second } = all
   send(all, USR1)
   send(all, STOP)
   expect(all.second.kernel.isStopped(all.second.slot)).toBe(true)
-  if (!isInRust) {
-    const kernel = new GoesOn(page.memory, page.at, SECOND)
-    expect(kernel.wouldHoldBack(second.slot)).toBe(true)
-    // With a due signal that the mask lets through it must also look at the stop.
-    expect(kernel.wouldHoldBack(second.slot, 0)).toBe(false)
-  } else if (chosen === Core.RUST) {
+  if (chosen === Core.RUST) {
     expect(holdsBack(second)).toBe(true)
     send(all, CONT)
     expect(holdsBack(second)).toBe(true)
@@ -223,35 +209,17 @@ const quickly = (
     happens,
     ...(waits && { waits }),
   })
-/** The quick way of the core in TypeScript only says that there is more to do. */
-test.skipIf(isInRust)(
-  "a mask doesn't change without the lock while it would hold back a signal that has come",
-  () => {
-    const all = caught()
-    const { second } = all
-    send(all, USR1)
-    const { result } = quickly(all, second, 0, () => {})
-    expect(result).toBe(SLOW)
-    expect(all.page.proc(second.slot, P.Blocked)).toBe(0)
-    expect(new HostSignals(second.kernel).claimSignal(second.slot)).toBe(USR1)
-    expect(quickly(all, second, 0, () => {}).result).toBe(0)
-    expect(all.page.proc(second.slot, P.Blocked)).toBe(bits(USR1))
-  },
-)
 /** Rust makes the whole change in one call. Here the program leaves the signal where it is when it is asked to handle it. */
-test.skipIf(!isInRust)(
-  "another thread is woken for a signal that has come when a program blocks it",
-  () => {
-    const all = caught()
-    const { taker, sleeper } = takerOf(all, () => void send(all, USR1))
-    const before = wakesOf(all, sleeper)
-    expect(quickly(all, taker, 0, () => {}).result).toBe(0)
-    expect(all.page.proc(taker.slot, P.Blocked)).toBe(bits(USR1))
-    expect(deliverable(taker)).toBe(false)
-    expect(wakesOf(all, sleeper)).not.toBe(before)
-    expect(new HostSignals(sleeper.kernel).claimSignal(sleeper.slot)).toBe(USR1)
-  },
-)
+test("another thread is woken for a signal that has come when a program blocks it", () => {
+  const all = caught()
+  const { taker, sleeper } = takerOf(all, () => void send(all, USR1))
+  const before = wakesOf(all, sleeper)
+  expect(quickly(all, taker, 0, () => {}).result).toBe(0)
+  expect(all.page.proc(taker.slot, P.Blocked)).toBe(bits(USR1))
+  expect(deliverable(taker)).toBe(false)
+  expect(wakesOf(all, sleeper)).not.toBe(before)
+  expect(new HostSignals(sleeper.kernel).claimSignal(sleeper.slot)).toBe(USR1)
+})
 testSteps(
   "a mask doesn't change without the lock while somebody who has it may have looked at the old mask",
   () => {
@@ -266,11 +234,9 @@ testSteps(
     }
     try {
       const { result } = quickly(all, second, 1, () => lock.take(), giveBack)
-      // Rust waits for the lock. TypeScript asks the caller to retry.
-      if (!isInRust) giveBack()
       expect(seen).toEqual([0])
-      expect(result).toBe(isInRust ? 0 : SLOW)
-      expect(blocked()).toBe(isInRust ? bits(USR1) : 0)
+      expect(result).toBe(0)
+      expect(blocked()).toBe(bits(USR1))
     } finally {
       if (holderOf(starter) === starter.worker + 1) lock.drop()
     }

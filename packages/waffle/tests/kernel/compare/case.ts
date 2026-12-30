@@ -20,8 +20,7 @@ import {
 } from "../../../kernel/tables/store.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
-import type { Kernel } from "../core.ts"
-import { comparisonKernel, completed } from "../host-reply.ts"
+import { completed, selectedCore } from "../host-reply.ts"
 import { Job, Kept, NONE, P, PROC_BASE, ProcState } from "../../../kernel/tables/layout.ts"
 import { LIBC_CANCEL } from "../../../kernel/abi/process.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
@@ -198,17 +197,14 @@ export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () =>
   p.as(task)
 }
 /** The core that makes the changes of this Worker. */
-export const coreOf = (kernel: Scheduler): HostCalls | Kernel =>
-  kernel.core ?? comparisonKernel(kernel)
-/** Makes a change that answers nothing. Rust says when it is done, and TypeScript doesn't. */
+export const coreOf = (kernel: Scheduler): HostCalls => selectedCore(kernel)
+/** Makes a change that answers nothing. The core says when it is done. */
 export function change(
   kernel: Scheduler,
   what: string,
-  act: (core: HostCalls | Kernel) => true | void,
+  act: (core: HostCalls) => true | void,
 ): void {
-  const { core } = kernel
-  if (core) completed(act(core), what)
-  else act(comparisonKernel(kernel))
+  completed(act(coreOf(kernel)), what)
 }
 /** Where the words of the row of a file begin in the store. */
 export const fileRow = ({ world }: Program, path: string): number =>

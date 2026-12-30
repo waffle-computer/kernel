@@ -17,12 +17,12 @@ export interface Lookup {
 const MISSING = `errno ${Errno.NOENT}`
 const NOT_DIRECTORY = `errno ${Errno.NOTDIR}`
 
-export function fileChecks(files: Tables, inRust: boolean): Lookup[] {
+export function fileChecks(files: Tables): Lookup[] {
   const rows = new FileRows(files)
   const plain = (path: string): Lookup => {
     const file = storedFile(rows, path)
     if (!file || file.type === FileType.LINK) throw new Error(`missing file or unexpected link at ${path}`)
-    const entry = storedFacts(file, inRust)
+    const entry = storedFacts(file, true)
     return { path, entry, followed: entry }
   }
   const link = ({ path, target }: (typeof LINKS)[number], followed: string): Lookup => {

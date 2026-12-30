@@ -4,8 +4,8 @@
  */
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
-import { completed } from "../host-reply.ts"
-import { comparisonKernel, endProcess, forkChild, setProcessWord } from "../processes.ts"
+import { completed, selectedCore } from "../host-reply.ts"
+import { endProcess, forkChild, setProcessWord } from "../processes.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { Worker } from "node:worker_threads"
@@ -61,7 +61,6 @@ import { Processes } from "../../../kernel/lane/processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { alarmOf, type AlarmSetting } from "../../../kernel/tables/alarms.ts"
 import { Change } from "../../../kernel/tables/watches.ts"
-import { readAlarm, setAlarm } from "../core.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { copyInto, copyOf, type Tables, tablesOf } from "../compared-tables.ts"
 import {
@@ -133,10 +132,8 @@ const ASK_CLOEXEC = 2
 /** What a program's dispatcher answers after a handler with `SA_RESTART`. */
 const RAN_AND_RESTARTS = 1 | 2
 const chosen = coreNamed(process.env.LAB_CORE)
-const isRust = chosen !== Core.TYPESCRIPT
 const AFTER_THREADS =
   "descriptor lookups keep taking the lock after the last sibling leaves until exec"
-const LOCK_NOT_GIVEN_BACK = "an update is through, and the stack is too full to give the lock back"
 const WAIT_NOT_OVER = "a call has waited for the lock, and the stack is too full to give that back"
 const LOST_AT_END = "a Worker is lost while a program ends, and its parent hears how it ended"
 
@@ -256,10 +253,7 @@ const LATER: AlarmSetting = { left: 60_000, every: 0 }
 /** The alarm as it was, and `next` in its place if there is one. */
 function alarm({ world: { kernel } }: Hand, slot: number, next?: AlarmSetting): AlarmSetting {
   const old = { left: Number.NaN, every: Number.NaN }
-  const { core } = kernel
-  if (core) completed(core.exchangeAlarm(slot, old, next), "exchange the alarm")
-  else if (next) setAlarm(comparisonKernel(kernel), slot, next, old)
-  else readAlarm(comparisonKernel(kernel), slot, old)
+  completed(selectedCore(kernel).exchangeAlarm(slot, old, next), "exchange the alarm")
   return old
 }
 /** The process has one thread that sees to its alarm and leaves, and then two others. One of them waits for a Worker again. */
@@ -745,27 +739,6 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
   },
 
-  [LOCK_NOT_GIVEN_BACK](f) {
-    const h = new Hand(false)
-    const kernel = comparisonKernel(h.world.kernel)
-    const { slot } = h.task
-    const { mutex } = kernel
-    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
-    let heard = 0
-    kernel.onWake = () => void heard++
-    // Once at the end of the update, and once more when that is cleaned up.
-    const drop = mutex.drop.bind(mutex)
-    mutex.drop = cutShort(2, drop)
-    f.isTrue(
-      "the update did not throw",
-      isCutShort(() => kernel.update(() => kernel.sendLocked(slot, Signal.INT))),
-    )
-    f.isTrue("the lock was given back", mutex.held())
-    f.isTrue("the signal does not wait", kernel.deliverable(slot))
-    kernel.update(() => {})
-    f.equal("wakes after the next update", heard, 1)
-    f.isWhole(h)
-  },
   [WAIT_NOT_OVER](f) {
     const h = new Hand(false)
     const { by, kernel, signals, words, at } = h.world
@@ -939,7 +912,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("at its end", kernel.proc(process.slot, P.FirstLeft), 0)
     f.isWhole(h)
   },
-  // Only TypeScript knows what is in `/proc`. In the tables the folder is empty.
+  // In the tables the folder is empty.
   "a folder has the names that are computed for it"(f) {
     const h = new Hand(false)
     h.addProc()
@@ -1583,7 +1556,6 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("both actions in Rust", kernel.core.tally.calls.close_with_exec?.taken, 2)
     f.isWhole(h)
   },
-  // Not in the comparison: TypeScript keeps the file by a second handle meanwhile, so the rows have other numbers after it.
   "a file is emptied in several steps for a child"(f) {
     const [fd, path] = [1, "/open/own"]
     const h = new Hand(false)
@@ -1958,7 +1930,7 @@ const cases: Readonly<Record<string, Case>> = {
         const answer = blockWith(begin, end)
         if (!isChosen) continue
         tries++
-        // With the lock the signal is found, and then it is for the other thread. TypeScript only says that it needs the lock.
+        // With the lock the signal is found, and then it is for the other thread.
         const isHeard = answer === SLOW || kernel.proc(other, P.Wake) !== before
         f.isTrue(`nobody hears of it: chosen at step ${begin}, sent at step ${end}`, isHeard)
       }
@@ -1989,19 +1961,6 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
   },
 }
-
-/** What the TypeScript core does wrong too. It is a copy that goes when the last call is in Rust, so it stays as it is. */
-const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
-  "another file gets the name of the one that open empties in several steps",
-  "a file that is cut in several steps gets another name",
-  "waitid that does not ask for ended children",
-  "a list of which the pipe has room for a part",
-  "the end of a long write goes into less room than it needs",
-  "a handler runs while a part of a write is out",
-  "a list of pieces goes into a file as one change",
-  "a write wakes every epoll for everything that it watches",
-  "a child reads on in the same open file while a long read waits for the disk",
-])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "the disk answers before a read is on the list of those who wait",
@@ -2020,42 +1979,10 @@ const NEEDS_STEPS: ReadonlySet<string> = new Set([
   AFTER_THREADS,
   LOST_AT_END,
 ])
-const NEEDS_RUST: ReadonlySet<string> = new Set([
-  "a file is cut by its name when no more files can be open",
-  "a truncate holds a deleted file once across three steps and frees its pages",
-  "a file cut shorter between steps stays short",
-  "a file that is deleted while it is cut in several steps goes after the last one",
-  "the disk answers before a read is on the list of those who wait",
-  "somebody may be sending a signal while a program blocks it",
-  "another thread changes a word when a thread waits for it, but hasn't looked yet",
-  "somebody has the lock when a long read goes on",
-  "a long write that threw leaves a file, and the next one goes to another pipe",
-  "a SIGPIPE handler of a process with threads writes much to another pipe",
-  WAIT_NOT_OVER,
-  "somebody has the lock when a read comes",
-  "a call waits once for a retired lock holder and then makes progress",
-  "another thread changes the descriptor between two steps",
-  "another thread takes the last descriptor before an open of a FIFO gets it",
-  "another thread puts a file in the place of the one that a read of several steps is at",
-  "another thread puts a file in the place of the one that is cut in several steps",
-  "another thread puts a file in the place of the one that open empties in several steps",
-  "a call that threw leaves a file, and the next one cuts a long one",
-  "a file gets other contents from the page while it is cut in several steps",
-  AFTER_THREADS,
-  LOST_AT_END,
-  "a signal has told a program to end, and then nothing stops it",
-  ...Object.keys(LAST_CLOSE_CASES),
-  ...Object.keys(TOLD_CASES),
-  ...Object.keys(OUTSIDE_CASES),
-])
-/** It is about a change that TypeScript makes under the lock, and goes with that core. In Rust the two after it have its place. */
-const ONLY_IN_TYPESCRIPT: ReadonlySet<string> = new Set([LOCK_NOT_GIVEN_BACK])
 
 stopClock()
 await chooseCore(chosen, coreFile)
 const isLeftOut = (name: string): boolean =>
-  (!isRust && (NOT_IN_TYPESCRIPT.has(name) || NEEDS_RUST.has(name))) ||
-  (isRust && ONLY_IN_TYPESCRIPT.has(name)) ||
   (NEEDS_STEPS.has(name) && !answering.isStepped) ||
   (name === IS_FREE_MEANWHILE && chosen !== Core.LOADS)
 await runCases(cases, isLeftOut)

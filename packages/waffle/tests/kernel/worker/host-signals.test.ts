@@ -3,7 +3,6 @@ import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { P, Signal } from "../../../kernel/tables/layout.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
-import { isInRust } from "../core/files.ts"
 import { forkProcess } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
@@ -64,9 +63,7 @@ function expectRefusal(work: () => number, message: string): void {
   }
   throw new Error("the refused signal succeeded")
 }
-
-const inRust = test.skipIf(!isInRust())
-inRust("a refused process signal cannot go to the other host", () => {
+test("a refused process signal cannot go to the other host", () => {
   const { kernel, seat, signals } = makeWorld()
   const { slot, pid } = seat.proc
   const refused = spyOn(kernel.core!, "kill").mockReturnValueOnce(undefined)
@@ -77,7 +74,7 @@ inRust("a refused process signal cannot go to the other host", () => {
   }
 })
 
-inRust("a refused group signal cannot go to the other host", () => {
+test("a refused group signal cannot go to the other host", () => {
   const { kernel, seat, signals } = makeWorld()
   const group = kernel.proc(seat.proc.slot, P.Group)
   const refused = spyOn(kernel.core!, "signalGroup").mockReturnValueOnce(undefined)
@@ -113,7 +110,7 @@ test("a saved wait restores the original mask and keeps thread signals separate"
 })
 
 // Rust uses the target of the send even if the recipient is the only thread left.
-inRust("a signal to the only thread keeps its thread origin", () => {
+test("a signal to the only thread keeps its thread origin", () => {
   const { kernel, seat, by, signals } = makeWorld()
   const { slot } = seat.proc
   by.setSignal(seat.proc, Signal.INT, SignalMode.HANDLE)

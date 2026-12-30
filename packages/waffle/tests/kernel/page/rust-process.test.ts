@@ -13,14 +13,12 @@ import { PageProcess, type StartPlan } from "../../../kernel/page/own/process.ts
 import { Errno, G, NONE, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { PageInRust } from "../core.ts"
 import { Start } from "../../../kernel/tables/apps.ts"
-import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { machineOf } from "./api/life/machine.ts"
 import { type OwnPage, openPage } from "./api/streams/page-process.ts"
 import { workerOn } from "./beside.ts"
 
-const selected = await chooseForFile(afterAll)
-const inRust = test.skipIf(selected === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const signal = new AbortController().signal
 const plan: StartPlan = {
   path: "/bin/command",
@@ -30,7 +28,7 @@ const plan: StartPlan = {
   descriptors: [NONE, NONE, NONE],
 }
 
-inRust("a missing module cannot leave the page a TypeScript process", async () => {
+test("a missing module cannot leave the page a TypeScript process", async () => {
   const { kernel, files, image, core } = machineOf()
   const notices = new Notices(kernel.words)
   const missing = new PageInRust(
@@ -63,7 +61,7 @@ inRust("a missing module cannot leave the page a TypeScript process", async () =
   }
 })
 
-inRust("a refused root setup ends the page's process", async () => {
+test("a refused root setup ends the page's process", async () => {
   const { kernel, files, image, core } = machineOf()
   const notices = new Notices(kernel.words)
   const settled = spyOn(core!.ready!, "settleIn").mockReturnValueOnce(Answer.NOT_HERE)
@@ -86,7 +84,7 @@ inRust("a refused root setup ends the page's process", async () => {
   }
 })
 
-inRust("the page's file process has a zero mask before Rust drops the lock", () => {
+test("the page's file process has a zero mask before Rust drops the lock", () => {
   const { kernel, core } = machineOf()
   const rust = core!.ready!
   const create = rust.createHost.bind(rust)
@@ -105,7 +103,7 @@ inRust("the page's file process has a zero mask before Rust drops the lock", () 
 })
 
 function withPage(name: string, act: (page: OwnPage) => Promise<void> | void): void {
-  inRust(name, async () => {
+  test(name, async () => {
     const page = await openPage()
     try {
       await act(page)

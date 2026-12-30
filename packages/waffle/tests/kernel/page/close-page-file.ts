@@ -6,8 +6,8 @@ import { handlesOf } from "../audit/handles.ts"
 export function closePageFile(files: PageFiles, handle: number): void {
   const isOpen = () => handlesOf(files).some((entry) => entry.handle === handle)
   expect(isOpen()).toBe(true)
-  if (files.inRust) expect(files.inRust.descriptorOf(handle)).toBeDefined()
+  expect(files.inRust!.descriptorOf(handle)).toBeDefined()
   expect(files.close(handle)).toBe(0)
-  expect(files.inRust?.descriptorOf(handle)).toBeUndefined()
+  expect(files.inRust!.descriptorOf(handle)).toBeUndefined()
   expect(isOpen()).toBe(false)
 }

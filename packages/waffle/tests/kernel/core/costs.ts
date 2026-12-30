@@ -3,6 +3,7 @@
  * engine can put aside where there is one, as in a page. `suites/costs.ts` puts both versions of the core beside each other in
  * any engine, and `two-builds.ts` two builds of the one in Rust.
  */
+import { selectedCore } from "../host-reply.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
@@ -27,21 +28,15 @@ import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { makePlace } from "../../../kernel/worker/program.ts"
 import { bindOn } from "../../../kernel/core/host/bind.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
-import {
-  type Binding,
-  comparison,
-  type WorkerCalls,
-  type WorkerKernel,
-} from "../../../kernel/worker/task/binding.ts"
-import { type CombinedCalls, Files, formatFiles, Kernel, newMemory } from "../core.ts"
+import { type WorkerCalls, type WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import { type CombinedCalls, formatFiles } from "../core.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { Job, P, THREAD_OVER, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { AT_CWD, idle, newProgramMemory, newTask, USERS, WORKER, World } from "../world.ts"
-import { makerInTypeScript } from "../in-typescript.ts"
 import { Command, Flock } from "./added.ts"
-import { AREAS, buildOf, Core } from "./builds.ts"
+import { AREAS, buildOf, type Core, type InRust, rustNamed } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
 import "./with-terminals.ts"
 import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
@@ -103,17 +98,15 @@ const [PAGES, PROCESSES] = [1024, 64]
 const DEEP = "/open/one/two/three/four"
 
 /** A kernel as a Worker of a page has it. The one of `../world.ts` can be stopped at each step, and that costs time. */
-async function newKernel(core: Core, bytesOf: BytesOf): Promise<WorkerCalls> {
+async function newKernel(core: InRust, bytesOf: BytesOf): Promise<WorkerCalls> {
   const at = kernelLayout({ pages: PAGES, processes: PROCESSES })
-  const modules =
-    core === Core.TYPESCRIPT
-      ? undefined
-      : await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
-  const memory = modules ? wordsOf(modules) : newMemory(at)
+  const modules = await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
+  const memory = wordsOf(modules)
   formatFiles(memory, at, Durable.NO)
-  const binding: Binding = modules
-    ? bindOn(new WorkerInRust(memory, at, WORKER), (around) => new RustCore(modules, around))
-    : comparison(new Kernel(memory, at, WORKER), new Files(memory, at, WORKER + 1))
+  const binding = bindOn(
+    new WorkerInRust(memory, at, WORKER),
+    (around) => new RustCore(modules, around),
+  )
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   return binding.calls(image, idle)
 }
@@ -602,7 +595,7 @@ function worldOf(given: WorkerCalls): World {
   const seat = newSeat(undefined as unknown as Task)
   const guest = new Guest()
   guest.bind(newProgramMemory())
-  const core = kernel.core as RustCore | undefined
+  const core = selectedCore(kernel) as RustCore
   const world = new World({
     seat,
     guest,
@@ -613,7 +606,7 @@ function worldOf(given: WorkerCalls): World {
     five: answering.five(calls, seat, guest),
     isForOneCall: false,
     stops: { meanwhile: undefined },
-    maker: core ? (order) => madeInRust(core, order) : makerInTypeScript({ files }),
+    maker: (order) => madeInRust(core, order),
   })
   world.root.mkdir("/open")
   tasks.push(newTask(world, USERS[0]!))
@@ -626,7 +619,7 @@ const ROUNDS = 15
 export type Times = Readonly<Record<string, number>>
 /** Nanoseconds for each thing. */
 export async function timesOf(core: Core, bytesOf: BytesOf): Promise<Times> {
-  const calls = await newKernel(core, bytesOf)
+  const calls = await newKernel(rustNamed(core), bytesOf)
   const all = costsOf(calls).concat(eventCostsOf(calls))
   const things = all.flatMap(({ memory, costs }) =>
     Object.entries(costs).map(([name, turns]) => {

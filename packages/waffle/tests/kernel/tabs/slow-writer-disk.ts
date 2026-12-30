@@ -13,6 +13,7 @@ import { DiskHold, Head } from "../../../kernel/tables/store.ts"
 import { isDirty } from "../../../kernel/tables/disk.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { diskSide } from "../disk-side.ts"
 import { newWorker, OTHER } from "../world.ts"
 
 /** The lock knows each Worker by a number that is one more than its own. */
@@ -38,12 +39,15 @@ export function newVolume(): Tables {
   const at = kernelLayout(SIZES)
   return { ...newTables(at, AREAS), at }
 }
+/** The words of the tables, which the core of this thread uses from now on. */
+function memoryOf(volume: Tables): SharedArrayBuffer {
+  const memory = volume.tables.buffer as unknown as SharedArrayBuffer
+  memories.set(memory, volume)
+  return memory
+}
 /** The programs of a Worker in the thread that asks. It has chosen its core. */
 export function programsOf(volume: Tables, worker: number): Programs {
-  const { tables, at } = volume
-  const memory = tables.buffer as unknown as SharedArrayBuffer
-  memories.set(memory, volume)
-  return new Programs(newWorker(memory, at, worker, []), undefined, worker)
+  return new Programs(newWorker(memoryOf(volume), volume.at, worker, []))
 }
 
 function openNew(store: Programs, path: string): number {
@@ -92,10 +96,12 @@ function lateWork(late: Late, program: Programs, nameless: number): (flush: numb
 }
 async function serve({ late, ...volume }: LastSave): Promise<void> {
   await chooseCore(process.env.LAB_CORE, coreFile)
-  const { tables, at } = volume
-  const w = new Int32Array(tables.buffer).subarray(at.base)
+  const { at } = volume
+  const memory = memoryOf(volume)
+  const w = new Int32Array(memory).subarray(at.base)
   const file = new LateFile(w)
-  const disk = openVolume(tables.buffer as unknown as SharedArrayBuffer, at, DISK, file)
+  const side = diskSide(memory, at)
+  const disk = side.wakes(openVolume(memory, at, DISK, file, undefined, undefined, side.make))
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
   const program = programsOf(volume, OTHER)

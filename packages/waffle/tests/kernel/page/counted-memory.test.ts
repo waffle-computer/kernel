@@ -1,5 +1,5 @@
 /** The new kernel's shared memory in the page's ledger. */
-import { comparisonKernel } from "../processes.ts"
+import { selectedCore } from "../host-reply.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { PageAllowance } from "../../../kernel/page/memory/page-allowance.ts"
@@ -154,7 +154,7 @@ function workers() {
   const { kernel, tasks } = makeWorld()
   const slots = tasks.map(({ slot }) => slot).values()
   return {
-    owner: kernel.core ?? comparisonKernel(kernel),
+    owner: selectedCore(kernel),
     left: (): number => kernel.memoryLeft(0),
     /** A Worker makes a memory that may become so large. Whether it may, and how to give that up again. */
     makes(most: number): (() => void) | undefined {
@@ -174,8 +174,8 @@ function workers() {
 test("the page publishes the memory limit immediately, even while it holds the lock", () => {
   const { page, core } = pageStore()
   const { counted } = countedOn(atMost(100 * PAGE))
-  const owner = core ?? comparisonKernel(page)
-  const publish = core && spyOn(core.needed, "limitMemories")
+  const owner = core!
+  const publish = spyOn(owner.needed, "limitMemories")
   const word = () => Atomics.load(page.words, G.MemoryLimit)
   const limit = (pages: number, expected: number) => {
     owner.limitMemories(pages)
@@ -196,10 +196,10 @@ test("the page publishes the memory limit immediately, even while it holds the l
     limit(Infinity, 0x7fff_fffe)
     limit(32, 32)
     expect(holderOf(page)).toBe(PAGE_OWNER + 1)
-    if (publish) expect(publish.mock.calls).toEqual([[100], [98], [100], [-1], [Infinity], [32]])
+    expect(publish.mock.calls).toEqual([[100], [98], [100], [-1], [Infinity], [32]])
   } finally {
     lock.drop()
-    publish?.mockRestore()
+    publish.mockRestore()
     counted.end()
   }
 })

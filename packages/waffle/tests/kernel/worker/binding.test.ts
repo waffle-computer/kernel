@@ -32,11 +32,8 @@ import { I32, Kind } from "../../../kernel/worker/wasm-code.ts"
 import { WasmWaitImport } from "../../../memory/wasm-format.ts"
 import { build, call, constant, I64 } from "./module.ts"
 import { ownCore } from "../apps/own-core.ts"
-import { isInRust } from "../core/files.ts"
 import { noteBroken } from "../page/broken-note.ts"
 import { memoryFor, pageCore } from "../page/api/memory.ts"
-
-const inRust = test.skipIf(!isInRust())
 const NUMBER = 2
 const BIRTH = 3
 
@@ -48,7 +45,7 @@ function scene(number = NUMBER) {
   formatFiles(memory, at, Durable.NO)
   const page = new Scheduler(memory, at, PAGE_OWNER)
   page.mutex.mayPark = false
-  pageCore(page, core)!.makeReady()
+  pageCore(page, core).makeReady()
   page.core!.allow(number, BIRTH)
   const join = (birth: number) =>
     bindWorker({ memory, at, number, bell: undefined, birth }, (around) => coreOf(core, around))
@@ -56,31 +53,28 @@ function scene(number = NUMBER) {
 }
 
 for (const number of [NUMBER, LANES]) {
-  inRust(
-    `only the current life of Worker ${number} can clear its area and serve a terminal note`,
-    () => {
-      const { page, core, at, join } = scene(number)
-      const area = areaOf(core, at, number)
-      area.fill(0xa5)
-      expect(join(BIRTH - 1)).toBeUndefined()
-      expect(area.every((byte) => byte === 0xa5)).toBe(true)
-      const { kernel, files } = join(BIRTH)!
-      expect(area.every((byte) => byte === 0)).toBe(true)
-      expect(files.lock).toBe(kernel.mutex)
-      expect(files.memory).toBe(kernel.memory)
-      expect(files.at).toBe(at)
-      expect(files.w.buffer).toBe(kernel.words.buffer)
-      expect(files.w.byteOffset).toBe(at.base * Int32Array.BYTES_PER_ELEMENT)
-      kernel.take()
-      page.words[G.Notes] = 1
-      kernel.mutex.drop()
-      expect(page.words[G.Notes]).toBe(0)
-      expect(page.mutex.holder).toBe(0)
-    },
-  )
+  test(`only the current life of Worker ${number} can clear its area and serve a terminal note`, () => {
+    const { page, core, at, join } = scene(number)
+    const area = areaOf(core, at, number)
+    area.fill(0xa5)
+    expect(join(BIRTH - 1)).toBeUndefined()
+    expect(area.every((byte) => byte === 0xa5)).toBe(true)
+    const { kernel, files } = join(BIRTH)!
+    expect(area.every((byte) => byte === 0)).toBe(true)
+    expect(files.lock).toBe(kernel.mutex)
+    expect(files.memory).toBe(kernel.memory)
+    expect(files.at).toBe(at)
+    expect(files.w.buffer).toBe(kernel.words.buffer)
+    expect(files.w.byteOffset).toBe(at.base * Int32Array.BYTES_PER_ELEMENT)
+    kernel.take()
+    page.words[G.Notes] = 1
+    kernel.mutex.drop()
+    expect(page.words[G.Notes]).toBe(0)
+    expect(page.mutex.holder).toBe(0)
+  })
 }
 
-inRust("a Worker that found broken tables leaves terminal notes alone on unlock", () => {
+test("a Worker that found broken tables leaves terminal notes alone on unlock", () => {
   const { kernel } = scene().join(BIRTH)!
   kernel.take()
   kernel.words[G.Notes] = 1
@@ -90,7 +84,7 @@ inRust("a Worker that found broken tables leaves terminal notes alone on unlock"
   expect(kernel.words[G.Notes]).toBe(1)
 })
 
-inRust("the page area is never cleared by a Worker binding", () => {
+test("the page area is never cleared by a Worker binding", () => {
   const { page, core, at } = scene()
   const area = areaOf(core, at, PAGE_OWNER)
   const before = area.slice()
@@ -102,26 +96,23 @@ inRust("the page area is never cleared by a Worker binding", () => {
   expect(Buffer.compare(area, before)).toBe(0)
 })
 
-inRust(
-  "one disk row serves hints and fills in order, even after an interrupted request",
-  async () => {
-    const { files } = scene().join(BIRTH)!
-    const order: string[] = []
-    const interrupted = new Error("interrupted")
-    const hint = files.patient(() => {
-      order.push("hint")
-      if (order.length === 1) return BLOCK
-      throw interrupted
-    })
-    const fill = files.patient(() => {
-      order.push("fill")
-      return 31
-    })
-    await expect(hint).rejects.toBe(interrupted)
-    expect(await fill).toBe(31)
-    expect(order).toEqual(["hint", "hint", "fill"])
-  },
-)
+test("one disk row serves hints and fills in order, even after an interrupted request", async () => {
+  const { files } = scene().join(BIRTH)!
+  const order: string[] = []
+  const interrupted = new Error("interrupted")
+  const hint = files.patient(() => {
+    order.push("hint")
+    if (order.length === 1) return BLOCK
+    throw interrupted
+  })
+  const fill = files.patient(() => {
+    order.push("fill")
+    return 31
+  })
+  await expect(hint).rejects.toBe(interrupted)
+  expect(await fill).toBe(31)
+  expect(order).toEqual(["hint", "hint", "fill"])
+})
 
 function program() {
   const { page, join } = scene()
@@ -171,7 +162,7 @@ function closeInAnotherProgram({ kernel, calls, core }: ReturnType<typeof progra
   }
 }
 
-inRust("a negative slot cannot end a live process or stop the next program", () => {
+test("a negative slot cannot end a live process or stop the next program", () => {
   const running = program()
   const { kernel, host, slot, task } = running
   try {
@@ -187,7 +178,7 @@ inRust("a negative slot cannot end a live process or stop the next program", () 
   }
 })
 
-inRust("returning pages refuses an unknown owner before it can become the page", () => {
+test("returning pages refuses an unknown owner before it can become the page", () => {
   const { kernel, core, host, slot } = program()
   try {
     const caller = ((DISK_OWNER + 1) << Caller.SLOT_BITS) | slot
@@ -199,7 +190,7 @@ inRust("returning pages refuses an unknown owner before it can become the page",
   }
 })
 
-inRust("a slot outside the process table cannot wrap to an active thread", () => {
+test("a slot outside the process table cannot wrap to an active thread", () => {
   const { kernel, core, host, slot } = program()
   try {
     core.setRunning(slot, true)
@@ -213,42 +204,39 @@ inRust("a slot outside the process table cannot wrap to an active thread", () =>
   }
 })
 
-inRust(
-  "the page and Worker finish folder closes with the lock free and keep pending terminal work",
-  () => {
-    const { calls, kernel, slot, host, page } = program()
-    try {
-      let dropped = false
-      page.mutex.onDropped = () => {
-        dropped = true
-      }
-      const open = pageFolder(page)
-      expect(pageFolder(page)).toBe(open)
-      inThread(() => {
-        throw new Error("no folder has been mounted")
-      })(calls)
-      expect(calls.core.inFolder).toBeFunction()
-      for (const owner of [page, kernel]) {
-        const closes = spyOn(folderOf(owner), "closeNow").mockImplementation(() => {
-          expect(owner.mutex.holder).toBe(0)
-        })
-        owner.take()
-        owner.words[G.Notes] = 1
-        owner.mutex.drop()
-        expect(closes).toHaveBeenCalledTimes(1)
-        closes.mockRestore()
-        expect(owner.onClosedInFolder).toBeFunction()
-      }
-      expect(dropped).toBe(true)
-      expect(kernel.words[G.Notes]).toBe(0)
-    } finally {
-      kernel.end(slot, 0)
-      host.stop()
+test("the page and Worker finish folder closes with the lock free and keep pending terminal work", () => {
+  const { calls, kernel, slot, host, page } = program()
+  try {
+    let dropped = false
+    page.mutex.onDropped = () => {
+      dropped = true
     }
-  },
-)
+    const open = pageFolder(page)
+    expect(pageFolder(page)).toBe(open)
+    inThread(() => {
+      throw new Error("no folder has been mounted")
+    })(calls)
+    expect(calls.core.inFolder).toBeFunction()
+    for (const owner of [page, kernel]) {
+      const closes = spyOn(folderOf(owner), "closeNow").mockImplementation(() => {
+        expect(owner.mutex.holder).toBe(0)
+      })
+      owner.take()
+      owner.words[G.Notes] = 1
+      owner.mutex.drop()
+      expect(closes).toHaveBeenCalledTimes(1)
+      closes.mockRestore()
+      expect(owner.onClosedInFolder).toBeFunction()
+    }
+    expect(dropped).toBe(true)
+    expect(kernel.words[G.Notes]).toBe(0)
+  } finally {
+    kernel.end(slot, 0)
+    host.stop()
+  }
+})
 
-inRust("a handler borrows the pending question and a reused slot keeps neither answer", () => {
+test("a handler borrows the pending question and a reused slot keeps neither answer", () => {
   const { kernel, core, files, host, calls, slot, task } = program()
   try {
     const questions = core.pending
@@ -280,7 +268,7 @@ inRust("a handler borrows the pending question and a reused slot keeps neither a
   }
 })
 
-inRust("a nested wait borrows the mask and a jump leaves no suspended mask", () => {
+test("a nested wait borrows the mask and a jump leaves no suspended mask", () => {
   const { host, calls, core, kernel, slot, task } = program()
   try {
     const placement = parkPlacement<Task>(calls, () => {
@@ -313,7 +301,7 @@ inRust("a nested wait borrows the mask and a jump leaves no suspended mask", () 
   }
 })
 
-inRust("the two wait imports link on unshared memory and fail without sleeping", () => {
+test("the two wait imports link on unshared memory and fail without sleeping", () => {
   const { host, calls, kernel, core, slot, task } = program()
   try {
     const placement = parkPlacement<Task>(calls, () => {
@@ -389,10 +377,8 @@ function blockedRead({ calls, kernel, core, slot, task }: ReturnType<typeof prog
 }
 
 for (const lost of [false, true])
-  inRust(
-    `a held file is released when ${lost ? "the Worker disappears" : "the handler jumps away"}`,
-    () => checkRelease(lost),
-  )
+  test(`a held file is released when ${lost ? "the Worker disappears" : "the handler jumps away"}`, () =>
+    checkRelease(lost))
 
 async function checkRelease(lost: boolean): Promise<void> {
   const running = program()

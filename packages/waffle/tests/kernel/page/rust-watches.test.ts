@@ -6,7 +6,6 @@ import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { CombinedCalls, PageInRust } from "../core.ts"
 import { Errno, G, NONE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { ModeFlag } from "../../../kernel/tables/store.ts"
-import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { openSync } from "node:fs"
 import { computer } from "../../../kernel/node/folder/computer.ts"
@@ -20,8 +19,7 @@ import { PageTerminals } from "../../../kernel/page/own/terminals.ts"
 import { Errno as Vfs } from "../../../vfs/errno.ts"
 import { pageStore, type PageStore } from "./page-store.ts"
 
-const selected = await chooseForFile(afterAll)
-const inRust = test.skipIf(selected === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 const listener = { onBatch() {} }
 
 function whileHeld<T>({ mutex }: PageStore["page"], work: () => T): T {
@@ -47,9 +45,9 @@ function unavailable() {
   return { ...store, core }
 }
 
-inRust("a missing instance cannot open a watch in the other core", async () => {
-  const { page, files, tables, core } = unavailable()
-  const watches = new PageWatches(page, files, tables, core.watches)
+test("a missing instance cannot open a watch in the other core", async () => {
+  const { page, files, core } = unavailable()
+  const watches = new PageWatches(page, files, undefined, core.watches)
   try {
     await expect(watches.watch("/", listener)).rejects.toMatchObject({ errno: Vfs.ENOMEM })
   } finally {
@@ -57,9 +55,9 @@ inRust("a missing instance cannot open a watch in the other core", async () => {
   }
 })
 
-inRust("a page without a free process reports which watch failed", async () => {
+test("a page without a free process reports which watch failed", async () => {
   const { page, watches } = pageStore()
-  while (tryCreateHost(page, PAGE_OWNER) >= 0);
+  while (tryCreateHost(page) >= 0);
   try {
     await expect(watches.watch("/", listener)).rejects.toMatchObject({ errno: Vfs.EAGAIN })
   } finally {
@@ -67,7 +65,7 @@ inRust("a page without a free process reports which watch failed", async () => {
   }
 })
 
-inRust("a busy watch read retries in Rust and delivers the event once", async () => {
+test("a busy watch read retries in Rust and delivers the event once", async () => {
   const { watches, core, lock, beside } = pageStore()
   const names: (string | null)[] = []
   const leave = await watches.watch("/", {
@@ -90,7 +88,7 @@ inRust("a busy watch read retries in Rust and delivers the event once", async ()
   }
 })
 
-inRust("a watch descriptor belongs to Rust on add, read and removal", async () => {
+test("a watch descriptor belongs to Rust on add, read and removal", async () => {
   const { watches, core } = pageStore()
   const leave = await watches.watch("/", listener)
   const make = spyOn(core!, "make")
@@ -107,7 +105,7 @@ inRust("a watch descriptor belongs to Rust on add, read and removal", async () =
   }
 })
 
-inRust("terminal creation cannot switch cores on a missing instance", async () => {
+test("terminal creation cannot switch cores on a missing instance", async () => {
   const { page, core } = unavailable()
   const notices = new Notices(page.words)
   const terminals = new PageTerminals({
@@ -124,7 +122,7 @@ inRust("terminal creation cannot switch cores on a missing instance", async () =
   }
 })
 
-inRust("the host installs no second open or stat for the console", () => {
+test("the host installs no second open or stat for the console", () => {
   const { calls } = pageStore().beside.world
   expect(calls.kernel.core).toBeDefined()
   expect(calls).not.toBeInstanceOf(CombinedCalls)
@@ -145,13 +143,13 @@ const actions = {
 type Side = PageInRust["terminals"]
 
 for (const [name, act] of Object.entries(actions))
-  inRust(`a missing terminal instance reports the operation on ${name}`, () => {
+  test(`a missing terminal instance reports the operation on ${name}`, () => {
     const { core } = unavailable()
     const side = core.terminals
     expect(() => act(side)).toThrow(/terminal/)
   })
 
-inRust("keys and notes use Rust even when the page has the lock", () => {
+test("keys and notes use Rust even when the page has the lock", () => {
   const { core, page } = pageStore()
   const side = core!.terminals
   const terminal = side.make(24, 80, 0, false)
@@ -172,7 +170,7 @@ inRust("keys and notes use Rust even when the page has the lock", () => {
   }
 })
 
-inRust("a note waits for an instance without failing a committed update", () => {
+test("a note waits for an instance without failing a committed update", () => {
   const { page } = unavailable()
   const before = page.words[G.Marks]!
   const pending = 1 << 1
@@ -186,7 +184,7 @@ inRust("a note waits for an instance without failing a committed update", () => 
   expect(page.words[G.Notes]).toBe(pending)
 })
 
-inRust("keys left during a failed start arrive when there is an instance again", () => {
+test("keys left during a failed start arrive when there is an instance again", () => {
   const { page, core } = pageStore()
   const worker = core!.ready!
   const slot = worker.createHost()
@@ -218,7 +216,7 @@ inRust("keys left during a failed start arrive when there is an instance again",
   worker.close(slot, fd)
 })
 
-inRust("the page still closes files of mounted folders after releasing the lock", () => {
+test("the page still closes files of mounted folders after releasing the lock", () => {
   const { page, core } = pageStore()
   const closed: number[] = []
   const folder = pageFolder(page, {
@@ -275,7 +273,7 @@ test("a watch cannot ask the page to supply its own missing name", async () => {
   }
 })
 
-inRust("a file change hands the page's keys to Rust after dropping the lock", () => {
+test("a file change hands the page's keys to Rust after dropping the lock", () => {
   const { core, files, page } = pageStore()
   const side = core!.terminals
   const terminal = side.make(24, 80, 0, false)
@@ -292,7 +290,7 @@ inRust("a file change hands the page's keys to Rust after dropping the lock", ()
 })
 
 for (const operation of ["watch", "terminal"] as const)
-  inRust(`a ${operation} recovers a change whose undo was cut short`, async () => {
+  test(`a ${operation} recovers a change whose undo was cut short`, async () => {
     const { core, page, watches } = pageStore()
     const before = page.words[G.Marks]!
     // The test deliberately leaves the lock across turns.

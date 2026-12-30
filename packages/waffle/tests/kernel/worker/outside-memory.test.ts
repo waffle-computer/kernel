@@ -20,7 +20,7 @@ import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { NONE } from "../../../kernel/tables/layout.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { giveMemory, countPages } from "../given-memory.ts"
-import { testInRust, testReleased } from "../program-tests.ts"
+import { testReleased } from "../program-tests.ts"
 import { chooseForFile, resize, sceneOf } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 import {
@@ -403,7 +403,7 @@ testReleased(
   },
   60_000,
 )
-testInRust(
+testReleased(
   "a program that begins in the memory of another one has only its own tables",
   async () => {
     const table = MOST_ENTRIES - EMPTY_TABLE

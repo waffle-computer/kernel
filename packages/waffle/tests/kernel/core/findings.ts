@@ -4,7 +4,6 @@ import { LoadField, LoadState, Head } from "../../../kernel/tables/store.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { F, FILE_BASE, P } from "../../../kernel/tables/layout.ts"
-import { comparisonFiles } from "../in-typescript.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
@@ -45,18 +44,16 @@ export function askedFor({ world: { words, at }, task }: Hand): number | undefin
   return isAsked ? words[question + LoadField.FIRST] : undefined
 }
 /** Somebody wants to hear of `changes` from now on, and nobody listens. For calls that go other ways then. */
-export function hearOf({ world: { files, kernel, store } }: Hand, changes: number): void {
-  const tell = (): void => {}
-  if (!kernel.core)
-    comparisonFiles(files).witness = { tell, tellOpen: tell, tellGone: tell, spread: tell }
+export function hearOf({ world: { store } }: Hand, changes: number): void {
   store[Head.WATCHED] = changes
 }
 
-/** That no call of these names needed the TypeScript core. */
+/** That Rust made every call of these names and left none. */
 export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): void {
   const { core } = h.world.kernel
   if (!(core instanceof CheckedCore)) return
-  for (const name of names) f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
+  for (const name of names)
+    f.equal(`${name}, calls that Rust left`, core.tally.calls[name]!.missed, 0)
 }
 /** The slot currently occupied by this file. Its public inode number survives eviction. */
 export function fileRow({ world }: Hand, path: string): number {

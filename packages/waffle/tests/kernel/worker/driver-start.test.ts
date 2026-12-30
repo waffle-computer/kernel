@@ -11,7 +11,7 @@ import {
   ROOT_UID,
   Signal,
 } from "../../../kernel/tables/layout.ts"
-import { formatFiles, Files, Kernel } from "../core.ts"
+import { formatFiles, Files } from "../core.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
@@ -22,7 +22,7 @@ import { auditKernel } from "../audit/kernel.ts"
 import { bootReleased, pageFor, usualCore } from "../check.ts"
 import { memoryFor } from "../page/api/memory.ts"
 import { pageTables } from "../page/page-store.ts"
-import { testInRust, testReleased } from "../program-tests.ts"
+import { testReleased } from "../program-tests.ts"
 import { DASH, ENV, sh } from "./driver.ts"
 
 type Host = Awaited<ReturnType<typeof bootReleased>>
@@ -73,7 +73,7 @@ testReleased(
     const { kernel, calls } = host
     const { page } = pageFor(host.files)
     expect(page.memory).toBe(kernel.memory)
-    expect(kernel).toBeInstanceOf(host.core ? WorkerInRust : Kernel)
+    expect(kernel).toBeInstanceOf(WorkerInRust)
     const wake = kernel.onWake!
     const seen: string[] = []
     const restored: number[] = []
@@ -210,7 +210,7 @@ for (const [reason, reply, errno] of [
   ["refused descriptor", -Errno.BADF, Errno.BADF],
   ["lost start", 0, Errno.SRCH],
 ] as const) {
-  testInRust(`a ${reason} at handoff releases pipes, preopen and arguments`, async () => {
+  testReleased(`a ${reason} at handoff releases pipes, preopen and arguments`, async () => {
     const host = await bootReleased()
     const clean = inventory(host)
     const start = spyOn(host.core!, "startFor").mockReturnValueOnce(reply)
@@ -234,7 +234,7 @@ for (const [reason, reply, errno] of [
   })
 }
 
-testInRust("an exception after reserving the start request leaves PID 1 available", async () => {
+testReleased("an exception after reserving the start request leaves PID 1 available", async () => {
   const host = await bootReleased()
   const clean = inventory(host)
   const interrupted = new Error("interrupted handoff")

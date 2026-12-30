@@ -6,15 +6,13 @@ import type { SpawnCommandOptions } from "../../../../../kernel/page/types/comma
 import { PageProcess, type Program } from "../../../../../kernel/page/own/process.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { G, NONE } from "../../../../../kernel/tables/layout.ts"
-import { Kernel } from "../../../core.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 import { DEADLINE_MS, playDeadline } from "../../played.ts"
 import { chooseForFile } from "../../../scene.ts"
-import { Core } from "../../../core/builds.ts"
 import { ProcessInRust } from "../../../../../kernel/core/process-in-rust.ts"
 
-const selected = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 
 const encoder = new TextEncoder()
 const [KILL, TERM] = [9, 15]
@@ -188,22 +186,14 @@ test("a signal for a command that never began, or is over, changes nothing", asy
 })
 /** A contended attempt throws. Record a signal only after the call completes. */
 function recordSignals(arrived: number[]) {
-  if (selected !== Core.TYPESCRIPT) {
-    const { signalGroup } = ProcessInRust.prototype
-    return spyOn(ProcessInRust.prototype, "signalGroup").mockImplementation(function (
-      this: ProcessInRust,
-      group,
-      signal,
-    ) {
-      const count = signalGroup.call(this, group, signal)
-      arrived.push(signal)
-      return count
-    })
-  }
-  const { killGroup } = Kernel.prototype
-  return spyOn(Kernel.prototype, "killGroup").mockImplementation(function (this: Kernel, ...given) {
-    const count = killGroup.apply(this, given)
-    arrived.push(given[1])
+  const { signalGroup } = ProcessInRust.prototype
+  return spyOn(ProcessInRust.prototype, "signalGroup").mockImplementation(function (
+    this: ProcessInRust,
+    group,
+    signal,
+  ) {
+    const count = signalGroup.call(this, group, signal)
+    arrived.push(signal)
     return count
   })
 }

@@ -459,7 +459,7 @@ test("the Worker is needed before the last page is gone, and not for a few", asy
   let isNeeded = false
   const starting = needed(w, at).then(() => (isNeeded = true))
   const files = filesOf(all)
-  const places = files.inRust ? files.inRust.placesOf(files) : files
+  const places = files.inRust!.placesOf(files)
   expect(await places.patient(() => places.makeDirs("/made"))).toBe(0)
   const made = newStat()
   expect(all.store.stat("/made", false, made)).toBe(0)

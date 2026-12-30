@@ -2,7 +2,6 @@
 import { ProgramStarts } from "../program-start.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
-import { Core } from "../core/builds.ts"
 import { childNews, condemn, signalFrom } from "./children.ts"
 import { createHost, endProcess, forkProcess, ProcessCalls } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
@@ -21,7 +20,7 @@ import { learnMemory } from "./fork-scene.ts"
 import { SECOND, scene, send, type Thread } from "./exec-scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 
-const selected = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 
 const PROGRAM = 3
 const SOME_PAGES = 10
@@ -70,20 +69,17 @@ function stopScene() {
   return { page, first, second, third, news, signal, runs, pauses }
 }
 
-test.skipIf(selected === Core.TYPESCRIPT)(
-  "an unfinished host operation cannot fall through to another core",
-  () => {
-    const { page, self, pid } = scene()
-    const { core } = page
-    if (!core) throw new Error("missing Rust host")
-    core.kill = () => undefined
-    core.wait = () => undefined
-    core.condemn = () => undefined
-    missingReply("signal a child", () => signalFrom(page, self, pid, Signal.STOP))
-    missingReply("wait for a child", childNews(page, self))
-    missingReply("stop a Worker", () => condemn(page, SECOND))
-  },
-)
+test("an unfinished host operation cannot fall through to another core", () => {
+  const { page, self, pid } = scene()
+  const { core } = page
+  if (!core) throw new Error("missing Rust host")
+  core.kill = () => undefined
+  core.wait = () => undefined
+  core.condemn = () => undefined
+  missingReply("signal a child", () => signalFrom(page, self, pid, Signal.STOP))
+  missingReply("wait for a child", childNews(page, self))
+  missingReply("stop a Worker", () => condemn(page, SECOND))
+})
 
 test("a program of which no thread runs has stopped at once", () => {
   const { news, signal } = stopScene()
@@ -137,7 +133,7 @@ interface Inside {
 async function bareHost() {
   const host = await bootWith([], () => "")
   const { kernel } = host
-  const parent = createHost(kernel, 0)
+  const parent = createHost(kernel)
   const slot = forkProcess(kernel, parent)
   expect(slot).toBeGreaterThanOrEqual(0)
   const p = makeTask(slot, kernel.proc(slot, P.Pid))

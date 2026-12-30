@@ -21,7 +21,7 @@ export function machineOf(
   stop: Machine["stop"] = async () => true,
   lastCalls = NO_END,
 ): TestMachine {
-  const { page: kernel, files, core, beside, tables } = emptyPage(lastCalls)
+  const { page: kernel, files, core, beside } = emptyPage(lastCalls)
   beside.make(FOLDERS)
   return {
     kernel,
@@ -29,7 +29,7 @@ export function machineOf(
     core,
     beside,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
-    watches: () => tables,
+    watches: () => undefined,
     bring: () => Promise.resolve(-StoreErrno.IO),
     serveGraphics: () => {},
     dropGraphics: () => {},

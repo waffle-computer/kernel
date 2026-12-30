@@ -19,7 +19,6 @@ import { build } from "./module.ts"
 import { auditKernel } from "../audit/kernel.ts"
 
 const chosen = coreNamed(process.env.LAB_CORE)
-const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 const checked = test.skipIf(chosen !== Core.CHECKED)
 const PATH = "/tool"
 const program = (pages: number) => build({ functions: [{ code: [], export: "_start" }], pages })
@@ -53,7 +52,7 @@ function afterRead(change: () => void): OwnCore {
   )
 }
 
-inRust("the last byte and the version have to belong to the same file contents", async () => {
+test("the last byte and the version have to belong to the same file contents", async () => {
   let changed = false
   const replace = afterRead(() => {
     if (changed) return
@@ -80,7 +79,7 @@ function whileBusy<T>({ kernel }: World, work: () => T): T {
   }
 }
 
-inRust("a busy lock makes the Worker drop the hint even if it is free next turn", async () => {
+test("a busy lock makes the Worker drop the hint even if it is free next turn", async () => {
   const { host, scene, shared, before } = await ready()
   const attempt = whileBusy(scene, () => host.compileAhead(PATH))
   await attempt
@@ -90,7 +89,7 @@ inRust("a busy lock makes the Worker drop the hint even if it is free next turn"
   expect(shared).toHaveLength(1)
 })
 
-inRust("a hint drops a busy open or version check inside the reader", async () => {
+test("a hint drops a busy open or version check inside the reader", async () => {
   const { host, scene, before } = await ready()
   const core = host.core!
   const open = () => core.openProgram(NO_THREAD, PATH, new Unfinished(NO_THREAD))
@@ -109,7 +108,7 @@ inRust("a hint drops a busy open or version check inside the reader", async () =
   expect(openFiles(scene)).toBe(before)
 })
 
-inRust("a hint never asks the page for contents replaced after the open", async () => {
+test("a hint never asks the page for contents replaced after the open", async () => {
   const { host, scene, before } = await ready()
   const core = host.core!
   const { root, files, kernel } = scene
@@ -137,7 +136,7 @@ function refuseParking(): never {
   throw new Error("a hint tried to park its Worker")
 }
 
-inRust("a hint gives the Worker another turn to close its file after a busy check", async () => {
+test("a hint gives the Worker another turn to close its file after a busy check", async () => {
   let released = false
   const rival = afterRead(() => {
     const mutex = new LockKeeper(scene.kernel, scene.kernel.worker)
@@ -156,34 +155,31 @@ inRust("a hint gives the Worker another turn to close its file after a busy chec
   expect(auditKernel(host.kernel)).toEqual([])
 })
 
-inRust(
-  "a hint yields when the lock is taken between closing and freeing an unlinked file",
-  async () => {
-    const rival = afterRead(() => scene.root.unlink(PATH))
-    const { host, scene, before } = await ready(PROGRAM, rival)
-    const mutex = new LockKeeper(scene.kernel, scene.kernel.worker)
-    const core = host.core!
-    const whole = core.whole.bind(core)
-    let taken = false
-    core.whole = <T>(work: () => T): T => {
-      const result = whole(work)
-      if (!taken && scene.store[Head.DYING] !== 0) {
-        mutex.take()
-        taken = true
-        queueMicrotask(() => mutex.drop())
-      }
-      return result
+test("a hint yields when the lock is taken between closing and freeing an unlinked file", async () => {
+  const rival = afterRead(() => scene.root.unlink(PATH))
+  const { host, scene, before } = await ready(PROGRAM, rival)
+  const mutex = new LockKeeper(scene.kernel, scene.kernel.worker)
+  const core = host.core!
+  const whole = core.whole.bind(core)
+  let taken = false
+  core.whole = <T>(work: () => T): T => {
+    const result = whole(work)
+    if (!taken && scene.store[Head.DYING] !== 0) {
+      mutex.take()
+      taken = true
+      queueMicrotask(() => mutex.drop())
     }
-    host.kernel.awaitLock = refuseParking
-    await host.compileAhead(PATH)
-    expect(taken).toBe(true)
-    expect(scene.store[Head.DYING]).toBe(0)
-    expect(openFiles(scene)).toBe(before)
-    expect(auditKernel(host.kernel)).toEqual([])
-  },
-)
+    return result
+  }
+  host.kernel.awaitLock = refuseParking
+  await host.compileAhead(PATH)
+  expect(taken).toBe(true)
+  expect(scene.store[Head.DYING]).toBe(0)
+  expect(openFiles(scene)).toBe(before)
+  expect(auditKernel(host.kernel)).toEqual([])
+})
 
-inRust("a new hint asks again after a previous Worker left a disk error unread", async () => {
+test("a new hint asks again after a previous Worker left a disk error unread", async () => {
   const { host, scene } = await ready()
   await checkHint(scene)
   // A request without a thread uses the Worker's own row, even when the page makes it.
@@ -231,7 +227,7 @@ async function checkHint({ at, kernel, store }: World): Promise<void> {
   }
 }
 
-inRust("a full handle table costs no hold and the same file can be compiled later", async () => {
+test("a full handle table costs no hold and the same file can be compiled later", async () => {
   const { host, scene, shared, before } = await ready()
   const { core } = scene.kernel
   if (!core) throw new Error("missing Rust core")

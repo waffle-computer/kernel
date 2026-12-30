@@ -87,7 +87,7 @@ const scenes: Readonly<Record<string, Scene>> = {
     errno: REFUSED,
     count: UNTOUCHED,
   },
-  "a step that TypeScript has to make": {
+  "a step that the core does not make": {
     call: "recvfrom",
     steps: [
       parts(ONE)[0]!,

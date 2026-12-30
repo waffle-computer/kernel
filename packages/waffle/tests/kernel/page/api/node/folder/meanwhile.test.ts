@@ -19,13 +19,11 @@ import type { Table } from "../../../../../../kernel/node/folder/table.ts"
 import { open } from "../../../../compare/case.ts"
 import { Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { Core } from "../../../../core/builds.ts"
 import { Access, F, P } from "../../../../../../kernel/tables/layout.ts"
 import { FOLLOW } from "../../../../../../kernel/abi/file-calls.ts"
 import type { WorkerCalls } from "../../../../../../kernel/worker/task/binding.ts"
 import { RustCalls } from "../../../../../../kernel/core/host/rust-calls.ts"
 import type { Tables } from "../../../../../../kernel/tables/readers.ts"
-import { comparisonKernel } from "../../../../processes.ts"
 import type { Task } from "../../../../../../kernel/worker/task/task.ts"
 import { Kind } from "../../../../../../kernel/tables/kinds.ts"
 import { MountField } from "../../../../../../kernel/tables/store.ts"
@@ -36,7 +34,7 @@ import { mountIn } from "./in-world.ts"
 import { INSIDE, openIn, Tree } from "./tree.ts"
 import { auditKernel } from "../../../../audit/kernel.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 const PATH_BYTES = 4096
 /** More than there are free rows before that of the folder. */
 const MOST_NEW = 100
@@ -196,31 +194,6 @@ for (const [what, path] of Object.entries(NEXT))
       expect(by.close(proc, fd)).toBe(0)
       expect(openIn(tree)).toEqual(before)
     })
-// The core in Rust looks and closes in one call, and `core/outside-changes.ts` stops that at every step.
-test.if(core === Core.TYPESCRIPT)(
-  "a descriptor of a file that can't be opened may be closed right before it is taken back",
-  () => {
-    const { by, kernel, seat } = world
-    const { proc } = seat
-    const fd = openFile(world, "file")
-    expect(by.close(proc, fd)).toBe(0)
-    let next: readonly number[] = []
-    whileOpening = () => {
-      const owner = comparisonKernel(kernel)
-      const { lock } = owner
-      owner.lock = () => {
-        owner.lock = lock
-        next = putsInPlace(fd, "/new")
-        owner.lock()
-      }
-      return -EIO
-    }
-    expect(openFile(world, "file")).toBe(-EIO)
-    expect(next.length).toBeGreaterThan(0)
-    expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
-    expect(broken(world).concat(auditKernel(kernel))).toEqual([])
-  },
-)
 test("a file that can't be opened has no descriptor", () => {
   const before = openFile(world, "file")
   const count = openIn(tree).length
@@ -230,21 +203,18 @@ test("a file that can't be opened has no descriptor", () => {
   // The next one gets what that one would have had.
   expect(openFile(world, "file")).toBe(before + 1)
 })
-test.if(core !== Core.TYPESCRIPT)(
-  "fcntl changes no other file that gets the descriptor meanwhile",
-  () => {
-    const { by, kernel, seat } = world
-    const { proc } = seat
-    const fd = openFile(world, "file", Access.Write)
-    let next: readonly number[] = []
-    whileOpening = () => {
-      next = putsInPlace(fd, "/new")
-      return undefined
-    }
-    expect(by.setFlags(proc, fd, FdFlag.APPEND)).toBe(-EBADF)
-    expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
-  },
-)
+test("fcntl changes no other file that gets the descriptor meanwhile", () => {
+  const { by, kernel, seat } = world
+  const { proc } = seat
+  const fd = openFile(world, "file", Access.Write)
+  let next: readonly number[] = []
+  whileOpening = () => {
+    next = putsInPlace(fd, "/new")
+    return undefined
+  }
+  expect(by.setFlags(proc, fd, FdFlag.APPEND)).toBe(-EBADF)
+  expect(rowOf(kernel, kernel.file(proc.home, fd))).toEqual(next)
+})
 test("a file isn't opened when its folder was unmounted before the program had it", () => {
   let unmounted = -1
   const before = openIn(tree).length
@@ -260,28 +230,25 @@ const WITH_PATH: Readonly<Record<string, (program: Program, path: string) => unk
   "a new name": (program, path) => program.call("path_rename", AT_CWD, path, AT_CWD, `${path}r`),
 }
 for (const [what, call] of Object.entries(WITH_PATH))
-  test.if(core !== Core.TYPESCRIPT)(
-    `${what} finds the file that is there by now when the folder is unmounted before it gets in`,
-    () => {
-      const path = `${FOLDER}/late`
-      const rust = rustCalls().core
-      const spend = rust.spend.bind(rust)
-      let isUnmounted = false
-      // The core has just said that the path leads into the folder.
-      rust.spend = (calls) => {
-        rust.spend = spend
-        spend(calls)
-        expect(requiredVolumes(other).unmount(FOLDER)).toBe(0)
-        table.shut()
-        const { by, seat } = other
-        const fd = by.open(seat.proc, AT_CWD, path, true, Open.CREAT, Access.Read, 0, 0o644)
-        expect(by.close(seat.proc, fd)).toBe(0)
-        isUnmounted = true
-      }
-      expect(call(new Program(world, false), path)).toBe(0)
-      expect(isUnmounted).toBe(true)
-    },
-  )
+  test(`${what} finds the file that is there by now when the folder is unmounted before it gets in`, () => {
+    const path = `${FOLDER}/late`
+    const rust = rustCalls().core
+    const spend = rust.spend.bind(rust)
+    let isUnmounted = false
+    // The core has just said that the path leads into the folder.
+    rust.spend = (calls) => {
+      rust.spend = spend
+      spend(calls)
+      expect(requiredVolumes(other).unmount(FOLDER)).toBe(0)
+      table.shut()
+      const { by, seat } = other
+      const fd = by.open(seat.proc, AT_CWD, path, true, Open.CREAT, Access.Read, 0, 0o644)
+      expect(by.close(seat.proc, fd)).toBe(0)
+      isUnmounted = true
+    }
+    expect(call(new Program(world, false), path)).toBe(0)
+    expect(isUnmounted).toBe(true)
+  })
 function expectReplacement(call: () => unknown): void {
   let replaced = false
   meanwhile = () => {
@@ -294,13 +261,10 @@ function expectReplacement(call: () => unknown): void {
 test("a directory that comes in the place of a folder is not taken for it", () => {
   expectReplacement(() => openFile(world, "file"))
 })
-test.if(core !== Core.TYPESCRIPT)(
-  "a path that leaves a folder goes nowhere from a directory that has come in its place",
-  () => {
-    const { by, seat } = world
-    expectReplacement(() => by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true))
-  },
-)
+test("a path that leaves a folder goes nowhere from a directory that has come in its place", () => {
+  const { by, seat } = world
+  expectReplacement(() => by.stat(seat.proc, AT_CWD, `${FOLDER}/../etc`, true))
+})
 /** Change the descriptor after Rust asked for the host, before the host looks it up. */
 function beforeLookup(what: "outside_open" | "outside_cwd", change: () => void): void {
   const rust = rustCalls().core
@@ -320,20 +284,20 @@ function rustCalls(): RustCalls {
   if (!(calls instanceof RustCalls)) throw new Error("expected the Rust folder binding")
   return calls
 }
-test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a closed descriptor", () => {
+test("a read after OUTSIDE sees a closed descriptor", () => {
   const fd = openFile(world, "file")
   const program = new Program(world, false)
   beforeLookup("outside_open", () => expect(other.by.close(other.seat.proc, fd)).toBe(0))
   expect(program.read(fd, INSIDE.length)).toBe(EBADF)
 })
-test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a stored file", () => {
+test("a read after OUTSIDE sees a stored file", () => {
   const fd = openFile(world, "file")
   const program = new Program(world, false)
   beforeLookup("outside_open", () => putsInPlace(fd, "/open/b"))
   expect(program.read(fd, INSIDE.length)).toBe(0)
   expect(Array.from(program.moved())).toEqual([1])
 })
-test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a different mounted file", () => {
+test("a read after OUTSIDE sees a different mounted file", () => {
   const replacement = "new"
   writeFileSync(tree.at("a/file"), replacement)
   const fd = openFile(world, "file")
@@ -345,23 +309,20 @@ test.if(core !== Core.TYPESCRIPT)("a read after OUTSIDE sees a different mounted
   expect(program.read(fd, INSIDE.length)).toBe(0)
   expect(Buffer.from(program.moved()).toString()).toBe(replacement)
 })
-test.if(core !== Core.TYPESCRIPT)("getcwd after OUTSIDE sees a move to a stored directory", () => {
+test("getcwd after OUTSIDE sees a move to a stored directory", () => {
   expect(enter(world, "a/b")).toBe(0)
   beforeLookup("outside_cwd", () => expect(other.by.chdir(other.seat.proc, "/open")).toBe(0))
   expect(cwdOf(world)).toBe("/open")
 })
-test.if(core !== Core.TYPESCRIPT)(
-  "a link out of a mounted folder checks both names in order",
-  () => {
-    const program = new Program(world, false)
-    const link = (from: string, to: string) =>
-      program.call("path_link", AT_CWD, 0, `${FOLDER}/${from}`, AT_CWD, to)
-    expect([
-      link("missing", "/open/unused"),
-      link("missing", "/open"),
-      link("file", "/open"),
-    ]).toEqual([ENOENT, ENOENT, EEXIST])
-    expect(link("file", "/open/unused")).toBe(EXDEV)
-    expect(program.call("path_rename", AT_CWD, `${FOLDER}/missing`, AT_CWD, "/open")).toBe(EXDEV)
-  },
-)
+test("a link out of a mounted folder checks both names in order", () => {
+  const program = new Program(world, false)
+  const link = (from: string, to: string) =>
+    program.call("path_link", AT_CWD, 0, `${FOLDER}/${from}`, AT_CWD, to)
+  expect([
+    link("missing", "/open/unused"),
+    link("missing", "/open"),
+    link("file", "/open"),
+  ]).toEqual([ENOENT, ENOENT, EEXIST])
+  expect(link("file", "/open/unused")).toBe(EXDEV)
+  expect(program.call("path_rename", AT_CWD, `${FOLDER}/missing`, AT_CWD, "/open")).toBe(EXDEV)
+})

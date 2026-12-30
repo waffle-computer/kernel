@@ -22,7 +22,7 @@ import {
   Time,
 } from "../../kernel/tables/files.ts"
 import type { Task } from "../../kernel/worker/task/task.ts"
-import { WORKER, type World } from "../kernel/world.ts"
+import type { World } from "../kernel/world.ts"
 
 /** Leave the first Wasm page for arguments and results. */
 const MOST_BYTES = 69 * PAGE_BYTES
@@ -67,7 +67,6 @@ export class Programs {
   constructor(
     private readonly world: World,
     disk?: Side,
-    worker = WORKER,
   ) {
     const { kernel } = world
     this.at = kernel.at
@@ -75,7 +74,7 @@ export class Programs {
     this.w = world.store
     this.onSync = disk ? () => disk.commit() : () => 0
     this.loader = disk?.loader
-    this.task = programTask(kernel, worker)
+    this.task = programTask(kernel)
     // Each Worker has its own guest, so another can call while this one waits.
     this.program = new Program<InWorld>(world, false, world.guest.memory, () => this.waits())
     this.by = new Callers(world, this.program)

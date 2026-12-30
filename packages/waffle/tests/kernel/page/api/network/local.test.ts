@@ -382,7 +382,7 @@ test("a name of the longest length works, and so does one that isn't ASCII", asy
     const path = `${FOLDER}/${name}`
     expect(await filesystem.stat(path)).toMatchObject({ kind: "socket" })
     // A program finds a socket with another name than an ASCII one only with the core in Rust.
-    if (all.core || name === plain) program.connected(path).close()
+    program.connected(path).close()
     await listener.close()
   }
 })
@@ -406,7 +406,7 @@ test("the end of the runtime ends every listener, also one that is on its way", 
   // The program is over too, so nobody can read any more that its connection has ended.
   expect(socketsAtWork(all.beside.world.kernel)).toBe(0)
   // With the core in Rust, the one of the page that asks for files is left.
-  expect(processes(all)).toBe(all.core ? 1 : 0)
+  expect(processes(all)).toBe(1)
   expect(await runtime.network().catch(String)).toBe("Error: Runtime is disposed")
 })
 test("the runtime ends also when a Worker keeps the kernel's lock for good", async () => {

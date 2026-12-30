@@ -13,7 +13,6 @@ import {
   SHARED_MEMORY_MAX_PAGES,
 } from "../../../memory/shared-memory-limits.ts"
 import { bootReleased, pageFor } from "../check.ts"
-import { comparisonKernel } from "../host-reply.ts"
 import { brokenRules } from "../audit/rules.ts"
 import { MemoryState } from "../../../kernel/tables/layout.ts"
 import { packed } from "../packed.ts"
@@ -180,9 +179,8 @@ testReleased("when there is not even room for that, it does not start, and other
 
 /** Only the page says how much room its shared memories have. */
 function limitMemories({ files }: SuspendHost, pages: number): void {
-  const { page, core } = pageFor(files)
-  const owner = core ?? comparisonKernel(page)
-  owner.limitMemories(pages)
+  const { core } = pageFor(files)
+  core!.limitMemories(pages)
 }
 /** A host on a page that has room for so many pages of shared memory. */
 async function limitedTo(pages: number, programs: Programs) {

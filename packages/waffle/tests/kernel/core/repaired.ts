@@ -1,6 +1,5 @@
 /**
- * Where Rust does as Linux does and the TypeScript core did not. That core is a copy that goes when the last call is in Rust, so it
- * keeps its faults. With `LAB_CORE=typescript` each case has to fail, and that shows that it sees the fault.
+ * Regression cases with answers checked against Linux.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/repaired.ts [CASE...]`.
  */
 // First, because it takes the place of the browser's clock.
@@ -36,11 +35,11 @@ import {
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { Core, coreNamed } from "./builds.ts"
+import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, Findings, runCases } from "./findings.ts"
+import { type Cases, type Findings, runCases } from "./findings.ts"
 import {
   closeAtExec,
   closesAtExec,
@@ -793,7 +792,6 @@ const cases: Cases = {
     n.has("a copy", dupTo(h, two, 20, 0), SECOND_NAME)
     f.isWhole(h)
   },
-  // TypeScript goes on with the program, so an updated file would never show its new bytes to somebody who has it open.
   "an open program of the image reads what somebody has written to its file since"(f) {
     const program = new Program(new Hand(false))
     f.equal("open", program.open("/bin/tool"), 0)
@@ -915,22 +913,4 @@ const chosen = coreNamed(process.env.LAB_CORE)
 stopClock()
 await chooseCore(chosen, coreFile)
 const all = { ...cases, ...smallCases, ...fileCases, ...socketCases, ...waitCases }
-await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
-
-/** The same cases, each of which has to fail. */
-function turned(all: Cases): Cases {
-  return Object.fromEntries(
-    Object.entries(all).map(([name, run]) => [
-      name,
-      async (f: Findings) => {
-        const own = new Findings()
-        try {
-          await run(own)
-        } catch (error) {
-          own.isTrue(String(error), false)
-        }
-        f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
-      },
-    ]),
-  )
-}
+await runCases(all, () => false)

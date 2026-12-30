@@ -29,7 +29,6 @@ import { AT_CWD, type World } from "../world.ts"
 import { Command, Flock } from "./added.ts"
 import { type Asked, putQuestions } from "./polling.ts"
 import { putAddress, SOCKET_IMPORTS, type SocketName } from "./socket-steps.ts"
-import "./sockets.ts"
 import { putText } from "./put-text.ts"
 
 const GUEST_PAGES = 3

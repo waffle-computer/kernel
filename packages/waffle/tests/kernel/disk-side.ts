@@ -26,8 +26,7 @@ export function diskSide(memory: SharedArrayBuffer, at: KernelLayout): Beside {
  * The tables in a Worker that plays the disk and has got them in a message. Their memory has another object there, which has to be the
  * one of its core.
  */
-export function receivedMemory({ memory, core }: TestMemory): SharedArrayBuffer {
-  if (!core) return memory
+export function receivedMemory({ core }: TestMemory): SharedArrayBuffer {
   const words = wordsOf(core)
   memories.set(words, core)
   return words

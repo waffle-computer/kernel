@@ -32,7 +32,6 @@ import {
 import { type Computer, computer, For } from "../../../../../../kernel/node/folder/computer.ts"
 import type { Table } from "../../../../../../kernel/node/folder/table.ts"
 import { Program } from "../../../../compare/program.ts"
-import { Core } from "../../../../core/builds.ts"
 import { FOLDER } from "../../../../core/outside.ts"
 import { Access, F, FILE_BASE, FileKind, P } from "../../../../../../kernel/tables/layout.ts"
 import { LockMode } from "../../../../../../kernel/tables/file-locks.ts"
@@ -42,7 +41,7 @@ import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../wor
 import { mountIn } from "./in-world.ts"
 import { filesIn, INSIDE, openIn, SECRET, Tree } from "./tree.ts"
 
-const core = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 const BOTH = Access.Read | Access.Write
 const NEW = Open.CREAT | Open.EXCL
 /** Everything is taken away from what the user of this process makes. */
@@ -281,21 +280,18 @@ test("a slash behind a name counts also when the path leads out of the folder ag
   expect(answers).toEqual([-ENOENT, -ENOENT, 0])
 })
 for (const readOnly of [false, true]) {
-  test.if(core !== Core.TYPESCRIPT)(
-    `link from the store checks the mounted destination before crossing devices (readOnly=${readOnly})`,
-    () => {
-      table.mounted({ ...table.mountedAs, readOnly })
-      const { by, seat } = world
-      const link = (name: string) =>
-        by.link(seat.proc, AT_CWD, "/open/a", false, AT_CWD, `${FOLDER}/${name}`)
-      expect([link("unused/"), link("unused"), link("file/")]).toEqual([
-        -ENOENT,
-        readOnly ? -EROFS : -EXDEV,
-        -EEXIST,
-      ])
-      expect(fs.existsSync(tree.at("unused"))).toBe(false)
-    },
-  )
+  test(`link from the store checks the mounted destination before crossing devices (readOnly=${readOnly})`, () => {
+    table.mounted({ ...table.mountedAs, readOnly })
+    const { by, seat } = world
+    const link = (name: string) =>
+      by.link(seat.proc, AT_CWD, "/open/a", false, AT_CWD, `${FOLDER}/${name}`)
+    expect([link("unused/"), link("unused"), link("file/")]).toEqual([
+      -ENOENT,
+      readOnly ? -EROFS : -EXDEV,
+      -EEXIST,
+    ])
+    expect(fs.existsSync(tree.at("unused"))).toBe(false)
+  })
 }
 test("both paths of a call can lead out of the folder, and in again", () => {
   const { by, seat } = world
@@ -314,15 +310,13 @@ test("both paths of a call can lead out of the folder, and in again", () => {
   // Only one of them ends in the folder, or none leads anywhere.
   const [inside, outside, missing] = [`${back}/file`, `${around}/one`, `${around}/none`]
   for (const call of [move, link]) {
-    const existing = call === link && core !== Core.TYPESCRIPT ? -EEXIST : -EXDEV
+    const existing = call === link ? -EEXIST : -EXDEV
     expect([call(inside, outside), call(outside, inside)]).toEqual([existing, existing])
     expect(call(outside, `${back}/unused`)).toBe(-EXDEV)
     expect(call(missing, outside)).toBe(-ENOENT)
   }
   // As on Linux, `rename` compares the disks of both directories before it looks for the names, and `link` looks for the first one before.
-  // The core in TypeScript compares the disks first for both.
-  const ofLink = core === Core.TYPESCRIPT ? -EXDEV : -ENOENT
-  expect([move(missing, inside), link(missing, inside)]).toEqual([-EXDEV, ofLink])
+  expect([move(missing, inside), link(missing, inside)]).toEqual([-EXDEV, -ENOENT])
 })
 test("two paths that go in and out for ever end as one that does", () => {
   const { by, seat } = world

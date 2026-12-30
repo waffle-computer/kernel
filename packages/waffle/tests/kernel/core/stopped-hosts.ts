@@ -5,8 +5,8 @@ import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { endApp } from "../apps/trees.ts"
 import { orphansOf } from "../audit/handles.ts"
-import { comparisonKernel, completed } from "../host-reply.ts"
-import { createHost, startFor, setProcessWord } from "../processes.ts"
+import { completed, selectedCore } from "../host-reply.ts"
+import { createHost, setProcessWord } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
@@ -20,7 +20,6 @@ import { StartingInRust } from "../../../kernel/core/starting-in-rust.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { hasBegun, ringAlarm, setAlarm } from "../core.ts"
 import {
   F,
   FileKind,
@@ -128,10 +127,9 @@ function keepProgram(h: Hand): void {
 }
 /**
  * Only the lost Worker has the file of a program that it was about to start. Whoever buries it closes that, and nobody does so here.
- * In Rust only a Worker with its number may.
+ * Only a Worker with its number may.
  */
 function closesProgram({ kernel, files, at, tasks }: World): readonly string[] {
-  if (!kernel.core) return []
   const { core } = newWorker(kernel.memory, at, WORKER, tasks).kernel
   return orphansOf(files, WORKER)
     .map((handle) => core?.forgetProgram(tasks[0]!.slot, handle))
@@ -254,9 +252,7 @@ function expectRinger(kernel: Scheduler, slot: number, expected: number): void {
 /** Answers what was set before. */
 function exchangeAlarm(kernel: Scheduler, slot: number, next: AlarmSetting): AlarmSetting {
   const old = { left: Number.NaN, every: Number.NaN }
-  const { core } = kernel
-  if (core) completed(core.exchangeAlarm(slot, old, next), "exchange the alarm")
-  else setAlarm(comparisonKernel(kernel), slot, next, old)
+  completed(selectedCore(kernel).exchangeAlarm(slot, old, next), "exchange the alarm")
   expectRinger(kernel, slot, next.left === 0 ? NONE : slot)
   return old
 }
@@ -283,9 +279,7 @@ function isLate(h: Hand, every = 0): void {
 }
 /** `ringer` is who sees to the alarm afterwards. */
 function ring({ task: { slot }, world: { kernel } }: Hand, ringer: number): void {
-  const { core } = kernel
-  if (core) completed(core.ringAlarm(slot), "ring the alarm")
-  else ringAlarm(comparisonKernel(kernel), slot)
+  completed(selectedCore(kernel).ringAlarm(slot), "ring the alarm")
   if (!kernel.deliverable(slot)) throw new Error("the caller does not hear its alarm")
   expectRinger(kernel, slot, ringer)
 }
@@ -322,14 +316,13 @@ function livePipe(kernel: Scheduler, slot: number, [read, write]: PipePair): num
 }
 
 function pagePipes({ world: { kernel } }: Hand, inSweep = false): void {
-  const { core } = kernel
-  const pairs = core ? core.pipes(host, 3, true) : comparisonKernel(kernel).pipes(host, 3)
+  const core = selectedCore(kernel)
+  const pairs = core.pipes(host, 3, true)
   if (inSweep) return
   if (kernel.worker !== PAGE_OWNER) throw new Error("the page must make its own pipes")
   if (typeof pairs === "number") throw new Error(`could not make page pipes: ${pairs}`)
   const pipes = new Set(Array.from(pairs, (pair) => livePipe(kernel, host, pair)))
   if (pairs.length !== 3 || pipes.size !== 3) throw new Error("expected three distinct page pipes")
-  if (!core) return
   for (const [at, [, writer]] of pairs.entries()) {
     const expected = at === 0 ? InputDemand.Waiting : InputDemand.Wanted
     if (core.inputDemand(host, writer) !== expected) throw new Error(`wrong demand on pipe ${at}`)
@@ -338,7 +331,6 @@ function pagePipes({ world: { kernel } }: Hand, inSweep = false): void {
 
 /** The process that `prepare` made for the page. */
 let host = 0
-/** Only Rust does this in a call of its own. */
 function settleIn({ world: { kernel } }: Hand): void {
   const answer = kernel.core?.settleIn(host)
   if (answer !== 0) throw new Error(`the page's process did not settle in: ${answer}`)
@@ -347,9 +339,12 @@ function settleIn({ world: { kernel } }: Hand): void {
 const FIRST_FREE = 3
 /** Whoever is stopped in a change still has the lock, and gives nothing back. Any other start that failed gives its blocks back. */
 function tryStart(kernel: Scheduler, slot: number, request: Uint8Array, isFirst: boolean): number {
-  const { core } = kernel
-  if (!core) return startFor(kernel, slot, request, isFirst)
-  const starting = new StartingInRust({ kernel, forNotes: core }, slot, request, isFirst)
+  const starting = new StartingInRust(
+    { kernel, forNotes: selectedCore(kernel) },
+    slot,
+    request,
+    isFirst,
+  )
   try {
     return starting.begin()
   } finally {
@@ -367,15 +362,13 @@ function start(h: Hand, request: Uint8Array, isFirst = false): void {
     throw new Error(`slot ${slot} did not become the first process`)
 }
 function begins({ task: { slot }, world: { kernel, words } }: Hand): void {
-  const { core } = kernel
-  if (core) completed(core.hasBegun(slot), "say that the program has begun")
-  else hasBegun(comparisonKernel(kernel), slot)
+  completed(selectedCore(kernel).hasBegun(slot), "say that the program has begun")
   if (words[APP_BASE + App.Begins] !== 0) throw new Error("the program still begins")
 }
 const PAGES: Readonly<Record<string, Stop>> = {
-  "a process of the page": { call: (h) => createHost(h.world.kernel, OTHER) },
+  "a process of the page": { call: (h) => createHost(h.world.kernel) },
   "the page's process begins in the root directory": {
-    prepare: (h) => void (host = createHost(h.world.kernel, OTHER)),
+    prepare: (h) => void (host = createHost(h.world.kernel)),
     call: settleIn,
   },
   "several pipes of the page": {

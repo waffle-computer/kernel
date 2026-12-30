@@ -15,7 +15,7 @@ import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { Errno, G } from "../../../kernel/tables/layout.ts"
 import { RELEASE } from "../places.ts"
-import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
+import { testReleased } from "../program-tests.ts"
 import { besideHost, sceneOf } from "../scene.ts"
 import { build, call, constant, DROP } from "./module.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -43,7 +43,7 @@ async function memories(host: Host, script: string): Promise<{ made: number; pas
 }
 const SIX = "cat /dev/null; seq 1; head /dev/null; tail /dev/null; sort /dev/null; wc /dev/null"
 
-testInRust("the eighth program begins in the memory of the first that has ended", async () => {
+testReleased("the eighth program begins in the memory of the first that has ended", async () => {
   const host = await boot()
   expect(await memories(host, SIX)).toEqual({ made: 7, passedOn: 0 })
   // `bash` needs more than `cat` had, and that is counted as well. The script itself runs in `dash`.
@@ -56,11 +56,7 @@ testInRust("the eighth program begins in the memory of the first that has ended"
   // The Worker has none now, so the next ones make theirs.
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
 })
-testInTypeScript("each program has a memory of its own", async () => {
-  const host = await boot(keeping(2))
-  expect(await memories(host, SIX)).toEqual({ made: 7, passedOn: 0 })
-})
-testInRust("a program that comes back takes nobody's memory, and keeps its own", async () => {
+testReleased("a program that comes back takes nobody's memory, and keeps its own", async () => {
   const host = await boot(keeping(2))
   expect(await memories(host, "cat /dev/null")).toEqual({ made: 2, passedOn: 0 })
   expect(await memories(host, "seq 1")).toEqual({ made: 0, passedOn: 1 })
@@ -141,7 +137,7 @@ test("a grown instance starts clean on reuse, but a larger one is dropped", asyn
   }
 })
 
-testInRust("a grown memory is empty when another program takes it", async () => {
+testReleased("a grown memory is empty when another program takes it", async () => {
   const host = await growingHost()
   // Other Workers already hold enough memories to make this Worker pass one on.
   const others = 7
@@ -169,7 +165,7 @@ function untidy(number: number): Uint8Array<ArrayBuffer> {
   })
 }
 for (const checked of [true, false])
-  testInRust(
+  testReleased(
     `a memory is as empty as a new one, and has the right maximum, ${checked ? "compared with a new one" : "as in a page"}`,
     async () => {
       const files = new Map(Array.from({ length: PROGRAMS }, (_, i) => [`untidy${i}`, untidy(i)]))
@@ -256,7 +252,7 @@ async function elsewhere(host: Host, memories: number): Promise<void> {
   countMemories(kernel, memories)
 }
 
-testInRust("two empty memories wait for the next new programs", async () => {
+testReleased("two empty memories wait for the next new programs", async () => {
   const host = await boot()
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
   expect(await afterwards(host)).toEqual({ ahead: 2, held: 4 })
@@ -272,7 +268,7 @@ testInRust("two empty memories wait for the next new programs", async () => {
   host.slots.makeRoom()
   expect([host.kernel.memoryHeld(), host.kernel.memoriesHeld()]).toEqual([0, 0])
 })
-testInRust("the memories of all Workers count", async () => {
+testReleased("the memories of all Workers count", async () => {
   const host = await boot()
   await elsewhere(host, 4)
   expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
@@ -281,37 +277,40 @@ testInRust("the memories of all Workers count", async () => {
   expect(await memories(host, "seq 1; wc /dev/null")).toEqual({ made: 1, passedOn: 1 })
   expect(await afterwards(host)).toEqual({ ahead: 1, held: 7 })
 })
-testInRust("none are made while a program waits for room, or after it has found none", async () => {
-  const memory = { ...MEMORY, pages: 1000, spare: 0 }
-  const host = await boot({ memory })
-  expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
-  expect(await afterwards(host)).toEqual({ ahead: 2, held: 4 })
-  host.slots.makeRoom()
-  // Others have left enough for empty ones, but not for `bash`.
-  const others = memory.pages - 4
-  countPages(host.kernel, others)
-  const start = run(host, {
-    argv: ["/usr/bin/bash", "-c", ":"],
-    env: ENV,
-    cwd: "/work",
-    stdout() {},
-    stderr() {},
-  })
-  // It never began, and whoever has started it hears why, as an app does from the page.
-  const error = await start.then(
-    () => undefined,
-    (reason: unknown) => reason,
-  )
-  expect(error).toBeInstanceOf(KernelError)
-  expect(error).toMatchObject({ errno: Errno.NOMEM })
-  expect(host.counters.starved).toBeGreaterThan(0)
-  askedOthers(host)
-  expect(await afterwards(host)).toEqual({ ahead: 2, held: 0 })
-  countPages(host.kernel, -others)
-  expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
-  expect(await afterwards(host)).toEqual({ ahead: 4, held: 4 })
-})
-testInRust("a saved program without room begins in no empty memory", async () => {
+testReleased(
+  "none are made while a program waits for room, or after it has found none",
+  async () => {
+    const memory = { ...MEMORY, pages: 1000, spare: 0 }
+    const host = await boot({ memory })
+    expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
+    expect(await afterwards(host)).toEqual({ ahead: 2, held: 4 })
+    host.slots.makeRoom()
+    // Others have left enough for empty ones, but not for `bash`.
+    const others = memory.pages - 4
+    countPages(host.kernel, others)
+    const start = run(host, {
+      argv: ["/usr/bin/bash", "-c", ":"],
+      env: ENV,
+      cwd: "/work",
+      stdout() {},
+      stderr() {},
+    })
+    // It never began, and whoever has started it hears why, as an app does from the page.
+    const error = await start.then(
+      () => undefined,
+      (reason: unknown) => reason,
+    )
+    expect(error).toBeInstanceOf(KernelError)
+    expect(error).toMatchObject({ errno: Errno.NOMEM })
+    expect(host.counters.starved).toBeGreaterThan(0)
+    askedOthers(host)
+    expect(await afterwards(host)).toEqual({ ahead: 2, held: 0 })
+    countPages(host.kernel, -others)
+    expect(await memories(host, "clear")).toEqual({ made: 2, passedOn: 0 })
+    expect(await afterwards(host)).toEqual({ ahead: 4, held: 4 })
+  },
+)
+testReleased("a saved program without room begins in no empty memory", async () => {
   const host = await boot({ memory: { ...MEMORY, pages: 1000, spare: 0 } })
   const { instances, kernel, slots } = host
   await sh(host, "(:); :")
@@ -336,7 +335,7 @@ testInRust("a saved program without room begins in no empty memory", async () =>
   expect(auditKernel(kernel)).toEqual([])
 })
 for (const over of [0, 1])
-  testInRust(
+  testReleased(
     `a saved program that needs ${over} pages too many, and another one's memory`,
     async () => {
       const memory = { ...MEMORY, pages: 1000, spare: 0 }

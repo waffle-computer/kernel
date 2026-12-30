@@ -20,8 +20,8 @@ import { Durable } from "../../../../kernel/tables/store.ts"
 import { Errno, exited, NONE, P, signaled } from "../../../../kernel/tables/layout.ts"
 import { expectProgramClosed } from "../../program-files.ts"
 import { programsFor } from "../../../../kernel/worker/starting.ts"
-import { formatFiles, hasBegun, type Kernel } from "../../core.ts"
-import { comparisonKernel, completed } from "../../host-reply.ts"
+import { formatFiles, type Kernel } from "../../core.ts"
+import { completed, selectedCore } from "../../host-reply.ts"
 import { isBeginning } from "../../../../kernel/tables/apps.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { notStarted } from "../../../../kernel/abi/child-status.ts"
@@ -123,8 +123,7 @@ class FakeWorker {
   /** As a real Worker says it: only the first program of an app has something to tell. */
   private begins(slot: number): void {
     const { kernel } = this
-    const { core } = kernel
-    if (!core) return hasBegun(comparisonKernel(kernel), slot)
+    const core = selectedCore(kernel)
     if (!isBeginning(kernel, slot)) return
     completed(core.hasBegun(slot), "say that the app has begun")
     if (isBeginning(kernel, slot)) throw new Error(`the app in slot ${slot} has not begun`)
@@ -354,7 +353,7 @@ export function makeRuntime(
   const { memory } = tables
   formatFiles(memory, at, Durable.NO)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
-  const { page, files, core, beside, tables: watches } = pageTables(at, tables, lastCalls)
+  const { page, files, core, beside } = pageTables(at, tables, lastCalls)
   const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
@@ -383,7 +382,7 @@ export function makeRuntime(
     files,
     core,
     image,
-    watches: () => watches,
+    watches: () => undefined,
     bring,
     serveGraphics: () => {},
     dropGraphics: () => {},

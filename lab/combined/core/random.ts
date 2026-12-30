@@ -8,7 +8,7 @@ import { P } from "../../../packages/waffle/kernel/tables/layout.ts"
 import { Match } from "./compare.ts"
 import { Model, type Node, type Process } from "./model.ts"
 import { Making, type Order } from "../../../packages/waffle/kernel/core/making.ts"
-import { answering, AT_CWD, broken, clock, FURNITURE, LONG, LONGER, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
+import { AT_CWD, broken, clock, FURNITURE, LONG, LONGER, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
 
 const PATH_AT = 1024
 const OUT_AT = 24_576
@@ -121,14 +121,13 @@ function statStep(dice: Dice): Step {
       const time = (at: number, wanted: bigint): bigint => match.timeOf(wanted, said.getBigInt64(out + at, true))
       const times = { atime: time(40, node.atime), mtime: time(48, node.mtime), ctime: time(56, node.ctime) }
       const place = placeOf(node, match, [said.getUint32(out, true), said.getUint32(out + 8, true)])
-      record(memory, out, { ...node, ...times }, place, blocksOf(node, model.isRepaired))
+      record(memory, out, { ...node, ...times }, place, node.pages.size * PAGE_BLOCKS)
       return 0
     },
   }
 }
-/** Blocks of 512 bytes in a page of 4 KiB. A hole has none, but the calls in TypeScript go by the length. */
+/** Blocks of 512 bytes in a page of 4 KiB. A hole has none. */
 const PAGE_BLOCKS = 8
-const blocksOf = (node: Node, isRepaired: boolean): number => (isRepaired ? node.pages.size : Math.ceil(node.size / 4096)) * PAGE_BLOCKS
 /** What a program sees as the device of a file: the volume that it is on. The first one is on disk, if there is a disk. */
 const FIRST_VOLUME = FileSystem.FILES
 /**
@@ -244,7 +243,7 @@ function run(seed: number, steps: number, every: number, from: number): RandomRe
   const dice = new Dice(seed)
   const world = makeWorld(seed % 2 === 1, CACHE_PAGES)
   const { guest, tasks } = world
-  const model = new Model(() => clock.now, answering.isRepaired)
+  const model = new Model(() => clock.now)
   for (const order of FURNITURE.concat({ kind: Making.TEXT, ...LONGER })) if (model.make(order) !== 0) throw new Error(`the model makes no ${order.path}`)
   const processes = USERS.map((user) => model.newProcess(user))
   const wanted: Wanted = { model, match: new Match(model), memory: new DataView(new ArrayBuffer(GUEST_BYTES)), process: processes[0]! }

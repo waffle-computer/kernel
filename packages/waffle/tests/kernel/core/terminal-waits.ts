@@ -146,7 +146,7 @@ function pageMeanwhile(h: Hand) {
   const drain = (): string => {
     let text = ""
     while (isHeld(h)) {
-      text += new TextDecoder().decode(takeRest(kernel, h.task.slot, FIRST, OUT_RING))
+      text += new TextDecoder().decode(takeRest(kernel, h.task.slot, FIRST))
       if (text.length > OUT_RING)
         throw new Error(
           `nobody prints, and the page gets ${text.length} bytes from a ring of ${OUT_RING}`,

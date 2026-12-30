@@ -1,7 +1,6 @@
 /** The final name in a rooted change is a sequence of bytes, including when it came from a link. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../vfs/errno.ts"
-import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { errnoOf } from "./api/files/file-runtime.ts"
 import { bytesOf, endAll, start, textOf, visible } from "./api/rooted/product.ts"
@@ -47,8 +46,7 @@ for (const binding of BINDINGS)
       expect(await root.unlink(name)).toBe(false)
     })
 
-const testInRust = test.skipIf(!isInRust())
-testInRust("a name over 255 bytes is refused without changing its neighbors", async () => {
+test("a name over 255 bytes is refused without changing its neighbors", async () => {
   const { filesystem } = await start()
   const root = await filesystem.root("/tmp", { binding: "inode" })
   const longest = "y".repeat(255)
@@ -62,7 +60,7 @@ testInRust("a name over 255 bytes is refused without changing its neighbors", as
 })
 
 for (const binding of BINDINGS)
-  testInRust(`repeated directory replacement eventually reports EAGAIN, ${binding}`, async () => {
+  test(`repeated directory replacement eventually reports EAGAIN, ${binding}`, async () => {
     const { beside, files, filesystem } = await start()
     const { user } = beside
     const tmp = await filesystem.root("/tmp", { binding })

@@ -113,7 +113,6 @@ export const eventStops: Readonly<Record<string, Stop>> = {
   "make an eventfd without a descriptor": {
     prepare: (h) => setProcessWord(h.world.kernel, h.task.slot, P.FileLimit, 0),
     call: (h) => programOf(h).eventfd(3),
-    quiet: true,
   },
 
   // Numbers

@@ -2,7 +2,6 @@ import { afterAll, expect, spyOn, test } from "bun:test"
 import { INIT_PID } from "../../../kernel/tables/apps.ts"
 import { NEXT, START } from "../core/relatives.ts"
 import { Errno, Job, P } from "../../../kernel/tables/layout.ts"
-import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { keepProgram, makeWorld, OTHER, runsFile } from "../world.ts"
 
@@ -104,9 +103,7 @@ test("releasing a kept program frees the calling thread’s file", () => {
   programs.releaseFiles(other)
   expect(kernel.proc(other, P.Uses)).toBe(0)
 })
-
-const inRust = test.skipIf(!isInRust())
-inRust("an unanswered exec cannot change the process on another host", () => {
+test("an unanswered exec cannot change the process on another host", () => {
   const { programs, kernel, seat } = makeWorld()
   const { slot } = seat.proc
   const before = kernel.proc(slot, P.Executed)
@@ -119,7 +116,7 @@ inRust("an unanswered exec cannot change the process on another host", () => {
   }
 })
 
-inRust("a missing answer while closing the program fails the fixture", () => {
+test("a missing answer while closing the program fails the fixture", () => {
   const { programs, kernel, seat } = makeWorld()
   const refused = spyOn(kernel.core!, "closeProgram").mockReturnValueOnce(undefined)
   try {

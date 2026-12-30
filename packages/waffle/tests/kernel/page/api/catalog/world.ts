@@ -39,8 +39,7 @@ export async function receiptFor(bytes: Uint8Array): Promise<PreparedReceipt> {
 
 /** `hear` learns what each file of an installed program is to come from, before the page makes it. For before the start is over. */
 export function hearFiles(files: PageFiles, hear: (source: Int32Array) => void): void {
-  const { inRust } = files
-  if (!inRust) return hearing(files, hear)
+  const inRust = files.inRust!
   const placesOf = inRust.placesOf.bind(inRust)
   inRust.placesOf = (patient) => {
     const places = placesOf(patient)

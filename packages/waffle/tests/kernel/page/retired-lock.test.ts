@@ -15,7 +15,6 @@ import { workerOn } from "./beside.ts"
 import { pageStore, type PageStore } from "./page-store.ts"
 
 const selected = await chooseForFile(afterAll)
-const inRust = test.skipIf(selected === Core.TYPESCRIPT)
 /** Only the builds with steps can be stopped in the middle of a compare and exchange. */
 const withSteps = test.skipIf(selected !== Core.CHECKED && selected !== Core.LOADS)
 const FREE = 0
@@ -39,7 +38,7 @@ test("the page returns a lock won after condemnation before reusing the number",
   if (release) expect(release).toHaveBeenCalledWith(GONE)
   const { kernel, jobs } = workerOn(page.memory, page.at, GONE, [])
   jobs.begin()
-  expect(createHost(kernel, GONE)).toBeGreaterThanOrEqual(0)
+  expect(createHost(kernel)).toBeGreaterThanOrEqual(0)
 })
 
 test("the page returns every lock the retired Worker wins before it exits", async () => {
@@ -71,7 +70,7 @@ test("the page returns every lock the retired Worker wins before it exits", asyn
   }
 })
 
-inRust("only the page may return the retired generation's lock", async () => {
+test("only the page may return the retired generation's lock", async () => {
   const { page, core, words } = pageStore()
   const host = core!.needed
   const retiring = new LockKeeper(page, GONE)
