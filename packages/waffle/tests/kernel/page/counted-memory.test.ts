@@ -229,6 +229,59 @@ test("once a runtime is over its limit follows nothing any more, and the next on
   expect(before.left()).toBe(said)
   expect(() => page.count(1)).toThrow("given back")
 })
+test("what an unproven end keeps is missing for the next runtime, and the limit of the first one follows nothing any more", () => {
+  const platform = atMost(100 * PAGE)
+  const { ledger, counted } = countedOn(platform)
+  const before = workers()
+  const page = new PageAllowance(counted, before.kernel)
+  counted.make(10 * PAGE)
+  counted.addWasm(20)
+  counted.sentToWorker()
+  counted.end(false)
+  const said = before.left()
+  expect(said).toBe(70)
+  const next = new CountedMemory(ledger.openRuntime(platform))
+  const after = workers()
+  new PageAllowance(next, after.kernel)
+  expect(after.left()).toBe(70)
+  next.add(30 * PAGE)
+  expect(after.left()).toBe(40)
+  expect(before.left()).toBe(said)
+  expect(() => next.add(41 * PAGE)).toThrow(SharedMemoryAdmissionError)
+  expect(() => page.count(1)).toThrow("given back")
+})
+
+test.each([
+  { proof: "without proof stays", isProven: false, left: PAGE },
+  { proof: "with proof has gone before", isProven: true, left: 0 },
+])(
+  "the charge of a fixed table $proof when the page's own handle is collected and a Worker still has a copy",
+  ({ isProven, left }) => {
+    for (const sharedMemory of [true, false]) {
+      const platform = declareSharedMemoryPlatform({
+        kind: "bounded",
+        budgetBytes: bytes(100 * PAGE),
+        counts: { fixedBuffer: true, sharedMemory, privateMemory: false },
+      })
+      let collect = (_: number): void => {}
+      const receipts: { readonly target: object; readonly id: number }[] = []
+      const ledger = new SharedMemoryLedger(platform, undefined, (receive) => {
+        collect = receive
+        return { register: (target, id) => void receipts.push({ target, id }) }
+      })
+      const counted = new CountedMemory(ledger.openRuntime(platform))
+      const table = counted.make(PAGE)
+      const copy = structuredClone(table)
+      counted.sentToWorker()
+      counted.end(isProven)
+      const own = receipts.filter(({ target }) => target === table)
+      expect(own).toHaveLength(1)
+      collect(own[0]!.id)
+      expect(copy.byteLength).toBe(PAGE)
+      expect(reserved(ledger)).toBe(left)
+    }
+  },
+)
 test("a page without a limit gives all that they ask for", () => {
   for (const counted of [undefined, countedOn().counted]) {
     const { kernel, makes } = workers()

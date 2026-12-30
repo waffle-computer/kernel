@@ -3,7 +3,7 @@
  * is counted. The kernel's tables count such a memory before a Worker makes it, and the page only once the Worker has told of it, so
  * until then nobody else knows.
  */
-import { reservationUpdates, sharedWasmBudgetBytes } from "../../../memory/runtime-budget.ts"
+import { sharedWasmBudgetBytes } from "../../../memory/runtime-budget.ts"
 import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
 import type { Kernel } from "../../core.ts"
 import type { CountedMemory } from "./counted-memory.ts"
@@ -18,8 +18,7 @@ export class PageAllowance {
   ) {
     const limit = counted ? sharedWasmBudgetBytes(counted.ledger) : null
     if (!counted || limit === null) return
-    const listen = reservationUpdates(counted.ledger)
-    listen?.((reserved) =>
+    counted.follow((reserved) =>
       kernel.limitMemories(this.told + Math.floor((limit - reserved) / PAGE_BYTES)),
     )
   }

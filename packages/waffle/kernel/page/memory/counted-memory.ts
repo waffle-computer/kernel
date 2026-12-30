@@ -4,6 +4,7 @@
  */
 import { bytes, pages } from "../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../memory/reservations.ts"
+import { reservationUpdates } from "../../../memory/runtime-budget.ts"
 import type { DiskDropped, DropDisk } from "../disk-messages.ts"
 import type { KernelLayout } from "../../core.ts"
 
@@ -18,6 +19,7 @@ export class CountedMemory {
   private readonly pending = new Set<Worker>()
   /** Somebody has the memory whose lock the system observes. Only the release of that lock proves that it is gone. */
   private isShared = false
+  private unfollow: (() => void) | undefined
 
   constructor(readonly ledger: RuntimeReservations) {}
 
@@ -46,6 +48,15 @@ export class CountedMemory {
     this.ledger.reserveBuffers([{ kind: "growable", maximumPages: pages(maximum) }])
     this.isUsed = true
   }
+  /** Tells how much the page has reserved, now and after each change, as long as the system goes on. */
+  follow(publish: (reservedBytes: number) => void): void {
+    this.unfollow = reservationUpdates(this.ledger)?.(publish)
+  }
+  /** From here on the ledger keeps nothing of the system, however long its memory counts. */
+  stopFollowing(): void {
+    this.unfollow?.()
+    this.unfollow = undefined
+  }
   /** What came later would count for good. */
   private mustGoOn(): void {
     if (this.isOver) throw new Error("this runtime's memory was given back")
@@ -55,7 +66,7 @@ export class CountedMemory {
     this.mustGoOn()
     this.pending.add(worker)
   }
-  /** A Worker for programs has the memory from now on. */
+  /** From now on a Worker has the memory whose lock the system observes from the start. */
   sentToWorker(): void {
     this.isShared = true
   }
@@ -101,8 +112,14 @@ export class CountedMemory {
   end(locksReleased = true): void {
     if (this.isOver) return
     this.isOver = true
+    this.stopFollowing()
     if (locksReleased) this.isShared = false
+    if (this.isShared) this.keepForGood()
     this.releaseIfOver()
+  }
+  /** Else the charge would go once the page itself has let go of a buffer, and a Worker can still have it then. */
+  private keepForGood(): void {
+    for (const buffer of this.made.splice(0)) this.ledger.charge(LABEL, buffer)?.unproven()
   }
   private releaseIfOver(): void {
     if (!this.isOver || this.pending.size || this.isShared) return
