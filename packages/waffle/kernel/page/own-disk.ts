@@ -108,9 +108,10 @@ export class OwnDisk {
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
     try {
+      disk.worker.postMessage(setup)
+      // Not before: one that never got this has nothing to give back, unless it was prepared with the tables.
       if ("core" in setup && setup.core && setup.name !== undefined)
         hooks.counted?.sentToDisk(disk.worker)
-      disk.worker.postMessage(setup)
       hooks.onSent?.()
       const speaking = Promise.race([disk.here.promise, disk.opened.promise])
       await within(speaking, "the disk Worker", hooks.startLimit)

@@ -104,6 +104,17 @@ test("a burial ends when the system is given up while another Worker keeps the l
 })
 
 const REFUSED = "no locks any more"
+/** A wait that ends has never looked this often. */
+const MANY_LOOKS = 1000
+
+test("the wait for a Worker that ended by itself fails when the browser refuses its proof", async () => {
+  const { page, undertaker } = burying()
+  const recover = spyOn(page, "recover")
+  const gone = Promise.reject(new DOMException(REFUSED, "SecurityError"))
+  await expect(undertaker.find({ number: OTHER, gone })).rejects.toThrow(REFUSED)
+  expect(recover).not.toHaveBeenCalled()
+  recover.mockRestore()
+})
 test.each([
   { outcome: "ends without a proof", isOver: true, held: false },
   {
@@ -123,11 +134,23 @@ test.each([
   undertaker.isOver = isOver
   if (held) await until(() => isEnded)
   const recover = spyOn(page, "recover")
-  reject(new DOMException(REFUSED, "SecurityError"))
-  if (isOver) expect((await ending).goneMs).toBe(Infinity)
-  else await expect(ending).rejects.toThrow(REFUSED)
-  expect(recover).not.toHaveBeenCalled()
-  recover.mockRestore()
+  // One that goes on in spite of the refusal would never let a timer run, not even the test's own limit.
+  const now = performance.now.bind(performance)
+  let looks = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => {
+    if (++looks > MANY_LOOKS) undertaker.isOver = true
+    return now()
+  })
+  try {
+    reject(new DOMException(REFUSED, "SecurityError"))
+    if (isOver) expect((await ending).goneMs).toBe(Infinity)
+    else await expect(ending).rejects.toThrow(REFUSED)
+    expect(recover).not.toHaveBeenCalled()
+  } finally {
+    undertaker.isOver = true
+    clock.mockRestore()
+    recover.mockRestore()
+  }
 })
 
 test("a file that a lost Worker had open for itself is closed, however long another Worker keeps the lock", async () => {

@@ -6,10 +6,10 @@ import { pause } from "../../store/disk/web-locks.ts"
 import { loseDisk, type Files, type Kernel } from "../core.ts"
 
 export interface Mortal {
-  readonly worker: Worker
+  readonly worker: Pick<Worker, "terminate">
   /** Its number in the kernel. In the lock it is one more. */
   readonly number: number
-  /** Proof that it is gone: its Web Lock was free. */
+  /** Proof that it is gone: its Web Lock was free. Rejects when nobody can say that, or when the system needs it no longer. */
   readonly gone: Promise<void>
 }
 export interface Burial {
@@ -86,7 +86,7 @@ export class Undertaker {
     if (!(await this.sees(gone))) return unburied()
     return this.bury(number, started, undefined)
   }
-  /** False when the browser refuses to answer and the system is over by then. Nobody here needs the answer any more, and `endMemory` asks once more. */
+  /** False when the wait fails and the system is over by then. Nobody here needs the answer any more, and `endMemory` goes on by itself. */
   private async sees(gone: Promise<void>): Promise<boolean> {
     try {
       await gone
