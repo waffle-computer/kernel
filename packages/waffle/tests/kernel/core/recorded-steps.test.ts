@@ -2,8 +2,8 @@ import { expect, test } from "bun:test"
 import { P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { clock, stopClock } from "../world.ts"
 import { BESIDE_DISK } from "./beside-disk.ts"
-import { Core } from "./builds.ts"
-import { coreFile, isInRust } from "./files.ts"
+import { Core, coreNamed } from "./builds.ts"
+import { coreFile } from "./files.ts"
 import { OUT, type Side, type Subject, together } from "./together.ts"
 import { TERMINALS } from "./together-terminals.ts"
 import { kernelDigest } from "./recorded-steps.ts"
@@ -22,7 +22,8 @@ test("a kernel history follows a row when another table grows", () => {
   expect(digest(2, [8, 0, 7, 0, 9])).not.toBe(original)
 })
 
-const inRust = test.skipIf(!isInRust())
+// Each history runs on the build with steps beside the ordinary one.
+const inRust = test.skipIf(coreNamed(process.env.LAB_CORE) !== Core.CHECKED)
 const TERMINAL_SEED = 30
 const INTERVAL = 100
 
