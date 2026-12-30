@@ -155,7 +155,7 @@ interface Remote {
   /** Its number in the kernel. */
   readonly number: number
   readonly lockName: string
-  /** Settled when it can take programs, or was ended before that. False when it has other Web Locks than the page. */
+  /** Settled after welcome, or when this start ends without it. False when the Worker has other Web Locks than the page. */
   readonly ready: Promise<boolean>
   settle(seesPage: boolean): void
   /** It can take programs. */
@@ -185,6 +185,8 @@ const limitOf = ({ workers = mostWorkers() }: SystemOptions): number => workers
 /** The first Worker. */
 const FEWEST = 1
 const GIVEN_UP = "this system was given up"
+const startFailed = (number: number): Error => new Error(`Worker ${number} could not be started`)
+const workerEnded = (number: number): Error => new Error(`Worker ${number} was ended`)
 /** For a page without storage, whose files were with the Worker. */
 const FILES_LOST: DiskTrouble = {
   errno: Errno.EIO,
@@ -367,8 +369,8 @@ export class System {
       this.kernel,
       this.files,
       options.supplier ?? {},
-      (ino, source, bytes) =>
-        this.call("fillPending", [ino, source, bytes], undefined, this.anyNumber),
+      (ino, source, bytes, signal) =>
+        this.call("fillPending", [ino, source, bytes], undefined, this.anyNumber, signal),
       this.core?.questions,
     )
     this.locks = options.locks ?? navigator.locks
@@ -631,23 +633,20 @@ export class System {
     tellClock(worker)
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
-    let settle = (_: boolean): void => {}
-    let giveUp = (_: Error): void => {}
-    const ready = new Promise<boolean>((resolve, reject) => {
-      settle = resolve
-      giveUp = reject
-    })
+    const { promise, resolve: settle, reject: giveUp } = Promise.withResolvers<boolean>()
     const remote: Remote = {
       worker,
       number,
       lockName,
-      ready,
+      ready: promise.then((seesPage) => {
+        if (seesPage && !this.stopped && this.remotes.get(number) === remote) this.welcome(remote)
+        return seesPage
+      }),
       settle,
       works: false,
       rest: NEVER_RESTED,
     }
     this.remotes.set(number, remote)
-    this.lockNames.add(lockName)
     worker.onerror = (event) => {
       if (this.kernel.broken.found()) return
       const error = new Error(`Worker ${number}: ${reasonOf(source, event)}`)
@@ -696,11 +695,10 @@ export class System {
       // Without memory for the message this throws.
       if (number === LANES) this.lanes!.begin(worker, setup)
       else this.send(remote, { setup })
+      // Only a Worker that received setup can have the tables or ask for this lock.
+      if (this.options.counted) this.lockNames.add(lockName)
       isReady = await this.whenReady(remote, limit)
-      if (isReady) {
-        if (this.remotes.get(number) === remote) this.welcome(remote)
-        return true
-      }
+      if (isReady) return true
       await excuse(pageLock, changes)
       return this.remotes.get(number) !== remote
     } finally {
@@ -763,10 +761,19 @@ export class System {
     remote.worker.terminate()
     this.forkFiles.forget(remote.worker)
     if (this.remotes.get(remote.number) !== remote) return
-    this.remotes.delete(remote.number)
-    this.fail(new Error(`Worker ${remote.number} could not be started`), remote.number)
-    // Programs no longer wait for it.
-    this.kernel.allow(remote.number, NO_BIRTH)
+    const { number, lockName } = remote
+    this.remotes.delete(number)
+    remote.settle(false)
+    this.fail(startFailed(number), number)
+    // It may not join later, even if it has not yet asked for its lock.
+    this.kernel.allow(number, NO_BIRTH)
+    const { lockNames, locks, ended } = this
+    if (!lockNames.has(lockName)) return
+    // Until release is proven, endMemory still has to check this generation at shutdown.
+    void whenReleased(locks, lockName, ended.signal).then(
+      () => lockNames.delete(lockName),
+      () => {},
+    )
   }
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)
@@ -825,7 +832,7 @@ export class System {
     this.remotes.delete(number)
     this.burying.add(number)
     this.forkFiles.forget(worker)
-    this.fail(new Error(`Worker ${number} was ended`), number)
+    this.fail(workerEnded(number), number)
     remote.settle(true)
     if (number === LANES) this.lanes?.stop()
     try {
@@ -1081,15 +1088,38 @@ export class System {
     args: readonly unknown[],
     onText?: (text: string) => void,
     number = HOME,
+    signal?: AbortSignal,
   ): Promise<T> {
     if (this.stopped) return Promise.reject(this.givenUp)
     const remote = this.remotes.get(number)
     if (!remote) return Promise.reject(new Error(`there is no Worker ${number} now`))
-    const id = this.nextId++
-    return new Promise((resolve, reject) => {
-      this.waiting.set(id, { number, resolve, reject, onText })
-      this.send(remote, { id, op, args })
+    if (signal?.aborted) return Promise.reject(signal.reason)
+    if (remote.works) return this.postCall(remote, op, args, onText)
+    // The replacement can receive messages while it still waits for its Web Locks.
+    return unlessAborted(remote.ready, signal).then((seesPage) => {
+      if (this.stopped) throw this.givenUp
+      signal?.throwIfAborted()
+      if (!seesPage) throw startFailed(number)
+      if (!remote.works || this.remotes.get(number) !== remote) throw workerEnded(number)
+      return this.postCall<T>(remote, op, args, onText)
     })
+  }
+  private postCall<T>(
+    remote: Remote,
+    op: string,
+    args: readonly unknown[],
+    onText?: (text: string) => void,
+  ): Promise<T> {
+    const id = this.nextId++
+    const { promise, resolve, reject } = Promise.withResolvers<T>()
+    this.waiting.set(id, { number: remote.number, resolve, reject, onText })
+    try {
+      this.send(remote, { id, op, args })
+    } catch (error) {
+      this.waiting.delete(id)
+      reject(error)
+    }
+    return promise
   }
 
   /** How large each shared memory of programs is, in MiB. They never get smaller. */
