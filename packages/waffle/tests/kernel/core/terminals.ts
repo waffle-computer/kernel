@@ -92,6 +92,10 @@ function hasAllRoom(h: Hand, writer: Task): readonly string[] {
     return ["the page saw all that it can, and the next one waits for room"]
   }
 }
+function closes(h: Hand, fd: number): void {
+  const errno = h.world.five.close(fd)
+  if (errno !== 0) throw new Error(`close ${fd}: ${errno}`)
+}
 const hears = (h: Hand, signal: Signal): void =>
   h.world.by.setSignal(h.task, signal, SignalMode.HANDLE)
 
@@ -222,22 +226,22 @@ export const TERMINAL_ENDS: Readonly<Record<string, TerminalEnd>> = {
         hears(h, Signal.HUP)
         setsid(h)
         ioctl(h, SLAVE, Ioctl.TIOCSCTTY, 0)
-        h.world.five.close(MASTER)
+        closes(h, MASTER)
         waits(() => read(h, SLAVE, 100))
       })
-      h.world.five.close(SLAVE)
+      closes(h, SLAVE)
     },
-    call: (h) => h.world.five.close(MASTER),
+    call: (h) => closes(h, MASTER),
   },
   "close the only side that somebody reads from, and be lost": {
     prepare: (h) => {
       terminal(h)
       inChild(h, () => {
-        h.world.five.close(SLAVE)
+        closes(h, SLAVE)
         waits(() => read(h, MASTER, 100))
       })
     },
-    call: (h) => h.world.five.close(SLAVE),
+    call: (h) => closes(h, SLAVE),
   },
   "print for the page, and be lost": {
     prepare: (h) => {

@@ -155,6 +155,26 @@ function pageMeanwhile(h: Hand) {
 /** Whether the page still has the terminal. */
 const isHeld = ({ world: { kernel } }: Hand): boolean =>
   terminalWord(kernel, FIRST, Y.Master) === Master.PAGE
+/** A program has printed `LAST` on a terminal of the page, and its child is about to read there. */
+function printedAndRead(f: Findings) {
+  const h = new Hand(false)
+  const [program, reader] = [new Program(h), new Program(h)]
+  const fd = pageTerminal(h, false)
+  byChild(h, reader)
+  program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
+  f.equal("print", program.writeText(fd, LAST), 0)
+  /** The page does `act` while another Worker has the lock, who then finds the note. */
+  const whileLocked = (act: () => void): void => {
+    const { words, mutex, worker } = h.other.kernel
+    mutex.take()
+    act()
+    f.equal("who has the lock", mutex.holder, worker + 1)
+    f.equal("the note", words[G.Notes], 1 << FIRST)
+    mutex.drop()
+    f.equal("the note afterwards", words[G.Notes], 0)
+  }
+  return { h, program, reader, fd, page: pageMeanwhile(h), whileLocked }
+}
 /** What a new terminal has. */
 const settings = (): Uint8Array => new Uint8Array(defaultTermios().buffer)
 /** The descriptor of a terminal that the page shows. */
@@ -1001,24 +1021,13 @@ const cases: Readonly<Record<string, Case>> = {
   "the last output comes once when a note about its terminal arrives while another Worker has the lock"(
     f,
   ) {
-    const h = new Hand(false)
-    const { words } = h.world.kernel
-    const [program, reader] = [new Program(h), new Program(h)]
-    const fd = pageTerminal(h, false)
-    byChild(h, reader)
-    program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
-    f.equal("print", program.writeText(fd, LAST), 0)
-    const page = pageMeanwhile(h)
-    const { mutex } = h.other.kernel
+    const { h, program, reader, fd, page, whileLocked } = printedAndRead(f)
     let seen = ""
     const waits = onWaits(reader, () => {
-      mutex.take()
-      f.equal("keys", page.type("keys"), 4)
-      seen = page.look(100)
-      f.equal("who has the lock", mutex.holder, h.other.kernel.worker + 1)
-      f.equal("the note", words[G.Notes], 1 << FIRST)
-      mutex.drop()
-      f.equal("the note afterwards", words[G.Notes], 0)
+      whileLocked(() => {
+        f.equal("keys", page.type("keys"), 4)
+        seen = page.look(100)
+      })
       f.isTrue("the terminal is over too soon", isHeld(h))
     })
     f.equal("read", reader.readText(fd), "keys")
@@ -1033,25 +1042,15 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h)
   },
   "the page's end waits for the lock, and the keys and the output before it are not lost"(f) {
-    const h = new Hand(false)
-    const { words } = h.world.kernel
-    const [program, reader] = [new Program(h), new Program(h)]
-    const fd = pageTerminal(h, false)
-    byChild(h, reader)
-    program.ioctl(fd, Ioctl.TCSETS, raw(1, 0))
-    f.equal("print", program.writeText(fd, LAST), 0)
-    const page = pageMeanwhile(h)
-    const { mutex } = h.other.kernel
+    const { h, program, reader, fd, page, whileLocked } = printedAndRead(f)
     let seen = ""
     const waits = onWaits(reader, () => {
-      mutex.take()
-      f.equal("keys", page.type("keys"), 4)
-      page.terminals.askEnd(FIRST)
-      f.isTrue("the terminal is over before anybody may change it", isHeld(h))
-      seen = page.look(100)
-      f.equal("the note", words[G.Notes], 1 << FIRST)
-      mutex.drop()
-      f.equal("the note afterwards", words[G.Notes], 0)
+      whileLocked(() => {
+        f.equal("keys", page.type("keys"), 4)
+        page.terminals.askEnd(FIRST)
+        f.isTrue("the terminal is over before anybody may change it", isHeld(h))
+        seen = page.look(100)
+      })
       f.isTrue("the terminal is not over", !isHeld(h))
     })
     f.equal("read", reader.readText(fd), "keys")
