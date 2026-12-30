@@ -1,8 +1,13 @@
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import { HAS_SOURCE, Head, layoutOf, type Sizes } from "../../../kernel/tables/store.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { HAS_SOURCE, Head } from "../../../kernel/tables/store.ts"
 import { SharedStore } from "../../kernel/core.ts"
+import { diskSide } from "../../kernel/disk-side.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { tablesFor } from "../../kernel/world.ts"
 import {
   Errno,
   newStat,
@@ -13,27 +18,29 @@ import {
 } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { Item } from "../../../store/disk/items.ts"
-import { inTypeScript } from "../../../store/disk/helpers.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { setSource } from "../elsewhere.ts"
 import { MemoryFile } from "../memory-file.ts"
 
-/** Files whose contents are not in the volume, only what they are. */
+/** Files whose contents are not in the volume, only what they are. The disk is the chosen one, and the store that asks it is in TypeScript. */
+
+await chooseForFile(afterAll)
 
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-const FEW: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+const AT = kernelLayout({ processes: 32, pipes: 16, blocks: 32, rows: 256, pages: 256 })
+const DISK = DISK_OWNER + 1
 interface Volume {
   store: SharedStore
   disk: SharedDisk
   file: MemoryFile
 }
-function volume(file = new MemoryFile(), sizes = FEW): Volume {
-  const at = layoutOf(sizes)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
+function volume(file = new MemoryFile()): Volume {
+  const memory = tablesFor(AT)
+  const { make } = diskSide(memory, AT)
+  const disk = openVolume(memory, AT, DISK, file, undefined, undefined, make)
+  const store = new SharedStore(memory, AT, 1)
   store.onSync = () => disk.commit()
   store.loader = disk.loader
   return { store, disk, file }
@@ -212,16 +219,15 @@ test("a file that does not say what its contents are is damage, and one that say
   expect(after.sync()).toBe(0)
 
   // A rescue gives up that file only, and not the others beside it.
-  const at = layoutOf(FEW)
-  const memory = new SharedArrayBuffer(at.bytes)
+  const memory = tablesFor(AT)
   const rescued = rescueVolume(
     memory,
-    at,
-    9,
+    AT,
+    DISK,
     first.file.crashed(() => false),
-    inTypeScript,
+    diskSide(memory, AT).make,
   )
-  const left = new SharedStore(memory, at, 1)
+  const left = new SharedStore(memory, AT, 1)
   left.loader = rescued.disk.loader
   expect(left.stat(ROOT_INO, "/bad/tool", true, newStat())).toBe(-Errno.NOENT)
   expect(look(left, "/bad/other")).toBe(3)
