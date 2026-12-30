@@ -563,12 +563,12 @@ export function verifyPrivateStack(
     if (kind === WasmSection.Global) globals = section
     if (kind === WasmSection.Custom) inspectCustomSection(section, undefined, names)
   }
-  const pointers = Array.from(names).filter(([, name]) => name === STACK_POINTER)
-  assert.equal(pointers.length, 1, `${path}: expected one named __stack_pointer`)
+  const [pointer, duplicate] = Array.from(names).filter(([, name]) => name === STACK_POINTER)
+  assert.ok(pointer && !duplicate, `${path}: expected one named __stack_pointer`)
   const imported = WebAssembly.Module.imports(module).filter(
     (entry) => entry.kind === WasmJsKind.Global,
   )
-  const index = pointers[0][0] - imported.length
+  const index = pointer[0] - imported.length
   const message = `${path}: expected a defined mutable i32 __stack_pointer initialized to ${expected}`
   assert.ok(globals && index >= 0 && index < globals.integer(), message)
   const references = new Set<number>()
