@@ -1,6 +1,7 @@
 /** A store without a disk, what a page has of it, programs beside it, and somebody who can keep the lock. */
 import { formatFiles, PageInRust } from "../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import type { BellOf } from "../../../kernel/tables/process.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
 import { attachHandles, pageInTypeScript } from "../../../kernel/page/own/page-in-typescript.ts"
@@ -25,10 +26,11 @@ export function pageTables(
   at: KernelLayout,
   { memory, core: modules }: TestMemory,
   lastCalls = NO_END,
+  bell?: BellOf,
 ) {
   const page = modules
-    ? new PageInRust.Owner(memory, at, undefined, (owner) => pageCore(owner, modules)!)
-    : pageInTypeScript(memory, at)
+    ? new PageInRust.Owner(memory, at, bell, (owner) => pageCore(owner, modules)!)
+    : pageInTypeScript(memory, at, bell)
   page.broken.errorOf = brokenTable
   const core = page instanceof PageInRust.Owner ? page.page : undefined
   const files = pageFiles(memory, at, lastCalls, core?.files)
