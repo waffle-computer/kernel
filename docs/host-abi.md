@@ -60,9 +60,9 @@ call returns a value. See the [Preview 1 subset](#preview-1-imports).
 ### Preview 1 imports
 
 Use module `wasi_snapshot_preview1`. The [signature table](../packages/waffle/core/preview1-abi.ts)
-includes names used for admission. Of those, `fd_allocate`,
-`fd_fdstat_set_rights`, `proc_raise`, `sock_accept`, `sock_recv`, `sock_send`
-and `sock_shutdown` return `ENOSYS`. Use [kernel sockets](#kernel-posix-sockets-runtime_net)
+includes names used for admission. Of those, `fd_fdstat_set_rights`,
+`proc_raise`, `sock_accept`, `sock_recv`, `sock_send` and `sock_shutdown`
+return `ENOSYS`. Use [kernel sockets](#kernel-posix-sockets-runtime_net)
 for socket operations.
 
 | Implemented calls | Caller contract |
@@ -79,6 +79,7 @@ for socket operations.
 | `fd_filestat_get`, `path_filestat_get` | Write the first 64 bytes of the [extended filestat](#libc-profile-imports). |
 | `fd_filestat_set_times`, `path_filestat_set_times` | See [file times](#file-times). |
 | `fd_filestat_set_size`, `fd_advise` | Set the size in bytes, or give advice 0–5. Advice does not change file contents. Pipes and FIFOs give `ESPIPE` for advice. |
+| `fd_allocate` | Take a signed i64 offset and length, and reserve that range. The file grows if the range ends behind it. See [reserving space](storage.md#reserving-space-in-a-file). |
 | `fd_sync`, `fd_datasync` | Wait for a [save](#booted-pid-1-systems-sync2-and-reboot2). |
 | `fd_readdir` | Start at cookie 0. Entries have u64 next cookie and inode, u32 name length at 16 and type byte at 20. The name follows the 24-byte header without a NUL. Retry a partial entry from the previous cookie. |
 | `path_open`, `path_create_directory` | Use the [open flags and defaults](#libc-profile-imports). |
@@ -1342,7 +1343,7 @@ several descriptors. A blocked program can yield its Worker to another program.
 
 ## Memory group imports
 
-This release does not support shared memory between programs, file descriptors in socket messages or `readRects`.
+This release does not support shared memory between programs or `readRects`.
 
 `runtime_shm` imports return `ENOSYS`. Threads of one process can still
 share linear memory. See [threads](#threaded-program-imports).
@@ -1745,8 +1746,8 @@ start at the root. `chdir` and `fchdir` change the working directory.
 
 `memfd_create(name_ptr, name_len, flags, out_ptr)` opens a new file in memory that has no name in
 any directory. A name has at most 249 bytes. `fd_get_seals(fd, out_ptr)` writes the file's seals,
-and `fd_add_seals(fd, seals)` adds some. Both return `EINVAL` for anything but a regular file in
-memory. A file that has a name in a directory allows no seals: it reports `F_SEAL_SEAL` alone.
+and `fd_add_seals(fd, seals)` adds some. Both return `EINVAL` for anything but a file of
+`memfd_create` or of a memory mount such as `/dev/shm`. A file that has a name in a directory allows no seals: it reports `F_SEAL_SEAL` alone.
 
 `F_SEAL_SHRINK` and `F_SEAL_GROW` block changes of the size. Both `F_SEAL_WRITE` and
 `F_SEAL_FUTURE_WRITE` block writes. Neither seal alone prevents `ftruncate` or `posix_fallocate`.

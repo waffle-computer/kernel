@@ -72,7 +72,8 @@ the descriptor capacity to zero. Empty data means EOF. Close the client
 with `close`. Each client can have one pending send and one pending receive.
 
 The listener's file and pipe helpers, including `openFile` and `createPipe`,
-reject. A send with handles fails with `ENOTSUP`.
+reject. A send with handles fails with `ENOTSUP`. Files that a program sends to
+the listener are closed, and the service gets only the bytes.
 
 After the listener has closed, its port answers every request with `ECANCELED`, also one that was on
 its way. Close the port when the service stops, so that the page can forget it.

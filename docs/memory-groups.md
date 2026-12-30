@@ -1,6 +1,6 @@
 # Memory groups
 
-This release does not support shared memory between programs, file descriptors in socket messages or `readRects`.
+This release does not support shared memory between programs or `readRects`.
 
 ## Lifetime and physical stop
 

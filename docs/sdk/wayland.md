@@ -2,7 +2,7 @@
 
 The C SDK builds `wayland-client`, `wayland-cursor` and `libxkbcommon`
 for Waffle. The client connects to a compositor supplied by the embedding
-OS. Waffle provides local sockets. Clients that need file descriptors in messages or shared mappings cannot run in this release.
+OS. Waffle provides local sockets. Clients that need shared mappings cannot run in this release.
 The [display service](../guides/display-and-gpu.md) presents frames to
 canvases. It doesn't accept Wayland connections or manage desktop windows.
 

@@ -89,7 +89,7 @@ export const systems = [
   {
     diagram: "C",
     title: "Pipes and Unix sockets",
-    text: "A pipe carries one stream. A blocking writer waits for room. Unix sockets carry bytes. This release does not support shared memory between programs, file descriptors in socket messages or readRects.",
+    text: "A pipe carries one stream. A blocking writer waits for room. Unix sockets carry bytes and open files. This release does not support shared memory between programs or readRects.",
     label: "Pipes · AF_UNIX",
     href: `${DOCS}/unix-sockets.md`,
   },

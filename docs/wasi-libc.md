@@ -17,8 +17,8 @@ with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 Start with [build and link](#build-and-link). See [process calls](#process-calls)
 for search paths, waits and descriptor flags.
 
-The socket library handles bytes. Passing file descriptors in socket
-messages is unavailable. A send with descriptors fails with `ENOTSUP`.
+Over a Unix stream `sendmsg` and `recvmsg` carry bytes and
+[open files](unix-sockets.md#open-files-in-messages).
 
 ## Inherited descriptors
 

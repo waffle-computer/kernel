@@ -9,7 +9,7 @@ before installing programs. Back up files with the app that wrote them
 ## Supported calls
 
 This release does not support shared memory between programs or `readRects`.
-Threads of one program can share memory. Unix stream sockets carry bytes.
+Threads of one program can share memory. Unix stream sockets carry bytes and open files.
 The filesystem methods `openReadFileHandle`, `closeReadFileHandle`, `readRects`
 and `createReadRectsPort` reject.
 
