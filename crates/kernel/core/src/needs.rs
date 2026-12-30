@@ -1,5 +1,5 @@
 //! What somebody has to bring before a call can be made: names and pages that are only on the disk, or room. The call changes nothing
-//! then. It notes here what it needs and says [`Refusal::Needs`]. The part beside the program asks the disk Worker for it with
+//! then. A mapping need goes to the local buffer owner. For other needs the caller asks the disk Worker with
 //! [`ask_disk`], waits with [`is_brought`], and makes the call again from its start.
 //!
 //! The note is in the Worker's area, so it is only good until another program of this Worker runs. By then the question is in the
@@ -10,11 +10,12 @@ use crate::saves::{ask_for_save, is_done, outcome};
 use crate::waits::wait_on;
 use abi::layout::{Errno, LoadState, store};
 use abi::{Answer, LongAnswer, Numbered, Refusal, Reply, Stop};
-use ground::ids::{InodeId, Owner};
+use ground::ids::{InodeId, MemoryObjectId, Owner};
 use ground::lock::{self, Outside};
 use ground::tables::area::Area;
 use ground::tables::global;
 use ground::tables::store::{Load, head};
+use ground::word::Named;
 
 /// What a call needs.
 #[derive(Clone, Copy)]
@@ -31,10 +32,14 @@ pub enum Need {
     Previous,
     /// The disk is full, so it has to be tried again.
     Save,
+    /// Retry the file operation with this part's buffer and Busy.
+    Mapping(MemoryObjectId),
 }
 /// Beside the numbers for `Load::first`. No row ever has it.
 const SAVE: i32 = i32::MIN;
 const PREVIOUS: i32 = SAVE + 1;
+pub const MAPPING: i32 = PREVIOUS + 1;
+pub const TRANSFER: i32 = MAPPING + 1;
 impl Need {
     /// Notes it, and says so.
     #[inline(always)]
@@ -46,6 +51,7 @@ impl Need {
             Need::Room(pages) => (None, store::LOAD_ROOM, pages),
             Need::Previous => (None, PREVIOUS, 0),
             Need::Save => (None, SAVE, 0),
+            Need::Mapping(part) => (None, MAPPING, part.word() as u32),
         };
         area.need_of().put(of);
         area.need_first().put(first);
@@ -81,6 +87,11 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
     /// Each directory of a path may have to be brought. More means that they push each other out of memory.
     const MOST_NAMES: u32 = 4096;
     let area = me.area();
+    // The caller must resolve mapping needs locally. A stale delivery must
+    // never be interpreted as a request for a page or consume a disk retry.
+    if matches!(area.need_first().get(), MAPPING | TRANSFER) {
+        return Err(Errno::EINVAL.into());
+    }
     // It may wait now, and what the page has told it is not for others.
     area.asker().put(None);
     if is_disk_gone() {
