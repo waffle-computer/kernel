@@ -17,8 +17,6 @@ export interface ProgramSource {
 /** Its files may go once this has settled. It waits for no server. */
 export type EndOffer = () => Promise<void>
 
-const NOBODY: readonly ProgramSource[] = []
-
 export class ProgramBytes {
   /** By the number of the program. Two packages can have the same one. */
   private readonly sources = new Map<number, readonly ProgramSource[]>()
@@ -64,8 +62,7 @@ export class ProgramBytes {
     try {
       return await broughtAgain(sources, signal)
     } catch (error) {
-      if (signal.aborted || this.sourcesOf(program) === sources) throw error
-      // Somebody has come or left meanwhile.
+      if (signal.aborted || !this.hasMore(program, sources)) throw error
       return this.bytesOf(program, signal)
     }
   }
@@ -80,9 +77,12 @@ export class ProgramBytes {
     if (others.length > 0) this.sources.set(program, others)
     else this.sources.delete(program)
   }
-  /** Another list whenever somebody has come or left. */
+  /** Whether the bytes are here by now, or somebody has come who was not among those `asked`. */
+  private hasMore(program: number, asked: readonly ProgramSource[]): boolean {
+    return this.kept.has(program) || this.sourcesOf(program).some((one) => !asked.includes(one))
+  }
   private sourcesOf(program: number): readonly ProgramSource[] {
-    return this.sources.get(program) ?? NOBODY
+    return this.sources.get(program) ?? []
   }
 }
 async function fromFiles(sources: readonly ProgramSource[]): Promise<Uint8Array | undefined> {
