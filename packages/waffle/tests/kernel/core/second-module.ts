@@ -19,15 +19,7 @@ import {
 } from "../../../kernel/tables/store.ts"
 import { Errno } from "../../../kernel/tables/files.ts"
 import { G, P } from "../../../kernel/tables/layout.ts"
-import {
-  AT_CWD,
-  broken,
-  newWorker,
-  OTHER,
-  stopClock,
-  WORKER,
-  type World,
-} from "../world.ts"
+import { AT_CWD, broken, newWorker, OTHER, stopClock, WORKER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { transparent } from "./sim.ts"
 import { checkStores, forgetsReaders, readSites, saveReached, strayStores } from "./store-check.ts"
@@ -153,6 +145,8 @@ function looksLike(what: string, h: Hand, { lock, undo, demand }: Left): void {
 }
 /** The next one gets the lock for a change of files, through this module and through the kernel's. */
 function goesOn(what: string, { world, task }: Hand, worker = TAKER): void {
+  // Whoever asks for a lock that never comes back waits for good.
+  if (world.lockHolder !== 0) return void wrong.push(`${what}: nobody else gets the lock`)
   let hadLock = false
   const { two_steps } = instanceOf(world, paused, worker, () => {
     hadLock ||= world.lockHolder === worker + 1
