@@ -25,6 +25,8 @@ export interface ReadableFile extends Descriptor {
 const RECEIVED = "a file from a program"
 
 const nothing = (): void => {}
+/** The same call without Rust, which nobody makes. */
+const nowhereElse = (): number => -StoreErrno.NOSYS
 /** Only a file with places in it has pixels. */
 function mustBeFile(type: number, name: string): void {
   if (type === FileType.DIR) throw failure(StoreErrno.ISDIR, name)
@@ -141,9 +143,12 @@ async function openPath({ files, steps }: Started, name: string): Promise<Readab
   mustHaveVolume(files)
   const found = await steps.look(name, true)
   if (!found) throw failure(StoreErrno.NOENT, name)
-  // Before it is opened: a pipe waits for a writer, and all other calls of the page would wait with it.
+  // Before it is opened: a program that waits to write to a pipe would go on, and lose what it writes.
   mustBeFile(found.type, name)
-  const handle = await steps.asOwner(name, ...steps.opens(name, OpenFlag.READ))
+  // Something else can have the name by now. So the open waits for no program, and `ready` looks at what has been opened.
+  const handle = await steps.asOwner(name, nowhereElse, (rust, acts) =>
+    rust.open(name, OpenFlag.READ, 0, { acts, isNonblocking: true }),
+  )
   const close = async (): Promise<void> => void (await steps.step(name, () => files.close(handle)))
   const own = inRust.descriptorOf(handle)
   if (own) return { ...own, close }
