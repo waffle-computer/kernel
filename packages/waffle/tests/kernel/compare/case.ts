@@ -19,6 +19,7 @@ import {
   STEP_LOOKS,
 } from "../../../kernel/tables/store.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import type { Kernel } from "../core.ts"
 import { comparisonKernel, completed } from "../host-reply.ts"
 import { Job, Kept, NONE, P, PROC_BASE, ProcState } from "../../../kernel/tables/layout.ts"
@@ -192,11 +193,11 @@ export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () =>
   p.as(task)
 }
 /** The core that makes the changes of this Worker. */
-export const coreOf = (kernel: Kernel): HostCalls | Kernel =>
+export const coreOf = (kernel: Scheduler): HostCalls | Kernel =>
   kernel.core ?? comparisonKernel(kernel)
 /** Makes a change that answers nothing. Rust says when it is done, and TypeScript doesn't. */
 export function change(
-  kernel: Kernel,
+  kernel: Scheduler,
   what: string,
   act: (core: HostCalls | Kernel) => true | void,
 ): void {
