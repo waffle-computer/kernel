@@ -164,18 +164,17 @@ export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () =>
   p.as(task)
 }
 /** Another thread of the caller. Answers its row, or `NONE` for one that no Worker has begun. */
-export function thread(p: Program, isBegun = true): number {
-  const { kernel, task } = p
-  p.world.jobs.addModule(0, Job.Thread)
-  p.world.jobs.begin()
-  p.world.jobs.setIdle(false)
-  const number = kernel.spawnThread(task.slot, 0, 0)
+export function thread({ world, task }: Pick<Program, "world" | "task">, isBegun = true): number {
+  world.jobs.addModule(0, Job.Thread)
+  world.jobs.begin()
+  world.jobs.setIdle(false)
+  const number = world.kernel.spawnThread(task.slot, 0, 0)
   if (number < 0) throw new Error(`no thread: ${number}`)
   task.threaded = true
   if (!isBegun) return NONE
-  const slot = p.world.jobs.nextJob()
+  const slot = world.jobs.nextJob()
   if (slot === NONE) throw new Error("nobody took the thread")
-  p.world.jobs.finishJob(slot)
+  world.jobs.finishJob(slot)
   return slot
 }
 /** Files in this directory are only in memory. */
