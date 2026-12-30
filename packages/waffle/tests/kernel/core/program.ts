@@ -1,11 +1,10 @@
 /** A program without code: a test makes its calls and looks into its memory. */
-import type { Calls } from "../../../kernel/abi/calls.ts"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { causeOf, Jspi, jspiPlacement, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { type Clock, RIGHT_READ, TIMER_ABSTIME, Whence } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Ioctl } from "../../../kernel/tables/termios.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
+import { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -173,12 +172,13 @@ export class Program {
     most = pages,
   ) {
     const { world } = h
-    const calls = world.calls as Calls<Task>
+    const { calls } = world
     const placement = isPromised
       ? jspiPlacement(calls, async () => this.onPark())
       : parkPlacement(calls, () => this.onPark())
     this.budget = placement.budget
-    const core = world.kernel.core as RustCore | undefined
+    const { core } = world.kernel
+    if (core && !(core instanceof RustCore)) throw new Error("missing program bridge")
     const names = core ? WANTED : WANTED.concat(AT_PLACE)
     const wanted = names.map(([module, name]) => ({ module, name }))
     const outside = { initial: pages, maximum: most }

@@ -2,6 +2,7 @@
  * FIFOs and locks for the small kernels of `../world.ts`, which have nothing of what `terminals/install.ts` adds. Loading this
  * file adds them to every kernel that is made afterwards.
  */
+import type { Kernel } from "../core.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { modules } from "../../../kernel/modules.ts"
 import {
@@ -23,8 +24,8 @@ interface Added {
   readonly fifos: Fifos
   readonly locks: Locks
 }
-const known = new WeakMap<World["kernel"], Added>()
-const addedTo = (kernel: World["kernel"]): Added => known.get(kernel)!
+const known = new WeakMap<Kernel, Added>()
+const addedTo = (kernel: Kernel): Added => known.get(kernel)!
 modules.kernel.push((kernel) => {
   const added = { fifos: new Fifos(kernel), locks: new Locks(kernel) }
   known.set(kernel, added)

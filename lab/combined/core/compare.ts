@@ -51,8 +51,8 @@ export class Match {
    * Takes over when the files were read, written and changed since `now`, as the tables say it. That is for what a list has made: how many
    * changes that took is not the model's concern, and `tests/kernel/core/making.ts` tries it.
    */
-  takeTimes({ kernel, store: w, at }: World, now: number): void {
-    const nameOf = nameReader({ w, at, memory: kernel.memory })
+  takeTimes({ files, store: w, at }: World, now: number): void {
+    const nameOf = nameReader(files)
     const times = new BigInt64Array(w.buffer, w.byteOffset)
     const take = (time: bigint, address: number): bigint => {
       const said = times[address >> 1]!
@@ -79,7 +79,7 @@ export class Match {
   /** What differs. `slots` are the processes' rows in the kernel. */
   differences(world: World, processes: readonly Process[], slots: readonly number[]): string[] {
     const { files, kernel, at, store: w } = world
-    const nameOf = nameReader({ w, at, memory: kernel.memory })
+    const nameOf = nameReader(files)
     const f = new Float64Array(w.buffer, w.byteOffset)
     const bad: string[] = []
     const equal = (what: string, got: unknown, want: unknown): void => void (got !== want && bad.length < MOST && bad.push(`${what}: ${String(got)} instead of ${String(want)}`))
