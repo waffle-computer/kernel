@@ -170,8 +170,10 @@ const cases: Record<string, Case> = {
       [Signal.INT, RAN, INTR],
       [Signal.HUP, RAN, INTR],
       [Signal.INT, RAN_AND_RESTARTS, 0],
+      [Signal.HUP, RAN_AND_RESTARTS, 0],
       [USR1, RAN, 0],
       [Signal.CHLD, RAN, 0],
+      [Signal.CHLD, RAN_AND_RESTARTS, 0],
     ] as const) {
       const page = new Page()
       let handled = 0
@@ -213,6 +215,7 @@ const cases: Record<string, Case> = {
       }
       f.equal(what, page.program.stat(PATH), answer)
       f.equal(`${what}: handlers`, handled, 1)
+      f.equal(`${what}: waits`, page.waits, answer === 0 ? 2 : 1)
       page.hasAsked(f, NAME)
     }
   },

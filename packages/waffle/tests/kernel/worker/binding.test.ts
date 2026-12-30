@@ -257,6 +257,8 @@ inRust("a handler borrows the pending question and a reused slot keeps neither a
     const note = calls.noteOf(newSeat(task))
     expect(questions.request(slot, 1, 2, 3, { name: "outer" })).toBe(true)
     expect(calls.takeAskedPage(task)).toBe(true)
+    // It is for one wait.
+    expect(calls.takeAskedPage(task)).toBe(false)
     const back = note.putAside()
     expect(questions.request(slot, 1, 2, 3, { name: "inner" })).toBe(true)
     expect(sent).toHaveLength(2)

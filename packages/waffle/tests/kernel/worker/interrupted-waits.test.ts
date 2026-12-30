@@ -175,6 +175,7 @@ testInRust(
       }
       expect(await resultOf(program, () => program.stat(PATH))).toBe(answer)
       expect(handled()).toBe(1)
+      expect(page.waits).toBe(answer === 0 ? 2 : 1)
       expect(page.questions.length).toBe(1)
       expectWhole(h, STAT)
     }
