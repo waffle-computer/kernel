@@ -209,3 +209,52 @@ test.skipIf(selected === Core.TYPESCRIPT)(
     }
   },
 )
+
+test.skipIf(selected === Core.TYPESCRIPT)(
+  "a page that fails during a disk open keeps the charge until the Worker drops its tables",
+  async () => {
+    const { core } = choice()
+    if (!core) throw new Error("no core selected")
+    const failure = new WebAssembly.LinkError("incompatible kernel")
+    const locks = new PlayedLocks()
+    const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
+    const counted = new CountedMemory(ledger.openRuntime(defaultSharedMemoryPlatform))
+    const disk = new PlayedWorker()
+    const dropped = Promise.withResolvers<void>()
+    const failures: unknown[] = []
+    const messages = spyOn(disk, "postMessage").mockImplementation((message) => {
+      if (typeof message === "object" && message && "drop" in message) dropped.resolve()
+    })
+    class WrongBuild extends PageInRust {
+      override makeReady(): never {
+        throw failure
+      }
+    }
+    try {
+      const opening = System.boot({
+        core: { ...core, PageInRust: WrongBuild },
+        firstPrograms: async () => ({
+          rows: [],
+          image: { entries: [], bytes: new SharedArrayBuffer(0) },
+        }),
+        workers: 1,
+        volume: "wrong-build",
+        locks,
+        counted,
+        makeWorker: () => disk as unknown as Worker,
+        onError: (error) => failures.push(error),
+      })
+      await expect(opening).rejects.toBe(failure)
+      await dropped.promise
+      expect(messages).toHaveBeenCalledTimes(2)
+      expect(ledger.snapshot().reservedBytes).toBeGreaterThan(0)
+      disk.onmessage?.({ data: { dropped: true } })
+      while (ledger.snapshot().reservedBytes || locks.held.size) await Bun.sleep(1)
+      expect(disk.isEnded).toBe(true)
+      expect(failures).toEqual([])
+    } finally {
+      messages.mockRestore()
+      disk.terminate()
+    }
+  },
+)
