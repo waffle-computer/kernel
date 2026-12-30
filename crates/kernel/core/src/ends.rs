@@ -313,6 +313,26 @@ pub fn finish_when_left(me: Locked, home: Slot) {
         finish(me, home, Status::NONE);
     }
 }
+/// Goes on with each end and each change of program that the page has begun, and that was cut short with its call. Whoever is lost in
+/// the middle of one is found by the Worker that buries it. But nobody buries the page, so it looks here for its own when it makes such
+/// a call once more, or the next one. It runs no programs, so a process that is with it can be nothing else.
+pub fn go_on_after_cut(me: Locked, now: Moment) {
+    let here = Lives::from(me.worker());
+    if matches!(here, Lives::In(_)) {
+        return;
+    }
+    for slot in rows_in_use(me.quiet()) {
+        let row = slot.row();
+        let is_left =
+            row.state().is(ProcessState::Running) && row.worker().is(here) && !row.is_page().get();
+        if is_left {
+            // As it was before. Nobody gets here while a thread is left.
+            me.set(row.first_left(), true);
+            finish_or_go_on(me, slot, now);
+            me.savepoint();
+        }
+    }
+}
 /// Nobody runs the program of this process any more. If this Worker is ended before it is through, whoever buries it goes on from here.
 fn finish(me: Locked, home: Slot, status: Status) {
     let row = home.row();

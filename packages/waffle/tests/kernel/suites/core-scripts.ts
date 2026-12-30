@@ -27,6 +27,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["waiting", Core.TYPESCRIPT],
   ["memory-groups", Core.CHECKED],
   ["memory-groups", Core.RUST],
+  // Only this build can be cut short.
+  ["cut-burials", Core.CHECKED],
   ["page", Core.CHECKED],
   ["page", Core.RUST],
   ["talks", Core.CHECKED],
