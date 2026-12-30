@@ -81,6 +81,11 @@ async function runEngine(
           readonly validLayout: boolean
           readonly nonZeroPixels: number
         }
+        readonly pastLimit: {
+          readonly supported: boolean
+          readonly accepted: number
+          readonly delivered: number
+        }
       }
       readonly stripResult: {
         readonly stripResult: {
@@ -108,6 +113,16 @@ async function runEngine(
         video.nonZeroPixels <= 0
       ) {
         throw new Error(`${engine} video roundtrip failed validation: ${JSON.stringify(video)}`)
+      }
+      const pastLimit = result.mainResult.pastLimit
+      if (
+        !pastLimit.supported ||
+        pastLimit.accepted === 0 ||
+        pastLimit.delivered !== pastLimit.accepted
+      ) {
+        throw new Error(
+          `${engine} decoder lost frames of accepted input: ${JSON.stringify(pastLimit)}`,
+        )
       }
       const strip = result.stripResult.stripResult
       if (
