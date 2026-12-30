@@ -913,7 +913,13 @@ export abstract class HostCalls {
     return this.ask("close_with_exec", this.caller(slot), fd, Number(false))
   }
   /** The new descriptor or a negative errno, or `undefined` when TypeScript has to do it. */
-  dup(slot: number, fd: number, target: number, exact: boolean, closesWithExec: boolean): number | undefined {
+  dup(
+    slot: number,
+    fd: number,
+    target: number,
+    exact: boolean,
+    closesWithExec: boolean,
+  ): number | undefined {
     const how = [Number(exact), Number(closesWithExec)] as const
     return this.freeing("dup", this.caller(slot), fd, target, ...how)
   }
