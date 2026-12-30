@@ -14,6 +14,10 @@ import { partSearchesInRust, terminalInRust } from "./suites.ts"
 const SEEDS = 500
 /** In TypeScript they need the same lists. The last three are only planted here. */
 const ONLY_IN_ORDERS = {
+  "page-asks-who-is-left-after-its-last-look": "every-stop-of-the-page-in-its-first-look-in-rust",
+  "read-ends-as-soon-as-its-input-is-gone": "input-thrown-away-during-a-read-in-rust",
+  "read-ends-with-nothing-although-keys-are-left":
+    "a-read-out-of-time-that-waits-for-the-lock-in-rust",
   "every-group-without-a-shell-is-hung-up": "every-end-of-a-shell-in-rust",
   "notes-of-the-page-forgotten-when-a-worker-ends": "a-writer-that-sees-to-the-page-in-rust",
   "newer-size-forgotten": "a-writer-that-sees-to-the-page-in-rust",

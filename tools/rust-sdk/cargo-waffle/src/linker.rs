@@ -46,7 +46,28 @@ fn input(line: &str) -> Option<&str> {
     Some(rest)
 }
 
-fn verify(map: &str, lib: &Path, mode: &str) -> Result<(), String> {
+fn verify_archive(item: &str, prefix: &str, cpp: bool) -> Result<(), String> {
+    let input = item.split_once(":(").map_or(item, |(path, _)| path);
+    let Some((archive, _)) = input.rsplit_once('(') else {
+        return Ok(());
+    };
+    let name = archive.rsplit('/').next().unwrap();
+    let local = archive.strip_prefix(prefix);
+    let valid = match name {
+        "libc.a" | "libwasi-emulated-process-clocks.a" => local == Some(name),
+        "libc++.a" | "libc++abi.a" => {
+            cpp && local.and_then(|p| p.strip_prefix("noeh/")) == Some(name)
+        }
+        "libstdc++.a" | "libsupc++.a" | "libunwind.a" => false,
+        _ => true,
+    };
+    if !valid {
+        return Err(format!("foreign {name}: {item}"));
+    }
+    Ok(())
+}
+
+fn verify(map: &str, lib: &Path, mode: &str, cpp: bool) -> Result<(), String> {
     let prefix = format!("{}/", lib.display());
     let mut starts = 0;
     let mut main = false;
@@ -60,10 +81,7 @@ fn verify(map: &str, lib: &Path, mode: &str) -> Result<(), String> {
             return Err(format!("wrong CRT: {item}"));
         }
         starts += usize::from(start);
-        let archive = item.starts_with("libc.a(") || item.contains("/libc.a(");
-        if archive && !local.is_some_and(|s| s.starts_with("libc.a(")) {
-            return Err(format!("foreign libc: {item}"));
-        }
+        verify_archive(item, &prefix, cpp)?;
         main |= local == Some("libc.a(__main_void.c.obj):(__main_void)");
         entry |= item.ends_with(":(__main_argc_argv)");
         process |= local == Some("waffle-process.o:(__waffle_fill_stdio)");
@@ -88,7 +106,42 @@ fn required(key: &str) -> Result<String, String> {
     env::var(key).map_err(|e| format!("{key}: {e}"))
 }
 
+fn link_flags(arg: &str) -> impl Iterator<Item = &str> {
+    let (list, single) = match arg.strip_prefix(DRIVER) {
+        Some(list) => (Some(list), None),
+        None => (None, Some(arg.strip_prefix("-Xlinker=").unwrap_or(arg))),
+    };
+    list.into_iter().flat_map(|s| s.split(',')).chain(single)
+}
+
+// Both targets supply exactly one maximum and one main stack, including at the defaults.
+fn check_memory(args: &[OsString]) -> Result<(), String> {
+    let mut maximum = 0;
+    let mut stack = 0;
+    let flags = args
+        .iter()
+        .filter_map(|arg| arg.to_str())
+        .flat_map(link_flags);
+    for flag in flags {
+        match flag.split('=').next().unwrap() {
+            "--max-memory" => maximum += 1,
+            "stack-size" | "-zstack-size" => stack += 1,
+            "--no-growable-memory"
+            | "--initial-memory"
+            | "--initial-heap"
+            | "--no-stack-first"
+            | "--stack-size" => return Err(format!("Waffle owns the memory layout: {flag}")),
+            _ => {}
+        }
+    }
+    if maximum != 1 || stack != 1 {
+        return Err("Waffle requires exactly one --max-memory and one -z stack-size. Remove competing link arguments.".into());
+    }
+    Ok(())
+}
+
 pub fn link(args: &[OsString]) -> Result<ExitCode, String> {
+    check_memory(args)?;
     let clang = required("WAFFLE_CLANG")?;
     let root = required("WAFFLE_C_SYSROOT")?;
     let lib = library(Path::new(&root), &required("WAFFLE_C_TARGET")?)?;
@@ -105,6 +158,9 @@ pub fn link(args: &[OsString]) -> Result<ExitCode, String> {
         &String::from_utf8_lossy(&output.stdout),
         &lib,
         &required("WAFFLE_LINK_PROFILE")?,
+        required("WAFFLE_CPP")?
+            .parse()
+            .map_err(|_| "invalid WAFFLE_CPP")?,
     )?;
     Ok(ExitCode::SUCCESS)
 }
@@ -112,6 +168,39 @@ pub fn link(args: &[OsString]) -> Result<ExitCode, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_competing_memory_arguments() {
+        let private = ["-Wl,--max-memory=1073741824,-z,stack-size=8388608"].map(OsString::from);
+        let shared = [
+            "-Wl,-z",
+            "-Wl,stack-size=1048576",
+            "-Wl,--max-memory=33554432",
+        ]
+        .map(OsString::from);
+        assert!(check_memory(&private).is_ok());
+        assert!(check_memory(&shared).is_ok());
+        for extra in [
+            "--max-memory=1073741824",
+            "-Wl,--export=f,--max-memory=1",
+            "-Xlinker=--max-memory=1",
+            "-Xlinker --max-memory 1",
+            "-Wl,-z,stack-size=8388608",
+            "-Wl,-z -Wl,stack-size=1",
+            "-z stack-size=1",
+            "-zstack-size=1",
+            "-Wl,-zstack-size=1",
+            "-Xlinker -z -Xlinker stack-size=1",
+            "-Wl,--no-growable-memory",
+            "-Wl,--initial-memory=1073741824",
+            "-Wl,--initial-heap=1",
+            "-Wl,--no-stack-first",
+        ] {
+            let mut args = private.to_vec();
+            args.extend(extra.split_whitespace().map(OsString::from));
+            assert!(check_memory(&args).is_err(), "{extra}");
+        }
+    }
 
     #[test]
     fn keeps_names_and_unrelated_flags() {
@@ -132,7 +221,31 @@ mod tests {
     }
 
     #[test]
+    fn checks_cpp_and_clock_archive_origins() {
+        let prefix = "/a b/";
+        let check = |archive: &str, cpp| {
+            verify_archive(&format!("{archive}(member.o):(symbol)"), prefix, cpp)
+        };
+        for name in ["libc++.a", "libc++abi.a"] {
+            let expected = format!("{prefix}noeh/{name}");
+            assert!(check(&expected, true).is_ok());
+            assert!(check(&expected, false).is_err());
+            assert!(check(&format!("{prefix}eh/{name}"), true).is_err());
+            assert!(check(&format!("/other{expected}"), true).is_err());
+            assert!(check(name, true).is_err());
+        }
+        for name in ["libstdc++.a", "libsupc++.a", "libunwind.a"] {
+            assert!(check(name, true).is_err());
+        }
+        let clocks = "libwasi-emulated-process-clocks.a";
+        assert!(check(&format!("{prefix}{clocks}"), true).is_ok());
+        assert!(check(&format!("/other/{clocks}"), true).is_err());
+        assert!(check("/other/mylibc++.a", true).is_ok());
+    }
+
+    #[test]
     fn checks_physical_inputs_and_profile() {
+        let verify = |map: &str, root: &Path, mode: &str| super::verify(map, root, mode, false);
         let lib = library(Path::new("/proc/self/cwd"), "test").unwrap();
         assert_eq!(lib, env::current_dir().unwrap().join("lib/test"));
         let root = Path::new("/a b");
