@@ -1201,20 +1201,16 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "signal_pending")
   },
-  "what waits for a process stays with it when TypeScript begins its next program"(f) {
+  "what waits for a process stays with it when its next program begins"(f) {
     const h = new Hand(false)
     const { task, world } = h
     const { kernel } = world
-    const { core } = kernel
     world.signals.changeMask(task.slot, MaskChange.Block, 1 << Signal.INT)
     kill(h, task.pid, Signal.INT)
     const second = thread(h, task, true)
     h.world.programs.replace(second, START, NEXT)
-    // As in the page while it has the lock.
-    kernel.pageCore = { ready: undefined }
-    kernel.core = undefined
     for (const slot of [second, task.slot]) endProcess(kernel, slot, kernel.exitOf(slot))
-    kernel.core = core
+    f.equal("the program that begins", kernel.proc(task.slot, P.Job), Job.Exec)
     f.equal("what waits for the thread", kernel.proc(task.slot, P.Pending), 0)
     f.equal("what waits for the process", kernel.proc(task.slot, P.Shared), 1 << Signal.INT)
     f.isWhole(h)
