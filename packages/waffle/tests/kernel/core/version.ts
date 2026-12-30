@@ -25,7 +25,7 @@ import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
-import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
+import { AREAS, buildOf, Core, coreNamed, memories } from "./builds.ts"
 import { CheckedCore, type Tally, TimedCore } from "./checked.ts"
 import { type Sim, stoppable, transparent } from "./sim.ts"
 
@@ -61,8 +61,7 @@ export interface DiskSide {
   /** All names leave memory that can. */
   readonly namesGo: (disk: SharedDisk) => void
 }
-/** The Wasm memory of each set of tables. A Worker that gets both from another one adds them. */
-export const memories = new WeakMap<SharedArrayBuffer, Tables>()
+export { memories } from "./builds.ts"
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
 /** How many calls the core has answered since `tallies` was empty. */
@@ -86,10 +85,25 @@ export const answering = { ...unchosen }
 export function choiceFor(memory: SharedArrayBuffer): Answering {
   const known = choices.get(memory)
   if (known) return known
+  const tables = memories.get(memory)
+  if (tables && hasModules(tables)) {
+    const checked = WebAssembly.Module.imports(tables.kernel).some(({ module }) => module === "sim")
+    const supplied = rust(tables, checked)
+    choices.set(memory, supplied)
+    return supplied
+  }
   requireChoice()
   const choice = { ...answering }
   choices.set(memory, choice)
   return choice
+}
+
+function hasModules(tables: Tables): tables is CoreModules {
+  return (
+    "kernel" in tables && tables.kernel instanceof WebAssembly.Module &&
+    "bridge" in tables && tables.bridge instanceof WebAssembly.Module &&
+    "sharedBridge" in tables && tables.sharedBridge instanceof WebAssembly.Module
+  )
 }
 
 export function requireChoice(): void {
@@ -134,9 +148,9 @@ export async function prepareCore(
 
 function rust(modules: Compiled, isStepped: boolean): Answering {
   const tables = (at: KernelLayout): SharedArrayBuffer => {
-    const all = { ...modules, ...newTables(at, AREAS) }
-    const memory = wordsOf(all)
-    memories.set(memory, all)
+    const tables = newTables(at, AREAS)
+    const memory = wordsOf({ ...modules, ...tables })
+    memories.set(memory, tables)
     return memory
   }
   return { ...unchosen, modules, isStepped, tables, isRepaired: true, isChosen: true }
