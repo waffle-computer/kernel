@@ -12,7 +12,7 @@ import {
   type Suite,
   type World,
 } from "../engine.ts"
-import { diskFile, tableFile } from "./sources.ts"
+import { diskFile, kernelFile, tableFile } from "./sources.ts"
 
 const PROGRAM = join(import.meta.dir, "typescript-program.ts")
 
@@ -54,7 +54,7 @@ const FORGETS_NODES: readonly Mutant[] = [
 /** The checks of how the lock is used, which are only in builds for tests. */
 export const LOCK_CHECKS: Mutant = {
   name: "lock-checks",
-  file: tableFile("lock.ts"),
+  file: kernelFile("tables", "shared-lock.ts"),
   find: 'const isChecked = typeof LOCK_CHECKS !== "undefined" && LOCK_CHECKS\n',
   replace: "const isChecked = true\n",
 }

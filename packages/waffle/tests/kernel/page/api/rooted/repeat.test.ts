@@ -158,33 +158,47 @@ test("on a full disk nothing changes, and there is nothing that a repeat could a
   await ask("other bytes")
   expect(await read(root, "a")).toBe("other bytes")
 })
-test("a record that cannot be taken back does not say that all went well", async () => {
-  const file = new MemoryFile()
-  const { all, root } = await begin(file)
-  const { files } = all
-  file.isDiskFull = true
-  let refusedInRust: boolean | undefined
-  const restore = around(files, "unlink", (call, { given, isInRust }) => {
-    const name = given[isInRust ? 0 : 1]
-    if (typeof name !== "string" || !name.startsWith("r")) return call()
-    refusedInRust = isInRust
-    return -StoreErrno.IO
+for (const staged of [false, true])
+  test(`a record that cannot be taken back stays uncommitted with ${staged ? "a stage" : "bytes"}`, async () => {
+    const file = new MemoryFile()
+    const { all, root } = await begin(file)
+    const { files } = all
+    const stage = staged ? await stageOf(root, BODY) : undefined
+    let moveInRust: boolean | undefined
+    const allowMove = around(files, "rename", (_, { isInRust }) => {
+      moveInRust = isInRust
+      return -StoreErrno.ACCES
+    })
+    let refusedInRust: boolean | undefined
+    const restore = around(files, "unlink", (call, { given, isInRust }) => {
+      const name = given[isInRust ? 0 : 1]
+      if (typeof name !== "string" || !name.startsWith("r")) return call()
+      refusedInRust = isInRust
+      return -StoreErrno.IO
+    })
+    try {
+      const options = durable(operation)
+      const refused = stage
+        ? root.replaceFile("a", stage, options)
+        : root.replaceFile("a", bytesOf(BODY), options)
+      expect(await errnoOf(refused)).toBe(Errno.EACCES)
+      expect(moveInRust).toBe(Boolean(files.inRust))
+      expect(refusedInRust).toBe(Boolean(files.inRust))
+    } finally {
+      restore()
+      allowMove()
+    }
+    await stage?.abort()
+    await root.sync()
+    const beforeCleanup = file.crashed(() => false)
+    await root.replaceSymlink("other", "a", visible("next"))
+    expect(waiting(all)).toEqual([])
+    const next = await afterCrash(beforeCleanup)
+    const again = await next.filesystem.root("/")
+    expect(await again.reconcile(operation)).toEqual({ status: "not-committed" })
+    expect(await errnoOf(again.stat("a"))).toBe(Errno.ENOENT)
+    expect(waiting(next)).toEqual([])
   })
-  try {
-    const refused = root.replaceFile("a", bytesOf(BODY), durable(operation))
-    expect(await errnoOf(refused)).toBe(Errno.ENOSPC)
-    expect(refusedInRust).toBe(Boolean(files.inRust))
-  } finally {
-    restore()
-    file.isDiskFull = false
-  }
-  await root.sync()
-  const next = await afterCrash(file)
-  const again = await next.filesystem.root("/")
-  expect(await again.reconcile(operation)).toEqual({ status: "not-committed" })
-  expect(await errnoOf(again.stat("a"))).toBe(Errno.ENOENT)
-  expect(waiting(next)).toEqual([])
-})
 test("a durable repeat that finds no room can be tried again with its stage", async () => {
   const file = new MemoryFile()
   const { all, root } = await begin(file)
