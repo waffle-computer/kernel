@@ -1,6 +1,13 @@
 import { join } from "node:path"
 import { isKnown } from "./known.ts"
-import { type AnySuite, formatSeed, printCampaign, runCampaign, type Seed } from "./engine.ts"
+import {
+  type AnySuite,
+  formatSeed,
+  MANY_MEMORIES,
+  printCampaign,
+  runCampaign,
+  type Seed,
+} from "./engine.ts"
 import type { Search } from "./lock/scripted.ts"
 
 /** What the processes of a campaign start. It knows every suite. */
@@ -127,7 +134,10 @@ export const listOf = (name: string, program: string, ...args: readonly string[]
         [process.execPath, program, "--part", `${i}/${jobs}`, "--seconds", `${seconds}`].concat(
           args,
         ),
-        { stdio: ["ignore", "inherit", "inherit"] },
+        {
+          env: { ...process.env, ...MANY_MEMORIES },
+          stdio: ["ignore", "inherit", "inherit"],
+        },
       ),
     )
     const endAll = (): void => {
