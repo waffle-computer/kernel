@@ -255,7 +255,9 @@ test("a volume opens after every power cut that undoes some of the last flushes,
     const sure = flushOf.filter((step) => step > 0 && step < unsure).length
     const wanted = Array.from({ length: sure }, (_, i) => i + 1)
     for (const cut of choicesOf(file.steps.slice(unsure, flushes))) {
-      const left = file.after((step, write) => step < unsure || (cut[step - unsure]?.(write) ?? false))
+      const left = file.after(
+        (step, write) => step < unsure || (cut[step - unsure]?.(write) ?? false),
+      )
       // The same tables each time: a Wasm memory for each of so many mounts takes longer than all the rest.
       expect(lookAll(reopen(readVolume(left)).store, sure)).toEqual(wanted)
     }
