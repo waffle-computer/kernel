@@ -393,8 +393,7 @@ function leaderOf(h: Hand): number {
   const terminal = makeTerminal(kernel)
   const fd = openSide(kernel, slot, terminal)
   const isOpen = fd >= 0 && kernel.proc(slot, P.Terminal) === terminal + 1
-  if (!isOpen)
-    throw new Error(`the session has no terminal: ${fd}`)
+  if (!isOpen) throw new Error(`the session has no terminal: ${fd}`)
   thread(h, h.task, false)
   endProcess(kernel, slot, THREAD_OVER)
   return terminal
