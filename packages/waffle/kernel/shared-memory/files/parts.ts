@@ -34,6 +34,8 @@ export class FileParts {
   /** From the call's own change of the file until its bytes are there, or its program can't go on. */
   private isCopying = false
   private readonly waits = new WeakMap<Unfinished, PartWait>()
+  /** Whether the last look has to wait for somebody else's Busy or for a buffer, and for nothing that it has asked the disk. */
+  waitsForOthers = false
 
   constructor(
     private readonly core: FileCore,
@@ -193,6 +195,7 @@ export class FileParts {
     const wait = known?.part === part ? known : this.waitFor(by, part)
     this.waits.set(by, wait)
     const answer = wait.look()
+    this.waitsForOthers = answer === BLOCK && !wait.isOnDisk && !wait.loads
     if (answer !== BLOCK) this.waits.delete(by)
     return answer
   }

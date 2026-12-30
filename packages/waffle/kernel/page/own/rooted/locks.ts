@@ -97,7 +97,7 @@ export class FileLocks {
     let base = 0
     if (kind !== LockKind.FLOCK && whence !== Whence.SET) {
       const look = (): number => files.seekBase(handle, whence)
-      base = files.inRust ? await files.patient(look) : look()
+      base = files.inRust ? await file.attempt(look) : look()
       if (base < 0) throw failure(-base)
     }
     const [start, end] = kind === LockKind.FLOCK ? EVERYTHING : rangeOf(base, order)

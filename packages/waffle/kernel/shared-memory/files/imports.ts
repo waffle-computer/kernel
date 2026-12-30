@@ -40,6 +40,14 @@ export class FileImports {
   forgetAll(): void {
     this.waiting.clear()
   }
+  /** The calls of another step wait for themselves. Answers what brings back those of this one. */
+  putAllAside(): () => void {
+    const all = Array.from(this.waiting)
+    this.forgetAll()
+    return () => {
+      for (const [slot, by] of all) this.waiting.set(slot, by)
+    }
+  }
   /** The calls of a signal handler wait for themselves. Answers what brings this one back. */
   putAside(slot: number): () => void {
     const by = this.waiting.get(slot)

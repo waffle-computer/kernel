@@ -277,6 +277,13 @@ export class FilesInRust {
   over(): void {
     this.core.over()
   }
+  /** See `PageCore.waitsForOthers`, and `putAside` for a step that lets others come first. */
+  get waitsForOthers(): boolean {
+    return this.core.waitsForOthers
+  }
+  putAside(): () => void {
+    return this.core.putAside()
+  }
   mustBeWhole(): void {
     this.core.kernel.broken.mustBeWhole()
   }

@@ -500,6 +500,17 @@ export class PageCore {
     return this.askedBefore[0]!
   }
   /**
+   * Whether the last call has to wait for a mapped part that somebody else uses, or for its buffer. It has done nothing and has
+   * asked the disk for nothing, so other steps can come first.
+   */
+  get waitsForOthers(): boolean {
+    return this.parts?.parts.waitsForOthers ?? false
+  }
+  /** For a step that comes again after others. Answers what lets it go on with what it waits for, such as a buffer it has asked for. */
+  putAside(): () => void {
+    return this.parts?.putAllAside() ?? (() => {})
+  }
+  /**
    * A step of the page is over, which may have made several calls. It makes all of them again until none has to wait. So what the
    * disk has answered is for any of them, and not for the next step.
    */
@@ -628,6 +639,7 @@ export class PageCore {
   /** Every call that takes the lock comes through here, and none is made with broken tables. */
   private current(): Instance | undefined {
     this.kernel.broken.mustBeWhole()
+    if (this.parts) this.parts.parts.waitsForOthers = false
     if (this.kernel.mutex.held()) return undefined
     return this.instance ?? this.start()
   }
