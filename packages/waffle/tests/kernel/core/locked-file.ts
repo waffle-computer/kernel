@@ -1,12 +1,14 @@
 /** The number a program sees can outlive the row where the kernel keeps the file's locks. */
+import { requiredVolumes } from "./volume-calls.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { type Kernel, LockKind, ModuleRows, P } from "../core.ts"
 
 export const LOCKED = "/open/a"
 
-/** Use a fresh file in the old one's place so the file number cannot stand in for its row. */
+/** The mount takes a row without using a file number of the first volume. */
 export function replaceLocked(h: Hand): void {
   const { root } = h.world
+  requiredVolumes(h.world).mount("/open/d")
   if (root.unlink(LOCKED) !== 0) throw new Error("could not remove the first file")
   root.put(LOCKED, new Uint8Array(), 0o666)
   const file = h.look(LOCKED)
