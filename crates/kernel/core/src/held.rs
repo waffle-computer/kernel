@@ -109,7 +109,15 @@ pub fn keep(locked: Locked, me: Caller, file: FileId, step: Step) {
 /// than it was asked for and the call wants the rest: that is for the same file, however short the call is.
 #[inline(always)]
 pub fn hold(locked: Locked, me: Caller, file: FileId) {
-    if me.has_threads() && me.thread.uses().is(None) {
+    if me.has_threads() {
+        hold_always(locked, me, file);
+    }
+}
+/// The same without other threads too. An `open` that may fail with its descriptor finds by this what it has put there, see
+/// `undone_opens`.
+#[inline(always)]
+pub fn hold_always(locked: Locked, me: Caller, file: FileId) {
+    if me.thread.uses().is(None) {
         locked.set_hot(me.thread.uses(), Some(file));
         locked.add_hot(file.row().refs(), 1);
     }

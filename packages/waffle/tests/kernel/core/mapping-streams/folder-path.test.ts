@@ -8,6 +8,7 @@ import { Open } from "../../../../kernel/abi/wire.ts"
 import { GoesOn } from "../../../../kernel/core/shared-numbers.ts"
 import { CoreInRust, SINGLE } from "../../../../kernel/node/folder/in-rust/core.ts"
 import { Left } from "../../../../kernel/node/folder/paths.ts"
+import { Busy } from "../../../../kernel/shared-memory/calls.ts"
 import type { RustCore } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Core } from "../builds.ts"
@@ -18,6 +19,8 @@ import { BOTH, filled, HOME, mapped, sizeOf } from "./mapped-file.ts"
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 const THROUGH = `${FOLDER}/../mapped`
+/** From the directory above the folder. */
+const BACK = "./d/../mapped"
 const SIZE = 100
 /** Whoever comes to the folder so often never gets away from it. */
 const FOR_EVER = 5000
@@ -39,6 +42,15 @@ function scene(goesOn: (own: CoreInRust) => number) {
       slow[name] = call as unknown as WebAssembly.ImportValue
   }
   return { homes: mapped(SIZE, 0, h), visits: () => visits }
+}
+/** Out of the folder and back into it, and then to the file. */
+function leavesTwice(): (own: CoreInRust) => number {
+  let isBack = false
+  return (own) => {
+    const rest = isBack ? "./mapped" : BACK
+    isBack = !isBack
+    return own.leave(SINGLE, new Left(rest, 0))
+  }
 }
 const leaves = (own: CoreInRust): number => own.leave(SINGLE, new Left("./mapped", 0))
 const CALLS: Readonly<Record<string, readonly [size: number, make: (p: Program) => unknown]>> = {
@@ -63,6 +75,26 @@ for (const [name, [size, make]] of Object.entries(CALLS)) {
     expect(make(homes.program)).toBe(0)
     expect(waits()).toBe(1)
     expect(visits()).toBe(2)
+    expect(sizeOf(homes)).toBe(size)
+    homes.over()
+  })
+  inRust(`${name} finds a mapped file after two ways out of a folder`, () => {
+    const { homes, visits } = scene(leavesTwice())
+    expect(make(homes.program)).toBe(0)
+    expect(visits()).toBe(4)
+    expect(sizeOf(homes)).toBe(size)
+    homes.over()
+  })
+  inRust(`${name} through a folder waits again for a part that is in use again`, () => {
+    const { homes } = scene(leaves)
+    const { file } = homes
+    let waits = 0
+    file.busy(Busy.Take, file.page)
+    homes.onWait = () => {
+      if (++waits === 2) file.busy(Busy.Release, file.page)
+    }
+    expect(make(homes.program)).toBe(0)
+    expect(waits).toBe(2)
     expect(sizeOf(homes)).toBe(size)
     homes.over()
   })

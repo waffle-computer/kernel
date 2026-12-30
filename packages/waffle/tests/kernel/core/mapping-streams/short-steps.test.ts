@@ -1,7 +1,8 @@
 /** A call of up to 8 KiB that begins in front of a mapped part takes two steps, and another thread comes between them. */
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
-import { EFAULT } from "../../../../core/control/errno.ts"
+import { EFAULT, EIO } from "../../../../core/control/errno.ts"
+import { Whence } from "../../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Core } from "../builds.ts"
@@ -113,6 +114,34 @@ for (const [name, { kernel, make }] of Object.entries(WRITES))
         toRead(homes, AHEAD)
         expect(program.readAt(own, START)).toBe(0)
         expect(firstOther(homes.bytes(AHEAD), NEW)).toBe(-1)
+        expect(firstOther(others(2 * STORE_PAGE), OTHER)).toBe(-1)
+        homes.over()
+      }
+  })
+
+for (const [name, { kernel, make }] of Object.entries(READS).concat(Object.entries(WRITES)))
+  inRust(`a short ${name} answers what it has moved when its second step fails`, () => {
+    const reads = Object.hasOwn(READS, name)
+    for (const change of both)
+      for (const count of COUNTS) {
+        const { homes, program, h, fd, changeAfter, others } = scene()
+        const { by } = h.world
+        // It shares the position, whatever `fd` is by then.
+        const same = by.dup(h.task, fd, 0, false, false)
+        const isAtPosition = name === "read" || name === "write"
+        if (reads) toRead(homes, count)
+        else toWrite(homes, count)
+        homes.refuses = () => EIO
+        changeAfter(kernel, change)
+        expect(make(program, fd)).toBe(0)
+        expect(program.moved).toBe(AHEAD)
+        expect(by.seek(h.task, same, 0, Whence.CUR)).toBe(isAtPosition ? PART : 0)
+        if (!reads) {
+          toRead(homes, AHEAD)
+          expect(program.readAt(same, START)).toBe(0)
+        }
+        expect(firstOther(homes.bytes(AHEAD), reads ? FIRST : NEW)).toBe(-1)
+        expect(firstOther(homes.file.home, HOME)).toBe(-1)
         expect(firstOther(others(2 * STORE_PAGE), OTHER)).toBe(-1)
         homes.over()
       }
