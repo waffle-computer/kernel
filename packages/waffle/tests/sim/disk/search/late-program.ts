@@ -1,4 +1,5 @@
-import { OpenFlag, ROOT_INO, Errno } from "../../../../kernel/tables/files.ts"
+export { useRust } from "./mounted.ts"
+import { OpenFlag, Errno } from "../../../../kernel/tables/files.ts"
 import { PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
 import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
@@ -161,7 +162,7 @@ class LateHistory {
     else this.write(path, ++this.version)
   }
   private delete(name: string): void {
-    this.during(name, () => this.at.store.unlink(ROOT_INO, name))
+    this.during(name, () => this.at.store.unlink(name))
     this.values.set(name, GONE)
     this.referee.note(`${name} is deleted`)
   }
@@ -172,7 +173,7 @@ class LateHistory {
     const bytes = this.files.contentsOf(version)
     const flags = OpenFlag.CREAT | OpenFlag.WRITE | (isLimited ? OpenFlag.TRUNC : 0)
     const count = this.during(name, () => {
-      const h = store.open(ROOT_INO, name, flags, MODE)
+      const h = store.open(name, flags, MODE)
       if (h < 0) return h
       const wrote = store.write(h, bytes, 0)
       store.close(h)
@@ -208,7 +209,7 @@ class LateHistory {
     const ticket = store.askSync()
     disk.save(true)
     disk.answer(ticket)
-    const errno = store.waitSync(ticket)
+    const errno = store.saved(ticket)
     if (errno === 0) {
       this.saved()
       return
@@ -244,7 +245,7 @@ class LateHistory {
     return new Map(this.files.names.map((name) => [name, this.valueOf(at, name)]))
   }
   private valueOf({ store }: Mounted, path: string): number {
-    const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+    const h = store.open(path, OpenFlag.READ, 0)
     if (h < 0) return h
     const page = new Int32Array(PAGE / 4)
     const bytes = new Uint8Array(page.buffer)
