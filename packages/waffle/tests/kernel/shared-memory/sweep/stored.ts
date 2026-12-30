@@ -12,11 +12,12 @@ import { type Mapping, PIECE, Scene, STORE_PAGE } from "./fixture.ts"
 
 export const PATH = "/open/mapped"
 export const OTHER = "/open/other"
-/** So many pages of a file are written one after the other, or they would fill the memory for them. */
-const COLD_PAGES = 120
+/** Such a part of the memory for pages is written one after the other, or a file would fill it. */
+const COLD_PART = 4
 
 interface Options {
   readonly budget?: number
+  readonly volume?: Volume
   /** What stands between the sweep and its disk, or between it and the page. */
   readonly loader?: (own: DiskLoader) => DiskLoader
   readonly homes?: (own: Homes) => Homes
@@ -24,12 +25,18 @@ interface Options {
 
 /** A stored volume in memory, with the disk Worker's loop as short as it can be. */
 export class Stored {
-  readonly volume = new Volume()
+  readonly volume: Volume
   readonly scene: Scene
   readonly failures: unknown[] = []
   readonly sweep: DiskSweep
   readonly disk: SharedDisk
-  constructor({ budget, loader = (own) => own, homes = (own) => own }: Options = {}) {
+  constructor({
+    budget,
+    volume = new Volume(),
+    loader = (own) => own,
+    homes = (own) => own,
+  }: Options = {}) {
+    this.volume = volume
     this.disk = this.volume.disk
     this.scene = new Scene({
       world: this.volume.h.world,
@@ -78,13 +85,18 @@ export class Stored {
       path,
     )
   }
-  /** A file with ones in it, all on the disk and none in memory. */
-  async cold(size: number, path = PATH): Promise<number> {
+  /**
+   * A file with ones in it, all on the disk and none in memory. Usually in each page, so each save of one also gives a place back. With
+   * a larger step the pages in between have none yet.
+   */
+  async cold(size: number, path = PATH, step = STORE_PAGE): Promise<number> {
     const fd = this.scene.open(path)
     this.scene.resize(fd, size)
-    for (let at = 0; at < size; at += PIECE) {
+    this.evict()
+    const most = Math.floor(this.volume.at.pages / COLD_PART) * STORE_PAGE
+    for (let at = 0; at < size; at += step) {
       this.fillPage(fd, at)
-      if ((at + PIECE) % (COLD_PAGES * PIECE) !== 0) continue
+      if ((at + step) % most !== 0) continue
       expect(this.disk.commit()).toBe(0)
       this.evict()
       // The file's map has left with its pages.

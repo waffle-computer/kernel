@@ -75,13 +75,12 @@ export class DiskSweep {
     private readonly failed: (error: unknown) => void = console.error,
   ) {
     this.rows = new PartRows(core.modules.tables.buffer, core.around.at)
-    const needs = bringFromDisk(core, loader, this.allowed)
     const limited = this.allowed.limit(core)
     this.keeper = new PartKeeper({
       core: () => limited,
       rows: this.rows,
       homes,
-      needs: () => needs,
+      needs: () => bringFromDisk(core, loader, this.allowed),
       isDisk: true,
     })
   }

@@ -1,12 +1,5 @@
 import { AREA } from "../../core/area.ts"
-import {
-  Answer,
-  LOAD_ROOM,
-  PAGE_OWNER,
-  type PageLoader,
-  ROOM_TRIES,
-  type RustCore,
-} from "../../core.ts"
+import { Answer, PAGE_OWNER, type PageLoader, ROOM_TRIES, type RustCore } from "../../core.ts"
 import { ENOSPC } from "../../../core/control/errno.ts"
 import type { Allowance } from "./allowance.ts"
 import { type PartWait, pause, type Steps } from "./steps.ts"
@@ -61,6 +54,8 @@ const areaWords = (stage: Uint8Array, at: number, count: number): Int32Array =>
 interface DiskNeed {
   /** All that the disk had for this round is used. */
   readonly isForPlaces: boolean
+  /** There was room for this step already, and it has not come further since. */
+  readonly isRefusedAgain: boolean
   readonly inode: number
   readonly first: number
   readonly count: number
@@ -79,7 +74,7 @@ export interface DiskLoader extends PageLoader {
 
 /**
  * The disk Worker brings it itself. It would wait for ever for an answer to its own question. To make room it can write changed pages,
- * but only while it may. Else the next save of the disk has to come first.
+ * but only while it may. Else the next save of the disk has to come first. One of these is for a single pass through a part.
  */
 export function bringFromDisk(
   { stage }: RustCore,
@@ -89,23 +84,31 @@ export function bringFromDisk(
   const [of, at, many] = [AREA.NEED_OF, AREA.NEED_FIRST, AREA.NEED_COUNT].map((word) =>
     areaWords(stage, word, 1),
   ) as [Int32Array, Int32Array, Int32Array]
+  let hadRoom = false
   return {
-    capture: (_caller, asked) => ({
-      isForPlaces: allowed.isUsedUp,
-      inode: of[0]!,
-      first: at[0]!,
-      count: many[0]!,
-      asked,
-    }),
-    *bring(_caller, { isForPlaces, inode, first, count, asked }) {
+    capture(_caller, asked) {
+      // The pass has come further since the last answer.
+      if (asked === 0) hadRoom = false
+      return {
+        isForPlaces: allowed.isUsedUp,
+        isRefusedAgain: hadRoom,
+        inode: of[0]!,
+        first: at[0]!,
+        count: many[0]!,
+        asked,
+      }
+    },
+    *bring(_caller, { isForPlaces, isRefusedAgain, inode, first, count, asked }) {
       if (isForPlaces) return yield* morePlaces(allowed)
       if (asked >= ROOM_TRIES) return -ENOSPC
-      // A full disk gives nobody a new page. In the last save a saved one can still leave for a change that has a place.
-      const isRefused = first < 0 && first !== LOAD_ROOM
-      if (isRefused && allowed.mayWrite) return -ENOSPC
-      const errno = first < 0 ? -ENOSPC : loader.load(inode, first, count)
-      if (errno !== -ENOSPC) return errno
-      return yield* makeRoom(loader, allowed, Math.max(1, count))
+      const loaded = first < 0 ? -ENOSPC : loader.load(inode, first, count)
+      if (loaded !== -ENOSPC) return loaded
+      // There was room, and programs were faster, or more is missing than was said. Asked again before the disk's next save, it would
+      // only use up the tries.
+      if (isRefusedAgain && !allowed.mayWrite) yield { turn: true }
+      const errno = yield* makeRoom(loader, allowed, Math.max(1, count))
+      hadRoom = errno === Answer.DONE
+      return errno
     },
   }
 }

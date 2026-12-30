@@ -1,5 +1,6 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { ENOSPC } from "../../../../core/control/errno.ts"
+import { Answer } from "../../../../kernel/core.ts"
 import { DiskSweep } from "../../../../kernel/shared-memory/sweep/disk.ts"
 import type { MappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
 import { mappedStorage } from "../../../../kernel/shared-memory/sweep/worker.ts"
@@ -395,3 +396,38 @@ inRust("the first file gets the places of a last save, unless it is held", async
   scene.busy(held!.part, Busy.Release)
   expect(await stored.commit()).toBe(0)
 })
+
+/** Each step that comes further may ask again. One that doesn't would ask 64 times and then give up. */
+const ASKS_MOST = 10
+inRust(
+  "a step that is refused although there was room waits for the disk's next save",
+  async () => {
+    let asks = 0
+    const stored = new Stored({
+      loader: (own) => ({
+        ...own,
+        // Programs may take the room at once, so this proves nothing.
+        savedRoom: () => {
+          asks++
+          return Answer.DONE
+        },
+      }),
+    })
+    scene = stored.scene
+    const mapping = await scene.map(await stored.cold(LARGE), LARGE)
+    expect(stored.disk.commit()).toBe(0)
+    stored.writeAll(mapping, 91)
+    const { want } = stored
+    let saved = undefined
+    for (let turn = 0; !saved && turn < LARGE / STORE_PAGE; turn++) {
+      asks = 0
+      saved = stored.sweep.saveNow(want, true)
+      expect(asks).toBeLessThanOrEqual(ASKS_MOST)
+      expect(stored.disk.commit()).toBe(0)
+      stored.evict()
+    }
+    expect(saved).toEqual({ want, errno: 0 })
+    expect(stored.failures).toEqual([])
+    for (let at = 0; at < LARGE; at += PIECE) expect(stored.saved(at)).toBe(91)
+  },
+)
