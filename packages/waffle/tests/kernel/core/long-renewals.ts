@@ -227,6 +227,7 @@ const [ALL_BELOW, EVERY] = [160, 97]
  * makes the next call of the page.
  */
 function stopped(
+  f: Findings,
   scene: Scene,
   order: Order,
   fate: Fate,
@@ -256,7 +257,9 @@ function stopped(
       answering.takeOver(other, PAGE_OWNER)
     }
     left = -1
-    look(fate === Fate.GOES_ON ? doomed : world, `${fate} at store ${stop}`)
+    const when = `${fate} at store ${stop}`
+    scene.isWhole(f, `${when}, before the next call`)
+    look(fate === Fate.GOES_ON ? doomed : world, when)
   }
 }
 /** The page makes `order`, and a trap ends it as soon as others can see the new version. */
@@ -423,7 +426,7 @@ const cases: Cases = {
           if (!answering.isStepped) return
           const scene = new Scene()
           const seen = new Set<string>()
-          const stops = stopped(scene, later(NEW), fate, (next, when) => {
+          const stops = stopped(f, scene, later(NEW), fate, (next, when) => {
             seen.add(scene.facts)
             act(scene, next)
             f.equal(`${when}, the file`, scene.facts, has)
@@ -449,7 +452,7 @@ const cases: Cases = {
         if (!answering.isStepped) return
         const pages = new Map([OLD, version].map((each) => [String(each), pagesOf(each)]))
         const scene = new Scene()
-        stopped(scene, later(version), Fate.GONE, (_, when) => {
+        stopped(f, scene, later(version), Fate.GONE, (_, when) => {
           const is = scene.facts.slice(0, 1)
           scene.open(TOOL)
           f.equal(`${when}, the file`, scene.facts, `${is}, here`)
@@ -482,7 +485,7 @@ const cases: Cases = {
   "the page is gone in the middle of a text, and then writes it again"(f) {
     if (!answering.isStepped) return
     const scene = new Scene()
-    stopped(scene, text, Fate.GONE, (page, when) => {
+    stopped(f, scene, text, Fate.GONE, (page, when) => {
       ok(page.tryMaking(text))
       f.equal(`${when}, the bytes`, scene.whoseAt(TOOL), "text")
       f.equal(`${when}, its pages`, scene.pages, 1)

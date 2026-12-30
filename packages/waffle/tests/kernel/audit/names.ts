@@ -156,10 +156,7 @@ function checkSlots(
   for (let ino = 1; ino < w[Head.INODE_HIGH]!; ino++) {
     const r = at.inode + ino * I.WORDS
     const type = w[r + I.MODE]! >>> TYPE_SHIFT
-    const source = type === FileType.FILE ? w[r + I.AUX]! : 0
-    if (source !== 0) slots.add(source)
-    if (source !== 0 && w[at.dentry + source * D.WORDS + OverflowField.NEXT] !== 0)
-      say(`file ${ino} has more than one slot for its source`)
+    if (type === FileType.FILE) addSource(store, ino, slots, say)
     if (type !== FileType.LINK) continue
     const text = slotsFrom(store, w[r + I.DIRECT]!)
     const room = text.size * OVERFLOW_WORDS * 4
@@ -172,6 +169,18 @@ function checkSlots(
       say(`dentry slot ${d} ${freeDentries.has(d) ? "used and free" : "lost"}`)
 }
 
+/**
+ * What stands for the contents of a file is in one slot. There is a second one only while the file still has pages of the contents
+ * before these: whoever took them away was cut off, and whoever needs its pages next goes on with that.
+ */
+function addSource(store: Tables, ino: number, slots: Set<number>, say: Say): void {
+  const { w, at } = store
+  const r = at.inode + ino * I.WORDS
+  const all = slotsFrom(store, w[r + I.AUX]!)
+  for (const slot of all) slots.add(slot)
+  const hasPages = w.subarray(r + I.DIRECT, r + I.DOUBLE + 1).some((place) => place !== 0)
+  if (all.size > (hasPages ? 2 : 1)) say(`file ${ino} has ${all.size} slots for its source`)
+}
 /** The slots from `first` on, one behind the other. It ends where a wrong list would go round or leave the table. */
 function slotsFrom({ w, at }: Pick<Tables, "w" | "at">, first: number): ReadonlySet<number> {
   const slots = new Set<number>()
