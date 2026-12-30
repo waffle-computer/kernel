@@ -132,15 +132,18 @@ export class TableOwner extends Tables {
 
   /** Once death is certain, the old lock must be taken over before anyone waits for it. */
   async recover(worker: number, isPointless?: () => boolean): Promise<{heldLock: boolean; undone: number}> {
-    const taken = await this.whenFree(() => {
+    let taken = false
+    let undone: number | undefined
+    await this.whenFree(() => {
       const core = this.recoveryCore()
-      return {core, undone: core.takeOver(worker)}
+      if (!taken) {
+        undone = core.takeOver(worker)
+        taken = true
+      }
+      return core.bury(worker)
     }, Infinity, isPointless)
-    if (!taken) return {heldLock: false, undone: 0}
-    const {core, undone} = taken
-    await this.whenFree(() => core.bury(worker), Infinity, isPointless)
-    // Finish freeing files before the next Worker gets this number.
-    while (await this.whenFree(() => core.reapStep(), Infinity, isPointless)) {}
+    // A retry after lock contention must not try to take the old lock again.
+    while (await this.whenFree(() => this.recoveryCore().reapStep(), Infinity, isPointless)) {}
     return {heldLock: undone !== undefined, undone: undone ?? 0}
   }
 
