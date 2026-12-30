@@ -83,11 +83,11 @@ function bring(m: Mapped, part: number): void {
   assert.equal(calls.call("mapping_busy", caller, part, Busy.Release), 0)
   assert.equal(m.words[partAt(part) + MemoryPart.State], PartState.Full)
 }
-/** Another program has mapped the part again and again to read it, until no row is free. */
-export function leftNoRow(m: Mapped): Mapped {
-  m.filled()
-  const first = m.inMemory(M.Maps)
-  const more = freeRows(m)
+/** Another program has mapped the part again and again to read it, until only `left` rows are free. */
+export function crowded(m: Mapped, left: number): Mapped {
+  const first = m.of(MemoryPart.Maps)
+  const free = freeRows(m)
+  const more = free.slice(0, free.length - left)
   const { kernel } = m.h.world
   const memory = giveMemory(kernel, m.addNeighbour(), PAGES, PAGES)
   for (const [i, id] of more.entries()) {
@@ -101,7 +101,7 @@ export function leftNoRow(m: Mapped): Mapped {
   }
   m.put(MemoryPart.Maps, more[0]!)
   m.words[MEMORY_BASE + memory * M.WORDS + M.Maps] = more[0]!
-  assert.equal(freeRows(m).length, 0)
+  assert.equal(freeRows(m).length, left)
   return m
 }
 

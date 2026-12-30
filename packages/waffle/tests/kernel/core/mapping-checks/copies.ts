@@ -3,7 +3,7 @@ import { strict as assert } from "node:assert"
 import { MemoryMap } from "../../../../kernel/core/regions.ts"
 import { Errno, M, P, Signal } from "../../core.ts"
 import { Between, type Check, eitherWay } from "./harness.ts"
-import { apart, leftNoRow, mappedTwice } from "./lists.ts"
+import { apart, crowded, mappedTwice } from "./lists.ts"
 import { ALREADY, type By, Mapped } from "./scene.ts"
 import { giveBack } from "./turns.ts"
 
@@ -29,6 +29,30 @@ const splits = (prepare: Check["prepare"]): Check => ({
     assert.ok(m.h.world.kernel.proc(m.child, P.Memory) < 0, "the child has copies")
   },
 })
+/** The program has the number of its child already, so the fork can't fail any more. Only that program ends then, and it is told. */
+const refuses = (prepare: Check["prepare"]): Check => ({
+  prepare,
+  between: Between.STEPS,
+  states: (m) => [
+    {
+      name: "with the program killed",
+      words: [[m.wordOfProcess(m.task.slot, P.Kill), Signal.KILL]],
+      wakes: [m.task.slot],
+    },
+  ],
+  call: (m, by) => {
+    const { kernel } = m.h.world
+    const before = kernel.proc(m.task.slot, P.Wake)
+    assert.equal(split(m, by, m.task.slot), -Errno.AGAIN)
+    assert.notEqual(kernel.proc(m.task.slot, P.Wake), before, "the program was not woken")
+  },
+  again: (m, by) => {
+    assert.equal(split(m, by, m.task.slot), -Errno.AGAIN)
+    const { kernel } = m.h.world
+    assert.equal(kernel.proc(m.task.slot, P.Kill), Signal.KILL)
+    assert.equal(kernel.proc(m.child, P.Kill), 0, "the child goes on")
+  },
+})
 
 export const copies: Readonly<Record<string, Check>> = {
   "say what a copy has": {
@@ -46,23 +70,10 @@ export const copies: Readonly<Record<string, Check>> = {
   },
   "give a child copies of its own": splits((h) => new Mapped(h).filled().forked()),
   "give a child copies of two parts": splits((h) => mappedTwice(new Mapped(h)).forked()),
-  // It has the number of its child already, so the fork can't fail any more. Only that program ends then.
-  "find no room for the copies of a program that waits": {
-    prepare: (h) => leftNoRow(new Mapped(h)).lent(),
-    between: Between.STEPS,
-    states: (m) => [
-      {
-        name: "with the program killed",
-        words: [[m.wordOfProcess(m.task.slot, P.Kill), Signal.KILL]],
-        wakes: [m.task.slot],
-      },
-    ],
-    call: (m, by) => assert.equal(split(m, by, m.task.slot), -Errno.AGAIN),
-    again: (m, by) => {
-      assert.equal(split(m, by, m.task.slot), -Errno.AGAIN)
-      const { kernel } = m.h.world
-      assert.equal(kernel.proc(m.task.slot, P.Kill), Signal.KILL)
-      assert.equal(kernel.proc(m.child, P.Kill), 0, "the child goes on")
-    },
-  },
+  "find no room for the copies of a program that waits": refuses((h) =>
+    crowded(new Mapped(h).filled(), 0).lent(),
+  ),
+  "find room for one of the copies of a program that waits": refuses((h) =>
+    crowded(mappedTwice(new Mapped(h)), 1).lent(),
+  ),
 }
