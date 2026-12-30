@@ -2,6 +2,7 @@
 //! takes the returned turn and checks the published copies before any store.
 use super::{Maps, part_of, recovery};
 use crate::calls::{Caller, begin};
+use crate::memory_groups::group_of;
 use abi::layout::{Errno, MemoryObjectKind};
 use abi::mappings::{self, Busy, PIECE, PartState, Turn, flags};
 use abi::{Answer, Numbered, Refusal};
@@ -331,6 +332,12 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
     answer.map_or_else(Answer::from, Answer::from_number)
 }
 
+/// Whether another thread can have written into this copy. A member of a
+/// group has company also when each of them has one thread.
+fn has_company(_: Quiet, me: Caller) -> bool {
+    !me.is_alone() || group_of(me.process).is_some()
+}
+
 /// Only the pre-call scan has a since value. A thread may have overwritten
 /// a newer note with the preceding turn, even if that thread has since left.
 #[unsafe(no_mangle)]
@@ -361,6 +368,7 @@ pub extern "C" fn mapping_exchange(
             return Err(Errno::EINVAL.into());
         }
         let row = id.row();
+        let behind = u32::from(has_company(locked.quiet(), me));
         let mut notes = locked.notes();
         if advance {
             notes.note(row.brought());
@@ -372,7 +380,7 @@ pub extern "C" fn mapping_exchange(
         if advance {
             row.brought()
                 .without_lock()
-                .store(brought.wrapping_sub(u32::from(!me.is_alone())));
+                .store(brought.wrapping_sub(behind));
         }
         row.seen().without_lock().store_long(seen);
         Ok(())
