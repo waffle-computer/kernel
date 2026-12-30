@@ -31,23 +31,31 @@ const LEADS = [0, 1, 4, 8, FILL_STEPS - 1]
 /** With more steps than that, neither gets done. */
 const STEPS_MOST = 200
 
+interface Schedule {
+  readonly pace: number
+  readonly name: string
+  readonly pages: number
+}
+
 function each(
   world: MakeWorld,
   there: number,
-  use: (world: World, pace: number, name: string) => void,
+  use: (world: World, schedule: Schedule) => void,
 ): void {
   for (const lead of LEADS) {
+    // Both fillers start at page zero, so the longer prefix covers the shorter one.
+    const pages = Math.max(there, lead) * WRITE_PAGES
     for (const pace of PACES) {
       const made = world(there)
       made.fill(lead)
-      use(made, pace, `${lead} steps before, ${pace} in between`)
+      use(made, { pace, pages, name: `${lead} steps before, ${pace} in between` })
     }
   }
 }
 
 function interruptEmptying(world: MakeWorld, there: number, last: number): void {
   let interrupted = 0
-  each(world, there, ({ empties, fill, look }, pace) => {
+  each(world, there, ({ empties, fill, look }, { pace, pages, name }) => {
     let steps = 0
     empties.afterStep = () => {
       fill(pace)
@@ -55,6 +63,7 @@ function interruptEmptying(world: MakeWorld, there: number, last: number): void 
     }
     try {
       empties.empty()
+      if (pages > last * STEP_PAGES) throw new Error(`missed interruption at step ${last}: ${name}`)
     } catch (error) {
       if (!(error instanceof Ended)) throw error
       interrupted++
@@ -66,26 +75,25 @@ function interruptEmptying(world: MakeWorld, there: number, last: number): void 
     expect(bytes).toBeDefined()
     expectNoHole(bytes)
   })
-  // Short files may finish before this step, but some must reach it.
   expect(interrupted).toBeGreaterThan(0)
+}
+
+function finishEmptying({ empties, fill, look }: World, { pace, name }: Schedule): void {
+  let steps = 0
+  empties.afterStep = () => {
+    if (steps++ > STEPS_MOST) throw new Error(`neither gets done: ${name}`)
+    fill(pace)
+    expectNoHole(look())
+  }
+  empties.empty()
+  fill(FILL_STEPS + 1)
+  expect(look()).toEqual(new Uint8Array(0))
 }
 
 function finishes(world: MakeWorld, there: number): void {
   test(
     `both come to an end, and the file is empty, with ${there} steps from before`,
-    () => {
-      each(world, there, ({ empties, fill, look }, pace, name) => {
-        let steps = 0
-        empties.afterStep = () => {
-          if (steps++ > STEPS_MOST) throw new Error(`neither gets done: ${name}`)
-          fill(pace)
-          expectNoHole(look())
-        }
-        empties.empty()
-        fill(FILL_STEPS + 1)
-        expect(look()).toEqual(new Uint8Array(0))
-      })
-    },
+    () => each(world, there, finishEmptying),
     HANG_MS,
   )
 
@@ -108,28 +116,39 @@ export function testEmptying(world: MakeWorld): void {
     HANG_MS,
   )
 }
+
+const PART = 3 * PAGE + 100
+
+function shortenDuringEmptying(
+  { empties, fill, look, shorten }: World,
+  { pace, pages, name }: Schedule,
+): void {
+  let shortened = false
+  empties.afterStep = () => {
+    fill(pace)
+    expectNoHole(look())
+    if (shortened) return
+    shorten(PART)
+    expect(look()).toEqual(BYTES.subarray(0, PART))
+    shortened = true
+  }
+  empties.empty()
+  if (pages > STEP_PAGES) expect(shortened, name).toBe(true)
+  expect(look()).toEqual(new Uint8Array(0))
+}
+
+function fillDuringShortening({ empties, fill, look }: World, { pace }: Schedule): void {
+  empties.afterStep = () => {
+    fill(pace)
+    expectNoHole(look())
+  }
+  empties.shorten(PART)
+  expect(look()).toEqual(BYTES.subarray(0, PART))
+}
+
 function shortenWhileFilling(world: MakeWorld): void {
-  const PART = 3 * PAGE + 100
   for (const there of [0, 1, FILL_STEPS - 1]) {
-    each(world, there, ({ empties, fill, look, shorten }, pace) => {
-      const other = empties
-      let steps = 0
-      empties.afterStep = () => {
-        fill(pace)
-        expectNoHole(look())
-        // In the middle of emptying it, somebody else wants a part.
-        if (steps++ === 0) shorten(PART)
-      }
-      other.empty()
-      expect(look()).toEqual(new Uint8Array(0))
-    })
-    each(world, there, ({ empties, fill, look }, pace) => {
-      empties.afterStep = () => {
-        fill(pace)
-        expectNoHole(look())
-      }
-      empties.shorten(PART)
-      expect(look()).toEqual(BYTES.slice(0, PART))
-    })
+    each(world, there, shortenDuringEmptying)
+    each(world, there, fillDuringShortening)
   }
 }
