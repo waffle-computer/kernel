@@ -121,6 +121,25 @@ function replay(f: Findings, h: Hand, seed: number, steps: number): Circles {
   return circles
 }
 
+/** The smallest circle of each kind. What one of them holds may not count as another. */
+const MADE: Readonly<Record<Circle, (channel: Channel) => void>> = {
+  [Circle.OWN_QUEUE](channel) {
+    const [send, receive] = channel.pair()
+    channel.f.equal("send", channel.sendFiles(send, [receive]), 0)
+  },
+  [Circle.RING](channel) {
+    const [toFirst, first] = channel.pair()
+    const [toSecond, second] = channel.pair()
+    channel.f.equal("the second to the first", channel.sendFiles(toFirst, [second]), 0)
+    channel.f.equal("the first to the second", channel.sendFiles(toSecond, [first]), 0)
+  },
+  [Circle.LISTENER](channel) {
+    const listener = channel.listener(NAME, 1)
+    const client = channel.socket(Domain.UNIX)
+    channel.f.equal("connect", channel.connect(client, NAME), 0)
+    channel.f.equal("send", channel.sendFiles(client, [listener]), 0)
+  },
+}
 const circles: Cases = {
   "sockets sent through each other at random leave nothing behind"(f) {
     const seen: Record<string, number> = {}
@@ -135,6 +154,13 @@ const circles: Cases = {
         seen[kind] = (seen[kind] ?? 0) + count
     }
     for (const [kind, count] of Object.entries(seen)) f.isTrue(`nothing was ${kind}`, count > 0)
+  },
+  "each kind of circle is told from the others"(f) {
+    for (const [kind, make] of Object.entries(MADE)) {
+      const h = new Hand(false)
+      make(new Channel(f, h))
+      f.equal("what is there", Array.from(circlesIn(h.world.kernel.words)).join(), kind)
+    }
   },
 }
 
