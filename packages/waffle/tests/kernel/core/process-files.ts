@@ -3,11 +3,10 @@
  * `LAB_CORE=rust-checked LAB_CORE_MODULES=DIRECTORY bun packages/waffle/tests/kernel/core/process-files.ts [WORD...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Clock, WaitId, WaitOption, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FD_CLOEXEC, THREAD_OVER, Errno, G, P, Signal } from "../../../kernel/tables/layout.ts"
 import { Flag } from "../../../kernel/tables/events.ts"
 import { MAX_PROCESS_FILES, PROCESS_FILES_OPEN } from "../../../kernel/tables/rows.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
@@ -28,7 +27,7 @@ function programOf(): readonly [h: Hand, program: EventProgram] {
   eventsOf(h.world)
   return [h, new EventProgram(h)]
 }
-const ends = (h: Hand, { slot }: Task, status = STATUS): void => h.world.kernel.end(slot, status)
+const ends = (h: Hand, { slot }: Task, status = STATUS): void => h.world.processes.end(slot, status)
 const collect = (program: EventProgram, pid: number): number | undefined =>
   program.waitid(WaitId.PID, pid, WaitOption.EXITED | WaitOption.NOHANG)
 /** What `poll` hears of a descriptor now. */
@@ -89,7 +88,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program] = programOf()
     const child = childOf(h, h.task)
     const fd = program.pidfd(child.pid)!
-    h.world.kernel.dispose(h.task.slot, Signal.CHLD, Disposition.Ignore, false)
+    h.world.by.setSignal(h.task, Signal.CHLD, SignalMode.IGNORE)
     ends(h, child)
     shows(f, program, "it is gone at once", fd, "1 in+hup, 2 hup")
     f.isWhole(h)

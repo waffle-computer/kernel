@@ -4,7 +4,7 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/proc-later.ts [CASE...]`.
  */
 import { still } from "./still-clock.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess } from "../processes.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import {
   COMMAND_BASE,
@@ -111,10 +111,10 @@ const cases: Readonly<Record<string, Case>> = {
     const [first, second] = [thread(look.h, child, true), thread(look.h, child, true)]
     const [one, other] = [first, second].map((row) => kernel.proc(row, P.Pid)) as [number, number]
     const under = look.open(`/proc/${one}/task/${other}`, { flags: Open.DIRECTORY })
-    kernel.end(first, THREAD_OVER)
+    endProcess(kernel, first, THREAD_OVER)
     givesBack(f, look, "the thread above it", one, () => look.program.close(under))
     const own = look.open(`/proc/${child.pid}/task/${other}/comm`)
-    kernel.end(second, THREAD_OVER)
+    endProcess(kernel, second, THREAD_OVER)
     givesBack(f, look, "its own", other, () => look.program.close(own))
     f.isWhole(look.h)
   },
