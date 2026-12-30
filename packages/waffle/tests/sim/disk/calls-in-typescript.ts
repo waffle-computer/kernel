@@ -1,4 +1,5 @@
 /** The kernel's core in TypeScript under the programs of a volume. It goes with that core. */
+import { SharedLock } from "../../kernel/core.ts"
 import { BLOCK as WAIT } from "../../../kernel/abi/calls.ts"
 import { SteppedFiles } from "./stepped-files.ts"
 import { Head, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState } from "../../../kernel/tables/store.ts"
@@ -190,13 +191,24 @@ class CallsInTypescript implements Calls {
   }
 }
 
+/** A store operation may release the lock several times. Other programs get a turn after each release. */
+let onUnlocked = (): void => {}
+const { drop } = SharedLock.prototype
+SharedLock.prototype.drop = function dropAndPause(): void {
+  drop.call(this)
+  onUnlocked()
+}
+
 /** The tables of the kernel are not there, only the volume. */
 export const coreInTypescript: ProgramCore = (pages) => {
   const at = volumeLayout(pages)
   const tables = { memory: new SharedArrayBuffer(at.bytes), at }
   return {
     ...tables,
-    diskParts: () => ({ make: inTypeScript, answered: () => {} }),
+    diskParts: (pause) => {
+      onUnlocked = pause
+      return { make: inTypeScript, answered: () => {} }
+    },
     callsWith: (disk) => new CallsInTypescript(tables, disk),
   }
 }

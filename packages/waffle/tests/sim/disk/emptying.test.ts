@@ -5,24 +5,17 @@
 import { expect, test } from "bun:test"
 import { BLOCK as WAIT } from "../../../kernel/abi/calls.ts"
 import { check } from "../../kernel/audit/store.ts"
-import { Files, newMemory, stepPages, formatFiles } from "../../kernel/core.ts"
+import { Files, newMemory, formatFiles } from "../../kernel/core.ts"
+import { BYTES, LONGEST, PAGES, PATH, SOURCE, testEmptying, type World } from "./emptying.ts"
 import { SteppedFiles } from "./stepped-files.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
-import { PAGE, STEP_PAGES, Durable } from "../../../kernel/tables/store.ts"
-import { newStat, OpenFlag, ROOT_INO, SOURCE_WORDS } from "../../../kernel/tables/files.ts"
+import { STEP_PAGES, Durable } from "../../../kernel/tables/store.ts"
+import { newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 
 const at = kernelLayout({ processes: 32, pipes: 16, blocks: 32, rows: 64, pages: 2048 })
-/** Three steps to empty it, and many more to fill it. */
-const PAGES = 2 * STEP_PAGES + 88
-const FILL_STEPS = Math.ceil(PAGES / stepPages(at))
-const BYTES = new Uint8Array(PAGES * PAGE - 100)
-for (let i = 0; i < BYTES.length; i++) BYTES[i] = (i * 31 + (i >> 12)) | 1
-const SOURCE = Int32Array.from({ length: SOURCE_WORDS }, (_, i) => i - 3)
-const PATH = "/late"
-const LONGEST = 4 * 2 ** 30
 const Row = { EMPTIES: 2, FILLS: 3, LOOKS: 4 } as const
 
-class Ended extends Error {}
+
 
 /** Fills the file with as many steps as it may, and then waits, as when the disk has to make room. */
 class Filler extends Files {
@@ -51,13 +44,6 @@ class Filler extends Files {
   }
 }
 
-interface World {
-  readonly empties: SteppedFiles
-  readonly fills: Filler
-  readonly row: number
-  /** The file, or `undefined` while its contents are elsewhere. */
-  look(): Uint8Array | undefined
-}
 /** The file has had `there` steps of its contents before, from somebody who ended. */
 function world(there: number): World {
   const memory = newMemory(at)
@@ -70,10 +56,16 @@ function world(there: number): World {
   const { row } = found
   const before = new Filler(memory, at, Row.FILLS)
   before.goOn(row, there)
+  const empties = new SteppedFiles(memory, at, Row.EMPTIES)
+  const fills = new Filler(memory, at, Row.FILLS)
   return {
-    empties: new SteppedFiles(memory, at, Row.EMPTIES),
-    fills: new Filler(memory, at, Row.FILLS),
-    row,
+    empties: {
+      set afterStep(step: () => void) { empties.afterStep = step },
+      empty: () => empty(empties),
+      shorten: (size) => shorten(empties, row, size),
+    },
+    fill: (steps) => fills.goOn(row, steps),
+    shorten: (size) => shorten(fills, row, size),
     look: () => {
       stat()
       if (found.aux !== 0) {
@@ -89,9 +81,7 @@ function world(there: number): World {
     },
   }
 }
-function expectNoHole(bytes: Uint8Array | undefined): void {
-  if (bytes) expect(Buffer.compare(bytes, BYTES.subarray(0, bytes.length))).toBe(0)
-}
+testEmptying(world)
 
 /** As the kernel shortens a file by its path: first its contents come, unless nothing will be left of them. */
 function shorten(files: Files, row: number, size: number): void {
@@ -105,96 +95,6 @@ const empty = (files: Files): void => {
   expect(handle).toBeGreaterThan(0)
   files.close(handle)
 }
-/** So many steps of the one that fills between any two of the other one. */
-const PACES = [0, 1, 3, 4, 5, 6, 8, FILL_STEPS]
-/** So many of its steps before the other one begins. */
-const LEADS = [0, 1, 4, 8, FILL_STEPS - 1]
-/** With more steps than that, neither gets done. */
-const STEPS_MOST = 200
-
-function each(there: number, use: (world: World, pace: number, name: string) => void): void {
-  for (const lead of LEADS) {
-    for (const pace of PACES) {
-      const made = world(there)
-      made.fills.goOn(made.row, lead)
-      use(made, pace, `${lead} steps before, ${pace} in between`)
-    }
-  }
-}
-
-function interruptEmptying(there: number, last: number): void {
-  let interrupted = 0
-  each(there, ({ empties, fills, row, look }, pace) => {
-    let steps = 0
-    empties.afterStep = () => {
-      fills.goOn(row, pace)
-      if (++steps === last) throw new Ended()
-    }
-    try {
-      empty(empties)
-    } catch (error) {
-      if (!(error instanceof Ended)) throw error
-      interrupted++
-    }
-    expectNoHole(look())
-    // Whoever wants the file then finds what is left, or all of it.
-    fills.goOn(row, 2 * FILL_STEPS)
-    const bytes = look()
-    expect(bytes).toBeDefined()
-    expectNoHole(bytes)
-  })
-  // Short files may finish before this step, but some must reach it.
-  expect(interrupted).toBeGreaterThan(0)
-}
-
-for (const there of [0, FILL_STEPS - 1]) {
-  test(`both come to an end, and the file is empty, with ${there} steps from before`, () => {
-    each(there, ({ empties, fills, row, look }, pace, name) => {
-      let steps = 0
-      empties.afterStep = () => {
-        if (steps++ > STEPS_MOST) throw new Error(`neither gets done: ${name}`)
-        fills.goOn(row, pace)
-        expectNoHole(look())
-      }
-      empty(empties)
-      fills.goOn(row, FILL_STEPS + 1)
-      expect(look()).toEqual(new Uint8Array(0))
-    })
-  })
-
-  for (const last of [1, 2]) {
-    test(`emptying ends after step ${last}, with ${there} steps from before`, () => {
-      interruptEmptying(there, last)
-    })
-  }
-}
-
-test("one that shortens the file to a part meets one that empties it, and one that fills it", () => {
-  const PART = 3 * PAGE + 100
-  for (const there of [0, 1, FILL_STEPS - 1]) {
-    each(there, ({ empties, fills, row, look }, pace) => {
-      const other = empties
-      let steps = 0
-      empties.afterStep = () => {
-        fills.goOn(row, pace)
-        expectNoHole(look())
-        // In the middle of emptying it, somebody else wants a part.
-        if (steps++ === 0) shorten(fills, row, PART)
-      }
-      empty(other)
-      expect(look()).toEqual(new Uint8Array(0))
-    })
-    each(there, ({ empties, fills, row, look }, pace) => {
-      empties.afterStep = () => {
-        fills.goOn(row, pace)
-        expectNoHole(look())
-      }
-      shorten(empties, row, PART)
-      expect(look()).toEqual(BYTES.slice(0, PART))
-    })
-  }
-})
-
 test("a file of the longest size with few pages is emptied at once", () => {
   const memory = newMemory(at)
   formatFiles(memory, at, Durable.NO)

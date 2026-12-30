@@ -1,12 +1,12 @@
+export { useRust } from "./mounted.ts"
 import { checkDisk } from "../../../kernel/audit/disk.ts"
 import { Head, PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
 import { isSaved } from "../../../../kernel/tables/disk.ts"
-import { OpenFlag, ROOT_INO, Errno } from "../../../../kernel/tables/files.ts"
-import type { SharedStore } from "../../../kernel/core.ts"
+import { OpenFlag, Errno } from "../../../../kernel/tables/files.ts"
 import { VolumeError } from "../../../../store/disk/damage.ts"
 import { type DiskFile, HandleLost } from "../../../../store/disk/disk-file.ts"
 import { TurnCheck, TurnWitness } from "./checks.ts"
-import { mounted, type Mounted } from "./mounted.ts"
+import { mounted, type Mounted, type SearchStore } from "./mounted.ts"
 import { flushAhead } from "./recorded.ts"
 import { type Finding, findingOf, type Referee, Wrong } from "./referee.ts"
 import { SharedFile, TabFile } from "./turns-file.ts"
@@ -49,19 +49,20 @@ const fails = (check: string, cause: string, detail = ""): never => {
   throw new Wrong({ check, cause, detail })
 }
 
-function valueOf(store: SharedStore, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+function valueOf(store: SearchStore, path: string): number {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const into = new Uint8Array(PAGE)
-  store.read(h, into, 0)
+  const count = store.read(h, into, 0)
   const more = store.read(h, new Uint8Array(PAGE), PAGE)
   store.close(h)
+  if (count !== 0 && count !== PAGE) fails(TurnCheck.SAVED, "a read did not return a whole page", `${path}: ${count}`)
   if (more !== 0) fails(TurnCheck.SAVED, "a file is longer than it was written", path)
   if (into.some((byte) => byte !== into[0]))
     fails(TurnCheck.SAVED, "a file has bytes of two writes", path)
   return into[0]!
 }
-const valuesOf = (store: SharedStore): ReadonlyMap<string, number> =>
+const valuesOf = (store: SearchStore): ReadonlyMap<string, number> =>
   new Map(PATHS.map((path) => [path, valueOf(store, path)]))
 
 /**
@@ -137,6 +138,7 @@ class Turns {
       isOvertaken: false,
       seen: valuesOf(store),
     }
+    store.canLoad = () => !file.isLost
     store.onSync = () => this.commit(tab)
     if (this.input.isGrowing) disk.checkpointAt = 0
     this.tabs[number] = tab
@@ -205,7 +207,7 @@ class Turns {
       void unsaved.set(path, (unsaved.get(path) ?? []).concat(made))
     try {
       const isNew = valueOf(store, path) === NOT_THERE
-      const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, MODE)
+      const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, MODE)
       if (h < 0) return
       if (isNew) note(EMPTY)
       if (store.write(h, new Uint8Array(PAGE).fill(value), 0) === PAGE) note(value)

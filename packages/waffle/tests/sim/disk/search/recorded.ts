@@ -1,13 +1,12 @@
-import { OpenFlag, ROOT_INO } from "../../../../kernel/tables/files.ts"
+import { OpenFlag } from "../../../../kernel/tables/files.ts"
 import { PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
-import type { SharedStore } from "../../../kernel/core.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
 import { R, readRoot } from "../../../../store/disk/root.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { isContents, Recorder, type Write } from "../../../store/recorder.ts"
 import { Gap } from "./left-out-input.ts"
-import { mounted, type Mounted } from "./mounted.ts"
+import { mounted, type Mounted, type SearchStore } from "./mounted.ts"
 
 const SIZES: StoreSizes = { inodes: 64, dentries: 128, handles: 8, pages: 128 }
 const MODE = 0o644
@@ -24,14 +23,16 @@ export function tabOn(file: DiskFile, sizes: StoreSizes = SIZES): Mounted {
 export function flushAhead({ disk }: Mounted, most = Infinity): void {
   for (let left = most; left > 0 && disk.isUnsettled; left--) disk.flushAhead()
 }
-export const storeOn = (file: DiskFile): SharedStore => tabOn(file).store
+export const storeOn = (file: DiskFile): SearchStore => tabOn(file).store
 
-export function write(store: SharedStore, path: string, value: number): void {
-  const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, MODE)
-  store.write(h, new Uint8Array(PAGE).fill(value), 0)
-  store.close(h)
+export function write(store: SearchStore, path: string, value: number): void {
+  const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, MODE)
+  if (!(h > 0)) throw new Error(`cannot open ${path}: ${h}`)
+  const count = store.write(h, new Uint8Array(PAGE).fill(value), 0)
+  const closed = store.close(h)
+  if (count !== PAGE || closed !== 0) throw new Error(`${path} wrote ${count} bytes and closed with ${closed}`)
 }
-export function save(store: SharedStore, path: string, value: number): void {
+export function save(store: SearchStore, path: string, value: number): void {
   write(store, path, value)
   const errno = store.sync()
   if (errno !== 0) throw new Error(`${path} is not saved: ${errno}`)
@@ -39,8 +40,8 @@ export function save(store: SharedStore, path: string, value: number): void {
 /** No file is filled with that. */
 const MIXED = 0
 /** What fills a file of one page, or the error. */
-export function look(store: SharedStore, path: string): number {
-  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+export function look(store: SearchStore, path: string): number {
+  const h = store.open(path, OpenFlag.READ, 0)
   if (h < 0) return h
   const page = new Uint8Array(PAGE)
   const count = store.read(h, page, 0)
@@ -66,7 +67,7 @@ export function rowsOf<T>(answers: readonly T[], length: number): readonly (read
  * `/old` is 1 and was saved long ago. `/new` has been saved again and again since. That was by the second owner of the volume:
  * only from then on have both root records been there for long, and the next owner waits no longer than any other.
  */
-export function settled(): { readonly file: Recorder; readonly store: SharedStore } {
+export function settled(): { readonly file: Recorder; readonly store: SearchStore } {
   const file = new Recorder()
   save(storeOn(file), "/old", 1)
   const store = storeOn(file)
