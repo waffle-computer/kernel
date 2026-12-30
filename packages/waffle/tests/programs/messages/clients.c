@@ -57,21 +57,67 @@ static void nameless(void) {
 
 /* The numbers of processes differ from run to run, so this says whose it is. */
 static void whose(const char *what, int fd, pid_t first, pid_t child) {
-  struct ucred who;
+  struct ucred who = {0};
   socklen_t length = sizeof who;
   must(getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &who, &length), "SO_PEERCRED");
-  const char *name = who.pid == first ? "the first process" : who.pid == child ? "its child" : "somebody else";
+  if (length != sizeof who) printf("unexpected size: %u\n", (unsigned)length);
+  const char *name = "somebody else";
+  if (who.pid == first) name = "the first process";
+  if (who.pid == child) name = "its child";
+  if (who.pid == 0) name = "nobody";
   printf("%s: %s, user %d, group %d\n", what, name, (int)who.uid, (int)who.gid);
 }
+
+static void short_credentials(int fd) {
+  struct ucred expected = {.pid = getpid(), .uid = getuid(), .gid = getgid()};
+  for (socklen_t room = 0; room < sizeof expected; room++) {
+    unsigned char bytes[sizeof expected], prefix[sizeof expected];
+    memset(bytes, 0xa5, sizeof bytes);
+    memcpy(prefix, bytes, sizeof bytes);
+    memcpy(prefix, &expected, room);
+    socklen_t length = room;
+    must(getsockopt(fd, SOL_SOCKET, SO_PEERCRED, bytes, &length), "short SO_PEERCRED");
+    if (length != room || memcmp(bytes, prefix, sizeof bytes)) printf("wrong prefix in %u bytes\n", (unsigned)room);
+  }
+}
+
+static void inherited_listener(int listener, pid_t child) {
+  pid_t self = getpid();
+  whose("the listener", listener, self, child);
+  int client = connected(SOCK_STREAM, at_path("inherited"));
+  whose("before accept", client, self, child);
+  must(listen(listener, 4), "listen again");
+  int served = must(accept(listener, NULL, NULL), "accept");
+  whose("after accept", client, self, child);
+  whose("accepted after listening again", served, self, child);
+  int next = connected(SOCK_STREAM, at_path("inherited"));
+  whose("the next connection", next, self, child);
+}
+
+static void without_credentials(pid_t child) {
+  pid_t self = getpid();
+  whose("unconnected", socket_of(AF_UNIX, SOCK_STREAM), self, child);
+  struct address local = {.four = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)},
+                          .length = sizeof local.four};
+  int listener = listening(local);
+  int client = connected(SOCK_STREAM, name_of(listener));
+  int served = must(accept(listener, NULL, NULL), "TCP accept");
+  whose("TCP client", client, self, child);
+  whose("TCP server", served, self, child);
+}
+
 static void credentials(void) {
   pid_t self = getpid();
   int ends[2], ready[2], done[2];
   int listener = listening(at_path("listener"));
+  int inherited = bound(SOCK_STREAM, at_path("inherited"));
   pair_of(SOCK_STREAM, ends);
+  short_credentials(ends[0]);
   must(pipe(ready), "pipe");
   must(pipe(done), "pipe");
   pid_t child = must(fork(), "fork");
   if (child == 0) {
+    must(listen(inherited, 4), "listen in child");
     whose("the child's end of a pair from before", ends[1], self, getpid());
     int client = connected(SOCK_STREAM, at_path("listener"));
     whose("its connection leads to", client, self, getpid());
@@ -85,6 +131,8 @@ static void credentials(void) {
   tell(done[1]);
   printf("it %s\n", end_of(child));
   whose("and still does", served, self, child);
+  inherited_listener(inherited, child);
+  without_credentials(child);
 }
 
 int main(int count, char **args) {
