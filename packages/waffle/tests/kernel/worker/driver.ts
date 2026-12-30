@@ -8,7 +8,6 @@ import { required } from "../../../kernel/core/host/worker-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
-import { inTypeScript } from "../../../kernel/page/own/page-in-typescript.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
@@ -20,7 +19,7 @@ import { packStart, type StartRequest } from "../../../kernel/worker/start-reque
 import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
-import { createHost, startFor } from "../processes.ts"
+import { comparisonKernel, createHost, endProcess, ProcessCalls, startFor } from "../processes.ts"
 
 export type Sink = (bytes: Uint8Array) => void
 export interface Launch {
@@ -92,10 +91,12 @@ export class Driver {
   private readonly kernel
   private readonly slot
   private readonly pipes
+  private readonly processes
 
   constructor(private readonly runner: Runner, user = USER) {
     const { calls: { kernel }, core } = runner
     this.kernel = kernel
+    this.processes = new ProcessCalls(kernel)
     const slot = createHost(kernel, kernel.worker, user, user)
     this.slot = slot
     this.task = makeTask(slot, kernel.proc(slot, P.Pid))
@@ -133,7 +134,7 @@ export class Driver {
   terminal(rows: number, columns: number, comparison?: Terminals) {
     const { core } = this.runner
     const { kernel, slot } = this
-    const tables = core ? new TerminalsInRust({ kernel, forNotes: core }) : comparison ?? addedTo(inTypeScript(kernel)).terminals
+    const tables = core ? new TerminalsInRust({ kernel, forNotes: core }) : comparison ?? addedTo(comparisonKernel(kernel)).terminals
     const terminal = checked(makeTerminal(tables, rows, columns), "no terminal")
     try {
       const fd = checked(openSide(tables, slot, terminal), "no terminal descriptor")
@@ -145,18 +146,18 @@ export class Driver {
   }
 
   private close(fd: number): void {
-    checked(this.runner.calls.close(this.task, fd), "close")
+    this.processes.close(this.slot, fd)
   }
   end(): void {
     this.runner.calls.atOnce.delete(this.slot)
-    this.kernel.end(this.slot, 0)
+    endProcess(this.kernel, this.slot, 0)
   }
 
   private status(pid: number): ExitStatus | undefined {
     const { core } = this.runner
     const { slot, out } = this
     if (!core) {
-      const answer = inTypeScript(this.kernel).wait(slot, WaitFor.Pid, pid, true, out)
+      const answer = comparisonKernel(this.kernel).wait(slot, WaitFor.Pid, pid, true, out)
       if (answer === BLOCK) return
       checked(answer, "wait")
       return exit(pid, out[0]!, out[1]!)
@@ -181,8 +182,7 @@ export class Driver {
   }
 
   private pairs(count: number): readonly PipePair[] {
-    const { core } = this.runner
-    const pairs = core ? required(core.pipes(this.slot, count)) : inTypeScript(this.kernel).pipes(this.slot, count)
+    const pairs = this.processes.pipes(this.slot, count)
     if (typeof pairs === "number") throw new KernelError(-pairs, "no pipes")
     return pairs
   }
@@ -220,7 +220,7 @@ export class Driver {
     return () => {
       if (fed < bytes.length) {
         const left = bytes.subarray(fed)
-        const n = pipes ? required(pipes.write(fd, left)) : inTypeScript(kernel).writePipe(slot, pipe, false, left)
+        const n = pipes ? required(pipes.write(fd, left)) : comparisonKernel(kernel).writePipe(slot, pipe, false, left)
         if (n === BLOCK) return false
         if (n > 0) fed += n
         if (n > 0 && fed < bytes.length) return false
@@ -236,7 +236,7 @@ export class Driver {
     const pipe = kernel.fileWord(kernel.file(slot, fd), F.Target)
     const buffer = new Uint8Array(CHUNK)
     const read = () => {
-      const n = inTypeScript(kernel).readPipe(slot, pipe, false, buffer)
+      const n = comparisonKernel(kernel).readPipe(slot, pipe, false, buffer)
       return n > 0 ? buffer.slice(0, n) : n
     }
     return { open: true, sink, read }

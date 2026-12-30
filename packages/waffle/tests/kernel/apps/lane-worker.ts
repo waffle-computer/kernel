@@ -1,7 +1,7 @@
 /** The Worker that answers all lanes, without the browser's locks. The test plays the page. */
 import "../../../kernel/core-install.ts"
 import type { NumberedAdapter } from "../../../kernel/lane/adapters.ts"
-import { comparison } from "../../../kernel/worker/task/binding.ts"
+import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { LaneHost } from "../../../kernel/lane/lane-host.ts"
 import type {
   FromLaneWorker,
@@ -13,12 +13,11 @@ import type { CoreModules, RustCore } from "../../../kernel/core.ts"
 import { LANES } from "../../../kernel/tables/layout.ts"
 import { LaneCore } from "../../../kernel/core/lane-core.ts"
 import { type ImageData, SystemImage } from "../../../kernel/late/system-image.ts"
-import { addFeatures } from "../../../kernel/features.ts"
 import { compile } from "../../../kernel/worker/compile.ts"
 import type { BellOf } from "../../../kernel/tables/process.ts"
 import { Files, Kernel } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
-import { type AnyRustCore, ownCore } from "./own-core.ts"
+import { type AnyRustCore, BIRTH, fixtureBinding, ownCore } from "./own-core.ts"
 
 export interface LaneStart {
   readonly memory: SharedArrayBuffer
@@ -61,26 +60,26 @@ class StuckFiles extends Files {
 }
 /** The same with the core in Rust, which reads a program's file by itself. */
 const stuck =
-  (kernel: Kernel) =>
   (OfBuild: AnyRustCore): AnyRustCore =>
     class extends OfBuild {
       override readProgram(...given: Parameters<RustCore["readProgram"]>): number {
         const [, , , , { waiter }] = given
-        return kernel.blockUntil(waiter)
+        if (!(this.around instanceof WorkerInRust)) throw new Error("no lane owner")
+        return this.around.blockUntil(waiter)
       }
     }
 let host: LaneHost | undefined
 function start(given: LaneStart): void {
   const { memory, at, core, module, bell, image, adapters, spins, isStuck } = given
-  addFeatures()
-  const kernel = new Kernel(memory, at, LANES, bell)
-  const { coreOf } = ownCore(isStuck ? stuck(kernel) : (Usual) => Usual)
+  const { coreOf } = ownCore(isStuck ? stuck : (Usual) => Usual)
+  const binding = fixtureBinding(
+    { memory, at, number: LANES, bell, birth: BIRTH },
+    core,
+    coreOf,
+    (kernel) => isStuck ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
+  )
   host = new LaneHost(
-    comparison(
-      kernel,
-      isStuck && !core ? new StuckFiles(kernel, at) : new Files(memory, at, LANES + 1),
-      core && coreOf && ((around) => coreOf(core, around)),
-    ),
+    binding,
     new SystemImage(image),
     {
       spare: 1,
