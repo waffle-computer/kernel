@@ -40,8 +40,8 @@ export class Instances {
   /** What every later run of its program must find. This one has not run yet. A test refuses it. */
   firstBytes = ({ program: { first }, place: { guest } }: Image): Uint8Array =>
     guest.bytes.slice(first.from, first.from + first.length)
-  /** Instances that nobody runs, to compare others with. */
-  private readonly references = new Map<Program, Image>()
+  /** A comparison instance lives only as long as the program it checks. */
+  private readonly references = new WeakMap<Program, Image>()
 
   constructor(
     private readonly kernel: Kernel,

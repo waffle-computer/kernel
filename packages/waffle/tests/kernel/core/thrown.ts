@@ -12,13 +12,32 @@ import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
+import { PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Disposition, Errno, Head, Master, P, ProcState, Signal, THREAD_OVER } from "../core.ts"
+import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
+import {
+  Condemned,
+  DentryField as D,
+  Disposition,
+  Errno,
+  G,
+  Head,
+  type Kernel,
+  Master,
+  Over,
+  P,
+  ProcState,
+  ROOT_INO,
+  Signal,
+  THREAD_OVER,
+} from "../core.ts"
 import { answering, AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
+import { FileRows } from "./file-rows.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
+import { coreOf } from "./page-world.ts"
 import { BUFFER, isLeft, JUMP, Program } from "./program.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
@@ -340,7 +359,101 @@ const LEFT_WAIT = "a read was left while it slept, and the next one sleeps as so
 const SEND = "a send of a long datagram broke down, and another program sends one"
 const LAST_USE = "a long read broke down after another thread had closed its file, which is deleted"
 
+const THIRD_WORKER = OTHER + 1
+const GONE_WITH_LOCK =
+  "a Worker has found a broken name, and is gone with the lock before it can say so"
+/** What the Worker that has found a broken name does next, which gives the lock back and ends with an error. */
+const NEXT: Readonly<Record<string, (kernel: Kernel) => void>> = {
+  "it cleans up": ({ core }) => core!.abandon(),
+  "its clean-up was cut off too, so the next call does that": (kernel) => kernel.awaitLock(),
+}
+const foundThen = (next: string): string => `a Worker has found a broken name, and ${next}`
+
+/** Breaks the row of a name, and has the program find it. Everything stays as the trap has left it. Answers the row. */
+function findBroken(h: Hand, name: string): number {
+  const { at, kernel, store: w } = h.world
+  const rows = new FileRows({ memory: kernel.memory, at, w })
+  const directory = w[rows.entryIn(ROOT_INO, "open") + D.CHILD]!
+  const entry = rows.entryIn(directory, name)
+  w[entry + D.CHILD] = 0
+  const program = new Program(h)
+  try {
+    program.rename(AT_CWD, `/open/${name}`, AT_CWD, "/open/new")
+  } catch (error) {
+    if (!(error instanceof WebAssembly.RuntimeError)) throw error
+    return (entry - at.dentry) / D.WORDS
+  }
+  throw new Error("rename returned to the program")
+}
+
+/** What it throws. */
+function messageOf(act: () => unknown): string {
+  try {
+    return `nothing, and answers ${act()}`
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error)
+  }
+}
+function isToldToLeave(act: () => void): boolean {
+  try {
+    act()
+    return false
+  } catch (error) {
+    if (!(error instanceof Condemned)) throw error
+    return true
+  }
+}
+
 const cases: Readonly<Record<string, Case>> = {
+  [GONE_WITH_LOCK](f) {
+    const h = new Hand(false)
+    const { kernel, words } = h.world
+    // It plays the page.
+    const { broken } = h.other.kernel
+    const heard: string[] = []
+    broken.errorOf = brokenTable
+    broken.onFound = (error) => heard.push(error.message)
+    f.equal("before that", broken.found(), undefined)
+    const row = findBroken(h, "a")
+    const { holder } = kernel.mutex
+    f.isTrue("the lock is held", kernel.mutex.held())
+    f.equal("what the page finds", broken.found(), broken.error)
+    f.equal("who has the lock then", kernel.mutex.holder, holder)
+    f.equal("why the system is over", words[G.Over], Over.STOPPED)
+    const place = `Broken kernel table: entry without child at row ${row}`
+    f.equal("what it heard", heard.join(), place)
+    // The lock never comes back, so a call that asked for it would wait for good.
+    const page = coreOf(h.other)
+    const made: string[] = []
+    const calls: Readonly<Record<string, () => unknown>> = {
+      "a program's call for the page": () => page.make(PAGE_ITSELF, () => made.push("the first")),
+      "a call of its own": () => page.ask(() => made.push("the second")),
+    }
+    for (const [what, call] of Object.entries(calls)) f.equal(what, messageOf(call), place)
+    f.equal("the calls that were made", made.join(), "")
+  },
+  ...Object.fromEntries(
+    Object.entries(NEXT).map(([next, act]): [string, Case] => [
+      foundThen(next),
+      (f) => {
+        const h = new Hand(false)
+        const { at, kernel, store, tasks, words } = h.world
+        findBroken(h, "a")
+        const first = words[G.Broken]
+        f.isTrue("the lock is held", kernel.mutex.held())
+        f.isTrue(
+          "it leaves",
+          isToldToLeave(() => act(kernel)),
+        )
+        f.equal("the lock", kernel.mutex.holder, 0)
+        f.equal("words of the change that are left", store[Head.UNDO], 0)
+        // The page hasn't ended this Worker yet.
+        findBroken(h.with(newWorker(kernel.memory, at, THIRD_WORKER, tasks)), "b")
+        f.equal("the place after somebody else has found another one", words[G.Broken], first)
+        f.equal("why the system is over", words[G.Over], Over.STOPPED)
+      },
+    ]),
+  ),
   ...Object.fromEntries(
     Object.entries(BROKEN).map(([name, { call }]): [string, Case] => [
       `${name} broke down, and another program follows`,
@@ -587,10 +700,12 @@ const ROW_IS_TAKEN = "a write was left, and another process gets the row of its 
 const NEEDS_RUST: ReadonlySet<string> = new Set(
   Object.keys(cases).filter(
     (name) =>
+      name === GONE_WITH_LOCK ||
       name === ROW_IS_TAKEN ||
       name === SEND ||
       name === LAST_USE ||
       name.startsWith(ALONE) ||
+      Object.keys(NEXT).some((next) => name === foundThen(next)) ||
       Object.entries(BROKEN).some(([call, { needsRust }]) => needsRust && name.startsWith(call)),
   ),
 )

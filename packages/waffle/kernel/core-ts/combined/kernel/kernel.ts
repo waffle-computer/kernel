@@ -91,8 +91,9 @@ import { beganIn, type KernelLayout } from "./memory.ts"
 import { tellOfLife } from "./process-files.ts"
 import { Life } from "../../terminals/kernel/rows.ts"
 import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
+import { BrokenTables } from "../../../core/broken-tables.ts"
 import { LongTime, longTime, stepsOf, TIME_UNITS } from "../../../core/long-times.ts"
-import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
+import { Answer, BrokenWord, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../late/commands.ts"
 import { ring } from "../../threads/lane/layout.ts"
 
@@ -360,6 +361,8 @@ export class Kernel {
   private exhausted = 0
   /** Blocks a new pipe gets, a power of two. */
   readonly mutex: SharedLock
+  /** Whether the core in Rust has found the tables broken. */
+  readonly broken: BrokenTables
   /** What each process runs, for `/proc`. */
   readonly commands: Commands
   private readonly log: number
@@ -387,6 +390,7 @@ export class Kernel {
     this.mutex.onRetired = () => {
       throw new Condemned("this Worker was told to stop")
     }
+    this.broken = new BrokenTables(this.words, () => new Condemned("the kernel's tables are broken"))
     this.log = at.base + at.undo
     this.count = at.base + Head.UNDO
     for (const add of modules.kernel) add(this)
@@ -405,6 +409,10 @@ export class Kernel {
     // An update of ours threw and even its undo ran out of stack, or this is the page, which took the lock ahead.
     // The update may have been over but for the wakes, so they stay for the end of the next one. To wake somebody for nothing does no harm.
     this.words[G.WordsUndone]! += Math.abs(this.mend())
+    if (this.words[G.Broken] === BrokenWord.NONE) return
+    // The call that was cut off has found a broken table. Nothing is changed after that.
+    this.mutex.drop()
+    this.broken.mustBeWhole()
   }
   /** Undoes or finishes what the holder of the lock left half done, and says how many words that were. The lock is ours. */
   private mend(): number {
