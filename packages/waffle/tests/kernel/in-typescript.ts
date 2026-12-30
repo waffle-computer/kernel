@@ -10,7 +10,7 @@ import { comparisonKernel } from "./processes.ts"
 import { comparison, type Binding, type WorkerCalls } from "../../kernel/worker/task/binding.ts"
 import type { WorkerSeat, Stops } from "./selected-world.ts"
 
-type Store = Pick<World, "files">
+type Store = Pick<WorkerCalls, "files">
 export function comparisonFiles(files: WorkerCalls["files"]): Files {
   if (files instanceof Files) return files
   throw new Error("no TypeScript file store in this Worker")

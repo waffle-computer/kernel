@@ -155,7 +155,7 @@ inRust("a missing host cannot replace the modules registered before the first se
     "another build owns these tables",
   )
   const next = newWorkerWith(newProgramMemory(), memory, at, OTHER, [])
-  expect(next.kernel.core?.modules.kernel).toBe(modules.kernel)
+  expect(next.binding.core?.modules.kernel).toBe(modules.kernel)
   expect(next.kernel.core instanceof CheckedCore).toBe(checked)
 })
 

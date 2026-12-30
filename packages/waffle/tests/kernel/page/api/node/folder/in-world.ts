@@ -19,6 +19,7 @@ import { Turn, TURN_WORDS } from "../../../../../../kernel/node/folder/turn.ts"
 import { type FolderOrder, MountKind } from "../../../../../../kernel/page/api/mounts/options.ts"
 import type { HostOptions } from "../../../../../../kernel/worker/options.ts"
 import { mountOutside } from "../../../../core/outside.ts"
+import { comparisonKernel } from "../../../../processes.ts"
 import { holderOf } from "../../../../lock-keeper.ts"
 import { makeWorld, type World } from "../../../../world.ts"
 import { computerWith, lookedAt, type Tree } from "./tree.ts"
@@ -148,7 +149,7 @@ export function foldersWith(
 ): Folders {
   const { kernel } = makeWorld()
   if (kernel.core) pageFolder(kernel, computerWith(own))
-  else folderOnPage.tables!(kernel)
+  else folderOnPage.tables!(comparisonKernel(kernel))
   const memory = { make: (bytes: number) => new SharedArrayBuffer(bytes) }
   return new Folders(kernel, memory, { share }, computerWith(own))
 }

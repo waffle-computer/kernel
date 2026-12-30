@@ -10,16 +10,14 @@
  */
 import { Doomed, inRust, inTypeScript, type TakeOver } from "./lost.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
+import { RustCore } from "../../../kernel/core/core.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Head, InodeField as I } from "../../../kernel/tables/store.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
-import type { Task } from "../../../kernel/worker/task/task.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import {
   answering,
@@ -100,11 +98,13 @@ function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
   const { calls, kernel } = world
-  const placement = parkPlacement(calls as Calls<Task>, () => {
+  const placement = parkPlacement(calls, () => {
     throw new Error("nobody has to wait here")
   })
   const wanted = [{ module: "runtime_fs", name: FSTAT }]
-  const place = makePlace({ wanted }, calls, placement, kernel.core as RustCore, seen)
+  const { core } = kernel
+  if (core && !(core instanceof RustCore)) throw new Error("missing reader bridge")
+  const place = makePlace({ wanted }, calls, placement, core, seen)
   place.guest.bind(seen)
   places.set(world, place)
   return place

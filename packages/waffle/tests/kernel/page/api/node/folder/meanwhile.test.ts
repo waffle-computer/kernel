@@ -22,10 +22,11 @@ import { FOLDER } from "../../../../core/outside.ts"
 import { Core } from "../../../../core/builds.ts"
 import { Access, F, P } from "../../../../../../kernel/tables/layout.ts"
 import { FOLLOW } from "../../../../../../kernel/abi/file-calls.ts"
+import type { WorkerCalls } from "../../../../../../kernel/worker/task/binding.ts"
 import { RustCalls } from "../../../../../../kernel/core/host/rust-calls.ts"
 import type { Tables } from "../../../../../../kernel/tables/readers.ts"
 import { comparisonKernel } from "../../../../processes.ts"
-import { RustCore } from "../../../../core.ts"
+import type { Task } from "../../../../../../kernel/worker/task/task.ts"
 import { Kind } from "../../../../../../kernel/tables/kinds.ts"
 import { MountField } from "../../../../../../kernel/tables/store.ts"
 import { mountRow, volumesOf } from "../../../../../../kernel/tables/mounts.ts"
@@ -116,10 +117,10 @@ interface OnFile {
   name(): string
 }
 /** Calls on an open file, as the kernel goes on with them once it has seen of which kind that file is. */
-function callsOn({ calls, kernel, seat: { proc } }: World, fd: number): OnFile {
-  const { core } = kernel
-  if (core instanceof RustCore) {
-    const inRust = new CoreInRust(core)
+function callsOn(calls: WorkerCalls, proc: Task, fd: number): OnFile {
+  const { kernel } = calls
+  if (calls instanceof RustCalls) {
+    const inRust = new CoreInRust(calls.core)
     const files = new HeldFiles(folderOf(kernel), inRust)
     const { held, where } = inRust.heldAt(proc.slot, fd)!
     return {
@@ -129,7 +130,6 @@ function callsOn({ calls, kernel, seat: { proc } }: World, fd: number): OnFile {
     }
   }
   const row = kernel.file(proc.home, fd)
-  if (!("fast" in calls)) throw new Error("missing folder core")
   const { read, readAt, name } = calls.added[Kind.FOLDER]!
   return {
     read: (into) => read(proc, row, into, false),
@@ -166,7 +166,7 @@ test("a call for a file is EBADF when its row has just become another file's", (
   const { proc } = seat
   const fd = openFile(world, "file")
   const row = kernel.file(proc.home, fd)
-  const { read, readAt, name } = callsOn(world, fd)
+  const { read, readAt, name } = callsOn(world.calls, proc, fd)
   expect(by.close(proc, fd)).toBe(0)
   const next = by.open(proc, AT_CWD, "/new", true, Open.CREAT, Access.Read, 0, 0o644)
   expect(kernel.file(proc.home, next)).toBe(row)

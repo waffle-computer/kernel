@@ -57,9 +57,10 @@ async function scene(next: Uint8Array, isApart = false): Promise<Scene> {
   const elsewhere = programsOf(tree)
   const options = { memory: LIMITS, compile: compileChecked, checked: true, elsewhere }
   const host = await boot({ Host, ...options })
-  const { root } = await sceneOf(host)
+  const scene = await sceneOf(host)
+  const { root } = scene
   root.mkdir(FOLDER)
-  mountOutside(host)
+  mountOutside(scene)
   const { kernel: others } = await besideHost(host, PRESSURE)
   return {
     page: await pageOn(host),

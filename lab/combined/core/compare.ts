@@ -51,8 +51,8 @@ export class Match {
    * Takes over when the files were read, written and changed since `now`, as the tables say it. That is for what a list has made: how many
    * changes that took is not the model's concern, and `tests/kernel/core/making.ts` tries it.
    */
-  takeTimes({ kernel, store: w, at }: World, now: number): void {
-    const nameOf = nameReader({ w, at, memory: kernel.memory })
+  takeTimes({ files, store: w, at }: World, now: number): void {
+    const nameOf = nameReader(files)
     const times = new BigInt64Array(w.buffer, w.byteOffset)
     const take = (time: bigint, address: number): bigint => {
       const said = times[address >> 1]!
@@ -67,10 +67,10 @@ export class Match {
       node.ctime = take(node.ctime, row + I.CTIME)
       if (node.type !== FileType.DIR) return
       for (let entry = w[row + I.FIRST]!; entry !== 0; ) {
-        const name = at.dentry + entry * D.WORDS
-        const child = node.names.get(nameOf(entry))
-        if (child) visit(child, w[name + D.CHILD]!)
-        entry = w[name + D.NEXT]!
+        const dentry = at.dentry + entry * D.WORDS
+        const child = node.names.get(nameOf(dentry))
+        if (child) visit(child, w[dentry + D.CHILD]!)
+        entry = w[dentry + D.NEXT]!
       }
     }
     visit(this.model.root, ROOT_INO)
@@ -79,7 +79,7 @@ export class Match {
   /** What differs. `slots` are the processes' rows in the kernel. */
   differences(world: World, processes: readonly Process[], slots: readonly number[]): string[] {
     const { files, kernel, at, store: w } = world
-    const nameOf = nameReader({ w, at, memory: kernel.memory })
+    const nameOf = nameReader(files)
     const f = new Float64Array(w.buffer, w.byteOffset)
     const bad: string[] = []
     const equal = (what: string, got: unknown, want: unknown): void => void (got !== want && bad.length < MOST && bad.push(`${what}: ${String(got)} instead of ${String(want)}`))
@@ -108,8 +108,9 @@ export class Match {
       const children = Array.from(node.names.values())
       for (let d = w[at.inode + found.get(node)! * I.WORDS + I.FIRST]!; d !== 0 && names.length <= children.length; d = w[at.dentry + d * D.WORDS + D.NEXT]!) {
         const child = children[names.length]
-        names.push(nameOf(d))
-        const ino = w[at.dentry + d * D.WORDS + D.CHILD]!
+        const dentry = at.dentry + d * D.WORDS
+        names.push(nameOf(dentry))
+        const ino = w[dentry + D.CHILD]!
         const inside = `${path}/${names.at(-1)}`
         if (child && meet(inside, child, ino) && child.type === FileType.DIR) list(inside, child)
       }
