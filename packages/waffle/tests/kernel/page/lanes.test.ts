@@ -610,6 +610,27 @@ test("a page ends a process as soon as it has the kernel's lock, which another W
   while (kernel.proc(slot, P.Kill) === 0) await Bun.sleep(1)
   expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
 })
+test.skipIf(!isInRust())("a lane kill waits for the page's own change to finish", async () => {
+  const { system, programs, kernel, slot, pid, begin } = await connecting()
+  await begin(0)
+  const signal = spyOn(system.core!.needed, "signalProcess")
+  try {
+    expect(kernel.mutex.tryTake()).toBe(true)
+    try {
+      programs[0]!.kill()
+      expect(signal).not.toHaveBeenCalled()
+      expect(kernel.proc(slot, P.Kill)).toBe(0)
+      expect(kernel.mutex.held()).toBe(true)
+    } finally {
+      kernel.mutex.drop()
+    }
+    while (kernel.proc(slot, P.Kill) === 0) await Bun.sleep(1)
+    expect(signal.mock.calls).toEqual([[pid, Signal.KILL, slot, true]])
+    expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
+  } finally {
+    signal.mockRestore()
+  }
+})
 test("a later process with the same number is another one, for `kill` and for whoever compares", async () => {
   const { system, programs, kernel, pid, slot, spawn, begin, spend } = await connecting()
   const clock = new PlayedClock()
