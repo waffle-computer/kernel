@@ -551,7 +551,7 @@ const cases: Cases = {
   async "a program in the background changes the terminal when its handler says so"(f) {
     const lanes = new Lanes()
     const { by } = lanes.h.world
-    by.beginSession(lanes.h.task)
+    by.expectSessionLeader(lanes.h.task)
     const shell = new Talker(f, lanes, lanes.program())
     const [, slave] = shell.terminal()
     const job = new Talker(f, lanes, lanes.child())

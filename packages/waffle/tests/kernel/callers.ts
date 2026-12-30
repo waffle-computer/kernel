@@ -23,7 +23,7 @@ import {
   type InWorld,
   Program,
 } from "./compare/program.ts"
-import { Access, Errno } from "../../kernel/tables/layout.ts"
+import { Access, Errno, P } from "../../kernel/tables/layout.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../kernel/abi/file-calls.ts"
 import type { Task } from "../../kernel/worker/task/task.ts"
 import type { World } from "./world.ts"
@@ -134,9 +134,16 @@ export class Callers {
     const answer = this.call(by, "signal", signal, mode)
     if (answer !== 0) throw new Error(`signal ${signal}: ${answer}`)
   }
+  /** A host process starts as the leader of its own session and process group. */
+  expectSessionLeader({ slot, pid }: Task): void {
+    const { kernel } = this.world
+    if (kernel.proc(slot, P.Session) !== pid || kernel.proc(slot, P.Group) !== pid)
+      throw new Error(`process ${pid} does not lead its session and group`)
+  }
   beginSession(by: Task): void {
     const session = this.call(by, "setsid")
     if (session !== by.pid) throw new Error(`setsid for ${by.pid}: ${session}`)
+    this.expectSessionLeader(by)
   }
   setGroup(by: Task, pid: number, group: number): void {
     const answer = this.call(by, "setpgid", pid, group)
