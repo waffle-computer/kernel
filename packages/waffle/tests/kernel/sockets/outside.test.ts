@@ -17,7 +17,7 @@ import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/ne
 import { NetConnectError } from "../../../browser/net/outbound.ts"
 import { inet, inet6 } from "../core/socket-steps.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
-import { P, PAGE_OWNER, WOULD_BLOCK, Errno } from "../../../kernel/tables/layout.ts"
+import { P, PAGE_OWNER, PROC_BASE, WOULD_BLOCK, Errno } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
@@ -463,6 +463,21 @@ function afterTaken(page: PageOwner, after: AfterLook) {
   const plain = kernel.whenTaken.bind(kernel)
   return spyOn(kernel, "whenTaken").mockImplementationOnce((change) => after(plain(change)))
 }
+/** Does what wakes this process, and answers when the page has heard of that and sleeps until the next wake. */
+async function heardBy(page: PageOwner, slot: number, wake: () => void): Promise<void> {
+  const before = page.proc(slot, P.Wake)
+  const sleeps = spyOn(Atomics, "waitAsync")
+  try {
+    wake()
+    const now = page.proc(slot, P.Wake)
+    expect(now).not.toBe(before)
+    const word = PROC_BASE + slot * P.WORDS + P.Wake
+    // A look that a timer has begun doesn't count: the wake would still be on its way.
+    await until(() => sleeps.mock.calls.some(([, at, seen]) => at === word && Number(seen) === now))
+  } finally {
+    sleeps.mockRestore()
+  }
+}
 test("whoever found no room asks again when it came before the wait began", async () => {
   const { page, outside, listener, dial } = await serving()
   const program = dial()
@@ -471,23 +486,25 @@ test("whoever found no room asks again when it came before the wait began", asyn
   const looked = Promise.withResolvers<void>()
   const afterLook = async <T>(look: Promise<T>): Promise<T> => {
     const answer = await look
-    expect(program.take()).toBe(CHUNK)
-    // Whoever is told that the process was woken has heard of it by then.
-    await Bun.sleep(10)
+    // Nothing is left that would wake the write below, if it began to wait now.
+    await heardBy(page, outside.slot, () => expect(program.take()).toBe(CHUNK))
     looked.resolve()
     return answer
   }
   const look = isInRust() ? afterFree(page, afterLook) : afterTaken(page, afterLook)
-  let isWritten = false
-  const writing = connection.write(byte).then(() => (isWritten = true))
-  await looked.promise
-  // The next look at the tables comes with a timer, and none runs out in here.
-  for (let turn = 0; turn < MOST_TURNS; turn++) await Promise.resolve()
-  expect(isWritten).toBe(true)
-  await writing
-  look.mockRestore()
-  expect(program.take()).toBe(1)
-  await outside.stop()
+  try {
+    let isWritten = false
+    const writing = connection.write(byte).then(() => (isWritten = true))
+    // It fails here when the look does.
+    await Promise.race([looked.promise, writing])
+    // The next look at the tables comes with a timer, and none runs out in here.
+    for (let turn = 0; turn < MOST_TURNS; turn++) await Promise.resolve()
+    expect(isWritten).toBe(true)
+    expect(program.take()).toBe(1)
+  } finally {
+    look.mockRestore()
+    await outside.stop()
+  }
 })
 test("page datagrams preserve their length and reject oversized sends", async () => {
   const { page, beside, core } = newPage(at)
