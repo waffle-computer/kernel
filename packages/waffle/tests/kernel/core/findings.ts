@@ -24,6 +24,11 @@ export class Findings {
   equal(what: string, got: unknown, want: unknown): void {
     if (got !== want) this.wrong.push(`${what}: ${shown(got)} instead of ${shown(want)}`)
   }
+  /** Linux answers this, and Rust something else, and `why`. It fails when both are the same, so that the reason goes away. */
+  notYet(what: string, got: unknown, onLinux: unknown, why: string): void {
+    if (got === onLinux)
+      this.wrong.push(`${what}: as on Linux now, so it is no longer true that ${why}`)
+  }
   isTrue(what: string, holds: boolean): void {
     if (!holds) this.wrong.push(what)
   }

@@ -577,9 +577,20 @@ const cases: Cases = {
     f.equal("write", program.write(file), 0)
     f.equal("only the directory is told", program.news(fd), "2:2 file")
     f.equal("it closes", program.close(directory), 0)
-    f.equal("its watch ends", program.news(fd), `2:${Bit.IGNORED.toString(16)}`)
+    const atClose = program.news(fd)
+    program.list([BUFFER, 1])
     f.equal("write again", program.write(file), 0)
-    f.equal("nobody is told", program.news(fd), Errno.AGAIN)
+    const atWrite = program.news(fd)
+    f.equal("the file closes", program.close(file), 0)
+    const atEnd = program.news(fd)
+    const ofTree = [atClose, atWrite, atEnd].filter((news) => String(news).startsWith("1:"))
+    f.equal("what the tree is told", ofTree.join(", "), "")
+    // On Linux the open file keeps the directory that it was opened in, so the watch hears of it until that file closes.
+    const why =
+      "a removed directory ends with its own last descriptor, and not with that of a file in it"
+    f.notYet("the directory closes", atClose, Errno.AGAIN, why)
+    f.notYet("a write after that", atWrite, "2:2 file", why)
+    f.notYet("the file closes", atEnd, `2:${Bit.IGNORED.toString(16)}`, why)
     f.equal("what is wrong", auditWatches(h.world.kernel).join("; "), "")
     f.isWhole(h)
   },
