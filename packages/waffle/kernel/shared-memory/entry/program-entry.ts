@@ -11,7 +11,7 @@ import { BLOCK } from "../../abi/calls.ts"
 import { SLOW, wrapped } from "../../abi/gate.ts"
 import { LEAVE } from "../../abi/trap.ts"
 import { Signal } from "../../abi/wire.ts"
-import { NONE, signaled, type Task } from "../../core.ts"
+import { ForRoom, NONE, signaled, type Task } from "../../core.ts"
 import type { NotedProgram } from "../exchange/contract.ts"
 import type { MappingRange, Workspace } from "../exchange/thread.ts"
 import type { EntryHost, Pause, Steps, WorkingThread } from "./contract.ts"
@@ -570,14 +570,16 @@ function heldOnlyToRead(buffer: SharedArrayBuffer) {
 /** What the call has said about its own sleep, which comes after another one. */
 function putAside({ kernel }: EntryHost, p: Task): () => void {
   const { parkedAt } = kernel
-  const { deadline, forChild, yielding } = p
-  // One that only gives way does so afterwards.
+  const { deadline, forChild, yielding, needsRoom } = p
+  // One that only gives way does so afterwards, and one that waits for memory waits for it then.
   p.yielding = false
+  p.needsRoom = ForRoom.NO
   return () => {
     kernel.parkedAt = parkedAt
     p.yielding = yielding
     p.deadline = deadline
     p.forChild = forChild
+    p.needsRoom = needsRoom
   }
 }
 function importOf(key: string): GuestImport {

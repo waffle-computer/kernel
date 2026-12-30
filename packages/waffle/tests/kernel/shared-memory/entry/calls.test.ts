@@ -5,7 +5,7 @@ import { Restart } from "../../../../kernel/abi/placement.ts"
 import { Clock, EINTR } from "../../../../kernel/abi/wire.ts"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
 import { ATOMIC_FENCE } from "../../../../kernel/shared-memory/exchange/atomic.ts"
-import { Errno, P, Signal } from "../../core.ts"
+import { Errno, ForRoom, P, Signal } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
 import { chooseForFile } from "../../scene.ts"
 import type { Steps, Wait } from "../../../../kernel/shared-memory/entry/contract.ts"
@@ -586,6 +586,35 @@ inRust(
     const events = rig.take()
     expect(events).not.toContain("before")
     expect(events.at(-1)).toBe("after")
+  },
+)
+
+inRust(
+  "a call that waits for memory says so to its own sleep, and not to that of an exchange before it",
+  async () => {
+    const rig = await Rig.started({ isMapped: false })
+    const { from, to } = await rig.pipe()
+    const { task } = rig
+    const { hold, asleep } = heldOnce(rig)
+    rig.onBlock = () => {
+      rig.onBlock = undefined
+      task.needsRoom = ForRoom.BEGINS
+      // A sibling maps a file before the call sleeps.
+      rig.map()
+      rig.hold = hold
+    }
+    const marks: ForRoom[] = []
+    rig.onSleep = () => {
+      // As a host does, for which each sleep uses it up.
+      marks.push(task.needsRoom)
+      task.needsRoom = ForRoom.NO
+      if (rig.hold) return void asleep()
+      rig.onSleep = undefined
+      rig.world.by.write(task, to, Uint8Array.of(7))
+    }
+    expect(await rig.move("fd_read", from, PRIVATE, 1)).toBe(0)
+    expect(marks).toEqual([ForRoom.NO, ForRoom.BEGINS])
+    expect(rig.take().slice(0, 4)).toEqual(["before", "sleep", "leave", "sleep"])
   },
 )
 
