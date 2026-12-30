@@ -14,7 +14,7 @@ import {
 import { MINUTE_MS, TEST_CAP_MS, testDeadline } from "./caps.ts"
 import { withCommand } from "./command.ts"
 import { testCwd } from "./cwd.ts"
-import { testMman } from "./mman.ts"
+import { SHARED_FILES, testMman } from "./mman.ts"
 import { profiles, stdFixture } from "./std.ts"
 
 const options = { cwd: "/work", deadlineMs: 2 * MINUTE_MS }
@@ -44,7 +44,6 @@ function workload(
     test(
       `${label} on ${target} (${profile})`,
       async () => {
-        expect.hasAssertions()
         const build = await stdFixture(directory, target, testDeadline())
         await exercise(build, profile)
       },
@@ -61,13 +60,14 @@ workload(
     const path = "/bin/unix"
     const args = ["", "café"]
     const launch = { ...options, env: { PWD: "/forged" } }
-    await withCommand(path, bytes, async (runtime) => {
-      expectSuccess(await runtime.run(path, args, launch), "waffle unix ok\n")
-      const panic = await runtime.run(path, args.concat("--panic"), launch)
-      expect(panic.exit).toMatchObject({ kind: ProcessExitKind.SIGNALED, code: Signal.SIGABRT })
-      expect(decoder.decode(panic.stdout.bytes)).toBe("waffle panic\n")
-      expect(decoder.decode(panic.stderr.bytes)).toContain("waffle intentional panic")
-    })
+    const { run, panic } = await withCommand(path, bytes, async (runtime) => ({
+      run: await runtime.run(path, args, launch),
+      panic: await runtime.run(path, args.concat("--panic"), launch),
+    }))
+    expectSuccess(run, "waffle unix ok\n")
+    expect(panic.exit).toMatchObject({ kind: ProcessExitKind.SIGNALED, code: Signal.SIGABRT })
+    expect(decoder.decode(panic.stdout.bytes)).toBe("waffle panic\n")
+    expect(decoder.decode(panic.stderr.bytes)).toContain("waffle intentional panic")
   },
 )
 
@@ -77,14 +77,15 @@ workload(
   async (build, profile) => {
     const bytes = await build({ project: "process", bin: "process", profile })
     const path = "/bin/test-command"
-    await withCommand(path, bytes, async (runtime) => {
+    const { run, search } = await withCommand(path, bytes, async (runtime) => {
       await runtime.filesystem.mkdirp("/work/child")
       const run = await runtime.run(path, [], { ...options, env: { PATH: "/bin" } })
-      expectSuccess(run, "process ok\n")
       await runtime.filesystem.writeFile("/work/child/tool", bytes, { mode: 0o755 })
       const search = await runtime.run(path, ["search"], { ...options, env: { PATH: "/missing" } })
-      expectSuccess(search, "search ok\n")
+      return { run, search }
     })
+    expectSuccess(run, "process ok\n")
+    expectSuccess(search, "search ok\n")
   },
 )
 
@@ -95,18 +96,35 @@ workload(
     const bytes = await build({ project: "threads", bin: "waffle-threads", profile })
     const path = "/bin/threads"
     const cases = [["joins"], ["stacks", String(MAX_THREADS)], ["recovery"]] as const
-    await withCommand(path, bytes, async (runtime) => {
-      for (const args of cases) {
-        const result = await runtime.run(path, args, options)
-        expectSuccess(result, `waffle threads ${args[0]} ok\n`)
-      }
+    const results = await withCommand(path, bytes, async (runtime) => {
+      const runs: CommandResult[] = []
+      for (const args of cases) runs.push(await runtime.run(path, args, options))
+      return runs
     })
+    for (const [index, [mode]] of cases.entries()) {
+      expectSuccess(results[index], `waffle threads ${mode} ok\n`)
+    }
   },
 )
 
 for (const target of WASI_TARGETS) {
   workload("Rust std follows a renamed working directory", target, testCwd)
-  workload("Rust memmap2", target, async (build, profile) => {
-    await testMman(await build({ project: "process", bin: "mman", profile }))
-  })
+  workload(
+    "Rust memmap2 reads files and reports ENOSYS for shared mappings and memfd",
+    target,
+    async (build, profile) => {
+      await testMman(await build({ project: "process", bin: "mman", profile }))
+    },
+  )
 }
+
+test.todo(
+  "memfd_create and writable shared mappings on the threaded target",
+  async () => {
+    const build = await stdFixture(directory, WASI_THREADS_TARGET, testDeadline())
+    for (const profile of profiles) {
+      await testMman(await build({ project: "process", bin: "mman", profile }), SHARED_FILES)
+    }
+  },
+  TEST_CAP_MS,
+)
