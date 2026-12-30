@@ -61,7 +61,10 @@ import {
 import { Ctl, EpollBit, Flag } from "../../../kernel/tables/events.ts"
 import { INOTIFY_BASE, Inotify } from "../../../kernel/tables/rows.ts"
 import { ALL_CHANGES, Bit, InotifyState } from "../../../kernel/tables/watches.ts"
-import { Questions } from "../../../kernel/core-ts/late/questions.ts"
+import {
+  PendingQuestions as Questions,
+  type Question,
+} from "../../../kernel/worker/task/questions.ts"
 import { type VolumeCore, Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
@@ -69,7 +72,6 @@ import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { leftInMemory } from "../core.ts"
 import { LockErrno, LockKind, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
 import { newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
-import type { Question } from "../../../kernel/worker/task/questions.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { Program } from "../compare/program.ts"
