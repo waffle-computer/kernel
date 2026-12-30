@@ -84,6 +84,11 @@ export interface Case {
    * a page without storage never ends the save that is under way, so the call asks until it gives up. Only the questions differ.
    */
   readonly waitsForSave?: true
+  /**
+   * The disk Worker sleeps. Whoever takes the lock over in Rust wakes it, and in TypeScript only when something is saved at all. One
+   * wake too many harms nobody, so after a stop the comparison leaves out whether it sleeps. The written answer has what Rust does.
+   */
+  readonly isDiskWokenByRust?: true
   /** Only a program whose threads share its memory makes this call. */
   readonly needsThreads?: true
 }

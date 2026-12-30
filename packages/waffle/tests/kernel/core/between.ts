@@ -468,7 +468,13 @@ interface Race {
   /** What the other thread closes. */
   readonly closes: number
   call(h: Hand): number | undefined
-  isRight(answer: number | undefined, theirs: Closing, h: Hand): boolean
+  /** `before` are the open files at the first two numbers before anybody closed one. */
+  isRight(
+    answer: number | undefined,
+    theirs: Closing,
+    h: Hand,
+    before: readonly [own: number, next: number],
+  ): boolean
 }
 /** What the other thread has heard, if it came at all. `isLate` when the first two numbers had the same file by then. */
 interface Closing {
@@ -497,9 +503,18 @@ const RACES: Readonly<Record<string, Race>> = {
   "dup2 of a file that another thread closes": {
     closes: NEXT,
     call: ({ task, world: { kernel } }) => kernel.core?.dup(task.slot, NEXT, OWN, true, false),
-    // The other thread has closed the second number by then, or closes it later.
-    isRight: (fd, _, { task, world: { kernel } }) =>
-      fd === -Errno.BADF || (fd === OWN && kernel.file(task.home, OWN) >= 0),
+    // Whoever finds the second number closed changes nothing. Otherwise the first one has its file, also when that is closed later.
+    isRight: (fd, { answer, isLate }, { task, world: { kernel } }, [own, next]) => {
+      const isClosedFirst = answer !== undefined && !isLate
+      const [said, there] = isClosedFirst ? [-Errno.BADF, own] : [OWN, next]
+      const left = answer === undefined ? next : NONE
+      return (
+        fd === said &&
+        kernel.file(task.home, OWN) === there &&
+        kernel.file(task.home, NEXT) === left &&
+        (answer ?? 0) === 0
+      )
+    },
   },
 }
 function closeTogether(bad: string[]): string[] {
@@ -508,6 +523,8 @@ function closeTogether(bad: string[]): string[] {
     hasDeleted(h)
     if (h.open("/etc") !== NEXT) throw new Error("not the second descriptor")
     const helper = secondThread(h)
+    const { kernel } = h.world
+    const before = [kernel.file(h.task.home, OWN), kernel.file(h.task.home, NEXT)] as const
     let theirs: Closing = { isLate: false }
     const act = ({ world }: Hand): void => {
       const isLate = isAtBoth(h)
@@ -515,7 +532,7 @@ function closeTogether(bad: string[]): string[] {
     }
     return atEachStep(name, h, OWN, act, (step) => {
       const answer = call(h)
-      if (!isRight(answer, theirs, h))
+      if (!isRight(answer, theirs, h, before))
         bad.push(`${name}, at step ${step}: ${answer} and ${theirs.answer}`)
       if (h.world.store[Head.DYING] !== 0) bad.push(`${name}, at step ${step}: the file stays`)
       theirs = { isLate: false }

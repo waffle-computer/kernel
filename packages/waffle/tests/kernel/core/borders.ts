@@ -4,6 +4,7 @@
  */
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
+import { completed } from "../host-reply.ts"
 import { comparisonKernel, endProcess, forkChild, setProcessWord } from "../processes.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
@@ -252,10 +253,14 @@ function blockAtOnce({ world: { five, guest } }: Hand, signal: number): number {
 }
 /** Long after the test. */
 const LATER: AlarmSetting = { left: 60_000, every: 0 }
-const alarm = ({ world: { kernel } }: Hand, slot: number): AlarmSetting => {
-  const now = { left: 0, every: 0 }
-  readAlarm(kernel, slot, now)
-  return now
+/** The alarm as it was, and `next` in its place if there is one. */
+function alarm({ world: { kernel } }: Hand, slot: number, next?: AlarmSetting): AlarmSetting {
+  const old = { left: Number.NaN, every: Number.NaN }
+  const { core } = kernel
+  if (core) completed(core.exchangeAlarm(slot, old, next), "exchange the alarm")
+  else if (next) setAlarm(comparisonKernel(kernel), slot, next, old)
+  else readAlarm(comparisonKernel(kernel), slot, old)
+  return old
 }
 /** The process has one thread that sees to its alarm and leaves, and then two others. One of them waits for a Worker again. */
 function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
@@ -279,8 +284,10 @@ function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
   f.equal(`${what}: who sees to it when no other runs`, keepers(), String(waiting))
   f.isWhole(h)
 }
-const setLater = ({ world: { kernel } }: Hand, slot: number): void =>
-  setAlarm(kernel, slot, LATER, { left: 0, every: 0 })
+function setLater(h: Hand, slot: number): void {
+  const { left, every } = alarm(h, slot, LATER)
+  if (left !== 0 || every !== 0) throw new Error(`an alarm was set before: ${left}, ${every}`)
+}
 /** All orders in which a process loses its first thread and two others. */
 const ORDERS = [
   [0, 1, 2],

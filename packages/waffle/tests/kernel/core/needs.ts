@@ -6,7 +6,7 @@
 import { expectProgramClosed } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
-import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { handleOf as handleOfRow } from "../audit/files.ts"
 import { BLOCK, type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { HEAD_BYTES } from "../../../kernel/abi/exec-request.ts"
@@ -96,7 +96,8 @@ import {
   unlink,
 } from "./programs.ts"
 import { BUFFER, OUT, Program } from "./program.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, secondThread } from "./relatives.ts"
+import { askDisk, DiskLoss, readsFromDisk } from "./disk-loss.ts"
 import { ADDRESS, inet, LENGTH, putAddress, unix } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
 import { chooseCore } from "./version.ts"
@@ -400,14 +401,14 @@ const forChild =
       calls.caller = undefined
     }
   }
-/** Which file `look` finds for `task`: its volume and its number. */
+/** Which file `look` finds for `task`: its volume and its number. It has to find one, because two that find nothing are alike too. */
 function whereIs(cold: Cold, task: Task, look: (h: Hand) => number): string {
   const { seat } = cold.h.world
   const { proc } = seat
   seat.proc = task
   try {
-    const errno = cold.try(look)
-    return errno === 0 ? identityOf(cold.h) : `errno ${errno}`
+    cold.gives("look which file it is", look, 0)
+    return identityOf(cold.h)
   } finally {
     seat.proc = proc
   }
@@ -438,13 +439,28 @@ function thrownBy(act: () => unknown): string {
 }
 
 /**
+ * While a call waits, another thread puts what is open as `from` at the number `to` too. A call that says so and does nothing would
+ * leave the file that was there.
+ */
+function putsAt(f: Findings, h: Hand, other: Task, from: number, to: number): void {
+  const { by, kernel } = h.world
+  const [before, source] = [to, from].map((fd) => kernel.file(other.home, fd))
+  f.isTrue(`${from} and ${to} are open`, source! >= 0 && before! >= 0)
+  f.isTrue(`${from} and ${to} are two files`, source !== before)
+  f.equal("dup by another thread", by.dup(other, from, to, true, false), to)
+  f.equal(`the open file at ${to}`, kernel.file(other.home, to), source)
+  f.equal(`the open file at ${from}`, kernel.file(other.home, from), source)
+}
+/**
  * Another thread of the program. What it answers takes that one to the directory behind descriptor `fd`, with the whole program. It
  * may end after that.
  */
-function anotherThread(f: Findings, h: Hand): (fd: number, ends?: boolean) => void {
+function anotherThread(
+  f: Findings,
+  h: Hand,
+  other = secondThread(h),
+): (fd: number, ends?: boolean) => void {
   const { by, kernel } = h.world
-  const other = makeTask(thread(h, h.task, true), h.task.pid, h.task.slot)
-  other.threaded = h.task.threaded = true
   return (fd, ends = false) => {
     const before = kernel.proc(h.task.slot, P.Cwd) - 1
     f.equal("fchdir by another thread", by.call(other, "fchdir", fd), 0)
@@ -820,16 +836,18 @@ const cases: Cases = {
         f.equal("back to the start", seek(h, fd, 0), 0)
       }
       cold.gives("cut", () => resize(h, 1, BEFORE), 0)
-      thread(h, h.task, true)
-      h.task.threaded = true
+      const other = secondThread(h)
       prepare(cold)
+      let hasCome = false
       cold.gives(what, call, want, () => {
         cold.serve()
         if (cold.parks > 1) return
-        f.equal("dup by the other thread", h.world.by.dup(h.task, 0, 1, true, false), 1)
+        putsAt(f, h, other, 0, 1)
+        hasCome = true
         if (isWatched) hearOf(h, Change.READ | Change.WRITTEN)
       })
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
+      f.isTrue(`${what}: no other thread came`, hasCome)
       f.equal(`${what}: the first file`, cold.look(first).size, size)
       f.equal(`${what}: the second file`, cold.look(second).size, 2 * PAGE_BYTES)
       const wanted = isWatched ? Change.READ | Change.WRITTEN : 0
@@ -899,9 +917,12 @@ const cases: Cases = {
       })
       f.equal("the number to start at", by.dup(h.task, 0, NUMBER, true, false), NUMBER)
       told = ""
+      let hasGone = false
       const park = (): void => {
         cold.serve()
-        if (cold.parks === away.at) away.goes()
+        if (cold.parks !== away.at) return
+        away.goes()
+        hasGone = true
       }
       const call = calls[what]!
       Object.assign(startsAt, { from: start, to: start })
@@ -909,7 +930,9 @@ const cases: Cases = {
       Object.assign(startsAt, { from: AT_CWD, to: AT_CWD })
       hearOf(h, 0)
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
-      if (cold.parks > 1) twice.add(what)
+      const wait = `${what} ${start}`
+      if (away.at === 0) waited.set(wait, cold.parks)
+      else f.equal(`${what}: another thread came`, hasGone, waited.get(wait)! >= away.at)
       const second = kernel.proc(h.task.slot, P.UsesToo)
       f.equal(`${what}: the second file that it still keeps`, second, 0)
       if (what === "chdir") cold.gives("stat", () => tells(stat(h, "."), () => toldOf(h)), 0)
@@ -917,15 +940,16 @@ const cases: Cases = {
       for (const fd of [0, 1, NUMBER, DOORS, DOORS + 1]) f.equal("close", by.close(h.task, fd), 0)
       return told
     }
-    /** Those that wait a second time. */
-    const twice = new Set<string>()
+    /** How often each call waits when nobody else does anything. */
+    const waited = new Map<string, number>()
     /** What each call tells, and what is there afterwards. */
     const afterAll = (start: number, at: number, isWatched: boolean): Map<string, string> => {
       const cold = new Cold(f)
       const { h } = cold
-      const goesTo = anotherThread(f, h)
+      const other = secondThread(h)
+      const goesTo = anotherThread(f, h, other)
       const goes = (): void => {
-        f.equal("dup", h.world.by.dup(h.task, 1, NUMBER, true, false), NUMBER)
+        putsAt(f, h, other, 1, NUMBER)
         goesTo(1)
         if (isWatched) hearOf(h, ALL_CHANGES)
       }
@@ -958,7 +982,7 @@ const cases: Cases = {
             alone.get(what),
           )
     }
-    f.isTrue(`${LONGER}: it waited only once`, twice.has(LONGER))
+    f.isTrue(`${LONGER}: it waited only once`, waited.get(`${LONGER} ${AT_CWD}`)! > 1)
   },
   "a call goes on from the directory where it began when the thread that has left it is over"(f) {
     const cold = new Cold(f)
@@ -1168,6 +1192,18 @@ const cases: Cases = {
       f.isTrue("it asked for its own", cold.parks > 1)
     }
     f.isWhole(cold.h)
+  },
+  async "everybody looks again when the disk Worker is gone, also one that it has taken off the list"(
+    f,
+  ) {
+    const h = new Hand(false)
+    askDisk(h)
+    const [listed, taken] = [secondThread(h), secondThread(h)]
+    for (const task of [listed, taken]) readsFromDisk(h, task)
+    const loss = new DiskLoss(h, listed, taken)
+    await h.world.kernel.endDiskWaits()
+    f.equal("what is not done", loss.notDone(h).join("; "), "")
+    f.isWhole(h)
   },
   "a thread gets no answer that was for the one that had its number before"(f) {
     const PAGES = 4
