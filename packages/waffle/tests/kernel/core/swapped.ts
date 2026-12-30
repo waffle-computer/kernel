@@ -158,14 +158,7 @@ interface Setup {
   /** One word that is no longer 0 when the thread has to stop. */
   readonly stop: Int32Array
 }
-async function changeDescriptor({
-  tables,
-  at,
-  task,
-  takeTurns,
-  own,
-  stop,
-}: Setup): Promise<void> {
+async function changeDescriptor({ tables, at, task, takeTurns, own, stop }: Setup): Promise<void> {
   const memory = tables.tables.buffer as unknown as SharedArrayBuffer
   await chooseCore(process.env.LAB_CORE, coreFile)
   memories.set(memory, tables)
