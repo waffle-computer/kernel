@@ -823,7 +823,7 @@ const cases: Cases = {
     const waiting = first.call(PROC, "waitid", WaitId.ALL, 0, WaitOption.EXITED, OUT)
     disturb()
     await lanes.settle()
-    lanes.h.world.kernel.end(second.seat.proc.slot, 0)
+    lanes.h.world.processes.end(second.seat.proc.slot, 0)
     f.equal("waitid", await lanes.through(waiting), 0)
     const words = Array.from({ length: 8 }, (_, i) => first.view.getInt32(OUT + i * 4, true))
     f.isTrue(`the child ${second.pid} in ${words.join()}`, words.includes(second.pid))
@@ -1320,7 +1320,7 @@ const cases: Cases = {
     const { kernel } = lanes.h.world
     const reading = second.read(reads, 100)
     f.equal("a call of the other one", first.now(PROC, "getpid"), first.pid)
-    kernel.kill(second.pid, Signal.KILL)
+    lanes.h.world.signals.kill(second.pid, Signal.KILL)
     const thrown = await lanes.through(reading).catch((error: unknown) => error)
     f.isTrue("the call never returns", thrown === LEAVE)
     f.equal("a kept file", kernel.proc(second.seat.proc.slot, P.Uses), 0)

@@ -2,6 +2,7 @@
  * A process with three threads, of which one runs another program while all of them leave the old one. One thread plays the page and
  * all Workers, so each case has exactly one order.
  */
+import { HostSignals } from "../host-signals.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { signalFrom } from "./children.ts"
@@ -158,7 +159,7 @@ export const sendFromPage = ({ page, self, pid }: Scene, signal: number): void =
   signalFrom(page, self, pid, signal)
 /** The C library puts the signals of a thread off for good, and then the thread ends. */
 export function endByItself({ slot, kernel }: Thread): void {
-  kernel.critical(slot, 1)
+  new HostSignals(kernel).critical(slot, true)
   endProcess(kernel, slot, THREAD_OVER)
 }
 /** What its Worker does once it sees that the thread has to go. */
@@ -317,7 +318,7 @@ export const maskAll = (threads: readonly Thread[], ...signals: readonly number[
   for (const thread of threads) mask(thread, ...signals)
 }
 export const mask = ({ slot, kernel }: Thread, ...signals: readonly number[]): void =>
-  kernel.changeMask(slot, MaskChange.Set, bits(...signals))
+  new HostSignals(kernel).changeMask(slot, MaskChange.Set, bits(...signals))
 export type Disposed = SignalMode.DEFAULT | SignalMode.IGNORE | SignalMode.HANDLE
 export const dispose = (all: Scene, signal: number, how: Disposed): void =>
   void expect(callAs(all, all.first, "signal", signal, how)).toBe(0)

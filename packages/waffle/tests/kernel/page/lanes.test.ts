@@ -1,7 +1,8 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
+import { HostSignals } from "../host-signals.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
-import { createHost, startFor, setProcessWord } from "../processes.ts"
+import { createHost, startFor, setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
@@ -298,7 +299,7 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
   const slot = jobs.nextJob()
   expect(slot).toBeGreaterThanOrEqual(0)
   jobs.giveJob(slot, LANES, first.takeJob(slot))
-  kernel.kill(pid, Signal.KILL)
+  new HostSignals(kernel).kill(pid, Signal.KILL)
   return kernel.dyingIn(LANES) === pid
 }
 /** After this time, the page looks at what it has to do. */
@@ -414,7 +415,7 @@ async function connecting(more: (program: ConnectedProgram) => void = () => {}) 
   // Its children leave no zombies.
   setProcessWord(kernel, host, P.NoChildWait, 1)
   /** A process goes on until somebody ends it. Which Worker has its program is all the same here. */
-  const spawn = (parent = host): number => kernel.proc(kernel.fork(parent), P.Pid)
+  const spawn = (parent = host): number => kernel.proc(forkChild(kernel, parent), P.Pid)
   const pid = spawn()
   const slot = kernel.find(pid)
 
@@ -525,13 +526,13 @@ test("the port of a program that has ended by itself stays open until the page c
 })
 test("a page that ends process number 1, which no signal ends, ends the system with it", async () => {
   const { programs, kernel, host, slot, spawn, begin } = await connecting()
-  const first = kernel.fork(host)
+  const first = forkChild(kernel, host)
   new ProgramStarts(kernel).beFirst(first)
   const pid = kernel.proc(first, P.Pid)
   const { die } = await begin(0, pid)
   await begin(1, spawn(first))
   const killed = (): number[] => [first, slot].map((slot) => kernel.proc(slot, P.Kill))
-  kernel.kill(pid, Signal.KILL)
+  new HostSignals(kernel).kill(pid, Signal.KILL)
   expect([killed(), kernel.words[G.Over]]).toEqual([[0, 0], Over.NO])
   programs[1]!.kill()
   await settle()
@@ -618,7 +619,7 @@ test("a later process with the same number is another one, for `kill` and for wh
     await begin(1, child)
     await spend(0)
     await die()
-    kernel.end(slot, 0)
+    endProcess(kernel, slot, 0)
     expect(kernel.proc(slot, P.State)).toBe(ProcState.Free)
     await pass(system, clock, LOOK_MS)
     kernel.words[G.NextPid] = pid

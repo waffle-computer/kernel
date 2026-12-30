@@ -1,7 +1,7 @@
 /** Which name an open file has, when it has several. A handle says it, and `/proc/self/fd` reads it there. */
 import { Open } from "../../../kernel/abi/wire.ts"
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
-import { type Cases, CREATE, CWD, open, READ_WRITE, stat, unlink } from "./case.ts"
+import { childOf, type Cases, CREATE, CWD, open, READ_WRITE, stat, unlink } from "./case.ts"
 import type { Answer, Program } from "./program.ts"
 
 const [FIRST, SECOND, MOVED, REPLACED] = ["/open/a", "/open/d/two", "/open/e/three", "/open/b"]
@@ -17,7 +17,7 @@ function opened(p: Program): void {
   open(p, FIRST)
   open(p, SECOND)
   open(p, SECOND, { rights: READ_WRITE })
-  p.fork()
+  childOf(p)
 }
 
 export const OPENED_NAME_CASES: Cases = {

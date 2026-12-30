@@ -1,4 +1,5 @@
 /** A command whose first program has an adapter: which file that is, and what happens when it can't run. */
+import { HostSignals } from "../host-signals.ts"
 import { appCount } from "./trees.ts"
 import { afterEach, expect, test } from "bun:test"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
@@ -611,7 +612,7 @@ test(
     // The Worker that answers has nothing to do now, and sleeps.
     await Bun.sleep(SETTLE_MS)
     // Its own copy of the kernel knows the bell of that Worker.
-    host.kernel.kill(pid, Signal.KILL, self)
+    new HostSignals(host.kernel).kill(pid, Signal.KILL, self)
     expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
     expect(await newsUntil(0)).toEqual([expect.objectContaining({ pid }), 0])
     expect(auditKernel(host.kernel)).toEqual([])
