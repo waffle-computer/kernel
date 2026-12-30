@@ -1,8 +1,7 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
-import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EBADF, EINTR, EIO } from "../../../../core/control/errno.ts"
-import { FdFlag, Open, RIGHT_READ, RIGHT_WRITE } from "../../../../kernel/abi/wire.ts"
+import { FdFlag, Open } from "../../../../kernel/abi/wire.ts"
 import { COLD_MAP, InodeField } from "../../../../kernel/core-ts/files/src/shared/layout.ts"
 import { MemoryPart } from "../../../../kernel/core/regions.ts"
 import { Answer, Step } from "../../../../kernel/core/shared-numbers.ts"
@@ -14,41 +13,27 @@ import { CREATE } from "../disk-volume.ts"
 import { answerAll, fileRow } from "../findings.ts"
 import { partAt } from "../mapping-fixture.ts"
 import { File, heldOff, PATH } from "../mapping-pages/file.ts"
-import { BUFFER } from "../program.ts"
 import { resize } from "../programs.ts"
 import { secondThread } from "../relatives.ts"
 import { heldPart, HomeOfFile, Take } from "./homes.ts"
+import {
+  BOTH,
+  filled,
+  HOME,
+  mapped,
+  NEW,
+  OTHER_PATH,
+  PART,
+  sizeOf,
+  toRead,
+  toWrite,
+} from "./mapped-file.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
-/** The mapped part begins with the file. What is behind it is in pages. */
-const PART = 65536
-const [HOME, NEW] = [37, 91] as const
-const OTHER_PATH = "/open/other"
-const BOTH = RIGHT_READ | RIGHT_WRITE
 /** Over the stage, and still in the part. */
 const LONG = 20_000
 
-function mapped(size: number): HomeOfFile {
-  const h = new Hand(false)
-  const fd = h.open(PATH, CREATE)
-  expect(resize(h, fd, size)).toBe(0)
-  const file = new File(h, fd, PART)
-  file.run(Pages.Load)
-  file.home.fill(HOME, 0, Math.min(size, PART))
-  return new HomeOfFile(file)
-}
-const sizeOf = ({ file: { h } }: HomeOfFile): number => h.look(PATH).size
-const filled = (count: number, byte: number): Uint8Array<ArrayBuffer> =>
-  new Uint8Array(count).fill(byte)
-function toWrite({ program }: HomeOfFile, count: number, byte: number = NEW): void {
-  program.fill(byte, count)
-  program.list([BUFFER, count])
-}
-function toRead({ program }: HomeOfFile, count: number): void {
-  program.fill(0xcc, count)
-  program.list([BUFFER, count])
-}
 const marksOf = ({ file }: HomeOfFile): string => file.marks.join()
 
 inRust("a read takes the part once, also at a boundary and at the end of the file", () => {

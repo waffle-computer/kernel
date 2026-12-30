@@ -3,7 +3,7 @@
 use crate::asks::source_of;
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
 use crate::entries::free_pieces;
-use crate::held::{Step, keep, opened};
+use crate::held::{Step, hold, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::{ends_before, stop_of};
 use crate::mappings::access::{self, Source};
@@ -299,6 +299,9 @@ fn write_file(
         let target = target_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
         let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
+        if count < bytes || step.is_of_a_part() {
+            hold(*edit, me, opened(me, fd, step)?);
+        }
         Ok(count | target.to_save())
     });
     let halt = match written {
@@ -306,7 +309,9 @@ fn write_file(
         // The page puts a file in place of another one with a single write, and what was there has to stay when that fails.
         Err(Stopped::Room(_)) if me.worker == Owner::PAGE => Errno::ENOSPC.into(),
         // The prefix needs no more pages than the first attempt found.
-        Err(Stopped::Room(fewer)) => return write(me.number(), fd, spot.0, fewer, step.0),
+        Err(Stopped::Room(fewer)) => {
+            return write(me.number(), fd, spot.0, fewer, step.of_a_part().0);
+        }
         Err(Stopped::Halt(halt)) => halt,
     };
     Err::<u32, Stop>(wait_to_write(halt, outside, me, fd, spot, step)).into()

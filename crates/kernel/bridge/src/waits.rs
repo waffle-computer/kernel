@@ -141,6 +141,11 @@ impl Tries {
         self.state |= state::ENDS | state::FILE;
         self.goes_on(bytes);
     }
+    /// The kernel has kept the open file for more steps, and the call ends all the same.
+    #[inline(always)]
+    pub fn has_kept_file(&mut self) {
+        self.state |= state::FILE;
+    }
     /// The call has moved so many bytes and needs more, for which it may have to wait. Behind a lane this try is over if it can't,
     /// see `again`. Then it leaves the next one all that the thread has kept for the call.
     #[inline(always)]

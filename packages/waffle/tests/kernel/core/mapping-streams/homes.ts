@@ -6,7 +6,7 @@ import { Answer } from "../../../../kernel/core/shared-numbers.ts"
 import { Busy, type MappingCalls, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { FileTransfer } from "../../../../kernel/shared-memory/transfer.ts"
 import type { HeldPart } from "../../../../kernel/shared-memory/exchange/exchange.ts"
-import { Head, type RustCore } from "../../core.ts"
+import { Head, P, type RustCore } from "../../core.ts"
 import type { File } from "../mapping-pages/file.ts"
 import { BUFFER, Program } from "../program.ts"
 
@@ -51,6 +51,8 @@ export class Homes {
   /** Runs when the bridge has a part, before the call is made again. */
   onTake: (part: number) => void = () => {}
   onFinish: () => void = () => {}
+  /** Runs when the kernel has made one of the calls that are watched. */
+  after: (name: string) => void = () => {}
   /** Says something else than the part does. */
   refuses: (part: number) => number = () => Take.HELD
   maySleep = true
@@ -80,7 +82,9 @@ export class Homes {
       assert.equal(typeof call, "function", name)
       const watched: Call = (...args) => {
         this.log.push(name)
-        return call(...args)
+        const answer = call(...args)
+        this.after(name)
+        return answer
       }
       return [name, watched] as const
     })
@@ -157,8 +161,10 @@ export class Homes {
   bytes(count: number): Uint8Array {
     return this.program.bytes.slice(BUFFER, BUFFER + count)
   }
-  /** Nobody has the lock, a part or the pages of a write. */
+  /** Nobody has the lock, a part or the pages of a write, and the thread keeps no file. */
   over(): void {
+    const { kernel } = this.h.world
+    for (const use of [P.Uses, P.UsesToo]) assert.equal(kernel.proc(this.h.task.slot, use), 0)
     assert.equal(this.held, 0)
     assert.equal(this.loan, 0)
     assert.equal(this.h.world.lockHolder, 0)

@@ -457,6 +457,9 @@ pub fn read_pieces(
         if placed < came {
             // Another thread has changed the list, or the bytes went over it. What had no place is lost unless it is still in its
             // pipe, and the call says so if nothing had one.
+            if needs_more {
+                tries.has_kept_file();
+            }
             break Some(Err(Errno::EFAULT.into()));
         }
         if needs_more {

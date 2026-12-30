@@ -16,7 +16,18 @@ use ground::tables::terminals::AtTerminal;
 /// Which try or step of a call this is, in the bits of `layout::step`.
 #[derive(Clone, Copy)]
 pub struct Step(pub u32);
+/// Beside those bits, and never from outside: a write had too little room, so this step makes only the first part of it.
+const IS_PART: u32 = 1 << 31;
+const _: () = assert!(step::DISK < IS_PART);
 impl Step {
+    #[inline(always)]
+    pub fn of_a_part(self) -> Step {
+        Step(self.0 | IS_PART)
+    }
+    #[inline(always)]
+    pub fn is_of_a_part(self) -> bool {
+        self.0 & IS_PART != 0
+    }
     #[inline(always)]
     pub fn is_later(self) -> bool {
         self.0 & step::LATER != 0
@@ -94,7 +105,8 @@ pub fn keep(locked: Locked, me: Caller, file: FileId, step: Step) {
         hold(locked, me, file);
     }
 }
-/// The thread keeps the open file of its call until `let_go`, if there is anybody who could close it.
+/// The thread keeps the open file of its call until `let_go`, if there is anybody who could close it. Also when a step has moved less
+/// than it was asked for and the call wants the rest: that is for the same file, however short the call is.
 #[inline(always)]
 pub fn hold(locked: Locked, me: Caller, file: FileId) {
     if me.has_threads() && me.thread.uses().is(None) {
