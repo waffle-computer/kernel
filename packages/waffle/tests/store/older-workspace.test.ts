@@ -1,4 +1,4 @@
-/** A name under which a version up to 0.0.212 has saved a workspace gets no new volume. */
+/** A name under which a version from 0.0.169 to 0.0.212 has saved a workspace gets no new volume. */
 import { expect, test } from "bun:test"
 import { SiteCleared, VolumeFile } from "../../store/disk/disk-file.ts"
 import { type SignBook, SiteSign } from "../../store/disk/site-sign.ts"

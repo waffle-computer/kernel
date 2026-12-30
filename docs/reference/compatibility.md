@@ -54,10 +54,11 @@ See [program distribution](../adr/010-package-distribution.md) and
 
 ## Move an existing workspace
 
-This version can't read a workspace that `@waffle-os/runtime` 0.0.212 or an older version saved
-with `storage: "opfs"`. A start under the same `filesystem.name` fails with code
+This version can't read a workspace that `@waffle-os/runtime` 0.0.169 to 0.0.212 saved with
+`storage: "opfs"`. A start under the same `filesystem.name` fails with code
 `UNSUPPORTED_FORMAT`, and so does `workspaces.eraseCorrupt(name)`. Both leave the old workspace as
-it is, so you can go back to the old version and copy the files out.
+it is, so you can go back to the old version and copy the files out. Older workspaces, and those in
+IndexedDB, [are not found](#workspaces-that-are-not-found).
 
 A site has one origin, and only pages of that origin reach its workspaces. So the app with the old
 version has to run at the same address, for example as a second page that you keep for this.
@@ -100,15 +101,29 @@ links, and several names of one file. What doesn't:
 - **The time of the last change of an entry** (`ctime`) is the time of the restore.
 - **Sockets, FIFOs and devices.** `backUp` rejects and names the first one. Remove it and try again.
 - **Names that aren't UTF-8.** `backUp` rejects.
+- **Files of more than 4,299,190,272 bytes,** a little over 4 GiB. This version can't store one, so
+  `backUp` rejects and names it.
 - **Metadata and ids** from `workspaces.create()`.
 - **Programs.** Install them again, with builds for the new version. Back up your own folders and
   not `/`, which also has the runtime's files.
 
-The example reads each file as a whole, so the largest one has to fit into memory.
+The example copies files in parts, so they don't have to fit into memory. `restore` rejects a backup
+that is shorter or longer than its own list says, for example after an interrupted download, before
+it makes anything.
 
 The old workspace keeps using the site's storage. To delete it, use the old version, or clear the
 site's data once everything you need is in a place outside the site.
 
-An IndexedDB workspace of a much older version is not found at all, so a start under its name makes
-an empty one. Copy its files out with the version that wrote it. No version imports the
-`WAFDA001` archives of `workspaces.export()` any more.
+No version imports the `WAFDA001` archives of `workspaces.export()` any more.
+
+### Workspaces that are not found
+
+This version doesn't look for two older kinds of workspace. A start under the name of one makes an
+empty workspace, and the old files stay where they are:
+
+- One in IndexedDB, from any version.
+- One that a version before 0.0.169 saved with `storage: "opfs"`, in a folder of the site's storage
+  whose name begins with `bun-wasm-`. From 0.0.169 to 0.0.212 the folder's name begins with
+  `waffle-disks`.
+
+Copy the files out with the version that wrote them.

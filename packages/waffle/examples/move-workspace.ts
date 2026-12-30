@@ -25,8 +25,12 @@ interface Entry extends Times {
 const LENGTH_BYTES = 4
 const MODE_BITS = 0o7777
 const TOP = "."
-/** Fails for a name that isn't UTF-8, so that no name changes without a word. */
-const names = new TextDecoder("utf-8", { fatal: true })
+/** A file is read and written in parts, because one call can't read a large one, and it may not fit into memory. */
+const PART_BYTES = 4 * 1024 * 1024
+/** The new version has no larger files. */
+const LARGEST_FILE_BYTES = 4_299_190_272n
+/** Fails for a name that isn't UTF-8 and keeps a byte order mark, so that no name changes without a word. */
+const names = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
 class Backup {
   readonly entries: Entry[] = []
@@ -44,20 +48,38 @@ class Backup {
       for (const name of await this.namesIn(path)) await this.add(inFolder(path, name))
       return
     }
-    if (kind === Kind.Link) {
-      this.entries.push({ ...entry, target: names.decode(await this.root.readlink(path)) })
-      return
-    }
-    if (kind !== Kind.File) throw new Error(`${path} is a ${kind}, which can't be copied`)
+    if (kind !== Kind.File && kind !== Kind.Link)
+      throw new Error(`${path} is a ${kind}, which can't be copied`)
     const sameAs = this.firstPaths.get(ino)
     if (sameAs !== undefined) {
       this.entries.push({ ...entry, sameAs })
       return
     }
     this.firstPaths.set(ino, path)
-    const { bytes } = await this.root.readFile(path)
-    this.entries.push({ ...entry, size: bytes.length })
-    this.contents.push(new Blob([bytes.slice()]))
+    if (kind === Kind.Link) {
+      this.entries.push({ ...entry, target: names.decode(await this.root.readlink(path)) })
+      return
+    }
+    this.entries.push({ ...entry, size: await this.copy(path) })
+  }
+  /** Answers how many bytes the file has. */
+  private async copy(path: string): Promise<number> {
+    const file = await this.root.openRevision(path)
+    try {
+      if (file.size > LARGEST_FILE_BYTES)
+        throw new Error(`${path} has ${file.size} bytes, and the new version can't store so many`)
+      const size = Number(file.size)
+      for (let at = 0; at < size;) {
+        const part = new Uint8Array(Math.min(PART_BYTES, size - at))
+        const count = await file.read(part, BigInt(at))
+        if (count === 0) throw new Error(`${path} ends after ${at} of ${size} bytes`)
+        this.contents.push(new Blob([part.subarray(0, count)]))
+        at += count
+      }
+      return size
+    } finally {
+      await file.close()
+    }
   }
   private async namesIn(folder: string): Promise<string[]> {
     const found: string[] = []
@@ -78,11 +100,36 @@ export async function backUp(root: RootedFilesystem): Promise<Blob> {
   return new Blob([length, list, ...backup.contents])
 }
 
+/** The entries of a backup, and where the bytes of the files begin. Rejects when it is shorter or longer than its list says. */
+async function openBackup(backup: Blob): Promise<{ entries: readonly Entry[]; start: number }> {
+  const incomplete = (): Error => new Error("The backup isn't complete, so nothing was restored")
+  if (backup.size < LENGTH_BYTES) throw incomplete()
+  const [length = 0] = new Uint32Array(await backup.slice(0, LENGTH_BYTES).arrayBuffer())
+  const start = LENGTH_BYTES + length
+  if (backup.size < start) throw incomplete()
+  const entries: readonly Entry[] = JSON.parse(await backup.slice(LENGTH_BYTES, start).text())
+  const end = entries.reduce((sum, { size = 0 }) => sum + size, start)
+  if (backup.size !== end) throw incomplete()
+  return { entries, start }
+}
+async function putFile(root: RootedFilesystem, path: string, contents: Blob): Promise<void> {
+  const stage = await root.stageFile()
+  try {
+    for (let at = 0; at < contents.size; at += PART_BYTES)
+      await stage.write(new Uint8Array(await contents.slice(at, at + PART_BYTES).arrayBuffer()))
+    await stage.finish()
+    const operation = crypto.randomUUID()
+    await root.replaceFile(path, stage, { operation, exclusive: true, durability: "visible" })
+  } catch (error) {
+    await stage.abort()
+    throw error
+  }
+}
+
 /** Puts a backup into `root`, which has to be empty. Everything is saved when this resolves. */
 export async function restore(root: RootedFilesystem, backup: Blob): Promise<void> {
-  const [length = 0] = new Uint32Array(await backup.slice(0, LENGTH_BYTES).arrayBuffer())
-  let at = LENGTH_BYTES + length
-  const entries: readonly Entry[] = JSON.parse(await backup.slice(LENGTH_BYTES, at).text())
+  const { entries, start } = await openBackup(backup)
+  let at = start
   for (const entry of entries) {
     const { path, target, size } = entry
     if (entry.kind === Kind.Folder && path !== TOP) await root.mkdir(path)
@@ -91,10 +138,8 @@ export async function restore(root: RootedFilesystem, backup: Blob): Promise<voi
       await root.setTimes(path, timesOf(entry), { follow: false })
     }
     if (size === undefined) continue
-    const bytes = new Uint8Array(await backup.slice(at, at + size).arrayBuffer())
+    await putFile(root, path, backup.slice(at, at + size))
     at += size
-    const operation = crypto.randomUUID()
-    await root.replaceFile(path, bytes, { operation, exclusive: true, durability: "visible" })
     await finish(root, entry)
   }
   // A file gets its mode and times before its other names, because the runtime refuses to change some files that have more than one.

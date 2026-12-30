@@ -1,6 +1,7 @@
 /**
- * Workspaces that versions up to 0.0.212 have saved. Each is a folder of its own, beside the files of today's volumes, and nothing here
- * can read one. A new volume under the same name would look as if everything in the old one was lost, so none is made.
+ * Workspaces that versions 0.0.169 to 0.0.212 have saved in OPFS. Each is a folder of its own, beside the files of today's volumes, and
+ * nothing here can read one. A new volume under the same name would look as if everything in the old one was lost, so none is made.
+ * Versions before that had other folders. 0.0.212 passed over those too, and nobody looks for them here.
  */
 import { Trouble, VolumeError } from "./disk/damage.ts"
 
