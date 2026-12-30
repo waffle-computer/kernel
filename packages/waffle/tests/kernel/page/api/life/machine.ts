@@ -5,14 +5,11 @@ import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
 import { brokenTable } from "../../../../../kernel/page/own/broken-table.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import {
-  Durable,
-  formatFiles,
-  Kernel,
-  kernelLayout,
-  PAGE_OWNER,
-  StoreErrno,
-} from "../../../core.ts"
+import { Durable } from "../../../../../kernel/tables/store.ts"
+import { formatFiles, Kernel } from "../../../core.ts"
+import { kernelLayout } from "../../../../../kernel/tables/memory.ts"
+import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { Beside } from "../../beside.ts"
 import { memoryFor, pageCore } from "../memory.ts"
 import { NO_END } from "../start-later.ts"

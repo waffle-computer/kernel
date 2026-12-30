@@ -1,17 +1,11 @@
 /** Stands in front of the calls on open files that the core in TypeScript makes, and makes those on files of the folder. */
 import { Access, EBADF, FT_UNKNOWN } from "../../../abi/wire.ts"
 import type { SeldomCalls } from "../../../calls/seldom.ts"
-import {
-  type CombinedCalls,
-  FILE_ACCESS,
-  FILE_FLAGS,
-  type Kernel,
-  type KernelFileType,
-  Kind,
-  P,
-  Ready,
-  type Task,
-} from "../../../core.ts"
+import type { CombinedCalls, Kernel, KernelFileType } from "../../../core.ts"
+import { FILE_ACCESS, FILE_FLAGS, P } from "../../../tables/layout.ts"
+import { Kind } from "../../../tables/kinds.ts"
+import { Ready } from "../../../tables/process.ts"
+import type { Task } from "../../../worker/task/task.ts"
 import type { Held, Where } from "../core.ts"
 import { type HeldFiles, UNREACHABLE } from "../files.ts"
 import type { OpenFiles } from "../open-files.ts"

@@ -1,6 +1,6 @@
 /** What happens when the page vouches for a program, whichever way it was named. */
 import type { PreparedReceipt } from "../../../../core/wasi/prepared-receipt.ts"
-import { NONE } from "../../../core.ts"
+import { NONE } from "../../../tables/layout.ts"
 import type { Machine } from "../page.ts"
 import type { Contents } from "./places.ts"
 

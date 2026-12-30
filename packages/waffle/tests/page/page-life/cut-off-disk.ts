@@ -1,5 +1,5 @@
 /** For `kept.ts`: a disk on which a save is cut off at a certain moment, whatever else the computer does. */
-import { Head } from "../../kernel/core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { changedDisk, HANGS, SETTLE_MS } from "../../kernel/page/api/life/tools.ts"
 import { PAGE_BYTES } from "./kept-plan.ts"
 

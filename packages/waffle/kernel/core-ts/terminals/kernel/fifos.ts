@@ -4,10 +4,11 @@
  * opens the file, so the descriptor, the handle and the count of readers or writers come to be together. The second lets
  * those go on who waited for this end, and waits until somebody has opened the other one.
  */
-import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, Errno, F, FILE_ACCESS, FILE_BASE, FileKind, I, NONE, PIPE_BASE, PIPE_BUF } from "../../combined/kernel/layout.ts"
-import { Kind, NONBLOCK } from "./kinds.ts"
-import { Fifo, FIFO_BASE, MAX_FIFOS } from "./rows.ts"
+import type { FileType, Kernel } from "../../combined/kernel/kernel.ts"
+import { Ready } from "../../../tables/process.ts"
+import { Access, Errno, F, FILE_ACCESS, FILE_BASE, FileKind, I, NONE, PIPE_BASE, PIPE_BUF } from "../../../tables/layout.ts"
+import { Kind, NONBLOCK } from "../../../tables/kinds.ts"
+import { Fifo, FIFO_BASE, MAX_FIFOS } from "../../../tables/rows.ts"
 
 const ENXIO = 60
 const rowOf = (fifo: number): number => FIFO_BASE + fifo * Fifo.WORDS

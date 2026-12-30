@@ -2,7 +2,8 @@
 import { HandleLost } from "../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../store/disk/disk-loop.ts"
 import { isLetGo } from "../../store/disk/disk-hold.ts"
-import { Doing, type Kernel } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { Doing } from "../tables/layout.ts"
 import { TELL_EVERY_MS } from "./disk-messages.ts"
 
 /** The page waits throughout an erasure (no shared store), and only during a last save otherwise. */

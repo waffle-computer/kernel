@@ -1,6 +1,8 @@
 /** What the store says of a file, in the words of `RootedFilesystem`. */
 import { nsAt } from "../../../../store/time.ts"
-import { FileSystem, FileType, FIRST_VOLUME, type StoreStat, Time } from "../../../core.ts"
+import { FileSystem } from "../../../abi/file-calls.ts"
+import { FileType, type Stat as StoreStat, Time } from "../../../tables/files.ts"
+import { FIRST_VOLUME } from "../../../tables/store.ts"
 import { entryVersion, inodeVersion } from "../../own/rooted/versions.ts"
 import type { Named } from "../../own/rooted/folder.ts"
 import type { Saved } from "../../own/files/saving.ts"

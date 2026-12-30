@@ -1,17 +1,15 @@
 /** What Workers do with files beside their changes. Each of these calls takes the lock by itself, some of them several times. */
+import { Condemned } from "../../../../kernel/tables/process.ts"
+import { type Files, HandleField as H, MAX_FILES } from "../../../kernel/core.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
 import {
-  Condemned,
-  type Files,
-  HandleField as H,
-  Head,
-  MAX_FILES,
   newStat,
-  nextTurn,
   OpenFlag,
   ROOT_INO,
-  StoreErrno,
-  Waiter,
-} from "../../../kernel/core.ts"
+  Errno as StoreErrno,
+} from "../../../../kernel/tables/files.ts"
+import { nextTurn } from "../../../../kernel/tables/sleep.ts"
+import { Waiter } from "../../../../kernel/worker/task/unfinished.ts"
 import { fileSceneOf } from "../../parts/file-scene.ts"
 import { PAGES_WORKER } from "../../parts/tables.ts"
 import type { Context, WasmAlone } from "../../threads.ts"

@@ -1,8 +1,7 @@
+import { Errno } from "../../kernel/tables/files.ts"
+import { isDirty, isInDoubt } from "../../kernel/tables/disk.ts"
+import { loseDisk, type PageLoader } from "../../kernel/core.ts"
 import {
-  StoreErrno as Errno,
-  isDirty,
-  isInDoubt,
-  loseDisk,
   DiskHold,
   DiskState,
   FileState,
@@ -13,9 +12,8 @@ import {
   LoadField,
   LoadState,
   LossState,
-  type PageLoader,
-  sleep,
-} from "../../kernel/core.ts"
+} from "../../kernel/tables/store.ts"
+import { sleep } from "../../kernel/tables/sleep.ts"
 import { Outdated } from "./damage.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"

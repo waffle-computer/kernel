@@ -1,23 +1,17 @@
 /** A start that is given up in the middle, with real tables. The disk Worker, the program Workers and the browser's locks are played. */
 import { diskLost } from "../audit/handles.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import {
-  DISK_OWNER,
-  Durable,
-  formatFiles,
-  Head,
-  HOME,
-  type KernelLayout,
-  kernelLayout,
-  loseDisk,
-  PAGE,
-  ROOT_INO,
-} from "../core.ts"
+import { DISK_OWNER, HOME } from "../../../kernel/tables/layout.ts"
+import { Durable, Head, PAGE } from "../../../kernel/tables/store.ts"
+import { formatFiles, loseDisk } from "../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { isInRust } from "../core/files.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { bytes, declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryAdmissionError, SharedMemoryLedger } from "../../../memory/reservations.ts"
@@ -272,6 +266,30 @@ async function startedSystem(options: SystemOptions = {}): Promise<System> {
   workers[0]!.onmessage!({ data: { ready: true } })
   return booting
 }
+test("the running page changes its allowance even inside a page change", async () => {
+  const counted = memoryFor(100 * PAGE_BYTES).counted()
+  const system = await startedSystem({ counted })
+  const { kernel, core } = system
+  const publish = core && spyOn(core.needed, "limitMemories")
+  try {
+    const initial = kernel.memoryLeft(0)
+    expect(Number.isFinite(initial)).toBe(true)
+    expect(initial).toBeGreaterThan(0)
+    kernel.mutex.take()
+    try {
+      const release = counted.add(PAGE_BYTES)
+      expect(kernel.memoryLeft(0)).toBe(initial - 1)
+      release()
+      expect(kernel.memoryLeft(0)).toBe(initial)
+    } finally {
+      kernel.mutex.drop()
+    }
+    if (publish) expect(publish).toHaveBeenCalledTimes(2)
+  } finally {
+    publish?.mockRestore()
+    await system.stop()
+  }
+})
 test("a Worker that asks for a file while the system ends starts no download", async () => {
   const wanted: string[] = []
   const name = async (path: string): Promise<void> => void wanted.push(path)

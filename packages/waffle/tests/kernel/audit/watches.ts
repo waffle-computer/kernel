@@ -1,19 +1,14 @@
 import {
   ALL_CHANGES,
   Bit,
-  BLOCK_BYTES,
   Change,
-  COMPUTED,
-  Head,
-  InodeField as N,
-  Inotify as V,
-  INOTIFY_BASE,
   InotifyState,
-  isStaying,
   MAX_FILE_WATCHES,
-  ModuleRows,
-  WORD_BYTES,
-} from "../core.ts"
+} from "../../../kernel/tables/watches.ts"
+import { BLOCK_BYTES, WORD_BYTES } from "../../../kernel/tables/layout.ts"
+import { COMPUTED, Head, InodeField as N, isStaying } from "../../../kernel/tables/store.ts"
+import { Inotify as V, INOTIFY_BASE } from "../../../kernel/tables/rows.ts"
+import { ModuleRows } from "../core.ts"
 import type { KernelTables } from "./processes.ts"
 
 const {

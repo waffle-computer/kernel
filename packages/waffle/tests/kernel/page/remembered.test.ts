@@ -12,7 +12,8 @@ import {
   surplus,
 } from "../../../kernel/page/own/remembered.ts"
 import { PACK_VERSION } from "../../../kernel/worker/packed.ts"
-import { NONE, SOURCE_WORDS } from "../core.ts"
+import { NONE } from "../../../kernel/tables/layout.ts"
+import { SOURCE_WORDS } from "../../../kernel/tables/files.ts"
 
 const TODAY = Math.floor(Date.now() / 86_400_000)
 const bytesOf = (text: string): Uint8Array<ArrayBuffer> => new TextEncoder().encode(text)

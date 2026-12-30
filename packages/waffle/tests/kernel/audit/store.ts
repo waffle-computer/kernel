@@ -1,4 +1,4 @@
-import { Head } from "../core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { checkInodes } from "./inodes.ts"
 import { listsOf } from "./lists.ts"
 import { namesOf } from "./names.ts"

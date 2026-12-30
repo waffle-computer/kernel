@@ -3,7 +3,11 @@
  * another one takes the lock over. Then the tables are as before the change or as after it.
  */
 import { afterAll, expect, test } from "bun:test"
-import { Ctl, EpollBit, F, type Kernel, LockKind, LockMode, NO_END, Ready } from "../core.ts"
+import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
+import { F } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
+import { LockKind, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
 import { copyOf, differences, copyInto, restore, tablesOf } from "../compared-tables.ts"
 import { makeWorld, newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { addedTo } from "../../../kernel/core-install.ts"

@@ -1,12 +1,15 @@
 /** The terminals of the page in a small kernel, made and used by the core that it has: Rust or TypeScript. */
-import { FILE_ACCESS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { FILE_ACCESS, G } from "../../../kernel/tables/layout.ts"
+import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { PageCore } from "../../../kernel/core/page.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import type { Tables } from "../../../kernel/terminals/screen.ts"
-import { G, type Kernel, T, TERMINAL_BASE, TerminalRow } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
+import { terminalPlace } from "../audit/terminal-rows.ts"
 import { terminalsOf } from "./with-terminals.ts"
+export { isOpen, terminalWord } from "../audit/terminal-rows.ts"
 
 const READ_WRITE = 3 << FILE_ACCESS
 const [ROWS, COLUMNS] = [24, 80] as const
@@ -65,21 +68,14 @@ export function typesUnseen(kernel: Kernel, terminal: number, keys: Uint8Array):
   if (rust) rust.typeKeys(terminal, keys)
   else terminalsOf(kernel).line(terminal).type(keys)
 }
-const placeOf = (terminal: number, word: number): number =>
-  TERMINAL_BASE + terminal * T.WORDS + word
-/** What the row of a terminal has in this word. */
-export const terminalWord = ({ words }: Kernel, terminal: number, word: number): number =>
-  Atomics.load(words, placeOf(terminal, word))
-export const isOpen = (kernel: Kernel, terminal: number): boolean =>
-  terminalWord(kernel, terminal, T.State) !== 0
 /** A note for whoever has the lock: the page has done something with this terminal. */
 export const leaveNote = ({ words }: Kernel, terminal: number): number =>
   Atomics.or(words, G.Notes, 1 << terminal)
 /** The page changes a word while somebody else has the lock, and leaves a note for them. */
 export function pageAsks(kernel: Kernel, terminal: number, word: number, value: number): void {
-  Atomics.store(kernel.words, placeOf(terminal, word), value)
+  Atomics.store(kernel.words, terminalPlace(terminal, word), value)
   leaveNote(kernel, terminal)
 }
 /** Nobody types any more. A starter that collects what a program prints says so. */
 export const endInput = (kernel: Kernel, terminal: number): void =>
-  kernel.update(() => kernel.set(placeOf(terminal, TerminalRow.InputOver), 1))
+  kernel.update(() => kernel.set(terminalPlace(terminal, TerminalRow.InputOver), 1))

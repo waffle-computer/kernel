@@ -8,16 +8,11 @@ import { Programs } from "../../store/programs.ts"
 import { AREAS } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore, memories } from "../core/version.ts"
-import {
-  DISK_OWNER,
-  DiskHold,
-  Head,
-  isDirty,
-  type KernelLayout,
-  kernelLayout,
-  OpenFlag,
-  ROOT_INO,
-} from "../core.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { DiskHold, Head } from "../../../kernel/tables/store.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import { newWorker, OTHER } from "../world.ts"
 
 /** The lock knows each Worker by a number that is one more than its own. */

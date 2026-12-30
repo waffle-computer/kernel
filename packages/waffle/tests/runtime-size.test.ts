@@ -81,7 +81,6 @@ const WITHOUT_RUST = new Set(
     "core-from.ts",
     "disk/parts.ts",
     "facts.ts",
-    "handling.ts",
     "long-times.ts",
     "new-files.ts",
     "shared-numbers.ts",

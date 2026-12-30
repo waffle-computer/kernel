@@ -7,17 +7,16 @@ import { orphansOf } from "../audit/handles.ts"
 import { ALL_ROOM, giveMemory, needs, countPages, memoryCalls } from "../given-memory.ts"
 import {
   BLOCK_BYTES,
-  Durable,
   F,
   FILE_BASE,
-  Head,
   Job,
-  LockKind,
   NONE,
   P,
   PROC_BASE,
-  type Task,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { Durable, Head } from "../../../kernel/tables/store.ts"
+import { LockKind } from "../../../kernel/tables/file-locks.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { GONE, newWorker, opensProgram, takesPages, WORKER, type World } from "../world.ts"
 import {
   type Cases,

@@ -1,5 +1,5 @@
 /** What has really changed in the tables when somebody has made a change, put together from its single stores. */
-import { Kind } from "../../../kernel/core.ts"
+import { Kind } from "../../../../kernel/tables/kinds.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import type { Note } from "../../threads.ts"
 import { Saw } from "./plan.ts"

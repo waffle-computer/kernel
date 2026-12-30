@@ -1,6 +1,6 @@
 /** What three places say of one file in the same moment: the call of a program, the look of the page, and the tables. */
 import type { Facts } from "../../../kernel/core/facts-in-rust.ts"
-import { FileType, type StoreStat as Stat, Time } from "../../kernel/core.ts"
+import { FileType, type Stat, Time } from "../../../kernel/tables/files.ts"
 import type { FileRows } from "../disk/file-rows.ts"
 
 /** What a program hears, besides the times. */

@@ -1,5 +1,5 @@
 /** Everything behind `runtime.network()`. The page loads it with the first call. */
-import { Errno } from "../../../core.ts"
+import { Errno } from "../../../tables/layout.ts"
 import { FULL, Outside, SocketError } from "../../../sockets/outside.ts"
 import { KernelError } from "../../own/kernel-error.ts"
 import { ServerList } from "../../own/network/server-list.ts"

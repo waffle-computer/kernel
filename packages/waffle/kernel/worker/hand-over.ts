@@ -1,6 +1,6 @@
 /** What a process takes with it to another Worker, as bytes in the data area: its state there, its arguments and its environment. */
 import type { StringBlock } from "../abi/calls.ts"
-import type { Task } from "../core.ts"
+import type { Task } from "./task/task.ts"
 
 const encoder = new TextEncoder()
 

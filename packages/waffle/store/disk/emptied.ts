@@ -1,16 +1,7 @@
 /** Gives a folder of the top directory away at a mount, with all that is in it, and puts an empty one in its place. */
-import {
-  FileType,
-  FIRST_COOKIE,
-  NO_CUT,
-  Record,
-  ROOT_INO,
-  Saved,
-  SavedName,
-  TIME_WORDS,
-  TYPE_SHIFT,
-  Words,
-} from "../../kernel/core.ts"
+import { FileType, ROOT_INO } from "../../kernel/tables/files.ts"
+import { FIRST_COOKIE, NO_CUT } from "../../kernel/tables/store.ts"
+import { Record, Saved, SavedName, TIME_WORDS, TYPE_SHIFT, Words } from "../log/records.ts"
 import { nsAt, nsOf, putNs } from "../time.ts"
 import { isMissing, Unreadable } from "./disk-file.ts"
 import { type Index, readInode } from "./index.ts"

@@ -20,6 +20,8 @@ export interface SearchOptions<Input> {
   readonly name: string
   /** The file in this directory that exports `play`. */
   readonly program: string
+  /** Only programs that open the shared store load its lock. */
+  readonly usesStore: boolean
   readonly input: fc.Arbitrary<Input>
   readonly checks: readonly string[]
   readonly witnesses?: readonly string[]
@@ -44,6 +46,7 @@ function judge(world: World, checked: ReadonlySet<string>, found: Finding | unde
 export function searchSuite<Input>({
   name,
   program,
+  usesStore,
   input,
   checks,
   witnesses = [],
@@ -59,7 +62,8 @@ export function searchSuite<Input>({
     async prepare(mutant) {
       const entry = join(import.meta.dir, program)
       const also = mutants.find(({ name }) => name === mutant?.name)?.also
-      const built = await buildProgram<Search<Input>>(entry, LOCK_CHECKS, mutant, also)
+      const lock = usesStore ? LOCK_CHECKS : undefined
+      const built = await buildProgram<Search<Input>>(entry, lock, mutant, also)
       return {
         fingerprint: built.fingerprint,
         async run(world, input) {

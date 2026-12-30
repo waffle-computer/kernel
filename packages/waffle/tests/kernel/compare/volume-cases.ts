@@ -1,7 +1,8 @@
 /** `statfs` and `fstatfs`: the kind of file system that a file is on, and how much room there is. */
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
-import { FIRST_VOLUME, Volumes } from "../core.ts"
+import { FIRST_VOLUME } from "../../../kernel/tables/store.ts"
+import { Volumes } from "../core.ts"
 import {
   type Cases,
   joined,

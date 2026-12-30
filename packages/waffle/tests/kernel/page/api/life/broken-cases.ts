@@ -6,17 +6,10 @@
 import type { Machine, StartMachine } from "../../../../../kernel/page/api/page.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { BrokenWord } from "../../../../../kernel/core/shared-numbers.ts"
-import {
-  DentryField as D,
-  G,
-  Head,
-  HOME,
-  Over,
-  ownerWord,
-  P,
-  PROC_BASE,
-  ROOT_INO,
-} from "../../../core.ts"
+import { DentryField as D, Head, ownerWord } from "../../../../../kernel/tables/store.ts"
+import { G, HOME, P, PROC_BASE } from "../../../../../kernel/tables/layout.ts"
+import { Over } from "../../../../../kernel/tables/apps.ts"
+import { ROOT_INO } from "../../../../../kernel/tables/files.ts"
 import { FileRows } from "../../../core/file-rows.ts"
 import { pageCore } from "../../../hosts/page-core.ts"
 import { bytesAt, moduleOf } from "../adapters/cases.ts"

@@ -1,5 +1,6 @@
 /** Disks after a power cut around a new tree, what they have, and which blocks a start wants of them. */
-import { PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import { Errno } from "../../../kernel/tables/files.ts"
 import { VolumeError } from "../../../store/disk/damage.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { leadsToSame, R, readRoots } from "../../../store/disk/root.ts"

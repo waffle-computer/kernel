@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Record } from "../../../kernel/core.ts"
+import { Record } from "../../../store/log/records.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { Index } from "../../../store/disk/index.ts"
 import { Item as Kind } from "../../../store/disk/items.ts"

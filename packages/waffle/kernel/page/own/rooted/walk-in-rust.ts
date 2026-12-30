@@ -4,12 +4,14 @@ import {
   type FactsText,
   type FileDetails,
   type FilesInRust,
+  PathHow,
+} from "../../../core.ts"
+import {
   FileType,
   newStat,
-  PathHow,
-  StoreErrno,
-  type StoreStat,
-} from "../../../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
 import { ROOT } from "../files/rights.ts"
 import { End, Links, type Start, stepsOf, UP } from "./walk.ts"
 import type { Walker } from "./walker.ts"

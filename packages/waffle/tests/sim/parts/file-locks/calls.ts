@@ -1,13 +1,7 @@
 /** How the programs ask for locks, whichever core the kernel has. */
-import {
-  F,
-  HandleField,
-  type Kernel,
-  LockKind,
-  type LockRequest,
-  Locks,
-  NO_END,
-} from "../../../kernel/core.ts"
+import { F } from "../../../../kernel/tables/layout.ts"
+import { HandleField, type Kernel, Locks } from "../../../kernel/core.ts"
+import { LockKind, type LockRequest, NO_END } from "../../../../kernel/tables/file-locks.ts"
 import { Ask, ProgramInRust } from "../../rust/program.ts"
 import { AT, fileWord, type HasWords, type Tables, untilAnswered } from "../tables.ts"
 import { LAST_BYTE, type Request } from "./plan.ts"

@@ -20,9 +20,9 @@ import { resize, sceneOf } from "../scene.ts"
 import { prepare } from "../../../kernel/worker/prepare/prepare.ts"
 import { sharesMemory } from "../../../kernel/worker/prepare/shared.ts"
 import type { Exports } from "../../../kernel/worker/program.ts"
-import { type SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
-import { Errno } from "../core.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import {
   build,

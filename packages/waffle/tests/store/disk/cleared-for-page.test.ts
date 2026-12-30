@@ -1,7 +1,7 @@
 /** When a page may say by itself that the site was cleared, and end its disk Worker: only when that Worker would end the mount too. */
 import { expect, test } from "bun:test"
 import { watchSign, watchSite } from "../../../store/disk/disk-watch.ts"
-import { layoutOf } from "../../kernel/core.ts"
+import { layoutOf } from "../../../kernel/tables/store.ts"
 import type { Sign } from "../../../store/disk/site-sign.ts"
 import { oldSign, PlayedDatabases } from "./played-databases.ts"
 import { playTime } from "./played-time.ts"

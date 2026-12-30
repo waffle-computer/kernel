@@ -1,5 +1,5 @@
 /** What the page, the Workers that run programs and the one that checks large programs send each other. */
-import type { Question } from "../core.ts"
+import type { Question } from "./task/questions.ts"
 import type { GraphicsReply, GraphicsRequest } from "../graphics/messages.ts"
 import type { ForkFileReply, ForkFileRequest } from "./fork-files.ts"
 import type { WorkerSetup } from "./join.ts"

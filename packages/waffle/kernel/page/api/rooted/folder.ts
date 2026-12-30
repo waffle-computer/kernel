@@ -1,5 +1,5 @@
 /** `RootedFilesystem`, as the page hands it out. */
-import { OpenFlag, type StoreStat } from "../../../core.ts"
+import { OpenFlag, type Stat as StoreStat } from "../../../tables/files.ts"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../../../../vfs/errno.ts"
 import type { Folder } from "../../own/rooted/folder.ts"
 import { OpenedFile, openIn } from "../../own/rooted/opened.ts"

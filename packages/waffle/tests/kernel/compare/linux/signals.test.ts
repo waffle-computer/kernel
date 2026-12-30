@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Signal } from "../../core.ts"
+import { Signal } from "../../../../kernel/tables/layout.ts"
 import { unlike } from "./in-common.ts"
 import { settledStatus, signalsOf } from "./look.ts"
 

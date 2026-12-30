@@ -1,7 +1,7 @@
 /** A program behind a lane waits for its child, which an alarm ends while it makes no call. No bell rings for that. */
 import { afterEach, expect, test } from "bun:test"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
-import { exited, Signal } from "../core.ts"
+import { exited, Signal } from "../../../kernel/tables/layout.ts"
 import { build, call, constant, DROP } from "../worker/module.ts"
 import { givesWorkers, type Lanes, openLanes } from "./lane-page.ts"
 import { spawns } from "./one-file/programs.ts"

@@ -2,7 +2,7 @@
  * The files in which the C library looks names up: `/etc/hosts`, `/etc/resolv.conf` and `/etc/services`. Without the first one
  * programs would ask the name server for `localhost`.
  */
-import { OpenFlag, ROOT_INO } from "../../core.ts"
+import { OpenFlag, ROOT_INO } from "../../tables/files.ts"
 import type { AsRoot } from "./as-root.ts"
 
 const FOLDER = "/etc"

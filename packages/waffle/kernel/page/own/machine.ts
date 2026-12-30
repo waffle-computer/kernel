@@ -9,7 +9,7 @@
 import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
-import { PAGE } from "../../core.ts"
+import { PAGE } from "../../tables/store.ts"
 import type { Supplier } from "../../late/pending.ts"
 import { SystemImage } from "../../late/system-image.ts"
 import { packedProblem } from "../../worker/packed.ts"

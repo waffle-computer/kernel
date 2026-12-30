@@ -2,27 +2,19 @@ import { afterAll, expect, test } from "bun:test"
 import { isolationRules } from "../audit/isolation.ts"
 import { holderOf } from "../lock-keeper.ts"
 import { brokenRules, brokenRulesIn, brokenRulesLocked } from "../audit/rules.ts"
+import { Change, InotifyState } from "../../../kernel/tables/watches.ts"
 import {
-  Change,
   DentryField as D,
-  F,
-  FILE_BASE,
-  Kind,
   stayBit,
   stayWord,
   Head,
   InodeField as I,
-  InotifyState,
-  WORD_BYTES,
-  LineWord,
-  LockKind,
-  ModuleRows as R,
-  P,
-  PROC_BASE,
-  T,
-  TERMINAL_BASE,
-  TerminalRow,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { F, FILE_BASE, WORD_BYTES, P, PROC_BASE, T } from "../../../kernel/tables/layout.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { L as LineWord, Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
+import { LockKind } from "../../../kernel/tables/file-locks.ts"
+import { ModuleRows as R, TERMINAL_BASE } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 import { auditFifos, auditLocks } from "../audit/features.ts"

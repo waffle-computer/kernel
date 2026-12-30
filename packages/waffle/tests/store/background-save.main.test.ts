@@ -1,6 +1,6 @@
 /** When changes are saved that no program asks to save. The times are those of `docs/storage.md` and of the kernel before this one. */
 import { afterAll, expect, test } from "bun:test"
-import { OpenFlag, StoreErrno as Errno } from "../kernel/core.ts"
+import { OpenFlag, Errno } from "../../kernel/tables/files.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { afterPowerCut, type Day, liveDay, LoopFile, synced } from "./disk-day.ts"
 import { put, valueOf } from "./one-value.ts"

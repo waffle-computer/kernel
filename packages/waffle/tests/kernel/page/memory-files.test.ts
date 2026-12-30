@@ -14,23 +14,19 @@ import { WorkerStarts } from "../../../kernel/worker-starts.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { Programs } from "../../store/programs.ts"
 import { check } from "../audit/store.ts"
+import { DISK_OWNER, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import {
-  DISK_OWNER,
   Durable,
-  FileType,
   Head,
-  Kernel,
-  kernelLayout,
   type Layout,
   LOAD_ROOM,
   LoadField,
   LoadState,
-  newStat,
-  OpenFlag,
   PAGE,
-  PAGE_OWNER,
-  StoreErrno as Errno,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { FileType, newStat, OpenFlag, Errno } from "../../../kernel/tables/files.ts"
+import { Kernel } from "../core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { diskSide } from "../disk-side.ts"
 import { AT_CWD, WORKER } from "../world.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"

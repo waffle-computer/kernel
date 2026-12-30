@@ -9,18 +9,11 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Signal } from "../../../kernel/abi/wire.ts"
-import { Disposition } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import {
-  BLOCK_BYTES,
-  DupFlag,
-  G,
-  KEPT_BLOCKS,
-  KernelRows,
-  NONE,
-  P,
-  type Task,
-  THREAD_OVER,
-} from "../core.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import { BLOCK_BYTES, G, KEPT_BLOCKS, NONE, P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
+import { KernelRows } from "../core.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { giveMemory } from "../given-memory.ts"
 import { GONE, newWorker, OTHER, stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"

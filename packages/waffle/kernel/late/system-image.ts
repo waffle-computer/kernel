@@ -1,20 +1,10 @@
 /** The released programs: one read-only buffer that every Worker maps. The file store has only their names and sizes. */
-import {
-  StoreErrno as Errno,
-  FileType,
-  newStat,
-  ROOT_INO,
-  SOURCE_WORDS,
-  type MountOptions,
-  Volumes,
-  Device,
-  MAX_TERMINALS,
-  NONE,
-  PTMX,
-  PTY_MAJOR,
-  type Files,
-  type PageFilesInRust,
-} from "../core.ts"
+import { Errno, FileType, newStat, ROOT_INO, SOURCE_WORDS } from "../tables/files.ts"
+import type { MountOptions } from "../tables/mounts.ts"
+import { Volumes, type Files, type PageFilesInRust } from "../core.ts"
+import { Device } from "../abi/file-calls.ts"
+import { MAX_TERMINALS, NONE } from "../tables/layout.ts"
+import { PTMX, PTY_MAJOR } from "../tables/terminal.ts"
 import { Adapted, makeAdapted } from "./adapted.ts"
 import { isSameSource, sourceOf } from "./source.ts"
 import { directoryOf, OPEN_DIRS, pathsOf, type ProgramRow, TEMPORARY } from "./start-names.ts"

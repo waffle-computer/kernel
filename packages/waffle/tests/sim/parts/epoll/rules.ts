@@ -1,5 +1,6 @@
 /** A change of an epoll is made as a whole or not at all, and whoever waits hears what is due. */
-import { ModuleRows, Ready } from "../../../kernel/core.ts"
+import { ModuleRows } from "../../../kernel/core.ts"
+import { Ready } from "../../../../kernel/tables/process.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"
 import { PartRules } from "../rules.ts"

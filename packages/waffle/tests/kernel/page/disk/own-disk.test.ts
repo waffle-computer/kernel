@@ -20,16 +20,11 @@ import {
   UnsupportedFormatError,
   type VfsError,
 } from "../../../../vfs/runtime-error.ts"
-import {
-  DiskHold,
-  Durable,
-  FileState,
-  formatFiles,
-  Head,
-  kernelLayout,
-  newMemory,
-  StoreErrno as Errno,
-} from "../../core.ts"
+import { DiskHold, Durable, FileState, Head } from "../../../../kernel/tables/store.ts"
+import { formatFiles } from "../../core.ts"
+import { kernelLayout } from "../../../../kernel/tables/memory.ts"
+import { Errno } from "../../../../kernel/tables/files.ts"
+import { memoryFor } from "../api/memory.ts"
 import { LoopFile } from "../../../store/disk-day.ts"
 import { playTime } from "../../../store/disk/played-time.ts"
 import { mountedDisk, QuietWorker, startMounted, startQuiet } from "./quiet-worker.ts"
@@ -52,7 +47,7 @@ const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
   )
 const at = kernelLayout()
 function words(): Int32Array {
-  const memory = newMemory(at)
+  const { memory } = memoryFor(at)
   formatFiles(memory, at, Durable.NO)
   return new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
 }

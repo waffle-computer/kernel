@@ -3,7 +3,7 @@
  * released or the runtime ends.
  */
 import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
-import { OpenFlag, ROOT_INO } from "../../core.ts"
+import { OpenFlag, ROOT_INO } from "../../tables/files.ts"
 import type { PageFiles } from "../page-files.ts"
 import { toStore } from "./files/paths.ts"
 import { ROOT } from "./files/rights.ts"

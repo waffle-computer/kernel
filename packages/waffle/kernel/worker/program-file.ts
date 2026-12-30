@@ -4,23 +4,11 @@
  * compiled before anybody starts it.
  */
 import { ENOMEM, ETXTBSY } from "../abi/wire.ts"
-import {
-  type Files,
-  FileType,
-  keyOf,
-  newStat,
-  NO_THREAD,
-  OpenFlag,
-  type ProgramFacts,
-  type ProgramFiles,
-  ROOT_INO,
-  type Rounds,
-  type RustCore,
-  type StoreStat as Stat,
-  type Task,
-  Unfinished,
-  versionOf,
-} from "../core.ts"
+import type { Files, ProgramFiles, RustCore } from "../core.ts"
+import { FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../tables/files.ts"
+import { keyOf, type ProgramFacts, versionOf } from "./task/program-facts.ts"
+import { NO_THREAD, Unfinished } from "./task/unfinished.ts"
+import type { Rounds, Task } from "./task/task.ts"
 import { isFailedAllocation } from "../../proc/intrinsics/allocation.ts"
 import type { KnownPrograms } from "./known-programs.ts"
 import type { Held, MemoryBudget } from "./instances/memory-budget.ts"

@@ -3,7 +3,7 @@
  * answers. `LAB_CORE_MODULES=DIRECTORY bun packages/waffle/tests/kernel/core/messages.ts`.
  */
 import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
-import { Domain, NetErrno, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { bridgesAlone, withTheRest } from "./files.ts"

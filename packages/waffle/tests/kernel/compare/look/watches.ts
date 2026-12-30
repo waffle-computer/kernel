@@ -1,13 +1,9 @@
 /** Who watches which files, and what they have not read yet. */
-import {
-  BLOCK_BYTES,
-  Event,
-  EVENT_BYTES,
-  Inotify,
-  INOTIFY_BASE,
-  ModuleRows,
-  WORD_BYTES,
-} from "../../core.ts"
+import { BLOCK_BYTES, WORD_BYTES } from "../../../../kernel/tables/layout.ts"
+import { Event } from "../../../../kernel/tables/watches.ts"
+import { EVENT_BYTES } from "../../../../kernel/tables/events.ts"
+import { Inotify, INOTIFY_BASE } from "../../../../kernel/tables/rows.ts"
+import { ModuleRows } from "../../core.ts"
 import { bytesIn } from "./bytes.ts"
 import { blockAt, type Part, type Seen, waiting } from "./seen.ts"
 import { fieldsOf, isSaid, octal, rowOf } from "./words.ts"

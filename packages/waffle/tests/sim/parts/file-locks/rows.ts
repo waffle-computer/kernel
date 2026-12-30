@@ -1,5 +1,6 @@
 /** What the kernel's own table says of a program's locks, byte by byte, as the simulator has seen it change. */
-import { type LockKind, type LockMode, ModuleRows } from "../../../kernel/core.ts"
+import type { LockKind, LockMode } from "../../../../kernel/tables/file-locks.ts"
+import { ModuleRows } from "../../../kernel/core.ts"
 import type { Note } from "../../threads.ts"
 
 const { Lock: L, MAX_LOCKS } = ModuleRows

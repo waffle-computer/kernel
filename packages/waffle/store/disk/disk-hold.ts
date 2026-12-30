@@ -1,5 +1,5 @@
 import { msAt } from "../time.ts"
-import { DiskHold, FileState, Head, LossState } from "../../kernel/core.ts"
+import { DiskHold, FileState, Head, LossState } from "../../kernel/tables/store.ts"
 import { Flag } from "./head-values.ts"
 
 /**

@@ -1,29 +1,26 @@
 /** Commands as trees: their start in one step, their end, and their numbers. The tables only, no program runs. */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { appCount, endApp } from "./trees.ts"
 import { createHost, startFor } from "../processes.ts"
 import { afterAll, beforeEach, expect, test } from "bun:test"
 import { packStart, type StartRequest, unpackStart } from "../../../kernel/worker/start-request.ts"
 import { ChildCode, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
+import { codeOf, notStarted, startErrnoOf, valueOf } from "../../../kernel/abi/child-status.ts"
 import {
-  codeOf,
   Errno,
   exited,
   FD_PREOPEN,
   G,
   Job,
-  type Kernel,
   NONE,
-  notStarted,
   P,
   PAGE_OWNER,
   PROC_BASE,
   ProcState,
-  Start,
-  startErrnoOf,
-  Task,
-  valueOf,
-  WaitFor,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
+import { Start } from "../../../kernel/tables/apps.ts"
+import { WaitFor } from "../../../kernel/tables/process.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
 import { broken, makeWorld, newWorker, OTHER } from "../world.ts"
@@ -48,7 +45,7 @@ const worker = stepped(RUNNER)
 /** Another Worker, which recovers what one has left. */
 const { kernel: other } = newWorker(world.kernel.memory, at, OTHER, tasks)
 const self = createHost(page, PAGE_OWNER)
-const taskOf = (slot: number): Task => new Task(slot, page.proc(slot, P.Pid))
+const taskOf = (slot: number): Task => makeTask(slot, page.proc(slot, P.Pid))
 world.by.chdir(taskOf(self), "/")
 const [read, write] = world.by.pipe(taskOf(self))
 const input = page.dup(self, read, FIRST_OWN, false, true)

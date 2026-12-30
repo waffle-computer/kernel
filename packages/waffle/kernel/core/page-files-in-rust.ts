@@ -1,6 +1,6 @@
 /** The page's own calls to the file store, and what it makes in there for the system. */
-import { Errno } from "../core-ts/combined/kernel/layout.ts"
-import { ROOT_INO } from "../core-ts/files/src/store.ts"
+import { Errno } from "../tables/layout.ts"
+import { ROOT_INO } from "../tables/files.ts"
 import { type Descriptor, FilesInRust } from "./files-in-rust.ts"
 import type { Bound, SocketName } from "./host-calls.ts"
 import { QuestionsInRust } from "./questions-in-rust.ts"

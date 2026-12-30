@@ -1,6 +1,7 @@
 import type { DiskFile } from "./disk-file.ts"
 import { contentsLeft, Index } from "./index.ts"
-import { PAGE, TIME_WORDS } from "../../kernel/core.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
+import { TIME_WORDS } from "../log/records.ts"
 import { R } from "./root.ts"
 import {
   type Group,

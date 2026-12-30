@@ -12,13 +12,13 @@ import {
   Errno,
   F,
   G,
-  HandleField,
   P,
-  StoreErrno,
-  type Task,
   THREAD_OVER,
-} from "../core.ts"
-import { C, type Runs } from "../../../kernel/core-ts/late/commands.ts"
+} from "../../../kernel/tables/layout.ts"
+import { HandleField } from "../core.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
+import { C, type Runs } from "../../../kernel/tables/commands.ts"
 import { answering, clock, newWorker, OTHER, stopClock } from "../world.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Core, coreNamed } from "./builds.ts"

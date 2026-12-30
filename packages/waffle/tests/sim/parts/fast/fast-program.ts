@@ -4,7 +4,10 @@
  * one that stops has to leave it alone.
  */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import { Condemned, Head, type Kernel, KernelRows, P, ProcState } from "../../../kernel/core.ts"
+import { Condemned } from "../../../../kernel/tables/process.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
+import { type Kernel, KernelRows } from "../../../kernel/core.ts"
+import { P, ProcState } from "../../../../kernel/tables/layout.ts"
 import { freeDeleted } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { tidy } from "../../lock/tidy.ts"

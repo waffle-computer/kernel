@@ -1,12 +1,13 @@
 /** The system calls of locks on files, `fd_flock` and `fd_lock` in docs/host-abi.md. Each answers a positive errno, or 0. */
-import { BLOCK, Stat } from "../abi/calls.ts"
-import { type BlockingImport, Restart, type Seat } from "../abi/placement.ts"
-import { Access, EBADF, EFAULT, EINTR, EINVAL, type Guest, Whence, writeU64 } from "../abi/wire.ts"
+import { BLOCK, Stat } from "../../abi/calls.ts"
+import { type BlockingImport, Restart, type Seat } from "../../abi/placement.ts"
+import { Access, EBADF, EFAULT, EINTR, EINVAL, type Guest, Whence, writeU64 } from "../../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
-import { F, FILE_ACCESS, isStored } from "../combined/kernel/layout.ts"
-import type { AddedImport } from "../combined/modules.ts"
-import type { Task } from "../combined/task.ts"
-import { type HeldLock, LockKind, LockMode, type LockRequest, type Locks, NO_END } from "./kernel/locks.ts"
+import { F, FILE_ACCESS, isStored } from "../../tables/layout.ts"
+import type { AddedImport } from "../../modules.ts"
+import type { Task } from "../../worker/task/task.ts"
+import type { HeldLock, Locks } from "./kernel/locks.ts"
+import { LockKind, LockMode, type LockRequest, NO_END } from "../../tables/file-locks.ts"
 
 enum Flock {
   SHARED = 1,

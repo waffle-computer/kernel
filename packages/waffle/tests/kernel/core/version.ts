@@ -12,18 +12,12 @@ import { type Order, partsOf } from "../../../kernel/core/making.ts"
 import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
-import {
-  type CombinedCalls,
-  fiveCalls,
-  type FiveCalls,
-  G,
-  Head,
-  type Kernel,
-  type KernelLayout,
-  PAGE_OWNER,
-  SIGNATURES,
-  type Task,
-} from "../core.ts"
+import { type CombinedCalls, fiveCalls, type Kernel } from "../core.ts"
+import { type FiveCalls, SIGNATURES } from "../../../kernel/abi/file-calls.ts"
+import { G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { answering, cacheOf, MOST_ROWS, SteppedFiles } from "../world.ts"
 import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally, TimedCore } from "./checked.ts"

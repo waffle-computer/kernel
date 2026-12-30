@@ -5,23 +5,12 @@ import { Parking, Sight } from "../../../kernel/page/api/life/parking.ts"
 import { playTime } from "../../store/disk/played-time.ts"
 import { Eyes } from "./api/life/tools.ts"
 import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
-import {
-  isDirty,
-  InodeField,
-  fileAt,
-  ActsAs,
-  DiskHold,
-  FileState,
-  Head,
-  type KernelLayout,
-  StoreErrno as Errno,
-  ROOT_INO,
-  HOME,
-  Kernel,
-  DISK_OWNER,
-  PAGE_OWNER,
-  kernelLayout,
-} from "../core.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import { InodeField, fileAt, DiskHold, FileState, Head } from "../../../kernel/tables/store.ts"
+import { ActsAs, Kernel } from "../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Errno, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { HOME, DISK_OWNER, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { flushedReader } from "../../store/disk/reopens.ts"

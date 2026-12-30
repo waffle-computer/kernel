@@ -1,38 +1,14 @@
-/**
- * Commands and apps that the page starts. Each is a tree: its first process, and all that this one and its children start,
- * whatever group or session they go to and whoever of them ends first. Its number is that of its first process, which
- * nobody else gets as long as one of them is left.
- *
- * As with `cgroup.kill` of Linux, a signal finds all of them under one lock, and one that is being killed has no more children.
- */
-import { App, APP_BASE, MAX_APPS } from "../../terminals/kernel/rows.ts"
+import { App, APP_BASE, MAX_APPS } from "../../../tables/rows.ts"
 import type { Kernel } from "./kernel.ts"
-import { BLOCK_BYTES, Errno, FD_CLOEXEC, FD_FILE, FD_PREOPEN, Job, MAX_SIGNAL, NONE, P, PROC_BASE, ProcState } from "./layout.ts"
-
-/** What a request of `startLocked` begins with, in words. All behind it is for the Worker that starts the program. */
-export enum Start {
-  Uid = 0,
-  Gid = 1,
-  /** The number of its terminal, or `NONE`. */
-  Terminal = 2,
-  /** Where its connections to other computers leave, see `Outside.gateway`. With 0 there are none. */
-  Gateway = 3,
-  /** The page's descriptors that the program gets as 0, 1 and 2, or `NONE` for one that is closed. */
-  Descriptors = 4,
-  WORDS = 7,
-}
+import { BLOCK_BYTES, Errno, FD_CLOEXEC, FD_FILE, FD_PREOPEN, Job, MAX_SIGNAL, NONE, P, ProcState } from "../../../tables/layout.ts"
+import { Start, rowOf, appRow, rowFor, isBeginning } from "../../../tables/apps.ts"
 const START_BYTES = Start.WORDS * Int32Array.BYTES_PER_ELEMENT
+
 const STANDARD = Start.WORDS - Start.Descriptors
+
 /** Where programs find the root directory. The page has it there too. */
 const ROOT_FD = STANDARD
 
-const rowOf = (slot: number): number => PROC_BASE + slot * P.WORDS
-const appRow = (app: number): number => APP_BASE + app * App.WORDS
-/** The row of the app that `slot` belongs to, or `NONE`. */
-function rowFor(kernel: Kernel, slot: number): number {
-  const app = kernel.words[rowOf(slot) + P.App]! - 1
-  return app === NONE ? NONE : appRow(app)
-}
 
 // Each is one update of its own
 
@@ -40,6 +16,7 @@ function rowFor(kernel: Kernel, slot: number): number {
 export function endApp(kernel: Kernel, app: number, signal: number): number {
   return kernel.core?.endApp(app, signal) ?? kernel.update(() => signalApp(kernel, app, signal))
 }
+
 /** How many processes of an app have not ended. Who started it is woken when the last one does. */
 export function appCount(kernel: Kernel, app: number): number {
   return kernel.core?.appCount(app) ?? kernel.update(() => {
@@ -47,6 +24,7 @@ export function appCount(kernel: Kernel, app: number): number {
     return at === NONE ? 0 : kernel.words[at + App.Left]!
   })
 }
+
 
 /** The same as part of a change of the tables. What it has changed before it refuses, that change has to take back. */
 export function startLocked(kernel: Kernel, page: number, request: Uint8Array): number {
@@ -78,6 +56,7 @@ export function startLocked(kernel: Kernel, page: number, request: Uint8Array): 
   if (kernel.words[rowOf(slot) + P.State] === ProcState.Ready) kernel.unplaced = true
   return pid
 }
+
 /** Nobody reads the row of a new process yet, so only what is outside of it is noted for an undo. */
 function furnish(kernel: Kernel, page: number, slot: number, head: Int32Array): void {
   const { words } = kernel
@@ -92,6 +71,7 @@ function furnish(kernel: Kernel, page: number, slot: number, head: Int32Array): 
   const root = kernel.fdWord(page, ROOT_FD)
   if (root & FD_PREOPEN) give(kernel, root, row, ROOT_FD)
 }
+
 function give(kernel: Kernel, word: number, row: number, fd: number): void {
   if (word === 0) return
   const { words } = kernel
@@ -100,10 +80,12 @@ function give(kernel: Kernel, word: number, row: number, fd: number): void {
   kernel.addRef((word & FD_FILE) - 1)
 }
 
+
 function freeApp(kernel: Kernel): number {
   for (let app = 0; app < MAX_APPS; app++) if (kernel.words[appRow(app) + App.First] === 0) return app
   return NONE
 }
+
 function open(kernel: Kernel, app: number, page: number, slot: number, pid: number): void {
   const at = appRow(app)
   kernel.set(at + App.First, pid)
@@ -112,12 +94,14 @@ function open(kernel: Kernel, app: number, page: number, slot: number, pid: numb
   kernel.set(at + App.Begins, 1)
   kernel.set(rowOf(slot) + P.App, app + 1)
 }
+
 /** The row of the app with this number, or `NONE` when all of it has ended. */
 function find(kernel: Kernel, app: number): number {
   if (app <= 0) return NONE
   for (let at = APP_BASE, end = appRow(MAX_APPS); at < end; at += App.WORDS) if (kernel.words[at + App.First] === app) return at
   return NONE
 }
+
 function signalApp(kernel: Kernel, app: number, signal: number): number {
   if (signal < 0 || signal > MAX_SIGNAL) return -Errno.INVAL
   const at = find(kernel, app)
@@ -131,13 +115,6 @@ function signalApp(kernel: Kernel, app: number, signal: number): number {
   return 0
 }
 
-// Hooks of the kernel. The lock is held.
-
-/** The number of the app of `slot`, or 0. */
-export function appOf(kernel: Kernel, slot: number): number {
-  const at = rowFor(kernel, slot)
-  return at === NONE ? 0 : kernel.words[at + App.First]!
-}
 /** `child` is a new process of `parent`. */
 export function joinApp(kernel: Kernel, parent: number, child: number): void {
   const at = rowFor(kernel, parent)
@@ -145,6 +122,7 @@ export function joinApp(kernel: Kernel, parent: number, child: number): void {
   kernel.set(at + App.Left, kernel.words[at + App.Left]! + 1)
   kernel.set(rowOf(child) + P.App, kernel.words[rowOf(parent) + P.App]!)
 }
+
 /** `slot` ends in this step. One that has ended and waits for its parent to ask belongs to nothing any more. */
 export function leaveApp(kernel: Kernel, slot: number): void {
   const at = rowFor(kernel, slot)
@@ -157,13 +135,6 @@ export function leaveApp(kernel: Kernel, slot: number): void {
   kernel.wakes.push(rowOf(kernel.words[at + App.Owner]!) + P.Wake)
 }
 
-// The first program. Only the Worker that starts it asks and says this.
-
-/** Whether `slot` is the first process of an app, and its program has not begun. Nobody else is in the app then. */
-export function isBeginning(kernel: Kernel, slot: number): boolean {
-  const at = rowFor(kernel, slot)
-  return at !== NONE && kernel.words[at + App.Begins] === 1
-}
 /** The program of `slot` runs from now on. */
 export function hasBegun(kernel: Kernel, slot: number): void {
   if (!isBeginning(kernel, slot)) return

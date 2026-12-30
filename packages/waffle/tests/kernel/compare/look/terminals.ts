@@ -1,18 +1,14 @@
 /** The terminals of a system: their settings, and what is typed, printed and shown. */
+import { Cc, CC_BYTE, TermiosWord } from "../../../../kernel/tables/termios.ts"
 import {
-  Cc,
-  CC_BYTE,
   Flow,
-  LineWord,
+  L as LineWord,
   Master,
-  MAX_TERMINALS,
   RINGS,
-  T,
-  TERMINAL_BASE,
-  TerminalRow,
-  TermiosWord,
-  WORD_BYTES,
-} from "../../core.ts"
+  Y as TerminalRow,
+} from "../../../../kernel/tables/terminal.ts"
+import { MAX_TERMINALS, T, WORD_BYTES } from "../../../../kernel/tables/layout.ts"
+import { TERMINAL_BASE } from "../../core.ts"
 import { blockAt, heldIn, type Lists, type Part, type Seen, waiting } from "./seen.ts"
 import { fieldsOf, isSaid, named, octal, rowOf } from "./words.ts"
 

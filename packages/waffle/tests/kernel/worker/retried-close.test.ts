@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
-import { Errno, startErrnoOf } from "../core.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { pageOn } from "../apps/page.ts"
 import { bootWith } from "../check.ts"
 import { Core, coreNamed } from "../core/builds.ts"

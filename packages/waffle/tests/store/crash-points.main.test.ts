@@ -3,7 +3,8 @@
  * or mixes what was written since the last flush.
  */
 import { afterAll, expect, test } from "bun:test"
-import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../kernel/core.ts"
+import { newStat, OpenFlag, Errno } from "../../kernel/tables/files.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { Trouble, VolumeError } from "../../store/disk/damage.ts"
 import { MemoryFile, SECTOR } from "./memory-file.ts"
