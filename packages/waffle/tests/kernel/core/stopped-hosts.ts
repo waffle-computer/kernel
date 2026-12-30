@@ -227,8 +227,13 @@ const TOOL: StartRequest = {
 }
 const REQUEST = packStart(TOOL)
 const WITH_TERMINAL = packStart({ ...TOOL, terminal: 0 })
-const system = (h: Hand): void => {
-  h.world.programs.beFirst(h.task.slot)
+/** By their places in `USERS`. After each stop somebody looks at the files for them. */
+const ONLOOKERS = [1, 3] as const
+/** The onlookers belong to the page. So they outlive the system, and can still make calls. */
+function system(h: Hand): void {
+  const { kernel, programs, tasks } = h.world
+  for (const at of ONLOOKERS) setProcessWord(kernel, tasks[at]!.slot, P.IsPage, 1)
+  programs.beFirst(h.task.slot)
   childOf(h, h.task, OTHER)
 }
 /** An app of the caller and of one that lives in another Worker. */
