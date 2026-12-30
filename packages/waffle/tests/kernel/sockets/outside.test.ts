@@ -1,4 +1,5 @@
 /** What the page is told of connections that it holds. */
+import { socketWord } from "../audit/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
 import { createHost, setProcessWord } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
@@ -163,8 +164,7 @@ test("a connection has the family of its server, and leads to no other server on
     expect(line.listen(1)).toBe(0)
     const server = listeningIn(outside.sockets)[0]!
     const connection = await outside.dial(server)
-    const socket = outside.sockets.socketOf(page.file(outside.slot, connection.fd))
-    expect(outside.sockets.get(socket, Socket.Domain)).toBe(domain)
+    expect(socketWord(page, outside.slot, connection.fd, Socket.Domain)).toBe(domain)
     const another = { ...server, number: server.number + 1 }
     expect(outside.isListening(server)).toBe(true)
     expect(outside.isListening(another)).toBe(false)

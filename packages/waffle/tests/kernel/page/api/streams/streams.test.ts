@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { StreamOptions, Streams } from "../../../../../kernel/page/api/streams.ts"
 import { openStreams } from "../../../../../kernel/page/api/streams.ts"
 import type { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import { Kernel, nextTurn } from "../../../core.ts"
+import { nextTurn } from "../../../core.ts"
 import { EventsInRust } from "../../../../../kernel/core/events-in-rust.ts"
 import { type OwnPage, openPage } from "./page-process.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -64,13 +64,8 @@ function scripted(chunks: readonly unknown[], isEnding: boolean) {
 }
 /** Counts how often the page asks whether anybody still reads, with whichever core. */
 function looksForReaders() {
-  const looks = [spyOn(Kernel.prototype, "poll"), spyOn(EventsInRust.prototype, "hasEnded")]
-  return {
-    count: () => looks.reduce((sum, { mock }) => sum + mock.calls.length, 0),
-    stop: () => {
-      for (const look of looks) look.mockRestore()
-    },
-  }
+  const look = page.core ? spyOn(EventsInRust.prototype, "hasEnded") : spyOn(page.kernel, "poll")
+  return { count: () => look.mock.calls.length, stop: () => look.mockRestore() }
 }
 /** How much `count` grows between two turns of the test, at most. */
 async function mostInATurn(count: () => number): Promise<number> {
