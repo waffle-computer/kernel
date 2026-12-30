@@ -77,6 +77,7 @@ export const lockTurnsInRust = inRust(
   lockTurns,
   RustFaults.TURNS.concat(
     InTypeScript.WAITER,
+    InTypeScript.PAGE_CHANGE,
     silentRecovery,
     pageGivesUp,
     {

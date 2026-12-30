@@ -125,8 +125,27 @@ class Story {
   get isPageKeptOut(): boolean {
     return this.stoodStill > (LAST_LOCK_MS * MICROSECONDS) / 2
   }
+  /** A stopped Worker can take the lock once more before it hears. Its second release must not hide a missing wake on the first. */
+  private readonly owesWake = new Set<number>()
+  private checkRelease({ kind, actor, b, step }: Note): void {
+    if (kind === N.NOTIFIES || kind === Happened.DIED || kind === Happened.CUT_OFF) {
+      this.owesWake.delete(actor)
+      return
+    }
+    if (kind !== Seen.LOCK) return
+    if (this.owesWake.has(actor))
+      this.rules.always(
+        LockProperty.WOKEN,
+        false,
+        "a stopped Worker released the lock and took it again without waking a waiter",
+        `actor ${actor} at step ${step}`,
+      )
+    if (b === 0 && this.lock.owners.isStopped) this.owesWake.add(actor)
+  }
   add(note: Note): void {
     const { kind, a, b, d } = note
+    this.checkRelease(note)
+    if (kind === N.NOTIFIES) return
     if (kind === N.STOPPED) this.lock.leaves(note)
     // It does nothing with the lock. If it was woken for it, nobody else has heard yet that this is free.
     else if (kind !== N.HEARS) this.lock.add(note)
@@ -294,6 +313,13 @@ class Story {
     const isLeft = isStopped && holder !== NOBODY && holder === cutWithLock
     if (isGivenUp && isLeft && !lock.owners.isGone(holder)) rules.sometimes(LEFT_FOR_GOOD)
     lock.end(isGivenUp, cutWithLock)
+    if (this.owesWake.size > 0)
+      rules.always(
+        LockProperty.WOKEN,
+        false,
+        "the lock was released for a stopped Worker without a wake",
+        Array.from(this.owesWake).join(", "),
+      )
   }
   private mark({ a: number, b: now, step }: Note): void {
     if (now !== IS_RETIRED) return void this.told.delete(number)

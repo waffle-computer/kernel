@@ -58,13 +58,16 @@ const freesTheLockAndTellsNobody = fault(
  * A call in Rust makes no handle that only it knows of, so `kept-handle-stays-open` and `kept-handle-closed-without-the-lock` have
  * nothing to be planted in. What it keeps meanwhile is in `kept-file-stays-open`.
  *
- * These do no harm here, because somebody puts it right at once:
- *
- * - `others-who-sleep-forgotten`: the same waiter fault runs in lock-turns, where burial cannot hide it.
- * - `freed-for-a-stopped-one-and-nobody-told`: that Worker asks for the lock once more in TypeScript. When it hears there that it
- *   has to stop, it gives the lock back and wakes the next one.
+ * The waiter-bit fault runs in lock-turns, where burial cannot hide it.
  */
 const lives = [
+  fault(
+    "freed-for-a-stopped-one-and-nobody-told",
+    WOKEN,
+    LOCK,
+    "        head().lock().notify(1);\n",
+    "",
+  ),
   takesTheLockWithItsMark,
   fault(
     "told-to-stop-and-tidies-up-under-the-lock",

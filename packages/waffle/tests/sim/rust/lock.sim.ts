@@ -11,6 +11,7 @@ const suites = [lockTurnsInRust, lockLivesInRust]
  */
 const ONLY_IN_ORDERS = {
   "given-back-once": "owner-of-the-lock-dies-in-rust",
+  "freed-for-a-stopped-one-and-nobody-told": "last-win-in-rust",
   "looked-at-then-taken-over": "last-win-in-rust",
   "told-to-stop-and-tidies-up-under-the-lock": "tidies-after-last-win-in-rust",
   "told-to-stop-and-takes-the-lock-at-its-end": "last-win-in-rust",
