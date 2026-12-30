@@ -36,6 +36,13 @@ const ONLY_WHEN_CHOSEN: readonly string[] = [
   `${PACKAGE}/tests/kernel/core/store-check.ts`,
   `${PACKAGE}/tests/kernel/core/recorded-steps.test.ts`,
 ]
+/** Tests that ask this file for a build with steps skip all of them where there is none. */
+const ASKS_FOR_STEPS = `${PACKAGE}/tests/kernel/core/stepped.ts`
+/** Such a test opens the checked build beside the plain one only where there is one. */
+const ONLY_WHERE_THERE: readonly string[] = [
+  `${PACKAGE}/tests/kernel/page/lock-recovery.test.ts`,
+  `${PACKAGE}/tests/kernel/worker/interrupted-terminal.test.ts`,
+]
 const OPENS =
   /\bcoreFile\(\s*["'`](plain|checked|loads)\/|\b(?:buildOf|modulesFor|prepareCore|chooseCore)\(\s*Core\.(\w+)|\bcore: Core\.(\w+)/g
 const read = (path: string): string => readFileSync(join(ROOT, path), "utf8")
@@ -66,7 +73,7 @@ function closureOf(entries: readonly string[]): ReadonlySet<string> {
 }
 function openedBy(entries: readonly string[]): readonly Build[] {
   return Array.from(closureOf(entries))
-    .filter((path) => !ONLY_WHEN_CHOSEN.includes(path))
+    .filter((path) => !ONLY_WHEN_CHOSEN.includes(path) && !ONLY_WHERE_THERE.includes(path))
     .flatMap((path) => buildsNamedIn(read(path), OPENS))
 }
 
@@ -189,6 +196,29 @@ test("a file that opens a build only when a run has chosen it still names one", 
       buildsNamedIn(read(path), OPENS).some((build) => WITH_STEPS.some((one) => one === build)),
       path,
     ).toBe(true)
+})
+
+/** The files with tests that a run gives to `core` once it has made the builds with steps. */
+function testsWithSteps(run: Run, core: Core): readonly string[] {
+  const first = run.steps.findIndex((step) => madeIn(step, run) === WITH_STEPS)
+  if (first === -1) return []
+  return run.steps.slice(first + 1).flatMap((step) =>
+    textOf(step.run)
+      .split("\n")
+      .filter((line) => new RegExp(`\\bLAB_CORE=${core}(?=\\s)`).test(line))
+      .flatMap((line) => testsNamedIn(line, textOf(step["working-directory"]) || ".")),
+  )
+}
+test("what a Worker of the checked core leaves is recovered by that and by the plain one, in a job with both", () => {
+  const asking = Array.from(new Glob(`${PACKAGE}/tests/kernel/**/*.test.ts`).scanSync(ROOT))
+    .filter((path) => importsOf(path).includes(ASKS_FOR_STEPS))
+    .toSorted()
+  expect(asking).toEqual(ONLY_WHERE_THERE.toSorted())
+  const runs = workflows.flatMap(runsOf)
+  for (const core of [Core.CHECKED, Core.RUST]) {
+    const given = new Set(runs.flatMap((run) => testsWithSteps(run, core)))
+    expect([core, asking.filter((path) => !given.has(path))]).toEqual([core, []])
+  }
 })
 
 /** What in a page asks its site for a build with steps, and what a suite says to it for that. */

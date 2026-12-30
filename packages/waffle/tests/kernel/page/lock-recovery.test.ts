@@ -15,15 +15,22 @@ import { auditFiles } from "../audit/files.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { Core } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
+import { coreFile } from "../core/files.ts"
 import { transparent } from "../core/sim.ts"
+import { buildWithSteps } from "../core/stepped.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile, openFiles } from "../scene.ts"
 import { GONE, OTHER } from "../world.ts"
 import { pageStore, type PageStore } from "./page-store.ts"
 
 const selected = await chooseForFile(afterAll)
-/** Only the builds with steps say when they are about to touch the lock. */
-const withSteps = test.skipIf(selected !== Core.CHECKED && selected !== Core.LOADS)
+const steps = buildWithSteps(selected)
+const withSteps = test.skipIf(steps === undefined)
+/** Only a build with steps says when it is about to touch the lock. With the plain one selected, the rest of the page stays plain. */
+const paused =
+  steps !== undefined && selected === Core.RUST
+    ? await WebAssembly.compile(await coreFile("checked/kernel.wasm"))
+    : undefined
 const FREE = 0
 const HALF_MADE = 77
 const TURNS = 6
@@ -64,7 +71,7 @@ class Watched {
     const { modules } = core!.needed
     const sim = transparent(modules.tables, nothing)
     const lock = (page.at.base + Head.LOCK) * Int32Array.BYTES_PER_ELEMENT
-    this.core = new CheckedCore(modules, owner, nothing, {
+    this.core = new CheckedCore(paused ? { ...modules, kernel: paused } : modules, owner, nothing, {
       ...sim,
       pause: (_site, address) => {
         const holder = words[Head.LOCK]! & LOCK_OWNER
