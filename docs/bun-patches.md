@@ -103,6 +103,14 @@ The SDK's `src/new/waffle/terminal.rs` exposes the terminal API from [Waffle lib
 
 Both Rust sources use the MIT or Apache-2.0 license. The target generator, staging code, ABI comparisons and test commands are original. The Unix command uses the published same-file and walkdir crates unchanged.
 
+The bindings in `src/new/waffle` follow the address lookup flags and errors in
+[`netdb.h`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include/netdb.h)
+and expose `posix_spawn_file_actions_addclosefrom_np` and `POSIX_SPAWN_SETSID` from
+[`spawn.h`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include/spawn.h).
+Waffle libc 0.4.34 accepts the session flag in the attribute setter.
+[`posix_spawn`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-bottom-half/sources/waffle-process.c#L788-L799)
+returns `ENOSYS` when it sees that flag.
+
 ## Device number macros
 
 Neither installed profile includes `sys/sysmacros.h`. The ABI probe uses an unchanged copy of [musl's header in Waffle libc 0.4.17](https://github.com/waffle-computer/wasi-libc/blob/5dfbf82247a5ab6d2428806e1390fb716061601a/libc-top-half/musl/include/sys/sysmacros.h) under the [musl MIT license](https://github.com/waffle-computer/wasi-libc/blob/5dfbf82247a5ab6d2428806e1390fb716061601a/libc-top-half/musl/COPYRIGHT). The probe compares Rust's `major`, `minor` and `makedev` with the C macros across both bit boundaries and the full width of `dev_t`.

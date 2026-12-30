@@ -88,8 +88,15 @@ debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
 - Remove guest linker, CC, AR, CFLAGS and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
-Run `bun run test:rust-sdk` from the checkout to check both targets and build the
-[external projects](../../tools/rust-sdk/external.test.ts). It runs the commands in the runtime,
-except for two kinds. The kernel can't start commands with threads yet unless their build has prepared
-them, and it has no `posix_fallocate`, which the test of the C interface needs. Of those it checks only
-that the runtime has every import they ask for.
+## Check the installation
+
+Run `bun run test:rust-sdk` from the kernel checkout. The suite builds
+[external projects](../../tools/rust-sdk/external.test.ts) and runs Unix,
+process and pthread commands in Waffle. The runner prepares threaded commands
+before starting them.
+
+The [ABI test](../../tools/rust-sdk/abi.test.ts) compiles C prototypes against
+each target's headers. It then runs debug and release commands that compare
+constants, function addresses and record layouts. Each command must print
+`waffle-libc-abi ok`. Two deliberately broken builds check the diagnostics
+for a wrong signal mask size and a missing socket implementation.
