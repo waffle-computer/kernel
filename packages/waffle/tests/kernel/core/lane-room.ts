@@ -326,9 +326,12 @@ class Room {
     this.apart = exports.apart as WebAssembly.Global<"i32">
     this.events = this.newEvents()
     this.sockets = this.newSockets()
-    const all = [this.file, this.free, this.directory, this.root]
+    const created = this.exports[`${FS}.memfd_create`]!(FIRST, 0, 0, OUT)
+    if (created !== 0) throw new Error(`memfd_create: ${created}`)
+    const memfd = this.view.getUint32(OUT, true)
+    const all = [this.file, this.free, this.directory, this.root, memfd]
     this.next = 1 + Math.max(...all, ...Object.values(this.events), ...Object.values(this.sockets))
-    this.rights = this.allRights()
+    this.rights = this.allRights(memfd)
     this.prepare()
   }
 
@@ -520,7 +523,7 @@ class Room {
   private path(at: number, text: string): [at: number, bytes: number] {
     return [at, new TextEncoder().encodeInto(text, this.bytes.subarray(START + at)).written]
   }
-  private allRights(): Rights {
+  private allRights(memfd: number): Rights {
     const { file, directory, root } = this
     const { event, epoll, timer, watcher } = this.events
     const known = this.path(FIRST, "/open/a")
@@ -597,6 +600,8 @@ class Room {
       poll_oneoff: [{ args: poll }, { args: isOver }, { args: waits, wakes: 1 }],
     }
     const fs: Rights = {
+      memfd_create: { args: [...known, 0, OUT] },
+      fd_get_seals: { args: [memfd, OUT] },
       chdir: { args: folder, before: () => void this.path(THIRD, "/open") },
       fd_filestat_ext: { args: [file, OUT, STAT_BYTES] },
       fd_lock: {
