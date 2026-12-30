@@ -1,12 +1,11 @@
 /** A tab's own disk Worker opens a volume in which something is damaged, and the tab's system starts on it. */
-import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test"
+import { afterAll, afterEach, expect, setDefaultTimeout } from "bun:test"
 import type { DiskSetup } from "../../../kernel/page/disk-messages.ts"
 import { DiskNews, type FromDisk, type ToDisk } from "../../../kernel/tabs/news.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 import { writtenOver } from "../../store/leaves.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { sizeOf } from "../../store/one-value.ts"
-import { Core } from "../core/builds.ts"
 import { memoryFor } from "../page/api/memory.ts"
 import { LATE, neededIn, TREES_APART } from "../page/disk/apart.ts"
 import {
@@ -19,12 +18,10 @@ import {
   programsWith,
   said,
 } from "../page/disk/used-volume.ts"
-import { chooseForFile } from "../scene.ts"
+import { chooseForFile, testShipped } from "../scene.ts"
 import { LINE, PAGE_LOCK, type PlayedVolume } from "./played-disk-worker.ts"
 
-const core = await chooseForFile(afterAll)
-// The real script of the disk Worker has no pauses to give to a build that asks for them.
-const testInWorker = test.skipIf(core !== Core.RUST)
+await chooseForFile(afterAll)
 
 /** Only for a Worker that never answers. */
 const HANG_MS = 120_000
@@ -77,7 +74,7 @@ async function start(volume: PlayedVolume) {
 }
 const STARTED = { mounted: DiskNews.MOUNTED, started: DONE }
 
-testInWorker.each(TREES_APART)(
+testShipped.each(TREES_APART)(
   "a tab goes by the tree that has the folders of its start: %s",
   async (_, make) => {
     const apart = make()
@@ -87,7 +84,7 @@ testInWorker.each(TREES_APART)(
     expect({ mounted, started }).toEqual(STARTED)
   },
 )
-testInWorker.each(TREES_APART)(
+testShipped.each(TREES_APART)(
   "a tab looks again when the device doesn't give what its start needs: %s",
   async (_, make) => {
     const apart = make()

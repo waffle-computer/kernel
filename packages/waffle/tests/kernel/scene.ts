@@ -36,6 +36,8 @@ export async function chooseForFile(
 
 /** For a test that does something at each step of a Worker. Of the two builds in Rust only the one for tests has steps. */
 export const testSteps = test.skipIf(coreNamed(process.env.LAB_CORE) === Core.RUST)
+/** For a test of a script that ships: it has no pauses to give to a build that asks for them. */
+export const testShipped = test.skipIf(coreNamed(process.env.LAB_CORE) !== Core.RUST)
 /** Only for one that hangs. Some tests that go through every step can take over 30 seconds in CI. */
 export const ALL_STEPS_HANG_MS = 180_000
 
