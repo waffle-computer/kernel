@@ -37,6 +37,8 @@ const inRust = (name: string, work: () => Promise<void>): void =>
 const X = 100
 const [FIRST, SECOND, THIRD] = [11, 22, 33] as const
 const KILLED = signaled(Signal.KILL)
+/** What a call that was cut off has noted. Not 0, which `halfOpen` says when there is nothing. */
+const SOMEBODY = 7
 
 let scene: Scene | undefined
 /** Nothing that a test has begun is left: no row, no writer, no buffer and no memory. */
@@ -610,7 +612,7 @@ inRust(
       end.call(kernel, slot, over)
     }
     host.runs(image, async () => {
-      host.files.waiter = calls.halfOpen = parent.slot
+      host.files.waiter = calls.halfOpen = SOMEBODY
       try {
         breaksDown(scene!)
       } finally {
