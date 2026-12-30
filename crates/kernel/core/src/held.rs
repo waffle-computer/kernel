@@ -2,6 +2,7 @@
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
 //! the same two words for it, and the end of a thread lets go of both.
 use crate::calls::{AT_CWD, Caller, begin};
+use crate::cuts;
 use crate::ends::drop_use;
 use crate::locks;
 use crate::waits;
@@ -142,10 +143,15 @@ pub fn make_way(locked: Locked, me: Caller) {
     }
 }
 
-/// The call is over, or a handler runs in the middle of it. It keeps up to two files.
+/// The call is over, or a handler runs in the middle of it. It keeps up to two files, and the one that it makes longer or shorter.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
+    if !me.thread.cuts().is(None)
+        && let Err(refusal) = cuts::drop_kept(caller)
+    {
+        return Err::<(), _>(refusal).into();
+    }
     let kept = [me.thread.uses(), me.thread.uses_too()];
     let is_used = kept.iter().any(|word| !word.is(None));
     let has_note = !me.slot.lock_wait().waiter().is(None);

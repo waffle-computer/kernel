@@ -2,7 +2,7 @@
 use crate::alarms::pass_alarm_on;
 use crate::apps::leave_app;
 use crate::calls::{Behind, Caller, begin, is_stored};
-use crate::cuts::end_cut;
+use crate::cuts::{drop_kept, end_cut};
 use crate::epoll;
 use crate::exec::go_on;
 use crate::fifos;
@@ -45,6 +45,10 @@ use ground::word::{OrZero, Word};
 /// another program. Answers whether nobody is there to start that one.
 #[unsafe(no_mangle)]
 pub extern "C" fn end(caller: u32, status: i32, now: Moment) -> Answer {
+    // In steps of its own. What a lost Worker had is dropped by whoever buries it.
+    if let Err(refusal) = drop_kept(caller) {
+        return Err::<(), _>(refusal).into();
+    }
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         leave(locked, me.slot, Status::from_number(status), now);

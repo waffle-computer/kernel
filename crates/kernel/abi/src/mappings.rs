@@ -53,6 +53,25 @@ crate::numbered! { Pages
     Save = 2,
     Reserve = 3,
 }
+// Steps of a size that crosses several parts. The state between two of them is
+// the start of the stage, and only the kernel reads it.
+crate::numbered! { Resize
+    Begin = 1,
+    Continue = 2,
+    // The next call is the write whose gap is prepared.
+    Ready = 3,
+    Abandon = 4,
+}
+crate::numbered! { Goal
+    // The file gets this size, whatever it has now.
+    Size = 1,
+    // It gets longer.
+    Grow = 2,
+    // All from the end up to the last byte of a write is prepared.
+    Gap = 3,
+    // The size is published. What was behind it is cleared.
+    Clear = 4,
+}
 
 pub mod protection {
     pub const READ: u32 = 1;
@@ -94,4 +113,5 @@ pub type Exchange = extern "C" fn(u32, u32, u64, u32, bool) -> Answer;
 pub type Part = extern "C" fn(u32, u32) -> Answer;
 pub type MappingBuffer = extern "C" fn(u32, u32, i32, u32) -> Answer;
 pub type MappingPages = extern "C" fn(u32, u32, i32, u32, u32, u64) -> Answer;
+pub type MappingResize = extern "C" fn(u32, i32, i32) -> Answer;
 pub type Visit = extern "C" fn(u32, i32, i64, u32, bool) -> Answer;

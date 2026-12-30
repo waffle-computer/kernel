@@ -25,7 +25,13 @@ import { close, fillAt, open, resize } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
 const PartState = { Asked: 1, Ready: 2, Full: 3 } as const
-const Need = { Mapping: -(2 ** 31) + 2, Transfer: -(2 ** 31) + 3 } as const
+const Need = {
+  Mapping: -(2 ** 31) + 2,
+  Transfer: -(2 ** 31) + 3,
+  Resize: -(2 ** 31) + 4,
+} as const
+const Resize = { Begin: 1, Continue: 2, Ready: 3 } as const
+const STATE_BYTES = 64
 const WRITE_SEAL = 8
 const PAGE = 4096
 const PIECE = 16 * 1024
@@ -48,6 +54,7 @@ interface FileCalls {
   take_pages(caller: number, fd: number, from: number, bytes: number, step: number): bigint
   write_pages(caller: number, fd: number, from: number, bytes: number, step: number): bigint
   truncate(caller: number, fd: number, size: bigint, step: number): bigint
+  mapping_resize(caller: number, fd: number, action: number): number
   seek(caller: number, fd: number, offset: bigint, whence: Whence): bigint
   add_seals(caller: number, fd: number, bits: number): number
   ask_disk(caller: number, asked: number): bigint
@@ -116,6 +123,29 @@ class File {
   cut(to: number): bigint {
     return this.calls.truncate(this.caller, this.fd, BigInt(to), Step.MORE)
   }
+  /** All steps of a resize that a call has asked for. The part is held, and each clear goes to `finish`. */
+  prepare(finish: (answer: number) => void): Uint8Array {
+    this.f.equal("resize tag", this.area.getInt32(AREA.NEED_FIRST, true), Need.Resize)
+    let state = new Uint8Array(0)
+    let action: number = Resize.Begin
+    for (;;) {
+      this.core.stage.set(state)
+      const answer = this.calls.mapping_resize(this.caller, this.fd, action)
+      if (answer < 0) throw new Error(`mapping_resize: ${answer}`)
+      state = this.core.stage.slice(0, STATE_BYTES)
+      if (this.area.getInt32(AREA.NEED_FIRST, true) === Need.Transfer) finish(answer)
+      if (answer === 0) return state
+      action = Resize.Continue
+    }
+  }
+  /** A write behind the end, whose gap is prepared. */
+  writeBehind(from: number, bytes: Uint8Array, finish: (answer: number) => void): bigint {
+    this.f.equal("the gap comes first", answerOf(this.write(from, bytes.length)), Answer.NEEDS)
+    this.core.stage.set(this.prepare(finish))
+    this.f.equal("ready", this.calls.mapping_resize(this.caller, this.fd, Resize.Ready), 0)
+    this.core.stage.set(bytes)
+    return this.write(from, bytes.length)
+  }
   need(reply: bigint, ref = FIRST): void {
     this.f.equal("retry", answerOf(reply), Answer.NEEDS)
     this.f.equal("mapping need", this.area.getInt32(AREA.NEED_FIRST, true), Need.Mapping)
@@ -149,7 +179,7 @@ const cases: Cases = {
     const data = new Uint8Array(buffer, 0, PART).fill(37)
     const marks = new BigUint64Array(buffer, PART)
     const file = { buffer, brings: 0n, raise: () => ++file.brings }
-    const retry = a.write(PIECE - 1, 4)
+    const retry = a.write(5, 4)
     f.equal("wait on this part", transfer.needed(answerOf(retry)), FIRST)
     transfer.finish(answerOf(retry), FIRST, file, true)
     f.equal("no early write", file.brings, 0n)
@@ -159,11 +189,13 @@ const cases: Cases = {
     transfer.finish(answerOf(cut), FIRST, file, true)
     f.equal("only the truncated bytes changed", data.slice(8, 18).join(), "37,0,0,0,0,0,0,0,0,37")
     f.equal("only one dirty piece", marks.join(), "1,0,0,0")
-    a.core.stage.set([8, 7, 6, 5])
-    const written = a.write(PIECE - 1, 4)
+    const written = a.writeBehind(PIECE - 1, Uint8Array.of(8, 7, 6, 5), (answer) =>
+      transfer.finish(answer, FIRST, file, true),
+    )
     moved(f, written, 4)
+    f.equal("what lies before the bytes and under them is clear first", marks.join(), "2,2,0,0")
     transfer.finish(-Errno.BADF, FIRST, file, true)
-    f.equal("an error never uses a stale transfer", file.brings, 1n)
+    f.equal("an error never uses a stale transfer", file.brings, 2n)
     let mismatch = false
     try {
       transfer.finish(answerOf(written), SECOND, file, true)
@@ -171,20 +203,25 @@ const cases: Cases = {
       mismatch = error instanceof Error && error.message.includes("held part")
     }
     f.isTrue("a different held part cannot receive this write", mismatch)
-    f.equal("wrong part stays clean", file.brings, 1n)
+    f.equal("wrong part stays clean", file.brings, 2n)
     transfer.finish(answerOf(written), FIRST, file, true)
-    f.equal("one stamp for both pieces", marks.join(), "2,2,0,0")
+    f.equal("one stamp for both pieces", marks.join(), "3,3,0,0")
     f.isTrue(
       "the whole gap is clear",
       data.subarray(9, PIECE - 1).every((byte) => byte === 0),
     )
-    f.equal("only four payload bytes", data.slice(PIECE - 1, PIECE + 4).join(), "8,7,6,5,37")
+    f.equal(
+      "the four bytes, and zeros up to the end of the page",
+      data.slice(PIECE - 1, PIECE + 4).join(),
+      "8,7,6,5,0",
+    )
+    f.equal("the next page stays", data[PIECE + PAGE], 37)
     a.core.stage.fill(99)
     const read = a.read(PIECE - 2, 8)
     moved(f, read, 5)
     transfer.finish(answerOf(read), FIRST, file, false)
     f.equal("short read through EOF", a.core.stage.subarray(0, 6).join(), "0,8,7,6,5,99")
-    f.equal("read leaves the stamp", file.brings, 2n)
+    f.equal("read leaves the stamp", file.brings, 3n)
     a.finish()
   },
   "a second owner cannot borrow Busy and a retry may find a different part"(f) {
@@ -310,8 +347,8 @@ const cases: Cases = {
     a.transfer(3, PART - 3, 0, SECOND)
     a.visit(PART, PAGE, SECOND, 3, 0, PART + 3)
     a.visit(PART + 3, PAGE, 0, 0, 0, PART + 3)
-    moved(f, a.cut(PART + 9), 0)
-    a.transfer(3, 6, 0, SECOND)
+    moved(f, a.cut(PART + 9), 1)
+    a.prepare(() => a.transfer(3, 6, 0, SECOND))
     a.visit(PART + 4, PAGE, SECOND, 5, 4, PART + 9)
     a.finish()
   },
@@ -356,13 +393,15 @@ const cases: Cases = {
   "a write retries at live EOF and preserves the gap and caller bytes"(f) {
     const a = new File(f, 17)
     a.attach()
-    a.need(a.write(PIECE - 1, 4))
+    a.need(a.write(5, 4))
     a.hold()
     moved(f, a.cut(9), 0)
     a.transfer(9, 8, 0)
-    a.core.stage.set([8, 7, 6, 5])
-    moved(f, a.write(PIECE - 1, 4), 4)
-    a.transfer(9, PIECE - 1 - 9, 4)
+    const written = a.writeBehind(PIECE - 1, Uint8Array.of(8, 7, 6, 5), () =>
+      a.transfer(9, PIECE + PAGE - 9, 0),
+    )
+    moved(f, written, 4)
+    a.transfer(PIECE - 1, 0, 4)
     f.equal("staged input", a.core.stage.subarray(0, 4).join(), "8,7,6,5")
     a.visit(PIECE, 8, FIRST, 3, PIECE, PIECE + 3)
     a.finish()

@@ -11,6 +11,7 @@ import { CREATE, pagesOf, Volume } from "../disk-volume.ts"
 import { PAGE as WASM_PAGE } from "../mapping-fixture.ts"
 import { bytesOf, close, fillText, readAt, resize, writeAt } from "../programs.ts"
 import { chooseForFile } from "../../scene.ts"
+import { Home, Host } from "../mapping-resize/host.ts"
 import { File, finish, heldOff, PATH, PIECE } from "./file.ts"
 
 const chosen = await chooseForFile(afterAll)
@@ -185,8 +186,10 @@ inRust("a cut and regrowth invalidate a reservation even when the end page is un
   expect(free - h.head(Head.PAGES_LEFT)).toBe(10)
   file.busy(Busy.Take)
   expect(resize(h, fd, PAGE)).toBe(0)
-  expect(resize(h, fd, size)).toBe(0)
   file.busy(Busy.Release)
+  // A longer file takes the steps of `mapping_resize`, which hold the part themselves.
+  const home = new Home(h.world.words, file.part, 0, file.buffer)
+  expect(Host.of(h.world, new Map([[file.part, home]])).resize(fd, size)).toBe(0)
   calls.stage.fill(0xff)
   finish(pass)
   file.free()

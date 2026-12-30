@@ -11,7 +11,7 @@ use ground::edit::Edit;
 use ground::tables::store::{Inode, Place, head};
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Space {
+pub(crate) struct Space {
     pub pages: u32,
     pub maps: u32,
 }

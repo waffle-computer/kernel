@@ -2,6 +2,7 @@
 //! on one memory's list, one copy of each whole part that the request hits.
 pub(crate) mod access;
 mod admission;
+mod backing;
 mod buffers;
 pub(crate) mod disk;
 pub(crate) mod fork;
@@ -12,6 +13,7 @@ mod parts;
 mod protection;
 mod ranges;
 pub(crate) mod recovery;
+mod resize;
 pub(crate) mod turns;
 mod visits;
 

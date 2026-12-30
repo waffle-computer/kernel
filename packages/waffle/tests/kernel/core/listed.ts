@@ -463,6 +463,8 @@ const STOPPED_BY: Readonly<Record<string, string>> = {
   mapping_fill: "mapping-stops.ts stops publication under Busy",
   mapping_finish: "mapping-stops.ts stops rollback of a filled mapping",
   mapping_retire: "mapping-stops.ts stops retirement of the final part",
+  mapping_resize:
+    "mapping-resize.ts ends a Worker at every step, of files in memory and saved ones",
   memfd_create: "page.ts stops creation before and after each store",
   add_seals: "page.ts stops the change of seals",
   allocate: "page.ts stops allocation across the first indirect page",

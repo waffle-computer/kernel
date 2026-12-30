@@ -3,6 +3,7 @@
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
 use crate::calls::begin;
+use crate::cuts::drop_kept_of;
 use crate::ends::{close_orphan, give_up_blocks, hand_over, leave, let_go, release_handle};
 use crate::jobs::running_in;
 use crate::long_writes::free_held;
@@ -14,6 +15,7 @@ use crate::workers::demand_worker;
 use abi::layout::{FileKind, WorkerState, caller, taken_over};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
+use ground::edit::{Edit, edit};
 use ground::held_pages::has_held;
 use ground::ids::{FileId, HandleId, Owner, Slot, WorkerId};
 use ground::lock::{self, Locked};
@@ -27,11 +29,12 @@ use ground::tables::store::HandleOwner;
 #[unsafe(no_mangle)]
 pub extern "C" fn condemn(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
-    for_everybody(caller, |locked| {
+    for_everybody(caller, |edit| {
+        let locked = *edit;
         locked.retire(gone);
         locked.set(gone.row().state(), WorkerState::Dead);
         if !recovery::defer(locked, gone) {
-            end_programs(locked, gone, true, now);
+            end_programs(edit, gone, true, now);
         }
         Ok(())
     })
@@ -62,12 +65,13 @@ pub unsafe extern "C" fn take_over(caller: u32, gone: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
-    for_everybody(caller, |locked| {
+    for_everybody(caller, |edit| {
+        let locked = *edit;
         recovery::recover(locked, gone);
         close_orphans(locked, gone);
         terminals::recover_page(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
-        end_programs(locked, gone, false, now);
+        end_programs(edit, gone, false, now);
         release_rows(locked, gone, now);
         hand_over(locked, BlockOwner::from(gone), None, 0, 0);
         free_own(locked, gone);
@@ -135,15 +139,15 @@ pub extern "C" fn dismiss_all(caller: u32) -> Answer {
 #[unsafe(no_mangle)]
 pub extern "C" fn end_disk_waits(caller: u32) -> Answer {
     for_everybody(caller, |locked| {
-        wake_waiters(locked, global::disk_wait());
+        wake_waiters(*locked, global::disk_wait());
         Ok(())
     })
 }
 /// A change after which everybody looks again.
 #[inline(always)]
-fn for_everybody(caller: u32, change: impl FnOnce(Locked) -> Result<(), Refusal>) -> Answer {
+fn for_everybody(caller: u32, change: impl FnOnce(Edit) -> Result<(), Refusal>) -> Answer {
     let (me, mut outside) = begin(caller);
-    let changed = lock::with(&mut outside, me.worker, change);
+    let changed = edit(&mut outside, me.worker, change);
     if changed.is_ok() {
         lock::wake_everybody(&mut outside, me.worker);
         // Where a program has ended, its process may go on with another one, and that waits for a Worker with nothing to do.
@@ -164,7 +168,8 @@ fn held_by(gone: WorkerId) -> impl Iterator<Item = Slot> {
 // What happens to the programs of the Worker, and to what it had
 
 /// The programs end for everybody: their status, pipes and wakes. `stops` says that the Worker may still write.
-fn end_programs(me: Locked, gone: WorkerId, stops: bool, now: Moment) {
+fn end_programs(edit: Edit, gone: WorkerId, stops: bool, now: Moment) {
+    let me = *edit;
     for slot in running_in(gone) {
         let row = slot.row();
         if stops {
@@ -178,6 +183,7 @@ fn end_programs(me: Locked, gone: WorkerId, stops: bool, now: Moment) {
         };
         give_up_blocks(me, slot, keeper);
         me.savepoint();
+        drop_kept_of(edit, row);
         leave(me, slot, Status::ended_by(Signal::KILL), now);
         me.savepoint();
     }

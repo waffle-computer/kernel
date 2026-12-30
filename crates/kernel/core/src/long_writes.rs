@@ -230,9 +230,7 @@ fn write(
             Err(Stopped::Halt(Halt::Refused(Refusal::Busy))) => return Err(Refusal::Busy.into()),
             // Keep the loan for a synchronous Busy retry. A host that has
             // to yield returns the loan first and restarts from take_pages.
-            Err(Stopped::Halt(Halt::Refused(Refusal::Needs)))
-                if me.area().need_first().is(crate::needs::MAPPING) =>
-            {
+            Err(Stopped::Halt(Halt::Refused(Refusal::Needs))) if access::is_for_host(me.area()) => {
                 return Err(Refusal::Needs.into());
             }
             Err(Stopped::Halt(halt)) => break halt,
