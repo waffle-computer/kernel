@@ -453,6 +453,11 @@ fn way_into(me: Caller, who: Who, inode: InodeId, wanted: Wanted) -> Result<Way,
     if kind == Some(FileType::Socket) && !only_name {
         return Err(Errno::ENXIO.into());
     }
+    // The page makes its file calls one after another, so all of them would wait for the other end. Without waiting, whoever waits
+    // there would take the page for that end.
+    if kind == Some(FileType::Fifo) && !only_name && me.worker == Owner::PAGE {
+        return Err(Errno::ENXIO.into());
+    }
     match kind {
         // A link or socket can only have reached here with O_PATH.
         Some(FileType::Dir | FileType::Link | FileType::Socket) => Ok(Way::Whole),
