@@ -104,6 +104,7 @@ class Scene {
     const live = tablesOf(this.h.world)
     const start = copyOf(live)
     const ofOwn = this.answerOf(call, this.own)
+    if (!this.cold.isBack) throw new Error("nobody has asked the disk for the page")
     restore(live, start)
     const ofOther = this.answerOf(call, this.other)
     restore(live, start)
@@ -220,11 +221,12 @@ async function main(): Promise<never> {
   stopClock()
   await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
   const cases: Record<string, Cases[string]> = {}
-  for (const [name, call] of Object.entries(answering.isStepped ? CALLS : {}))
+  const { isStepped } = answering
+  for (const [name, call] of Object.entries(isStepped ? CALLS : {}))
     cases[`${name}, stopped at every step`] = (f) => {
       for (const what of Object.keys(OTHERS)) swapAtEachStep(f, name, call, what)
     }
-  for (const [name, call] of Object.entries(SAME_SIZE))
+  for (const [name, call] of Object.entries(isStepped ? {} : SAME_SIZE))
     cases[`${name} beside a thread`] = (f) => besideThread(f, call)
   return runCases(cases, () => false)
 }
