@@ -40,6 +40,7 @@ const ONLY_WHEN_CHOSEN: readonly string[] = [
 const ASKS_FOR_STEPS = `${PACKAGE}/tests/kernel/core/stepped.ts`
 /** Such a test opens the checked build beside the plain one only where there is one. */
 const ONLY_WHERE_THERE: readonly string[] = [
+  `${PACKAGE}/tests/kernel/page/image-renewal.test.ts`,
   `${PACKAGE}/tests/kernel/page/lock-recovery.test.ts`,
   `${PACKAGE}/tests/kernel/worker/interrupted-terminal.test.ts`,
 ]
