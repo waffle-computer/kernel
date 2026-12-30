@@ -1538,14 +1538,21 @@ test("a tab in line keeps nothing of each look, however long another tab has the
       // It says so in each turn, once it has looked.
       while (w[Head.DISK_IDLE] !== DiskState.IDLE) await nextTask()
     }
-    // The timers of the last looks end, and before the first count also those of the tests before this one.
-    await Bun.sleep(500)
+    // The timers of the last looks end.
+    await Bun.sleep(200)
     Bun.gc(true)
     return heapStats().objectCount
   }
-  const before = await objectsAfterLooks()
+  let before = await objectsAfterLooks()
+  let most = 0
+  // Something of the tests before this one can go in one of these rounds, and hide what stays in it.
+  for (let round = 0; round < 4; round++) {
+    const now = await objectsAfterLooks()
+    most = Math.max(most, now - before)
+    before = now
+  }
   // One object for each look would be `MANY`.
-  expect((await objectsAfterLooks()) - before).toBeLessThan(MANY / 10)
+  expect(most).toBeLessThan(MANY / 10)
   expect(await free()).toBe(FINISHED)
 })
 
