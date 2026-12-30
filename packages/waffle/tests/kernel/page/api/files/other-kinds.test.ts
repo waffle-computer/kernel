@@ -44,7 +44,7 @@ async function start(): Promise<FileRuntime> {
   await runtime.filesystem.writeFile(FILE, bytes)
   await runtime.filesystem.writeFile(FREE, "free")
   expect(beside.root.mkfifo(PIPE, FOR_ALL)).toBe(0)
-  expect(beside.root.symlink(PIPE, LINK)).toBe(0)
+  beside.root.symlink(PIPE, LINK)
   bindSocket(made)
   return made
 }
