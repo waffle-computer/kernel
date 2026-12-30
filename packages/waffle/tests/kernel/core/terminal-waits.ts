@@ -11,25 +11,23 @@ import {
   Ioctl,
   Lflag,
   PtyFlag,
-} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { L } from "../../../kernel/core-ts/terminals/kernel/line.ts"
-import { Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { ENXIO, Open } from "../../../kernel/core-ts/abi/wire.ts"
-import { FD_CLOEXEC, G, Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { FdFlag } from "../../../kernel/abi/wire.ts"
+} from "../../../kernel/tables/termios.ts"
+import { L, Y, PTMX, PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
+import { ENXIO, Open, FdFlag } from "../../../kernel/abi/wire.ts"
 import {
-  Disposition,
+  FD_CLOEXEC,
+  G,
+  Signal,
   Errno,
   P,
   ProcState,
-  PTMX,
-  PTY_MAJOR,
   T,
-  type Task,
-  TERMINAL_BASE,
   THREAD_OVER,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
+import { TERMINAL_BASE } from "../core.ts"
 import { jumpOut } from "../still-waits.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"

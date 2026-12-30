@@ -1,12 +1,13 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1982264543;
+pub const VERSION: i32 = -719865672;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
     pub const FILE_HINT: u32 = 72;
     pub const BEGAN: u32 = 80;
     pub const MEMORY_LIMIT: u32 = 88;
+    pub const BROKEN: u32 = 92;
     pub const BLOCKS: u32 = 100;
     pub const PIPE_HINT: u32 = 104;
     pub const DEMAND: u32 = 128;
@@ -578,7 +579,6 @@ pub mod head {
     pub const LOSS: u32 = 1324;
     pub const LOSS_SINCE: u32 = 1328;
     pub const MARKED: u32 = 1336;
-    pub const TURNS: u32 = 1340;
     pub const DISK_BLOCKS: u32 = 1344;
     pub const DISK_FREE: u32 = 1348;
     pub const DISK_AVAILABLE: u32 = 1352;
@@ -827,7 +827,6 @@ pub mod store {
     pub const LOCK_WAITERS: i32 = 1073741824;
     pub const LONGEST_NAME: i32 = 255;
     pub const LONGEST_PATH: i32 = 4095;
-    pub const LONG_COPY: i32 = 65536;
     pub const LONG_WRITE_PAGES: i32 = 1024;
     pub const MAX_VOLUMES: i32 = 16;
     pub const MAX_WORKERS: i32 = 256;
@@ -836,11 +835,9 @@ pub mod store {
     pub const NAME_LENGTH: i32 = 65535;
     pub const NAME_REMOVED: i32 = 1073741824;
     pub const NO_CUT: i32 = 2147483647;
-    pub const ONE_TURN: i32 = 2;
     pub const ON_DISK: i32 = -2147483648;
     pub const OVERFLOW_WORDS: i32 = 14;
     pub const PAGE: i32 = 4096;
-    pub const PAGE_WAITS: i32 = 1;
     pub const PAGE_WORDS: i32 = 1024;
     pub const PERMISSIONS: i32 = 4095;
     pub const PLACES_LOST_LEAST: i32 = 256;
@@ -1675,6 +1672,15 @@ pub mod wire {
     pub const LIBC_CANCEL: i32 = 34;
     pub const FROM_THREAD: i32 = -6;
 }
+crate::numbered! { Place
+    EntryWithoutChild = 1,
+    DirtyEntryWithoutParent = 2,
+}
+pub mod broken {
+    pub const NONE: u32 = 0;
+    pub const PLACE_BITS: u32 = 8;
+    pub const PLACE_MASK: u32 = 255;
+}
 pub mod answer {
     pub const DONE: i32 = 0;
     pub const NOT_YET: i32 = -65536;
@@ -1838,9 +1844,8 @@ pub mod area {
     pub const ANY_WAKES: u32 = 90468;
     pub const POSITION: u32 = 90472;
     pub const TEXT_END: u32 = 90480;
-    pub const HAS_WAITED: u32 = 90484;
-    pub const LINKED: u32 = 90488;
-    pub const LINKS: u32 = 90492;
+    pub const LINKED: u32 = 90484;
+    pub const LINKS: u32 = 90488;
     pub const TRAIL: u32 = 90496;
     pub const TRAIL_ROOM: u32 = 64;
     pub const TRAIL_BYTES: u32 = 8;

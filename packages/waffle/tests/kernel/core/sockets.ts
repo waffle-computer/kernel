@@ -1,5 +1,5 @@
 /** Sockets in the small kernels of `../world.ts`. Import this before the first of them is made. */
-import { modules } from "../../../kernel/core-ts/combined/modules.ts"
+import { modules } from "../../../kernel/modules.ts"
 import { addSocketCalls, socketImports } from "../../../kernel/core-ts/terminals/socket-calls.ts"
 import { Sockets } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import type { Kernel } from "../core.ts"

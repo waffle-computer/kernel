@@ -1,7 +1,9 @@
 /** Calls on pipes, signals and processes. */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Signal, SignalMode, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Making, type Order } from "../../../kernel/core/making.ts"
-import { type ChildStart, Disposition, G, Job, MaskChange, P, Task, THREAD_OVER } from "../core.ts"
+import { type ChildStart, Disposition, MaskChange } from "../../../kernel/tables/process.ts"
+import { G, Job, P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import {
   as,
   CANCEL,
@@ -110,7 +112,7 @@ const SPAWNS: Cases = {
   "spawn a child of a thread": {
     prepare: (p) => {
       const slot = thread(p)
-      p.as(new Task(slot, p.task.pid, p.task.slot))
+      p.as(makeTask(slot, p.task.pid, p.task.slot))
       mask(p, MaskChange.Block, Signal.TERM)
     },
     call: spawned({ group: 0 }),
@@ -451,7 +453,7 @@ const changed =
 /** The second thread of the caller makes its last call. */
 function retire(p: Program): unknown {
   const { task, kernel } = p
-  const result = p.as(new Task(kernel.threadOf(task.slot, 2), task.pid, task.slot)).leave()
+  const result = p.as(makeTask(kernel.threadOf(task.slot, 2), task.pid, task.slot)).leave()
   p.as(task)
   return result
 }
@@ -554,7 +556,7 @@ const [WORD, OTHER_WORD] = [64, 128] as const
 function sleepers(p: Program, count: number): void {
   const slots = Array.from({ length: count }, () => thread(p))
   for (const slot of slots.toReversed())
-    as(p, new Task(slot, p.task.pid, p.task.slot), () => p.waitAt(WORD))
+    as(p, makeTask(slot, p.task.pid, p.task.slot), () => p.waitAt(WORD))
 }
 const FUTEXES: Cases = {
   "wait for a word": { needsThreads: true, call: (p) => p.waitAt(WORD) },

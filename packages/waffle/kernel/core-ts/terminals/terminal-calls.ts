@@ -1,24 +1,26 @@
-/** The system calls on terminals, for both sides of one. */
-import { BLOCK, GONE, type Stat } from "../abi/calls.ts"
-import { Restart, type Seat } from "../abi/placement.ts"
-import { EFAULT, EINTR, EINVAL, ENOTTY, ENXIO, FT_CHAR, type Guest } from "../abi/wire.ts"
+import { writeEnds, type Task } from "../../worker/task/task.ts"
+import { BLOCK, GONE, type Stat } from "../../abi/calls.ts"
+import { Restart, type Seat } from "../../abi/placement.ts"
+import { EFAULT, EINTR, EINVAL, ENOTTY, ENXIO, FT_CHAR, type Guest } from "../../abi/wire.ts"
 import type { CombinedCalls, FileCalls } from "../combined/calls.ts"
-import { Device } from "../combined/devices.ts"
-import { F, MAX_TERMINALS, P } from "../combined/kernel/layout.ts"
-import type { AddedImport } from "../combined/modules.ts"
-import type { Task } from "../combined/task.ts"
-import { Kind } from "./kernel/kinds.ts"
-import { asAsked, newRead, PTY_MAJOR, readMaster, type ReadState, type Terminals, writeMaster } from "./kernel/tty.ts"
-
-export const PTMX = 0x502
+import { Device } from "../../abi/file-calls.ts"
+import { F, MAX_TERMINALS, P } from "../../tables/layout.ts"
+import type { AddedImport } from "../../modules.ts"
+import { Kind } from "../../tables/kinds.ts"
+import { asAsked, newRead, readMaster, type ReadState, type Terminals, writeMaster } from "./kernel/tty.ts"
+import { PTY_MAJOR, PTMX } from "../../tables/terminal.ts"
 /** Others may write to a terminal by way of the group `tty`, and only its owner may read. */
 const TTY_MODE = 0o620
+
 const TTY_GROUP = 5
+
 /** The file store never gets so far. */
 const TTY_INODES = 2 ** 32
 
+
 /** Reads that wait, with their time limits. */
 const reads = new WeakMap<Task, ReadState>()
+
 
 export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): void {
   const { kernel } = calls
@@ -84,12 +86,13 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
   }
 }
 
+
 export function terminalImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls, terminals: Terminals): Record<string, AddedImport> {
   const { kernel } = calls
   const forget = (): void => {
     reads.delete(seat.proc)
     terminals.forgetRead(seat.proc.slot)
-    seat.proc.writeEnds()
+    writeEnds(seat.proc)
   }
   // As on Linux, a read that is made again after a handler has its whole time limit again, and others may write meanwhile.
   seat.notes.push({

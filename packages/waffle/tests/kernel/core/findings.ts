@@ -1,9 +1,10 @@
 /** What the scripts of this folder share: a list of what is wrong, and how the cases run. */
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { LoadField, LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { LoadField, LoadState, Head } from "../../../kernel/tables/store.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head, newStat, P, ROOT_INO } from "../core.ts"
+import { newStat, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { P } from "../../../kernel/tables/layout.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"

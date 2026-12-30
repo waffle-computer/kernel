@@ -1,6 +1,6 @@
 import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { addedTo } from "../../../kernel/core-install.ts"
-import { TimerClock } from "../core.ts"
+import { TimerClock } from "../../../kernel/tables/events.ts"
 import { makeWorld, newTask, USERS } from "../world.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"

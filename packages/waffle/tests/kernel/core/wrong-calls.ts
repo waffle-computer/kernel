@@ -15,11 +15,11 @@ import {
   Signal,
   SignalMode,
 } from "../../../kernel/abi/wire.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { Device } from "../../../kernel/core-ts/combined/devices.ts"
-import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { DupFlag, Device } from "../../../kernel/abi/file-calls.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Errno, F, StoreErrno } from "../core.ts"
+import { Errno, F } from "../../../kernel/tables/layout.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { AT_CWD, stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"

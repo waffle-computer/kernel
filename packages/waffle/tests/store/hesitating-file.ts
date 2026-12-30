@@ -1,4 +1,4 @@
-import { PAGE } from "../kernel/core.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { LoopFile } from "./disk-day.ts"
 import { SECTOR } from "./memory-file.ts"
 

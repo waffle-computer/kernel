@@ -1,15 +1,7 @@
-import {
-  F,
-  FILE_BASE,
-  FileKind,
-  G,
-  Kind,
-  LockKind,
-  MAX_FILES,
-  ModuleRows,
-  P,
-  ProcState,
-} from "../core.ts"
+import { F, FILE_BASE, FileKind, G, P, ProcState } from "../../../kernel/tables/layout.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { LockKind } from "../../../kernel/tables/file-locks.ts"
+import { MAX_FILES, ModuleRows } from "../core.ts"
 import { auditEpolls } from "./epolls.ts"
 import { type KernelTables, processRow } from "./processes.ts"
 import { auditTerminals } from "./terminals.ts"

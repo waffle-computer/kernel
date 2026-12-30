@@ -20,7 +20,11 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater as begunLater } from "../start-later.ts"
-import { PAGE_OWNER } from "../../../core.ts"
+import { DISK_OWNER, PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { Durable, Head } from "../../../../../kernel/tables/store.ts"
+import { loseDisk } from "../../../core.ts"
+import { isInRust } from "../../../core/files.ts"
+import { BROKEN, noteBroken } from "../../broken-note.ts"
 import { PlayedWorker } from "../../played.ts"
 import { machineOf } from "./machine.ts"
 import { chooseForFile } from "../../../scene.ts"
@@ -222,6 +226,28 @@ test("a loss of the volume is told once, and before the start that it ends is re
   expect(order).toEqual(["storage-lost", "rejected"])
   expect(runtime.filesystem.ownershipLost).toBe(true)
 })
+test.skipIf(!isInRust())(
+  "a disk Worker that ends in a start because a table is broken loses no volume, and the start says which table it is",
+  async () => {
+    const stages: unknown[] = []
+    const { runtime, resolve } = startLater({ onStartupStage: (...all) => stages.push(all) })
+    const losses: unknown[] = []
+    runtime.filesystem.onOwnershipLost = (loss) => losses.push(loss)
+    const machine = machineOf()
+    const { files, kernel } = machine
+    files.w[Head.DURABLE] = Durable.DISK
+    noteBroken(kernel)
+    loseDisk(files.w, kernel.at, DISK_OWNER + 1)
+    resolve(machine)
+    const reason = await reasonOf(runtime.filesystem.ready())
+    expect(String(reason)).toBe(`Error: ${BROKEN}`)
+    expect({ losses, isLost: runtime.filesystem.ownershipLost }).toEqual({
+      losses: [],
+      isLost: false,
+    })
+    expect(stages.at(-1)).toEqual(["failed", reason])
+  },
+)
 test("a runtime tells its time zone and its machine id at once", () => {
   const machineId = "0123456789abcdef0123456789abcdef"
   const { runtime } = startLater({ timezone: "Asia/Tokyo", filesystem: { machineId } })

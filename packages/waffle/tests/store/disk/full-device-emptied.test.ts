@@ -2,7 +2,9 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import { PAGE, StoreErrno, USER } from "../../kernel/core.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import { USER } from "../../../kernel/tables/layout.ts"
 import { LOG_FIRST } from "../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
 import {

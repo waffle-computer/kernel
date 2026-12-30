@@ -1,6 +1,6 @@
 /** What the calls for sockets cost, for `costs.ts`. */
 import { OptionLevel, SocketOption } from "../../../kernel/abi/socket-wire.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { AT_CWD } from "../world.ts"
 import type { Made, Turns } from "./caller.ts"
 import type { Program } from "./costs.ts"

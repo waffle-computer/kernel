@@ -1,6 +1,7 @@
 /** What a program can and cannot do on a disk that has no room, as `docs/storage.md` says. */
 import { afterAll, expect, test } from "bun:test"
-import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../kernel/core.ts"
+import { newStat, OpenFlag, Errno } from "../../kernel/tables/files.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { afterPowerCut, type Day, liveDay, LoopFile, synced } from "./disk-day.ts"
 import { put, sizeOf, valueOf } from "./one-value.ts"

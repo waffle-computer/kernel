@@ -1,18 +1,19 @@
 /** The calls of the module that a Worker makes by itself, and not for a call of a program. */
-import type { AlarmSetting } from "../core-ts/combined/kernel/alarms.ts"
-import type {
-  ChildStart,
-  JobRequest,
-  Kernel,
-  MemoryLimits,
-  MemoryNeeds,
-  MemoryRoom,
-} from "../core-ts/combined/kernel/kernel.ts"
-import { WaitResult } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../core-ts/combined/kernel/layout.ts"
+import type { AlarmSetting } from "../tables/alarms.ts"
+import {
+  type ChildStart,
+  type JobRequest,
+  type MemoryLimits,
+  type MemoryNeeds,
+  type MemoryRoom,
+  WaitResult,
+} from "../tables/process.ts"
+import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
+import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../tables/layout.ts"
+import type { BrokenTables } from "./broken-tables.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
-import { NAME_BYTES, type Runs } from "../core-ts/late/commands.ts"
+import { NAME_BYTES, type Runs } from "../tables/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { byteString } from "../abi/wire.ts"
 import { AREA, PROGRAM } from "./area.ts"
@@ -29,8 +30,8 @@ import {
   Step,
   TakenOver,
 } from "./shared-numbers.ts"
-import { keyOf, type ProgramFacts } from "../core-ts/combined/program-files.ts"
-import { type Filling, NO_THREAD, Unfinished } from "../core-ts/combined/unfinished.ts"
+import { keyOf, type ProgramFacts } from "../worker/task/program-facts.ts"
+import { type Filling, NO_THREAD, Unfinished } from "../worker/task/unfinished.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** The words of a job: its kind, program, block, value, bytes, arena and from. */
@@ -298,6 +299,7 @@ export interface WithoutLock {
   release_retired(caller: number, gone: number): undefined
   count_memory(caller: number, pages: number): number
   count_memories(caller: number, change: number): number
+  limit_memories(pages: number): undefined
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
   grow_memory(memory: number, from: number, to: number): number
@@ -372,6 +374,8 @@ export abstract class HostCalls {
     readonly mutex?: { readonly mayPark: boolean } | undefined
     /** The file store, which notes things about a change that it is making. */
     readonly handles?: { forgetChange(): void } | undefined
+    /** Why the call was cut off, when it was because the tables are broken. */
+    readonly broken?: Pick<BrokenTables, "found" | "mustBeWhole"> | undefined
   }
 
   private get calls(): KernelExports {
@@ -588,12 +592,15 @@ export abstract class HostCalls {
   /**
    * Comes after each call that was cut off, as by a full stack: takes back what it left half done, and gives the lock back, for
    * which others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
+   *
+   * It throws when the call has found a broken table: this Worker makes no more calls then.
    */
   abandon(): void {
     // Before the lock is given back, because then this Worker does what the page has left for it, and that is a change of its own.
     this.around.handles?.forgetChange()
     // Whose call it was makes no difference.
     this.withoutLock("abandon", this.caller(0))
+    this.around.broken?.mustBeWhole()
   }
   /** Makes a call that takes no lock. */
   withoutLock<Name extends keyof WithoutLock>(
@@ -1308,6 +1315,9 @@ export abstract class HostCalls {
   }
   countMemories(change: number): number | undefined {
     return this.withoutLock("count_memories", this.caller(0), change)
+  }
+  limitMemories(pages: number): void {
+    this.withoutLock("limit_memories", pages)
   }
   reserveMemory(pages: number, most: number): boolean {
     return this.withoutLock("reserve_memory", this.caller(0), pages, most) !== 0

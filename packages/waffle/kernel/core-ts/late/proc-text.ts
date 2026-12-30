@@ -1,9 +1,10 @@
 /** What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them. Main has the same formats in `vfs/procfs-files.ts`. */
-import { KERNEL_RELEASE } from "../abi/wire.ts"
+import { KERNEL_RELEASE } from "../../abi/wire.ts"
 import { parentPid } from "../combined/kernel/first.ts"
-import { ChildNews, G, LAST_PID, MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
-import { type Entry as Entries, Entry, type Proc } from "./proc.ts"
-import { processors } from "./processors.ts"
+import { ChildNews, G, LAST_PID, MAX_WORKERS, P, T } from "../../tables/layout.ts"
+import { type Entry as Entries, Entry } from "../../tables/commands.ts"
+import type { Proc } from "./proc.ts"
+import { processors } from "../../abi/processors.ts"
 
 const WASM_PAGE = 65536
 const NO_TERMINAL = -1

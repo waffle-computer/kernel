@@ -2,10 +2,11 @@
  * Programs behind lanes for the tests of the core in Rust, see `kernel/core/lane-core.ts`: they have a window each and share one room
  * in the kernel's memory. Each case plays them, and the Worker that lets them go on.
  */
+import { deadlineOf, type Task } from "../../../kernel/worker/task/task.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { newSeat, promisedWaits, type Seat } from "../../../kernel/abi/placement.ts"
 import { Clock, ENOSYS, SignalMode } from "../../../kernel/abi/wire.ts"
-import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import { LANES_FILE } from "../../../kernel/core/source.ts"
 import { laneRoomOf } from "../../../kernel/core/tables.ts"
@@ -13,7 +14,9 @@ import { LaneCore, type LaneImport } from "../../../kernel/core/lane-core.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import type { Args } from "../../../kernel/lane/room.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Head, type MaskChange, P, type Task } from "../core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import type { MaskChange } from "../../../kernel/tables/process.ts"
+import { P } from "../../../kernel/tables/layout.ts"
 import { AT_CWD, OTHER, WORKER } from "../world.ts"
 import { buildOf, Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -132,7 +135,7 @@ export class Lanes {
     await turn()
     const { kernel } = this.h.world
     const isUp = (p: Task): boolean =>
-      kernel.proc(p.slot, P.Wake) !== p.seen || p.until <= performance.now()
+      kernel.proc(p.slot, P.Wake) !== p.seen || deadlineOf(p) <= performance.now()
     const up = Array.from(this.waiting).filter(([p]) => isUp(p))
     if (up.length === 0) return
     for (const [p, go] of up) {

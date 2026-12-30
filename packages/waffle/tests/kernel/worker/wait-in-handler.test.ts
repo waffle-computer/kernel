@@ -8,7 +8,9 @@ import {
   type Seat,
 } from "../../../kernel/abi/placement.ts"
 import { threadImports } from "../../../kernel/threads/imports.ts"
-import { Disposition, Signal, type Task, WaitResult } from "../core.ts"
+import { Disposition, WaitResult } from "../../../kernel/tables/process.ts"
+import { Signal } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { makeWorld, type World } from "../world.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"

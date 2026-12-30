@@ -5,8 +5,9 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
-import { Device } from "../../../kernel/core-ts/combined/devices.ts"
-import { Access, Errno, F, Head, THREAD_OVER } from "../core.ts"
+import { Device } from "../../../kernel/abi/file-calls.ts"
+import { Access, Errno, F, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { AT_CWD } from "../world.ts"
 import type { atEachStep } from "./between.ts"
 import { EventProgram } from "./eventful-program.ts"

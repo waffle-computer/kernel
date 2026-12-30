@@ -10,9 +10,19 @@ import {
   UNIT_BYTES,
 } from "../../../../kernel/core/memory-groups.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
-import { WaitResult } from "../../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Errno, Futex, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
-import { Job, M, MAX_MEMORIES, NONE, P, ProcState, Signal } from "../../core.ts"
+import { WaitResult } from "../../../../kernel/tables/process.ts"
+import {
+  Errno,
+  Futex,
+  MemoryState,
+  Job,
+  M,
+  MAX_MEMORIES,
+  NONE,
+  P,
+  ProcState,
+  Signal,
+} from "../../../../kernel/tables/layout.ts"
 import { type Area, Books, type Publication, type Range } from "./books.ts"
 import {
   brokenTable,

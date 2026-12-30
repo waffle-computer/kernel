@@ -5,16 +5,15 @@ import { Item } from "../../../store/disk/items.ts"
 import { R, readRoot } from "../../../store/disk/root.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import { check } from "../../kernel/audit/store.ts"
+import { Head, PAGE } from "../../../kernel/tables/store.ts"
 import {
-  Head,
   newStat,
-  NO_PROGRAM,
   OpenFlag,
-  PAGE,
   ROOT_INO,
   SOURCE_WORDS,
-  StoreErrno,
-} from "../../kernel/core.ts"
+  Errno as StoreErrno,
+} from "../../../kernel/tables/files.ts"
+import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { Core } from "../../kernel/core/builds.ts"
 import { programOf } from "../../kernel/core/image.ts"
 import { OwnPage } from "../../kernel/core/own-page.ts"

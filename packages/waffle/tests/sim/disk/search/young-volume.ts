@@ -1,4 +1,4 @@
-import type { StoreSizes } from "../../../kernel/core.ts"
+import type { Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
 import { HandleLost } from "../../../../store/disk/disk-file.ts"
 import { isRoot, Recorder, type Write } from "../../../store/recorder.ts"
 import { FixedCheck } from "./checks.ts"

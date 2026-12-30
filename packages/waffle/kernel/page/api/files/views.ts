@@ -1,7 +1,10 @@
 /** What the store says of a file, in the words of the page's calls. */
 import type { Entry, EntryMetadata, PathStat, ResolvedEntry } from "../../types/files.ts"
 import type { SyncResult } from "../../types/rooted.ts"
-import { type FileFacts, FileSystem, FileType, FIRST_VOLUME, Time } from "../../../core.ts"
+import type { FileFacts } from "../../../core.ts"
+import { FileSystem } from "../../../abi/file-calls.ts"
+import { FileType, Time } from "../../../tables/files.ts"
+import { FIRST_VOLUME } from "../../../tables/store.ts"
 import { msAt } from "../../../../store/time.ts"
 import type { Looked, Resolved } from "../../own/files/tree.ts"
 import type { Saved } from "../../own/files/saving.ts"

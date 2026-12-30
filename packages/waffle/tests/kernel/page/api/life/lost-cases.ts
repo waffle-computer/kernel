@@ -3,12 +3,11 @@ import type { Machine, StartMachine } from "../../../../../kernel/page/api/page.
 import { startMachine } from "../../../../../kernel/page/own/machine.ts"
 import type { CommandResult, RunningCommand } from "../../../../../kernel/page/types/commands.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import { P, ProcState } from "../../../core.ts"
+import { P, ProcState } from "../../../../../kernel/tables/layout.ts"
 import { DASH, ENV, type PageCase, sleep, textOf } from "../case.ts"
 import { sh } from "./in-page.ts"
 import { inVolume, leftBy, printed, until, withRuntime } from "./tools.ts"
 
-const ORDERS = "worker-orders"
 export enum Order {
   Close = "close",
   Throw = "throw",
@@ -35,15 +34,20 @@ const SHORT_LIVED = " ends at once"
 const LOSSES_MS = 3_000
 const MOST_STARTS = 3
 
-/** The kernel's own Worker, which also does what the page tells it by its number. */
+/**
+ * The kernel's own Worker, which also does what the page tells it. The order is a message to this Worker alone: WebKit can end the
+ * whole page when a Worker is ended before it has read one from a `BroadcastChannel`.
+ */
 const script = `import ${JSON.stringify(new URL("/worker.js", globalThis.location?.href ?? "http://nowhere").href)}
 const say = globalThis.postMessage.bind(globalThis)
 if (self.name.endsWith("${SHORT_LIVED}")) globalThis.postMessage = (message, more) => {
   say(message, more)
   if ("ready" in message) setTimeout(close, 1)
 }
-new BroadcastChannel("${ORDERS}").onmessage = ({ data: [number, order] }) => {
-  if (String(number) !== self.name) return
+const receive = onmessage
+onmessage = (event) => {
+  const { order } = event.data
+  if (order === undefined) return receive(event)
   if (order === "${Order.Close}") return close()
   throw new Error("broken on purpose")
 }`
@@ -65,26 +69,24 @@ interface Breakable extends Breaker {
   runsIn(number: number): number
 }
 function breakerInPage(): Breaker {
-  const channel = new BroadcastChannel(ORDERS)
+  const workers: Worker[] = []
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
-  let [made, ready, end] = [0, 0, ""]
+  let [ready, end] = [0, ""]
   const program = (): Worker => {
-    const worker = new Worker(url, { type: "module", name: `${made++}${end}` })
+    const worker = new Worker(url, { type: "module", name: `${workers.length}${end}` })
+    workers.push(worker)
     worker.addEventListener("message", ({ data }) => void (ready += Number("ready" in data)))
     return worker
   }
   return {
     options: { workers: { program } },
     ready: () => ready,
-    tell: (number, order) => channel.postMessage([number, order]),
+    tell: (number, order) => workers[number]!.postMessage({ order }),
     shorten(isShort) {
       end = isShort ? SHORT_LIVED : ""
-      return made
+      return workers.length
     },
-    end() {
-      channel.close()
-      URL.revokeObjectURL(url)
-    },
+    end: () => URL.revokeObjectURL(url),
   }
 }
 /** `../node/host.ts` has another one, without a page. */
@@ -151,10 +153,27 @@ async function runInEach(
   }
   return { results }
 }
-/** A broadcast sent before the Worker listens would be lost. */
+/** One that is told before it can take programs would end while it starts, which is another case. */
 async function tellBusyWorker({ ready, runsIn, tell }: Breakable, order: Order): Promise<void> {
   if (!(await until(() => runsIn(0) > 0 && ready() > 0))) throw new Error("no program in Worker 0")
   tell(0, order)
+}
+const isLost = ({ failures }: Breakable): boolean => failures.includes(lost(0))
+/** Ends a runtime after its only Worker was told to close, once `wait` is over. Answers whether the page had heard by then that it was gone. */
+async function endBeside(
+  heard: string[],
+  wait?: (breakable: Breakable) => Promise<unknown>,
+): Promise<boolean> {
+  return withBreakable(async (runtime, breakable) => {
+    const busy = spawn(runtime, LOOP)
+    busy.result.catch(() => {})
+    await tellBusyWorker(breakable, Order.Close)
+    await wait?.(breakable)
+    const hadEnded = isLost(breakable)
+    await runtime.dispose()
+    heard.push(...breakable.failures.filter((failure) => failure !== lost(0)))
+    return hadEnded
+  })
 }
 const pair = (runtime: Runtime) => [spawn(runtime, WAIT), spawn(runtime, WAIT)]
 /** Afterwards there are two Workers that have nothing to do. */
@@ -294,23 +313,19 @@ export const lostCases: readonly PageCase[] = [
   },
   {
     name: "a runtime that ends in the moment in which a Worker does ends as always",
-    right: [[], {}],
+    // The first Worker still ran, and the page had heard of the end of the last one.
+    right: [[], [false, true], {}],
     async got(place) {
       await place.runtime.dispose()
       const heard: string[] = []
+      const hadEnded: boolean[] = []
       const left = await leftBy(async () => {
-        for (let round = 0; round < 4; round++)
-          await withBreakable(async (runtime, breakable) => {
-            const busy = spawn(runtime, LOOP)
-            busy.result.catch(() => {})
-            await tellBusyWorker(breakable, Order.Close)
-            // The browser may be done with it, or have just begun.
-            await sleep(round)
-            await runtime.dispose()
-            heard.push(...breakable.failures.filter((failure) => failure !== lost(0)))
-          })
+        hadEnded.push(await endBeside(heard))
+        // The browser may be done with it, or have just begun.
+        for (const ms of [1, 2, 3]) await endBeside(heard, () => sleep(ms))
+        hadEnded.push(await endBeside(heard, (breakable) => until(() => isLost(breakable))))
       })
-      return [heard, left]
+      return [heard, hadEnded, left]
     },
   },
   {

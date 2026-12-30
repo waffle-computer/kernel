@@ -2,7 +2,9 @@
  * The page's side of terminals: it types, and takes what programs have printed. Nothing here waits for the kernel's lock.
  * Output stays in the kernel until somebody asks for it, so a program that prints faster than that has to wait.
  */
-import { G, nextTurn, type Terminals } from "../core.ts"
+import { G } from "../tables/layout.ts"
+import { nextTurn } from "../tables/sleep.ts"
+import type { Terminals } from "../core.ts"
 import type { Input } from "./typed.ts"
 
 /** All that a terminal keeps for its reader. */

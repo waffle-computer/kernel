@@ -8,7 +8,9 @@ import {
   type Seat,
 } from "../abi/placement.ts"
 import { EBADF, EIO, ENODEV, type Guest } from "../abi/wire.ts"
-import type { AddedImport, CombinedCalls, Kernel, Task } from "../core.ts"
+import type { AddedImport } from "../modules.ts"
+import type { CombinedCalls, Kernel } from "../core.ts"
+import type { Task } from "../worker/task/task.ts"
 import type * as Calls from "./calls.ts"
 import { page } from "./questions.ts"
 

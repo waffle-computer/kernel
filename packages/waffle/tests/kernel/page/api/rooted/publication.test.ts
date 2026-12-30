@@ -1,7 +1,7 @@
 /** How concurrent replacements share the disk and what order a new page finds. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { MemoryFile } from "../../../../store/memory-file.ts"
-import { StoreErrno } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { around, onceAfter } from "../files/around.ts"
 import { chooseForFile } from "../../../scene.ts"

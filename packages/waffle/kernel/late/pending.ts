@@ -1,14 +1,13 @@
 /** The page's side of files and names that come when a program first wants them. */
+import { Errno, newStat, ROOT_INO } from "../tables/files.ts"
 import {
-  StoreErrno as Errno,
-  newStat,
-  ROOT_INO,
   type Files,
   type Kernel,
   type PageFilesInRust,
-  type Question,
   type QuestionsInRust,
+  unlessTold,
 } from "../core.ts"
+import type { Question } from "../worker/task/questions.ts"
 import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
 import { type Waiter, Waiting } from "./waiting.ts"
@@ -109,7 +108,7 @@ export class Pending {
       waiting: [waiter],
     }
     this.downloads.set(key, download)
-    void this.run(download, question)
+    this.run(download, question).catch(unlessTold)
   }
   private async run(download: Download, question: Question): Promise<void> {
     this.running++

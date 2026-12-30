@@ -1,6 +1,7 @@
 /** Examples for the recorded path histories. Keep the expected answers visible here. */
 import { Open } from "../../../kernel/abi/wire.ts"
-import { Errno, P, StoreErrno } from "../core.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { AT_CWD, USERS } from "../world.ts"
 import type { Cases } from "./findings.ts"
 import { LOOK, Look } from "./proc-look.ts"

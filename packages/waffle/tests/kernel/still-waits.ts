@@ -1,5 +1,5 @@
 import { endLeft, type Note, type Seat } from "../../kernel/abi/placement.ts"
-import type { Task } from "./core.ts"
+import type { Task } from "../../kernel/worker/task/task.ts"
 
 /**
  * What a test throws where a thread would sleep. For the test the call is over, but the thread still waits: what the call has noted

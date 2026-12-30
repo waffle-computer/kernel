@@ -1,6 +1,6 @@
 /** What can get a name, see `replacing.ts`: a file that a caller writes piece by piece, bytes that are there, and a link. */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
-import { OpenFlag, StoreErrno } from "../../../core.ts"
+import { OpenFlag, Errno as StoreErrno } from "../../../tables/files.ts"
 import { failure } from "../files/steps.ts"
 import type { Area } from "./area.ts"
 import { digestOf } from "./digest.ts"

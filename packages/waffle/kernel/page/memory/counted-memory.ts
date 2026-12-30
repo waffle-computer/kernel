@@ -5,7 +5,7 @@
 import { bytes, pages } from "../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../memory/reservations.ts"
 import type { DiskDropped, DropDisk } from "../disk-messages.ts"
-import type { KernelLayout } from "../../core.ts"
+import type { KernelLayout } from "../../tables/memory.ts"
 
 const LABEL = "control"
 /** How long a disk has to answer before the page ends it and checks its lifetime lock. */

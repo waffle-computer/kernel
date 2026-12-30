@@ -10,15 +10,10 @@ import {
   SocketOption,
   TypeFlag,
 } from "../abi/socket-wire.ts"
-import { NONE } from "../core-ts/combined/kernel/layout.ts"
-import { unlessTaken } from "../core-ts/files/src/shared/lock.ts"
-import {
-  Domain,
-  NetErrno,
-  type Shut,
-  type Sockets,
-  SocketType,
-} from "../core-ts/terminals/kernel/sockets.ts"
+import { NONE } from "../tables/layout.ts"
+import { unlessTaken } from "../tables/lock.ts"
+import { Domain, NetErrno, type Shut, SocketType } from "../tables/sockets.ts"
+import type { Sockets } from "../core-ts/terminals/kernel/sockets.ts"
 import type { Arrived, Here, PageSockets, Server } from "../sockets/tables.ts"
 import { MOST_NEWS, PAGE_DATAGRAM_BYTES } from "./area.ts"
 import { EventsInRust } from "./events-in-rust.ts"

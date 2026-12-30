@@ -1,15 +1,10 @@
 /** The calls of the page's own sockets, for `stopped.ts`: no program makes these. */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import {
-  Domain,
-  NetErrno,
-  newAddress,
-  type Sockets,
-  SocketType,
-} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { BLOCK_BYTES } from "../core.ts"
+import { Domain, NetErrno, newAddress, SocketType } from "../../../kernel/tables/sockets.ts"
+import type { Sockets } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Socket } from "../../../kernel/tables/rows.ts"
+import { BLOCK_BYTES } from "../../../kernel/tables/layout.ts"
 import { OTHER } from "../world.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { openGateway, reachesOthersBy, settle, socketWord } from "./gateways.ts"

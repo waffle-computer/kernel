@@ -12,7 +12,16 @@ import type {
   ToLaneWorker,
 } from "../../../kernel/lane/messages.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
-import { LANES } from "../../../kernel/core.ts"
+import {
+  LANES,
+  G,
+  HOME,
+  NONE,
+  P,
+  PAGE_OWNER,
+  ProcState,
+  Signal,
+} from "../../../kernel/tables/layout.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
@@ -20,19 +29,10 @@ import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { holdLock, isTaken, type Locks } from "../../../store/disk/web-locks.ts"
-import {
-  G,
-  HOME,
-  Kernel,
-  newStat,
-  NONE,
-  Over,
-  P,
-  PAGE_OWNER,
-  ProcState,
-  Signal,
-  versionOf,
-} from "../core.ts"
+import { Kernel } from "../core.ts"
+import { newStat } from "../../../kernel/tables/files.ts"
+import { Over } from "../../../kernel/tables/apps.ts"
+import { versionOf } from "../../../kernel/worker/task/program-facts.ts"
 import { buildOf, Core } from "../core/builds.ts"
 import { coreFile, isInRust } from "../core/files.ts"
 import { sourceOf } from "../core/source.ts"

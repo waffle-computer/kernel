@@ -12,7 +12,8 @@ import {
   SAVING_FLAGS,
   Whence,
 } from "../../abi/wire.ts"
-import { FILE_ACCESS, type Room } from "../../core.ts"
+import { FILE_ACCESS } from "../../tables/layout.ts"
+import type { Room } from "../../tables/disk.ts"
 import { changeMode, changeTimes, type NewTime } from "./attributes.ts"
 import { AT_END, type Computer, type Seen } from "./computer.ts"
 import {

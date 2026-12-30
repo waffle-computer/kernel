@@ -1,4 +1,5 @@
-import { OpenFlag, PAGE, ROOT_INO, type StoreSizes } from "../../../kernel/core.ts"
+import { OpenFlag, ROOT_INO } from "../../../../kernel/tables/files.ts"
+import { PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
 import { Recorder, type Write } from "../../../store/recorder.ts"
 import { FixedCheck } from "./checks.ts"

@@ -4,7 +4,6 @@ import { fault, Source } from "../lock/changes.ts"
 import { takesTheLockAtItsEnd, winsTheLockAgain } from "../lock/lives/faults.ts"
 import { LivesProperty } from "../lock/lives/rules.ts"
 import { LockProperty } from "../lock/properties.ts"
-import { TurnProperty } from "../lock/turns/properties.ts"
 import { Crate } from "./crates.ts"
 import { diskFaults } from "./disk-faults.ts"
 import { epollFaults } from "./epoll-faults.ts"
@@ -21,7 +20,6 @@ import { terminalFaults } from "./terminal-faults.ts"
 const { BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
-const { COUNTED, EARNED, PAGE } = TurnProperty
 
 /** As `few-spins` in `lock/changes.ts`. */
 export const RUST_CHANGES: readonly Mutant[] = [
@@ -53,7 +51,7 @@ const freesTheLockAndTellsNobody = fault(
  * sources go into the bundled program. The same fault in the TypeScript core has the same name. There
  * are more of those, and each of the others has its reason. None is missing because nothing found it.
  *
- * With both cores the same code in TypeScript waits for the lock, steps aside, asks whether a Worker has to stop, and gives up a
+ * With both cores the same code in TypeScript waits for the lock, asks whether a Worker has to stop, and gives up a
  * system. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
  *
  * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`
@@ -281,9 +279,6 @@ const keepsWhatItWaitedFor = fault(
 )
 /** These are in no module. */
 export const faultsInTypeScript = [keepsWhatItWaitedFor, winsTheLockAgain, takesTheLockAtItsEnd]
-/** Somebody else than the page says that the page no longer waits. */
-const TAKES_MARK_BACK =
-  "    let seen = head().turns().load();\n    head().turns().exchange(seen, seen & !store::PAGE_WAITS);\n"
 const turns = [
   fault(
     "taken-in-two-steps",
@@ -292,43 +287,7 @@ const turns = [
     "lock.load() == 0 && lock.exchange(0, mine)",
     "lock.load() == 0 && lock.swap(mine) != i32::MIN",
   ),
-  fault(
-    "turn-counted-and-not-told",
-    WOKEN,
-    LOCK,
-    "    head().turns().wake_by(store::ONE_TURN);\n",
-    "    head().turns().store(head().turns().load().wrapping_add(store::ONE_TURN));\n",
-  ),
-  fault(
-    "turn-of-a-worker-takes-the-mark-back",
-    PAGE,
-    LOCK,
-    "    head().turns().wake_by(store::ONE_TURN);\n",
-    `    head().turns().wake_by(store::ONE_TURN);\n${TAKES_MARK_BACK}`,
-  ),
-  fault("had-a-turn-and-counts-none", COUNTED, LOCK, "        count_turn();\n", ""),
-  fault(
-    "turn-counted-before-it-comes",
-    EARNED,
-    LOCK,
-    "    area.has_waited().put(true);\n",
-    "    area.has_waited().put(true);\n    count_turn();\n",
-  ),
-  fault(
-    "winner-takes-the-mark-back",
-    PAGE,
-    LOCK,
-    "    if !head().lock().exchange(0, mine) && !spin(worker, mine) {\n        return false;\n    }\n",
-    `    if !(head().lock().exchange(0, mine) || spin(worker, mine)) {\n        return false;\n    }\n${TAKES_MARK_BACK}`,
-  ),
-  // Whoever has the lock at once says so too.
-  fault(
-    "turn-counted-without-a-wait",
-    EARNED,
-    LOCK,
-    "    if !head().lock().exchange(0, mine) && !spin(worker, mine) {\n        return false;\n    }\n",
-    "    if !head().lock().exchange(0, mine) && !spin(worker, mine) {\n        return false;\n    }\n    worker.area().has_waited().put(true);\n    worker.area().has_wakes().put(true);\n",
-  ),
+  freesTheLockAndTellsNobody,
 ]
 /** Which suite finds which of them. */
 export const RustFaults = {

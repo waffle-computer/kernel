@@ -1,7 +1,7 @@
 /** What somebody else does to the files of a start, and how the start may end then. */
 import { ETXTBSY, Open } from "../../../../kernel/abi/wire.ts"
 import { type Order, Making } from "../../../../kernel/core/making.ts"
-import { Errno } from "../../core.ts"
+import { Errno } from "../../../../kernel/tables/layout.ts"
 import { type Done, type OtherProcess, patient, whole } from "./other-process.ts"
 import { bytesOf, LOOKED_AT, ONE, OTHER, SYSTEM, TWO } from "./programs.ts"
 

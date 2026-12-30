@@ -1,14 +1,9 @@
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import {
-  DiskState,
-  Head,
-  isDirty,
-  type KernelLayout,
-  LoadField,
-  LoadState,
-  stepPages,
-  StoreErrno as Errno,
-} from "../../kernel/core.ts"
+import { DiskState, Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { stepPages } from "../../kernel/core.ts"
+import { Errno } from "../../../kernel/tables/files.ts"
 import { Ended, type Tables } from "../disk/calls.ts"
 
 /** What a core that answers beside the disk Worker has to do besides what the volume shows. */

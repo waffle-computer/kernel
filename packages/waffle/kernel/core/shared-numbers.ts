@@ -3,6 +3,9 @@
  * this file, so that the list of numbers for Rust can read it, see `tooling/kernel-numbers.ts`.
  */
 
+/** What `G.Broken` says: the place in the low byte, a `ground::Place`, and above it the row, or 0 when it is no row's fault. */
+export const BrokenWord = { NONE: 0, PLACE_BITS: 8, PLACE_MASK: 0xff } as const
+
 /**
  * What a call of the module answers. 0 or more is its result, and a small negative number is an errno. These are neither.
  * The call has changed nothing then, so it can be made again as it was.

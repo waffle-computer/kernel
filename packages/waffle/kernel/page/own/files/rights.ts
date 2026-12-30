@@ -6,15 +6,9 @@
  * errno, and `BLOCK` when the look has to wait.
  */
 import { BLOCK } from "../../../abi/calls.ts"
-import {
-  type FileFacts,
-  type Files,
-  FileType,
-  newStat,
-  ROOT_INO,
-  StoreErrno,
-  USER,
-} from "../../../core.ts"
+import type { FileFacts, Files } from "../../../core.ts"
+import { FileType, newStat, ROOT_INO, Errno as StoreErrno } from "../../../tables/files.ts"
+import { USER } from "../../../tables/layout.ts"
 import { above, bare, straight } from "./paths.ts"
 
 export const ROOT = 0

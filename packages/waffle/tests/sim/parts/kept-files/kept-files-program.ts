@@ -1,5 +1,6 @@
 /** The two threads of one process and the process at the other ends of the pipes, each in a Worker of its own. */
-import { BLOCK_BYTES, type Kernel, KernelRows as K, P, THREAD_OVER } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, P, THREAD_OVER } from "../../../../kernel/tables/layout.ts"
+import { type Kernel, KernelRows as K } from "../../../kernel/core.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Context, Subject } from "../../threads.ts"

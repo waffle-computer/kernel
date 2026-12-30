@@ -1,5 +1,5 @@
 /** Whether anything would be lost if a store's memory went now. */
-import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/core.ts"
+import { END, FIRST_VOLUME, Head, InodeField, type Layout } from "../../kernel/tables/store.ts"
 import { settledNsAt } from "../time.ts"
 import { Failed, Flag, NO_ERROR } from "./head-values.ts"
 import { onlyBelow } from "./only-below.ts"

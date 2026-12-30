@@ -11,7 +11,9 @@ import type {
   PreviewHostOutput,
   PreviewHostRelay,
 } from "../../../preview/preview-host.ts"
-import { Errno, MAX_SOCKETS, NetErrno } from "../core.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { MAX_SOCKETS } from "../../../kernel/tables/rows.ts"
+import { NetErrno } from "../../../kernel/tables/sockets.ts"
 import { endAll, start } from "../page/api/rooted/product.ts"
 import { socketsInUse } from "../page/sockets.ts"
 import { type Peer, Place, Process, until } from "./place.ts"

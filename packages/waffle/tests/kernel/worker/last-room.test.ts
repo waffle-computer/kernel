@@ -1,13 +1,9 @@
 /** Two Workers want the last room for a memory that threads share. One of them gets it, or both hear that there is none. */
 import { afterAll, expect, test } from "bun:test"
-import {
-  type Kernel,
-  MAX_MEMORIES,
-  type MemoryRoom,
-  type MemoryRow,
-  NONE,
-  type Task,
-} from "../../../kernel/core.ts"
+import type { Kernel } from "../../../kernel/core.ts"
+import { MAX_MEMORIES, NONE } from "../../../kernel/tables/layout.ts"
+import type { MemoryRoom, MemoryRow } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls } from "../given-memory.ts"
 import { chooseForFile } from "../scene.ts"
 import { answering, GONE, makeWorld, newTask, newWorker, OTHER, USERS } from "../world.ts"

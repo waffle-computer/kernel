@@ -266,24 +266,63 @@ const betweenTries = (["start", "erase"] as const).map((op): PageCase => ({
     await expectNoHarm(t, volume, old, opening, holder)
   },
 }))
-/** Its owner gives the lock back after the clear, and still has the file open then. The browser does that when it ends a tab. */
-const inLine: PageCase = {
-  name: "a clear while a start waits for the volume's lock doesn't break the site's files",
-  async work(t, volume) {
-    const holder = await withVolume(t, volume)
-    await holder.call("order", Deed.HOLD, volume)
-    await holder.call("order", Deed.LOCK, volume)
-    const old = await openPage(t)
-    const opening = old.call("start", volume)
-    await overOrWaiting(old, volume, opening)
-    const clearing = clear(t)
-    // Firefox doesn't finish a clear while a file is open.
-    if (t.engine === Engine.Firefox) await holder.call("order", Deed.RELEASE, volume)
-    await clearing
-    await holder.call("order", Deed.UNLOCK, volume)
-    await expectNoHarm(t, volume, old, opening, holder)
-  },
+/**
+ * A start waits for the lock. Its owner gives that back after the clear, and still has the file open then. The browser does that when it
+ * ends a tab. Goes on once the start may have the lock. `asks` is how the disk Worker comes by the site's sign: before the clear, or after it.
+ */
+async function clearedInLine(
+  t: Tabs,
+  volume: string,
+  asks: typeof Trouble.SIGN_FOUND | typeof Trouble.SIGN_AFTER_GO,
+): Promise<{ holder: StorePage; old: StorePage; opening: Promise<Told | null> }> {
+  const holder = await withVolume(t, volume)
+  await holder.call("order", Deed.HOLD, volume)
+  await holder.call("order", Deed.LOCK, volume)
+  const old = await openPage(t)
+  const opening = old.call("start", volume, asks)
+  const isLate = asks === Trouble.SIGN_AFTER_GO
+  if (!isLate) await old.call("reached")
+  const early = await overOrWaiting(old, volume, opening)
+  t.check("the start waits for the lock", early === undefined, early)
+  const clearing = clear(t)
+  // Firefox doesn't finish a clear while a file is open.
+  if (t.engine === Engine.Firefox) await holder.call("order", Deed.RELEASE, volume)
+  await clearing
+  // Nobody waits for that answer: after a clear WebKit can open the new database and then never let anybody read it.
+  if (isLate) await old.call("go")
+  await holder.call("order", Deed.UNLOCK, volume)
+  return { holder, old, opening }
 }
+const inLine: readonly PageCase[] = [
+  {
+    name: "a clear while a start waits for the volume's lock doesn't break the site's files",
+    async work(t, volume) {
+      const { holder, old, opening } = await clearedInLine(t, volume, Trouble.SIGN_FOUND)
+      await expectNoHarm(t, volume, old, opening, holder)
+    },
+  },
+  {
+    name: "a clear while a start waits for the volume's lock and doesn't know the site yet ends it or gives it an empty volume that saves",
+    async work(t, volume) {
+      const { holder, old, opening } = await clearedInLine(t, volume, Trouble.SIGN_AFTER_GO)
+      // No sign tells it of the clear. The other browsers still have another folder after a clear, Firefox the same one.
+      if (t.engine !== Engine.Firefox) return expectNoHarm(t, volume, old, opening, holder)
+      const failed = await opening
+      await holder.close()
+      if (failed) {
+        // Firefox doesn't always list a folder from before a clear. Nothing was saved then, and the next tab can start.
+        await old.close()
+        return expectUsable(t, await startedOrCleared(t, await openPage(t), volume), volume)
+      }
+      const kept = await old.call("read", FILE)
+      t.check("the old files are gone", kept === null, kept)
+      // Nothing but this save may be needed for the next tab.
+      await old.call("save", FILE, NEW)
+      await old.close()
+      await expectNew(t, volume)
+    },
+  },
+]
 
 /**
  * The disk Worker of `old` stands in a call for its file, and goes on only after the clear. Firefox doesn't finish that before the Worker

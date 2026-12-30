@@ -1,5 +1,5 @@
 /** What a system begins with, made by the core from a list, see `making.ts`. */
-import { HOME } from "../core-ts/combined/kernel/layout.ts"
+import { HOME } from "../tables/layout.ts"
 import { AREA } from "./area.ts"
 import type { RustCore } from "./core.ts"
 import type { Part } from "./making.ts"

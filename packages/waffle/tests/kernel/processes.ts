@@ -1,8 +1,9 @@
 /** Process setup on the same tables and with the same host as the program under test. */
-import { type Kernel, P, PROC_BASE, startLocked, Task } from "../../kernel/core.ts"
+import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
+import { type Kernel, startLocked } from "../../kernel/core.ts"
+import { P, PROC_BASE, ROOT_UID } from "../../kernel/tables/layout.ts"
 import { StartingInRust } from "../../kernel/core/starting-in-rust.ts"
 import { startFirst } from "../../kernel/page/own/first.ts"
-import { ROOT_UID } from "./core.ts"
 
 /** A small kernel starts synchronously. A real page keeps the request until the lock is free. */
 export function startFor(kernel: Kernel, slot: number, request: Uint8Array, first = false): number {
@@ -51,7 +52,7 @@ export function setProcessWord(
 export function programTask(kernel: Kernel, worker = kernel.worker): Task {
   const slot = createHost(kernel, worker)
   setProcessWord(kernel, slot, P.IsPage, 0)
-  return new Task(slot, kernel.proc(slot, P.Pid))
+  return makeTask(slot, kernel.proc(slot, P.Pid))
 }
 
 /** Keep an errno for cases that fill the tables. Rust must answer the whole call itself. */

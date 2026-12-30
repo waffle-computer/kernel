@@ -4,20 +4,16 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
-import {
-  Domain,
-  NetErrno,
-  Shut,
-  SocketType,
-} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Socket } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
+import { Socket } from "../../../kernel/tables/rows.ts"
 import type { Bound, SocketLook, SocketName } from "../../../kernel/core/host-calls.ts"
 import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
 import type { Arrived } from "../../../kernel/sockets/tables.ts"
-import { Errno, NONE, P, Ready, USER } from "../core.ts"
+import { Errno, NONE, P, USER } from "../../../kernel/tables/layout.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { socketWord } from "./gateways.ts"
 import { NAME, Page as LatePage, PATH } from "./late-page.ts"

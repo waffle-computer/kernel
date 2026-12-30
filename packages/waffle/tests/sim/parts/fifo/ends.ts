@@ -1,5 +1,5 @@
 /** One stream per live inode. A visit remembers everybody it met, including those who have closed since. */
-import { Access, Errno } from "../../../kernel/core.ts"
+import { Access, Errno } from "../../../../kernel/tables/layout.ts"
 import type { Note, Rules } from "../../threads.ts"
 import { BOTH, BYTES, N, type Visit } from "./plan.ts"
 import { FifoMoment as Moment, FifoProperty as Property } from "./properties.ts"

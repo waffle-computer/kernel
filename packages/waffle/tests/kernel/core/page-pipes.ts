@@ -1,10 +1,10 @@
 /** The bytes of the page's pipes and connections in Rust, for `page.ts`. */
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import { unlessTaken } from "../../../kernel/core-ts/files/src/shared/lock.ts"
+import { unlessTaken } from "../../../kernel/tables/lock.ts"
 import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { Step } from "../../../kernel/core/shared-numbers.ts"
-import { BLOCK_BYTES, Errno, F, I, PIPE_BASE } from "../core.ts"
+import { BLOCK_BYTES, Errno, F, I, PIPE_BASE } from "../../../kernel/tables/layout.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { here, isSame, Meeting, pattern, TOO_MUCH } from "./page-sockets.ts"
 import { coreOf, pageBeside } from "./page-world.ts"

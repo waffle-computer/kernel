@@ -8,7 +8,7 @@ import {
 } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
-import { StoreErrno } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { around } from "../files/around.ts"
 import { Disk, errnoOf, type FileRuntime } from "../files/file-runtime.ts"
 import {

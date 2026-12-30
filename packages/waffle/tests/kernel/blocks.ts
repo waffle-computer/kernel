@@ -2,7 +2,10 @@
  * TypeScript says by its length how many blocks a file has, also for its holes, and so it does for a link. Rust counts the pages that are
  * there. Nobody repairs that in TypeScript, so where both are compared, its record gets what its own tables say.
  */
-import { COMPUTED, fileAt, FileSystem, TYPE_SHIFT, FileType, InodeField, PAGE } from "./core.ts"
+import { COMPUTED, fileAt, InodeField, PAGE } from "../../kernel/tables/store.ts"
+import { FileSystem } from "../../kernel/abi/file-calls.ts"
+import { TYPE_SHIFT } from "../../store/log/records.ts"
+import { FileType } from "../../kernel/tables/files.ts"
 import { pageAt } from "./audit/map.ts"
 import type { Tables as StoreTables } from "./audit/tables.ts"
 

@@ -2,7 +2,8 @@
  * The versions of the core that a test can choose, and where `scripts/build-kernel.ts` puts those in Rust. Nothing here reads a
  * variable or a file, because pages load it too.
  */
-import type { CoreModules, BytesOf, KernelLayout } from "../core.ts"
+import type { CoreModules, BytesOf } from "../core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import type { Areas } from "../../../kernel/core/tables.ts"

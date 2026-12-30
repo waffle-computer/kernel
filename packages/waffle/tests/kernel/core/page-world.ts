@@ -2,7 +2,7 @@
 import { createHost } from "../processes.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { PageCore } from "../../../kernel/core/page.ts"
-import { PAGE_OWNER } from "../core.ts"
+import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { newWorker, USERS, type User, type World } from "../world.ts"
 
 export const fail = (error: unknown): never => {

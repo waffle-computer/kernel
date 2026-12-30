@@ -1,4 +1,5 @@
-import { Head, StoreErrno as Errno, type StoreSizes } from "../../../kernel/core.ts"
+import { Head, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
+import { Errno } from "../../../../kernel/tables/files.ts"
 import { Recorder } from "../../../store/recorder.ts"
 import { FixedCheck } from "./checks.ts"
 import { live, STARTED_AT } from "./day.ts"

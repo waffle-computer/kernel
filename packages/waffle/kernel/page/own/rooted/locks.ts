@@ -4,7 +4,9 @@
  */
 import { Errno } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
-import { type Kernel, LockKind, LockMode, NO_END, OpenFlag } from "../../../core.ts"
+import type { Kernel } from "../../../core.ts"
+import { LockKind, LockMode, NO_END } from "../../../tables/file-locks.ts"
+import { OpenFlag } from "../../../tables/files.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { bad, failure, type Holder, type Watching } from "./holder.ts"
 import { HolderInRust } from "./holder-in-rust.ts"

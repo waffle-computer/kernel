@@ -1,5 +1,12 @@
 /** Somebody in a test who keeps the lock of the kernel's tables. It only writes the lock's word, so it is the same whatever the kernel is written in. */
-import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS, ownerWord } from "./core.ts"
+import {
+  Head,
+  IS_RETIRED,
+  LOCK_NUMBER,
+  LOCK_OWNER,
+  LOCK_WAITERS,
+  ownerWord,
+} from "../../kernel/tables/store.ts"
 
 export interface Tables {
   readonly memory: SharedArrayBuffer
