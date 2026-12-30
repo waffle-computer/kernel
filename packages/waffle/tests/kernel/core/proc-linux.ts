@@ -512,7 +512,7 @@ const cases: Readonly<Record<string, Case>> = {
       const h = new Hand(isDurable)
       h.addProc()
       const program = new Program(h)
-      h.world.kernel.beFirst(0)
+      h.world.programs.beFirst(0)
       const [path, name] = ["/open/gone", "/open/back"]
       f.equal("open", program.open(path, Rights.BOTH, 0, Open.CREAT), 0)
       const fd = program.opened!

@@ -291,7 +291,7 @@ const cases: Readonly<Record<string, Case>> = {
     f,
   ) {
     const h = new Hand(false)
-    mountOutside(h.world.files)
+    mountOutside(h.world)
     const talker = new Talker(f, h)
     const name = putAddress(talker.program.place.memory!, unix(`${FOLDER}/name`))
     for (const call of ["bind", "connect"] as const)

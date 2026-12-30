@@ -5,7 +5,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RootedFilesystem } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import type { Files } from "../../../core.ts"
+import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import { Head } from "../../../../../kernel/tables/store.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
@@ -44,7 +44,7 @@ class Crashing extends MemoryFile {
   }
 }
 /** From here on every step of the page waits until all before it is on the disk. */
-function saveBeforeSteps(files: Files): void {
+function saveBeforeSteps(files: PageFiles): void {
   const patient = files.patient.bind(files)
   files.patient = async (work) => {
     const ticket = files.askSync()

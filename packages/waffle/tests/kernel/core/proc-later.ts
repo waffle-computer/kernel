@@ -138,8 +138,8 @@ const cases: Readonly<Record<string, Case>> = {
     seen.by = child
     f.equal("symlink", symlink(h, PROGRAM, "/open/link"), 0)
     f.equal("symlink", symlink(h, OTHER_PROGRAM, "/open/other"), 0)
-    kernel.runs(h.task.slot, runs("/open/other"))
-    kernel.runs(child.slot, runs("/open/link"))
+    h.world.programs.runs(h.task.slot, runs("/open/other"))
+    h.world.programs.runs(child.slot, runs("/open/link"))
     const isProgram = (when: string): void => {
       f.equal(`for others ${when}`, program.readlink(exeOf(child)), PROGRAM)
       f.equal(`for itself ${when}`, seen.readlink("/proc/self/exe"), PROGRAM)
@@ -156,21 +156,21 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("symlink", symlink(h, OTHER_PROGRAM, "/open/link"), 0)
     isProgram("when the link leads elsewhere")
     for (let again = 1; again <= 2; again++) {
-      kernel.runs(child.slot, runs("/proc/self/exe"))
+      h.world.programs.runs(child.slot, runs("/proc/self/exe"))
       isProgram(`by /proc/self/exe, ${again}`)
     }
     h.world.seat.proc = child
     const fd = h.open(PROGRAM)
     h.world.seat.proc = h.world.tasks[0]!
-    kernel.runs(child.slot, runs(OTHER_PROGRAM))
-    kernel.runs(child.slot, runs(`/proc/self/fd/${fd}`))
+    h.world.programs.runs(child.slot, runs(OTHER_PROGRAM))
+    h.world.programs.runs(child.slot, runs(`/proc/self/fd/${fd}`))
     isProgram("by a descriptor")
     // TypeScript opens some files, and notes no name then.
     const { at, words } = h.world
     const handle = kernel.fileWord(kernel.file(child.slot, fd), F.Target)
     words[at.base + at.handle + handle * HandleField.WORDS + HandleField.DIR_AT] = 0
-    kernel.runs(child.slot, runs(OTHER_PROGRAM))
-    kernel.runs(child.slot, runs(`/proc/self/fd/${fd}`))
+    h.world.programs.runs(child.slot, runs(OTHER_PROGRAM))
+    h.world.programs.runs(child.slot, runs(`/proc/self/fd/${fd}`))
     isProgram("by a descriptor without a noted name")
     f.isWhole(h)
   },
@@ -179,9 +179,9 @@ const cases: Readonly<Record<string, Case>> = {
     const { h } = look
     const { kernel } = h.world
     const child = look.child()
-    kernel.runs(child.slot, runs(PROGRAM))
+    h.world.programs.runs(child.slot, runs(PROGRAM))
     const other = thread(h, child, true)
-    kernel.replace(child.slot, START, { ...NEXT, path: "/proc/self/exe" })
+    h.world.programs.replace(child.slot, START, { ...NEXT, path: "/proc/self/exe" })
     f.isTrue("another thread is there", kernel.proc(other, P.Kill) !== 0)
     f.equal("its program", look.program.readlink(exeOf(child)), PROGRAM)
     f.equal("the name", look.text(`/proc/${child.pid}/comm`), "next\n")
@@ -190,20 +190,19 @@ const cases: Readonly<Record<string, Case>> = {
   "a program without a name says so, and leads nowhere"(f) {
     const look = new Look(f)
     const { h, program } = look
-    const { kernel } = h.world
     const fd = look.open("/open/a")
     f.equal("a second name", link(h, "/open/a", "/open/again"), 0)
     f.equal("unlink", unlink(h, "/open/a"), 0)
-    kernel.runs(h.task.slot, runs(`/proc/self/fd/${fd}`))
+    h.world.programs.runs(h.task.slot, runs(`/proc/self/fd/${fd}`))
     f.equal("when its name is gone", program.readlink("/proc/self/exe"), GONE)
     f.equal("stat", program.stat("/proc/self/exe"), Errno.NOENT)
-    kernel.runs(h.task.slot, runs("/open/again"))
+    h.world.programs.runs(h.task.slot, runs("/open/again"))
     f.equal("with the other name", program.readlink("/proc/self/exe"), "/open/again")
     f.equal("unlink", unlink(h, "/open/again"), 0)
     f.equal("removed later", program.readlink("/proc/self/exe"), "/open/again (deleted)")
     const like = "/open/x(deleted)"
     f.equal("a name like that", link(h, PROGRAM, like), 0)
-    kernel.runs(h.task.slot, runs(like))
+    h.world.programs.runs(h.task.slot, runs(like))
     f.equal("unlink", unlink(h, like), 0)
     f.equal("removed too", program.readlink("/proc/self/exe"), `${like} (deleted)`)
     f.isWhole(h)
@@ -221,7 +220,7 @@ const cases: Readonly<Record<string, Case>> = {
       const read = look.text("/proc/self/cmdline")
       f.equal(`arguments of ${path}`, read, wanted.slice(path.length))
     }
-    kernel.runs(h.task.slot, runs("/open/nowhere", { args: long }))
+    h.world.programs.runs(h.task.slot, runs("/open/nowhere", { args: long }))
     isNoted("/open/nowhere", long)
     f.equal("nowhere", program.readlink("/proc/self/exe"), "/open/nowhere (deleted)")
     let deep = "/open"
@@ -231,12 +230,12 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.equal("symlink", symlink(h, deep, "/open/deep"), 0)
     f.equal("a program there", link(h, PROGRAM, `${deep}/program`), 0)
-    kernel.runs(h.task.slot, runs("/open/deep/program", { args: ARGUMENTS }))
+    h.world.programs.runs(h.task.slot, runs("/open/deep/program", { args: ARGUMENTS }))
     isNoted("/open/deep/program", ARGUMENTS)
     f.equal("far below", program.readlink("/proc/self/exe"), `${deep}/program`)
-    kernel.runs(h.task.slot, runs("/open/again/../again", { args: long }))
+    h.world.programs.runs(h.task.slot, runs("/open/again/../again", { args: long }))
     f.equal("a second name", link(h, PROGRAM, "/open/again"), 0)
-    kernel.runs(h.task.slot, runs("//open/./again", { args: long }))
+    h.world.programs.runs(h.task.slot, runs("//open/./again", { args: long }))
     isNoted("/open/again", long)
     f.isWhole(h)
   },
@@ -249,7 +248,7 @@ const cases: Readonly<Record<string, Case>> = {
     const path = COMMAND_BASE + h.task.slot * COMMAND_WORDS + C.PathBytes
     const answers = new Set<number>()
     for (let step = 1; step <= STEPS_OF_LOOK; step++) {
-      kernel.runs(h.task.slot, runs(PROGRAM))
+      h.world.programs.runs(h.task.slot, runs(PROGRAM))
       let steps = 0
       const loses = (): void => {
         if (++steps === step) kernel.words[path] = 0
@@ -270,7 +269,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     look.open(PROGRAM)
     const child = look.child()
-    for (const { slot } of [h.task, child]) kernel.runs(slot, runs(PROGRAM))
+    for (const { slot } of [h.task, child]) h.world.programs.runs(slot, runs(PROGRAM))
     setProcessWord(kernel, child.slot, P.Uid, USER)
     setProcessWord(kernel, child.slot, P.Gid, GROUP)
     const path = (name: string): string => `/proc/${child.pid}/${name}`

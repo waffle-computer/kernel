@@ -94,14 +94,14 @@ function jobs(h: Hand, core: RustCore): void {
   h.equal("still reserved", h.world.words[G.Blocks], before + 1)
   core.releaseBlocks(block, bytes)
   h.equal("released", h.world.words[G.Blocks], before)
-  h.world.kernel.begin()
+  h.world.jobs.begin()
   const resume = { ...START, kind: Job.Resume }
   h.equal("no idle worker", core.sendJob(slot, JobFor.IDLE, resume), false)
   h.equal("queued", core.sendJob(slot, JobFor.ANYBODY, resume), true)
   h.equal("unknown program", core.nextJob(true), NONE)
-  core.addProgram(resume.module, Job.Resume)
+  h.world.jobs.addModule(resume.module, Job.Resume)
   h.equal("can resume", core.nextJob(true), slot)
-  core.finishJob(slot)
+  h.world.jobs.finishJob(slot)
 }
 
 function handles(h: Hand, core: RustCore): void {

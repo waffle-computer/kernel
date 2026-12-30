@@ -373,7 +373,7 @@ const cases: Cases = {
     const [first, second] = [looks.everywhere(FIRST_SIDE), looks.everywhere(SECOND_SIDE)]
     f.equal("no terminal", looks.inRust(first), -Errno.NOENT)
     f.isTrue("the page's terminal", makeForPage(h.world.kernel, slot) >= 0)
-    h.world.kernel.beFirst(slot)
+    h.world.programs.beFirst(slot)
     setProcessWord(h.world.kernel, slot, P.Uid, USER)
     const [master, side] = program.terminal(PtyFlag.NOCTTY)
     const byName = program.open(SECOND_SIDE, 0, 0, Open.PATH)
