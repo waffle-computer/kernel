@@ -2253,7 +2253,9 @@ const cases: Readonly<Record<string, Case>> = {
     const [second, other] = [new Program(h), new Program(h)]
     other.by = childOf(h, h.task, WORKER)
     second.by = secondThread(h)
-    onFirstWait(second, () => h.world.programs.replace(h.task.slot, NEXT_PROGRAM, NEXT_RUNS, WORKER))
+    onFirstWait(second, () =>
+      h.world.programs.replace(h.task.slot, NEXT_PROGRAM, NEXT_RUNS, WORKER),
+    )
     let left: unknown
     try {
       second.open(FIFO, Rights.READ)

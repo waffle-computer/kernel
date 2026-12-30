@@ -308,7 +308,9 @@ const THREADS: Cases = {
         .flatMap((slot) => [p.kernel.runTime(slot, false), p.kernel.runTime(slot, true)])
         .join(),
   },
-  "another thread": { call: (p) => p.world.programs.spawnThread(p.task.slot, SECOND_PROGRAM, 1234) },
+  "another thread": {
+    call: (p) => p.world.programs.spawnThread(p.task.slot, SECOND_PROGRAM, 1234),
+  },
   "another thread of a program that is a file": {
     prepare: (p) => runsFile(p.world, p.task.slot),
     call: (p) => p.world.programs.spawnThread(p.task.slot, FOREIGN, 1234, VERSION),

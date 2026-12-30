@@ -60,7 +60,8 @@ function stopScene() {
   const signal = (number: number): void => {
     send(all, number)
   }
-  const runs = (thread: Thread): void => new ProgramStarts(thread.kernel).setRunning(thread.slot, true)
+  const runs = (thread: Thread): void =>
+    new ProgramStarts(thread.kernel).setRunning(thread.slot, true)
   const pauses = (thread: Thread): void => {
     new ProgramStarts(thread.kernel).setRunning(thread.slot, false)
     thread.kernel.stoodStill(slot)

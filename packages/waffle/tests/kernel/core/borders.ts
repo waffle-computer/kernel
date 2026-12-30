@@ -797,7 +797,11 @@ const cases: Readonly<Record<string, Case>> = {
       thread(h, parent, true)
       kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
       const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-      h.world.programs.replace(parent.slot, job, { path: "/bin/next", args: new Uint8Array(0), name: "next" })
+      h.world.programs.replace(parent.slot, job, {
+        path: "/bin/next",
+        args: new Uint8Array(0),
+        name: "next",
+      })
       kernel.kill(parent.pid, signal)
       kernel.end(child.slot, 0)
       f.isWhole(h)

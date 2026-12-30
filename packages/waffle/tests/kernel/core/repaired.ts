@@ -609,7 +609,11 @@ const cases: Cases = {
       setLimits(h, Resource.PROCESSES, [soft, hard])
     const refused = (what: string): void => {
       f.equal(`a child ${what}`, kernel.fork(task.slot), -Errno.AGAIN)
-      f.equal(`a thread ${what}`, new ProgramStarts(kernel).spawnThread(task.slot, 0, 0), -Errno.AGAIN)
+      f.equal(
+        `a thread ${what}`,
+        new ProgramStarts(kernel).spawnThread(task.slot, 0, 0),
+        -Errno.AGAIN,
+      )
     }
     f.equal("a limit", limits(3n, 4n), 0)
     const child = childOf(h, task)

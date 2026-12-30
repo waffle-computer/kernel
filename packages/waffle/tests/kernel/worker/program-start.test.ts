@@ -123,7 +123,10 @@ inRust("a missing answer while closing the program fails the fixture", () => {
   const { programs, kernel, seat } = makeWorld()
   const refused = spyOn(kernel.core!, "closeProgram").mockReturnValueOnce(undefined)
   try {
-    expectUnfinished(() => programs.closeProgram(seat.proc.slot), "the host did not close the program")
+    expectUnfinished(
+      () => programs.closeProgram(seat.proc.slot),
+      "the host did not close the program",
+    )
   } finally {
     refused.mockRestore()
   }

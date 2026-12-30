@@ -78,7 +78,11 @@ function goesOn(p: Program): void {
   const block = kernel.reserve(lost.slot, bytes)
   if (block === NONE) throw new Error("no blocks")
   const job = { kind: Job.Exec, module: 0, block, value: 0, bytes, arena: 0, from: 0 }
-  theirs.world.programs.replace(slot, job, { path: "/bin/next", args: new Uint8Array(4), name: "next" })
+  theirs.world.programs.replace(slot, job, {
+    path: "/bin/next",
+    args: new Uint8Array(4),
+    name: "next",
+  })
   kernel.end(slot, 0)
 }
 /** Its program is in a call with two files, whose descriptors are closed by now. */
