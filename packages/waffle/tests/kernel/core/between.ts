@@ -464,21 +464,29 @@ interface Race {
   /** What the other thread closes. */
   readonly closes: number
   call(h: Hand): number | undefined
-  isRight(answer: number | undefined, theirs: number | undefined, h: Hand): boolean
+  isRight(answer: number | undefined, theirs: Closing, h: Hand): boolean
+}
+/** What the other thread has heard, if it came at all. `isLate` when the first two numbers had the same file by then. */
+interface Closing {
+  readonly answer?: number
+  readonly isLate: boolean
 }
 const isAtBoth = ({ task, world: { kernel } }: Hand): boolean =>
   kernel.file(task.home, OWN) >= 0 && kernel.file(task.home, OWN) === kernel.file(task.home, NEXT)
+const isClosed = ({ task, world: { kernel } }: Hand): boolean => kernel.file(task.home, OWN) === NONE
 /** Each number is closed once, and nothing of the file stays. */
 const RACES: Readonly<Record<string, Race>> = {
   "close while another thread closes the file": {
     closes: OWN,
     call: (h) => close(h, OWN),
-    isRight: (errno, theirs) => [errno, theirs].filter((answer) => answer === 0).length === 1,
+    isRight: (errno, { answer }) => [errno, answer].filter((said) => said === 0).length === 1,
   },
   "dup2 onto a file that another thread closes": {
     closes: OWN,
     call: (h) => dupTo(h, NEXT, OWN, DupFlag.EXACT),
-    isRight: (errno, _, h) => errno === 0 && isAtBoth(h),
+    // Who comes after it closes the new one.
+    isRight: (errno, { answer, isLate }, h) =>
+      errno === 0 && (isLate ? answer === 0 && isClosed(h) : isAtBoth(h)),
   },
   // TypeScript would find out too, so this asks the module, which has to know it by itself.
   "dup2 of a file that another thread closes": {
@@ -495,14 +503,16 @@ function closeTogether(bad: string[]): string[] {
     hasDeleted(h)
     if (h.open("/etc") !== NEXT) throw new Error("not the second descriptor")
     const helper = secondThread(h)
-    let theirs: number | undefined
-    const act = ({ world }: Hand): void =>
-      void (theirs = world.processes.tryClose(helper.home, closes))
+    let theirs: Closing = { isLate: false }
+    const act = ({ world }: Hand): void => {
+      const isLate = isAtBoth(h)
+      theirs = { answer: world.processes.tryClose(helper.home, closes), isLate }
+    }
     return atEachStep(name, h, OWN, act, (step) => {
       const answer = call(h)
-      if (!isRight(answer, theirs, h)) bad.push(`${name}, at step ${step}: ${answer} and ${theirs}`)
+      if (!isRight(answer, theirs, h)) bad.push(`${name}, at step ${step}: ${answer} and ${theirs.answer}`)
       if (h.world.store[Head.DYING] !== 0) bad.push(`${name}, at step ${step}: the file stays`)
-      theirs = undefined
+      theirs = { isLate: false }
     })
   })
 }
