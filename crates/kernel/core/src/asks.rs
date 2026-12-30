@@ -50,7 +50,8 @@ pub fn contents(area: &Area, inode: InodeId, what: Wants) -> Packed<Result<Progr
 #[inline(always)]
 fn find_contents(area: &Area, inode: InodeId, what: Wants) -> Result<ProgramId, Refusal> {
     let file = identity(inode.row());
-    let source = source_of(inode).ok_or(Refusal::NotHere)?;
+    let source = source_of(inode)
+        .unwrap_or_else(|| ground::broken(ground::Place::InodeWithoutSource, inode.number()));
     let wanted = area.wanted();
     // Nobody changes the image. So whoever has looked for these bytes there knows what they are.
     let is_known = wanted.what().get() == Some(Wants::ToRead)

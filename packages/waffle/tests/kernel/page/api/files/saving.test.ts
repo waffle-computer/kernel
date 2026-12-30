@@ -25,3 +25,11 @@ test.skipIf(!isInRust())(
     expect(await Promise.race([saving, waits(HANG_MS)])).toBe(`Error: ${BROKEN}`)
   },
 )
+
+test.skipIf(!isInRust())("sync of files in memory reports the broken table", async () => {
+  const { files, kernel } = machineOf()
+  expect(files.isDurable).toBe(false)
+  const saving = new Saving(files, new Steps(files))
+  noteBroken(kernel)
+  expect(await saving.all().catch(String)).toBe(`Error: ${BROKEN}`)
+})

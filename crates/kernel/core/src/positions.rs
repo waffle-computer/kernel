@@ -1,12 +1,11 @@
 //! `lseek`: where the next `read` or `write` of an open file begins.
-use crate::attributes::node_behind;
-use crate::calls::{Behind, Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin, handle_of, node_at};
 use crate::pages::LARGEST;
 use crate::proc;
 use abi::layout::{Errno, FileKind, Whence};
 use abi::{LongAnswer, Numbered, Refusal};
 use ground::ids::Node;
-use ground::lock::{self, Outside};
+use ground::lock::{self, Outside, Quiet};
 use ground::tables::files::File;
 use ground::tables::store::Handle;
 
@@ -28,15 +27,20 @@ fn move_position(
         let row = me.file(fd)?;
         // Nobody else moves it or closes the file then.
         if row.refs().is(1) {
-            let Some((handle, to)) = next_position(row, offset, whence)? else {
-                return Ok(0);
-            };
-            handle.position().without_lock().put(to);
-            return Ok(to as u64);
+            match next_position(None, row, offset, whence) {
+                Ok(None) => return Ok(0),
+                Ok(Some((handle, to))) => {
+                    handle.position().without_lock().put(to);
+                    return Ok(to as u64);
+                }
+                Err(ANOTHER_BY_NOW) => {}
+                Err(refusal) => return Err(refusal),
+            }
         }
     }
     lock::with_hot(outside, me.worker, |locked| {
-        let Some((handle, to)) = next_position(me.file(fd)?, offset, whence)? else {
+        let Some((handle, to)) = next_position(Some(locked.quiet()), me.file(fd)?, offset, whence)?
+        else {
             return Ok(0);
         };
         locked.set_hot(handle.position(), to);
@@ -46,6 +50,7 @@ fn move_position(
 /// Where it goes. Nothing for `/dev/null` and the like, which stay at 0 as on Linux.
 #[inline(always)]
 fn next_position(
+    quiet: Option<Quiet>,
     file: &File,
     offset: i64,
     whence: i32,
@@ -58,12 +63,13 @@ fn next_position(
     ) {
         return Ok(None);
     }
-    Behind::of(kind).stored_or(Errno::ESPIPE)?;
-    let handle = file.handle().get().ok_or(Refusal::NotHere)?.row();
+    Behind::of(kind).stored_or(quiet, file, Errno::ESPIPE)?;
+    let id = handle_of(quiet, file)?;
+    let handle = id.row();
     let from = match whence {
         Whence::Set => 0.0,
         Whence::Cur => handle.position().get(),
-        Whence::End => match node_behind(file)? {
+        Whence::End => match node_at(quiet, id)? {
             Node::Stored(inode) => inode.row().size().get(),
             Node::Computed(file) if proc::has_end(file) => 0.0,
             Node::Computed(_) => return Err(Errno::EINVAL.into()),
