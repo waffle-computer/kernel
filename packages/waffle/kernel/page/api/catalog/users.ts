@@ -28,9 +28,7 @@ export interface UserTables {
   readonly kernel: Pick<Tables, "procHigh" | "proc"> & {
     readonly commands: Pick<CommandReader, "of">
   }
-  readonly files:
-    | ComparisonFiles
-    | (Pick<Files, "patient"> & { readonly inRust: FilesInRust })
+  readonly files: ComparisonFiles | (Pick<Files, "patient"> & { readonly inRust: FilesInRust })
 }
 interface Running {
   readonly path: string
