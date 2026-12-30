@@ -1,0 +1,177 @@
+//! File calls on bytes that programs have mapped. Such bytes are in a buffer of their own, the home of a part of the file, and not in
+//! the pages of the kernel. The kernel makes the call only while this Worker is the one that uses the part, and JavaScript then
+//! copies between the stage and the home. So a call goes like this:
+//!
+//! 1. The kernel says `Needs`, and has changed nothing.
+//! 2. JavaScript takes the part, if it can without waiting.
+//! 3. The same call is made once more. It looks at the file anew, and says what to copy.
+//! 4. JavaScript copies that and gives the part back, whatever the kernel has answered.
+//!
+//! Nothing waits between 2 and 4, and the program's memory is left alone there. When the part is in use the call waits as for the disk,
+//! and is made again from its start.
+use crate::host;
+use crate::program::Path;
+use crate::turns::caller;
+use abi::layout::{answer, step};
+use abi::{Answer, Reply};
+
+/// What JavaScript copies for the call: from the home onto the stage, or from there into the home.
+#[derive(Clone, Copy)]
+enum Way {
+    Out = 0,
+    In = 1,
+}
+/// Parts have numbers from 1 on. `host::file_need` says this when the disk has to bring something.
+pub const NO_PART: u32 = 0;
+/// Beside `Needs`, in the place of a part: the thread keeps the open file from now on, and the call is made again at once.
+const KEEPS_FILE: u32 = u32::MAX;
+/// What `host::file_take` says beside errnos.
+const HELD: i32 = 0;
+const IN_USE: i32 = -1;
+const NEEDS: Answer = Answer::from_number(answer::NEEDS);
+
+/// What a call that did not get its bytes has to do before it is made again.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Lack {
+    /// The disk has to bring something.
+    Disk,
+    /// See [`KEEPS_FILE`].
+    File,
+    /// Somebody else uses this part, or its home isn't here yet.
+    Part(u32),
+}
+impl Lack {
+    /// Of a reply that says `Needs`.
+    #[inline(always)]
+    pub fn of(reply: Reply) -> Lack {
+        match reply.words().1 {
+            NO_PART => Lack::Disk,
+            KEEPS_FILE => Lack::File,
+            part => Lack::Part(part),
+        }
+    }
+}
+/// Whether the call is not over because it needs something. The first comparison is the one that every call makes afterwards, so one
+/// that is over pays nothing for this.
+#[inline(always)]
+fn needs(answer: Answer) -> bool {
+    answer.number() < answer::DONE && answer.number() == answer::NEEDS
+}
+/// Whether the call has to wait for a part.
+#[inline(always)]
+pub fn waits_for_part(reply: Reply) -> bool {
+    needs(reply.words().0) && matches!(Lack::of(reply), Lack::Part(_))
+}
+
+/// Makes a step that reads. The answer is for `Tries::after`, which waits when the part is in use.
+#[inline(always)]
+pub fn reading(how: u32, call: impl FnMut(u32) -> Reply) -> Reply {
+    through(Way::Out, how, call)
+}
+/// The same for one that changes the file.
+#[inline(always)]
+pub fn changing(how: u32, call: impl FnMut(u32) -> Reply) -> Reply {
+    through(Way::In, how, call)
+}
+/// `call` stands here once. Where a closure is called twice, the compiler makes a function of it, and what that borrows needs a stack.
+#[inline(always)]
+fn through(way: Way, how: u32, mut call: impl FnMut(u32) -> Reply) -> Reply {
+    let mut part = NO_PART;
+    let mut now = how;
+    loop {
+        let reply = call(now);
+        if part != NO_PART {
+            end(part, reply.words().0, way);
+        }
+        if !needs(reply.words().0) {
+            return reply;
+        }
+        let turn = begin(how, part);
+        if turn.words().0.number() != answer::DONE {
+            return turn;
+        }
+        part = turn.words().1;
+        // The thread has kept the open file, so this is a step of the same call.
+        now = how | step::AGAIN;
+    }
+}
+/// The last try needs something. Done with the part that this Worker has now, or what the call has to wait for. `before` is the one
+/// it had for that try.
+///
+/// A call that has not begun is made again first. By then its [`Tries`](crate::waits::Tries) know that the thread keeps the open file,
+/// and let go of it in the end.
+#[cold]
+#[inline(never)]
+fn begin(how: u32, before: u32) -> Reply {
+    let part = needed();
+    if part == NO_PART {
+        return Reply::with(NEEDS, NO_PART);
+    }
+    if how & (step::AGAIN | step::LATER) == 0 {
+        return Reply::with(NEEDS, KEEPS_FILE);
+    }
+    match take(part, before) {
+        HELD => Reply::with(Answer::DONE, part),
+        IN_USE => Reply::with(NEEDS, part),
+        errno => Reply::with(Answer::from_number(-errno), 0),
+    }
+}
+/// Makes a call that changes a file which it finds by a path. When the part is in use the answer is still `Needs`, and
+/// `Starts::find_to_change` waits. `path` puts the path where the kernel looks for it, and does so again for each try: a walk may have
+/// written over what the host had left of it.
+#[inline(always)]
+pub fn changing_at(mut path: impl FnMut() -> Path, call: impl Fn(Path) -> Answer) -> Answer {
+    let mut before = NO_PART;
+    let mut part = NO_PART;
+    loop {
+        // The program's memory is left alone once this has the part.
+        let path = path();
+        let turn = if part == NO_PART {
+            HELD
+        } else {
+            take(part, before)
+        };
+        match turn {
+            HELD => {}
+            IN_USE => return NEEDS,
+            errno => return Answer::from_number(-errno),
+        }
+        let answer = call(path);
+        if part != NO_PART {
+            end(part, answer, Way::In);
+        }
+        if !needs(answer) {
+            return answer;
+        }
+        before = part;
+        part = needed();
+        if part == NO_PART {
+            return answer;
+        }
+    }
+}
+/// The part that the last call needs, or [`NO_PART`].
+#[inline(always)]
+pub fn needed() -> u32 {
+    host::file_need(caller())
+}
+/// Takes the part, if nobody has to wait for that. [`HELD`], [`IN_USE`] or an errno. `before` is the one that the last try had: a call
+/// that needs it once more waits for its home.
+#[inline(always)]
+fn take(part: u32, before: u32) -> i32 {
+    if part == before {
+        IN_USE
+    } else {
+        host::file_take(caller(), part)
+    }
+}
+/// Waits until the part may be free and its home is here. It takes nothing, and the call is made again. No signal ends it, as on Linux.
+/// The errno, or 0.
+#[inline(always)]
+pub fn errno_of_waiting(part: u32) -> i32 {
+    host::file_wait(caller(), part)
+}
+#[inline(always)]
+fn end(part: u32, answer: Answer, way: Way) {
+    host::file_finish(caller(), part, answer.number(), way as i32);
+}
