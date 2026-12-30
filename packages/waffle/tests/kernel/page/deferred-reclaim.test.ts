@@ -1,0 +1,389 @@
+/**
+ * The last close of a deleted file is over before the file is freed, and another Worker can take the lock in between. The page may not
+ * wait for that one. So the file stays on the list of those to be freed, for whoever comes next or for the next mount.
+ */
+import { afterAll, expect, test } from "bun:test"
+import { AS_ITSELF } from "../../../kernel/core/page.ts"
+import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { System } from "../../../kernel/page/system.ts"
+import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Errno, newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
+import {
+  DIRECT_PAGES,
+  DiskHold,
+  Durable,
+  FileState,
+  Head,
+  InodeField,
+  PAGE,
+  STEP_PAGES,
+} from "../../../kernel/tables/store.ts"
+import { setFileState } from "../../../store/disk/disk-hold.ts"
+import { openVolume, readVolume } from "../../../store/disk/volume.ts"
+import { MemoryFile } from "../../store/memory-file.ts"
+import type { Mounted } from "../../store/mounted.ts"
+import { sizeOf, valueOf } from "../../store/one-value.ts"
+import { reopens } from "../../store/disk/reopens.ts"
+import { checkDisk } from "../audit/disk.ts"
+import { check } from "../audit/store.ts"
+import { Core } from "../core/builds.ts"
+import { FileRows } from "../core/file-rows.ts"
+import { OwnPage } from "../core/own-page.ts"
+import { clockOf } from "../core/queued-close.ts"
+import { formatFiles } from "../core.ts"
+import { diskSide } from "../disk-side.ts"
+import { LockKeeper } from "../lock-keeper.ts"
+import { chooseForFile } from "../scene.ts"
+import { tablesFor } from "../world.ts"
+import { Beside } from "./beside.ts"
+import { mountedDisk } from "./disk/quiet-worker.ts"
+
+const core = await chooseForFile(afterAll)
+// The page in TypeScript frees such a file by itself later on. `page-files.test.ts` has that.
+const inRust = test.skipIf(core === Core.TYPESCRIPT)
+
+/** Three whole steps and a page. */
+const LARGE = 3 * STEP_PAGES + 1
+/** What is left of it before each step. */
+const LEFT = [LARGE, LARGE - STEP_PAGES, LARGE - 2 * STEP_PAGES, LARGE - 3 * STEP_PAGES]
+const SIZES = { inodes: 256, pages: 2048 }
+const VALUE = 7
+const LIMIT_MS = 3000
+/** What the kernel counts when it takes the lock from somebody or takes a change back. */
+const REPAIRS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
+
+const filled = (pages: number): Uint8Array => new Uint8Array(pages * PAGE).fill(VALUE)
+
+const layout = (): KernelLayout =>
+  kernelLayout({ processes: 64, rows: SIZES.inodes, pages: SIZES.pages })
+/** A page and a program on these tables, with two files. `save` is what the disk Worker does, which the test plays. */
+function pageOn(memory: SharedArrayBuffer, at: KernelLayout, save: () => void) {
+  const { world } = new Beside(memory, at)
+  const page = new OwnPage(world)
+  const { kernel } = page.core
+  const { store: w, root } = world
+  root.put("/kept", filled(1))
+  root.put("/other", filled(1))
+  // Its process comes with its first call.
+  expect(page.rust.isThere("/kept")).toBe(0)
+  save()
+  return {
+    page,
+    world,
+    root,
+    w,
+    kernel,
+    save,
+    rows: new FileRows({ w, at }),
+    /** The disk Worker comes in when it wants. */
+    rival: new LockKeeper(kernel, DISK_OWNER),
+    repairs: () => REPAIRS.map((count) => kernel.words[count]!).concat(w[Head.RECOVERIES]!),
+  }
+}
+type OnTables = ReturnType<typeof pageOn>
+function mountedPage() {
+  const at = layout()
+  const memory = tablesFor(at)
+  const file = new MemoryFile()
+  const { make } = diskSide(memory, at)
+  const disk = openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, make)
+  expect(disk.loader.names(ROOT_INO)).toBe(0)
+  const save = (): void => expect(disk.commit()).toBe(0)
+  return { ...pageOn(memory, at, save), disk, file }
+}
+type Scene = ReturnType<typeof mountedPage>
+/** What files take, in memory and on the disk. */
+const roomOf = ({ w, disk }: Scene) => ({
+  pages: w[Head.PAGES_LEFT],
+  blocks: disk.space.contents,
+})
+type Before = ReturnType<typeof roomOf>
+
+/** The page has the only use of a large file whose name is gone. */
+function withDeleted(scene: OnTables, path = "/large", pages = LARGE, isSaved = true) {
+  const { root, page, save, world, rows } = scene
+  root.put(path, filled(pages))
+  const row = world.rowOf(path)
+  const handle = page.rust.open(path, OpenFlag.READ, 0, AS_ITSELF)!
+  expect(handle).toBeGreaterThan(0)
+  save()
+  expect(root.unlink(path)).toBe(0)
+  if (isSaved) save()
+  const seen = (): ReturnType<typeof newStat> => {
+    const stat = newStat()
+    rows.fill(row, stat)
+    return stat
+  }
+  const { ino } = seen()
+  expect(seen()).toMatchObject({ nlink: 0, size: pages * PAGE })
+  return {
+    row,
+    handle,
+    ino,
+    seen,
+    /** Not this file any more. Another one may have the row by now. */
+    isGone: () => rows.inode(row, InodeField.MODE) === 0 || seen().ino !== ino,
+  }
+}
+type Deleted = ReturnType<typeof withDeleted>
+
+/** The last close, and the disk Worker has the lock from before step `step` on. */
+function closeInterrupted({ page, rival, kernel, w }: OnTables, file: Deleted, step: number): void {
+  const clock = clockOf(page)
+  let steps = 0
+  clock.beforeTime = () => {
+    if (steps++ === step) rival.take()
+  }
+  try {
+    expect(page.rust.close(file.handle)).toBe(0)
+  } finally {
+    clock.beforeTime = undefined
+  }
+  expect(steps).toBe(step + 1)
+  expect(kernel.mutex.holder).toBe(DISK_OWNER + 1)
+  // It keeps its place on the list, with what is left of it.
+  expect(w[Head.DYING]).toBe(file.row)
+  expect(file.seen()).toMatchObject({ ino: file.ino, nlink: 0, size: LEFT[step]! * PAGE })
+}
+
+/** Saves some changes, and does the rest of the disk's work that nobody waits for. */
+function settle({ disk }: Pick<Mounted, "disk">, change: () => number): void {
+  // Blocks that are given up wait for some more flushes.
+  for (let i = 0; i < 6; i++) {
+    expect(change()).toBe(0)
+    expect(disk.commit()).toBe(0)
+    while (disk.step()) if (disk.isGathering) expect(disk.commit()).toBe(0)
+  }
+}
+/** Nothing is left of deleted files, in memory or on the disk, and they were freed once. */
+function expectAllFree(scene: Scene, before: Before, file: Deleted): void {
+  const { w, world, disk } = scene
+  expect(w[Head.DYING]).toBe(0)
+  expect(file.isGone()).toBe(true)
+  settle(scene, () => scene.root.chmod("/kept", 0o600))
+  expect(roomOf(scene)).toEqual(before)
+  expect(disk.index.orphans()).toEqual([])
+  expect(disk.index.problems()).toEqual([])
+  expect(checkDisk({ w, at: world.at }, disk)).toEqual([])
+  expect(check({ w, at: world.at })).toEqual([])
+}
+
+inRust("the last close frees a long file in steps, and others change files between them", () => {
+  const scene = mountedPage()
+  const { page, root, kernel } = scene
+  const before = roomOf(scene)
+  const repairs = scene.repairs()
+  const file = withDeleted(scene)
+  const clock = clockOf(page)
+  const left: number[] = []
+  clock.beforeTime = () => {
+    expect(kernel.mutex.holder).toBe(0)
+    left.push(file.seen().size / PAGE)
+    // A program has a core of its own.
+    expect(root.chmod("/other", 0o600 + left.length)).toBe(0)
+  }
+  expect(page.rust.close(file.handle)).toBe(0)
+  clock.beforeTime = undefined
+  expect(left).toEqual(LEFT)
+  expect(root.look("/other").mode).toBe(0o600 + LEFT.length)
+  expectAllFree(scene, before, file)
+  expect(scene.repairs()).toEqual(repairs)
+  expect(page.files.repairs).toBe(0)
+})
+
+interface Finisher {
+  readonly what: string
+  /** Something else that goes, and what lets it go once the lock is free again. */
+  prepare(scene: OnTables): () => number
+}
+const EXTRA = "/extra"
+const FINISHERS: readonly Finisher[] = [
+  {
+    what: "a program deletes another file",
+    prepare: ({ root }) => (root.put(EXTRA, filled(1)), () => root.unlink(EXTRA)),
+  },
+  {
+    what: "the page deletes another file",
+    prepare({ root, page }) {
+      root.put(EXTRA, filled(1))
+      return () => page.rust.unlink(EXTRA, AS_ITSELF)!
+    },
+  },
+  {
+    what: "the page closes another deleted file",
+    prepare(scene) {
+      const { handle } = withDeleted(scene, EXTRA, 1)
+      return () => scene.page.rust.close(handle)!
+    },
+  },
+]
+inRust.each(FINISHERS)(
+  "a close that has lost the lock is over, and the rest of its file goes when $what",
+  ({ prepare }) => {
+    for (const step of LEFT.keys()) {
+      const scene = mountedPage()
+      const { page, w, root, rival, world, rows } = scene
+      const before = roomOf(scene)
+      const repairs = scene.repairs()
+      const finish = prepare(scene)
+      const file = withDeleted(scene)
+      const pages = w[Head.PAGES_LEFT]!
+      closeInterrupted(scene, file, step)
+      // The page of its map goes as soon as nothing that is left needs it.
+      const map = LEFT[step]! > DIRECT_PAGES ? 0 : 1
+      expect(w[Head.PAGES_LEFT]! - pages).toBe(step * STEP_PAGES + map)
+      // The close was made once. The page has no such file any more.
+      expect(page.rust.close(file.handle)).toBeUndefined()
+      rival.drop()
+      expect(file.isGone()).toBe(false)
+      expect(Math.abs(finish())).toBe(0)
+      expectAllFree(scene, before, file)
+      expect(scene.repairs()).toEqual(repairs)
+      expect(page.files.repairs).toBe(0)
+      // Another file gets the row, and it isn't this one.
+      const next = [1, 2, 3].map((i) => {
+        root.put(`/next${i}`, filled(1))
+        return world.rowOf(`/next${i}`)
+      })
+      expect(next).toContain(file.row)
+      expect(rows.inode(file.row, InodeField.MODE)).not.toBe(0)
+      expect(file.isGone()).toBe(true)
+    }
+  },
+)
+
+inRust("without a disk its pages and its row are free as soon as somebody goes on with it", () => {
+  for (const step of LEFT.keys()) {
+    const at = layout()
+    const memory = tablesFor(at)
+    formatFiles(memory, at, Durable.NO)
+    const scene = pageOn(memory, at, () => {})
+    const { page, w, root, rival, world } = scene
+    const before = w[Head.PAGES_LEFT]
+    const repairs = scene.repairs()
+    root.put(EXTRA, filled(1))
+    const file = withDeleted(scene)
+    closeInterrupted(scene, file, step)
+    rival.drop()
+    expect(root.unlink(EXTRA)).toBe(0)
+    expect(w[Head.DYING]).toBe(0)
+    expect(file.isGone()).toBe(true)
+    expect(w[Head.PAGES_LEFT]).toBe(before)
+    expect(check({ w, at })).toEqual([])
+    expect(scene.repairs()).toEqual(repairs)
+    expect(page.files.repairs).toBe(0)
+    // The row that was freed last is the first to go to somebody else.
+    root.put("/next", filled(1))
+    expect(world.rowOf("/next")).toBe(file.row)
+    expect(file.isGone()).toBe(true)
+  }
+})
+
+/** The page's system at its end. Its files end their open calls with it. */
+async function systemOn({ page, kernel }: Scene) {
+  const ended = new AbortController()
+  const { memory, at } = kernel
+  const files = new PageFiles(memory, at, new LastCalls(LIMIT_MS, ended.signal), page.rust)
+  const over = (): AbortController => new AbortController()
+  const system = Object.assign(Object.create(System.prototype) as object, {
+    kernel,
+    files,
+    ended,
+    options: { volume: "one", saveLimitMs: LIMIT_MS },
+    own: await mountedDisk(),
+    undertaker: {},
+    remotes: new Map(),
+    pending: { stop() {} },
+    pageLock: { release() {} },
+    keeperEnd: over(),
+    watchEnd: over(),
+  }) as unknown as System
+  return { system, files }
+}
+/** The disk Worker hears that the system ends, saves for the last time and closes the volume. */
+async function saveLast({ w, disk }: Scene): Promise<void> {
+  while (Atomics.load(w, Head.DISK_HOLD) === DiskHold.KEEP) await Bun.sleep(1)
+  expect(disk.commit()).toBe(0)
+  setFileState(w, FileState.CLOSED)
+}
+const blocksOfFiles = ({ disk }: Pick<Mounted, "disk">): Map<number, number> => {
+  const blocks = new Map<number, number>()
+  disk.index.eachBlock((file) => blocks.set(file, (blocks.get(file) ?? 0) + 1))
+  return blocks
+}
+/** The next page has the files that are left, and after its first save nothing else takes room. */
+function expectCleanMount({ file }: Scene, blocks: Map<number, number>, deleted: Deleted): void {
+  const next = reopens(SIZES)(readVolume(file.crashed(() => false)))
+  const { store, disk } = next
+  expect(valueOf(store, "/kept")).toBe(VALUE)
+  expect(sizeOf(store, "/large")).toBe(-Errno.NOENT)
+  settle(next, () => store.chmod("/kept", 0o600))
+  expect(blocksOfFiles(next).has(deleted.ino)).toBe(false)
+  expect(blocksOfFiles(next)).toEqual(blocks)
+  expect(disk.index.orphans()).toEqual([])
+  expect(disk.index.problems()).toEqual([])
+  expect(checkDisk(store, disk)).toEqual([])
+  expect(check(store)).toEqual([])
+}
+
+inRust.each([true, false])(
+  "a system that ends right after such a close leaves nothing of the file to the next mount (deletion saved before: %p)",
+  async (isSaved) => {
+    for (const step of LEFT.keys()) {
+      const scene = mountedPage()
+      const blocks = blocksOfFiles(scene)
+      const repairs = scene.repairs()
+      const file = withDeleted(scene, "/large", LARGE, isSaved)
+      closeInterrupted(scene, file, step)
+      const { system, files } = await systemOn(scene)
+      const answer = system.stop()
+      scene.rival.drop()
+      await saveLast(scene)
+      expect(await answer).toBe(true)
+      expect(scene.repairs()).toEqual(repairs)
+      expect(files.repairs).toBe(0)
+      expectCleanMount(scene, blocks, file)
+    }
+  },
+)
+inRust(
+  "a close that waits for the lock when the system ends is made, and frees the file",
+  async () => {
+    const scene = mountedPage()
+    const { w, rival, page } = scene
+    const blocks = blocksOfFiles(scene)
+    const repairs = scene.repairs()
+    const file = withDeleted(scene)
+    const { system, files } = await systemOn(scene)
+    rival.take()
+    let isOver = false
+    const closing = files.patient(() => files.close(file.handle)).finally(() => (isOver = true))
+    const answer = system.stop()
+    expect(await rival.isAskedFor()).toBe(true)
+    expect(isOver).toBe(false)
+    expect(w[Head.DYING]).toBe(0)
+    expect(file.isGone()).toBe(false)
+    rival.drop()
+    expect(await closing).toBe(0)
+    expect(page.rust.close(file.handle)).toBeUndefined()
+    expect(w[Head.DYING]).toBe(0)
+    expect(file.isGone()).toBe(true)
+    await saveLast(scene)
+    expect(await answer).toBe(true)
+    expect(scene.repairs()).toEqual(repairs)
+    expect(files.repairs).toBe(0)
+    expectCleanMount(scene, blocks, file)
+  },
+)
+inRust("the next mount has nothing of the file either when the lock never comes back", async () => {
+  const scene = mountedPage()
+  const blocks = blocksOfFiles(scene)
+  const file = withDeleted(scene)
+  closeInterrupted(scene, file, 1)
+  const { system } = await systemOn(scene)
+  expect(await system.stop()).toBe(false)
+  expect(scene.w[Head.DYING]).toBe(file.row)
+  expectCleanMount(scene, blocks, file)
+})
