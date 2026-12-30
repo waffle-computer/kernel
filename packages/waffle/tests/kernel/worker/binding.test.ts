@@ -9,7 +9,19 @@ import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { folderOf, inThread, pageFolder } from "../../../kernel/node/folder/install.ts"
 import { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
-import { F, G, Job, LANES, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { BrokenWord, Caller } from "../../../kernel/core/shared-numbers.ts"
+import {
+  DISK_OWNER,
+  F,
+  G,
+  Job,
+  LANES,
+  MOST_PROCS,
+  NONE,
+  P,
+  PAGE_OWNER,
+  ProcState,
+} from "../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { Durable, Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
@@ -18,7 +30,7 @@ import { ProgramHost } from "../../../kernel/worker/suspend-host.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { I32, Kind } from "../../../kernel/worker/wasm-code.ts"
 import { WasmWaitImport } from "../../../memory/wasm-format.ts"
-import { build, I64 } from "./module.ts"
+import { build, call, constant, I64 } from "./module.ts"
 import { ownCore } from "../apps/own-core.ts"
 import { isInRust } from "../core/files.ts"
 import { noteBroken } from "../page/broken-note.ts"
@@ -55,6 +67,7 @@ for (const number of [NUMBER, LANES]) {
       const { kernel, files } = join(BIRTH)!
       expect(area.every((byte) => byte === 0)).toBe(true)
       expect(files.lock).toBe(kernel.mutex)
+      expect(files.memory).toBe(kernel.memory)
       expect(files.at).toBe(at)
       expect(files.w.buffer).toBe(kernel.words.buffer)
       expect(files.w.byteOffset).toBe(at.base * Int32Array.BYTES_PER_ELEMENT)
@@ -126,6 +139,79 @@ function program() {
   const task = makeTask(slot, kernel.proc(slot, P.Pid))
   return { page, kernel, files, host, calls, core, slot, task }
 }
+
+function closeInAnotherProgram({ kernel, calls, core }: ReturnType<typeof program>): void {
+  const slot = core.createHost()
+  expect(slot).toBeGreaterThanOrEqual(0)
+  try {
+    const pairs = core.pipes(slot, 1)
+    if (typeof pairs === "number") throw new Error(`no pipe: ${pairs}`)
+    const [fd] = pairs[0]!
+    expect(kernel.file(slot, fd)).toBeGreaterThanOrEqual(0)
+    const placement = parkPlacement<Task>(calls, () => {
+      throw new Error("unexpected wait")
+    })
+    const wanted = [
+      { module: "wasi_snapshot_preview1", name: "fd_close", params: [I32], results: [I32] },
+    ]
+    const place = makePlace({ wanted, outside: { initial: 1, maximum: 1 } }, calls, placement, core)
+    place.guest.bind(place.memory!)
+    place.seat.proc = makeTask(slot, kernel.proc(slot, P.Pid))
+    place.beside!.enter(slot)
+    const source = build({
+      imports: wanted,
+      functions: [{ export: "run", results: [I32], code: constant(fd).concat(call(0)) }],
+    })
+    const { run } = new WebAssembly.Instance(new WebAssembly.Module(source), place.imports).exports
+    if (typeof run !== "function") throw new Error("missing entry")
+    expect(run()).toBe(0)
+    expect(kernel.file(slot, fd)).toBe(NONE)
+  } finally {
+    kernel.end(slot, 0)
+  }
+}
+
+inRust("a negative slot cannot end a live process or stop the next program", () => {
+  const running = program()
+  const { kernel, host, slot, task } = running
+  try {
+    expect(() => kernel.end(slot - MOST_PROCS, 0)).toThrow(RangeError)
+    expect(kernel.proc(slot, P.State)).toBe(ProcState.Running)
+    expect(kernel.proc(slot, P.Pid)).toBe(task.pid)
+    expect(kernel.words[G.Broken]).toBe(BrokenWord.NONE)
+    expect(kernel.mutex.holder).toBe(0)
+    closeInAnotherProgram(running)
+  } finally {
+    kernel.end(slot, 0)
+    host.stop()
+  }
+})
+
+inRust("returning pages refuses an unknown owner before it can become the page", () => {
+  const { kernel, core, host, slot } = program()
+  try {
+    const caller = ((DISK_OWNER + 1) << Caller.SLOT_BITS) | slot
+    expect(() => core.locked("give_pages_back", caller)).toThrow(RangeError)
+    expect(kernel.words[G.Broken]).toBe(BrokenWord.NONE)
+  } finally {
+    kernel.end(slot, 0)
+    host.stop()
+  }
+})
+
+inRust("a slot outside the process table cannot wrap to an active thread", () => {
+  const { kernel, core, host, slot } = program()
+  try {
+    core.setRunning(slot, true)
+    expect(() => core.setRunning(slot + MOST_PROCS, false)).toThrow(RangeError)
+    expect(kernel.proc(slot, P.Active)).toBe(1)
+    expect(kernel.words[G.Broken]).toBe(BrokenWord.NONE)
+  } finally {
+    core.setRunning(slot, false)
+    kernel.end(slot, 0)
+    host.stop()
+  }
+})
 
 inRust(
   "the page and Worker finish folder closes with the lock free and keep pending terminal work",

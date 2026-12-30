@@ -31,6 +31,7 @@ export const KERNEL: Allowed = {
   imports: [
     "kernel.memory",
     "at.*",
+    "host.bad_caller",
     "host.now",
     "host.moment",
     "host.of_wall",

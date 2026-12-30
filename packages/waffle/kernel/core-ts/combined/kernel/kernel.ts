@@ -126,7 +126,7 @@ type UpToSeven = readonly [unknown?, unknown?, unknown?, unknown?, unknown?, unk
 
 export class Kernel extends Scheduler {
   /** The implementation to use for a Worker's changes to the tables. */
-  get changes(): this { return this }
+  get changes(): HostCalls | this { return this.core ?? this }
 
   /** The file store, for a kernel that has one. */
   handles: Handles | undefined
@@ -1023,9 +1023,11 @@ export class Kernel extends Scheduler {
 
   /** The program of `slot` is over. With `THREAD_OVER` only a thread is, or else its whole process. */
   end(slot: number, status: number): void {
-    if (slot < 0) throw new RangeError(`no process ${slot}`)
     const isUnplaced = this.core?.end(slot, status)
-    if (isUnplaced === undefined) this.change(this, this.leaveLocked, slot, status)
+    if (isUnplaced === undefined) {
+      if (slot < 0) throw new RangeError(`no process ${slot}`)
+      this.change(this, this.leaveLocked, slot, status)
+    }
     if (isUnplaced) this.demandWorker()
   }
 
@@ -2063,8 +2065,9 @@ export class Kernel extends Scheduler {
   }
   /** What is kept for one process is for another one from now on, unless that has something already. */
   passKept(from: number, to: number): void {
+    if (this.core?.passKept(from, to)) return
     if (this.keptFor(from) === NONE || this.keptFor(to) !== NONE) return
-    if (!this.core?.passKept(from, to)) this.change(this, this.passKeptLocked, from, to)
+    this.change(this, this.passKeptLocked, from, to)
   }
   private passKeptLocked(from: number, to: number): void {
     this.set(rowOf(to) + P.KeptMemory, this.words[rowOf(from) + P.KeptMemory]!)
@@ -2113,8 +2116,9 @@ export class Kernel extends Scheduler {
    * what was kept for it.
    */
   passMemory(from: number, to: number): void {
+    if (this.core?.passMemory(from, to)) return
     if (this.proc(from, P.Memory) === 0) return
-    if (!this.core?.passMemory(from, to)) this.change(this, this.passMemoryLocked, from, to)
+    this.change(this, this.passMemoryLocked, from, to)
   }
   private passMemoryLocked(from: number, to: number): void {
     this.set(rowOf(to) + P.Memory, this.words[rowOf(from) + P.Memory]!)
