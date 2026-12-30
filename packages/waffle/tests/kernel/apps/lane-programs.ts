@@ -13,8 +13,10 @@ import {
   WORDS_PER_ARGUMENT,
 } from "../../../kernel/lane/layout.ts"
 import { ALWAYS } from "../../../kernel/lane/shapes.ts"
+import { LANES } from "../../../kernel/tables/layout.ts"
 import { build } from "../worker/module.ts"
-import { type Lanes, openLanes, type Plan, type Told } from "./lane-page.ts"
+import { type Lanes, type LanesOptions, openLanes, type Plan, type Told } from "./lane-page.ts"
+import { Hold } from "./lane-hold.ts"
 
 /** Longer than any answer takes. */
 const NEVER_MS = 10_000
@@ -25,6 +27,9 @@ const NOTHING = build({ imports: [], functions: [{ code: [], export: "_start" }]
 const indexOf = (name: string): number => ALWAYS.findIndex((each) => each.name === name)
 export const SIGNAL = indexOf("signal")
 export const SUSPEND = indexOf("sigsuspend")
+export const EXIT = indexOf("proc_exit")
+/** What a handler does first: it takes the signal, or that would still be there afterwards. */
+export const CLAIM = indexOf("claim_signal")
 /** Has nothing to do with signals, so it doesn't ask by itself whether its program is stopped. */
 export const GROUP = indexOf("getpgid")
 
@@ -39,30 +44,64 @@ export interface Programs extends Lanes {
   /** The runners that the Worker has asked for. */
   readonly runners: LaneBuffers[]
   readonly told: Told
-  /** Starts a program, which gets this runner. Its adapter works. */
-  begin(runner: number): Promise<Program>
+  /** Starts a program, which gets this runner and has not said a word yet. `isFirst`: as process number 1 of a system. */
+  assign(runner: number, isFirst?: boolean): Promise<Program>
+  /** The same, and its adapter works. */
+  begin(runner: number, isFirst?: boolean): Promise<Program>
+  /** The Worker takes a turn, which ends when it hears of a lost Worker. It looks at no lane before that. */
+  holdTurn(): Promise<void>
+  /** Does this while the Worker, which has a held turn, wakes the next call. It hears of the lost Worker after `lose`. */
+  whileItWakes(lose: () => void, act: () => unknown): Promise<void>
+}
+/** What else the page does. */
+export interface ProgramsOptions extends Pick<LanesOptions, "spins" | "between"> {
+  readonly wanted?: Plan["wanted"]
 }
 /** Whoever opens them closes them. The Worker looks for the next call `spins` times before it takes a turn. */
-export async function openPrograms(spins?: number): Promise<Programs> {
+export async function openPrograms(options: ProgramsOptions = {}): Promise<Programs> {
+  const { wanted, ...rest } = options
   const runners: LaneBuffers[] = []
   let told!: Told
   const plan: Plan = {
     compiled: ({ send }, compiled) => send({ compiled }),
-    wanted: (page, number, { lane }) => {
+    wanted: (page, number, init) => {
       told = page
-      runners[number] = lane
+      runners[number] = init.lane
+      wanted?.(page, number, init)
     },
   }
-  const page = await openLanes({ lane: NOTHING }, ["lane"], plan, { spins })
-  const begin = async (runner: number): Promise<Program> => {
-    const pid = page.start(LANE)
+  const hold = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const page = await openLanes({ lane: NOTHING }, ["lane"], plan, { ...rest, hold })
+  const assign = async (runner: number, isFirst?: boolean): Promise<Program> => {
+    const pid = page.start(LANE, {}, isFirst)
     // Once it has its runner, another spare one is wanted.
     while (runners.length < runner + 2) await Bun.sleep(1)
-    const program = new Program(runner, pid, runners[runner]!)
+    return new Program(runner, pid, runners[runner]!)
+  }
+  const begin = async (runner: number, isFirst?: boolean): Promise<Program> => {
+    const program = await assign(runner, isFirst)
     await program.call(Special.Begins)
     return program
   }
-  return { ...page, runners, told, begin }
+  const holdTurn = async (): Promise<void> => {
+    Atomics.store(hold, 0, Hold.Wanted)
+    page.kernel.wakeWorker(LANES)
+    const isHeld = await comes(() => Atomics.load(hold, 0) === (Hold.Held as number))
+    if (!isHeld) throw new Error("the Worker takes no turn")
+  }
+  const whileItWakes = async (lose: () => void, act: () => unknown): Promise<void> => {
+    Atomics.store(hold, 0, Hold.WakeWanted)
+    lose()
+    const isHeld = await comes(() => Atomics.load(hold, 0) === (Hold.WakeHeld as number))
+    try {
+      if (!isHeld) throw new Error("the Worker wakes no call")
+      await act()
+    } finally {
+      Atomics.store(hold, 0, Hold.No)
+      Atomics.notify(hold, 0)
+    }
+  }
+  return { ...page, runners, told, assign, begin, holdTurn, whileItWakes }
 }
 
 export class Program {

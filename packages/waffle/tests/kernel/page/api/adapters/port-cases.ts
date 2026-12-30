@@ -35,6 +35,8 @@ const endOfAll = (programs: readonly ConnectedProgram[]): Promise<void> =>
 const REPEATS = `return new Promise((done) => {
   os.port.onmessage = ({ data }) => done(os.write(data + "\\n"))
 })`
+/** Tells the page that it runs, and never ends. */
+const SAYS_SO = "os.port.postMessage(1); return new Promise(() => {})"
 /** Counts for ever, in memory that the page has given it. */
 const COUNTS = `return new Promise(() => {
   os.port.onmessage = ({ data: words }) => { for (;;) Atomics.add(words, 0, 1) }
@@ -105,6 +107,15 @@ const THEFTS_MS = 50_000
 const STOPS = `const stops = new Int32Array(new SharedArrayBuffer(4))
 postMessage({ stops })
 Atomics.wait(stops, 0, 0)`
+/** Ends a Worker from inside when the page says so, as the browser can. The scripts of a program have no `close`. */
+const ENDS = `const end = close.bind(self)
+addEventListener("message", (event) => {
+  if (!event.data?.ends) return
+  event.stopImmediatePropagation()
+  end()
+})`
+/** Longer than the page needs to hear that a Worker is gone, and to end a system. */
+const LOST_MS = 10_000
 /** Wants to be heard by everybody, as whoever has a child. */
 const STRANGER = `for (let to = 1; to < 200; to++) os.port.postMessage({ to, pid: to, parentPid: to, message: {} })`
 
@@ -582,6 +593,32 @@ const endCases: readonly PageCase[] = [
       const outcome = await result
       await endOfAll(programs)
       return [outcome, programs.length]
+    },
+  },
+  {
+    name: "a system ends when the browser ends the Worker of its process number 1",
+    right: { kind: "init-exited", exit: { kind: "signaled", code: 9, status: 128 + 9 } },
+    async got(place) {
+      const workers: Worker[] = []
+      const script = moduleOf(`import "${moduleOf(ENDS)}"\nimport "${location.origin}/runner.js"`)
+      const runner = (): Worker => {
+        const worker = new Worker(script, { type: "module" })
+        workers.push(worker)
+        return worker
+      }
+      return withOptions(place, { workers: { runner } }, async (own) => {
+        const runs = Promise.withResolvers<void>()
+        await addScripts(own, JS, {
+          connect({ port }) {
+            port.onmessage = () => runs.resolve()
+          },
+        })
+        const { result } = await own.runtime.boot(JS, { args: ["-e", SAYS_SO], env: ENV })
+        await runs.promise
+        // The first program has the first Worker. The next one waits for another program.
+        workers[0]!.postMessage({ ends: true })
+        return inTime(result, LOST_MS, () => "the result of the system stays open")
+      })
     },
   },
   {
