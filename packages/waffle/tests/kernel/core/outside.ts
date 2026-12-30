@@ -21,7 +21,7 @@ import { modules } from "../../../kernel/modules.ts"
 import { MountField } from "../../../kernel/tables/store.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
 import type { Root } from "../callers.ts"
-import type { World } from "../world.ts"
+import { inWorkers, type World } from "../world.ts"
 
 /** Here the files are elsewhere. */
 export const FOLDER = "/open/d"
@@ -118,7 +118,10 @@ function addKindInTypeScript(kernel: Kernel, closed: Closed): void {
   }
 }
 /** For every kernel that is made from now on. */
-export const withKind = (): void => void modules.kernel.push((kernel) => addKind(kernel))
+export function withKind(): void {
+  modules.kernel.push((kernel) => addKind(kernel))
+  inWorkers.push((kernel) => addKind(kernel))
+}
 /** Its links lead to what a process has open there. */
 export function mountProc(root: Root): void {
   root.mkdir("/proc")
