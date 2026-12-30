@@ -1,9 +1,11 @@
 /** What the part beside a program does between the two halves of open. */
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
+import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
 import { FdFlag } from "../../../../kernel/abi/wire.ts"
 import { answerOf, valueOf } from "../../../../kernel/core/reply.ts"
 import { Answer, OpenHas, OpenHow } from "../../../../kernel/core/shared-numbers.ts"
 import { Errno, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
-import { Fifos, type Kernel } from "../../../kernel/core.ts"
+import { Fifos } from "../../../kernel/core.ts"
 import { FileType, ROOT_INO } from "../../../../kernel/tables/files.ts"
 import { FOLLOW } from "../../../../kernel/abi/file-calls.ts"
 import { offeredBy, onceFree } from "../../rust/core.ts"
@@ -32,7 +34,7 @@ const flagsOf = ({ nonblock }: Visit): number => (nonblock ? FdFlag.NONBLOCK : 0
 const path = new DataView(Uint8Array.from(PATH, (letter) => letter.charCodeAt(0)).buffer)
 
 function waitFor(
-  kernel: Kernel,
+  kernel: WorkerKernel,
   slot: number,
   meet: () => number,
   interrupted: () => boolean,
@@ -105,7 +107,7 @@ interface Opens {
   finish_open(caller: number, closesWithExec: number): bigint
 }
 
-function inRust(kernel: Kernel, slot: number, memory: WebAssembly.Memory): Calls {
+function inRust(kernel: WorkerInRust, slot: number, memory: WebAssembly.Memory): Calls {
   const core = kernel.core!
   const exports = core.kernel as unknown as Opens
   const program = new ProgramInRust(kernel, slot)

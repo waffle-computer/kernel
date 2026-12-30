@@ -1,5 +1,6 @@
 import { Condemned } from "../../../kernel/tables/process.ts"
-import type { Kernel } from "../../kernel/core.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import { Kernel } from "../../kernel/core.ts"
 import type { Context } from "../threads.ts"
 
 export interface Tidies {
@@ -14,13 +15,13 @@ export interface Closes {
   closeKept(): void
 }
 /** The core undoes what the call has left half done, and gives the lock back. */
-function abandon(kernel: Kernel): void {
-  if (kernel.core) kernel.core.abandon()
-  else kernel.abandon()
+function abandon(kernel: WorkerKernel): void {
+  if (kernel instanceof Kernel) return kernel.abandon()
+  kernel.changes.abandon()
 }
 /** What is done after a call that broke down. False when that has broken down too, or has said that this Worker has to stop. */
 export function tidy(
-  kernel: Kernel,
+  kernel: WorkerKernel,
   { plan, wasCutOff }: Pick<Context<Tidies>, "plan" | "wasCutOff">,
   files?: Closes,
   /** Called once the core in Rust has tidied up, before `files` begin a change of their own. */

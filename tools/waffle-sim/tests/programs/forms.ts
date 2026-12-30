@@ -9,6 +9,7 @@ interface Holder {
 }
 export const forms: readonly ((words: Int32Array, holder: Holder) => unknown)[] = [
   (words) => words[TOUCHED],
+  (words) => new DataView(words.buffer, words.BYTES_PER_ELEMENT).getUint32((TOUCHED - 1) * words.BYTES_PER_ELEMENT, true),
   (words) => (words[TOUCHED] = 1),
   (_, holder) => holder.words?.[TOUCHED],
   (words, holder) => {
@@ -25,7 +26,9 @@ export function past(words: Int32Array): readonly (() => unknown)[] {
   const shared = words.buffer
   return [
     () => new Int32Array(words),
-    () => new DataView(shared),
+    () => new DataView(shared).getUint32(0),
+    () => new DataView(shared).getUint32(1, true),
+    () => new DataView(shared).setUint32(0, 1, true),
     () => Array.from(words),
     () => words.indexOf(1),
     () => words.subarray(1).at(0),

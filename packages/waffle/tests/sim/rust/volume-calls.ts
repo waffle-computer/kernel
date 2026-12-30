@@ -10,15 +10,19 @@ import type { Facts } from "../../../kernel/core/facts-in-rust.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
 import { type LaterOrder, Making } from "../../../kernel/core/making.ts"
-import { type Beside, PageCore } from "../../../kernel/core/page.ts"
+import type { Beside, PageCore } from "../../../kernel/core/page.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kernel/core/tables.ts"
-import { DISK_OWNER, PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
+import { ROOT_UID } from "../../../kernel/tables/layout.ts"
 import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Head, LoadField, PAGE } from "../../../kernel/tables/store.ts"
-import { Kernel } from "../../kernel/core.ts"
+import { PageInRust, RustPageOwner } from "../../../kernel/core/page-in-rust.ts"
+import { diskStart } from "../../../kernel/core/disk/parts.ts"
+import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
+import { pageFiles } from "../../../kernel/page/page-files.ts"
+import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import {
   type Answering,
@@ -66,13 +70,13 @@ type Truncate = (caller: number, fd: number, size: bigint, how: number) => bigin
 type MakeAll = (caller: number, from: number, bytes: number) => bigint
 
 /** What the module gets with its start, for the Worker of this kernel. */
-const startOf = (modules: CoreModules, { at, worker }: Kernel, planted: number) => ({
+const startOf = (modules: CoreModules, { at, worker }: TableOwner, planted: number) => ({
   at: { ...addressesOf(modules, at, worker), planted },
 })
 /** The disk Worker's instance. Whenever it has given the lock back, others can have a turn. */
 class PausingCore extends RustCore {
   declare readonly kernel: WebAssembly.Exports
-  constructor(modules: CoreModules, kernel: Kernel, planted: number, onUnlocked: () => void) {
+  constructor(modules: CoreModules, kernel: TableOwner, planted: number, onUnlocked: () => void) {
     super(modules, kernel, startOf(modules, kernel, planted))
     const pausing =
       (call: Call): Call =>
@@ -100,7 +104,7 @@ class SteppedCore extends RustCore {
   afterStep: (() => void) | undefined
   /** Programs and the page's own calls share one process with the page's exact file modes. */
   readonly slot: number
-  constructor(modules: CoreModules, kernel: Kernel, planted: number) {
+  constructor(modules: CoreModules, kernel: TableOwner, planted: number) {
     super(modules, kernel, startOf(modules, kernel, planted))
     this.slot = super.createHost(ROOT_UID, ROOT_UID, NO_MASK)
     if (this.slot < 0) throw new Error(`the page cannot start its process: ${this.slot}`)
@@ -127,10 +131,11 @@ class SteppedCore extends RustCore {
   }
 }
 /** For what Rust leaves, and `FilesInRust` then does in another way, so that its answer would not show it. */
-class PageAlone extends PageCore {
+class PageAlone extends PageInRust {
   constructor(
-    private readonly watch: CallWatch,
-    ...of: ConstructorParameters<typeof PageCore>
+    readonly watch: CallWatch,
+    readonly stepped: SteppedCore,
+    ...of: ConstructorParameters<typeof PageInRust>
   ) {
     super(...of)
   }
@@ -166,7 +171,7 @@ class CallsInRust implements Calls {
   private isForRoom = false
   /** The contents that a call brings which waits. */
   private bringing: Bringing | undefined
-  private readonly kernel: Kernel
+  private readonly kernel: RustPageOwner
   private readonly core: SteppedCore
   private readonly page: PageCore
   private readonly files: FilesInRust
@@ -185,22 +190,27 @@ class CallsInRust implements Calls {
     check: Check,
   ) {
     const { memory, at } = tables
-    const kernel = new Kernel(memory, at, PAGE_OWNER)
-    onlyWaits(kernel)
-    // Nobody can have the lock while a call is made, or it would never be free.
-    kernel.mutex.mayPark = false
-    this.kernel = kernel
-    this.core = new SteppedCore(modules, kernel, planted)
+    this.kernel = new RustPageOwner(memory, at, undefined, (owner) => {
+      onlyWaits(owner)
+      const core = new SteppedCore(modules, owner, planted)
+      const question = Head.LOADS + (FIRST_PROCESS_LOAD + core.slot) * LoadField.WORDS
+      const watch = new CallWatch(tables, question, check)
+      const fail = (error: unknown): never => { throw error }
+      return new PageAlone(watch, core, owner, modules, fail, () => core)
+    })
+    const { page } = this.kernel
+    if (!(page instanceof PageAlone)) throw new Error("missing volume call observer")
+    this.page = page
+    this.core = page.stepped
     this.slot = this.core.slot
-    const fail = (error: unknown): never => {
-      throw error
-    }
-    const question = Head.LOADS + (FIRST_PROCESS_LOAD + this.slot) * LoadField.WORDS
-    this.watch = new CallWatch(tables, question, check)
-    this.page = new PageAlone(this.watch, kernel, modules, fail, () => this.core)
+    this.watch = page.watch
     this.files = new FilesInRust(this.page, this.slot)
     this.lists = new ListsInRust(this.page)
     this.rows = new FileRows(tables)
+  }
+  askSync(): number {
+    const { memory, at } = this.tables
+    return pageFiles(memory, at, new LastCalls(Infinity), this.kernel.page.files).askSync()
   }
   set afterStep(step: () => void) {
     this.core.afterStep = step
@@ -430,10 +440,11 @@ export function rustTables({ modules, planted }: BuiltCore, check: Check, at: Ke
   return {
     ...tables,
     diskParts: (onUnlocked) => {
-      const kernel = new Kernel(tables.memory, at, DISK_OWNER)
-      onlyWaits(kernel)
-      const disk = new DiskCore(new PausingCore(all, kernel, planted, onUnlocked))
-      return { make: inRust(disk), answered: () => disk.answered() }
+      return diskStart({ ...tables, core: all }, (_, kernel) => () => {
+        onlyWaits(kernel)
+        const disk = new DiskCore(new PausingCore(all, kernel, planted, onUnlocked))
+        return { make: inRust(disk), answered: () => disk.answered() }
+      }).begin()
     },
     callsWith: (disk) => new CallsInRust(tables, all, planted, disk, check),
   } satisfies CoreTables

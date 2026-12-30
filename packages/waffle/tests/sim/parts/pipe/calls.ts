@@ -1,8 +1,8 @@
 /** What the programs at a pipe ask the kernel for, whichever core it has. */
-import type { Kernel } from "../../../kernel/core.ts"
-import { pipesOfPage } from "../../rust/core.ts"
+import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
+import { Kernel } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
-import type { WasmContext } from "../../threads.ts"
+import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
 import { untilAnswered } from "../tables.ts"
 
 export const [READ_FD, WRITE_FD] = [0, 1] as const
@@ -20,9 +20,9 @@ export interface PipeCalls {
 }
 /** What came, or a number: 0 at the end, `WOULD_BLOCK`, or an errno below 0. */
 type PageRead = (most: number) => Uint8Array | number
-export function pageReadFor(kernel: Kernel, slot: number, wasm: WasmContext | undefined): PageRead {
-  if (wasm) {
-    const pipes = pipesOfPage(kernel, wasm, slot)
+export function pageReadFor(kernel: PageOwner, slot: number): PageRead {
+  if (!(kernel instanceof Kernel)) {
+    const pipes = kernel.page.pipesOf(slot)
     return (most) => pipes.read(READ_FD, most)!
   }
   return (most) =>
@@ -33,8 +33,8 @@ export function pageReadFor(kernel: Kernel, slot: number, wasm: WasmContext | un
     })
 }
 /** `isTrying` when the end of the pipe is one that nobody waits for. The core in Rust finds that out by itself. */
-export function pipeCallsFor(kernel: Kernel, slot: number, isTrying: boolean): PipeCalls {
-  if (kernel.core) {
+export function pipeCallsFor(kernel: WorkerKernel, slot: number, isTrying: boolean): PipeCalls {
+  if (!(kernel instanceof Kernel)) {
     const program = new ProgramInRust(kernel, slot)
     return {
       read: (into) => program.read(READ_FD, into),

@@ -276,7 +276,7 @@ test("every way to name one element is a step", () => {
 
 test("whatever would go past the scheduler is refused", () => {
   const { end, message, kinds } = play(Scene.REFUSED)
-  expect(kinds).toHaveLength(14)
+  expect(kinds).toHaveLength(16)
   expect(kinds).not.toContain(0)
   // The scene catches each of them, and still it does not pass.
   expect(end).toBe(End.THREW)

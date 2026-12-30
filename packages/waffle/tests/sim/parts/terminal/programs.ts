@@ -1,8 +1,9 @@
 /** Programs at a terminal, each in a Worker of its own. They call the tables as the imports of a program do. */
+import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
+import { Kernel } from "../../../kernel/core.ts"
 import { Condemned, WaitFor } from "../../../../kernel/tables/process.ts"
 import { Errno, P, Signal, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
 import { Ioctl } from "../../../../kernel/tables/termios.ts"
-import type { Kernel } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import type { Run } from "../runs.ts"
 import type { Context } from "../../threads.ts"
@@ -38,7 +39,7 @@ const MOST_RUNS = 200
 class Left {}
 
 /** Before each call, and after each wait. One that is stopped sleeps on until it goes on. */
-function checked(kernel: Kernel, slot: number): void {
+function checked(kernel: WorkerKernel, slot: number): void {
   while (isStopped(kernel, slot)) {
     noteCalls(kernel, slot)
     // It may have been told to go on before that.
@@ -48,7 +49,7 @@ function checked(kernel: Kernel, slot: number): void {
 }
 /** Makes a call again whenever something has happened, until there is an answer. */
 function through(
-  kernel: Kernel,
+  kernel: WorkerKernel,
   slot: number,
   call: () => number,
   until: () => number = () => Infinity,
@@ -155,7 +156,7 @@ function read({ me, plan, note }: Context<TerminalPlan>, tables: Tables): void {
   note(N.DONE)
 }
 /** What a program does in its Worker, until it is through or a signal ends it. */
-function live({ note }: Context<TerminalPlan>, kernel: Kernel, slot: number, run: () => void) {
+function live({ note }: Context<TerminalPlan>, kernel: WorkerKernel, slot: number, run: () => void) {
   const host = hostOf(kernel)
   host.begin()
   note(N.BEGINS, processWord(kernel, slot, P.Group))
@@ -176,7 +177,7 @@ const REQUESTS = {
   [Asks.DROP]: Ioctl.TCFLSH,
 } as const
 /** `nanosleep`. */
-function rest(kernel: Kernel, slot: number, ms: number): void {
+function rest(kernel: WorkerKernel, slot: number, ms: number): void {
   const end = performance.now() + ms
   const step = (): number => {
     if (performance.now() >= end) return 0
@@ -244,9 +245,9 @@ export function runShell(context: Context<TerminalPlan>, tables: Tables): void {
 /** Another Worker, which only sends signals. In Rust every signal comes from a process, and here that is the page's own. */
 export function runSender({ plan, note }: Context<TerminalPlan>, { kernel }: Tables): void {
   hostOf(kernel).begin()
-  const inRust = kernel.core && new ProgramInRust(kernel, PAGES_OWN)
+  const sender = kernel instanceof Kernel ? kernel : new ProgramInRust(kernel, PAGES_OWN)
   const kill = (pid: number, signal: number): number =>
-    inRust ? inRust.kill(pid, signal) : kernel.kill(pid, signal)
+    sender.kill(pid, signal)
   const pids = plan.groups.map((_, program) => processWord(kernel, slotOf(program), P.Pid))
   for (const { to, afterMs, signal } of plan.sends) {
     for (const end = performance.now() + afterMs; performance.now() < end;)

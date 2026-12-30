@@ -36,7 +36,9 @@ export const InTypeScript = {
     Source.TURNS,
     "  return () => pair.change()\n",
     `  return () => {
-    kernel.update(() => kernel.words[FIRST])
+    kernel.take()
+    void kernel.words[FIRST]
+    kernel.mutex.drop()
     pair.change()
   }
 `,
@@ -46,19 +48,16 @@ export const InTypeScript = {
     TAKE,
     join(PARTS, "host.ts"),
     "    return this.core.close(slot, fd)!\n",
-    `    const { core, kernel } = this
-    kernel.core = undefined
-    const answer = kernel.close(slot, fd)
-    kernel.core = core
-    return answer
+    `    this.kernel.take()
+    return this.core.close(slot, fd)!
 `,
   ),
   FAST: guarded(
     "page-frees-files-in-typescript",
-    "a change of a file",
+    "a lock through whenTaken",
     join(PARTS, "fast", "fast-program.ts"),
     "(wasm ? freeDeleted(kernel, LAST_LOCK_MS) : files.reapLater())",
-    "files.lock.whenTaken(() => files.end())",
+    "files.lock.whenTaken(() => files.reapLater())",
   ),
   PAGE_FAST: guarded(
     "page-closes-with-a-fast-call-in-typescript",
@@ -74,29 +73,23 @@ export const InTypeScript = {
     TAKE,
     join(PARTS, "host.ts"),
     "    this.core.dismissAll()\n",
-    `    const { kernel } = this
-    const { pageCore } = kernel
-    kernel.pageCore = undefined
-    try {
-      kernel.dismissAll()
-    } finally {
-      kernel.pageCore = pageCore
-    }
+    `    this.kernel.take()
+    this.core.dismissAll()
 `,
   ),
   TERMINAL: guarded(
     "page-looks-with-the-lock-in-typescript",
     "a lock through whenTaken",
     TERMINAL,
-    "    if (!look) return void (await",
-    "    if (!look || kernel.pageCore) return void (await",
+    "    if (kernel instanceof Kernel) return void (await kernel.whenTaken(",
+    "    if (kernel.pageCore) return void (await kernel.mutex.whenTaken(",
   ),
   TRY_UPDATE: guarded(
     "page-tries-to-read-the-terminal-in-typescript",
     "a nonblocking lock",
     TERMINAL,
-    "    const words = await kernel.whenFree(() => look(ROW, T.Rules))",
-    `    if (kernel.tryUpdate(() => read(kernel, ROW))) return
-    const words = await kernel.whenFree(() => look(ROW, T.Rules))`,
+    "    const words = await kernel.whenFree(() => look!(ROW, T.Rules))",
+    `    if (kernel.mutex.tryTake() && (read(kernel, ROW), true)) return
+    const words = await kernel.whenFree(() => look!(ROW, T.Rules))`,
   ),
 } as const
