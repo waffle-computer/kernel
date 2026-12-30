@@ -367,7 +367,7 @@ export class Side {
     // Rust leaves a note about every terminal when that Worker had the lock.
     this.version.core.takeOver(this.judge, WORKER)
     // Otherwise the next line would wait for a Worker that has ended.
-    if (kernel.mutex.holder === WORKER) throw new Error("nobody took the lock from the lost Worker")
+    if (kernel.mutex.holder === WORKER + 1) throw new Error("nobody took the lock from the lost Worker")
     kernel.mutex.take()
     kernel.mutex.drop()
   }
