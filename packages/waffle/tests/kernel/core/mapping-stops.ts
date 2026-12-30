@@ -6,10 +6,10 @@ import {
   MemoryMap,
   MemoryObject,
   MemoryObjectKind,
-  MemoryPart,
 } from "../../../kernel/core/regions.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { Head } from "../core.ts"
+import { Flags } from "./mapping-table.ts"
 import { CheckedCore } from "./checked.ts"
 import { Guest, mapAt, Operation, PAGE, partAt, PROT } from "./mapping-fixture.ts"
 
@@ -29,9 +29,6 @@ interface Exports {
 
 class Interrupted extends Error {}
 
-const FILLED = 1
-const FULL = 3
-
 function visible(g: Guest): string {
   const result = [g.first]
   const words = g.words
@@ -44,7 +41,7 @@ function visible(g: Guest): string {
   if (g.first === 0) return result.join()
   const at = mapAt(g.first)
   // Seen and Brought become observable only with the filled copy.
-  const end = words[at + MemoryMap.Flags]! & FILLED ? MemoryMap.WORDS : MemoryMap.Seen
+  const end = words[at + MemoryMap.Flags]! & Flags.Filled ? MemoryMap.WORDS : MemoryMap.Seen
   for (const word of words.subarray(at, at + end)) result.push(word)
   return result.join()
 }
@@ -94,13 +91,10 @@ export function interruptions(): void {
   everyStop(g, "mapping_begin", begin, 1)
   const id = g.first
   const part = g.words[mapAt(id) + MemoryMap.Part]!
-  const at = partAt(part)
-  g.words[at + MemoryPart.State] = FULL
-  Atomics.store(g.words, at + MemoryPart.Busy, g.core.worker + 1)
-  everyStop(g, "mapping_fill", (k) => k.mapping_fill(caller, id), 0)
-  Atomics.store(g.words, at + MemoryPart.Busy, 0)
+  g.ready(part)
+  g.withBusy(part, () => everyStop(g, "mapping_fill", (k) => k.mapping_fill(caller, id), 0))
   everyStop(g, "mapping_finish", (k) => k.mapping_finish(caller, id, 0, Operation.Map, PROT, 0), 0)
-  Atomics.store(g.words, at + MemoryPart.Busy, g.core.worker + 1)
-  everyStop(g, "mapping_retire", (k) => k.mapping_retire(caller, part, 0), 1)
-  Atomics.store(g.words, at + MemoryPart.Busy, 0)
+  g.withBusy(part, () =>
+    everyStop(g, "mapping_retire", (k) => k.mapping_retire(caller, part, 0), 1),
+  )
 }

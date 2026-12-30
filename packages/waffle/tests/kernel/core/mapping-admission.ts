@@ -1,11 +1,27 @@
 /** Run with LAB_CORE=rust and rust-checked, using scripts/build-kernel.ts output. */
 import { strict as assert } from "node:assert"
-import { Open } from "../../../kernel/abi/wire.ts"
-import { MAX_MEMORY_OBJECTS, MemoryMap, MemoryPart } from "../../../kernel/core/regions.ts"
+import { AREA, WANTED_NAME } from "../../../kernel/core/area.ts"
+import { Answer, Wants } from "../../../kernel/core/shared-numbers.ts"
+import { Making } from "../../../kernel/core/making.ts"
+import { ENOTSUP, Open } from "../../../kernel/abi/wire.ts"
+import {
+  MAX_MEMORY_OBJECTS,
+  MemoryMap,
+  MemoryObject,
+  MemoryObjectKind,
+  MemoryPart,
+} from "../../../kernel/core/regions.ts"
 import { OTHER } from "../workers.ts"
-import { Errno } from "../core.ts"
+import { Errno, G, InodeField, Job, M, ModeFlag, P, WaitResult } from "../core.ts"
+import { giveMemory } from "../given-memory.ts"
+import { endProcess, forkProcess } from "../processes.ts"
+import { FURNITURE } from "../world.ts"
+import { Flags, State } from "./mapping-table.ts"
+import { NOW } from "./memory-groups/workers.ts"
 import { coreFile } from "./files.ts"
 import {
+  BufferAction,
+  FREE,
   Guest,
   mapAt,
   NONE,
@@ -23,8 +39,7 @@ import { chooseCore } from "./version.ts"
 
 const SEAL_WRITE = 8
 const SEAL_FUTURE_WRITE = 16
-const NOT_SUPPORTED = 58
-const WRITABLE = 2
+const TORN = 1
 const BASE = 2 * PAGE
 const TWIN = 9 * PAGE
 const fresh = { copy: BASE, twin: TWIN, capacity: PAGE }
@@ -53,7 +68,7 @@ function invalid(): void {
   assert.equal(g.request({ ...old, op: Operation.Unmap, length: 0, prot: 0 }), Errno.INVAL)
   assert.equal(g.first, 0)
   assert.deepEqual(g.work, [])
-  assert.equal(new Guest(false).request(), NOT_SUPPORTED)
+  assert.equal(new Guest(false).request(), ENOTSUP)
 }
 
 function seals(): void {
@@ -109,6 +124,31 @@ function permissions(): void {
   assert.equal(g.world.five.close(writable), 0)
 }
 
+function lazySource(): void {
+  const g = new Guest()
+  const image = FURNITURE.find((entry) => entry.kind === Making.LATER && entry.isOfImage)
+  assert.ok(image?.kind === Making.LATER)
+  const fd = g.open(image.path)
+  assert.ok(fd >= 0)
+  const { stage } = g.core
+  const start = stage.byteOffset - AREA.STAGE + AREA.WANTED
+  const wanted = new Int32Array(stage.buffer, start, WANTED_NAME.WORDS)
+  const begin = (file: number) =>
+    g.kernel.mapping_begin(g.caller, Operation.Map, file, 0n, PAGE, READ, 0, 0, BASE, 0, PAGE)
+  assert.equal(begin(fd), Answer.FROM_PAGE)
+  assert.equal(wanted[WANTED_NAME.WHAT], Wants.TO_CHANGE)
+  assert.equal(g.first, 0)
+  const ordinary = g.open(image.path, 0, true)
+  assert.ok(ordinary >= 0)
+  assert.equal(g.request({ ...readOnly, fd }), 0)
+  g.release(BASE)
+  assert.equal(g.request({ fd: ordinary }), 0)
+  g.world.make([image])
+  assert.equal(begin(ordinary), Answer.FROM_PAGE)
+  assert.equal(wanted[WANTED_NAME.WHAT], Wants.TO_CHANGE)
+  assert.equal(g.first, 0)
+}
+
 function changeProtection(): void {
   const g = new Guest()
   assert.equal(g.request(readOnly), 0)
@@ -119,9 +159,9 @@ function changeProtection(): void {
   assert.deepEqual(Array.from(g.output), [PAGE, 0, BASE, 0, 0])
   assert.equal(g.request({ ...protect, ...fresh }), 0)
   const at = mapAt(g.first) + MemoryMap.Flags
-  assert.equal(g.words[at]! & WRITABLE, WRITABLE)
+  assert.equal(g.words[at]! & Flags.Write, Flags.Write)
   assert.equal(g.request({ ...protect, ...fresh, prot: READ }), 0)
-  assert.equal(g.words[at]! & WRITABLE, 0)
+  assert.equal(g.words[at]! & Flags.Write, 0)
   assert.equal(g.output[3], TWIN)
   g.release(BASE, PAGE, Operation.Sync)
   assert.equal(g.work.at(-1), Work.Sync)
@@ -142,7 +182,43 @@ function rollback(): void {
   assert.equal(g.request(fresh), Errno.NOSPC)
   assert.equal(g.words[at + MemoryMap.Count], 1)
   assert.equal(g.words[at + MemoryMap.Twin], 0)
-  assert.equal(g.words[at + MemoryMap.Flags]! & WRITABLE, 0)
+  assert.equal(g.words[at + MemoryMap.Flags]! & Flags.Write, 0)
+  g.release(BASE)
+  assert.equal(g.seal(SEAL_WRITE), 0)
+}
+
+/** A sibling can enter after the host finishes its last exchange. */
+function holdUntilWait(g: Guest, part: number, inspect: () => void): void {
+  const busy = partAt(part) + MemoryPart.Busy
+  const other = OTHER + 1
+  assert.equal(Atomics.compareExchange(g.words, busy, FREE, other), FREE)
+  g.onWait = (held) => {
+    assert.equal(held, part)
+    inspect()
+    assert.equal(Atomics.compareExchange(g.words, busy, other, FREE), other)
+  }
+}
+
+function rollbackDuringExchange(): void {
+  const g = new Guest()
+  assert.equal(g.request(readOnly), 0)
+  const first = g.first
+  const row = mapAt(first)
+  const part = g.words[row + MemoryMap.Part]!
+  g.beforeFill = () => {
+    holdUntilWait(g, part, () => {
+      assert.equal(g.words[row + MemoryMap.Count], 2)
+      assert.equal(g.words[row + MemoryMap.Twin], TWIN)
+      assert.equal(g.request(), Errno.AGAIN)
+      assert.equal(g.kernel.mapping_copy(g.caller, 0), first)
+    })
+    return Errno.NOSPC
+  }
+  assert.equal(g.request(fresh), Errno.NOSPC)
+  assert.deepEqual(g.work, [Work.Prepare, Work.Prepare, Work.Wait, Work.Sweep])
+  assert.equal(g.words[row + MemoryMap.Count], 1)
+  assert.equal(g.words[row + MemoryMap.Twin], 0)
+  assert.equal(g.words[row + MemoryMap.Flags], Flags.Filled | Flags.MayWrite | Flags.Last)
   g.release(BASE)
   assert.equal(g.seal(SEAL_WRITE), 0)
 }
@@ -204,21 +280,151 @@ function exchangeDuringUnmap(): void {
   assert.equal(g.request(fresh), 0)
   const first = g.first
   const part = g.words[mapAt(first) + MemoryMap.Part]!
-  const busy = partAt(part) + MemoryPart.Busy
-  const other = OTHER + 1
-  g.beforeFinish = () => {
-    assert.equal(Atomics.compareExchange(g.words, busy, 0, other), 0)
-  }
-  g.onWait = (held) => {
-    assert.equal(held, part)
-    assert.equal(g.first, first)
-    assert.equal(g.seal(SEAL_WRITE), -Errno.BUSY)
-    assert.equal(Atomics.compareExchange(g.words, busy, other, 0), other)
-  }
+  g.beforeFinish = () =>
+    holdUntilWait(g, part, () => {
+      assert.equal(g.first, first)
+      assert.equal(g.kernel.mapping_copy(g.caller, 0), first)
+      assert.equal(g.seal(SEAL_WRITE), -Errno.BUSY)
+    })
   g.release(BASE)
   assert.deepEqual(g.work, [Work.Prepare, Work.Exchange, Work.Wait, Work.Sweep])
+  assert.deepEqual(Array.from(g.output), [PAGE, 0, BASE, TWIN, 1])
   assert.equal(g.first, 0)
   assert.equal(g.seal(SEAL_WRITE), 0)
+}
+
+function tornAfterWait(): void {
+  const g = new Guest()
+  assert.equal(g.request(fresh), 0)
+  const row = mapAt(g.first)
+  const part = g.words[row + MemoryMap.Part]!
+  const flags = g.words[row + MemoryMap.Flags]
+  g.beforeFinish = () =>
+    holdUntilWait(g, part, () => {
+      // Recovery invalidates the memory before it releases the dead holder.
+      Atomics.store(g.words, g.memoryAt + M.Torn, TORN)
+    })
+  assert.equal(g.request({ ...old, op: Operation.Unmap, length: 0, prot: 0 }), Errno.INTR)
+  assert.deepEqual(g.work, [Work.Prepare, Work.Exchange, Work.Wait, Work.Sweep])
+  assert.equal(g.words[row + MemoryMap.Part], part)
+  assert.equal(g.words[row + MemoryMap.Flags], flags)
+  assert.equal(g.request(), Errno.INTR)
+  assert.equal(g.kernel.mapping_next(g.caller, 0), -Errno.INTR)
+  assert.equal(g.seal(SEAL_WRITE), -Errno.BUSY)
+}
+
+function sibling(g: Guest): number {
+  g.core.beReady()
+  const program = 0
+  assert.equal(g.kernel.add_program(g.caller, program, Job.Thread), 0)
+  assert.ok(g.kernel.spawn_thread(g.caller, program, 0, 0, 0, NOW) > 1)
+  const slot = g.world.kernel.proc(g.world.seat.proc.slot, P.NextThread) - 1
+  assert.ok(slot >= 0)
+  assert.equal(g.kernel.next_job(g.caller, 1, NOW), slot + 1)
+  const caller = g.core.caller(slot)
+  assert.equal(g.kernel.finish_job(caller), 0)
+  return caller
+}
+
+function refusedBesideWaiter(): void {
+  const g = new Guest()
+  const path = "/open/a"
+  const fd = g.open(path, 0, true)
+  assert.ok(fd >= 0)
+  const { store, at } = g.world
+  const inode = at.inode + g.world.rowOf(path) * InodeField.WORDS
+  const seq = inode + InodeField.SEQ
+  const opens = inode + InodeField.OPENS
+  const mode = inode + InodeField.MODE
+  const before = store[seq]!
+  const original = store[opens]!
+  assert.equal(g.request({ ...fresh, fd }), 0)
+  const installed = store[seq]!
+  assert.notEqual(installed, before)
+  assert.equal(installed & 1, 0)
+  assert.ok(store[mode]! & ModeFlag.MEMORY_OBJECT)
+  const part = g.words[mapAt(g.first) + MemoryMap.Part]!
+  const file = partAt(g.words[partAt(part) + MemoryPart.OfFile]!)
+  const waiter = sibling(g)
+  assert.equal(g.kernel.enter_wait(waiter, BASE), part)
+  assert.equal(g.words[file + MemoryObject.Waiters], 1)
+  let refused = 0
+  g.beforeFill = (_, pending) => {
+    refused = pending
+    assert.notEqual(pending, part)
+    assert.equal(g.buffer(pending, BufferAction.Refuse), 0)
+    assert.equal(g.kernel.mapping_retire(g.caller, pending, 0), 0)
+    return Errno.NOMEM
+  }
+  assert.equal(
+    g.request({ fd, offset: BigInt(PAGE), copy: 4 * PAGE, twin: 12 * PAGE, capacity: PAGE }),
+    Errno.NOMEM,
+  )
+  assert.ok(refused > 0)
+  assert.equal(g.words[partAt(refused) + MemoryPart.State], State.Leaving)
+  assert.equal(g.buffer(refused, BufferAction.Free), 0)
+  assert.equal(g.words[file + MemoryObject.Writers], 1)
+  g.release(BASE)
+  assert.equal(g.words[file + MemoryObject.Parts], part)
+  assert.equal(g.words[file + MemoryObject.Writers], 0)
+  assert.equal(g.words[file + MemoryObject.Waiters], 1)
+  assert.equal(store[opens], original + 1)
+  const wake = g.words[G.OverWake]
+  assert.equal(g.kernel.leave_wait(waiter), WaitResult.Changed)
+  assert.notEqual(g.words[G.OverWake], wake)
+  assert.equal(g.words[file + MemoryObject.Waiters], 0)
+  assert.equal(g.kernel.mapping_retire(g.caller, part, 0), -Errno.BUSY)
+  g.sweep()
+  assert.equal(g.buffer(part, BufferAction.Free), -Errno.BUSY)
+  assert.equal(g.buffer(part, BufferAction.Drop, g.core.worker), 0)
+  assert.equal(g.buffer(part, BufferAction.Free), 0)
+  assert.equal(g.words[file + MemoryObject.Kind], MemoryObjectKind.Free)
+  assert.equal(store[opens], original)
+  assert.equal(store[mode]! & ModeFlag.MEMORY_OBJECT, 0)
+  assert.notEqual(store[seq], installed)
+  assert.equal(store[seq]! & 1, 0)
+}
+
+function inheritedFill(): void {
+  const g = new Guest()
+  const { kernel, seat } = g.world
+  assert.equal(g.request(fresh), 0)
+  assert.equal(g.request(fresh), 0)
+  const part = g.words[mapAt(g.first) + MemoryMap.Part]!
+  const child = forkProcess(kernel, seat.proc.slot)
+  assert.ok(child >= 0)
+  const caller = g.core.caller(child)
+  assert.equal(g.kernel.mapping_split(g.caller, child), 0)
+  const moved = -kernel.proc(child, P.Memory)
+  assert.ok(moved > 0)
+  assert.equal(g.kernel.mapping_fill(caller, moved), -ENOTSUP)
+  g.release(BASE)
+  g.release(BASE)
+  assert.equal(g.first, 0)
+  assert.equal(g.seal(SEAL_WRITE), -Errno.BUSY)
+  giveMemory(kernel, child, PAGES, PAGES)
+  assert.equal(g.kernel.mapping_copy(caller, 0), moved)
+  assert.equal(g.kernel.mapping_next(caller, 0), 0)
+  assert.equal(g.kernel.mapping_fill(caller, moved), -Errno.BUSY)
+  const row = mapAt(moved)
+  assert.equal(g.words[row + MemoryMap.Count], 2)
+  assert.equal(g.words[row + MemoryMap.Address], BASE)
+  assert.equal(g.words[row + MemoryMap.Twin], TWIN)
+  assert.equal(g.words[row + MemoryMap.Flags], Flags.Write | Flags.MayWrite | Flags.Last)
+  g.withBusy(part, () => {
+    assert.equal(g.kernel.mapping_fill(g.caller, moved), -Errno.INVAL)
+    assert.equal(g.kernel.mapping_fill(caller, moved), 0)
+  })
+  assert.equal(g.kernel.mapping_next(caller, 0), moved)
+  assert.equal(
+    g.words[row + MemoryMap.Flags],
+    Flags.Filled | Flags.Write | Flags.MayWrite | Flags.Last,
+  )
+  assert.equal(g.words[row + MemoryMap.Brought], g.words[g.memoryAt + M.Turn]! - 1)
+  endProcess(kernel, child, 0)
+  assert.equal(g.seal(SEAL_WRITE), 0)
+  g.sweep()
+  assert.equal(g.words[partAt(part) + MemoryPart.State], State.Leaving)
 }
 
 function overlap(): void {
@@ -252,11 +458,16 @@ const cases = {
   seals,
   duplicate,
   permissions,
+  lazySource,
+  refusedBesideWaiter,
+  inheritedFill,
+  rollbackDuringExchange,
   changeProtection,
   rollback,
   resize,
   overlap,
   exchangeDuringUnmap,
+  tornAfterWait,
   poolExhaustion,
 }
 if (process.env.LAB_CORE === Core.CHECKED) await runCases({ ...cases, interruptions }, () => false)

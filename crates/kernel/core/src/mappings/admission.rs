@@ -2,11 +2,12 @@
 //! Only the second half acquires ownership. A stale sizing answer can never
 //! authorize a write or move the end of a guest allocation.
 use super::ranges::{self, Range, Space};
-use super::{part_of, parts, protection};
+use super::{part_of, parts, protection, turns};
+use crate::asks;
 use crate::attributes::node_behind;
 use crate::calls::{Caller, begin};
 use crate::memory_files::{object_id, seals};
-use abi::layout::{Errno, FileKind};
+use abi::layout::{Errno, FileKind, Wants};
 use abi::mappings::{
     Begin, Operation, PIECE, flags,
     protection::{READ, WRITE},
@@ -93,7 +94,7 @@ impl Request {
         }
         let request = Range::new(self.offset, self.length)?;
         let open = me.file(self.fd)?;
-        if !open.kind().is(FileKind::Regular) {
+        if !matches!(open.kind().get(), Some(FileKind::Regular | FileKind::Image)) {
             return Err(Errno::ENODEV.into());
         }
         let access = open.flags().get();
@@ -104,6 +105,11 @@ impl Request {
         let Node::Stored(inode) = node_behind(open)? else {
             return Err(Errno::ENODEV.into());
         };
+        // Even a read-only home loads from store pages. A regular descriptor
+        // can acquire a new lazy source between sizing and attachment.
+        if !inode.row().source().is(None) {
+            asks::contents(me.area(), inode, Wants::ToChange).unpack()?;
+        }
         let file = object_id(quiet, inode);
         // A mapping never extends the file. GROW alone cannot block it.
         let allowed = seals::allow_write(quiet, inode, 0.0);
@@ -132,9 +138,7 @@ impl Small for Outcome {
 #[inline(always)]
 fn admit(edit: Edit, me: Caller, request: Request, space: Space) -> Result<Outcome, Refusal> {
     let memory = me.process.memory().get().ok_or(Errno::ENOTSUP)?;
-    if memory.row().torn().load() {
-        return Err(Errno::EINTR.into());
-    }
+    turns::intact(edit.quiet(), memory)?;
     let source = request.source(edit.quiet(), me, memory)?;
     let range = source.request.cover(source.file);
     let bytes = range.bytes()?;

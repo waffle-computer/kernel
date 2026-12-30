@@ -3,7 +3,7 @@
 //! the old allocation of a remap.
 use super::{
     CREATING, Maps, NEW_TWIN, TRANSIENT, UPGRADING, change_flags, drop_map, lifetime, part_of,
-    reference,
+    reference, turns,
 };
 use crate::calls::{Caller, begin};
 use abi::layout::Errno;
@@ -63,16 +63,15 @@ pub extern "C" fn mapping_fill(caller: u32, map: u32) -> Answer {
         let id = reference(map)?;
         let row = id.row();
         let memory = me.process.memory().get().ok_or(Errno::ENOTSUP)?;
-        if !row.memory().is(Some(memory)) || row.part().is(None) {
+        if !row.memory().is(Some(memory)) {
             return Err(Refusal::from(Errno::EINVAL));
         }
-        let part = part_of(id).part();
-        if part.busy().load() != me.worker.word() {
+        let part = row.part().get().ok_or(Errno::EINVAL)?;
+        if !turns::holds(locked.quiet(), me.worker, part) {
             return Err(Errno::EBUSY.into());
         }
-        if memory.row().torn().load() {
-            return Err(Errno::EINTR.into());
-        }
+        turns::intact(locked.quiet(), memory)?;
+        let part = part.part();
         if !part.state().is(PartState::Full) {
             return Err(Errno::EAGAIN.into());
         }
@@ -154,7 +153,7 @@ fn settle(
 fn available(caller: u32, first: MemoryMapId) -> Result<(), Refusal> {
     for id in Maps::allocation(first) {
         let part = part_of(id);
-        if part.part().busy().load() != 0 {
+        if part.part().busy().load() != turns::FREE {
             Caller::of(caller)
                 .area()
                 .stage()
@@ -185,8 +184,8 @@ pub extern "C" fn mapping_finish(
         if op == Operation::Remap {
             available(caller, owned(memory, previous)?)?;
         }
-        if commit && memory.row().torn().load() {
-            return Err(Refusal::from(Errno::EINTR));
+        if commit {
+            turns::intact(locked.quiet(), memory)?;
         }
         if op == Operation::Unmap && commit {
             return Ok(lifetime::release(locked, target));
