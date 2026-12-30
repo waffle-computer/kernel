@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Access, EBADF, EIO, Whence } from "../../../kernel/abi/wire.ts"
+import { notDone } from "../../../kernel/core/host-calls.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { pageOn } from "../apps/page.ts"
 import { bootWith } from "../check.ts"
@@ -74,7 +75,7 @@ for (const step of ["find_program", "open_program", "read_program"] as const)
     core.locked = (name, ...given) => {
       if (name !== step) return locked(name, ...given)
       core.locked = locked
-      return Answer.NOT_HERE
+      throw notDone(name)
     }
     const first = page.start(PATH)
     const [pid, status] = await page.ended()

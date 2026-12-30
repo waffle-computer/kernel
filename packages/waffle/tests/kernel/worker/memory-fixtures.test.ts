@@ -1,4 +1,4 @@
-import { afterAll, expect, spyOn, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { MemoryState, NONE } from "../../../kernel/tables/layout.ts"
 import {
   ALL_ROOM,
@@ -59,33 +59,6 @@ test("a reservation at the limit leaves no room for another page", () => {
   expect(kernel.memoryHeld()).toBe(3)
   expect(calls.reserveMemory(1, 3)).toBe(false)
   expect(kernel.memoryHeld()).toBe(3)
-})
-
-function missing(call: () => number, message: string): void {
-  try {
-    call()
-  } catch (error) {
-    if (!(error instanceof Error)) throw error
-    expect(error.constructor).toBe(Error)
-    expect(error.message).toBe(message)
-    return
-  }
-  throw new Error("the missing reply was accepted")
-}
-
-test("a missing reply cannot update the counters through the other core", () => {
-  const { kernel } = makeWorld()
-  const pages = spyOn(kernel.core!, "countMemory").mockReturnValue(undefined)
-  const memories = spyOn(kernel.core!, "countMemories").mockReturnValue(undefined)
-  try {
-    missing(() => countPages(kernel, 3), "the host did not count the pages")
-    missing(() => countMemories(kernel, 1), "the host did not count the memories")
-    expect(kernel.memoryHeld()).toBe(0)
-    expect(kernel.memoriesHeld()).toBe(0)
-  } finally {
-    pages.mockRestore()
-    memories.mockRestore()
-  }
 })
 
 function processes() {

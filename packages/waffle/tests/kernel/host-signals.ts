@@ -9,17 +9,11 @@ export class HostSignals {
   trySignal(pid: number, signal: number, from = NONE): number {
     const { kernel } = this
     const core = selectedCore(kernel)
-    const answer = from === NONE ? core.signalProcess(pid, signal) : core.kill(from, pid, signal)
-    if (answer === undefined) throw new Error("the host did not signal the process")
-    return answer
+    return from === NONE ? core.signalProcess(pid, signal) : core.kill(from, pid, signal)
   }
 
   tryGroup(group: number, signal: number): number {
-    const { kernel } = this
-    const core = selectedCore(kernel)
-    const answer = core.signalGroup(group, signal)
-    if (answer === undefined) throw new Error("the host did not signal the group")
-    return answer
+    return selectedCore(this.kernel).signalGroup(group, signal)
   }
 
   /** Setup can continue only if the signal was accepted. Cases that try a refusal keep the errno. */

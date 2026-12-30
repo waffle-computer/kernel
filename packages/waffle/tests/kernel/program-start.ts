@@ -28,7 +28,7 @@ export class ProgramStarts {
     const { kernel } = this
     const core = selectedCore(kernel)
     const before = kernel.proc(slot, P.Executed)
-    if (core.prepareExec(slot) !== true) throw new Error("the host left exec unfinished")
+    completed(core.prepareExec(slot), "prepare exec")
     if (kernel.proc(slot, P.Executed) !== before + 1) throw new Error("exec did not advance")
   }
 

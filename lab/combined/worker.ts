@@ -74,12 +74,10 @@ export function make(core: RustCore, order: Order, look = (): void => {}): Promi
     if (waiting !== undefined) {
       look()
       const ready = core.withoutLock("is_brought_alone", caller, waiting)
-      if (ready === undefined) throw new Error("missing disk reply")
       if (ready <= 0) return ready || BLOCK
       waiting = undefined
     }
     const { answer } = makePart(core, part)
-    if (answer === Answer.NOT_HERE) throw new Error(`unsupported order for ${order.path}`)
     if (answer !== Answer.NEEDS) return answer
     const ticket: unknown = ask(caller, asked++)
     if (typeof ticket !== "bigint") throw new Error("invalid disk request")

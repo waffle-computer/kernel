@@ -3,20 +3,17 @@ import { CommandReader, type Runs } from "../../tables/commands.ts"
 import { ChildNews, type Job, NONE, P } from "../../tables/layout.ts"
 import type { JobRequest } from "../../tables/process.ts"
 import type { RustCore } from "../core.ts"
+import type { HostCalls } from "../host-calls.ts"
 import { JobFor } from "../shared-numbers.ts"
 import { Scheduler } from "./scheduler.ts"
-
-/** A call that the core of this Worker leaves has nobody else to make it. */
-export function required<T>(answer: T | undefined): T {
-  if (answer === undefined) throw new Error("missing Worker core reply")
-  return answer
-}
 
 export class WorkerInRust extends Scheduler {
   readonly commands = new CommandReader(this.words, this.at.processes)
   /** Bound once, after the page's permission to use this number has been checked. */
-  get changes() {
-    return required(this.core)
+  get changes(): HostCalls {
+    const { core } = this
+    if (!core) throw new Error("this Worker has no core yet")
+    return core
   }
   attach(core: RustCore): void {
     this.core = core
@@ -41,28 +38,28 @@ export class WorkerInRust extends Scheduler {
     this.changes.replace(slot, worker, job, runs)
   }
   fork(slot: number): number {
-    return required(this.changes.fork(slot))
+    return this.changes.fork(slot)
   }
   end(slot: number, status: number): void {
-    if (required(this.changes.end(slot, status))) this.demandWorker()
+    if (this.changes.end(slot, status)) this.demandWorker()
   }
   prepareExec(slot: number): void {
-    required(this.changes.prepareExec(slot))
+    this.changes.prepareExec(slot)
   }
   closeProgram(slot: number): void {
-    required(this.changes.closeProgram(slot))
+    this.changes.closeProgram(slot)
   }
   releaseFiles(slot: number): void {
-    required(this.changes.releaseFiles(slot))
+    this.changes.releaseFiles(slot)
   }
   countMemory(pages: number): number {
-    return required(this.changes.countMemory(pages))
+    return this.changes.countMemory(pages)
   }
   countMemories(count: number): number {
-    return required(this.changes.countMemories(count))
+    return this.changes.countMemories(count)
   }
   starve(exhausted: boolean): void {
-    this.noteStarvation(exhausted, required(this.changes.starve(exhausted)))
+    this.noteStarvation(exhausted, this.changes.starve(exhausted))
   }
   ran(slot: number, units: number, moreMs = 0, pages = NONE): void {
     this.changes.ran(slot, this.elapsed(moreMs), units, pages)

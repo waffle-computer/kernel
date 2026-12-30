@@ -19,6 +19,7 @@ import { BIRTH, fixtureBinding } from "../apps/own-core.ts"
 import { countsOf } from "../audit/counts.ts"
 import { auditFiles } from "../audit/files.ts"
 import { auditKernel } from "../audit/kernel.ts"
+import { undone } from "../host-reply.ts"
 import { bootReleased, pageFor, usualCore } from "../check.ts"
 import { memoryFor } from "../page/api/memory.ts"
 import { pageTables } from "../page/page-store.ts"
@@ -201,14 +202,14 @@ testReleased("the first program sees PID 1 and a second start cannot replace it"
 })
 
 for (const [reason, reply, errno] of [
-  ["missing reply", undefined, Errno.IO],
-  ["refused descriptor", -Errno.BADF, Errno.BADF],
-  ["lost start", 0, Errno.SRCH],
+  ["missing reply", undone("start_for"), Errno.IO],
+  ["refused descriptor", () => -Errno.BADF, Errno.BADF],
+  ["lost start", () => 0, Errno.SRCH],
 ] as const) {
   testReleased(`a ${reason} at handoff releases pipes, preopen and arguments`, async () => {
     const host = await bootReleased()
     const clean = inventory(host)
-    const start = spyOn(host.core!, "startFor").mockReturnValueOnce(reply)
+    const start = spyOn(host.core!, "startFor").mockImplementationOnce(reply)
     try {
       const failed = sh(host, "echo never", { stdin: new Uint8Array(1), atOnce: true })
       await expect(failed).rejects.toBeInstanceOf(KernelError)

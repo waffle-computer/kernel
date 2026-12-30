@@ -1,11 +1,12 @@
 /** The page keeps its process in Rust even when a particular operation cannot be answered. */
 import { countsOf } from "../audit/counts.ts"
 import { LockKeeper, holderOf } from "../lock-keeper.ts"
+import { undone } from "../host-reply.ts"
 import { endProcess, startFor } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
-import { Answer, InputDemand } from "../../../kernel/core/shared-numbers.ts"
+import { InputDemand } from "../../../kernel/core/shared-numbers.ts"
 import { openStreams } from "../../../kernel/page/api/streams.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
@@ -57,7 +58,7 @@ test("a missing module cannot leave the page a TypeScript process", async () => 
 test("a refused root setup ends the page's process", async () => {
   const { kernel, core } = machineOf()
   const notices = new Notices(kernel.words)
-  const settled = spyOn(core!.ready!, "settleIn").mockReturnValueOnce(Answer.NOT_HERE)
+  const settled = spyOn(core!.ready!, "settleIn").mockImplementationOnce(undone("settle_in"))
   const before = countsOf(kernel)
   try {
     const opening = PageProcess.open(core, notices, { signal, ending: signal })
@@ -116,7 +117,7 @@ for (const first of [false, true])
     async (page) => {
       const { kernel, process, core } = page
       const before = page.counts()
-      const start = spyOn(core!.ready!, "startFor").mockReturnValueOnce(undefined)
+      const start = spyOn(core!.ready!, "startFor").mockImplementationOnce(undone("start_for"))
       try {
         const starting = first ? process.startFirst(plan, () => {}) : process.start(plan, signal)
         await expect(starting).rejects.toThrow(/start/)
@@ -144,7 +145,7 @@ for (const operation of ["read", "write", "poll", "close"] as const)
       read: () => spyOn(PipesInRust.prototype, "read").mockReturnValueOnce(undefined),
       write: () => spyOn(PipesInRust.prototype, "write").mockReturnValueOnce(undefined),
       poll: () => spyOn(EventsInRust.prototype, "hasEnded").mockReturnValueOnce(undefined),
-      close: () => spyOn(core!.ready!, "close").mockReturnValueOnce(undefined),
+      close: () => spyOn(core!.ready!, "close").mockImplementationOnce(undone("close")),
     }
     const refused = targets[operation]()
     try {
@@ -160,10 +161,10 @@ for (const operation of ["read", "write", "poll", "close"] as const)
 for (const which of ["signalGroup", "endApp"] as const)
   withPage(`a refused ${which} cannot signal through another core`, async ({ core, process }) => {
     const program = (await process.start(plan, signal))!
-    const refused = spyOn(core!.ready!, which).mockReturnValueOnce(undefined)
+    const refused = spyOn(core!.ready!, which).mockImplementationOnce(undone(which))
     try {
       const sent = which === "signalGroup" ? program.signal(0) : program.endTree(0)
-      await expect(sent).rejects.toThrow(/signal/)
+      await expect(sent).rejects.toThrow(which)
     } finally {
       refused.mockRestore()
     }
@@ -172,7 +173,7 @@ for (const which of ["signalGroup", "endApp"] as const)
 withPage("a refused wait reaches the caller of the program", async ({ core, process, kernel }) => {
   const other = workerOn(kernel.memory, kernel.at, 7, []).kernel
   const program = (await process.start(plan, signal))!
-  const wait = spyOn(core!.ready!, "wait").mockReturnValue(undefined)
+  const wait = spyOn(core!.ready!, "wait").mockImplementation(undone("wait_into"))
   try {
     endProcess(other, other.find(program.pid), 0)
     await expect(program.over).rejects.toThrow(/wait/)
@@ -189,8 +190,8 @@ for (const which of ["endEverybody", "end"] as const)
       const rust = core!.ready!
       const refused =
         which === "end"
-          ? spyOn(rust, "end").mockReturnValueOnce(undefined)
-          : spyOn(rust, "endEverybody").mockReturnValueOnce(undefined)
+          ? spyOn(rust, "end").mockImplementationOnce(undone("end"))
+          : spyOn(rust, "endEverybody").mockImplementationOnce(undone("end_everybody"))
       try {
         const ending = which === "end" ? process.stop() : process.endPrograms()
         await expect(ending).rejects.toThrow(/end/)
@@ -266,7 +267,7 @@ withPage("an unanswered count cannot report that a program tree has ended", asyn
   const { core, process, kernel } = page
   const other = workerOn(kernel.memory, kernel.at, 7, []).kernel
   const program = (await process.start(plan, signal))!
-  const counted = spyOn(core!.ready!, "appCount").mockReturnValueOnce(Answer.NOT_HERE)
+  const counted = spyOn(core!.ready!, "appCount").mockImplementationOnce(undone("app_count"))
   try {
     endProcess(other, other.find(program.pid), 0)
     expect(await program.over).toBe(0)
@@ -363,7 +364,9 @@ withPage("the last reader can close after requesting input", async ({ process })
 
 withPage("a refused demand check cannot open a source in TypeScript", async ({ process, core }) => {
   const [, write] = (await process.pipes(1, true))[0]!
-  const refused = spyOn(core!.ready!, "inputDemand").mockReturnValueOnce(Answer.NOT_HERE)
+  const refused = spyOn(core!.ready!, "inputDemand").mockImplementationOnce(
+    undone("input_demand"),
+  )
   try {
     const demand = process.whenReading(write, () => false)
     await expect(demand).rejects.toBeInstanceOf(KernelError)

@@ -73,7 +73,6 @@ export function releasedInRust(
     pipe: () => core.locked("pipe", core.caller(seat.proc.slot), 0),
     kill(job, signal) {
       const result = core.kill(seat.proc.slot, job, signal)
-      if (result === undefined) throw new Error("missing kill reply")
       return calls.gone(seat.proc) ? GONE : result
     },
     wait(job, options, child) {
@@ -81,7 +80,6 @@ export function releasedInRust(
       if (options & WaitOption.NOHANG) how |= WaitHow.RETURNS
       if (options & WaitOption.NOWAIT) how |= WaitHow.KEEPS
       const reply = core.wait(seat.proc.slot, WaitFor.Pid, job, how)
-      if (!reply) throw new Error("missing wait reply")
       seat.proc.forChild = reply.answer === BLOCK
       if (seat.proc.forChild) host.parkedAt = reply.value
       if (reply.answer < 0) return reply.answer

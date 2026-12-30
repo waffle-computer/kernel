@@ -1,5 +1,4 @@
-/** As on the page, a host must complete a request for an app.
- * A missing reply is no answer. */
+/** As on the page, a host must complete a request for an app. */
 import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { required } from "../../../kernel/core/starting-in-rust.ts"
 import { selectedCore } from "../host-reply.ts"

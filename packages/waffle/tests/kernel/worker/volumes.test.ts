@@ -12,10 +12,10 @@ const refused = ownCore(
   (Base) =>
     class extends Base {
       override tryMount(): number {
-        return Answer.NOT_HERE
+        return Answer.NEEDS
       }
       override tryUnmount(): number {
-        return Answer.NOT_HERE
+        return Answer.NEEDS
       }
     },
 )

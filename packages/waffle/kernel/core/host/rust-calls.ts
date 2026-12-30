@@ -10,7 +10,6 @@ import { host } from "../../worker/task/host-calls.ts"
 import type { Task } from "../../worker/task/task.ts"
 import type { Unfinished } from "../../worker/task/unfinished.ts"
 import type { Opens } from "../host-calls.ts"
-import { required } from "./worker-in-rust.ts"
 
 const ALL_SIGNALS = -1
 
@@ -44,21 +43,21 @@ export class RustCalls extends TaskCalls {
     return GONE
   }
   close(p: Task, fd: number): number {
-    return required(this.core.close(p.home, fd))
+    return this.core.close(p.home, fd)
   }
   dup(p: Task, fd: number, target: number, exact: boolean, cloexec: boolean): number {
-    return required(this.core.dup(p.home, fd, target, exact, cloexec))
+    return this.core.dup(p.home, fd, target, exact, cloexec)
   }
   openForChild(p: Task, path: string, how: Opens, by: Unfinished): number {
-    return required(this.core.open(p.slot, path, how, by))
+    return this.core.open(p.slot, path, how, by)
   }
   changeDirectory(p: Task, fd: number): number {
-    return required(this.core.fchdir(p.slot, fd))
+    return this.core.fchdir(p.slot, fd)
   }
   workIn(p: Task, path: string, by: Unfinished): number {
-    return required(this.core.chdir(p.slot, path, by))
+    return this.core.chdir(p.slot, path, by)
   }
   getcwd(p: Task): string | number {
-    return required(this.core.getcwd(p.slot))
+    return this.core.getcwd(p.slot)
   }
 }

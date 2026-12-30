@@ -180,20 +180,18 @@ function refusedCount({ kernel }: World): string {
   throw new Error("the missing effect was accepted")
 }
 
-test("a missing counter reply, an errno and success without a change all fail", () => {
+test("an errno, no change and success without a change all fail", () => {
   const world = makeWorld()
   const { kernel } = world
   const count = spyOn(kernel.core!, "countMemory")
   try {
-    count.mockReturnValueOnce(undefined)
-    expect(refusedCount(world)).toBe("the host did not count the pages")
     for (const answer of [-Errno.IO, 0, 1]) {
       count.mockReturnValueOnce(answer)
       expect(refusedCount(world)).toBe(
         `Worker ${kernel.worker} expected 1, received ${answer}, holds 0`,
       )
     }
-    expect(count).toHaveBeenCalledTimes(4)
+    expect(count).toHaveBeenCalledTimes(3)
     expect(kernel.memoryHeld()).toBe(0)
   } finally {
     count.mockRestore()

@@ -1,8 +1,7 @@
-import { afterAll, expect, spyOn, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { auditStore, stopIfUnsaved } from "../page-locks.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
-import { KernelError } from "../../../kernel/tables/kernel-error.ts"
-import { Errno, G, LANES } from "../../../kernel/tables/layout.ts"
+import { G, LANES } from "../../../kernel/tables/layout.ts"
 import { pageStore } from "../page/page-store.ts"
 import { stopSystem } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
@@ -51,19 +50,3 @@ test("stopping the system is visible to every Worker", () => {
   expect(words[G.Over]).toBe(Over.STOPPED)
 })
 
-test("the host cannot leave a stop for TypeScript to finish", () => {
-  const { kernel } = makeWorld()
-  const refused = spyOn(kernel.core!, "forceStop").mockReturnValueOnce(undefined)
-  try {
-    stopSystem(kernel)
-  } catch (error) {
-    if (!(error instanceof KernelError)) throw error
-    expect(error.errno).toBe(Errno.IO)
-    expect(error.message).toBe(`Rust could not stop the system: errno ${Errno.IO}`)
-    expect(kernel.words[G.Over]).toBe(Over.NO)
-    return
-  } finally {
-    refused.mockRestore()
-  }
-  throw new Error("the stop unexpectedly succeeded")
-})

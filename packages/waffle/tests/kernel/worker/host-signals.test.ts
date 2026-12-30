@@ -1,4 +1,4 @@
-import { afterAll, expect, spyOn, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { P, Signal } from "../../../kernel/tables/layout.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
@@ -49,39 +49,6 @@ test("entering and leaving a critical section updates the caller's depth", () =>
   ] as const) {
     expect(signals.critical(slot, entering)).toBe(true)
     expect(kernel.proc(slot, P.Critical)).toBe(depth)
-  }
-})
-
-function expectRefusal(work: () => number, message: string): void {
-  try {
-    work()
-  } catch (error) {
-    if (!(error instanceof Error)) throw error
-    expect(error.constructor).toBe(Error)
-    expect(error.message).toBe(message)
-    return
-  }
-  throw new Error("the refused signal succeeded")
-}
-test("a refused process signal cannot go to the other host", () => {
-  const { kernel, seat, signals } = makeWorld()
-  const { slot, pid } = seat.proc
-  const refused = spyOn(kernel.core!, "kill").mockReturnValueOnce(undefined)
-  try {
-    expectRefusal(() => signals.kill(pid, Signal.INT, slot), "the host did not signal the process")
-  } finally {
-    refused.mockRestore()
-  }
-})
-
-test("a refused group signal cannot go to the other host", () => {
-  const { kernel, seat, signals } = makeWorld()
-  const group = kernel.proc(seat.proc.slot, P.Group)
-  const refused = spyOn(kernel.core!, "signalGroup").mockReturnValueOnce(undefined)
-  try {
-    expectRefusal(() => signals.killGroup(group, Signal.INT), "the host did not signal the group")
-  } finally {
-    refused.mockRestore()
   }
 })
 

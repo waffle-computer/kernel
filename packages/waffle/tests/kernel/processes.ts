@@ -67,11 +67,9 @@ export function programTask(kernel: Scheduler): Task {
   return makeTask(slot, kernel.proc(slot, P.Pid))
 }
 
-/** Keep an errno for cases that fill the tables. Rust must answer the whole call itself. */
+/** Keep an errno for cases that fill the tables. */
 export function forkProcess(kernel: Scheduler, parent: number): number {
-  const slot = selectedCore(kernel).fork(parent)
-  if (slot === undefined) throw new Error("the core left a fork unfinished")
-  return childSlot(kernel, parent, slot)
+  return childSlot(kernel, parent, selectedCore(kernel).fork(parent))
 }
 
 /** A test that goes on to use a child needs a live row belonging to the caller. */
@@ -97,9 +95,7 @@ export function childSlot(kernel: Scheduler, caller: number, slot: number): numb
 export function endProcess(kernel: Scheduler, slot: number, status: number): void {
   if (slot < 0) throw new RangeError(`no process ${slot}`)
   const core = selectedCore(kernel)
-  const unplaced = core.end(slot, status)
-  if (typeof unplaced !== "boolean") throw new Error("the core left an exit unfinished")
-  if (unplaced) new WorkerJobs(kernel).demandWorker()
+  if (core.end(slot, status)) new WorkerJobs(kernel).demandWorker()
 }
 
 /** Only setup that needs a live child takes fork(). A caller testing an errno takes tryFork(). */
@@ -127,7 +123,6 @@ export class ProcessCalls {
     const how = WaitHow.RETURNS | (WaitEvent.Ended << WaitHow.EVENTS_SHIFT)
     const waited = selectedCore(kernel).wait(parent, WaitFor.Any, 0, how)
     if (
-      !waited ||
       waited.answer < 0 ||
       waited.value !== expected ||
       !Number.isInteger(waited.status)
@@ -139,7 +134,6 @@ export class ProcessCalls {
   tryClose(slot: number, fd: number): number {
     const { kernel } = this
     const result = selectedCore(kernel).close(slot, fd)
-    if (result === undefined) throw new Error("missing descriptor close reply")
     if (result === 0 && kernel.file(slot, fd) >= 0)
       throw new Error(`descriptor ${fd} is still open`)
     return result
@@ -170,10 +164,7 @@ export class ProcessCalls {
   }
 
   reboot(command: number): number {
-    const { kernel } = this
-    const answer = selectedCore(kernel).reboot(command)
-    if (answer === undefined) throw new Error("missing reboot reply")
-    return answer
+    return selectedCore(this.kernel).reboot(command)
   }
 
   forceStop(): void {

@@ -27,7 +27,7 @@ import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
 import { type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
 import type { FactsText } from "./facts.ts"
-import type { Contents } from "./host-calls.ts"
+import { type Contents, notDone } from "./host-calls.ts"
 import { answerOf } from "./reply.ts"
 import { ActsAs, Answer, NEEDS_MORE, Step } from "./shared-numbers.ts"
 import { areaOf, pagesIn, roomOf } from "./tables.ts"
@@ -243,7 +243,7 @@ const Said = {
 } as const
 const NOTHING_SAID: AskedPath = {}
 const SAID_WORDS = Said.HAS_MADE + 1
-/** What is behind a call that is not in Rust, or not for this case. */
+/** What is behind a call that is about a file in a folder of the computer. The page has no part in those. */
 const notHere = (() => Answer.NOT_HERE) as WebAssembly.ImportValue
 /** Browsers say with a `RangeError` that they have no memory for it. */
 function noCore(cause: unknown): VfsErrnoError {
@@ -267,7 +267,7 @@ interface Instance {
 const FIRST_PAUSE_MS = 1000
 const LONGEST_PAUSE_MS = 60_000
 
-/** The system makes one and keeps it, for every part of the page that has calls in Rust. */
+/** The system makes one and keeps it, for every part of the page that calls it. */
 export class PageCore {
   /** All of the memory with the tables. What a call takes and answers is at the addresses below, and nothing else is the page's here. */
   readonly bytes: Uint8Array
@@ -478,7 +478,7 @@ export class PageCore {
   get ready(): RustCore | undefined {
     return this.current()?.core
   }
-  /** For what only Rust can do. Throws why it can't be done. */
+  /** The core, or an error that says why there is none. */
   get needed(): RustCore {
     const { ready } = this
     if (!ready) throw this.missing()
@@ -519,7 +519,7 @@ export class PageCore {
     this.say(beside)
     const answer = call(this.needed)
     if (answer === Answer.NEEDS) return this.askFor(self)
-    return this.sure(answer === Answer.NOT_HERE ? undefined : answer)
+    return this.sure(answer)
   }
   private asDisk(process: number, answer: number): number {
     if (answer !== Answer.NEEDS) return answer
@@ -527,8 +527,8 @@ export class PageCore {
     return BLOCK
   }
   /**
-   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` when nothing can
-   * tell it, for `sure`. An errno is below 0.
+   * What is at a path, all at one moment, see `facts.ts`. `BLOCK` while the disk has to bring names, and `undefined` for `sure` while
+   * the page can make no call. An errno is below 0.
    */
   look(slot: number, path: string, beside: Beside, wants?: FactsText): Facts | number | undefined {
     return this.looking(slot, beside, (core, caller) => factsAt(core, caller, path, wants))
@@ -547,7 +547,8 @@ export class PageCore {
     const { core } = this.instance!
     const facts = look(core, core.caller(process))
     if (facts === Answer.NEEDS) return this.askFor(process)
-    return facts === Answer.NOT_HERE ? undefined : facts
+    if (facts === Answer.NOT_HERE) throw notDone("look")
+    return facts
   }
   /** Whether a call as the page itself has been able to get its row. */
   get hasProcess(): boolean {

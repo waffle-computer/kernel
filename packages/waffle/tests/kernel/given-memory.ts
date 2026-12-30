@@ -30,11 +30,8 @@ function counter(kernel: Scheduler, word: W.Pages | W.Memories): number {
 function counted(kernel: Scheduler, word: W.Pages | W.Memories, change: number): number {
   const host = selectedCore(kernel)
   const expected = counter(kernel, word) + change
-  const pages = word === W.Pages
-  const reply = pages ? host.countMemory(change) : host.countMemories(change)
+  const reply = word === W.Pages ? host.countMemory(change) : host.countMemories(change)
   const actual = counter(kernel, word)
-  if (reply === undefined)
-    throw new Error(`the host did not count the ${pages ? "pages" : "memories"}`)
   if (reply !== expected || actual !== expected)
     throw new Error(
       `Worker ${kernel.worker} expected ${expected}, received ${reply}, holds ${actual}`,

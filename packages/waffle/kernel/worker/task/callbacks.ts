@@ -11,7 +11,7 @@ import { BYTES_PER_CALL, type Note, type Seat } from "../../abi/placement.ts"
 import { EPIPE, Signal } from "../../abi/wire.ts"
 import type { RustCore } from "../../core.ts"
 import type { WorkerFiles } from "../../core/host/worker-files.ts"
-import { required, type WorkerInRust } from "../../core/host/worker-in-rust.ts"
+import type { WorkerInRust } from "../../core/host/worker-in-rust.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import { alarmOf } from "../../tables/alarms.ts"
 import { exited, FD_PREOPEN, P } from "../../tables/layout.ts"
@@ -49,7 +49,7 @@ export class TaskCalls {
   /** Every wait and every loop check asks `gone` first, so an alarm needs no timer of its own. */
   private ring(p: Task): void {
     if (performance.now() < p.alarm) return
-    required(this.core.ringAlarm(p.slot))
+    this.core.ringAlarm(p.slot)
     p.alarm = alarmOf(this.kernel, p.slot)
   }
   /** Never while the kernel calls a program's helpers: no handler may run there, and nothing can suspend. */

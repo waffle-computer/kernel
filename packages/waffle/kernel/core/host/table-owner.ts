@@ -123,8 +123,7 @@ export class TableOwner extends Tables {
   }
 
   condemn(worker: number): void {
-    if (!this.recoveryCore().condemn(worker))
-      throw new KernelError(Errno.IO, "cannot stop a Worker")
+    this.recoveryCore().condemn(worker)
   }
 
   /** Once death is certain, the old lock must be taken over before anyone waits for it. */
@@ -152,24 +151,10 @@ export class TableOwner extends Tables {
   }
 
   async revive(worker: number, isPointless?: () => boolean): Promise<void> {
-    await this.whenFree(
-      () => {
-        if (!this.recoveryCore().revive(worker))
-          throw new KernelError(Errno.IO, "cannot reuse a Worker number")
-      },
-      Infinity,
-      isPointless,
-    )
+    await this.whenFree(() => this.recoveryCore().revive(worker), Infinity, isPointless)
   }
 
   async endDiskWaits(isPointless?: () => boolean): Promise<void> {
-    await this.whenFree(
-      () => {
-        if (!this.recoveryCore().endDiskWaits())
-          throw new KernelError(Errno.IO, "cannot wake disk waiters")
-      },
-      Infinity,
-      isPointless,
-    )
+    await this.whenFree(() => this.recoveryCore().endDiskWaits(), Infinity, isPointless)
   }
 }
