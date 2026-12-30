@@ -21,12 +21,16 @@ import { SharedMemoryLedger } from "../../../../../memory/reservations.ts"
 import {
   DISK_OWNER,
   Durable,
+  F,
   formatFiles,
   Kernel,
   kernelLayout,
+  MAX_FILES,
   PAGE_OWNER,
   SOURCE_WORDS,
 } from "../../../core.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
+import { whoWaits } from "../../../who-waits.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
 import { Beside, patiently } from "../../beside.ts"
 import { memoryFor, pageCore } from "../memory.ts"
@@ -34,6 +38,8 @@ import { NO_END } from "../start-later.ts"
 import { Mapper } from "./mapper.ts"
 
 const SIZES = { pages: 1024, processes: 32 }
+/** Nobody else is this Worker. */
+const KEEPER = 0
 const BUDGET = bytes(2 ** 20)
 /** The image's own volumes are in memory. On a page with a disk this directory is saved. */
 export const SAVED = "/saved"
@@ -45,6 +51,11 @@ export interface Wanted {
   readonly tool?: Uint8Array<ArrayBuffer>
 }
 
+interface Watch {
+  /** Before every store and atomic access that the page makes in the core, where the build stops there. */
+  onStep?: (() => void) | undefined
+}
+
 function tablesOf(hasDisk: boolean) {
   const at = kernelLayout(SIZES)
   const { memory, core: modules } = memoryFor(at)
@@ -52,13 +63,15 @@ function tablesOf(hasDisk: boolean) {
   const disk = hasDisk ? new NearDisk(memory, at, false) : undefined
   if (!disk) formatFiles(memory, at, Durable.NO)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const core = pageCore(kernel, modules)
+  const watch: Watch = {}
+  const core = pageCore(kernel, modules, () => watch.onStep?.())
   if (!core) throw new Error("only the core in Rust has files that pixels are read from")
   const files = new PageFiles(memory, at, NO_END, core.files)
   // As in `System`: a page may not sleep, and it says which table is broken.
   kernel.mutex.mayPark = false
   kernel.broken.errorOf = brokenTable
-  return { kernel, core, files, disk, beside: new Beside(memory, at) }
+  const lock = new LockKeeper(kernel, KEEPER)
+  return { kernel, core, files, disk, watch, lock, beside: new Beside(memory, at) }
 }
 type Tables = ReturnType<typeof tablesOf>
 
@@ -138,6 +151,26 @@ export class SourcePage {
   get beside(): Beside {
     return this.tables.beside
   }
+  get watch(): Watch {
+    return this.tables.watch
+  }
+  /** Another Worker that can have the lock of the tables. */
+  get lock(): LockKeeper {
+    return this.tables.lock
+  }
+  /** All that anybody has open or waits for: each descriptor, how often each open file is in use, and who sleeps on which list. */
+  get everythingOpen(): readonly string[] {
+    const { kernel } = this.tables
+    const lines: string[] = []
+    for (let slot = 0; slot < SIZES.processes; slot++)
+      for (let fd = 0; fd < kernel.fdHigh(slot); fd++)
+        if (kernel.file(slot, fd) >= 0) lines.push(`${slot} has ${fd}: ${kernel.file(slot, fd)}`)
+    for (let file = 0; file < MAX_FILES; file++) {
+      const uses = kernel.fileWord(file, F.Refs)
+      if (uses !== 0) lines.push(`${file}: ${uses} uses`)
+    }
+    return lines.concat(`${this.handles} handles`, whoWaits(kernel))
+  }
   /** How many files are open, by the page or by programs. Processes that share an open file count as one. */
   get handles(): number {
     return handlesOf(this.tables.files).length
@@ -185,3 +218,11 @@ export async function sourcePage({ hasDisk = false, tool }: Wanted = {}): Promis
     throw error
   }
 }
+/** A file that every program may use. */
+export const put = ({ beside }: SourcePage, path: string, bytes: Uint8Array): Promise<void> =>
+  patiently(() => beside.root.put(path, bytes, 0o666))
+export const errorOf = (work: Promise<unknown>): Promise<unknown> =>
+  work.then(
+    () => "it worked",
+    (error: unknown) => error,
+  )

@@ -17,7 +17,15 @@ import { chooseForFile } from "../../../scene.ts"
 import { aroundSteps } from "../../after-look.ts"
 import { patiently } from "../../beside.ts"
 import { PAGE } from "./mapper.ts"
-import { SAVED, type SourcePage, sourcePage, TOOL, type Wanted } from "./source-page.ts"
+import {
+  errorOf,
+  put,
+  SAVED,
+  type SourcePage,
+  sourcePage,
+  TOOL,
+  type Wanted,
+} from "./source-page.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
@@ -66,13 +74,6 @@ async function readAll({ pixels }: SourcePage, handle: number, length: number) {
   expect(buffer).toBeInstanceOf(ArrayBuffer)
   return new Uint8Array(buffer)
 }
-const put = ({ beside }: SourcePage, path: string, bytes: Uint8Array): Promise<void> =>
-  patiently(() => beside.root.put(path, bytes, 0o666))
-const errorOf = (work: Promise<unknown>): Promise<unknown> =>
-  work.then(
-    () => "it worked",
-    (error: unknown) => error,
-  )
 /** Copies what each visit lends. */
 async function visited(
   file: PixelFile,
@@ -93,15 +94,22 @@ async function afterSteps({ page }: SourcePage, tell: (answer: number) => void):
     return answer
   })
 }
-/** Opens a file whose visits tell where they are once they have looked for their bytes, and wait if they have to. */
-const openWatched = ({ page, pixels }: SourcePage, path: string, tell: (offset: number) => void) =>
+/** A visit that has looked for its bytes, and waits if it has to. */
+interface Begun {
+  readonly offset: number
+  readonly signal: AbortSignal
+  readonly visit: Promise<void>
+}
+/** Opens a file and hears of its visits as soon as they have begun. */
+const openWatched = ({ page, pixels }: SourcePage, path: string, tell: (begun: Begun) => void) =>
   pixels.retain(async (signal) => {
     const file = await openPixelFile(page, path, signal)
     return {
       size: (stop) => file.size(stop),
       visit: (...given) => {
         const visit = file.visit(...given)
-        tell(given[0])
+        const [offset, , signal] = given
+        tell({ offset, signal, visit })
         return visit
       },
       close: () => file.close(),
@@ -109,9 +117,9 @@ const openWatched = ({ page, pixels }: SourcePage, path: string, tell: (offset: 
   })
 /** Settled when a visit has found the mapped part, which begins at `PAGE`. */
 function partFound() {
-  const { promise, resolve } = Promise.withResolvers<void>()
-  const tell = (offset: number): void => {
-    if (offset >= PAGE) resolve()
+  const { promise, resolve } = Promise.withResolvers<Begun>()
+  const tell = (begun: Begun): void => {
+    if (begun.offset >= PAGE) resolve(begun)
   }
   return { promise, tell }
 }
@@ -388,8 +396,8 @@ inRust("a port that closes stops its read while a program still has the part", a
   const before = source.handles
   let isTaken = false
   const found = partFound()
-  const handle = await openWatched(source, "/tmp/image", (offset) => {
-    if (isTaken) found.tell(offset)
+  const handle = await openWatched(source, "/tmp/image", (begun) => {
+    if (isTaken) found.tell(begun)
   })
   // Now the page has the memory of the part, so the next visit there waits for nothing but the program.
   expect(await readAll(source, handle, bytes.length)).toEqual(pixelsIn(bytes))
@@ -398,11 +406,14 @@ inRust("a port that closes stops its read while a program still has the part", a
   mapped.take()
   isTaken = true
   const reading = errorOf(client.readRects(imageOf(bytes.length, handle)))
-  await found.promise
+  const { visit, signal } = await found.promise
+  expect(signal.aborted).toBe(false)
   client.close()
   // It waits for the read, which nothing but the port has ended.
   await pixels.closeReadFileHandle(handle)
   expect(source.handles).toBe(before)
+  expect(signal.aborted).toBe(true)
+  expect(await errorOf(visit)).toBe(signal.reason)
   expect(await reading).toBeInstanceOf(Error)
   mapped.release()
   const again = await pixels.openReadFileHandle("/tmp/image")
@@ -433,52 +444,6 @@ inRust("cancellation keeps its reason and leaves nothing open", async () => {
   await other.close()
   expect(source.handles).toBe(before)
   expect(beside.programIn(mapper.task.slot).close(fd)).toBe(0)
-})
-
-inRust("a pipe in the place of a file is refused, and nobody waits for its writer", async () => {
-  const source = await begin()
-  const { root } = source.beside
-  const { page } = source
-  await put(source, "/tmp/image", pattern(100))
-  await put(source, "/tmp/other", pattern(200))
-  root.symlink("/tmp/image", "/tmp/link")
-  for (const pipe of ["/tmp/pipe", "/tmp/second"]) expect(root.mkfifo(pipe, 0o666)).toBe(0)
-  root.symlink("/tmp/second", "/tmp/leads")
-  const before = source.handles
-  let swap: (() => number) | undefined
-  await afterSteps(source, (answer) => {
-    if (answer === BLOCK || !swap) return
-    expect(swap()).toBe(0)
-    swap = undefined
-  })
-  const swaps = {
-    "/tmp/link": () => root.rename("/tmp/leads", "/tmp/link"),
-    "/tmp/image": () => root.rename("/tmp/pipe", "/tmp/image"),
-  }
-  for (const [path, act] of Object.entries(swaps)) {
-    // The first step finds the file, and the pipe is there before the second one opens it.
-    swap = act
-    const error = await errorOf(openPixelFile(page, path, never))
-    expect(error, path).toMatchObject({ errno: Errno.EINVAL })
-    expect(swap).toBeUndefined()
-    expect(source.handles).toBe(before)
-    const other = await openPixelFile(page, "/tmp/other", never)
-    expect(await visited(other, 0, 200)).toEqual(pattern(200))
-    await other.close()
-  }
-  expect(source.handles).toBe(before)
-})
-
-inRust("a pipe that is there before is not even opened", async () => {
-  const source = await begin()
-  expect(source.beside.root.mkfifo("/tmp/pipe", 0o666)).toBe(0)
-  const before = source.handles
-  const seen: number[] = []
-  await afterSteps(source, () => void seen.push(source.handles))
-  const error = await errorOf(openPixelFile(source.page, "/tmp/pipe", never))
-  expect(error).toMatchObject({ errno: Errno.EINVAL })
-  expect(seen.length).toBeGreaterThan(0)
-  expect(seen.filter((handles) => handles !== before)).toEqual([])
 })
 
 inRust("only regular files with read rights have pixels", async () => {

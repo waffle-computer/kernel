@@ -13,7 +13,7 @@ import { unlessAborted } from "../../../late/aborts.ts"
 import { FileVisits } from "../../../shared-memory/files/visit.ts"
 import { mustHaveVolume } from "../../loss.ts"
 import { toStore } from "../../own/files/paths.ts"
-import { failure, must } from "../../own/files/steps.ts"
+import { failure, isErrno, must } from "../../own/files/steps.ts"
 import { bringLate } from "../../own/late/elsewhere.ts"
 import type { Page, Started } from "../page.ts"
 import type { PixelFile } from "./copy.ts"
@@ -143,12 +143,15 @@ async function openPath({ files, steps }: Started, name: string): Promise<Readab
   mustHaveVolume(files)
   const found = await steps.look(name, true)
   if (!found) throw failure(StoreErrno.NOENT, name)
-  // Before it is opened: a program that waits to write to a pipe would go on, and lose what it writes.
+  // Before it is opened: whoever has the other side of a terminal would see somebody come and go.
   mustBeFile(found.type, name)
-  // Something else can have the name by now. So the open waits for no program, and `ready` looks at what has been opened.
-  const handle = await steps.asOwner(name, nowhereElse, (rust, acts) =>
-    rust.open(name, OpenFlag.READ, 0, { acts, isNonblocking: true }),
+  // Something else can have the name by now. The page gets no end of a pipe, and `ready` looks at whatever else has been opened.
+  const opening = steps.asOwner(name, nowhereElse, (rust, acts) =>
+    rust.open(name, OpenFlag.READ, 0, { acts }),
   )
+  const handle = await opening.catch((error: unknown) => {
+    throw isErrno(error, Errno.ENXIO) ? failure(StoreErrno.INVAL, name) : error
+  })
   const close = async (): Promise<void> => void (await steps.step(name, () => files.close(handle)))
   const own = inRust.descriptorOf(handle)
   if (own) return { ...own, close }

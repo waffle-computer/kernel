@@ -36,12 +36,19 @@ export function memoryFor(at: KernelLayout): TestMemory {
 const fail = (error: unknown): never => {
   throw error
 }
-/** As `System` makes it for the page's `kernel`. Here a core that doesn't start is an error of the test. */
-export function pageCore(kernel: Kernel, modules: CoreModules | undefined): PageInRust | undefined {
+/**
+ * As `System` makes it for the page's `kernel`. Here a core that doesn't start is an error of the test. `step` comes before every store
+ * and atomic access of a build that stops there.
+ */
+export function pageCore(
+  kernel: Kernel,
+  modules: CoreModules | undefined,
+  step?: () => void,
+): PageInRust | undefined {
   if (!modules) return undefined
   // The builds that stop at stores also import the simulator's pause and copy operations.
   const checked = selected === Core.CHECKED || selected === Core.LOADS
-  const make = checked ? () => new CheckedCore(modules, kernel) : undefined
+  const make = checked ? () => new CheckedCore(modules, kernel, step) : undefined
   const core = new PageInRust(kernel, modules, fail, make)
   kernel.pageCore = core
   return core

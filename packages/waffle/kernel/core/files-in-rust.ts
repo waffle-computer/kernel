@@ -88,10 +88,6 @@ export interface Descriptor {
   readonly slot: number
   readonly fd: number
 }
-interface HowToOpen extends Beside {
-  /** With `O_NONBLOCK`: a FIFO opens without its other end. All calls of the page would wait for that program otherwise. */
-  readonly isNonblocking?: boolean
-}
 const whileAs = (seen: Stat | undefined): Beside =>
   seen ? { acts: ActsAs.Itself, expected: seen, unchanged: seen } : AS_ITSELF
 
@@ -181,13 +177,12 @@ export class FilesInRust {
     path: string,
     flags: number,
     mode: number,
-    beside: HowToOpen,
+    beside: Beside,
     slot = this.slot,
   ): number | undefined {
     const { core } = this
     const bytes = core.putPath(path)
     const follow = flags & OpenFlag.NOFOLLOW ? 0 : FOLLOW
-    const appends = flags & OpenFlag.APPEND ? FdFlag.APPEND : 0
     const access =
       (flags & OpenFlag.READ ? Access.READ : 0) | (flags & OpenFlag.WRITE ? Access.WRITE : 0)
     const how = [
@@ -195,7 +190,7 @@ export class FilesInRust {
       (flags & FOR_PROGRAMS) | Open.NOCTTY,
       BigInt(rightsOfAccess(access)),
       0n,
-      appends | (beside.isNonblocking ? FdFlag.NONBLOCK : 0),
+      flags & OpenFlag.APPEND ? FdFlag.APPEND : 0,
       mode,
       core.answer,
     ] as const
