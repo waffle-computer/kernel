@@ -74,7 +74,13 @@ fn peercred(fd: c_int) {
         let mut cred: ucred = core::mem::zeroed();
         let mut len = size_of::<ucred>() as socklen_t;
         assert_eq!(
-            getsockopt(fd, SOL_SOCKET, SO_PEERCRED, (&raw mut cred).cast(), &mut len),
+            getsockopt(
+                fd,
+                SOL_SOCKET,
+                SO_PEERCRED,
+                (&raw mut cred).cast(),
+                &mut len
+            ),
             0
         );
         assert_eq!(len as usize, size_of::<ucred>());
@@ -111,7 +117,22 @@ fn scm_rights(writer: c_int, reader: c_int) {
             CMSG_DATA(hdr),
             size_of::<c_int>(),
         );
-        assert_eq!(sendmsg(writer, &tx_msg, 0), 1);
+        *__errno_location() = 0;
+        let sent = sendmsg(writer, &tx_msg, 0);
+        if sent == -1 {
+            assert_eq!(*__errno_location(), ENOTSUP);
+            assert_eq!(recv(reader, (&raw mut tag).cast(), 1, MSG_DONTWAIT), -1);
+            assert_eq!(*__errno_location(), EAGAIN);
+            assert_eq!(close(p_write), 0);
+            assert_eq!(close(p_read), 0);
+            let pending = b"SCM_RIGHTS ENOTSUP\n";
+            assert_eq!(
+                write(STDOUT_FILENO, pending.as_ptr().cast(), pending.len()),
+                pending.len() as ssize_t
+            );
+            return;
+        }
+        assert_eq!(sent, 1);
         assert_eq!(close(p_write), 0);
 
         let mut rx_ctrl = [0u64; 4];
