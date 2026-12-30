@@ -1,4 +1,5 @@
-/** `mremap` and `munmap`, while a sibling still stores where it could before. The sibling makes no call after its store, so the call itself has to bring it. */
+/** `mremap`, `munmap` and an `mprotect` that takes writing away, while a sibling still stores where it
+ * could before. The sibling makes no call after its store, so the call itself has to bring it. */
 import "../../../../kernel/core-install.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { MemoryMap } from "../../../../kernel/core/regions.ts"
@@ -6,7 +7,7 @@ import { Busy, MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { Errno } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
 import { CREATE, Volume } from "../../core/disk-volume.ts"
-import { Operation, PAGE } from "../../core/mapping-fixture.ts"
+import { Operation, PAGE, READ } from "../../core/mapping-fixture.ts"
 import { fillText, writeAt } from "../../core/programs.ts"
 import { chooseForFile } from "../../scene.ts"
 import { System, turn, until } from "./system.ts"
@@ -32,9 +33,10 @@ const move = {
   twin: 12 * PAGE,
   capacity: 2 * PAGE,
 }
+const protect = { ...old, ...FIRST, op: Operation.Protect, prot: READ }
 const unmap = { ...old, op: Operation.Unmap, length: 0, prot: 0 }
 interface Taking {
-  readonly request: typeof move | typeof unmap
+  readonly request: typeof move | typeof protect | typeof unmap
   /** Where the program finds the first page of the file afterwards. */
   readonly copy: number | undefined
   /** The flags of its row there. */
@@ -42,6 +44,7 @@ interface Taking {
 }
 const TAKING: Readonly<Record<string, Taking>> = {
   "a remap to another place": { request: move, copy: MOVED, flags: Filled | Write | MayWrite },
+  "a protection against writing": { request: protect, copy: BASE, flags: Filled | MayWrite | Last },
   "an unmap": { request: unmap, copy: undefined, flags: 0 },
 }
 

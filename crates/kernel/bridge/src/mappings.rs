@@ -81,10 +81,14 @@ impl Change {
         }
     }
 
-    /// Whether the program loses the mapping, or finds it in another place.
+    /// Whether the program can no longer store where it could before.
     #[inline(always)]
-    fn moves(self) -> bool {
-        matches!(self.op, Operation::Remap | Operation::Unmap)
+    fn takes_writing(self) -> bool {
+        match self.op {
+            Operation::Remap | Operation::Unmap => true,
+            Operation::Protect => self.prot & mappings::protection::WRITE == 0,
+            Operation::Map | Operation::Sync => false,
+        }
     }
 
     #[inline(always)]
@@ -100,7 +104,7 @@ impl Change {
         };
         // A sibling can store there for as long as the preparation or a try waits.
         let exchange = || {
-            if self.moves() {
+            if self.takes_writing() {
                 return done(Work::Exchange);
             }
             Ok(())
