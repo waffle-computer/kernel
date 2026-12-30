@@ -359,7 +359,7 @@ const APPS: Cases = {
   },
 }
 
-/** `struct sysinfo`. What it says is in `core/repaired.ts`, because TypeScript leaves some of it out. */
+/** `struct sysinfo`. What it says is in `core/repaired.ts`. */
 const INFO_BYTES = 64
 const OUTSIDE = { at: -8, length: INFO_BYTES } as const
 const INFO: Cases = {

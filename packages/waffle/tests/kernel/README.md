@@ -114,7 +114,7 @@ bun tests/kernel/run.ts host-calls bun                                          
 
 ## What a call answers, in words
 
-Each case of `compare/` also has a written answer in `compare/answers/`, and the suite `written` runs it on the core in Rust alone. An answer says what somebody could tell who sees the whole system:
+Each case of `compare/` also has a written answer in `compare/answers/`, and the suite `written` runs it. An answer says what somebody could tell who sees the whole system:
 
 ```
 rename a file onto another
@@ -146,7 +146,7 @@ rename a file onto another
 - Another way has a line only where it isn't like the first.
 - `runs only: with threads` names the ways in which the case runs, when that isn't all of them. `stopped between: not compared` is there for a case with `isInPieces`. So a case that suddenly does less has another answer.
 
-A failure names the way, the moment and the part, and says some of the words that this part has now, such as `process 5 SavedMask 0: 0 → 63`. What the suite leaves out has its reason in `comparable` of `compare/side.ts` and in `compared-tables.ts`. `written.test.ts` changes a word of every kind of row in turn, and fails unless the digest is another one just when `compare` finds that word.
+A failure names the way, the moment and the part, and says some of the words that this part has now, such as `process 5 SavedMask 0: 0 → 63`. What the suite leaves out has its reason in `comparable` of `compare/side.ts` and in `compared-tables.ts`. `written.test.ts` changes a word of every kind of row in turn, and fails unless the digest is another one just when `differences` finds that word.
 
 **No test writes an answer.** For a new case, or when a call does something else on purpose:
 

@@ -274,7 +274,6 @@ export const FILE_CASES: Cases = {
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => p.call("fd_read", 0, { at: 0, length: 0 }, { at: FAR }),
   },
-  // In one piece: TypeScript makes a change of each, and Rust one of all.
   "write a file": {
     prepare: (p) => open(p, "/open/a", { rights: READ_WRITE }),
     call: (p) => p.write(0, 5000),
@@ -292,7 +291,6 @@ export const FILE_CASES: Cases = {
       w[Head.DISK_IDLE] = DiskState.IDLE
     },
     call: (p) => p.write(0, 100),
-    isDiskWokenByRust: true,
   },
   // The disk Worker can keep pages of such files, but not their maps.
   "write a file in memory when the maps of such files take half of the cache": {
@@ -367,7 +365,6 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => p.write(0, 100),
   },
-  // It makes room for that, so TypeScript asks it.
   "write a file when the disk is full": {
     prepare: (p) => {
       open(p, "/open/a", { rights: READ_WRITE })
@@ -395,7 +392,6 @@ export const FILE_CASES: Cases = {
   },
   // What has changed since may have made room, so it waits until that is saved.
   "write a new file when all files have their pages and not all is saved": {
-    waitsForSave: true,
     prepare: (p) => {
       open(p, "/open/file", CREATE)
       keepInMemory(p.world, 0)
@@ -403,7 +399,6 @@ export const FILE_CASES: Cases = {
     call: (p) => p.write(0, 100),
   },
   "write a new file when all files have their pages and something is being saved": {
-    waitsForSave: true,
     prepare: (p) => {
       spent(p, "/open/file")
       p.world.store[Head.COMMITTING] = 1

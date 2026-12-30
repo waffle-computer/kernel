@@ -440,7 +440,7 @@ const EXEC: Cases = {
     },
     call: (p) => p.world.programs.prepareExec(p.task.slot),
   },
-  // Readers take no lock for this. TypeScript writes it down between two of its steps, and Rust can be stopped within it.
+  // Readers take no lock for this, and a stop can come within it.
   "say what runs": { isInPieces: true, call: (p) => p.world.programs.runs(p.task.slot, NEXT) },
   "say what runs with a long name and many arguments": {
     isInPieces: true,

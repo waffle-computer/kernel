@@ -72,8 +72,7 @@ function poll(p: Program, awaited: number): Answer {
 }
 
 /**
- * Rust asks whoever knows the files for these, who refuses here. TypeScript answers whatever it can say without anybody who knows them, so only
- * the tables are compared: all of them stay as they were.
+ * Rust asks whoever knows the files for these, who refuses here. All tables stay as they were.
  */
 const CALLS: Cases = {
   "look at a directory whose files are elsewhere": {

@@ -1,7 +1,7 @@
 /**
  * What the calls cost that programs make most, in nanoseconds. A Wasm program makes them, see `caller.ts`, on a stack that the
- * engine can put aside where there is one, as in a page. `suites/costs.ts` puts both versions of the core beside each other in
- * any engine, and `two-builds.ts` two builds of the one in Rust.
+ * engine can put aside where there is one, as in a page. `suites/costs.ts` times them in any browser, and `two-builds.ts` puts two
+ * builds of the core beside each other.
  */
 import { selectedCore } from "../host-reply.ts"
 import { ProgramStarts } from "../program-start.ts"
