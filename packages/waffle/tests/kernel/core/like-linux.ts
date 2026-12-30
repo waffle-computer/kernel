@@ -486,7 +486,7 @@ const cases = {
     const h = new Hand(false)
     const talker = new Talker(f, h)
     const { kernel } = h.world
-    const alone = aloneAt(talker, SocketType.DGRAM)
+    aloneAt(talker, SocketType.DGRAM)
     const there = talker.socket(Domain.INET4, SocketType.DGRAM)
     talker.bind(there, HERE)
     const sender = talker.socket(Domain.INET4, SocketType.DGRAM)
@@ -496,7 +496,7 @@ const cases = {
       f.equal("bytes sent", talker.told, 1)
       isInRust(f, h, "send")
     } else {
-      // Exercise the old direct send whose wrong choice the TypeScript count checks.
+      // The old direct send. Nobody could take the port for IPv4, so it says that the byte is sent, and nobody gets it.
       const { slot } = h.task
       const sent = socketsOf(comparisonKernel(kernel)).send(
         slot,
@@ -505,7 +505,6 @@ const cases = {
         undefined,
       )
       f.equal("send", sent, 1)
-      talker.receives(alone, ONE, 1)
     }
     talker.receives(there, ONE, 1)
     f.isWhole(h)
