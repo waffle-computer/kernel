@@ -10,6 +10,7 @@ import { ring } from "../lane/layout.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { NO_PROGRAM } from "../core-ts/combined/unfinished.ts"
 import { AREA, WANTED_NAME } from "./area.ts"
+import type { BrokenTables } from "./broken-tables.ts"
 import { type Contents, HostCalls, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Part } from "./part.ts"
@@ -115,6 +116,8 @@ export interface Around {
   awaitLock(): void
   /** The file store, which notes things about a change that it is making. */
   readonly handles?: { forgetChange(): void } | undefined
+  /** Whether a call has found the tables broken. */
+  readonly broken?: Pick<BrokenTables, "found" | "mustBeWhole"> | undefined
 }
 /** What the module offers that takes no lock, so it always has an answer. */
 interface AtOnce {

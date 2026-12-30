@@ -1,12 +1,13 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = 154176677;
+pub const VERSION: i32 = 705831752;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
     pub const FILE_HINT: u32 = 72;
     pub const BEGAN: u32 = 80;
     pub const MEMORY_LIMIT: u32 = 88;
+    pub const BROKEN: u32 = 92;
     pub const BLOCKS: u32 = 100;
     pub const PIPE_HINT: u32 = 104;
     pub const DEMAND: u32 = 128;
@@ -1674,6 +1675,15 @@ pub mod wire {
     pub const NO_DISPATCH: i32 = 256;
     pub const LIBC_CANCEL: i32 = 34;
     pub const FROM_THREAD: i32 = -6;
+}
+crate::numbered! { Place
+    EntryWithoutChild = 1,
+    DirtyEntryWithoutParent = 2,
+}
+pub mod broken {
+    pub const NONE: u32 = 0;
+    pub const PLACE_BITS: u32 = 8;
+    pub const PLACE_MASK: u32 = 255;
 }
 pub mod answer {
     pub const DONE: i32 = 0;

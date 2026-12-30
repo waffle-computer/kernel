@@ -28,9 +28,9 @@ export function catalogOf(page: Page, isInPage: boolean): CatalogApi {
   }
 }
 export const installPrograms: InstallPrograms = async (runtime, packages, options) => {
-  if (runtime.disposed) throw new Error("Runtime is disposed")
   const catalog = catalogs.get(runtime.programs)
   if (!catalog) throw new TypeError("installPrograms needs a runtime of createRuntime()")
+  catalog.mustGoOn()
   return catalog.install(packages, options)
 }
 export const defineProgramPackage: DefineProgramPackage = definePackage

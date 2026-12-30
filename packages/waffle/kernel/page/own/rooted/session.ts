@@ -24,6 +24,7 @@ export class Session {
 
   /** A call of the page. The end of the runtime waits for it. */
   async call<T>(work: () => Promise<T>): Promise<T> {
+    this.files.mustBeWhole()
     if (this.isOver) throw new VfsErrnoError(Errno.EBADF, "Runtime is disposed")
     return this.steps.admit(work)
   }

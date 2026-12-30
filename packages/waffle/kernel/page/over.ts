@@ -26,7 +26,9 @@ interface Waiting {
 }
 
 function outcomeOf(kernel: Kernel): BootOutcome {
-  const { words } = kernel
+  const { words, broken } = kernel
+  // A change that was going on may have put another reason there.
+  if (broken.found()) return { kind: BootOutcomeKind.STOPPED }
   const over: Over = words[G.Over]!
   const action = ACTIONS[over]
   if (action) return { kind: BootOutcomeKind.POWER_ACTION, action }
@@ -51,13 +53,13 @@ export async function whenOver(
   return { outcome: outcomeOf(kernel), left: await whenLeft(kernel, patienceMs) }
 }
 async function isOver(kernel: Kernel, signal: AbortSignal): Promise<void> {
-  const { words } = kernel
+  const { words, broken } = kernel
   const wake = (): void => void Atomics.notify(words, G.OverWake)
   signal.addEventListener("abort", wake)
   try {
     for (
       let seen = Atomics.load(words, G.OverWake);
-      Atomics.load(words, G.Over) === Over.NO;
+      Atomics.load(words, G.Over) === Over.NO && !broken.found();
       seen = Atomics.load(words, G.OverWake)
     ) {
       signal.throwIfAborted()
@@ -67,11 +69,12 @@ async function isOver(kernel: Kernel, signal: AbortSignal): Promise<void> {
     signal.removeEventListener("abort", wake)
   }
 }
-/** Answers how many processes are still there. */
+/** Answers how many processes are still there. With broken tables the page has ended all Workers, and nobody can count. */
 async function whenLeft(kernel: Kernel, patienceMs: number): Promise<number> {
-  const { words } = kernel
+  const { words, broken } = kernel
   const limit = performance.now() + patienceMs
   for (;;) {
+    if (broken.found()) return 0
     const seen = Atomics.load(words, G.OverWake)
     const left = programsLeft(kernel)
     if (left === 0 || performance.now() >= limit) return left
