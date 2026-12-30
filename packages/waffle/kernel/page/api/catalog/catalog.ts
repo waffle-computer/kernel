@@ -33,7 +33,7 @@ export class Catalog {
   /** Installations that wait for their code. */
   private readonly coming = new Set<Promise<unknown>>()
 
-  constructor(page: Page) {
+  constructor(private readonly page: Page) {
     const { ending, later, started } = page
     const { programs } = page.life.plan
     this.parts = memoizeLoad(async () => {
@@ -49,6 +49,9 @@ export class Catalog {
     // Whoever doesn't ask need not hear of it.
     ready.catch(() => {})
     this.view = this.makeView(page, ready)
+  }
+  mustGoOn(): void {
+    this.page.ending.mustGoOn()
   }
   async install(
     packages: readonly ProgramPackage[],

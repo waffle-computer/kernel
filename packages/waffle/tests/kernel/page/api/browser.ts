@@ -20,6 +20,7 @@ import { imagesCases } from "./images/cases.ts"
 import { describeLastDisk, watchDisks } from "./last-disk.ts"
 import { terminalCases } from "./terminals/cases.ts"
 import { pageTests } from "./terminals/page-tests.ts"
+import { brokenCases } from "./life/broken-cases.ts"
 import { lifeCases } from "./life/cases.ts"
 import { diskCases } from "./life/linked-disk.ts"
 import { endCases } from "./life/end-cases.ts"
@@ -60,6 +61,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   terminals: terminalCases.concat(pageTests),
   "start and end": startCases,
   life: lifeCases.concat(
+    brokenCases,
     diskCases,
     endCases,
     leftCases,

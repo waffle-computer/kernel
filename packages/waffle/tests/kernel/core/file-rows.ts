@@ -37,6 +37,11 @@ export class FileRows {
       slot = this.w[entry + D.NEXT]!
     }
   }
+  entryIn(directory: number, name: string): number {
+    for (const entry of this.entries(directory)) if (this.name(entry) === name) return entry
+    throw new Error(`no entry for ${name}`)
+  }
+
   linkText(row: number): string {
     const size = this.size(row)
     const words = new Int32Array(Math.ceil(size / WORD_BYTES))

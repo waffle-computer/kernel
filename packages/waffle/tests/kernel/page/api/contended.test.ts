@@ -1,4 +1,5 @@
 /** The page's calls while somebody else takes the kernel's lock all the time. */
+import { handlesOf } from "../../audit/handles.ts"
 import { afterAll, expect, test } from "bun:test"
 import { type KernelLayout, MountField, mountRow, MountState, volumesOf } from "../../core.ts"
 import { type Behaviour, makeRuntime } from "./fake-worker.ts"
@@ -55,9 +56,12 @@ test("a runtime starts, runs commands and writes files", async () => {
 test("a start leaves no file open", async () => {
   await contended(async ({ runtime, files }) => {
     await runtime.filesystem.ready()
-    const before = files.handles().length
-    for (let start = 0; start < STARTS; start++) await runtime.run("/bin/cat")
-    expect(files.handles().length).toBe(before)
+    const before = handlesOf(files).length
+    for (let start = 0; start < STARTS; start++) {
+      const { exit } = await runtime.run("/bin/cat")
+      expect(exit).toEqual({ kind: "exited", code: 0, status: 0 })
+    }
+    expect(handlesOf(files).length).toBe(before)
   })
 }, 60_000)
 test("a runtime ends while a command starts, and its hooks still use files", async () => {
@@ -76,11 +80,11 @@ test("file systems come and go, and leave nothing", async () => {
     await contended(async ({ runtime, files }) => {
       const { filesystem, mounts } = runtime
       await filesystem.ready()
-      const before = [mounts.list().length, files.handles().length]
+      const before = [mounts.list().length, handlesOf(files).length]
       const { id } = await mounts.mount({ at: "/a/b", type: "tmpfs", createMountPoint: true })
       for (let file = 0; file < 10; file++) await filesystem.writeFile(`/a/b/c/${file}`, "x")
       await mounts.unmount(id)
-      expect([mounts.list().length, files.handles().length]).toEqual(before)
+      expect([mounts.list().length, handlesOf(files).length]).toEqual(before)
       expect(await filesystem.listFiles("/a")).toEqual([])
       const rows = volumesOf(files.w).map((volume) => files.w[mountRow(volume) + MountField.STATE])
       expect(rows).toEqual(rows.map(() => MountState.MOUNTED))

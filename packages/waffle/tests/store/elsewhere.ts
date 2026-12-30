@@ -27,7 +27,10 @@ export const imageFile = (
   size: number,
 ): number => store.make({ kind: LATER, path, mode: PROGRAM_MODE, source, size, isOfImage: true })
 /** What stands for the contents of the file in this row, or nothing when they are in the store. */
-export function sourceOf({ w, at }: Programs, row: number): Int32Array | undefined {
+export function sourceOf(
+  { w, at }: Pick<Programs, "w" | "at">,
+  row: number,
+): Int32Array | undefined {
   const inode = at.inode + row * I.WORDS
   const slot = w[inode + I.AUX]!
   if (w[inode + I.MODE]! >>> 16 !== FileType.FILE || slot === 0) return undefined
