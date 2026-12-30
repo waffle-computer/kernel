@@ -25,7 +25,7 @@ import {
 } from "../../fixtures/display/mock-display.ts"
 import type { Kernel } from "../core.ts"
 import { P, ProcState } from "../../../kernel/tables/layout.ts"
-import { makeWorld, newWorker, type OTHER, WORKER } from "../world.ts"
+import { makeWorld, newWorker, type OTHER, WORKER, type World } from "../world.ts"
 
 /** As much as a page needs for one, and not enough for two. */
 export const CONNECTION_BYTES = 5.5 * 1024 * 1024
@@ -47,9 +47,13 @@ export function appWith(pid: number) {
 const CARD = { root: {}, gpu }
 /** The same in a browser without WebGPU. */
 export const NO_CARD = { gpu }
-/** A page that may count so much shared memory. */
-export function pageWith(budget: number, card: typeof CARD | typeof NO_CARD = CARD) {
-  const { kernel, at, tasks } = makeWorld()
+/** A page that may count so much shared memory. Its programs are on tables of their own, or on those of `world`. */
+export function pageWith(
+  budget: number,
+  card: typeof CARD | typeof NO_CARD = CARD,
+  world: World = makeWorld(),
+) {
+  const { kernel, at, tasks } = world
   const platform = declareSharedMemoryPlatform({
     kind: "bounded",
     budgetBytes: bytes(budget),
