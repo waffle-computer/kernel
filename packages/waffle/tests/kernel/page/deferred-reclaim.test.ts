@@ -76,7 +76,7 @@ function pageOn(memory: SharedArrayBuffer, at: KernelLayout, save: () => void) {
     w,
     kernel,
     save,
-    rows: new FileRows({ w, at }),
+    rows: new FileRows(world.files),
     /** The disk Worker comes in when it wants. */
     rival: new LockKeeper(kernel, DISK_OWNER),
     repairs: () => REPAIRS.map((count) => kernel.words[count]!).concat(w[Head.RECOVERIES]!),
@@ -166,8 +166,8 @@ function expectAllFree(scene: Scene, before: Before, file: Deleted): void {
   expect(roomOf(scene)).toEqual(before)
   expect(disk.index.orphans()).toEqual([])
   expect(disk.index.problems()).toEqual([])
-  expect(checkDisk({ w, at: world.at }, disk)).toEqual([])
-  expect(check({ w, at: world.at })).toEqual([])
+  expect(checkDisk(world.files, disk)).toEqual([])
+  expect(check(world.files)).toEqual([])
 }
 
 inRust("the last close frees a long file in steps, and others change files between them", () => {
@@ -271,7 +271,7 @@ inRust("without a disk its pages and its row are free as soon as somebody goes o
     expect(w[Head.DYING]).toBe(0)
     expect(file.isGone()).toBe(true)
     expect(w[Head.PAGES_LEFT]).toBe(before)
-    expect(check({ w, at })).toEqual([])
+    expect(check(world.files)).toEqual([])
     expect(scene.repairs()).toEqual(repairs)
     expect(page.files.repairs).toBe(0)
     // The row that was freed last is the first to go to somebody else.
