@@ -615,7 +615,6 @@ test("a disk Worker in line takes nothing while the owner's page is there, asks 
   const next = waitAs(locks, "next", GONE)
   await Bun.sleep(FREED_MS)
   expect([locks.holder(LOCK), locks.queries]).toEqual(["disk", 1])
-  expect(await isVolumeLeft(VOLUME, locks.manager("next"), GONE)).toBe(false)
   locks.exit("owner")
   await next
   expect(locks.holder(LOCK)).toBe("next")
@@ -623,9 +622,11 @@ test("a disk Worker in line takes nothing while the owner's page is there, asks 
 test("a disk Worker without a page keeps its volume as long as the site has its file, and gives it back itself", async () => {
   const { locks } = await siteWithPage()
   locks.exit("owner")
-  const next = waitAs(locks, "next", () => Promise.resolve(true))
+  let looks = 0
+  const next = waitAs(locks, "next", async () => ++looks > 0)
   await Bun.sleep(FREED_MS)
-  expect(locks.holder(LOCK)).toBe("disk")
+  // It looks again only after a pause.
+  expect([locks.holder(LOCK), looks]).toEqual(["disk", 1])
   // It has done its last save.
   locks.exit("disk")
   await next
@@ -640,20 +641,17 @@ test("one that has no file yet keeps its volume too", async () => {
   await holdFile(`other.${FILE_NAME}`, locks.manager("disk"))
   expect(await isVolumeLeft(VOLUME, locks.manager("next"), GONE)).toBe(false)
 })
-test("a page that has its lock back in a moment keeps its volume", async () => {
-  const { locks, page } = await siteWithPage()
+test("one that is no longer wanted looks no more", async () => {
+  const { locks } = await siteWithPage()
+  locks.exit("owner")
   const over = new AbortController()
-  const next = waitAs(locks, "next", GONE, over.signal)
+  let looks = 0
+  const next = waitAs(locks, "next", async () => ++looks > 0, over.signal)
   await Bun.sleep(LOOKED_MS)
-  // The browser takes it away, and the page asks for it again.
-  await locks.manager("other").request(page, { steal: true }, () => undefined)
-  await holdLock(locks.manager("owner"), page)
-  await Bun.sleep(FREED_MS)
-  expect(locks.holder(LOCK)).toBe("disk")
   over.abort(new Error("no longer wanted"))
   await expect(next).rejects.toThrow("no longer wanted")
-  await settled()
-  expect(locks.entries("next")).toBe(0)
+  await Bun.sleep(FREED_MS)
+  expect([looks, locks.entries("next")]).toEqual([0, 0])
 })
 test("a disk Worker in line whose own site was cleared waits no longer, and leaves nothing behind", async () => {
   const { locks } = await siteWithPage()

@@ -110,7 +110,7 @@ test.each([
   { gone: ["owner"], isThere: true, is: BUSY },
   { gone: [], isThere: false, is: BUSY },
 ])(
-  "a volume is not busy when the page and the file of its disk Worker are gone, or that Worker: %p",
+  "a volume is not busy once the page and the file of its disk Worker are gone, or that Worker: %p",
   async ({ gone, isThere, is }) => {
     expect(await takenFrom(gone, () => Promise.resolve(isThere))).toEqual(is)
   },

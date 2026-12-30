@@ -280,8 +280,8 @@ export const mutants: readonly SuiteMutant[] = [
     // WebKit takes the locks of a page that it suspends, and that one's disk Worker is in the middle of a save.
     name: "takes-the-volume-of-a-worker-that-still-saves",
     file: DISK_WATCH,
-    find: "  !(await isTaken(locks, page)) && !(await isFileThere(path))\n",
-    replace: "  !(await isTaken(locks, page)) && (path === undefined || isFileThere !== undefined)\n",
+    find: "    if (owner && !(await left.isFileThere(owner.path))) {\n",
+    replace: "    if (owner) {\n",
     caughtBy: Rule.ONE_WRITER,
   },
   {

@@ -149,10 +149,12 @@ browser refuses one. These rules replace those below about the liveness lock, th
   second, as with the default `onBusy: "error"`, doesn't look, and still fails with `WORKSPACE_BUSY`.
 - A page can be closed or reloaded before it has taken the lock from its own disk Worker. After a clear Chromium can leave
   that Worker in the call that closes its file, with all its locks. So a disk Worker also holds `file:` and the name of the
-  file that it has opened, and whoever waits looks at two things: whether the page's own lock is free, and whether that file
-  is gone. Only when both are so does it take the workspace lock, under `taking:` like a page. One of the two alone proves
-  nothing. A Worker without a page may be in its last save, and WebKit drops the locks of a page that it suspends. A file goes
-  only with a clear, and its name never comes back, so what the old Worker still writes reaches no later file.
+  file that it has opened. Whoever waits takes the workspace lock, under `taking:` like a page, only when that file is gone from
+  the site's folder. A file goes only with a clear and its name never comes back, so what the old Worker still writes was lost
+  before and reaches no later file. While the file is there the Worker may be in its last save. When the browser doesn't answer
+  within two seconds the file counts as there, and the next look comes three seconds later. The page's own lock only says when to
+  look: as long as that page lives it frees the workspace itself. That lock proves nothing, because WebKit drops the locks of a
+  page that it suspends.
 - Chromium can also stop a page that it keeps for its back/forward cache in the middle of one long write. Then the
   disk Worker keeps the workspace lock. Chromium ends such a page once somebody asks for a lock that it has, but
   not for those who asked before. So a page that couldn't give the workspace back in time takes `stopped:` and the

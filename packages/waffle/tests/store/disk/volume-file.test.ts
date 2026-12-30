@@ -4,6 +4,7 @@ import {
   HandleLost,
   SiteCleared,
   VolumeFile,
+  isFileThere,
   isVolumeThere,
   openUnlessCleared,
 } from "../../../store/disk/disk-file.ts"
@@ -31,6 +32,28 @@ test("whoever asks whether a volume is there makes none", async () => {
   expect(storage.files.size).toBe(1)
   await open(storage)
   expect(await isVolumeThere("main", storage)).toBe(true)
+})
+test("a file is gone only when the browser has listed the site's folder without it", async () => {
+  const storage = new FakeStorage()
+  storage.files.set("main.1", new MemoryFile())
+  storage.files.set("main.2", new MemoryFile())
+  const look = { root: VolumeFile.root(storage), sign: Promise.resolve(undefined) }
+  const isThere = (path: string) => isFileThere(path, look, storage)
+  await look.root
+  expect(await isThere("main.1")).toBe(true)
+  storage.files.delete("main.1")
+  expect(await isThere("main.1")).toBe(false)
+  // No answer is none, and neither is one that comes late.
+  storage.failing = 1
+  expect(await isThere("main.1")).toBe(true)
+  storage.answersAfter = new Promise(() => {})
+  expect(await isThere("main.1")).toBe(true)
+  storage.answersAfter = undefined
+  expect(await isThere("main.1")).toBe(false)
+  storage.calls.length = 0
+  storage.site++
+  await expect(isThere("main.1")).rejects.toThrow(SiteCleared)
+  expect(storage.calls).toEqual([])
 })
 test("a clear that the handle does not notice is noticed, without a step that could hurt the next tab's files", async () => {
   const storage = new FakeStorage()

@@ -99,6 +99,8 @@ export const Deed = {
   LEAVE: "leave",
   /** The same, but the site still has the file. */
   LEAVE_FILE: "leave-file",
+  /** Takes the volume from whoever has it, as one does that waits after a clear. */
+  TAKE: "take",
   /** Deletes the volume's file, as a person can in the browser's tools. */
   DELETE: "delete",
   /** Remembers a directory, for `BREAK`. */

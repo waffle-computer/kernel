@@ -441,23 +441,28 @@ export class VolumeFile implements DiskFile {
 export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
   namesOf(volume, await Array.fromAsync((await storage.getDirectory()).keys())).own.length > 0
 
+/** So long whoever asks for a file waits for the browser. */
+const FILE_LOOK_MS = 2000
 /**
  * Whether the site still has the file with this name, for whoever waits for the one that has it open. Only a clear of the site's data
- * takes a volume's file from its owner. Rejects when that clear was the asker's too.
+ * takes a volume's file from its owner. As long as the browser doesn't answer, or not in time, the file counts as there. Rejects when
+ * that clear was the asker's too.
  */
 export async function isFileThere(
   path: string,
   { root, sign }: FirstLook,
   storage = siteStorage(),
 ): Promise<boolean> {
-  try {
-    const { names } = await namesNow(await root, storage, await sign)
-    return names.includes(path)
-  } catch (error) {
-    if (error instanceof SiteCleared) throw error
-    // The browser doesn't say. Firefox does so until a clear is over.
-    return true
-  }
+  const looking = Promise.all([root, sign])
+    .then(([root, sign]) => namesNow(root, storage, sign))
+    .then(({ names }) => names.includes(path))
+    .catch((error: unknown) => {
+      if (error instanceof SiteCleared) throw error
+      return true
+    })
+  const over = new AbortController()
+  const late = pause(FILE_LOOK_MS, over.signal).then(() => true)
+  return Promise.race([looking, late]).finally(() => over.abort())
 }
 
 /** Before an empty file counts. No start waits here for a sign that is late. The folder tells then, and beside a sign that is young. */

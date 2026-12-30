@@ -32,7 +32,7 @@ import {
 /** A page that comes back waits so long for one that is hidden in the same moment and lets go. */
 const RETURN_MS = 1000
 const HANDOFF_LOOK_MS = 20
-/** Within this whoever waits has taken a volume that nobody needs any more, see `isVolumeLeft`. */
+/** Within this whoever waits has taken a volume that nobody needs any more, see `freeFromLeft`. */
 const LEFT_MS = 2000
 /** What browsers say of a file that another handle has open. WebKit has only the second one for that. */
 const HELD: readonly string[] = ["NoModificationAllowedError", "InvalidStateError"]
@@ -45,7 +45,7 @@ export interface VolumeLock {
   take(late: AbortSignal, unwanted?: AbortSignal): Promise<GiveBack>
   /** Whether anybody has it. */
   isTaken(): Promise<boolean>
-  /** Whether the page of whoever has it is gone, and the file too. */
+  /** Whether whoever has it has a file that is gone. */
   isLeft(): Promise<boolean>
   /** Tells the others which file this Worker has opened. */
   tellFile(path: string): Promise<void>
@@ -94,7 +94,7 @@ export async function takeVolume(
   }
   // The time is also over when the browser had stopped this page for a while.
   if (!(await lock.isTaken())) return takeVolume(lock, patience, tellStage, unwanted)
-  // Nobody has the workspace open any more, and its files are gone.
+  // A clear has taken the files from the one who has it.
   if (reloadGraceMs < LEFT_MS && (await lock.isLeft()))
     return takeVolume(lock, { onBusy, reloadGraceMs: LEFT_MS }, tellStage, unwanted)
   throw new DiskRefusal({

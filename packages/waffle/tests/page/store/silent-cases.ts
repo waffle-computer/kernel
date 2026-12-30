@@ -205,6 +205,25 @@ const TAKEN_MS = 4000
 /** A Worker of another page plays the one that is left. In a browser no page can make one, only a clear at the wrong moment does. */
 const left: readonly PageCase[] = [
   {
+    name: "a page that lost its volume to another one after a clear, while its disk Worker stood still, hears of the clear",
+    async work(t, volume) {
+      const other = await openPage(t)
+      // In Chromium it has the same locks as the first page then, also after the clear.
+      await other.call("order", Deed.LOCK, `beside-${volume}`)
+      const old = await openPage(t)
+      const failed = await old.call("start", volume, Trouble.PAUSE_SAVE)
+      t.check("the start is well", failed === null, failed)
+      await old.call("writeAndHide", FILE, LAST_WORDS)
+      await clearWhileStill(t, old, () => other.call("order", Deed.TAKE, volume))
+      await old.call("givesFileUp")
+      await old.call("show")
+      await hearsOfClear(t, old)
+      await stopped(old)
+      await old.close()
+      await expectUsable(t, await startedOrCleared(t, other, volume), volume)
+    },
+  },
+  {
     name: "a page gets its volume although the disk Worker of a page from before a clear still has all its locks",
     async work(t, volume) {
       const old = await withVolume(t, volume)
