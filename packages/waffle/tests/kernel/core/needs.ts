@@ -1839,7 +1839,7 @@ const cases: Cases = {
     f,
   ) {
     const host = new Needy()
-    const why = "needs something from the disk"
+    const why = "needs something from the disk or the page"
     f.equal(
       "a call",
       thrownBy(() => host.createHost()),
