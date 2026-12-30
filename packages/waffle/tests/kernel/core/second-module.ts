@@ -143,10 +143,17 @@ function looksLike(what: string, h: Hand, { lock, undo, demand }: Left): void {
   equal(`${what}: words to undo`, store[Head.UNDO], undo)
   equal(`${what}: the word`, demandOf(h), demand)
 }
+/** Nobody has the lock, and the tables are right. The look takes the lock too, and would wait for good for one that never comes back. */
+function isWhole(what: string, world: World): boolean {
+  const lock = world.store[Head.LOCK]
+  equal(`${what}: the lock`, lock, 0)
+  if (lock !== 0) return false
+  equal(`${what}: the tables`, broken(world).join(), "")
+  return true
+}
 /** The next one gets the lock for a change of files, through this module and through the kernel's. */
 function goesOn(what: string, { world, task }: Hand, worker = TAKER): void {
-  // Whoever asks for a lock that never comes back waits for good.
-  if (world.lockHolder !== 0) return void wrong.push(`${what}: nobody else gets the lock`)
+  if (!isWhole(what, world)) return
   let hadLock = false
   const { two_steps } = instanceOf(world, paused, worker, () => {
     hadLock ||= world.lockHolder === worker + 1
@@ -157,8 +164,7 @@ function goesOn(what: string, { world, task }: Hand, worker = TAKER): void {
   const judge = newWorker(world.kernel.memory, world.at, OTHER, world.tasks)
   equal(`${what}: a new directory`, judge.by.mkdir(task, AT_CWD, "/open/next", 0o755), 0)
   equal(`${what}: its rights`, judge.root.look("/open/next").mode & 0o777, 0o755)
-  equal(`${what}: the lock after that`, world.lockHolder, 0)
-  equal(`${what}: the tables`, broken(judge).join(), "")
+  isWhole(`${what}, after that`, judge)
 }
 
 /** Wherever a Worker stops in the middle of a call, this module repairs the tables, and nobody else had to. */
@@ -281,10 +287,9 @@ function meetEverywhere(name: string, { leave, meet, after }: Meeting): number {
     if (hasMet) after(h, answer, before)
     if (hasMet) times++
     else equal("without them", answer === NOT_THEIRS, false)
-    equal(`${name}, at access ${at}: the lock is with`, mutex.holder, 0)
     // The Worker that is gone may not take the lock any more, so another one looks at the tables.
     const judge = newWorker(h.world.kernel.memory, h.world.at, OTHER, h.world.tasks)
-    equal(`${name}, at access ${at}: the tables`, broken(judge).join(), "")
+    isWhole(`${name}, at access ${at}`, judge)
   }
   return times
 }
@@ -331,10 +336,9 @@ for (const times of met) equal("they were in time", times, 2)
     const what = `it ends at step ${steps} of tidying up`
     if (isOver) equal(`${what}: the lock before anybody else came`, kernel.mutex.holder, 0)
     checksOf(h.world, TAKER).take_over(TAKER, WORKER)
-    equal(`${what}: the lock`, kernel.mutex.holder, 0)
     equal(`${what}: the word`, demandOf(h), before)
     const judge = newWorker(kernel.memory, at, OTHER, tasks)
-    equal(`${what}: the tables`, broken(judge).join(), "")
+    isWhole(what, judge)
   }
   equal("it tidies up in several steps", steps > 5, true)
 }
@@ -391,14 +395,14 @@ wrong.push(
     equal(say("the answer"), end, answer)
     if (how === Ending.GONE)
       equal(say("it left something"), checksOf(h.world, TAKER).take_over(TAKER, WORKER) > 0, true)
-    equal(say("the lock is with"), head(Head.LOCK), 0)
+    // Before the look at the rights, because a call of this Worker would repair what it left itself.
+    isWhole(`two steps, ${Ending[how]}`, h.world)
     // Two for the first step, and two more for the second, however it ended.
     equal(say("the names"), head(Head.NAMES), names + 4)
     equal(say("the names that moved"), head(Head.MOVED), moved + 4)
     equal(say("changes for the disk"), head(Head.CHANGES) - changes, how === Ending.WHOLE ? 2 : 1)
     equal(say("the disk Worker"), head(Head.DISK_IDLE), DiskState.AWAKE)
     equal(say("the rights"), h.look("/").mode, mode)
-    equal(say("the tables"), broken(h.world).join(), "")
   }
 }
 /** The savepoint for changes that nobody reads meanwhile, in one of files: `store-check.ts` has to find it, because no other test would. */
@@ -445,15 +449,14 @@ wrong.push(
 /** The second part would bring the end of the text around, and its bytes onto the lock. */
 {
   const h = new Hand(false)
-  const { kernel, words, at } = h.world
+  const { kernel, at } = h.world
   const area = areaOf(memories.get(kernel.memory)!, at, WORKER)
   const lock = at.base + Head.LOCK
   const first = (lock * Int32Array.BYTES_PER_ELEMENT - area.byteOffset - AREA.STAGE) >>> 0
   const kept = area.slice(AREA.KEPT, AREA.WAKES)
   const length = checksOf(h.world).endless_text(WORKER, first, -first)
   equal("the length of a text without an end", length >>> 0, 2 ** 32 - 1)
-  equal("the lock", words[lock], 0)
-  equal("the tables", broken(h.world).join(), "")
+  isWhole("a text without an end", h.world)
   const paths = area.subarray(AREA.KEPT, AREA.WAKES)
   equal("what lies behind the stage", Buffer.compare(kept, paths), 0)
 }
