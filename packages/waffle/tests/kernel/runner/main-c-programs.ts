@@ -38,10 +38,11 @@ const COMPARED = wordsOf(`
   libc-signals-parity libc-clock-parity libc-resource-limits libc-ppoll libc-sched-parity libc-process
   libc-posix-spawn-exec s2a-sigchld-waitid s3-timers-sleep sigtimedwait-guest libc-device libc-sjlj
   s1b-signal-dispatch libc-fork-s2q libc-popen libc-fork-proc libc-fork-self libc-fork-limits
-  libc-fork-start-command s2b-sigpipe libc-pty-parity procfs-comm procfs-fd-stat procfs-held-stat`)
+  libc-fork-start-command s2b-sigpipe libc-pty-parity procfs-comm procfs-fd-stat procfs-held-stat
+  libc-mmap-shared`)
 const THREADED = wordsOf(`
   libc-proc-threads thread-signal-mask thread-kill-signals close-visibility pipe-reads pipe-short-reads
-  pipe-unread-bytes libc-ppoll-threads tty-edge-events libc-mmap-shared`)
+  pipe-unread-bytes libc-ppoll-threads tty-edge-events`)
 
 /**
  * Tests of the C library that need something else: a component, a network outside or a folder of the computer.
