@@ -150,7 +150,7 @@ const DEEDS: Readonly<
   auditLive: { do: ({ page }) => auditLive(page) },
   reapLater: {
     do: ({ files }) => {
-      files.mayReap = true
+      if (!files.inRust) files.mayReap = true
       return files.reapLater()
     },
   },

@@ -1,4 +1,5 @@
 /** The streams of a command on real pipes. The test is the program at their other ends. */
+import { inTypeScript } from "../../../../../kernel/page/own/page-in-typescript.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import {
   type StreamOptions,
@@ -67,7 +68,7 @@ function scripted(chunks: readonly unknown[], isEnding: boolean) {
 }
 /** Counts how often the page asks whether anybody still reads, with whichever core. */
 function looksForReaders() {
-  const look = page.core ? spyOn(EventsInRust.prototype, "hasEnded") : spyOn(page.kernel, "poll")
+  const look = page.core ? spyOn(EventsInRust.prototype, "hasEnded") : spyOn(inTypeScript(page.kernel), "poll")
   return { count: () => look.mock.calls.length, stop: () => look.mockRestore() }
 }
 /** How much `count` grows between two turns of the test, at most. */

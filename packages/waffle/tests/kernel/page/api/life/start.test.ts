@@ -1,4 +1,5 @@
 /** How a runtime starts: its stages, who waits for it, and what ends it before it is there. */
+import { inTypeScript } from "../../../../../kernel/page/own/page-in-typescript.ts"
 import { tryCreateHost } from "../../../processes.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
@@ -127,7 +128,7 @@ test("a runtime without a volume tells nobody of one", () => {
 /** One that has no process left for the page. */
 function crowdedMachine(stop: Machine["stop"]): Machine {
   const machine = machineOf(stop)
-  while (tryCreateHost(machine.kernel, PAGE_OWNER) >= 0);
+  while ((machine.core ? machine.core.newProcess() : tryCreateHost(inTypeScript(machine.kernel), PAGE_OWNER)) >= 0);
   return machine
 }
 test("a start that fails half way ends what it had started, once", async () => {

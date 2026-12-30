@@ -1,10 +1,11 @@
 /** The page's own process: its programs and pipes, also when somebody else has the lock between two steps of a call. */
+import { inTypeScript } from "../../../../kernel/page/own/page-in-typescript.ts"
 import { createHost, endProcess } from "../../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { Program, StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
 import { Errno, exited, G, NONE, P, PIPE_BUF, PROC_BASE } from "../../../../kernel/tables/layout.ts"
-import type { Kernel } from "../../core.ts"
+import { Kernel } from "../../core.ts"
 import { LockKeeper } from "../../lock-keeper.ts"
 import { workerOn } from "../beside.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
@@ -56,7 +57,7 @@ class Rival {
 }
 /** Takes the lock when the page has reserved the blocks for a start. In TypeScript the whole start is one step, so never. */
 function afterReserving(): Rival {
-  const kernel = page.core?.ready ?? page.kernel
+  const kernel = page.core?.needed ?? inTypeScript(page.kernel)
   const rival = new Rival()
   const reserve = kernel.reserve.bind(kernel)
   spyOn(kernel, "reserve").mockImplementation((slot, bytes) => {
@@ -103,7 +104,8 @@ const onePipe = async (): Promise<readonly [number, number]> => (await page.proc
 test("with the core in Rust, TypeScript makes no change for the page's programs and pipes", async () => {
   const { kernel, process } = page
   if (!page.core) return
-  const changes = spyOn(kernel, "change")
+  expect(kernel).not.toBeInstanceOf(Kernel)
+  const starts = spyOn(page.core.needed, "startFor")
   const [read, write] = await onePipe()
   await process.give(write, bytesOf(100))
   await process.take(read, ROOM)
@@ -122,7 +124,8 @@ test("with the core in Rust, TypeScript makes no change for the page's programs 
   expect((await process.startFirst(PLAN, goesOn))!.pid).toBe(1)
   await process.endPrograms()
   await process.stop()
-  expect(changes.mock.calls).toEqual([])
+  expect(starts).toHaveBeenCalledTimes(3)
+  starts.mockRestore()
 })
 test("what the page writes into a pipe comes out of it, however long it is", async () => {
   const { process } = page
@@ -184,7 +187,7 @@ test("somebody has the lock between two steps of a start: it goes on, and leaves
   expect(rival.giveBack()).toBe(core !== undefined)
   const program = (await starting)!
   expect(program.pid).toBeGreaterThan(0)
-  expect((page.core?.ready ?? page.kernel).reserve).toHaveBeenCalledTimes(core ? 1 : 0)
+  expect((page.core?.needed ?? inTypeScript(page.kernel)).reserve).toHaveBeenCalledTimes(core ? 1 : 0)
   endedBy(program.pid, KILL)
   expect(await program.over).toBe(KILL)
   await program.left

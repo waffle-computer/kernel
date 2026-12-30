@@ -1,4 +1,6 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
+import { StartingInRust } from "../../../kernel/core/starting-in-rust.ts"
+import { inTypeScript } from "../../../kernel/page/own/page-in-typescript.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
@@ -31,7 +33,7 @@ import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { holdLock, isTaken, type Locks } from "../../../store/disk/web-locks.ts"
-import { Kernel } from "../core.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { newStat } from "../../../kernel/tables/files.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
 import { versionOf } from "../../../kernel/worker/task/program-facts.ts"
@@ -269,7 +271,7 @@ test.skipIf(!isInRust())(
         return bytesOf(file)
       }),
     })
-    const page = new WorkerJobs(system.kernel)
+    const page = system.kernel
     const room = page.room
     expect(room).toBeGreaterThan(0)
     for (let program = 1; program <= 3; program++) {
@@ -280,7 +282,7 @@ test.skipIf(!isInRust())(
   },
 )
 /** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it has to. */
-function giveAndKill({ kernel, memory, at }: System): boolean {
+function giveAndKill({ kernel, memory, at, core }: System): boolean {
   const first = workerOf({ memory, at }, HOME)
   const jobs = new WorkerJobs(first)
   jobs.begin()
@@ -293,19 +295,24 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
     gid: 0,
     descriptors: [NONE, NONE, NONE],
   })
-  const pid = startFor(kernel, createHost(kernel, PAGE_OWNER), start)
+  const host = core ? core.newProcess() : createHost(inTypeScript(kernel), PAGE_OWNER)
+  expect(host).toBeGreaterThanOrEqual(0)
+  const pid = core
+    ? new StartingInRust(core, host, start, false).begin()
+    : startFor(inTypeScript(kernel), host, start)
   expect(pid).toBeGreaterThan(0)
   const slot = jobs.nextJob()
   expect(slot).toBeGreaterThanOrEqual(0)
   jobs.giveJob(slot, LANES, first.takeJob(slot))
-  kernel.kill(pid, Signal.KILL)
+  if (core) expect(core.needed.signalProcess(pid, Signal.KILL)).toBe(0)
+  else inTypeScript(kernel).kill(pid, Signal.KILL)
   return kernel.dyingIn(LANES) === pid
 }
 /** After this time, the page looks at what it has to do. */
 async function pass({ kernel }: System, clock: PlayedClock, ms: number): Promise<void> {
   const { looks } = clock
   clock.now += ms
-  new WorkerJobs(kernel).demandWorker()
+  kernel.demandWorker()
   while (clock.looks === looks) await Bun.sleep(1)
   await Bun.sleep(1)
 }
@@ -409,12 +416,19 @@ async function connecting(more: (program: ConnectedProgram) => void = () => {}) 
   lanes.adapt(file(1), BASH)
   lanes.adapt(file(2), { ...BUN, connect })
 
-  const { kernel } = booted.system
-  const host = createHost(kernel, PAGE_OWNER)
+  const { kernel, core } = booted.system
+  const host = core ? core.newProcess() : createHost(inTypeScript(kernel), PAGE_OWNER)
+  expect(host).toBeGreaterThanOrEqual(0)
   // Its children leave no zombies.
   setProcessWord(kernel, host, P.NoChildWait, 1)
   /** A process goes on until somebody ends it. Which Worker has its program is all the same here. */
-  const spawn = (parent = host): number => kernel.proc(kernel.fork(parent), P.Pid)
+  const spawn = (parent = host): number => {
+    const child = core ? core.needed.fork(parent) : inTypeScript(kernel).fork(parent)
+    if (child === undefined || child < 0) throw new Error(`cannot fork: ${child}`)
+    const pid = kernel.proc(child, P.Pid)
+    expect(pid).toBeGreaterThan(0)
+    return pid
+  }
   const pid = spawn()
   const slot = kernel.find(pid)
 
@@ -437,7 +451,7 @@ async function connecting(more: (program: ConnectedProgram) => void = () => {}) 
     lastOf(LANE_WORKER).say({ spent: runner })
     await settle()
   }
-  return { ...booted, lanes, programs, kernel, host, pid, slot, spawn, give, begin, spend }
+  return { ...booted, lanes, programs, kernel, core, host, pid, slot, spawn, give, begin, spend }
 }
 /** What the Worker heard after its lane. */
 const answerTo = (worker: SiteWorker): Connection | undefined =>
@@ -524,14 +538,18 @@ test("the port of a program that has ended by itself stays open until the page c
   expect(await hears(programs[0]!, portOf(worker))).toBe(false)
 })
 test("a page that ends process number 1, which no signal ends, ends the system with it", async () => {
-  const { programs, kernel, host, slot, spawn, begin } = await connecting()
-  const first = kernel.fork(host)
-  new ProgramStarts(kernel).beFirst(first)
+  const { programs, kernel, core, slot, spawn, begin } = await connecting()
+  const first = kernel.find(spawn())
+  expect(first).toBeGreaterThanOrEqual(0)
+  if (core) expect(core.needed.beFirst(first)).toBe(0)
+  else new ProgramStarts(inTypeScript(kernel)).beFirst(first)
+  expect(kernel.words[G.First]).toBe(first + 1)
   const pid = kernel.proc(first, P.Pid)
   const { die } = await begin(0, pid)
   await begin(1, spawn(first))
   const killed = (): number[] => [first, slot].map((slot) => kernel.proc(slot, P.Kill))
-  kernel.kill(pid, Signal.KILL)
+  if (core) expect(core.needed.signalProcess(pid, Signal.KILL)).toBe(0)
+  else inTypeScript(kernel).kill(pid, Signal.KILL)
   expect([killed(), kernel.words[G.Over]]).toEqual([[0, 0], Over.NO])
   programs[1]!.kill()
   await settle()
@@ -600,12 +618,12 @@ test("a process that goes on with a program without an adapter can still be ende
 test("a page ends a process as soon as it has the kernel's lock, which another Worker can have now", async () => {
   const { system, programs, kernel, slot, begin } = await connecting()
   await begin(0)
-  const other = new Kernel(system.memory, system.at, HOME)
-  other.lock()
+  const other = new LockKeeper(system, HOME)
+  other.take()
   programs[0]!.kill()
   await settle()
   expect(kernel.proc(slot, P.Kill)).toBe(0)
-  other.commit()
+  other.drop()
   while (kernel.proc(slot, P.Kill) === 0) await Bun.sleep(1)
   expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
 })
