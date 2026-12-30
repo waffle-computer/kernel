@@ -13,7 +13,7 @@ import { type Image, type Program, sizeOf } from "../../../kernel/worker/program
 import { I32, Misc, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased, bootWith, releasedPrograms } from "../check.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
-import { Errno } from "../../../kernel/tables/layout.ts"
+import { Errno, G } from "../../../kernel/tables/layout.ts"
 import { RELEASE } from "../places.ts"
 import { testInRust, testInTypeScript, testReleased } from "../program-tests.ts"
 import { besideHost, sceneOf } from "../scene.ts"
@@ -212,6 +212,8 @@ async function full(): Promise<Host> {
 }
 function isRight({ kernel, slots, counters }: Host): void {
   expect(counters.starved).toBeGreaterThan(0)
+  // The other Workers hear of it.
+  expect(kernel.words[G.Starving]).toBeGreaterThan(0)
   expect(kernel.memoryHeld()).toBe(slots.held)
   expect(auditKernel(kernel)).toEqual([])
 }

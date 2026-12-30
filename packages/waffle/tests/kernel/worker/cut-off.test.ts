@@ -434,7 +434,11 @@ function takeLock({ calls, kernel }: SuspendHost): boolean {
 }
 for (const [name, breakIn] of Object.entries(BREAKS))
   test(`a child is gone when its parent's call breaks down while ${name}`, async () => {
-    const host = await bootReleased()
+    /** Who had the lock when the Worker said that the program had failed. */
+    const holders = new Set<number>()
+    const host = await bootReleased({
+      diagnostic: () => void holders.add(host.kernel.mutex.holder),
+    })
     await put(host, STARTS)
     const before = processes(host)
     let during = 0
@@ -450,6 +454,7 @@ for (const [name, breakIn] of Object.entries(BREAKS))
     })
     expect(await runIt(host, () => {})).toEqual(BROKEN)
     expect([faults, held]).toEqual([1, true])
+    expect(Array.from(holders)).toEqual([0])
     expect([during - before, processes(host) - before]).toEqual([WITH_CHILD, 0])
     expect([host.kernel.mutex.holder, host.calls.caller]).toEqual([0, undefined])
     expect(auditKernel(host.kernel)).toEqual([])
@@ -494,14 +499,18 @@ for (const [name, breakIn] of Object.entries(UNFINISHED))
     await put(host, STARTS)
     const before = processes(host)
     let faults = 0
-    refuse(host, () =>
+    let during = 0
+    refuse(host, () => {
+      during = known(host)
       breakIn(kernel, () => {
         faults++
         return fault()
-      }),
-    )
+      })
+    })
     expect(await runIt(host, () => {})).toEqual(BROKEN)
     expect([faults, processes(host) - before]).toEqual([1, 0])
+    // The program and its child, and then nobody.
+    expect([during, known(host)]).toEqual([2, 0])
     expect((await sh(host, "echo went on")).out).toBe("went on\n")
     expect(auditKernel(kernel)).toEqual([])
   })

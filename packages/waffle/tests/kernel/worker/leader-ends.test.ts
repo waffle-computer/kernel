@@ -10,13 +10,11 @@ import { afterAll, expect, test } from "bun:test"
 import {
   Access,
   F,
+  G,
   P,
   ProcState,
   Signal,
   THREAD_OVER,
-  W,
-  WORKER_BASE,
-  WorkerState,
   exited,
 } from "../../../kernel/tables/layout.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
@@ -89,10 +87,11 @@ function endOf({ page, slot, parent }: Scene): number {
   expect(page.proc(parent, P.ChildStatus)).toBe(page.proc(slot, P.Status))
   return page.proc(slot, P.Status)
 }
-/** The page cleans up after a Worker that has ended. Its row is free for another one then. */
+/** The page cleans up after a Worker that has ended, which is counted once nothing of it is left. */
 async function recover({ page }: Scene, worker: number): Promise<void> {
+  const deaths = page.words[G.Deaths]!
   await page.recover(worker)
-  expect(page.words[WORKER_BASE + worker * W.WORDS + W.State]).toBe(WorkerState.Off)
+  expect(page.words[G.Deaths]).toBe(deaths + 1)
 }
 const exit = ({ slot, kernel }: Scene[Who]): void => endProcess(kernel, slot, STATUS)
 
