@@ -1,13 +1,21 @@
 /** The bytes of the page's pipes and connections in Rust, for `page.ts`. */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { ENXIO, RIGHT_READ, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
+import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { unlessTaken } from "../../../kernel/tables/lock.ts"
 import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
-import { Step } from "../../../kernel/core/shared-numbers.ts"
-import { BLOCK_BYTES, Errno, F, I, PIPE_BASE } from "../../../kernel/tables/layout.ts"
+import { ActsAs, Step } from "../../../kernel/core/shared-numbers.ts"
+import { BLOCK_BYTES, Errno, F, I, P, PIPE_BASE } from "../../../kernel/tables/layout.ts"
+import { WORKER } from "../world.ts"
+import { FIFO, makeFifo } from "./added.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { here, isSame, Meeting, pattern, TOO_MUCH } from "./page-sockets.ts"
-import { coreOf, pageBeside } from "./page-world.ts"
+import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
+import { BUFFER, Program } from "./program.ts"
+import { childOf } from "./relatives.ts"
 import { onWakes } from "./talker.ts"
 
 const LITTLE = 100
@@ -67,7 +75,65 @@ class Ends {
 const lengthOf = (came: Uint8Array | number | undefined): string =>
   typeof came === "object" ? `${came.length} bytes` : String(came)
 
+const [READ, WRITE] = [OpenFlag.READ, OpenFlag.WRITE]
+/** How the page opens files whose bytes it wants. */
+const WAYS: Readonly<Record<string, number>> = {
+  read: READ,
+  write: WRITE,
+  "read and write": READ | WRITE,
+  "read, or make": READ | OpenFlag.CREAT,
+  "write, or make": WRITE | OpenFlag.CREAT,
+}
+/** The page tries to open a FIFO while a program waits there, whose row is `waiting`. */
+function refusedAt(f: Findings, { world }: Hand, waiting: number): void {
+  const { kernel } = world
+  const slot = pageProcess(world)
+  const files = new FilesInRust(coreOf(pageBeside(world)), slot)
+  const wakes = kernel.proc(waiting, P.Wake)
+  for (const acts of [ActsAs.Itself, ActsAs.User, ActsAs.File])
+    for (const [way, flags] of Object.entries(WAYS)) {
+      f.equal(`the page opens to ${way}`, files.open(FIFO, flags, 0, { acts }), -ENXIO)
+      f.equal(`a file that it keeps after ${way}`, kernel.proc(slot, P.Uses), 0)
+      f.isTrue(`a descriptor after ${way}`, kernel.file(slot, 0) < 0)
+    }
+  const name = files.open(FIFO, OpenFlag.PATH, 0, { acts: ActsAs.Itself })!
+  f.isTrue(`only the name: ${name}`, name > 0)
+  f.equal("the close of that", files.close(name), 0)
+  f.equal("wakes of the program", kernel.proc(waiting, P.Wake), wakes)
+}
+/** A program waits at a FIFO for another one. Answers both, once each has its end. */
+function meetAt(f: Findings, h: Hand, first: number, second: number): readonly Program[] {
+  const [waiting, other] = [new Program(h), new Program(h)]
+  other.by = childOf(h, h.task, WORKER)
+  let waits = 0
+  waiting.onPark = () => {
+    waits++
+    refusedAt(f, h, h.task.slot)
+    f.equal("the other end opens", other.open(FIFO, second), 0)
+  }
+  f.equal("the first end opens", waiting.open(FIFO, first), 0)
+  f.equal("waits", waits, 1)
+  return [waiting, other]
+}
+
 export const PAGE_PIPE_CASES: Cases = {
+  "the page gets no end of a FIFO, and two programs meet there as before"(f) {
+    for (const isWriterFirst of [true, false]) {
+      const h = new Hand(false)
+      makeFifo(h.world)
+      const rights = [RIGHT_READ, RIGHT_WRITE] as const
+      const [first, second] = isWriterFirst ? rights.toReversed() : rights
+      const both = meetAt(f, h, first!, second!)
+      const [writer, reader] = isWriterFirst ? both : both.toReversed()
+      for (const program of both) program.list([BUFFER, LITTLE])
+      writer!.fill(7, LITTLE)
+      f.equal("write", writer!.write(writer!.opened!), 0)
+      f.equal("read", reader!.read(reader!.opened!), 0)
+      f.equal("the bytes that came", reader!.moved, LITTLE)
+      f.equal("the last one", reader!.bytes[BUFFER + LITTLE - 1], 7)
+      f.isWhole(h)
+    }
+  },
   "bytes go through a pipe of the page, short ones and long ones"(f) {
     const ends = new Ends(f)
     const { page, from, to, meeting } = ends
