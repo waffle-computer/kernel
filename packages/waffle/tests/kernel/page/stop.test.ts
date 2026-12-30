@@ -78,7 +78,7 @@ async function openSystem() {
 type Opened = Awaited<ReturnType<typeof openSystem>>
 function unlink(files: PageFiles, path: string): number {
   const { inRust } = files
-  if (inRust) return inRust.sure(inRust.unlink(path, { acts: ActsAs.Itself }))
+  return inRust.sure(inRust.unlink(path, { acts: ActsAs.Itself }))
   files.actFor(0, 0)
   return files.unlink(ROOT_INO, path)
 }
@@ -96,9 +96,8 @@ function removeLarge({ files, beside }: Opened): () => void {
   }
   expect(Math.abs(unlink(files, "/large"))).toBe(0)
   expect(beside.root.stat("/large", false)).toBe(-Errno.NOENT)
-  expect(w[Head.DYING] !== 0).toBe(!files.inRust)
-  if (files.inRust) expect(w[mode]).toBe(0)
-  else expect(w[Head.DYING]).toBe(row)
+  expect(w[Head.DYING]).toBe(0)
+  expect(w[mode]).toBe(0)
   return checkFreed
 }
 const isToldToClose = async (w: Int32Array): Promise<void> => {
@@ -218,7 +217,7 @@ test.each([
     // Only deferred cleanup or a later program change can dirty the tables again.
     opened.checkFreed()
     const changed = !isSaved && errno === 0
-    expect(isDirty(files.w)).toBe(!files.inRust || changed)
+    expect(isDirty(files.w)).toBe(changed)
   },
 )
 test("a large file that was just deleted is freed before the last save, not after it", async () => {
@@ -347,7 +346,7 @@ test(
       stopStuck(true, () => {}),
       // No Worker may change anything by then.
       stopStuck(false, (files) => {
-        const places = files.inRust ? files.inRust.placesOf(files) : files
+        const places = files.inRust!.placesOf(files)
         expect(places.makeDirs("/late")).toBe(0)
       }),
     ])

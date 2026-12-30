@@ -179,7 +179,6 @@ test("a start goes on when others have the lock at each of its steps, and leaves
       return whileKept(work)
     })
   }
-  // In TypeScript the directory was opened in the same step.
   files.readdir = (...given) => {
     files.readdir = readdir
     return whileKept(() => readdir(...given))
@@ -262,22 +261,6 @@ test("a start makes the directory that a link names, and puts the programs there
   await installImage(files, image)
   expect(beside.system.stat("/moved/tools/tool")).toMatchObject({ size: entry!.size })
   close()
-})
-
-test("with the core in Rust nothing of it is made in TypeScript", async () => {
-  const { files } = pageOn(new MemoryFile())
-  const used = new Set<string>()
-  /** What the page has beside the core: when to do a step again, and whether files are saved. */
-  const seen = new Proxy(files, {
-    get(target, key) {
-      used.add(String(key))
-      const value: unknown = Reflect.get(target, key)
-      return typeof value === "function" ? value.bind(target) : value
-    },
-  })
-  await installImage(seen, FIRST)
-  await installImage(seen, NEXT)
-  expect(Array.from(used).toSorted()).toEqual(["inRust", "isDurable", "patient"])
 })
 
 test("what somebody writes to a former program after the look at it stays", async () => {

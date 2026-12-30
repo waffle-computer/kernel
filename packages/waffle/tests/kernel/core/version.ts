@@ -36,20 +36,12 @@ export interface Answering {
   tables: (at: KernelLayout) => SharedArrayBuffer
   five: (calls: WorkerCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
   isStepped: boolean
-  isRepaired: boolean
   isChosen: boolean
   takeOver: (world: World, gone: number) => void
   disk: (kernel: TableOwner) => DiskSide
 }
-interface Evicting {
-  evict(page: number): void
-}
-const NO_ROW = 0
 /** More than any table has. A module takes no larger number, and the disk Worker adds some to it. */
 export const MOST_ROWS = 2 ** 30
-interface MakesRoom {
-  makeRoom(rows: number, slots: number, keep: number): boolean
-}
 /** Nobody but a test names a single page. */
 export const cacheOf = <Cache>(disk: SharedDisk): Cache =>
   (disk as unknown as { readonly cache: Cache }).cache
@@ -75,7 +67,6 @@ const unchosen: Answering = {
   five: (calls, seat, guest) =>
     "fast" in calls ? fiveCalls(calls, seat, guest) : fiveInRust(calls, seat, guest),
   isStepped: true,
-  isRepaired: false,
   isChosen: false,
   disk: ({ memory, at }) => diskWorker(memory, at).side,
   takeOver: recover,
@@ -166,7 +157,7 @@ function rust(modules: Compiled, isStepped: boolean): Answering {
     memories.set(memory, tables)
     return memory
   }
-  return { ...unchosen, modules, isStepped, tables, isRepaired: true, isChosen: true }
+  return { ...unchosen, modules, isStepped, tables, isChosen: true }
 }
 
 function onTables(memory: SharedArrayBuffer, selected: Answering): CoreModules {
@@ -253,14 +244,13 @@ export function diskWorker(
     if (makeDisk) throw new Error("the disk is already bound")
     return known
   }
-  const selected = choiceFor(memory)
-  const core = selected.modules && onTables(memory, selected)
+  const core = onTables(memory, choiceFor(memory))
   const start = diskStart({ memory, at, core }, (_, kernel) => () => {
     const disk = makeDisk ? makeDisk(kernel) : new DiskCore(diskCore(kernel))
     return { make: inRust(disk), answered: () => disk.answered() }
   })
   const { kernel } = start
-  const side = { ...start.begin(), ...eviction(at, core !== undefined) }
+  const side = { ...start.begin(), ...eviction(at) }
   const bound = { kernel, side }
   disks.set(memory, bound)
   return bound
@@ -270,20 +260,14 @@ interface RustNames {
   makeRoom(wanted: FreeRows, keep?: number): boolean
 }
 /** A test may ask one page or every possible name to leave. */
-function eviction(at: KernelLayout, inRust: boolean): Pick<DiskSide, "letGo" | "namesGo"> {
-  if (inRust)
-    return {
-      letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, at.pages),
-      namesGo: (disk) =>
-        void (disk.names as unknown as RustNames).makeRoom({
-          inodes: MOST_ROWS,
-          entries: MOST_ROWS,
-        }),
-    }
+function eviction(at: KernelLayout): Pick<DiskSide, "letGo" | "namesGo"> {
   return {
-    letGo: (disk, page) => disk.locked(() => cacheOf<Evicting>(disk).evict(page)),
+    letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, at.pages),
     namesGo: (disk) =>
-      void (disk.names as unknown as MakesRoom).makeRoom(MOST_ROWS, MOST_ROWS, NO_ROW),
+      void (disk.names as unknown as RustNames).makeRoom({
+        inodes: MOST_ROWS,
+        entries: MOST_ROWS,
+      }),
   }
 }
 /** The core of a disk Worker, where the core is in Rust. A test may look at its stores too. The checked build calls `step` at each. */

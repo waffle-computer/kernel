@@ -90,15 +90,8 @@ test("a read ends when unsaved pages leave too little room for all of it", () =>
   write("/unsaved", 28, 3)
   const before = commits()
   const into = new Uint8Array(40 * PAGE + 1)
-  // TypeScript returns a prefix after READ_TRIES disk waits. Rust completes the read in one call.
-  let read = store.read(big, into, 0)
-  expect(read).toBe(40 * PAGE)
-  expect(read).toBeGreaterThan(0)
-  while (read < 40 * PAGE) {
-    const more = store.read(big, into.subarray(read), read)
-    expect(more).toBeGreaterThan(0)
-    read += more
-  }
+  // However often it waits for the disk, one call reads all of it.
+  const read = store.read(big, into, 0)
   expect(read).toBe(40 * PAGE)
   expect(store.read(big, into.subarray(read), read)).toBe(0)
   expect(loads()).toBeGreaterThan(0)

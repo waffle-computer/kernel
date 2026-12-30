@@ -38,11 +38,6 @@ class InOrder extends Table {
   ) {
     super(buffer)
     const { core, mutex } = kernel
-    if (!core) {
-      const take = mutex.take.bind(mutex)
-      mutex.take = () => this.withoutTurn(take)
-      return
-    }
     // Every call of the core in Rust that may take the lock says first who makes it.
     const caller = core.caller.bind(core)
     core.caller = (slot) => this.withoutTurn(() => caller(slot))

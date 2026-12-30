@@ -1,4 +1,4 @@
-/** The page's own file calls with the core in Rust. TypeScript makes none of them, and what can't be is an error that says so. */
+/** The page's own file calls, and what can't be is an error that says so. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Making, type Order } from "../../../kernel/core/making.ts"
 import { Directories } from "../../../kernel/page/own/directories.ts"
@@ -8,7 +8,6 @@ import { SOURCE_WORDS } from "../../../kernel/tables/files.ts"
 import { USER } from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
 import { machineOf, type TestMachine } from "./api/life/machine.ts"
-import { InTypeScript } from "./in-typescript.ts"
 
 await chooseForFile(afterAll)
 const text = new TextEncoder()
@@ -18,10 +17,8 @@ const LONG = new Uint8Array(3 * 256 * 1024 + 1).fill(7)
 /** As many as a process can have, and some more. */
 const TOO_MANY = 1100
 
-const inTypeScript = new InTypeScript()
 const ends: (() => Promise<void>)[] = []
 afterEach(async () => {
-  inTypeScript.end()
   for (const end of ends.splice(0)) await end()
 })
 /** A system in which programs can make names in `/tmp`, as in every real one. */
@@ -36,13 +33,12 @@ const errnoOf = (work: Promise<unknown>): Promise<unknown> =>
     (error: unknown) => (isVfsErrnoError(error) ? error.errno : error),
   )
 
-test("nothing that the page does with files is made in TypeScript", async () => {
+test("the page makes, writes, moves and removes files and folders", async () => {
   const { files, beside } = withTmp()
   beside.make([
     { kind: Making.DIRECTORY, path: "/proc" },
     { kind: Making.MOUNT, path: "/proc", mode: 0o755, pages: 0, isComputed: true },
   ])
-  inTypeScript.watch(files)
   const { contents, tree, ways } = new PageStore(files)
   const directories = new Directories(files)
   ends.push(() => directories.end())
@@ -77,8 +73,6 @@ test("nothing that the page does with files is made in TypeScript", async () => 
   expect(await tree.remove("/tmp/a")).toBe(true)
   await directories.release(held)
   expect(beside.system.stat("/tmp/c/file")).toMatchObject({ uid: USER, mode: 0o600 })
-
-  expect(inTypeScript.made()).toEqual([])
 })
 test("the page opens a file whose contents are elsewhere, and can write it anew", async () => {
   const { files, beside } = machineOf()
@@ -93,7 +87,6 @@ test("the page opens a file whose contents are elsewhere, and can write it anew"
     isOfImage,
   })
   beside.make(names.map((path) => late(path, false)).concat(late("/bin/tool", true)))
-  inTypeScript.watch(files)
   const { contents } = new PageStore(files)
 
   for (const path of ["/tmp/read", "/bin/tool"]) {
@@ -105,8 +98,6 @@ test("the page opens a file whose contents are elsewhere, and can write it anew"
   expect(await contents.read("/tmp/written")).toEqual(OLD)
   await contents.write("/tmp/emptied", new Uint8Array(0))
   expect(await contents.read("/tmp/emptied")).toEqual(new Uint8Array(0))
-
-  expect(inTypeScript.made()).toEqual([])
 })
 test("a directory can go beside a volume whose place begins with the same letters", async () => {
   const { files, beside } = machineOf()

@@ -26,9 +26,6 @@ const MIB = 1024 * 1024
 const CACHE_PAGES = 256
 const CANCELLED = "nobody waits for this start"
 
-const neverInTypeScript = (): never => {
-  throw new Error("the core in Rust has this call")
-}
 const refusal = (call: Promise<unknown>): Promise<string> =>
   call.then((answer) => `it answered ${String(answer)}`, String)
 
@@ -101,8 +98,9 @@ test("a call that finds the lock taken each time names the table", async () => {
 
 test("the table is the reason, and not the end of the runtime or of the start", async () => {
   const { files, kernel } = machineOf(undefined, new LastCalls(0, AbortSignal.abort()))
+  const rust = files.inRust!
   const isThere = (steps: Steps): Promise<number> =>
-    steps.attempt(neverInTypeScript, undefined, (rust) => rust.isThere("/bin"))
+    steps.attempt(() => rust.sure(rust.isThere("/bin")))
   expect(await isThere(new Steps(files))).toBe(0)
   const start = new Steps(files, AbortSignal.abort(CANCELLED))
   expect(await refusal(isThere(start))).toBe(CANCELLED)

@@ -19,7 +19,7 @@ export async function putBehindLanes(
   const known = new Map<string, PageAdapter>()
   const { image } = system
   // The adapter needs the version of the contents as well as the inode.
-  const files = system.files.inRust ? system.files.inRust.placesOf(system.files) : system.files
+  const files = system.files.inRust!.placesOf(system.files)
   for (const { name, paths } of image.entries) {
     if (!names.includes(name)) continue
     const { href: url } = new URL(adapters[name] ?? adapterPathOf(name), location.href)

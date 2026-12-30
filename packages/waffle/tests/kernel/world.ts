@@ -1,4 +1,5 @@
 /** A small kernel without programs, on which the five calls can be tried. */
+import { selectedCore } from "./host-reply.ts"
 import { expectProgramClosed, openedProgram } from "./program-files.ts"
 import { programsFor } from "../../kernel/worker/starting.ts"
 import { HostSignals } from "./host-signals.ts"
@@ -39,7 +40,7 @@ import {
   ON_DISK,
 } from "../../kernel/tables/store.ts"
 import { mountRow } from "../../kernel/tables/mounts.ts"
-import { ROOT_INO, SOURCE_WORDS, FileType, OpenFlag } from "../../kernel/tables/files.ts"
+import { SOURCE_WORDS, FileType } from "../../kernel/tables/files.ts"
 import type { BellOf } from "../../kernel/tables/process.ts"
 import type { Lifecycle } from "../../kernel/worker/task/spawn.ts"
 import { Device, FileSystem, type FiveCalls } from "../../kernel/abi/file-calls.ts"
@@ -49,7 +50,6 @@ import { NO_THREAD, Unfinished } from "../../kernel/worker/task/unfinished.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 import { Making, type Order } from "../../kernel/core/making.ts"
 import { Callers, Root, type Seen } from "./callers.ts"
-import { comparisonFiles } from "./in-typescript.ts"
 import { WORKER } from "./workers.ts"
 import { auditKernel } from "./audit/kernel.ts"
 import { auditFiles } from "./audit/files.ts"
@@ -295,19 +295,13 @@ export function newWorker(
   return newWorkerWith(own, memory, at, worker, tasks, step, lifecycle, bell, selected)
 }
 /** The Worker is about to start the program at `path`, so it has that file open itself. */
-export function opensProgram({ kernel, files, calls }: World, path: string, task?: Task): void {
+export function opensProgram({ kernel, calls }: World, path: string, task?: Task): void {
   if (task) {
     openedProgram(calls, programsFor(calls).open(task, path, new Unfinished(task.slot)))
     return
   }
-  if (kernel.core) {
-    openedProgram(calls, kernel.core.openProgram(NO_THREAD, path, new Unfinished(NO_THREAD)))
-    return
-  }
-  const store = comparisonFiles(files)
-  store.actFor(0, 0)
-  const handle = store.open(ROOT_INO, path, OpenFlag.PATH, 0)
-  if (!(handle > 0)) throw new Error(`no program: ${handle}`)
+  const core = selectedCore(kernel)
+  openedProgram(calls, core.openProgram(NO_THREAD, path, new Unfinished(NO_THREAD)))
 }
 /**
  * The Worker is in the middle of a long write, for which it has taken so many pages. Those come first that the disk still waits for,

@@ -316,9 +316,7 @@ test("both paths of a call can lead out of the folder, and in again", () => {
     expect(call(missing, outside)).toBe(-ENOENT)
   }
   // As on Linux, `rename` compares the disks of both directories before it looks for the names, and `link` looks for the first one before.
-  // The core in TypeScript compares the disks first for both.
-  const ofLink = -ENOENT
-  expect([move(missing, inside), link(missing, inside)]).toEqual([-EXDEV, ofLink])
+  expect([move(missing, inside), link(missing, inside)]).toEqual([-EXDEV, -ENOENT])
 })
 test("two paths that go in and out for ever end as one that does", () => {
   const { by, seat } = world

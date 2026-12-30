@@ -171,7 +171,6 @@ test.each([
     const read = [program.read(fd, 4), program.read(fd, 0), program.read(fd, 0, 0)]
     expect(read).toEqual([EISDIR, EISDIR, 0])
     const readAt = [program.readAt(fd, 0, 4), program.readAt(fd, 0, 0), program.readAt(fd, 0, 0, 0)]
-    // The core in TypeScript asks the directory all the same.
     expect(readAt).toEqual([EISDIR, EISDIR, 0])
     const file = openFile("file")
     expect([program.read(file, 0), program.readAt(file, 0, 0)]).toEqual([0, 0])
@@ -222,7 +221,6 @@ test("a path is as long as all that is left of it, with what its links say", () 
   const enter = (path: string): number => by.chdir(proc, path)
   expect([enter("/open/in/a"), enter(`${FOLDER}/out/d`)]).toEqual([0, 0])
   const long = [enter(`/open/in/${half}a`), enter(`${FOLDER}/out/${half}d`)]
-  // In TypeScript only a path that leaves the folder is measured again.
   expect(long).toEqual([-ENAMETOOLONG, -ENAMETOOLONG])
 })
 test("a path that is longer than its place in the core's memory is not written there", () => {

@@ -198,11 +198,10 @@ test("both Workers begin before the page has loaded what starts them, and the st
   loading.resolve({ startMachine })
   const disk = await told(DISK)
   const { core, at } = disk.lives()
-  expect(disk.linked.length).toBe(core ? 1 : 0)
-  if (core) expect(disk.linked[0]).toBe(core)
-  // What this one does in the tables, it does in the language of the programs' Workers. There is room for that.
-  expect(core !== undefined).toBe(true)
-  if (core) expect(areaOf(core, at, DISK_OWNER)).toHaveLength(AREA.BYTES)
+  expect(disk.linked.length).toBe(1)
+  expect(disk.linked[0]).toBe(core)
+  // There is room for what this one does in the tables.
+  expect(areaOf(core, at, DISK_OWNER)).toHaveLength(AREA.BYTES)
   disk.mounts()
   await finish()
   expect(await word).toBe("ready")

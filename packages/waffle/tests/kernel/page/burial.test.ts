@@ -68,21 +68,13 @@ function withOpenFile(lastCalls?: LastCalls) {
   expect(orphans).toHaveLength(1)
   const holder = new LockKeeper(page, OTHER + 1)
   const { core } = page
-  if (core) {
-    // Rust closes the file in bury, right after takeOver has put the tables in order.
-    const takeOver = core.takeOver.bind(core)
-    spyOn(core, "takeOver").mockImplementationOnce((worker) => {
-      const undone = takeOver(worker)
-      holder.take()
-      return undone
-    })
-  } else {
-    if (files.inRust) throw new Error("missing Rust owner")
-    spyOn(files, "orphansOf").mockImplementationOnce(() => {
-      holder.take()
-      return orphans
-    })
-  }
+  // The file closes in bury, right after takeOver has put the tables in order.
+  const takeOver = core.takeOver.bind(core)
+  spyOn(core, "takeOver").mockImplementationOnce((worker) => {
+    const undone = takeOver(worker)
+    holder.take()
+    return undone
+  })
   return { page, files, undertaker, holder }
 }
 
@@ -161,7 +153,6 @@ test("the disk Worker ends in the middle of a change: that is undone, and whoeve
   expect(auditKernel(page).concat(auditFiles(page, files))).toEqual([])
 })
 
-// In TypeScript the disk Worker keeps nothing for itself while it doesn't have the lock.
 test("pages that the disk Worker had taken when it ended are free again, also when another Worker has the lock just then", async () => {
   const TAKEN = 20
   const { page, files, worker, undertaker } = burying()

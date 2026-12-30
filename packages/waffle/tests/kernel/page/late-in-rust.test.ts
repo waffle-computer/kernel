@@ -1,4 +1,4 @@
-/** What the page does for files and names that come later, with the core in Rust. TypeScript makes none of it. */
+/** What the page does for files and names that come later. */
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Places } from "../../../kernel/page/own/late/places.ts"
@@ -22,15 +22,12 @@ import {
   soon,
   start,
 } from "./api/late-files/reader.ts"
-import { InTypeScript } from "./in-typescript.ts"
 
 await chooseForFile(afterAll)
 const TEXT = "the contents"
 /** A mode with which programs may write to a file of the page's. */
 const FOR_ALL = 0o666
-const inTypeScript = new InTypeScript()
 afterEach(async () => {
-  inTypeScript.end()
   await endAll()
 })
 
@@ -43,11 +40,10 @@ async function withLate(): Promise<Reader & { readonly root: RootedFilesystem }>
   return { ...reader, root }
 }
 
-test("nothing that the page does for late files and names is made in TypeScript", async () => {
+test("the page makes late files and names, fills them, and gives up the ones that go away", async () => {
   const { filesystem, program, pageFiles, root } = await withLate()
   await root.createPending("emptied", await optionsFor(TEXT, FOR_ALL))
   const answers = spyOn(Questions.prototype, "answer")
-  inTypeScript.watch(pageFiles)
   const asked: string[] = []
   const load = async (path: string): Promise<void> => {
     asked.push(path)
@@ -72,9 +68,9 @@ test("nothing that the page does for late files and names is made in TypeScript"
   expect(await program("empty", "/lib/emptied")).toBe("")
   expect(await reading).toBe("")
   await soon(() => isStopped)
-  const inTheEnd = [inTypeScript.made(), answers.mock.calls.length]
+  const answered = answers.mock.calls.length
   answers.mockRestore()
-  expect(inTheEnd).toEqual([[], 0])
+  expect(answered).toBe(0)
 })
 
 async function fillTable({ filesystem, pageFiles }: Reader, held: number[]): Promise<void> {

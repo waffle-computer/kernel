@@ -293,9 +293,7 @@ function keepsName(isInMemory: boolean): void {
   expect(isThere(after.store, "/home/shared")).toBe(false)
   isRight(after)
 }
-const KEEPS_NAME = "a file with a name elsewhere keeps that one, in memory: %p"
-test.each([false])(KEEPS_NAME, keepsName)
-test.each([true])(KEEPS_NAME, keepsName)
+test.each([false, true])("a file with a name elsewhere keeps that one, in memory: %p", keepsName)
 
 test("a file whose name elsewhere goes meanwhile is freed when nobody has it open any more", () => {
   const system = open(linked())

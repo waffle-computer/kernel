@@ -9,7 +9,6 @@ import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { bootWith } from "../check.ts"
 import { Access, NONE } from "../../../kernel/tables/layout.ts"
-import { ProgramFiles } from "../core.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
@@ -111,7 +110,7 @@ testReleased("nor does it read one that the page vouches for", async () => {
   const [{ compiled }] = first.told as [CompiledFile]
   other.host.learnFile({ key: await keyIn(other.host), compiled })
   const { core } = other.host
-  const reads = core ? spyOn(core, "readProgram") : spyOn(ProgramFiles.prototype, "read")
+  const reads = spyOn(core, "readProgram")
   expect(await other.run(`echo alpha | ${PATH} a`)).toEqual({ out: "alpha\n", status: 0 })
   expect([other.compiled, reads.mock.calls]).toEqual([[], []])
 })

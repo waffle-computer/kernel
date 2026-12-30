@@ -524,7 +524,6 @@ testReleased(
     expect(await sh(host, "/work/h >/work/out; echo $?; cat /work/out")).toMatchObject({
       out: "0\nabcde",
     })
-    // The one in TypeScript does so for a pipe, and the program leaves with the errno.
     expect(await sh(host, "/work/h | cat")).toMatchObject({ out: "abcde" })
   },
 )

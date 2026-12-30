@@ -4,7 +4,7 @@
  */
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
-import { comparisonKernel, endProcess, forkChild, setProcessWord } from "../processes.ts"
+import { endProcess, forkChild, setProcessWord } from "../processes.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { Worker } from "node:worker_threads"
@@ -134,7 +134,6 @@ const RAN_AND_RESTARTS = 1 | 2
 const chosen = coreNamed(process.env.LAB_CORE)
 const AFTER_THREADS =
   "descriptor lookups keep taking the lock after the last sibling leaves until exec"
-const LOCK_NOT_GIVEN_BACK = "an update is through, and the stack is too full to give the lock back"
 const WAIT_NOT_OVER = "a call has waited for the lock, and the stack is too full to give that back"
 const LOST_AT_END = "a Worker is lost while a program ends, and its parent hears how it ended"
 
@@ -737,27 +736,6 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
   },
 
-  [LOCK_NOT_GIVEN_BACK](f) {
-    const h = new Hand(false)
-    const kernel = comparisonKernel(h.world.kernel)
-    const { slot } = h.task
-    const { mutex } = kernel
-    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
-    let heard = 0
-    kernel.onWake = () => void heard++
-    // Once at the end of the update, and once more when that is cleaned up.
-    const drop = mutex.drop.bind(mutex)
-    mutex.drop = cutShort(2, drop)
-    f.isTrue(
-      "the update did not throw",
-      isCutShort(() => kernel.update(() => kernel.sendLocked(slot, Signal.INT))),
-    )
-    f.isTrue("the lock was given back", mutex.held())
-    f.isTrue("the signal does not wait", kernel.deliverable(slot))
-    kernel.update(() => {})
-    f.equal("wakes after the next update", heard, 1)
-    f.isWhole(h)
-  },
   [WAIT_NOT_OVER](f) {
     const h = new Hand(false)
     const { by, kernel, signals, words, at } = h.world

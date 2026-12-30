@@ -16,15 +16,12 @@ import {
   ALL_CHANGES,
   Bit,
   EVENT_BYTES,
-  InotifyState,
   MAX_FILE_WATCHES,
   MOST_BLOCKS,
 } from "../../../kernel/tables/watches.ts"
 import { ENOTSUP, FdFlag, Open, SetTime } from "../../../kernel/abi/wire.ts"
-import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { Flag } from "../../../kernel/tables/events.ts"
 import { INOTIFY_BASE, Inotify, MAX_INOTIFY } from "../../../kernel/tables/rows.ts"
-import { watchPath } from "../../../kernel/core-ts/terminals/watch-calls.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { AT_CWD, LONG, OTHER, USERS, type World } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
@@ -76,20 +73,11 @@ function programOf(): readonly [h: Hand, program: WatchProgram] {
 }
 /** The page owns a separate descriptor. Its first wake starts a batch of records. */
 function watchReads(world: World) {
-  const { kernel, files: names } = world
   const into = new Uint8Array(BYTES_AT_ONCE)
-  if (kernel.core) {
-    const page = new WatchesInRust(coreOf(pageBeside(world)), pageProcess(world))
-    const inotify = page.open()
-    if (inotify < 0) throw new Error(`no page watcher: ${inotify}`)
-    return { inotify, into, added: page.add("/open", Change.READ), take: () => page.take(into) }
-  }
-  const files = eventsOf(world)?.files
-  if (!files) throw new Error("no comparison watches")
-  const inotify = kernel.update(() => files.open(InotifyState.PAGE))
-  const add = () => watchPath(names, files, inotify, ROOT_INO, "/open", Change.READ)
-  const added = names.withNames(() => kernel.update(add))
-  return { inotify, into, added, take: () => kernel.update(() => files.takeFor(inotify, into)) }
+  const page = new WatchesInRust(coreOf(pageBeside(world)), pageProcess(world))
+  const inotify = page.open()
+  if (inotify < 0) throw new Error(`no page watcher: ${inotify}`)
+  return { inotify, into, added: page.add("/open", Change.READ), take: () => page.take(into) }
 }
 /** The tables hold together, and Rust has made these calls. */
 function isGood(f: Findings, h: Hand, ...names: readonly string[]): void {

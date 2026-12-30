@@ -74,10 +74,6 @@ async function scene(next: Uint8Array, isApart = false): Promise<Scene> {
 function whenWaiting({ hosts }: Scene, work: () => void): void {
   for (const { kernel } of hosts) {
     const { core, words } = kernel
-    if (!core) {
-      watchPressure(kernel, work)
-      continue
-    }
     const starve = core.starve.bind(core)
     core.starve = (exhausted) => {
       const counter = exhausted ? G.Exhausted : G.Starving
@@ -88,13 +84,6 @@ function whenWaiting({ hosts }: Scene, work: () => void): void {
       work()
       return answer
     }
-  }
-}
-function watchPressure(kernel: WorkerKernel, work: () => void): void {
-  const starve = kernel.starve.bind(kernel)
-  kernel.starve = (exhausted) => {
-    starve(exhausted)
-    work()
   }
 }
 function charge(scene: Scene, pages: number): void {

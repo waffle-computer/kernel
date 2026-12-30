@@ -180,7 +180,7 @@ test("a mount hides what is there, until it is gone with all that is in it", asy
   expect((await mounts.mount({ at: "/work/dir", type: "tmpfs" })).id).not.toBe(info.id)
   expect(await errnoOf(mounts.unmount(info.id))).toBe(Errno.ENOENT)
 })
-test("a mount below a hidden directory goes with Rust, and with TypeScript once it is seen again", async () => {
+test("a mount below a hidden directory can go, and what it hid is there again", async () => {
   const { runtime, filesystem, files } = await start()
   const { mounts } = runtime
   const before = mounts.list()
@@ -254,11 +254,7 @@ test("a mount says where it is also when others have the lock just then", async 
     busy++
     throw new LockTaken()
   }
-  if (files.inRust) files.inRust.mounts.pathOf = blocked
-  else {
-    const pathOf = files.pathOf.bind(files)
-    files.pathOf = (row) => (files.lock.held() ? pathOf(row) : blocked())
-  }
+  files.inRust!.mounts.pathOf = blocked
   expect(placeOf(await mounts.mount({ at: "/link", type: "tmpfs" }))).toBe("/real")
   expect(busy).toBeGreaterThan(0)
   const before = busy

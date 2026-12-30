@@ -162,7 +162,6 @@ test("an end that is not there, and one that nobody has the other end of", async
 })
 test("somebody has the lock in the middle of a long write and a long read: what went through counts once", async () => {
   const { process, core } = page
-  if (!core) return
   const [read, write] = await onePipe()
   const sent = bytesOf(30_000)
   await afterSteps(async (rival) => {
@@ -195,7 +194,6 @@ test("somebody has the lock between two steps of a start: it goes on, and leaves
 })
 test("a start that nobody wants any more between two steps leaves nothing behind", async () => {
   const { process, core } = page
-  if (!core) return
   const before = page.counts()
   const rival = afterReserving()
   const stop = new AbortController()
@@ -264,7 +262,7 @@ test("somebody has the lock between two steps of the start of process number 1",
   const rival = afterReserving()
   const starting = process.startFirst(PLAN, goesOn)
   await Bun.sleep(5)
-  expect(rival.giveBack()).toBe(core !== undefined)
+  expect(rival.giveBack()).toBe(true)
   expect((await starting)!.pid).toBe(1)
 })
 test("the page gives everything up: every Worker is told to stop, and whoever sleeps is woken", () => {

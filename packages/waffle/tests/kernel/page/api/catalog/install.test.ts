@@ -180,7 +180,7 @@ test("another name never gets what somebody writes to the first one meanwhile", 
   await world.exit("/usr/bin/tool")
   const { files, beside } = world
   let isWritten = false
-  const end = around(files, "read", (call, { given: [, , at] }) => {
+  const end = around(files, "read", (call, [, , at]) => {
     // The page has read one piece of the file.
     if (Number(at) > 0 && !isWritten) {
       isWritten = true

@@ -8,7 +8,7 @@ import { COMPUTED, FIRST_VOLUME, InodeField as I, ON_DISK } from "../../../kerne
 import { FileType } from "../../../kernel/tables/files.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { MAX_SOCKETS, Socket } from "../../../kernel/tables/rows.ts"
-import { SOCKET_BASE, stepPages, TERMINAL_BASE } from "../core.ts"
+import { SOCKET_BASE, TERMINAL_BASE } from "../core.ts"
 import { SocketState } from "../../../kernel/tables/sockets.ts"
 import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import { MAX_TERMINALS, T } from "../../../kernel/tables/layout.ts"
@@ -77,13 +77,6 @@ test("two listeners on one port stay distinct, and only a listener with a port i
     { port: 80, number: 21 },
     { port: 80, number: 19 },
   ])
-})
-
-test("the TypeScript store limits a short write to its share of whole pages", () => {
-  expect(stepPages({ ...at, pages: 256 })).toBe(16)
-  expect(stepPages({ ...at, pages: 1023 })).toBe(63)
-  expect(stepPages({ ...at, pages: 1024 })).toBe(64)
-  expect(stepPages({ ...at, pages: 2048 })).toBe(64)
 })
 
 test("the last terminal is open with input ended while the preceding row is free", () => {

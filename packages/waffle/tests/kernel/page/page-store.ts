@@ -4,9 +4,10 @@ import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.t
 import type { BellOf } from "../../../kernel/tables/process.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
-import { attachHandles, pageInTypeScript } from "../../../kernel/page/own/page-in-typescript.ts"
+import { attachHandles } from "../../../kernel/page/own/page-in-typescript.ts"
 import { pageFiles } from "../../../kernel/page/page-files.ts"
 import { PageWatches } from "../../../kernel/page/page-watch.ts"
+import { selectedCore } from "../host-reply.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { memoryFor, pageCore, type TestMemory } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
@@ -24,19 +25,19 @@ export function emptyPage(lastCalls = NO_END) {
 
 export function pageTables(
   at: KernelLayout,
-  { memory, core: modules }: TestMemory,
+  tables: TestMemory,
   lastCalls = NO_END,
   bell?: BellOf,
 ) {
-  const page = modules
-    ? new PageInRust.Owner(memory, at, bell, (owner) => pageCore(owner, modules)!)
-    : pageInTypeScript(memory, at, bell)
+  const { memory } = tables
+  const modules = selectedCore(tables)
+  const page = new PageInRust.Owner(memory, at, bell, (owner) => pageCore(owner, modules)!)
   page.broken.errorOf = brokenTable
-  const core = page instanceof PageInRust.Owner ? page.page : undefined
-  const files = pageFiles(memory, at, lastCalls, core?.files)
-  const tables = attachHandles(page, files)
+  const core = page.page
+  const files = pageFiles(memory, at, lastCalls, core.files)
+  const attached = attachHandles(page, files)
   const beside = new Beside(memory, at)
-  return { page, files, beside, tables, core }
+  return { page, files, beside, tables: attached, core }
 }
 
 export function pageStore(lastCalls = NO_END) {
@@ -44,7 +45,7 @@ export function pageStore(lastCalls = NO_END) {
   const { page, files, tables, core } = store
   const words = page.words.subarray(page.at.base)
   const lock = new LockKeeper(page, KEEPER)
-  const inRust = core?.watches
+  const inRust = core.watches
   const watches = new PageWatches(page, files, tables, inRust)
   return { ...store, words, lock, inRust, watches }
 }

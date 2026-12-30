@@ -47,7 +47,7 @@ function leaveFileForPage({ system, world }: Beside): void {
 function scene(needsReap = false) {
   const { page, files, words, beside } = pageStore()
   // Give the page its process before the Worker starts. Otherwise it can reuse the very slot we check after burial.
-  if (files.inRust) expect(files.inRust.isThere("/")).toBe(0)
+  expect(files.inRust!.isThere("/")).toBe(0)
   const undertaker = new Undertaker(page)
   const dead = workerOn(page.memory, page.at, DEAD, [])
   dead.jobs.begin()
@@ -70,7 +70,7 @@ function scene(needsReap = false) {
     watchEnd: new AbortController(),
     pageLock: { release: () => {} },
   }) as unknown as System
-  if (needsReap && files.inRust) leaveFileForPage(beside)
+  if (needsReap) leaveFileForPage(beside)
   return { page, files, words, undertaker, eager, slot, system }
 }
 type Scene = ReturnType<typeof scene>
@@ -98,11 +98,11 @@ function beEager({ page, files, words, eager }: Scene) {
     setTimeout(finish, HELD_MS, left)
   }
   files.lock.onDropped = page.mutex.onDropped = begin
-  const places = files.inRust ? files.inRust.placesOf(files) : files
+  const places = files.inRust!.placesOf(files)
   const step = (): number => {
     const errno = places.makeDirs("/a/b")
     // Rust gives the lock back inside the call, without going through SharedLock.drop.
-    if (files.inRust && errno === 0) begin()
+    if (errno === 0) begin()
     return errno
   }
   return { faults, begin, count: () => changes, make: () => places.patient(step) }
@@ -134,7 +134,7 @@ test("whoever has waited for the lock has it, also when the page uses a file mea
     page.mutex.drop()
     return held
   })
-  const places = files.inRust ? files.inRust.placesOf(files) : files
+  const places = files.inRust!.placesOf(files)
   expect(await places.patient(() => places.makeDirs("/a"))).toBe(0)
   expect(await waited).toBe(true)
   expectDirectories(files, ["a"])
@@ -165,7 +165,6 @@ const DEEDS: Readonly<
   auditLive: { do: ({ page }) => auditLive(page) },
   reapLater: {
     do: ({ files }) => {
-      if (!files.inRust) files.mayReap = true
       return files.reapLater()
     },
     isDone: ({ words }) => words[Head.DYING] === 0,

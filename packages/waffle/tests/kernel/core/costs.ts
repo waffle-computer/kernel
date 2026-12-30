@@ -3,6 +3,7 @@
  * engine can put aside where there is one, as in a page. `suites/costs.ts` puts both versions of the core beside each other in
  * any engine, and `two-builds.ts` two builds of the one in Rust.
  */
+import { selectedCore } from "../host-reply.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
@@ -39,7 +40,6 @@ import { Job, P, THREAD_OVER, W, WORKER_BASE } from "../../../kernel/tables/layo
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { AT_CWD, idle, newProgramMemory, newTask, USERS, WORKER, World } from "../world.ts"
-import { makerInTypeScript } from "../in-typescript.ts"
 import { Command, Flock } from "./added.ts"
 import { AREAS, buildOf, Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
@@ -599,7 +599,7 @@ function worldOf(given: WorkerCalls): World {
   const seat = newSeat(undefined as unknown as Task)
   const guest = new Guest()
   guest.bind(newProgramMemory())
-  const core = kernel.core as RustCore | undefined
+  const core = selectedCore(kernel)
   const world = new World({
     seat,
     guest,
@@ -610,7 +610,7 @@ function worldOf(given: WorkerCalls): World {
     five: answering.five(calls, seat, guest),
     isForOneCall: false,
     stops: { meanwhile: undefined },
-    maker: core ? (order) => madeInRust(core, order) : makerInTypeScript({ files }),
+    maker: (order) => madeInRust(core, order),
   })
   world.root.mkdir("/open")
   tasks.push(newTask(world, USERS[0]!))

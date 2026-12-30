@@ -1,8 +1,7 @@
 /** Programs that bring JavaScript along, in a real browser: what gets their adapter, and what never does. */
-import { inTypeScript } from "../../../../../kernel/page/own/files-in-typescript.ts"
 import type { AdapterOptions } from "../../../../../kernel/page/types/programs.ts"
+import { ActsAs } from "../../../../../kernel/core/shared-numbers.ts"
 import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
-import { ROOT_INO } from "../../../../../kernel/tables/files.ts"
 import { type PageCase, type Place, sleep, textOf } from "../case.ts"
 import { builtProgram, until, Watch, withOptions } from "../catalog/cases.ts"
 import { ASKED, GUARDED_RUNNER, SCRIPTS } from "./asked.ts"
@@ -44,11 +43,9 @@ const BIN_TOOL = "/work/bin/tool"
 const HARD_LINK = "/work/bin/hard"
 const SYMBOLIC_LINK = "/work/bin/node"
 function linkTool({ files }: Place): Promise<number> {
-  return new Steps(files).step(
-    HARD_LINK,
-    () => inTypeScript(files).link(ROOT_INO, BIN_TOOL, ROOT_INO, HARD_LINK),
-    undefined,
-    (rust, acts) => rust.link(BIN_TOOL, HARD_LINK, { acts }),
+  const rust = files.inRust!
+  return new Steps(files).step(HARD_LINK, () =>
+    rust.sure(rust.link(BIN_TOOL, HARD_LINK, { acts: ActsAs.Itself })),
   )
 }
 
@@ -131,11 +128,9 @@ const startCases: readonly PageCase[] = [
       // The file is there when a command starts, and has no contents yet.
       await place.sh(":")
       const { files } = place
-      await new Steps(files).step(
-        SYMBOLIC_LINK,
-        () => inTypeScript(files).symlink("tool", ROOT_INO, SYMBOLIC_LINK),
-        undefined,
-        (rust, acts) => rust.symlink("tool", SYMBOLIC_LINK, { acts }),
+      const rust = files.inRust!
+      await new Steps(files).step(SYMBOLIC_LINK, () =>
+        rust.sure(rust.symlink("tool", SYMBOLIC_LINK, { acts: ActsAs.Itself })),
       )
       await linkTool(place)
       const { out, err } = await place.sh(

@@ -11,13 +11,13 @@ import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/ne
 import { NetConnectError } from "../../../browser/net/outbound.ts"
 import { inet, inet6 } from "../core/socket-steps.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
-import { P, PROC_BASE, WOULD_BLOCK, Errno } from "../../../kernel/tables/layout.ts"
+import { P, PROC_BASE, Errno } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Socket } from "../../../kernel/tables/rows.ts"
 import { DNS_PORT, IpFamily } from "../../../browser/net/net-constants.ts"
-import { BYTES_AT_ONCE, type PageCore } from "../../../kernel/core/page.ts"
+import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { PageInRust, type PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
@@ -86,7 +86,7 @@ test("whoever waits all the time is woken by what comes after the news it was gi
   expect(wait(false)).toBe(1)
   expect(isWoken(send)).toBe(false)
   expect(wait(false)).toBe(1)
-  expect(wait(false)).toBe(core ? BLOCK : WOULD_BLOCK)
+  expect(wait(false)).toBe(BLOCK)
   expect(isWoken(send)).toBe(true)
 })
 
@@ -208,14 +208,12 @@ test.each(FAMILIES)(
     let failure = reach()
     for (; failure === -NetErrno.ALREADY; failure = reach()) await Bun.sleep(1)
     expect(failure).toBe(-NetErrno.CONNREFUSED)
-    // Rust lets only one listen at an address, as Linux does.
-    const isRefused = core !== undefined && firstDomain === secondDomain
+    // Only one may listen at an address, as on Linux.
+    const isRefused = firstDomain === secondDomain
     expect(first.line.listen(1)).toBe(isRefused ? -NetErrno.ADDRINUSE : 0)
     if (isRefused) return outside.stop()
     // In the order in which they began to listen.
     const [older, newer] = listeningIn(outside.sockets)
-    // The core in TypeScript knows only the port, and lets two listen at one address too. The kernel takes the one whose socket is
-    // older then.
     const looks = [outside.isListening(older!), outside.isListening(newer!)]
     expect(looks).toEqual([true, true])
     const dialOlder = () => outside.dial(older!).then(ignore, (error: Error) => error.message)
@@ -503,8 +501,7 @@ const pattern = (bytes: number): Uint8Array<ArrayBuffer> =>
  * `act` comes after the first step of the next write. With the core in TypeScript a call has the lock for all of it, so there
  * nobody comes in between, and the same with `afterCopy`.
  */
-function afterOneStep(core: PageCore | undefined, act: () => void): void {
-  if (!core) return
+function afterOneStep(act: () => void): void {
   const { writeStep } = PipesInRust.prototype
   spyOn(PipesInRust.prototype, "writeStep").mockImplementationOnce(function (
     this: PipesInRust,
@@ -516,8 +513,7 @@ function afterOneStep(core: PageCore | undefined, act: () => void): void {
   })
 }
 /** `act` comes when the next long read has copied its bytes and has not taken them yet. */
-function afterCopy(core: PageCore | undefined, act: () => void): void {
-  if (!core) return
+function afterCopy(act: () => void): void {
   const { copied } = PipesInRust.prototype
   spyOn(PipesInRust.prototype, "copied").mockImplementationOnce(function (
     this: PipesInRust,
@@ -545,7 +541,7 @@ test("so is a long one when somebody else takes the lock in the middle of it", a
   const closed = dial()
   const connection = await outside.accept(listener)
   closed.close()
-  afterOneStep(core, keepLock)
+  afterOneStep(keepLock)
   await connection.write(new Uint8Array(3 * BYTES_AT_ONCE))
   await expect(connection.write(byte)).rejects.toThrow(`errno ${Errno.PIPE}`)
   await outside.stop()
@@ -554,15 +550,12 @@ test("a write whose other side closes in the middle of it is over, and only the 
   const { core, outside, listener, dial } = await serving()
   const other = dial()
   const connection = await outside.accept(listener)
-  afterOneStep(core, () => {
+  afterOneStep(() => {
     expect(other.take()).toBe(BYTES_AT_ONCE)
     other.close()
   })
   await connection.write(new Uint8Array(3 * BYTES_AT_ONCE))
-  // The core in TypeScript has written all of it by now, so it is there unread, and that is a reset.
-  if (!core) other.close()
-  const errno = core ? Errno.PIPE : NetErrno.CONNRESET
-  await expect(connection.write(byte)).rejects.toThrow(`errno ${errno}`)
+  await expect(connection.write(byte)).rejects.toThrow(`errno ${Errno.PIPE}`)
   await outside.stop()
 })
 test("a reset in the middle of a write leaves what had come before it, and is told after that", async () => {
@@ -574,10 +567,9 @@ test("a reset in the middle of a write leaves what had come before it, and is to
     expect(other.write(early)).toBe(early.length)
     other.reset()
   }
-  afterOneStep(core, answers)
+  afterOneStep(answers)
   const sent = await connection.send(new Uint8Array(3 * BYTES_AT_ONCE))
-  expect(sent).toBe(core ? BYTES_AT_ONCE : 3 * BYTES_AT_ONCE)
-  if (!core) answers()
+  expect(sent).toBe(BYTES_AT_ONCE)
   expect(await connection.read()).toEqual(early)
   await expect(connection.read()).rejects.toThrow(`errno ${NetErrno.CONNRESET}`)
   await outside.stop()
@@ -592,26 +584,26 @@ test("bytes come once and in their order when somebody else takes the lock in th
     times++
     keepLock()
   }
-  afterOneStep(core, takeLock)
+  afterOneStep(takeLock)
   await connection.write(bytes)
   expect(other.read()).toEqual(bytes)
 
   expect(other.write(bytes)).toBe(bytes.length)
-  afterCopy(core, takeLock)
+  afterCopy(takeLock)
   const parts: Uint8Array[] = []
   for (let count = 0; count < bytes.length; count += parts.at(-1)!.length)
     parts.push((await connection.read())!)
   expect(new Uint8Array(Buffer.concat(parts))).toEqual(bytes)
-  expect(times).toBe(core ? 2 : 0)
+  expect(times).toBe(2)
   await outside.stop()
 })
 test("a call that Rust can't go on with says first what it has moved", async () => {
   const { page, core, outside, listener, dial } = await serving()
   dial()
   const connection = await outside.accept(listener)
-  afterOneStep(core, () => new ProcessCalls(page).close(outside.slot, connection.fd))
+  afterOneStep(() => new ProcessCalls(page).close(outside.slot, connection.fd))
   const sent = await connection.send(new Uint8Array(3 * BYTES_AT_ONCE))
-  expect(sent).toBe(core ? BYTES_AT_ONCE : 3 * BYTES_AT_ONCE)
+  expect(sent).toBe(BYTES_AT_ONCE)
   await outside.stop()
 })
 test("the next connection says nothing of the reset of the one before it", async () => {

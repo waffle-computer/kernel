@@ -1,5 +1,4 @@
 /** The name of a service in the file tree, with the core in Rust: one call makes the file and gives it to the socket. */
-import { Kernel } from "../../../core.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Errno as Code, USER } from "../../../../../kernel/tables/layout.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
@@ -11,7 +10,6 @@ import { type Connection, Outside } from "../../../../../kernel/sockets/outside.
 import { NetErrno } from "../../../../../kernel/tables/sockets.ts"
 import { chooseForFile } from "../../../scene.ts"
 import { beforeUnlink } from "../../after-look.ts"
-import { InTypeScript } from "../../in-typescript.ts"
 import { machineOf } from "../life/machine.ts"
 
 await chooseForFile(afterAll)
@@ -21,18 +19,14 @@ const ROOT = { pid: 7, uid: 0, gid: 0 }
 /** So often somebody is faster than the page before a test gives up. */
 const MOST_CHANGES = 5
 const NOBODY = { pid: 7, uid: USER, gid: USER }
-const inTypeScript = new InTypeScript()
 const ends: (() => unknown)[] = []
 afterEach(async () => {
-  inTypeScript.end()
   for (const end of ends.splice(0).toReversed()) await end()
 })
 
 async function world() {
   const { kernel, files, core, beside } = machineOf()
   const { root, system } = beside
-  expect(kernel).not.toBeInstanceOf(Kernel)
-  inTypeScript.watch(files)
   const directories = new Directories(files)
   const outside = await Outside.start(kernel, { core })
   ends.push(() => outside.stop())
@@ -40,15 +34,13 @@ async function world() {
   const directory = await directories.hold(FOLDER)
   const listen = (credentials = ROOT): Promise<RuntimeLocalListener> =>
     local.listen({ directory, name: "service", credentials })
-  /** What TypeScript has done for the page since. */
-  const made = (): readonly unknown[] => inTypeScript.made()
   const place = { directory, name: "service", uid: 0, gid: 0 }
   const file = () => SocketFileInRust.at(files, files.inRust!, directories, place)
-  return { directories, file, files, listen, made, outside, root, system }
+  return { directories, file, files, listen, outside, root, system }
 }
 
-test("a service comes and goes, and TypeScript changes nothing", async () => {
-  const { directories, listen, made, outside, system } = await world()
+test("a service comes and goes", async () => {
+  const { directories, listen, outside, system } = await world()
   const listener = await listen()
   expect(system.stat(PATH)).toMatchObject({ uid: 0, gid: 0, mode: 0o600 })
   await expect(listen()).rejects.toMatchObject({ errno: NetErrno.ADDRINUSE })
@@ -56,7 +48,6 @@ test("a service comes and goes, and TypeScript changes nothing", async () => {
   expect(system.stat(PATH)).toBeLessThan(0)
   await directories.end()
   await outside.stop()
-  expect(made()).toEqual([])
 })
 
 test("a service of a user has no name where that user may make none", async () => {

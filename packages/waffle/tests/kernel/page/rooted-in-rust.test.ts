@@ -1,4 +1,4 @@
-/** What the page does below a folder with the core in Rust. TypeScript makes none of it. */
+/** What the page does below a folder. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { LockRequest, RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../vfs/errno.ts"
@@ -19,7 +19,6 @@ import {
   waiting,
   write,
 } from "./api/rooted/product.ts"
-import { InTypeScript } from "./in-typescript.ts"
 
 await chooseForFile(afterAll)
 /** As many as a process can have, and some more. */
@@ -29,9 +28,7 @@ const OURS = "/ours"
 const WHOLE: LockRequest = { style: "flock", type: "exclusive" }
 const RANGE: LockRequest = { style: "posix", type: "exclusive", start: 0n, length: 4n }
 
-const inTypeScript = new InTypeScript()
 afterEach(async () => {
-  inTypeScript.end()
   await endAll()
 })
 async function useNames(root: RootedFilesystem): Promise<void> {
@@ -88,11 +85,10 @@ async function replace(root: RootedFilesystem): Promise<void> {
   expect(await root.reconcile("1")).toMatchObject({ status: "committed" })
 }
 
-test("nothing that the page does below a folder is made in TypeScript", async () => {
+test("the page can do everything below a folder that programs can link away", async () => {
   const all = await start({ disk: Disk.CALM })
   const { root: system } = all.beside
   system.mkdir(OURS)
-  inTypeScript.watch(all.files)
   const root = await all.filesystem.root(OURS, { binding: "entry" })
   await useNames(root)
   await useOpenFiles(root)
@@ -102,7 +98,6 @@ test("nothing that the page does below a folder is made in TypeScript", async ()
   expect(await root.stat("a/late")).toMatchObject({ pending: true, size: 3n, uid: 0 })
   expect(await root.unlink("a", { recursive: true })).toBe(true)
   await root.close()
-  expect(inTypeScript.made()).toEqual([])
   expect(system.names(OURS).map(({ name }) => name)).toEqual(["to-a", "to-nothing"])
 })
 test("behind a program's link, what the page makes for later is the user's", async () => {
