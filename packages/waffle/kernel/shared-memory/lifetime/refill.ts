@@ -17,7 +17,8 @@ interface Filling {
 
 /**
  * Fills the copies of a program that has moved, or whose child was cut off while it had them. Its only thread waits for that,
- * so nobody else changes these rows. It throws when it can't, and then the program must not go on.
+ * so nobody else changes the rows that miss something. A thread that comes later finds none of those, while its siblings map and
+ * unmap. It throws when it can't, and then the program must not go on.
  */
 export async function refill(filling: Filling): Promise<void> {
   const { rows, slot } = filling

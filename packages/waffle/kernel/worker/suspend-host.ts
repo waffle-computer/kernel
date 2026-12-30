@@ -546,7 +546,7 @@ export class SuspendHost extends Host {
     )
       this.begin(image)
   }
-  private begin(image: Image): void {
+  protected begin(image: Image): void {
     this.resumed()
     this.enter(image)
   }
@@ -899,7 +899,7 @@ export class SuspendHost extends Host {
     const { proc } = image.place.seat
     if (proc.isAway) this.comeBack(proc)
     this.stopsComputing(proc)
-    const departing = this.departs(image)
+    const departing = this.departs(image, error)
     if (departing)
       return this.inTurns(
         image,

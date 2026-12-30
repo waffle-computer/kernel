@@ -35,6 +35,8 @@ import { bind } from "../fixture.ts"
 
 const BUDGET = 1 << 24
 const NOBODY = 0
+/** What `mapping_finish` answers when nobody has that mapping any more. */
+const RELEASED = 1
 const NOWHERE = 0
 /** No test here has more. */
 const MOST_PARTS = 16
@@ -71,6 +73,8 @@ export class MappedFiles implements MappedThreads<Image> {
   onBusy: (part: number, holder: number) => void = () => {}
   /** Runs when a thread has just gone in, and can fail there as a buffer does that never comes. */
   onIn: () => void = () => {}
+  /** What a thread waits for before it exchanges, as for a module that is not there yet. */
+  onBefore: (() => Promise<void>) | undefined
   /** Where the loops have their room in each program. */
   room = 0
   private readonly page: PageBuffers
@@ -131,8 +135,7 @@ export class MappedFiles implements MappedThreads<Image> {
   async map(image: Image, proc: Task, { copy, twin }: Omit<Layout, "room">): Promise<number> {
     const { api, core, calls } = this
     const caller = core.caller(proc.slot)
-    const fd = api.memfd_create(caller, 0, 0)
-    assert.ok(fd >= 0, `memfd_create answered ${fd}`)
+    const fd = this.opens(proc)
     const map = api.mapping_begin(caller, Operation.Map, fd, 0n, PAGE, PROT, 0, 0, copy, twin, PAGE)
     assert.ok(map > 0, `mapping_begin answered ${map}`)
     const part = this.host.kernel.words[mapAt(map) + MemoryMap.Part]!
@@ -145,6 +148,21 @@ export class MappedFiles implements MappedThreads<Image> {
     assert.equal(api.mapping_finish(caller, map, 0, Operation.Map, PROT, true), Answer.DONE)
     assert.equal(api.close(caller, fd), Answer.DONE)
     return part
+  }
+  /** The import of a program that makes a file. Whatever cuts it off is left as it is, for the host. */
+  opens({ slot }: Task): number {
+    const fd = this.api.memfd_create(this.core.caller(slot), 0, 0)
+    assert.ok(fd >= 0, `memfd_create answered ${fd}`)
+    return fd
+  }
+  /** Takes the mapping of `proc` that `row` says away, as `munmap` does at its end. */
+  unmap({ slot }: Task, row: number): void {
+    const { api, core } = this
+    const caller = core.caller(slot)
+    const at = this.host.kernel.words[mapAt(row) + MemoryMap.Address]!
+    const { Unmap } = Operation
+    assert.equal(api.mapping_begin(caller, Unmap, -1, 0n, 0, 0, at, PAGE, 0, 0, 0), row)
+    assert.equal(api.mapping_finish(caller, row, 0, Unmap, 0, true), RELEASED)
   }
   runOf({ place }: Image) {
     return bind(place.guest, { room: this.room })
@@ -208,7 +226,8 @@ export class MappedFiles implements MappedThreads<Image> {
     const at = (partAt(part) + MemoryPart.Brings) * Int32Array.BYTES_PER_ELEMENT
     return new BigUint64Array(buffer, byteOffset + at, 1)
   }
-  private first(part: number): number {
+  /** The mapping of a part that came last. */
+  first(part: number): number {
     return this.host.kernel.words[partAt(part) + MemoryPart.Maps]!
   }
   /** Those that somebody can still map. */
@@ -306,6 +325,7 @@ class Thread implements MappedThread {
   }
   async before(): Promise<void> {
     this.files.log.push(`before ${this.proc.pid}`)
+    if (this.files.onBefore) await this.files.onBefore()
     this.out()
     const since = this.take(Turn.Since)
     this.enter()

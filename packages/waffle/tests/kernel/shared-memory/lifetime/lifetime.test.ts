@@ -9,9 +9,11 @@ import { Rows } from "../../../../kernel/shared-memory/lifetime/rows.ts"
 import type { Image } from "../../../../kernel/worker/program.ts"
 import { auditKernel } from "../../audit/kernel.ts"
 import {
+  afterSteps,
   Errno,
   exited,
   Job,
+  Mishap,
   NONE,
   P,
   type RustCore,
@@ -19,10 +21,13 @@ import {
   signaled,
   type Task,
   THREAD_OVER,
+  Waiter,
 } from "../../core.ts"
 import { Core, coreNamed } from "../../core/builds.ts"
 import { mapAt } from "../../core/mapping-fixture.ts"
 import { endProcess, setProcessWord } from "../../processes.ts"
+import { pause } from "../../../../kernel/shared-memory/delivery/table.ts"
+import { whenStepped } from "../../../../kernel/worker/stepped.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
 import { ALL_STEPS_HANG_MS } from "../../scene.ts"
 import { AT, begin, bytesOf, NEXT, ON_STACK, OWN, type Scene, seen } from "./staged.ts"
@@ -553,6 +558,74 @@ inRust("nobody moves for a program that is alone", async () => {
   expect(files.writers(part)).toBe(1)
 })
 
+inRust("a thread comes in while another one unmaps what it has just found", async () => {
+  scene = await begin()
+  const { host, files, image, parent, part, number } = scene
+  const other = await files.map(image, parent, NEXT)
+  const [found, kept] = files.rows(parent.slot)
+  const thread = startThread(scene)
+  const beside = host.on(host.shared.get(number), thread)
+  // The first call finds a mapping, and the second one asks for what comes after it.
+  let calls = 0
+  const { core } = files
+  const { whole } = core
+  core.whole = <T>(work: () => T): T => {
+    if (++calls === 2) {
+      core.whole = whole
+      files.unmap(parent, found!)
+    }
+    return whole.call(core, work) as T
+  }
+  await host.comes(beside)
+  expect(files.rows(parent.slot)).toEqual([kept!])
+  expect([thread.over, parent.over, scene.said]).toEqual([undefined, undefined, []])
+  expect(files.inside(number)).toBe(2)
+  const isOld = files.first(part) === kept
+  const [left, { copy }] = isOld ? ([part, AT] as const) : ([other, NEXT] as const)
+  store(beside, copy + X, SECOND)
+  await host.ends(beside, THREAD_OVER)
+  expect(files.home(left)[X]).toBe(SECOND)
+  expect(files.rows(parent.slot)).toEqual([kept!])
+})
+
+inRust(
+  "others make calls while a program that broke down in the middle of one still waits",
+  async () => {
+    scene = await begin()
+    const { host, files, image, parent, part } = scene
+    const { kernel, calls } = host
+    const other = host.task()
+    store(image, AT.copy + X, FIRST)
+    let wasHeld = false
+    let had: number | undefined
+    const during: unknown[] = []
+    files.onBefore = async () => {
+      await pause()
+      during.push(kernel.mutex.holder, host.files.waiter, calls.halfOpen, parent.over)
+      during.push(files.opens(other) >= 0, kernel.mutex.holder)
+    }
+    const { end } = kernel
+    kernel.end = (slot, over) => {
+      if (slot === parent.slot) had = files.home(part)[X]
+      end.call(kernel, slot, over)
+    }
+    host.runs(image, async () => {
+      host.files.waiter = calls.halfOpen = parent.slot
+      try {
+        breaksDown(scene!)
+      } finally {
+        wasHeld = kernel.mutex.held()
+      }
+    })
+    while (parent.image) await pause()
+    expect(wasHeld).toBe(true)
+    expect(during).toEqual([0, Waiter.NOBODY, 0, undefined, true, 0])
+    expect(had).toBe(FIRST)
+    expect(parent.over).toBe(exited(1))
+    endProcess(kernel, other.slot, exited(0))
+  },
+)
+
 inRust("a second thread keeps the mappings until it is over too", async () => {
   scene = await begin()
   const { host, files, image, parent, part, number } = scene
@@ -715,16 +788,40 @@ inRust(
 
 inRust("programs that map nothing are not asked", async () => {
   scene = await begin()
-  const { host, files, image } = scene
+  const { host, files, image, parent } = scene
   files.selected = () => false
   await host.goes(image)
   files.log.length = 0
   const child = await lends(scene, image)
+  // Not even the kernel, when one leaves.
+  let asked = 0
+  const { core } = files
+  const { whole } = core
+  core.whole = <T>(work: () => T): T => {
+    asked++
+    return whole.call(core, work) as T
+  }
+  expect(host.mappings!.part(image, child, parent)).toBe(true)
+  core.whole = whole
+  expect(asked).toBe(0)
   await host.ends(image)
   expect(child.over).toBe(exited(0))
   expect(files.log.filter((line) => line !== "sweep")).toEqual([])
 })
 
+/** The program is cut off while it makes a file, and has the kernel's lock. The usual build has no steps, so there it only has that. */
+function breaksDown({ host: { kernel }, files, parent }: Scene): void {
+  if (coreNamed(process.env.LAB_CORE) !== Core.CHECKED) {
+    kernel.mutex.take()
+    throw new TypeError("a fault")
+  }
+  const { words, worker, mutex } = kernel
+  const cut = afterSteps(3, Mishap.ERROR, words, worker, () => whenStepped(undefined))
+  whenStepped(() => {
+    if (mutex.held()) cut()
+  })
+  files.opens(parent)
+}
 interface GroupCalls {
   open_group(caller: number): number
   spawn_child(caller: number, now: number, how: number, ...more: number[]): number

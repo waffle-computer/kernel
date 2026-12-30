@@ -110,9 +110,10 @@ export class Lifetime<Image extends MappedImage> {
    * Gives `mover` rows of its own, before it leaves the memory that `holder` has. False when that can't be now. When the table
    * is full, the kernel has also ended a `mover` that nobody could tell so.
    */
-  part({ number }: Image, holder: Task, mover: Task): boolean {
+  part({ number, program }: Image, holder: Task, mover: Task): boolean {
+    if (number === NONE || !this.threads?.selects(program)) return true
     // A fork beside other threads has done it already, under the same lock.
-    if (number === NONE || this.kernel.memoryOf(mover.slot) < NONE) return true
+    if (this.kernel.memoryOf(mover.slot) < NONE) return true
     const answer = this.rows.patient((calls) =>
       calls.call("mapping_split", this.core.caller(holder.slot), mover.home),
     )

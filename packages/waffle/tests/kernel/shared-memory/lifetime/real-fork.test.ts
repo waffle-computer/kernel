@@ -53,13 +53,13 @@ class Mapping extends SuspendHost {
       prepareExec.call(kernel, slot)
     }
   }
-  protected override departs(image: Image): Promise<void> | undefined {
-    if (!image.program.shared || this.isMapping) return super.departs(image)
+  protected override departs(image: Image, error: unknown): Promise<void> | undefined {
+    if (!image.program.shared || this.isMapping) return super.departs(image, error)
     this.isMapping = true
-    return this.maps(image)
+    return this.maps(image, error)
   }
   /** It takes the memory behind everything that git has. */
-  private async maps(image: Image): Promise<void> {
+  private async maps(image: Image, error: unknown): Promise<void> {
     const pages = pagesOf(image)
     this.shared.grow(image.number, pages + MORE)
     memoryCalls(this.kernel).setMemoryPages(image.number, pages + MORE)
@@ -69,7 +69,7 @@ class Mapping extends SuspendHost {
     await this.mapped.map(image, image.place.seat.proc, at)
     this.at = at
     await this.arrives(image)
-    await super.departs(image)
+    await super.departs(image, error)
   }
   protected override arrives(image: Image): Promise<void> | undefined {
     if (!image.program.shared || !this.at) return undefined

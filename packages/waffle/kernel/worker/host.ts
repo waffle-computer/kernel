@@ -32,7 +32,6 @@ import {
   Signal,
   signaled,
   THREAD_OVER,
-  Waiter,
   wasSignaled,
   hasBegun,
   isBeginning,
@@ -89,6 +88,7 @@ import { traced } from "./traced.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { FOREIGN } from "../late/vouched.ts"
 import { Lifetime } from "../shared-memory/lifetime/lifetime.ts"
+import { abandonCall, cleanUpAfter } from "../calls/cut-off.ts"
 import { wholeBeside } from "./instances/beside.ts"
 
 const FAULT_STATUS = 1
@@ -598,27 +598,12 @@ export abstract class Host implements Lifecycle {
   }
   /** The program of `p` is no longer in any call. `error` as in `outcome`. */
   protected conclude(p: Task, error: unknown): void {
-    if (error !== undefined && error !== LEAVE) this.abandonCall()
+    cleanUpAfter(this, error)
     if (p.over !== undefined || p.next || p.moved) return
     const told = this.toldStatus(p)
     if (told !== undefined) p.over = told
     else if (error === undefined) p.over = p.slot === p.home ? exited(0) : THREAD_OVER
     else p.over = this.fault(p, error)
-  }
-  /**
-   * Whatever cut a program off, such as a full stack, may have done so in the middle of a call. Then others wait for its lock,
-   * and what it has noted here would count for the next call of somebody else.
-   *
-   * A Worker that was told to stop does nothing of that and nothing more, for its lock can be somebody else's already. It asks
-   * by itself, because what comes out of a program doesn't say so: a call that hears of it ends the program with a trap.
-   */
-  private abandonCall(): void {
-    this.kernel.heed()
-    this.files.waiter = Waiter.NOBODY
-    this.calls.halfOpen = 0
-    this.core?.abandon()
-    this.kernel.abandon()
-    this.files.closeKept()
   }
   /** How it ends, when a signal or another thread has told it to. */
   private toldStatus({ slot }: Task): number | undefined {
@@ -753,11 +738,13 @@ export abstract class Host implements Lifecycle {
       ?.comesIn(image)
       ?.catch((error: unknown) => this.losesMappings(image, error))
   }
-  /** The same once it runs no more. Only then others may hear why. */
-  protected departs(image: Image): Promise<void> | undefined {
-    return this.mappings
-      ?.goesOut(image)
-      ?.catch((error: unknown) => this.losesMappings(image, error))
+  /** The same once it runs no more. Only then others may hear why. `error` as in `outcome`. */
+  protected departs(image: Image, error: unknown): Promise<void> | undefined {
+    const { mappings } = this
+    if (!mappings?.threadIn(image)) return undefined
+    // Others make calls while it waits, and must find nothing of the one that it was cut off in.
+    cleanUpAfter(this, image.place.seat.broken.value ?? error)
+    return mappings.goesOut(image)?.catch((error: unknown) => this.losesMappings(image, error))
   }
   /** The same in the call that replaces it. A memory that somebody else has torn since ends it there, before anything changes. */
   protected isReplaced(image: Image): void {
@@ -1564,7 +1551,7 @@ export abstract class Host implements Lifecycle {
   }
   /** A call threw in the middle, and there is no program that would end by it. Answers what the call says instead. */
   protected brokenOff(error: unknown): number {
-    this.abandonCall()
+    abandonCall(this)
     this.options.diagnostic?.(`cannot begin a command: ${String(error)}\n`)
     return -reasonOf(error)
   }

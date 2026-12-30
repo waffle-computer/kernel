@@ -162,14 +162,19 @@ export class Staged extends SuspendHost {
     }
     return this.copyApart(image, proc, () => {})
   }
+  /** As one that comes from the queue. It is over when `start` is. */
+  runs(image: Image, start: () => Promise<unknown>): void {
+    image.start = start
+    this.begin(image)
+  }
   frees(image: Image): Snapshot[] {
     return this.free(image)
   }
   async comes(image: Image): Promise<void> {
     await this.arrives(image)
   }
-  async goes(image: Image): Promise<void> {
-    await this.departs(image)
+  async goes(image: Image, error?: unknown): Promise<void> {
+    await this.departs(image, error)
   }
   /** As in the middle of an exec. */
   replaces(image: Image): void {
