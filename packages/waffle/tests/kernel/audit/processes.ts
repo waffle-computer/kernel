@@ -69,6 +69,16 @@ function auditMemory(words: Int32Array, users: Int32Array, wrong: string[]): voi
   }
 }
 
+/** Nobody lets the threads of a process go that are held by one that is gone. */
+function isHeldByItself(words: Int32Array, home: number): boolean {
+  const row = processRow(home)
+  const holder = words[row + P.Still]! - 1
+  if (holder === NONE) return true
+  if (holder === home) return words[row + P.FirstLeft] === 0
+  const thread = processRow(holder)
+  return words[thread + P.State] !== ProcState.Free && words[thread + P.Home] === home
+}
+
 export function auditThreads({ words, at }: KernelTables, wrong: string[]): void {
   const threads = new Int32Array(at.processes)
   const waiters = new Int32Array(at.processes)
@@ -97,6 +107,8 @@ export function auditThreads({ words, at }: KernelTables, wrong: string[]): void
       wrong.push(
         `process ${slot}: ${words[row + P.Threads]} threads noted, ${listed} listed, ${threads[slot]} there`,
       )
+    if (!isHeldByItself(words, slot))
+      wrong.push(`process ${slot}: a thread that has left still holds the others`)
     if (words[row + P.Waiters] !== waiters[slot])
       wrong.push(`process ${slot}: ${words[row + P.Waiters]} waiters noted, ${waiters[slot]} there`)
   }

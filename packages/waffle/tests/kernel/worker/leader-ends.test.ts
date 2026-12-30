@@ -33,11 +33,11 @@ import {
   type Thread,
   WORKERS,
   Who,
+  atAnyStep,
   bits,
   callAs,
   dispose,
   ended,
-  endedAt,
   exec,
   leave,
   mask,
@@ -99,50 +99,17 @@ test("one thread ends the process, and the threads leave in any order", () => {
   }
 })
 
-/** The threads leave in `order`, of which the first one ends the process or has called exec, and the Worker of `gone` is ended at one step. */
-async function endedLeaving(
-  all: Scene,
-  order: readonly Who[],
-  gone: Who,
-  step: number,
-  ends = false,
-) {
-  let isInside = true
-  for (const who of order) {
-    const go = (): void => (ends && who === order[0] ? exit(all[who]) : leave(all[who]))
-    if (who !== gone) {
-      go()
-      continue
-    }
-    isInside = endedAt(all.page, all[who].kernel, step, go)
-    if (isInside) await all.page.recover(WORKERS[who])
-  }
-  return isInside
-}
-/** What comes of it when that Worker is ended at each of its steps, one after the other, and when it is through before. */
-async function atAnyStep<T>(
-  begin: () => Scene,
-  look: (all: Scene) => T,
-  order: readonly Who[],
-  gone: Who,
-  ends = false,
-): Promise<T[]> {
-  const seen = new Set<T>()
-  let step = 1
-  for (let isInside = true; isInside; step++) {
-    const all = begin()
-    isInside = await endedLeaving(all, order, gone, step, ends)
-    seen.add(look(all))
-  }
-  expect(step).toBeGreaterThan(5)
-  return Array.from(seen)
-}
+/** The first of them ends the process, and then the others leave. */
+const firstExits =
+  ([caller]: readonly Who[]) =>
+  (all: Scene, who: Who): void =>
+    who === caller ? exit(all[who]) : leave(all[who])
 testSteps(
   "a Worker is ended at any step of that",
   async () => {
     for (const order of LAST)
       for (const gone of order) {
-        const seen = await atAnyStep(leader, endOf, order, gone, true)
+        const seen = await atAnyStep(leader, endOf, order, gone, firstExits(order))
         // The Worker of the thread that ends the process may be gone before that is written down.
         expect(seen).toEqual(gone === order[0] ? [KILL, STATUS] : [STATUS])
       }
