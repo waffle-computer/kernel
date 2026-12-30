@@ -1,9 +1,20 @@
-/** Puts the Rust module in the place of TypeScript for the five calls of a small kernel without programs, see `../world.ts`. */
-import { wrapped } from "../../../kernel/abi/gate.ts"
-import { causeOf, ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
+/** A choice applies to new tables. Each subsequent Worker uses the choice that owns its memory. */
+import type { Seat } from "../../../kernel/abi/placement.ts"
 import type { Guest } from "../../../kernel/abi/wire.ts"
-import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
-import type { BytesOf } from "../../../kernel/core/source.ts"
+import { type Around, type CoreModules, RustCore } from "../../../kernel/core/core.ts"
+import { bindOn } from "../../../kernel/core/host/bind.ts"
+import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
+import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
+import { wordsOf, type BytesOf } from "../../../kernel/core/source.ts"
+import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
+import type { SharedDisk } from "../../../store/disk/disk.ts"
+import { inTypeScript, type MakeHelpers } from "../../../store/disk/helpers.ts"
+import { type CombinedCalls, fiveCalls, Kernel, newMemory } from "../core.ts"
+import type { FiveCalls } from "../../../kernel/abi/file-calls.ts"
+import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
+import { makerInTypeScript, takeOverInTypeScript, workerInTypeScript } from "../in-typescript.ts"
+import { fiveInRust, type Stops, type WorkerSeat } from "../selected-world.ts"
+import type { World } from "../world.ts"
 import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
 import type { FreeRows } from "../../../kernel/core/disk/names.ts"
 import type { PagesInRust } from "../../../kernel/core/disk/pages.ts"
@@ -11,37 +22,44 @@ import { makePart } from "../../../kernel/core/making-in-rust.ts"
 import { type Order, partsOf } from "../../../kernel/core/making.ts"
 import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
 import { newTables, type Tables } from "../../../kernel/core/tables.ts"
-import type { Waits } from "../../../kernel/core/waits.ts"
-import { type CombinedCalls, fiveCalls, type Kernel } from "../core.ts"
-import { type FiveCalls, SIGNATURES } from "../../../kernel/abi/file-calls.ts"
-import { G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
-import { answering, cacheOf, MOST_ROWS, SteppedFiles } from "../world.ts"
 import { AREAS, buildOf, Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally, TimedCore } from "./checked.ts"
 import { type Sim, stoppable, transparent } from "./sim.ts"
 
-/** The imports that a program would have, by the names of the contract. */
-const IMPORTS = {
-  open: ["runtime_fs", "path_open_mode"],
-  dup: ["runtime_proc", "fd_dup"],
-  close: ["wasi_snapshot_preview1", "fd_close"],
-  stat: ["runtime_fs", "path_filestat_ext"],
-  mask: ["runtime_proc", "signal_mask"],
-} as const
-type Name = keyof typeof IMPORTS
-type Call = (...args: unknown[]) => number
-
-/** The arguments as a program gives them: whole rights, and those that nobody reads. */
-function asProgram(signature: string, args: readonly number[]): readonly unknown[] {
-  let next = 0
-  return Array.from(signature, (type) => {
-    if (type === "x") return 0n
-    const value = args[next++]!
-    return type === "n" ? BigInt(value >>> 0) : value
-  })
+type Compiled = Awaited<ReturnType<typeof compileCore>>
+export interface Answering {
+  modules: Compiled | undefined
+  tables: (at: KernelLayout) => SharedArrayBuffer
+  five: (calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
+  isStepped: boolean
+  isRepaired: boolean
+  isChosen: boolean
+  takeOver: (world: World, gone: number) => void
+  disk: (kernel: TableOwner) => DiskSide
+}
+interface Evicting {
+  evict(page: number): void
+}
+const NO_ROW = 0
+/** More than any table has. A module takes no larger number, and the disk Worker adds some to it. */
+export const MOST_ROWS = 2 ** 30
+interface MakesRoom {
+  makeRoom(rows: number, slots: number, keep: number): boolean
+}
+/** Nobody but a test names a single page. */
+export const cacheOf = <Cache>(disk: SharedDisk): Cache =>
+  (disk as unknown as { readonly cache: Cache }).cache
+export interface DiskSide {
+  readonly make: MakeHelpers
+  /** The disk has answered, and whoever waits for it looks again. */
+  readonly answered: () => void
+  /** This page leaves memory if it can. One that was used since the last time has another chance. */
+  readonly letGo: (disk: SharedDisk, page: number) => void
+  /** All names leave memory that can. */
+  readonly namesGo: (disk: SharedDisk) => void
 }
 /** The Wasm memory of each set of tables. A Worker that gets both from another one adds them. */
 export const memories = new WeakMap<SharedArrayBuffer, Tables>()
@@ -49,13 +67,46 @@ export const memories = new WeakMap<SharedArrayBuffer, Tables>()
 export const tallies: Tally[] = []
 /** How many calls the core has answered since `tallies` was empty. */
 export const answered = (): number => tallies.reduce((sum, { taken }) => sum + taken, 0)
-interface MakesRoom {
-  makeRoom(wanted: FreeRows, keep?: number): boolean
+
+const choices = new WeakMap<SharedArrayBuffer, Answering>()
+const unchosen: Answering = {
+  modules: undefined,
+  tables: newMemory,
+  five: (calls: WorkerCalls, seat, guest) => "fast" in calls
+    ? fiveCalls(calls, seat, guest)
+    : fiveInRust(calls, seat, guest),
+  isStepped: true,
+  isRepaired: false,
+  isChosen: false,
+  disk: sideForDisk,
+  takeOver: recover,
 }
-let chosenModules:
-  | { readonly modules: Awaited<ReturnType<typeof compileCore>>; readonly isStepped: boolean }
-  | undefined
-const unchosen = { ...answering }
+export const answering = { ...unchosen }
+
+/** Remember a snapshot, as comparison runs alternate the active build between two live worlds. */
+export function choiceFor(memory: SharedArrayBuffer): Answering {
+  const known = choices.get(memory)
+  if (known) return known
+  requireChoice()
+  const choice = { ...answering }
+  choices.set(memory, choice)
+  return choice
+}
+
+export function requireChoice(): void {
+  const named = globalThis.process?.env.LAB_CORE
+  if (!answering.isChosen && coreNamed(named) !== Core.TYPESCRIPT)
+    throw new Error(`This would try TypeScript and not ${named}: see \`chooseForFile\` in scene.ts`)
+}
+
+/** A host has already selected and compiled the modules for this memory. */
+export function besideCore(memory: SharedArrayBuffer, core: RustCore | undefined): void {
+  if (core && wordsOf(core.modules) !== memory) throw new Error("wrong tables for the host core")
+  if (core) memories.set(memory, core.modules)
+  const choice = core ? rust(core.modules, core instanceof CheckedCore) : { ...unchosen, isChosen: true }
+  choices.set(memory, choice)
+}
+
 /** For the next one in this process, who has to choose again. */
 export const forgetCore = (): void => void Object.assign(answering, unchosen)
 /** How often a lost Worker had the lock, and what was undone then. They are for the reports, and no part of what a call has left. */
@@ -76,52 +127,41 @@ export async function prepareCore(
   bytesOf: BytesOf,
 ): Promise<() => void> {
   const modules = await compileCore(modulesFrom(buildOf(core, bytesOf)))
-  return () => selectCore(modules, core !== Core.RUST)
+  const choice = rust(modules, core !== Core.RUST)
+  return () => void Object.assign(answering, choice)
 }
 
-function selectCore(modules: Awaited<ReturnType<typeof compileCore>>, isStepped: boolean): void {
-  answering.isStepped = isStepped
-  chosenModules = { modules, isStepped }
-  answering.isRepaired = true
-  answering.isChosen = true
-  answering.tables = (at) => {
-    const tables = newTables(at, AREAS)
-    const words = tables.tables.buffer as unknown as SharedArrayBuffer
-    memories.set(words, tables)
-    return words
+function rust(modules: Compiled, isStepped: boolean): Answering {
+  const tables = (at: KernelLayout): SharedArrayBuffer => {
+    const all = { ...modules, ...newTables(at, AREAS) }
+    const memory = wordsOf(all)
+    memories.set(memory, all)
+    return memory
   }
-  answering.disk = (kernel) => {
-    const core = new DiskCore(diskCore(kernel))
-    return {
-      make: inRust(core),
-      answered: () => core.answered(),
-      letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, kernel.at.pages),
-      namesGo: (disk) =>
-        void (disk.names as unknown as MakesRoom).makeRoom({
-          inodes: MOST_ROWS,
-          entries: MOST_ROWS,
-        }),
-    }
-  }
-  answering.maker =
-    ({ kernel }) =>
-    (order) =>
-      madeInRust(kernel.core as RustCore, order)
-  answering.takeOver = ({ kernel, words }, gone) => {
-    const before = COUNTS.map((count) => words[count]!)
-    ;(kernel.core as RustCore).takeOver(gone)
-    for (const [i, count] of COUNTS.entries()) words[count] = before[i]!
-  }
-  answering.five = (calls, seat, guest, step) =>
-    besideWorld(
-      { ...modules, ...memories.get(calls.kernel.memory)! },
-      isStepped,
-      calls,
-      seat,
-      guest,
-      step,
-    )
+  return { ...unchosen, modules, isStepped, tables, isRepaired: true, isChosen: true }
 }
+
+function onTables(memory: SharedArrayBuffer, selected: Answering): CoreModules {
+  const tables = memories.get(memory)
+  if (!tables || !selected.modules || !Object.is(tables.tables.buffer, memory))
+    throw new Error("missing Rust modules for these tables")
+  const { kernel, bridge, sharedBridge } = selected.modules
+  return { ...tables, kernel, bridge, sharedBridge }
+}
+
+function recover(world: World, gone: number): void {
+  const { kernel, words } = world
+  if (!kernel.core) return takeOverInTypeScript(world, gone)
+  const before = COUNTS.map((count) => words[count]!)
+  kernel.core.takeOver(gone)
+  for (const [i, count] of COUNTS.entries()) words[count] = before[i]!
+}
+
+export function makeOrders(calls: WorkerCalls): (order: Order) => number {
+  if ("fast" in calls) return makerInTypeScript(calls)
+  return (order) => madeInRust(calls.core, order)
+}
+
 export function madeInRust(core: RustCore, order: Order): number {
   for (const part of partsOf([order])) {
     const { answer } = makePart(core, part)
@@ -129,30 +169,6 @@ export function madeInRust(core: RustCore, order: Order): number {
   }
   return 0
 }
-/** The five calls wait for nothing but the lock in Rust, and there is no program here whose signal handlers could run. Each world adds the lock and its pause. */
-const never = (): never => {
-  throw new Error("nothing here waits")
-}
-const NO_WAITS: Omit<Waits, "pause" | "may_sleep"> = {
-  wait: never,
-  wait_once: never,
-  transfer: never,
-  wait_again: never,
-  renew: never,
-  wait_on: never,
-  called: (() => 0) as WebAssembly.ImportValue,
-  now: never,
-  of_shared: never,
-  of_wall: never,
-  wait_for_lock: never,
-  let_go: never,
-  handles: (() => {}) as WebAssembly.ImportValue,
-  broken_pipe: never,
-  progress: never,
-  go_on_from: never,
-  alarm_is_set: never,
-}
-
 /** A test may look at every pause, see `store-check.ts`. */
 export const watch: {
   stores?:
@@ -164,92 +180,79 @@ export interface InWorker {
   readonly kernel: { readonly at: KernelLayout; readonly worker: number }
 }
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
-function withLockPause(all: CoreModules, calls: CombinedCalls, step: () => void): Sim {
+function withLockPause(all: CoreModules, kernel: Around, stops: Stops, step: () => void): Sim {
   const { tables } = all
-  const { files, kernel } = calls
-  const look = watch.stores?.(all, calls)
+  const look = watch.stores?.(all, {kernel})
   const lock = kernel.at.base + Head.LOCK
   const words = new Int32Array(tables.buffer)
   const pause = (site: number, address: number): void => {
     look?.(site, address)
     step()
-    if (address >> 2 === lock && words[lock] === 0 && files instanceof SteppedFiles)
-      files.beforeLock()
+    if (address >> 2 === lock && words[lock] === 0)
+      stops.beforeLock()
   }
   return { ...stoppable(tables, step, look), pause }
 }
+const nothing = (): void => {}
+
+export function workerFor(setup: WorkerSeat, selected: Answering): WorkerCalls {
+  if (!selected.modules) return workerInTypeScript(setup)
+  const { memory, at, worker, bell, image, lifecycle, stops, step = nothing } = setup
+  const modules = onTables(memory, selected)
+  const owner = new WorkerInRust(memory, at, worker, bell)
+  const binding = bindOn(owner, (around) => {
+    if (!selected.isStepped) return new TimedCore(modules, around)
+    const sim = withLockPause(modules, around, stops, step)
+    const core = new CheckedCore(modules, around, step, sim)
+    tallies.push(core.tally)
+    return core
+  })
+  const calls = binding.calls(image, lifecycle)
+  calls.core.readFrom(image)
+  return calls
+}
+
+/** The disk has its own area and mutex, even on the same thread. */
+export function diskWorker(memory: SharedArrayBuffer, at: KernelLayout) {
+  const selected = choiceFor(memory)
+  const Owner = selected.modules ? TableOwner : Kernel
+  const kernel = new Owner(memory, at, DISK_OWNER)
+  return { kernel, side: selected.disk(kernel) }
+}
+function sideForDisk(kernel: TableOwner): DiskSide {
+  if (choiceFor(kernel.memory).modules) return rustDisk(kernel)
+  if (!(kernel instanceof Kernel)) throw new Error("missing comparison disk")
+  return {
+    make: inTypeScript,
+    answered: () => kernel.wakeDiskWaiters(),
+    letGo: (disk, page) => disk.locked(() => cacheOf<Evicting>(disk).evict(page)),
+    namesGo: (disk) =>
+      void (disk.names as unknown as MakesRoom).makeRoom(MOST_ROWS, MOST_ROWS, NO_ROW),
+  }
+}
+interface RustNames {
+  makeRoom(wanted: FreeRows, keep?: number): boolean
+}
+function rustDisk(kernel: TableOwner): DiskSide {
+  const core = new DiskCore(diskCore(kernel))
+  return {
+    make: inRust(core),
+    answered: () => core.answered(),
+    letGo: (disk, page) => void cacheOf<PagesInRust>(disk).letGo(page - 1, 1, kernel.at.pages),
+    namesGo: (disk) =>
+      void (disk.names as unknown as RustNames).makeRoom({ inodes: MOST_ROWS, entries: MOST_ROWS }),
+  }
+}
 /** The core of a disk Worker, where the core is in Rust. A test may look at its stores too. The checked build calls `step` at each. */
-export function diskCore(kernel: Kernel, step: () => void = () => {}): RustCore {
-  if (!chosenModules) throw new Error("the core is in TypeScript")
-  const modules = { ...chosenModules.modules, ...memories.get(kernel.memory)! }
-  if (!chosenModules.isStepped) return new RustCore(modules, kernel)
+export function diskCore(kernel: TableOwner, step: () => void = nothing): RustCore {
+  const selected = choiceFor(kernel.memory)
+  const modules = onTables(kernel.memory, selected)
+  if (!selected.isStepped) return new RustCore(modules, kernel)
   const look = watch.stores?.(modules, { kernel })
-  const sim = transparent(modules.tables, () => {})
+  const sim = transparent(modules.tables, nothing)
   const pause = (site: number, address: number): void => {
     look?.(site, address)
     step()
   }
   return new CheckedCore(modules, kernel, undefined, { ...sim, pause })
-}
-function besideWorld(
-  modules: CoreModules,
-  isChecked: boolean,
-  calls: CombinedCalls,
-  seat: Seat<Task>,
-  guest: Guest,
-  step: () => void = () => {},
-): FiveCalls {
-  const { kernel } = calls
-  const core = isChecked
-    ? new CheckedCore(modules, kernel, step, withLockPause(modules, calls, step))
-    : new TimedCore(modules, kernel)
-  if (core instanceof CheckedCore) tallies.push(core.tally)
-  kernel.core = core
-  // The page's core keeps its own, and asks nobody.
-  if (kernel.worker !== PAGE_OWNER) core.askThrough(calls.files.questions)
-  core.readFrom(calls.image)
-  const others = fiveCalls(calls, seat, guest)
-  // As in a program, where the quick way comes first and the other one is behind the same gate.
-  const slow: Record<Name, unknown> = { ...others, mask: others.quickMask }
-  const imports: Imports = { runtime_fs: {}, runtime_proc: {}, wasi_snapshot_preview1: {} }
-  const names = Object.keys(IMPORTS) as Name[]
-  for (const name of names)
-    imports[IMPORTS[name][0]]![IMPORTS[name][1]] = wrapped(
-      SIGNATURES[name],
-      slow[name] as WebAssembly.ImportValue,
-      seat.broken,
-    )
-  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
-  // Changes of the signal mask come to one now and then. Nobody else could run here meanwhile.
-  const pause = (): number => {
-    budget.value = ENDLESS
-    return 0
-  }
-  const waits = {
-    ...NO_WAITS,
-    pause: pause as WebAssembly.ImportValue,
-    may_sleep: (() => Number(core.around.mutex.mayPark)) as WebAssembly.ImportValue,
-    wait_for_lock: (() => core.around.awaitLock()) as WebAssembly.ImportValue,
-  }
-  const pages = (): number => guest.pages()
-  const beside = core.beside(guest.memory, pages, imports, budget, waits, seat.broken)
-  const through = (name: Name): Call => {
-    const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call
-    return (...args) => {
-      beside.enter(seat.proc.slot)
-      try {
-        return call(...asProgram(SIGNATURES[name], args as number[]))
-      } catch (error) {
-        throw causeOf(seat, error)
-      }
-    }
-  }
-  return {
-    open: through("open"),
-    dup: through("dup"),
-    close: through("close"),
-    stat: through("stat"),
-    quickMask: through("mask"),
-    mask: others.mask,
-  }
 }

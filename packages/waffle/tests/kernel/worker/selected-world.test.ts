@@ -1,0 +1,123 @@
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
+import { DISK_OWNER, Errno, P, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
+import { Core } from "../core/builds.ts"
+import { CheckedCore } from "../core/checked.ts"
+import { coreFile } from "../core/files.ts"
+import { chooseCore, diskCore, forgetCore, prepareCore } from "../core/version.ts"
+import { countPages } from "../given-memory.ts"
+import { chooseForFile } from "../scene.ts"
+import { AT_CWD, makeWorld, newProgramMemory, newWorkerWith, OTHER, type World } from "../world.ts"
+
+const chosen = await chooseForFile(afterAll)
+const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
+const checked = chosen === Core.CHECKED || chosen === Core.LOADS
+
+function stat(world: World, path: string): number {
+  const start = 64
+  const out = 256
+  const text = new TextEncoder().encode(path)
+  const { guest, five } = world
+  guest.bytes.set(text, start)
+  expect(five.stat(AT_CWD, FOLLOW, start, text.length, out, STAT_BYTES)).toBe(0)
+  return Number(guest.view.getBigUint64(out + 32, true))
+}
+
+test("a second seat keeps its own guest and jobs on the same tables", () => {
+  const world = makeWorld()
+  const { kernel, at, tasks } = world
+  const guest = newProgramMemory()
+  let steps = 0
+  const step = () => { steps++ }
+  const other = newWorkerWith(guest, kernel.memory, at, OTHER, tasks, step)
+  expect(other.guest.memory).toBe(guest)
+  expect(other.kernel).not.toBe(kernel)
+  expect(other.files.questions).not.toBe(world.files.questions)
+  expect(other.seat).not.toBe(world.seat)
+  expect(other.kernel.memory).toBe(kernel.memory)
+  expect(other.tasks).toBe(tasks)
+  expect(other.kernel instanceof WorkerInRust).toBe(chosen !== Core.TYPESCRIPT)
+  other.jobs.setLoad(3)
+  expect(world.words[WORKER_BASE + OTHER * W.WORDS + W.Load]).toBe(3)
+  expect(world.words[WORKER_BASE + kernel.worker * W.WORDS + W.Load]).toBe(0)
+  const callsBefore = steps
+  let paused = 0
+  other.meanwhile = () => { paused++ }
+  other.root.put("/open/second", Uint8Array.of(1, 2, 3))
+  expect(stat(other, "/open/second")).toBe(3)
+  expect(world.root.read("/open/second")).toEqual(Uint8Array.of(1, 2, 3))
+  expect(paused).toBe(Number(chosen !== Core.RUST))
+  expect(steps > callsBefore).toBe(chosen !== Core.RUST)
+})
+
+test("replacing the Worker changes the owner of setup, calls and program actions", () => {
+  const first = makeWorld()
+  const second = makeWorld()
+  const { seat, guest } = first
+  const moved = first.with({ calls: second.calls, stops: second.stops })
+  expect(moved.guest).toBe(guest)
+  expect(moved.seat).toBe(seat)
+  expect(moved.kernel).toBe(second.kernel)
+  expect(moved.files).toBe(second.files)
+  moved.root.put("/open/moved", Uint8Array.of(6, 7))
+  expect(first.root.isThere("/open/moved")).toBe(false)
+  expect(stat(moved, "/open/moved")).toBe(2)
+  expect(second.root.read("/open/moved")).toEqual(Uint8Array.of(6, 7))
+  const { slot } = seat.proc
+  moved.programs.setRunning(slot, true)
+  expect(second.kernel.proc(slot, P.Active)).toBe(1)
+  expect(first.kernel.proc(slot, P.Active)).toBe(0)
+  moved.jobs.setRoom(7)
+  expect(second.jobs.room).toBe(7)
+  expect(first.jobs.room).toBe(0)
+})
+
+function checkBuild(world: World, isChecked: boolean): void {
+  const { kernel, at, tasks } = world
+  const next = newWorkerWith(newProgramMemory(), kernel.memory, at, OTHER, tasks)
+  expect(next.kernel.core).toBeDefined()
+  expect(next.kernel.core).not.toBe(kernel.core)
+  expect(next.kernel.core instanceof CheckedCore).toBe(isChecked)
+  expect(next.files.lock).toBe(next.kernel.mutex)
+  expect(stat(next, "/open/a")).toBe(4096)
+  const disk = diskCore(new TableOwner(kernel.memory, at, DISK_OWNER))
+  expect(disk instanceof CheckedCore).toBe(isChecked)
+  expect(disk.modules.tables.buffer).toBe(kernel.memory)
+}
+
+inRust("later Workers and the disk use their own world's build after another selection", async () => {
+  const world = makeWorld()
+  const other = checked ? Core.RUST : Core.CHECKED
+  const select = await prepareCore(other, coreFile)
+  try {
+    select()
+    const second = makeWorld()
+    checkBuild(world, checked)
+    forgetCore()
+    checkBuild(second, !checked)
+    expect(() => makeWorld()).toThrow(/chooseForFile/)
+    expect(() => newWorkerWith(newProgramMemory(), new SharedArrayBuffer(0), world.at, OTHER, []))
+      .toThrow(/chooseForFile/)
+  } finally {
+    await chooseCore(chosen, coreFile)
+  }
+})
+
+inRust("a missing counter reply, an errno and success without a change all fail", () => {
+  const { kernel } = makeWorld()
+  const count = spyOn(kernel.core!, "countMemory")
+  try {
+    count.mockReturnValueOnce(undefined)
+    expect(() => countPages(kernel, 1)).toThrow("the host did not count the pages")
+    for (const answer of [-Errno.IO, 0, 1]) {
+      count.mockReturnValueOnce(answer)
+      expect(() => countPages(kernel, 1)).toThrow(`expected 1, received ${answer}, holds 0`)
+    }
+    expect(count).toHaveBeenCalledTimes(4)
+    expect(kernel.memoryHeld()).toBe(0)
+  } finally {
+    count.mockRestore()
+  }
+})
