@@ -1,5 +1,7 @@
 /** Real page startup and shutdown. The browser supplies the Worker and releases its lifetime lock. */
 import { expect, spyOn, test } from "bun:test"
+import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
+import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Bell } from "../../../kernel/lane/layout.ts"
 import { System } from "../../../kernel/page/system.ts"
@@ -218,6 +220,7 @@ test.skipIf(selected === Core.TYPESCRIPT)(
   async () => {
     const { core } = choice()
     if (!core) throw new Error("no core selected")
+    const url = "https://example.test/runtime/kernel.wasm"
     const failure = new WebAssembly.LinkError("incompatible kernel")
     const locks = new PlayedLocks()
     const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
@@ -229,13 +232,20 @@ test.skipIf(selected === Core.TYPESCRIPT)(
       if (typeof message === "object" && message && "drop" in message) dropped.resolve()
     })
     class WrongBuild extends PageInRust {
-      override makeReady(): never {
-        throw failure
+      constructor(kernel: TableOwner, modules: CoreModules, report: (error: unknown) => void) {
+        super(kernel, modules, report, () => {
+          throw failure
+        })
       }
     }
     try {
       const opening = System.boot({
-        core: { ...core, PageInRust: WrongBuild },
+        core: {
+          ...core,
+          addressOf: () => url,
+          getModule: () => core.getModule(CORE_FILE),
+          PageInRust: WrongBuild,
+        },
         firstPrograms: async () => ({
           rows: [],
           image: { entries: [], bytes: new SharedArrayBuffer(0) },
@@ -247,7 +257,12 @@ test.skipIf(selected === Core.TYPESCRIPT)(
         makeWorker: () => disk as unknown as Worker,
         onError: (error) => failures.push(error),
       })
-      await expect(opening).rejects.toBe(failure)
+      await expect(opening).rejects.toBeInstanceOf(RuntimeFileError)
+      await expect(opening).rejects.toMatchObject({
+        cause: failure,
+        reason: RuntimeFileFailure.OTHER_VERSION,
+        url,
+      })
       await dropped.promise
       expect(messages).toHaveBeenCalledTimes(2)
       expect(ledger.snapshot().reservedBytes).toBeGreaterThan(0)

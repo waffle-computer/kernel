@@ -1,16 +1,18 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import { Head } from "../tables/store.ts"
 import type { BellOf } from "../tables/process.ts"
-import { type Kernel, type PageInRust, newMemory, wordsOf, unlessTold } from "../core.ts"
+import { type Kernel, newMemory, wordsOf, unlessTold } from "../core.ts"
 import { DISK_OWNER, G, HOME, LANES, NO_BIRTH, NONE } from "../tables/layout.ts"
 import { type KernelLayout, kernelLayout, type Sizes } from "../tables/memory.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import type { CoreModules } from "../core/core.ts"
-import type { CoreSource, GetModule, ModuleOf } from "../core/source.ts"
+import { RuntimeFileError, RuntimeFileFailure } from "../../core/control/runtime-file-error.ts"
+import { CORE_FILE, type CoreSource, type GetModule, type ModuleOf } from "../core/source.ts"
 import type { Areas } from "../core/tables.ts"
-import type { Gates } from "../core/load.ts"
-import type { PageOwner, RustPageOwner } from "../core/page-in-rust.ts"
+import { compileForLanes, type Gates, loadModules } from "../core/load.ts"
+import { fetchModule } from "./first-core.ts"
+import { PageInRust, type PageOwner, type RustPageOwner } from "../core/page-in-rust.ts"
 import { attachHandles, pageInTypeScript } from "./own/page-in-typescript.ts"
 import { makeBell } from "../lane/layout.ts"
 import {
@@ -51,7 +53,14 @@ import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { pageFiles, type PageFiles } from "./page-files.ts"
 import { besides, programRows } from "./program-rows.ts"
-import { fetchBytes, type fetchJson, type Load, loading, loadScript } from "./runtime-files.ts"
+import {
+  fetchBytes,
+  type fetchJson,
+  type Load,
+  loading,
+  loadScript,
+  urlOf,
+} from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
 import { excuse, NeedsReload, OtherBuild } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
@@ -211,6 +220,33 @@ async function loadPrograms(
   haveAsked()
   return { rows, image: await image }
 }
+/** Each host supplies its file addresses. Only a program with an adapter asks for the lane module. */
+export function coreIn(
+  { core, laneCore }: Pick<Sources, "core" | "laneCore">,
+  getModule = fetchModule,
+): CoreSource {
+  return {
+    addressOf: (file) => (file === CORE_FILE ? core() : laneCore()),
+    getModule,
+    loadModules,
+    compileForLanes,
+    PageInRust,
+  }
+}
+function loadFailure(source: CoreSource, cause: unknown): unknown {
+  if (!(cause instanceof WebAssembly.LinkError || cause instanceof WebAssembly.CompileError))
+    return cause
+  const url = urlOf(source.addressOf(CORE_FILE))
+  return new RuntimeFileError(url, RuntimeFileFailure.OTHER_VERSION, { cause })
+}
+function linkPage(core: PageInRust, source: CoreSource): void {
+  try {
+    core.makeReady()
+  } catch (cause) {
+    throw loadFailure(source, cause)
+  }
+}
+
 const modulesOf =
   (core: CoreSource, load: Load, getModule = core.getModule): ModuleOf =>
   async (file) =>
@@ -279,6 +315,8 @@ function loadPage(ground: Ground): Promise<[Programs, RustPage | undefined]> {
           whileProgramsCome(source, modulesOf(source, load, options.getModule), ground, {
             asked: asked.promise,
             admit: (bytes) => admit(bytes, over),
+          }).catch((cause: unknown) => {
+            throw loadFailure(source, cause)
           }),
       ]),
     options,
@@ -442,14 +480,15 @@ export class System {
     const cancel = volume && source && !options.startDisk ? new AbortController() : undefined
     try {
       counted?.add(imageBytes(image) + (inRust ? 0 : bell.words.byteLength))
-      const allowance = new PageAllowance(counted, "modules" in page ? page.core : page.kernel)
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }
       const disk = cancel ? { ...withCore, signal: duringOpen(cancel, signal) } : withCore
       opening = openFiles(memory, at, image, disk, pageLock, bell)
       // While the disk Worker opens the volume, the page thread is free of program downloads.
-      if (volume) page.core?.makeReady()
+      if (volume && source && page.core) linkPage(page.core, source)
+      // A bounded ledger calls back immediately. Link first so that a wrong build keeps its cause.
+      const allowance = new PageAllowance(counted, "modules" in page ? page.core : page.kernel)
       const { own, brought } = await opening
       const chosen = { ...withCore, workers }
       system = new System(page, at, image, chosen, pageLock, own, brought, bell, allowance)

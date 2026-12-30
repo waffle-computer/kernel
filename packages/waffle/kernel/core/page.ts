@@ -571,7 +571,10 @@ export class PageCore {
   makeReady(): void {
     try {
       this.instance ??= this.begin()
-    } catch {
+    } catch (cause) {
+      // Retrying the same incompatible module cannot fix its imports.
+      if (cause instanceof WebAssembly.LinkError || cause instanceof WebAssembly.CompileError)
+        throw cause
       // Nobody needs it yet, and a start that ends before never does. The first call tries again, and says why it fails.
     }
   }
