@@ -279,6 +279,7 @@ function nonThreadedSharedModuleBytes(
     readonly limits?: number
     readonly withThreadSpawn?: boolean
     readonly withThreadStart?: boolean
+    readonly withTypedReferences?: boolean
   } = {},
 ): Uint8Array {
   const functions = [
@@ -288,13 +289,20 @@ function nonThreadedSharedModuleBytes(
   const extraImports = options.withThreadSpawn
     ? [text("wasi").concat(text("thread-spawn"), [0, 0])]
     : []
+  // A table and a global of nullable references to type 0.
+  const typed = options.withTypedReferences
+    ? [
+        text("env").concat(text("table"), [1, 0x63, 0, 0, 1]),
+        text("env").concat(text("callback"), [3, 0x63, 0, 0]),
+      ]
+    : []
   const memory = text("env").concat(
     text("memory"),
     [2, options.limits ?? SHARED_CAPPED_LIMITS],
     integer(options.initial ?? 1),
     integer(options.maximum ?? 4096),
   )
-  const allImports = [...functions, ...extraImports, memory]
+  const allImports = [...functions, ...extraImports, ...typed, memory]
   const imports = [allImports.length].concat(...allImports)
   const definedIdx = functions.length + extraImports.length
   const names = [3].concat(
@@ -325,6 +333,9 @@ test("non-threaded shared-memory guest imports one capped shared env.memory with
     writeFileSync(path, nonThreadedSharedModuleBytes())
     verifyWasiGuest(path, { sdk, sharedMemory: true })
     assert.throws(() => verifyWasiGuest(path, { sdk }), /guest memory must not be imported/)
+
+    writeFileSync(path, nonThreadedSharedModuleBytes({ withTypedReferences: true }))
+    verifyWasiGuest(path, { sdk, sharedMemory: true })
 
     writeFileSync(path, nonThreadedSharedModuleBytes({ maximum: 1024 }))
     verifyWasiGuest(path, { sdk, sharedMemory: true, sharedMemoryMaximumPages: 1024 })
