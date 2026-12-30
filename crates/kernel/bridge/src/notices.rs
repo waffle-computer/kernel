@@ -1,9 +1,11 @@
 //! `inotify_init1`, `inotify_add_watch` and `inotify_rm_watch`.
 use crate::events::make;
 use crate::program::{Path, bad_address};
+use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, finish, turns};
 use crate::{once_free, or_negative, registers};
 use abi::layout::FileKind;
+use abi::start;
 
 mod kernel {
     use abi::Answer;
@@ -22,9 +24,9 @@ pub extern "C" fn inotify_init1(flags: i32) -> Done {
 pub extern "C" fn inotify_add_watch(fd: i32, path: u32, bytes: u32, mask: i32) -> Done {
     turns(bytes);
     let added = Path::of(path, bytes).map_or_else(bad_address, |path| {
-        once_free(|| {
+        Starts::at(start::AT_CWD).find(|directory, _| {
             path.send();
-            registers::watch_file(fd, mask, path)
+            registers::watch_file(directory, fd, mask, path).result()
         })
     });
     finish(Call::InotifyAddWatch, bytes, or_negative(added))

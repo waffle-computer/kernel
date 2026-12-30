@@ -12,11 +12,12 @@ use crate::pages::{
     Extent, Halt, LARGEST, MAPS_OF_A_STEP, Spared, cut_pages, give_back, page_index, page_offset,
     page_to_write, pages_of, place_of, small_step,
 };
+use crate::renewals;
 use crate::rights::expect_open;
 use crate::room::with_room;
 use crate::{events, pipes, proc, sockets, terminals};
 use abi::layout::{Device, Errno, FileKind, open_flag, told};
-use abi::{Numbered, Refusal, Reply, Stop, TO_SAVE};
+use abi::{IS_FILE, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use ground::bytes::Bytes;
 use ground::edit::Edit;
 use ground::host;
@@ -31,7 +32,8 @@ use ground::word::Named;
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
 /// that the program has so many in all. They go to `place`, as `pwrite` wants it, or where the position of the open file is when
-/// that is below 0. With `O_APPEND` it is always the end, as on Linux. [`TO_SAVE`] may be beside the count.
+/// that is below 0. With `O_APPEND` it is always the end, as on Linux. [`TO_SAVE`] may be beside the count, and [`IS_FILE`] beside
+/// `NotHere`: the bytes for a file go into it as one change, so what doesn't fit onto the stage begins with `take_pages`.
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
@@ -57,6 +59,9 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     let is_terminal = kind == Some(FileKind::Tty) || kind == Some(FileKind::Master);
     if is_terminal && spot.is_position() {
         return terminals::write(caller, fd, bytes, step);
+    }
+    if kind == Some(FileKind::Regular) {
+        return Reply::with(Refusal::NotHere.into(), IS_FILE);
     }
     let look = Look { kind, own };
     write_elsewhere(&mut outside, me, look, fd, spot, bytes, step).into()
@@ -102,9 +107,6 @@ fn write_elsewhere(
     step: Step,
 ) -> Result<u32, Stop> {
     let kind = look.kind;
-    if kind == Some(FileKind::Regular) {
-        return Err(Refusal::NotHere.into());
-    }
     if !spot.is_position() || is_never_written(kind) {
         expect_still(outside, me.number(), look, fd, spot, step).unpack()?;
         return Err(ANOTHER_BY_NOW.into());
@@ -633,10 +635,6 @@ fn resize_open(
         if step.is_later() {
             return cut_on(edit, me, opened(me, fd, step)?, size_of_file(size)?, ms);
         }
-        // A step that goes on has its file already.
-        if me.thread.uses().is(None) {
-            me.file(fd)?;
-        }
         let file = opened(me, fd, step)?;
         can_resize(edit.quiet(), file.row())?;
         let size = size_of_file(size)?;
@@ -645,7 +643,7 @@ fn resize_open(
             return Ok(false);
         }
         let Target { handle, inode, .. } = target_of(Some(edit.quiet()), me, fd, step)?;
-        let is_more_left = resize(edit, me.process, inode, size, ms)?;
+        let is_more_left = resize_far(edit, me.process, inode, size, ms)?;
         keep(*edit, me, file, step);
         // Once for the whole call.
         if !is_more_left {
@@ -673,9 +671,13 @@ fn cut_on(edit: Edit, me: Caller, file: FileId, size: f64, ms: f64) -> Result<bo
     }
     Ok(is_more_left)
 }
-/// Whether a program may change the size of what it has open.
+/// Whether a program may change the size of what it has open. A call that has waited asks this of the file that it keeps, and another
+/// thread may have put that there just before the wait.
 #[inline(always)]
 fn can_resize(quiet: Quiet, row: &File) -> Result<(), Refusal> {
+    if row.flags().get().is_path_only() {
+        return Err(Errno::EBADF.into());
+    }
     let kind = row.kind();
     Behind::of(kind.get()).stored_or(Some(quiet), row, Errno::EINVAL)?;
     let has_size = kind.is(FileKind::Regular) || kind.is(FileKind::Computed);
@@ -734,23 +736,45 @@ pub fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> R
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), Some(by));
     Ok(is_more_left)
 }
+/// The same with all steps of whoever may not wait between two of them. That is the page. It would have to say that the file is cut only
+/// in part when somebody else has the lock before the next one. So nobody gets the lock before the file is as long as it should be. A
+/// step takes some microseconds.
+#[inline(always)]
+pub fn resize_far(
+    edit: Edit,
+    by: &Process,
+    inode: InodeId,
+    size: f64,
+    ms: f64,
+) -> Result<bool, Halt> {
+    loop {
+        let is_more_left = resize(edit, by, inode, size, ms)?;
+        if !is_more_left || edit.worker() != Owner::PAGE {
+            return Ok(is_more_left);
+        }
+        edit.savepoint();
+    }
+}
 /// Takes a file's bytes away, or of a long one as many as one change can. Answers how many pages are left. Contents that are elsewhere are
 /// gone with the first step: what is left of the file is as good as any other then.
 #[inline(always)]
 pub fn empty(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
+    renewals::finish(edit, inode);
     edit.open(inode);
     if source_of(inode).is_some() {
         forget_source(edit, inode);
     }
-    clear_pages(edit, inode, ms, by)
-}
-/// Discard old pages while keeping the source installed by an image update.
-#[inline(always)]
-pub fn clear_pages(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
     let left = cut_pages(edit, inode, pages_of(inode.row().size().get()), 0);
     let size = left as f64 * PAGE_BYTES as f64;
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), by);
     left
+}
+/// Takes all of them away in this hold of the lock, for the page, as [`resize_far`].
+#[inline(never)]
+pub fn empty_far(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) {
+    while empty(edit, inode, ms, by) > 0 {
+        edit.savepoint();
+    }
 }
 /// Nothing stands for its contents any more.
 #[inline(never)]

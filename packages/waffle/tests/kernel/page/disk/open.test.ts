@@ -253,6 +253,9 @@ class Site implements SiteStorage, Directory {
     if (this.listingFails) throw this.listingFails
     yield* this.names
   }
+  getDirectoryHandle(): Promise<never> {
+    return Promise.reject(new Error("this site has no folders"))
+  }
   getFileHandle(name: string): Promise<{ createSyncAccessHandle(): Promise<DiskFile> }> {
     if (!this.names.includes(name)) this.names.push(name)
     return Promise.resolve({ createSyncAccessHandle: () => this.openFile() })

@@ -293,6 +293,8 @@ const grow = op(OpKind.TRUNCATE, { length: MAPPED_BLOCKS * BLOCK })
 const install = op(OpKind.INSTALL, { length: 3 * BLOCK })
 const installMapped = op(OpKind.INSTALL, { length: MAPPED_BLOCKS * BLOCK })
 const installShorter = op(OpKind.INSTALL, { length: 100 })
+/** Each time with the same contents. */
+const installSame = op(OpKind.INSTALL, { length: 100, fill: 1 })
 const pendMapped = op(OpKind.PEND, { length: MAPPED_BLOCKS * BLOCK })
 const pendThird = op(OpKind.PEND, { path: "/c", length: MAPPED_BLOCKS * BLOCK })
 const bring = op(OpKind.BRING, { length: MAPPED_BLOCKS * BLOCK })
@@ -1991,11 +1993,14 @@ export const cases = {
     ]),
     turn([read]),
   ),
-  /** With an update of the system image, the next start sees from the length that it has to do it again. */
+  /**
+   * The file is the new version of a program by then. The next start has nothing to do, and nothing of the old one comes back when it
+   * grows.
+   */
   "update-ends-between-two-steps": scenario(
     CHROMIUM,
-    turn([op(OpKind.INSTALL, LARGE), bringLarge, sync, begin(installShorter), sync]),
-    turn([installShorter, sync, grow, read, sync]),
+    turn([op(OpKind.INSTALL, LARGE), bringLarge, sync, begin(installSame), sync]),
+    turn([installSame, sync, grow, read, sync]),
     turn([read]),
   ),
   /** One that has its contents only gets shorter, and nothing is behind its new end when it grows. */

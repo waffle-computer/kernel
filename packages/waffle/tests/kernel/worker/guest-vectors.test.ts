@@ -13,7 +13,7 @@ import {
   parkPlacement,
   type SystemCall,
 } from "../../../kernel/abi/placement.ts"
-import { EFAULT, ENOSYS, FdFlag, Whence } from "../../../kernel/abi/wire.ts"
+import { EFAULT, FdFlag, Whence } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Access, Errno } from "../../../kernel/tables/layout.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
@@ -261,11 +261,6 @@ function saidBy(
 }
 const moved = (count: number): Said => ({ answer: 0, count, isLeft: false })
 const refused = (answer: number): Said => ({ answer, count: NO_COUNT, isLeft: false })
-/**
- * A write whose list names nothing any more has moved nothing. A step over the stage takes that for a call that isn't for Rust, and
- * then nobody makes it. Once it says what it is, both are the same.
- */
-const NOTHING_LEFT: Said = { answer: ENOSYS, count: NO_COUNT, isLeft: true }
 
 const From = { PIPE: "a pipe", FILE: "a file", PLACE: "a place in a file" } as const
 type From = (typeof From)[keyof typeof From]
@@ -324,7 +319,7 @@ for (const bytes of LENGTHS)
       })
       const said = saidBy(s, count, WRITE, pipe[1], list, 2)
       expect(s.onRead).toBeUndefined()
-      expect(said).toEqual(want.length > 0 ? moved(want.length) : NOTHING_LEFT)
+      expect(said).toEqual(want.length > 0 ? moved(want.length) : refused(EFAULT))
       expectBytes(change, s.drain(pipe[0]), want)
       s.expectNextIsNew(change, pipe)
     })
@@ -346,10 +341,9 @@ for (const bytes of LENGTHS)
         const [place, from] = name === PWRITE ? [[BigInt(PLACE)], PLACE] : [[], 0]
         const said = saidBy(s, count, name, fd, list, 2, ...place)
         expect(s.onRead).toBeUndefined()
-        const nothing = bytes > STAGE_BYTES ? refused(EFAULT) : NOTHING_LEFT
         expect({ name, ...said }).toEqual({
           name,
-          ...(want.length > 0 ? moved(want.length) : nothing),
+          ...(want.length > 0 ? moved(want.length) : refused(EFAULT)),
         })
         const contents = new Uint8Array(FILE_BYTES).fill(UNTOUCHED)
         contents.set(want, from)
@@ -390,7 +384,7 @@ test("a write whose whole list turns into something else moves nothing", () => {
   const at = io.args.payload("bytes", payload(10))
   const list = io.args.list("list", [at, 10])
   const { answer } = io.look(WRITE, [writes, list, 1, io.args.output("count", 4)])
-  expect(answer).toBe(NOTHING_LEFT.answer!)
+  expect(answer).toBe(EFAULT)
   const task = world.seat.proc
   expect(world.by.setFlags(task, reads, FdFlag.NONBLOCK)).toBe(0)
   expect(world.by.read(task, reads, new Uint8Array(10))).toBe(-Errno.AGAIN)

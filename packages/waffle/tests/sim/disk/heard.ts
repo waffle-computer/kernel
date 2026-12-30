@@ -17,7 +17,7 @@ const interrupted: Partial<Record<CaseName, OpKind>> = {
 const isInterruption = (note: unknown): note is Interruption =>
   typeof note === "object" && note !== null && "interrupted" in note
 
-/** Only these directed cases guarantee that shortening the file needs another step. */
+/** Only these directed cases guarantee that shortening the file needs another step. The first one of an update gives it the new length. */
 export function expectInterruption(name: CaseName, report: RunReport): void {
   const kind = interrupted[name]
   if (kind === undefined) return
@@ -25,7 +25,8 @@ export function expectInterruption(name: CaseName, report: RunReport): void {
   expect(stops).toHaveLength(1)
   const stop = stops[0]!
   expect(stop.interrupted).toBe(kind)
-  expect(stop.left).toBeGreaterThan(stop.wanted)
+  if (kind === OpKind.INSTALL) expect(stop.left).toBe(stop.wanted)
+  else expect(stop.left).toBeGreaterThan(stop.wanted)
   expect(stop.left).toBeLessThan(stop.before)
 }
 

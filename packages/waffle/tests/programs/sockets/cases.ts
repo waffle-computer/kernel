@@ -704,6 +704,33 @@ const alone: readonly Case[] = [
     out: lines("SO_TYPE: 1 byte, right 1, SO_DOMAIN: 1 byte, right 1"),
   },
   {
+    name: "SO_LINGER without time doesn't reset a unix socket",
+    script: "linger unix",
+    out: lines(
+      "unix: SO_LINGER: 1 0",
+      "closed: IN OUT HUP, read 3 abc",
+      "then: IN OUT HUP, read 0, 0",
+    ),
+  },
+  {
+    name: "a unix socket with SO_LINGER is still reset for what nobody read",
+    script: "linger unix unread",
+    out: lines(
+      "unix: SO_LINGER: 1 0",
+      "closed: IN OUT ERR HUP, read 3 abc",
+      "then: IN OUT ERR HUP, read ECONNRESET, 0",
+    ),
+  },
+  {
+    name: "SO_LINGER without time resets a TCP connection",
+    script: "linger tcp",
+    out: lines(
+      "tcp: SO_LINGER: 1 0",
+      "closed: IN OUT ERR HUP, read 3 abc",
+      "then: IN OUT ERR HUP, read ECONNRESET, 0",
+    ),
+  },
+  {
     name: "SO_LINGER reads back",
     script: "options linger",
     out: lines("SO_LINGER: 1 7"),

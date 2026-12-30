@@ -396,6 +396,9 @@ impl<E: Into<Stop>> From<Result<u32, E>> for Reply {
 
 /// Beside the count of a write: the program hears of these bytes only once the disk has them, as `O_SYNC` and `O_DSYNC` want it.
 pub const TO_SAVE: u32 = 1 << 31;
+/// Beside [`Refusal::NotHere`], when a write has more bytes than the stage holds and there is a file at its descriptor. Its pages have
+/// to be taken first. When whoever makes the call has asked for them already, another file or a stream was there at that moment.
+pub const IS_FILE: u32 = 1;
 
 /// What the kernel's `open` has made.
 #[derive(Clone, Copy)]

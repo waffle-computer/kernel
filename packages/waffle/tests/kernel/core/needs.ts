@@ -37,7 +37,9 @@ import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { Change } from "../../../kernel/tables/watches.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import { WatchProgram } from "./watching-program.ts"
+import { Bit, Change } from "../../../kernel/tables/watches.ts"
 import {
   DISK_OWNER,
   Errno,
@@ -984,6 +986,34 @@ const cases: Cases = {
           )
     }
     f.isTrue(`${LONGER}: it waited only once`, waited.get(`${LONGER} ${AT_CWD}`)! > 1)
+  },
+  "a watch is on what the path led to where the call began, wherever another thread goes while it waits"(
+    f,
+  ) {
+    const cold = new Cold(f)
+    const { h } = cold
+    makeTwo(f, cold, "/open", (path) => cold.gives("mkdir", () => mkdir(h, `${path}/in`), 0))
+    const goesTo = anotherThread(f, h)
+    const program = new WatchProgram(h)
+    program.onPark = () => parking.park!()
+    const inotify = program.inotify(Flag.NONBLOCK)!
+    f.isTrue(`a descriptor: ${inotify}`, inotify >= 0)
+    const park = (): void => {
+      cold.serve()
+      if (cold.parks === 1) goesTo(1)
+    }
+    const watches = (): number => program.observe(inotify, "in", Change.CREATED)!
+    cold.near.forget()
+    cold.gives("inotify_add_watch", watches, 1, park)
+    f.isTrue("it waited for nothing", cold.parks > 0)
+    const heardAfter = (path: string): string | number | undefined => {
+      cold.gives("mkdir", () => mkdir(h, path), 0)
+      return program.news(inotify)
+    }
+    const created = (Change.CREATED | Bit.ISDIR) >>> 0
+    f.equal("where the call began", heardAfter("/open/one/in/new"), `1:${created.toString(16)} new`)
+    f.equal("where the program is now", heardAfter("/open/two/in/new"), Errno.AGAIN)
+    f.isWhole(h)
   },
   "a call goes on from the directory where it began when the thread that has left it is over"(f) {
     const cold = new Cold(f)
