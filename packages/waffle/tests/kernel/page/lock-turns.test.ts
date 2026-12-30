@@ -24,14 +24,16 @@ function failToTake({ tables, inRust }: PageStore): () => void {
 const errnoIn = (error: unknown): unknown => (isVfsErrnoError(error) ? error.errno : error)
 const pageWaits = (words: Int32Array): boolean =>
   (Atomics.load(words, Head.LOCK) & LOCK_WAITERS) !== 0
+function createFile(files: PageStore["files"]): number {
+  const { inRust } = files
+  if (!inRust) return files.open(ROOT_INO, "/new", OpenFlag.CREAT, 0o600)
+  return inRust.sure(inRust.open("/new", OpenFlag.CREAT, 0o600, { acts: ActsAs.Itself }))
+}
 test("the page opens the file once a competing writer gives the lock back", async () => {
   const { files, words, lock, beside } = pageStore()
   const { inRust } = files
   lock.take()
-  const opening = files.patient(() => {
-    if (!inRust) return files.open(ROOT_INO, "/new", OpenFlag.CREAT, 0o600)
-    return inRust.sure(inRust.open("/new", OpenFlag.CREAT, 0o600, { acts: ActsAs.Itself }))
-  })
+  const opening = files.patient(() => createFile(files))
   while (!pageWaits(words)) await Bun.sleep(1)
   lock.drop()
   const handle = await opening
@@ -43,16 +45,19 @@ test("the page opens the file once a competing writer gives the lock back", asyn
   expect(files.close(handle)).toBe(0)
 })
 test("a page whose file call throws doesn't wait for the lock any more", async () => {
-  const { files, words, lock } = pageStore()
+  const { files, words, lock, beside } = pageStore()
+  const failure = new Error("out of memory")
   lock.take()
   const call = files.patient(() => {
-    files.lock.take()
-    files.lock.drop()
-    throw new Error("out of memory")
+    const handle = createFile(files)
+    expect(handle).toBeGreaterThan(0)
+    expect(files.close(handle)).toBe(0)
+    throw failure
   })
   while (!pageWaits(words)) await Bun.sleep(1)
   lock.drop()
-  await expect(call).rejects.toThrow("out of memory")
+  await expect(call).rejects.toBe(failure)
+  expect(beside.root.look("/new").ino).toBeGreaterThan(0)
   expect(pageWaits(words)).toBe(false)
 })
 type Stop = () => Promise<void>

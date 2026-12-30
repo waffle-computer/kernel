@@ -137,7 +137,9 @@ test.if(core === Core.CHECKED || core === Core.LOADS)(
       files.w[question + LoadField.STATE] = LoadState.DONE
       files.w[inode + InodeField.ABSENT] = 0
       files.w[inode + InodeField.COUNT] = 0
+      const before = kernel.proc(seat.proc.slot, P.Wake)
       expect(rust.endDiskWaits()).toBe(true)
+      expect(kernel.proc(seat.proc.slot, P.Wake)).not.toBe(before)
     })
     // The first lock looks up the stored directory. The next keeps the start of the listing.
     world.meanwhile = () => {

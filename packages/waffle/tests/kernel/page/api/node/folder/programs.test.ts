@@ -46,10 +46,11 @@ beforeEach(() => {
   const elsewhere = programsIn(world.calls)
   const { proc } = world.seat
   const { core } = world.kernel
-  const files = core ? undefined : new ProgramFiles(world.calls)
   function look(path: string): number {
     const by = new Unfinished(proc.slot)
-    const found = core ? core.findProgram(proc.slot, path, by) : files!.find(proc, path, by)
+    const found = core
+      ? core.findProgram(proc.slot, path, by)
+      : new ProgramFiles(world.calls).find(proc, path, by)
     if (typeof found === "number") return found
     throw new Error(`${path} is in the store`)
   }

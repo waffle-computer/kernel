@@ -128,7 +128,9 @@ test("the simulator reads the same isolation diagnostics without a kernel, and t
   expect(wrong).toContain(message)
   const lock = new LockKeeper(kernel, kernel.worker)
   lock.take()
-  expect(brokenRulesLocked(kernel, { memory: kernel.memory, at, w: files.w, lock })).toContain(message)
+  expect(brokenRulesLocked(kernel, { memory: kernel.memory, at, w: files.w, lock })).toContain(
+    message,
+  )
   expect(holderOf(kernel)).toBe(0)
 })
 
@@ -177,6 +179,8 @@ test("a live audit that throws still gives the lock back", () => {
   }
   const lock = new LockKeeper(kernel, kernel.worker)
   lock.take()
-  expect(() => brokenRulesLocked(unreadable, { memory: kernel.memory, at, w: files.w, lock })).toThrow("cannot read the kernel")
+  expect(() =>
+    brokenRulesLocked(unreadable, { memory: kernel.memory, at, w: files.w, lock }),
+  ).toThrow("cannot read the kernel")
   expect(holderOf(kernel)).toBe(0)
 })

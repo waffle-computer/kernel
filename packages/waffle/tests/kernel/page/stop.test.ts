@@ -224,7 +224,9 @@ test.each(Object.values(Moment))(
       call = files.patient(() => unlink(files, "/none"))
     }
     if (moment === Moment.BEFORE) {
-      page.condemn(HOME)
+      if (page.core) expect(page.core.condemn(HOME)).toBe(true)
+      else page.condemn(HOME)
+      expect(worker.tryTake()).toBe(false)
       stopNow()
     }
     const answer = system.stop()

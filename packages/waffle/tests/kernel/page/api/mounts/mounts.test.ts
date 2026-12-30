@@ -258,7 +258,7 @@ test("a mount says where it is also when others have the lock just then", async 
   if (files.inRust) files.inRust.mounts.pathOf = blocked
   else {
     const pathOf = files.pathOf.bind(files)
-    files.pathOf = (row) => files.lock.held() ? pathOf(row) : blocked()
+    files.pathOf = (row) => (files.lock.held() ? pathOf(row) : blocked())
   }
   expect(placeOf(await mounts.mount({ at: "/link", type: "tmpfs" }))).toBe("/real")
   expect(busy).toBeGreaterThan(0)

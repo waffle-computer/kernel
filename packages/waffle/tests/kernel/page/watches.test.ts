@@ -1,6 +1,5 @@
 /** Whoever watches files hears of every change, whatever happens beside that, until it leaves. */
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { PageWatches } from "../../../kernel/page/page-watch.ts"
 import { type WatchBatch, WatchBatchKind } from "../../../kernel/page/watch-batch.ts"
 import { pageStore } from "./page-store.ts"
 import { chooseForFile } from "../scene.ts"
@@ -23,13 +22,23 @@ function watched() {
   return { ...store, heard, onBatch, create }
 }
 
-test("events that were taken reach their watcher, also when something throws after that change of the tables", async () => {
-  const { page, files, tables, heard, onBatch, create } = watched()
-  // Only the way through TypeScript can throw there.
-  const watches = new PageWatches(page, files, tables)
-  const thrown = Promise.withResolvers<unknown>()
-  const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
-  const leave = await watches.watch("/", { onBatch })
+/** TypeScript can throw on release. Rust returns a whole batch, so interrupt the next read in the same turn. */
+function failAfterBatch(
+  { inRust, tables, page }: ReturnType<typeof watched>,
+  error: Error,
+): () => void {
+  const fail = (): never => {
+    throw error
+  }
+  if (inRust) {
+    const read = inRust.take.bind(inRust)
+    const take = spyOn(inRust, "take").mockImplementation((into) => {
+      const bytes = read(into)
+      if (bytes !== undefined && bytes > 0) take.mockImplementationOnce(fail)
+      return bytes
+    })
+    return () => take.mockRestore()
+  }
   const takeFor = tables.takeFor.bind(tables)
   const drop = page.mutex.drop.bind(page.mutex)
   const dropping = spyOn(page.mutex, "drop")
@@ -39,19 +48,37 @@ test("events that were taken reach their watcher, also when something throws aft
     take.mockRestore()
     dropping.mockImplementationOnce(() => {
       drop()
-      throw new Error("the lock's own")
+      throw error
     })
     return bytes
   })
-  create("one")
-  expect(String(await thrown.promise)).toContain("the lock's own")
-  create("two")
-  while (!heard.includes("two")) await Bun.sleep(1)
-  expect(heard).toContain("one")
-  dropping.mockRestore()
-  report.mockRestore()
-  await leave()
-  watches.stop()
+  return () => {
+    take.mockRestore()
+    dropping.mockRestore()
+  }
+}
+
+test("events that were taken reach their watcher, also when something throws after that change of the tables", async () => {
+  const store = watched()
+  const { watches, heard, onBatch, create } = store
+  const thrown = Promise.withResolvers<unknown>()
+  const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
+  const leave = await watches.watch("/", { onBatch })
+  const failure = new Error("after taking the batch")
+  const restore = failAfterBatch(store, failure)
+  try {
+    create("one")
+    expect(await thrown.promise).toBe(failure)
+    restore()
+    create("two")
+    await watches.flush()
+    expect(heard).toEqual(["one", "two"])
+  } finally {
+    restore()
+    report.mockRestore()
+    await leave()
+    watches.stop()
+  }
 })
 test("a new watch goes on when the last one of the same file ends while it is being added", async () => {
   const { watches, heard, onBatch, create } = watched()
