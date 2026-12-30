@@ -1,4 +1,4 @@
-/** A selected Rust core must never leave an inotify queue or terminal owned by the other core. */
+/** A page without an instance of the core must never leave an inotify queue or a terminal that nobody owns. */
 import { tryCreateHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { PathRows } from "../core/path-rows.ts"

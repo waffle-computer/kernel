@@ -1,4 +1,4 @@
-/** `epoll` for the tests of other calls. Each of these is a call of whoever has the turn, so it does the same in either core. */
+/** `epoll` for the tests of other calls. Each of these is a call of whoever has the turn. */
 import { Ready } from "../../../kernel/tables/process.ts"
 import { type Ctl, EVENT_BYTES } from "../../../kernel/tables/events.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"

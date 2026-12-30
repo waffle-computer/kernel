@@ -23,7 +23,7 @@ import { imageFile, pend, sourceOf } from "../elsewhere.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted, rescued } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
-import { expectDiskCore, expectPages, expectRemoved, expectSync, putPages } from "./checked.ts"
+import { expectPages, expectRemoved, expectSync, putPages } from "./checked.ts"
 
 await chooseForFile(afterAll)
 const SIZES = { inodes: 256, pages: 256 }
@@ -185,7 +185,6 @@ test("rescuing a missing source record preserves its neighbours", () => {
   fileAt(moved.store, "/tool", OLD, 50)
   expect(moved.store.stat("/good/tool", true, newStat())).toBe(-StoreErrno.NOENT)
   const left = rescued(saved(file), SIZES)
-  expectDiskCore(left.disk)
   expect(left.store.stat("/bad/tool", true, newStat())).toBe(-StoreErrno.NOENT)
   expectPages(left.store, "/bad/other", [3])
   fileAt(left.store, "/good/tool", OLD, 50)
