@@ -1,0 +1,151 @@
+/** Drives operations that wait on the program's own call. The call answers BLOCK, and is made
+ * again with the same arguments when the wait may be over. */
+import { BLOCK } from "../../abi/calls.ts"
+import {
+  type BlockingImport,
+  NO_DEADLINE,
+  type Placement,
+  Restart,
+  type Seat,
+} from "../../abi/placement.ts"
+import { EINTR } from "../../abi/wire.ts"
+import { P, type Task } from "../../core.ts"
+import { MEMORY_OBJECT_BASE, MemoryPart } from "../../core/regions.ts"
+import { answerOf, valueOf } from "../../core/reply.ts"
+import type { RustCore } from "../../core/core.ts"
+import { Answer } from "../../core/shared-numbers.ts"
+import { RECHECK_MS } from "../delivery/mail.ts"
+import type { Steps, Wait, WaitHost } from "./contract.ts"
+
+/** Marks a call that has begun. Only a new call finds `NO_DEADLINE`, also after a program has left. */
+const BEGUN = Infinity
+const FIRST_PART = 1
+
+type Pacing = Pick<Placement<Task>, "renew">
+type Begin = (a: number, b: number, c: number, d: number, e: number) => Steps<number>
+
+/** Where the Busy word of a part is, by its one-based reference. */
+export const busyAt = (part: number): number =>
+  MEMORY_OBJECT_BASE + (part - FIRST_PART) * MemoryPart.WORDS + MemoryPart.Busy
+
+interface DiskCalls {
+  ask_disk(caller: number, asked: number): bigint
+  is_brought(caller: number, what: bigint): bigint
+}
+const diskOf = (core: RustCore): DiskCalls => core.kernel as unknown as DiskCalls
+
+/** Makes a call of the kernel until it has got the lock. A Worker may stand still for that, also
+ * with Busy: whoever has the lock waits for nobody. */
+export function locked({ around }: Pick<RustCore, "around">, attempt: () => number): number {
+  for (;;) {
+    const answer = attempt()
+    if (answer !== Answer.BUSY) return answer
+    around.awaitLock()
+  }
+}
+
+/** Asks for what the last call has missed, before another call can overwrite the note of that. */
+export const askDisk = (core: RustCore, caller: number, asked: number): bigint =>
+  core.whole(() => diskOf(core).ask_disk(caller, asked))
+
+/** Waits for what `askDisk` has asked for. 0 or an errno. */
+export function* brought(core: RustCore, caller: number, ticket: bigint): Steps<number> {
+  if (ticket < 0n) return -Number(ticket)
+  for (;;) {
+    const reply = core.whole(() => diskOf(core).is_brought(caller, ticket))
+    const answer = answerOf(reply)
+    if (answer === Answer.NOT_YET) yield { seen: valueOf(reply) | 0 }
+    else if (answer === Answer.BUSY) core.around.awaitLock()
+    else return Math.abs(answer)
+  }
+}
+
+/** The result of a promise that never rejects. */
+export function* settled<T>(promise: Promise<T>): Steps<T> {
+  let result: { readonly value: T } | undefined
+  void promise.then((value) => {
+    result = { value }
+  })
+  while (!result) yield { settles: promise }
+  return result.value
+}
+
+class Sleeper {
+  /** The wait that a wake-up is still for. */
+  private current: Wait | undefined
+
+  constructor(
+    private readonly seat: Seat<Task>,
+    private readonly placement: Pacing,
+    private readonly host: Pick<WaitHost, "kernel" | "buffers">,
+  ) {}
+
+  /** Whether the thread has to sleep. */
+  sleepsFor(wait: Wait): boolean {
+    this.current = wait
+    if ("turn" in wait) return this.placement.renew(this.seat) === BLOCK
+    if ("seen" in wait) return this.park(wait.seen)
+    if ("settles" in wait) return this.until(wait, wait.settles)
+    const { buffers, kernel } = this.host
+    if (!("holder" in wait)) return this.until(wait, buffers.request(wait.part))
+    const freed = Atomics.waitAsync(kernel.words, busyAt(wait.part), wait.holder, RECHECK_MS)
+    // WebKit loses some of these wake-ups, so the thread also looks by itself.
+    return freed.async && this.until(wait, freed.value, performance.now() + RECHECK_MS)
+  }
+
+  over(): void {
+    this.current = undefined
+  }
+
+  private until(wait: Wait, settles: Promise<unknown>, deadline = Infinity): boolean {
+    const { proc } = this.seat
+    const wake = (): void => {
+      if (this.current === wait) this.host.kernel.wakeProcess(proc.slot)
+    }
+    settles.then(wake, wake)
+    return this.park(this.host.kernel.proc(proc.slot, P.Wake), deadline)
+  }
+
+  private park(seen: number, deadline = Infinity): boolean {
+    const { proc } = this.seat
+    this.host.kernel.parkedAt = seen
+    proc.deadline = deadline
+    proc.forChild = false
+    return true
+  }
+}
+
+/** The import that runs an operation to its end. No signal ends it, and no handler runs in it:
+ * the program would find a mapping that is half changed. */
+export function stepsImport(
+  seat: Seat<Task>,
+  placement: Pacing,
+  host: Pick<WaitHost, "kernel" | "buffers">,
+  begin: Begin,
+): BlockingImport {
+  const sleeper = new Sleeper(seat, placement, host)
+  let steps: Steps<number> | undefined
+
+  function advance(operation: Steps<number>): number {
+    for (;;) {
+      const next = operation.next()
+      if (next.done) return next.value
+      if (sleeper.sleepsFor(next.value)) return BLOCK
+    }
+  }
+  return {
+    arity: 5,
+    restart: Restart.NOINTR,
+    interrupted: () => EINTR,
+    isQuiet: () => true,
+    call(a, b, c, d, e) {
+      if (seat.deadline === NO_DEADLINE) steps = begin(a, b, c, d, e)
+      if (!steps) throw new Error("No operation goes on in this call")
+      sleeper.over()
+      const answer = advance(steps)
+      seat.deadline = answer === BLOCK ? BEGUN : NO_DEADLINE
+      if (answer !== BLOCK) steps = undefined
+      return answer
+    },
+  }
+}
