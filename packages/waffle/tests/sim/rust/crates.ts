@@ -8,6 +8,7 @@ export const Crate = {
   UNDO: join(CRATES, "ground/src/undo.rs"),
   EDIT: join(CRATES, "ground/src/edit.rs"),
   ATTRIBUTES: join(CRATES, "core/src/attributes.rs"),
+  BRIDGE: join(CRATES, "bridge/src/lib.rs"),
   BURIAL: join(CRATES, "core/src/burial.rs"),
   CALLS: join(CRATES, "core/src/calls.rs"),
   DISK_CACHE: join(CRATES, "core/src/disk/cache.rs"),

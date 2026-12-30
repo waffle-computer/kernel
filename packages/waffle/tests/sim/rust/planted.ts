@@ -18,17 +18,24 @@ import { pipeFaults } from "./pipe-faults.ts"
 import { socketFaults } from "./socket-faults.ts"
 import { terminalFaults } from "./terminal-faults.ts"
 
-const { BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
+const { BRIDGE, BURIAL, HELD, LOCK, NAMES, UNDO } = Crate
 const { NO_ERROR, PROGRESS } = ThreadProperty
 const { ALONE, FREE, WHOLE, WOKEN } = LockProperty
 
-/** As `few-spins` in `lock/changes.ts`. */
 export const RUST_CHANGES: readonly Mutant[] = [
+  // As `few-spins` in `lock/changes.ts`.
   {
     name: "few-spins-in-rust",
     file: LOCK,
     find: "const SPINS: u32 = 200;\n",
     replace: "const SPINS: u32 = 3;\n",
+  },
+  // A program hears `EIO` of a call that the core can't make, and of a disk that fails too. With a trap the disk suites know which.
+  {
+    name: "refused-call-traps",
+    file: BRIDGE,
+    find: "fn no_answer() -> Failure {\n    Errno::EIO.into()\n}\n",
+    replace: "fn no_answer() -> Failure {\n    core::arch::wasm32::unreachable()\n}\n",
   },
 ]
 /** Every change takes the lock in the same place and gives it back in the same place, so two suites have to find these. */
