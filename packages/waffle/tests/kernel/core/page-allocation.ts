@@ -1,21 +1,34 @@
 /** A program competes for pages while the page is between two steps of fd_allocate. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { MEMORY_SHARE, PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { DIRECT_PAGES, Errno, Head, PAGE_WORDS, STEP_LOOKS, STEP_PAGES } from "../core.ts"
-import { makeWorld, type World } from "../world.ts"
+import {
+  makeWorld,
+  newTask,
+  newWorker,
+  tablesFor,
+  USERS,
+  WORKER,
+  type World,
+  worldOn,
+} from "../world.ts"
+import { AllocationDisk } from "./allocation-disk.ts"
 import { TimedCore } from "./checked.ts"
 import type { Cases, Findings } from "./findings.ts"
 import {
   bytesOf,
   close,
   fillAt,
+  fillText,
   makeFarApart,
   open,
+  parking,
   readAt,
   resize,
   truncate,
   unlink,
+  writeAt,
 } from "./programs.ts"
 
 const FILE = "/open/reserved"
@@ -24,6 +37,8 @@ const PAGES = 80
 const SIZE = PAGES * PAGE
 const LAST = SIZE - 1
 const LIMIT = PAGES + 1 // one indirect map
+const LONG = (DIRECT_PAGES + PAGE_WORDS + STEP_LOOKS) * PAGE + 1
+const WRITE_LIMIT = 2_000
 interface Page {
   readonly world: World
   open(path: string, flags: number, writes: boolean): number
@@ -57,7 +72,7 @@ class Allocation {
     return this.page.allocate(this.fd, this.start, this.length)
   }
   /** Run after a batch has committed, regardless of how many steps the count takes. */
-  between(act: () => void, after = 1): void {
+  between(act: () => void, after = 1, expected: number = Errno.NOSPC): void {
     const { core } = this.page.world.kernel
     if (!(core instanceof TimedCore)) throw new Error("missing allocation clock")
     let before = this.left()
@@ -70,7 +85,7 @@ class Allocation {
       ran = true
       act()
     }
-    this.f.equal("allocation", this.allocate(), Errno.NOSPC)
+    this.f.equal("allocation", this.allocate(), expected)
     this.f.isTrue("ran between batches", ran)
   }
   takeOne(): void {
@@ -85,8 +100,123 @@ class Allocation {
   }
 }
 
+/** Let another Worker overwrite a byte before every continuation. Reaching
+ * the safety limit ends the test without ever giving the allocator a quiet turn. */
+function withWriter(a: Allocation, fd: number, position: number, expected: number): void {
+  const { f, h } = a
+  const { core } = a.page.world.kernel
+  if (!(core instanceof TimedCore)) throw new Error("missing allocation clock")
+  const free = a.left()
+  let steps = 0
+  let writes = 0
+  core.beforeTime = () => {
+    if (steps++ === 0) return
+    if (writes === WRITE_LIMIT) throw new Error("allocation stalled under a writer")
+    if (expected === Errno.NOSPC) f.equal("no allocations while counting", a.left(), free)
+    const count = fillText(h, "w")
+    f.equal("competing write", writeAt(h, fd, position, count), 0)
+    writes++
+  }
+  try {
+    f.equal("result with the writer still active", a.allocate(), expected)
+  } finally {
+    core.beforeTime = undefined
+  }
+  f.isTrue("wrote at every continuation", writes > 0 && writes === steps - 1)
+  f.equal("length", h.look(FILE).size, a.length)
+  f.equal("read the last write", readAt(h, fd, position, 1), 0)
+  f.equal("writer's byte", bytesOf(h)[0], "w".charCodeAt(0))
+  f.equal("close writer", close(h, fd), 0)
+}
+
+const SAVED = "/saved"
+const RETAINED = "/retained"
+
+/** Exhaust the cache of a saved volume. The page cannot sleep to make room.
+ * The disk Worker may commit the batch just before the rollback takes the lock. */
+function onDisk(
+  f: Findings,
+  make: (world: World) => Page,
+  disk: AllocationDisk,
+  saved: boolean,
+): void {
+  const world = worldOn(disk.mount)
+  const h = new Hand(false).with(world)
+  const page = make(world)
+  const fd = page.open(SAVED, Open.CREAT, true)
+  f.isTrue("open on disk", fd >= 0)
+  world.root.put(RETAINED, new Uint8Array([42]), 0o600)
+  disk.save()
+  const before = h.head(Head.DISK_FREE)
+  const { core } = page.world.kernel
+  if (!(core instanceof TimedCore)) throw new Error("missing allocation clock")
+  let previous: number | undefined
+  let pending = 0
+  core.beforeTime = () => {
+    const free = h.head(Head.PAGES_LEFT)
+    if (free !== previous) {
+      previous = free
+      return
+    }
+    // The failed step gave back its pages. The next lock is for undo.
+    pending = h.head(Head.DIRTY_PAGE_COUNT)
+    if (saved) {
+      disk.save()
+      previous = h.head(Head.PAGES_LEFT)
+    }
+  }
+  const result = page.allocate(fd, 0, world.at.pages * PAGE)
+  core.beforeTime = undefined
+  f.equal("no waiting after a partial allocation", result, Errno.INTR)
+  f.isTrue("reached rollback with dirty pages", pending > 0)
+  if (saved) f.equal("rollback keeps the saved pages mapped", h.head(Head.PAGES_LEFT), previous)
+  f.equal("only unsaved pages can be returned", h.head(Head.PAGE_AGAIN) !== 0, !saved)
+  f.equal("no published growth", h.look(SAVED).size, 0)
+  disk.save()
+  const charged = before - h.head(Head.DISK_FREE)
+  f.isTrue("a batch was saved beyond EOF", charged > 0)
+  f.isTrue("the saved batch stays charged", saved ? charged === pending : charged < pending)
+  f.equal("truncate hidden pages", truncate(h, SAVED, 0), 0)
+  f.equal("close", page.close(fd), 0)
+  disk.save()
+  f.equal("space after truncate", h.head(Head.DISK_FREE), before)
+  f.isWhole(h)
+
+  const memory = tablesFor(world.at)
+  disk.mount(memory, world.at)
+  const again = newWorker(memory, world.at, WORKER, [])
+  again.tasks.push(newTask(again, USERS[0]!))
+  h.with(again).as(0)
+  f.equal("space after reopen", h.head(Head.DISK_FREE), before)
+  f.equal("length after reopen", h.look(SAVED).size, 0)
+  const reader = open(h, RETAINED)
+  f.isTrue("reopen retained file", reader >= 0)
+  f.equal("read retained file", readAt(h, reader, 0, 1), 0)
+  f.equal("retained byte", bytesOf(h)[0], 42)
+  f.equal("close reader", close(h, reader), 0)
+  f.isWhole(h)
+}
+
+function besideDisk(f: Findings, make: (world: World) => Page, saved: boolean): void {
+  const previous = parking.park
+  const disk = new AllocationDisk()
+  parking.park = disk.load
+  try {
+    onDisk(f, make, disk, saved)
+  } finally {
+    parking.park = previous
+    disk.end()
+  }
+}
+
 export function allocationCases(make: (world: World) => Page): Cases {
   return {
+    "page memfd allocation returns a dirty batch before a disk Worker saves and reopens"(f) {
+      besideDisk(f, make, false)
+    },
+    "page memfd allocation keeps a batch saved by the disk Worker until truncate and reopen"(f) {
+      besideDisk(f, make, true)
+    },
     "page memfd allocation refuses 80 holes with 70 pages left"(f) {
       const a = new Allocation(f, make, 70)
       const fd = open(a.h, FILE, Open.CREAT)
@@ -97,22 +227,83 @@ export function allocationCases(make: (world: World) => Page): Cases {
       f.equal("close sparse file", close(a.h, fd), 0)
       a.finish()
     },
-    "page memfd allocation counts a long sparse file across lock releases"(f) {
-      const length = (DIRECT_PAGES + PAGE_WORDS + STEP_LOOKS) * PAGE + 1
-      const a = new Allocation(f, make, 70, 0, length)
+    "page memfd allocation counts a long sparse file under continuous writes"(f) {
+      const a = new Allocation(f, make, 70, 0, LONG)
       makeFarApart(a.h, FILE)
-      f.equal("length before", a.h.look(FILE).size, length)
+      f.equal("length before", a.h.look(FILE).size, LONG)
+      const fd = open(a.h, FILE, Open.CREAT)
       const free = a.left()
+      withWriter(a, fd, (DIRECT_PAGES + PAGE_WORDS) * PAGE, Errno.NOSPC)
+      f.equal("no partial reservation", a.left(), free)
+      a.finish()
+    },
+    "page memfd allocation reserves every hole under continuous writes"(f) {
+      const a = new Allocation(f, make, LIMIT)
+      const fd = open(a.h, FILE, Open.CREAT)
+      f.equal("back the last byte", fillAt(a.h, fd, LAST, 1), 0)
+      withWriter(a, fd, LAST, 0)
+      f.equal("whole range backed", a.left(), a.free - LIMIT)
+      a.finish()
+    },
+    "page memfd allocation shares an exact fit with a writer filling a counted hole"(f) {
+      const a = new Allocation(f, make, LIMIT)
+      const fd = open(a.h, FILE, Open.CREAT)
+      a.between(() => f.equal("fill a lower hole", fillAt(a.h, fd, 0, 1), 0), 1, 0)
+      f.equal("whole range backed", a.left(), a.free - LIMIT)
+      f.equal("new length", a.h.look(FILE).size, SIZE)
+      f.equal("close writer", close(a.h, fd), 0)
+      a.finish()
+    },
+    "page memfd allocation rechecks a tight budget when a writer filled a hole during the count"(
+      f,
+    ) {
+      const pages = Math.ceil(LONG / PAGE)
+      const maps = 1 + Math.ceil((pages - DIRECT_PAGES) / PAGE_WORDS)
+      const limit = pages + maps
+      // The shared memory budget must cover the whole mount as well.
+      const cache = Math.ceil(limit / MEMORY_SHARE) + STEP_PAGES
+      const h = new Hand(false).with(makeWorld(false, cache))
+      const a = new Allocation(f, make, limit, 0, LONG, h)
+      makeFarApart(h, FILE)
+      const fd = open(h, FILE, Open.CREAT)
       const { core } = a.page.world.kernel
       if (!(core instanceof TimedCore)) throw new Error("missing allocation clock")
-      let counted = false
-      core.afterFirstStep(() => {
-        counted = true
-        f.equal("no allocations while counting", a.left(), free)
-      })
-      f.equal("no room", a.allocate(), Errno.NOSPC)
-      f.isTrue("count released the lock", counted)
-      f.equal("no partial reservation", a.left(), free)
+      core.afterFirstStep(() => f.equal("fill a counted hole", fillAt(h, fd, LONG - 2, 1), 0))
+      f.equal("everything still fits", a.allocate(), 0)
+      f.equal("whole range backed", a.left(), a.free - limit)
+      f.equal("read the peer's write", readAt(h, fd, LONG - 2, 1), 0)
+      f.equal("peer's byte", bytesOf(h)[0], 1)
+      f.equal("close writer", close(h, fd), 0)
+      a.finish()
+    },
+    "page memfd allocation honors a truncate that removed the reserved suffix"(f) {
+      const a = new Allocation(f, make, LIMIT)
+      const fd = open(a.h, FILE, Open.CREAT)
+      a.between(() => f.equal("cut to zero", resize(a.h, fd, 0), 0), 1, 0)
+      f.equal("the cut wins", a.h.look(FILE).size, 0)
+      f.equal("no hidden pages", a.left(), a.free)
+      f.equal("close writer", close(a.h, fd), 0)
+      a.finish()
+    },
+    "page memfd allocation checks lower pages again after a stale zero count"(f) {
+      const a = new Allocation(f, make, LIMIT)
+      const fd = open(a.h, FILE, Open.CREAT)
+      const keep = DIRECT_PAGES - 1
+      // Only the top batch has holes. The peer removes it and makes the
+      // first six pages sparse again before the next batch can run.
+      const seeded = 64
+      for (let i = 0; i < seeded; i++) f.equal("seed a lower page", fillAt(a.h, fd, i * PAGE, 1), 0)
+      a.between(
+        () => {
+          f.equal("discard", resize(a.h, fd, 0), 0)
+          f.equal("grow sparse", resize(a.h, fd, keep * PAGE), 0)
+        },
+        1,
+        0,
+      )
+      f.equal("peer length", a.h.look(FILE).size, keep * PAGE)
+      f.equal("new lower holes backed", a.left(), a.free - keep)
+      f.equal("close writer", close(a.h, fd), 0)
       a.finish()
     },
     "page memfd allocation counts only missing data and maps"(f) {

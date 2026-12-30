@@ -1,5 +1,6 @@
 //! A batch covers at most one leaf. The bitmap is the set of entries that
 //! were holes when this caller acquired the lock for that batch.
+use super::allocate::PAGE_NUMBER;
 use crate::calls::begin;
 use crate::held::Step;
 use crate::inodes::{Times, dirty_inode, is_kept};
@@ -19,7 +20,7 @@ use ground::tables::store::{PAGE_WORDS, Place};
 pub extern "C" fn undo_allocation(
     caller: u32,
     fd: i32,
-    from: u32,
+    before: u32,
     contents: i64,
     added: u64,
     maps: u32,
@@ -33,6 +34,7 @@ pub extern "C" fn undo_allocation(
             return Ok::<_, Refusal>(());
         }
         edit.open(inode);
+        let from = before & PAGE_NUMBER;
         let all = remove_pages(edit, inode, from, added);
         if all && maps > 0 {
             remove_maps(edit, inode, from, maps);

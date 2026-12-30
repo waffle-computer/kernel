@@ -3854,9 +3854,9 @@ for `EBADF` or `ENOTDIR` and checks its `RIGHT_PATH_FILESTAT_GET`. The stock hos
   via `F_SEAL_EXEC` on an executable inode) while a writable `MAP_SHARED` mapping is active or a
   process has the file open as a [named semaphore](#named-semaphores).
   `F_SEAL_SHRINK` blocks shrinking truncates, `F_SEAL_GROW` blocks writes and truncates that
-  increase file size, `F_SEAL_WRITE` blocks writes, truncates and new writable `MAP_SHARED`
-  mappings, `F_SEAL_FUTURE_WRITE` blocks writes, truncates and new writable `MAP_SHARED` mappings
-  while allowing already-active writable mappings to keep writing until detached, and
+  increase file size. Both `F_SEAL_WRITE` and `F_SEAL_FUTURE_WRITE` block writes and new writable
+  `MAP_SHARED` mappings. Neither seal alone prevents `ftruncate` or `posix_fallocate`.
+  With `F_SEAL_FUTURE_WRITE`, existing writable mappings can keep writing until detached.
   `F_SEAL_EXEC` blocks `chmod`/`fchmod` changes to any `0111` execute mode bit (`EPERM`) while
   implicitly adding `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE` when
   applied to an inode that still has any `0111` bit set.

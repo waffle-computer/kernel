@@ -21,9 +21,13 @@ use ground::host;
 use ground::ids::InodeId;
 use ground::tables::store::Place;
 
-// A page number always fits below this bit. A counting step has not yet
-// taken any pages. The first allocation step starts at the end again.
+// The cursor counts down once for the scan and once for the reservation.
 const COUNTING: u32 = 1 << 31;
+// After the file has reached the requested length, a later truncate wins.
+const KEEP_SIZE: u32 = 1 << 30;
+// A failed count may be stale. Give it one more pass, even under a steady writer.
+const RECHECK: u32 = 1 << 29;
+pub(super) const PAGE_NUMBER: u32 = RECHECK - 1;
 const _: () = assert!(store::WRITE_PAGES <= u64::BITS as i32);
 
 #[unsafe(no_mangle)]
@@ -101,7 +105,16 @@ impl Request {
         let row = self.inode.row();
         let volume = row.volume().get();
         let old = row.size().get();
-        seals::allow_size(edit.quiet(), self.inode, old.max(self.end))?;
+        let end = pages_of(self.end);
+        let counting = before == 0 || before & COUNTING != 0;
+        let stamp = row.contents().get();
+        let changed = before != 0 && stamp != contents;
+        // A growth step has already backed the last page, even beyond EOF.
+        // Only a truncate can turn that page back into a hole.
+        let cut = !counting && changed && place_of(row, end - 1) == Place::Hole;
+        let keep_size = before & KEEP_SIZE != 0 || old >= self.end || cut;
+        let size = if keep_size { old } else { self.end };
+        seals::allow_size(edit.quiet(), self.inode, size)?;
         if !row.aux().is(0) {
             return Err(Errno::EIO.into());
         }
@@ -109,34 +122,67 @@ impl Request {
             return Err(no_room(edit, volume, 0).into());
         }
 
-        // A write or truncate between steps invalidates the count. Start
-        // again from the current map, keeping all the pages now in it.
-        let end = pages_of(self.end);
-        let fresh = before == 0 || !row.contents().is(contents);
-        let mut until = if fresh { end } else { before & !COUNTING };
-        let mut space = if fresh {
-            Space::default()
+        let mut until = if before == 0 {
+            end
         } else {
-            Space::unpack(needed)
+            before & PAGE_NUMBER
         };
-        if fresh || before & COUNTING != 0 {
+        let mut space = Space::unpack(needed);
+        if counting {
             let left = space.count(row, self.first, until, end)?;
             if left > self.first {
-                return Ok(self.more(me, left | COUNTING, space, 0, 0));
+                // Keep the stamp from the start of the scan across every step.
+                let start = if before == 0 { stamp } else { contents };
+                let next = left | COUNTING | (before & RECHECK);
+                return Ok(Self::more(me, next, space, start, 0, 0));
             }
             until = end;
         }
-        space.check(edit, volume)?;
-        if space.data == 0 {
+        if keep_size && !counting {
+            until = until.min(pages_of(old));
+            if until <= self.first {
+                return Ok(0);
+            }
+        }
+        if (counting || !changed)
+            && let Err(reason) = space.check(edit, volume)
+        {
+            // A peer may have paid for a hole we already counted. Recheck
+            // before refusing, but never wait for a whole scan without writes.
+            if counting && changed && before & RECHECK == 0 {
+                let next = end | COUNTING | RECHECK;
+                return Ok(Self::more(me, next, Space::default(), stamp, 0, 0));
+            }
+            return Err(reason.into());
+        }
+        if changed {
+            // A peer can fill holes or truncate. From here on page_to_write
+            // checks actual demand under the lock for each batch.
+            space = Space::default();
+        } else if counting && space.data == 0 {
             until = self.first;
         }
+        self.reserve_batch(edit, me, until, size, space)
+    }
+
+    #[inline(always)]
+    fn reserve_batch(
+        self,
+        edit: Edit,
+        me: Caller,
+        until: u32,
+        size: f64,
+        mut space: Space,
+    ) -> Result<u32, Halt> {
         let from = until.saturating_sub(small_step().max(DIRECT));
         if from <= self.first {
-            self.reserve(edit, me, self.first, until, old.max(self.end))?;
+            self.reserve(edit, me, self.first, until, size)?;
             return Ok(0);
         }
 
         // Keep a batch within one leaf map. Its new entries fit one mask.
+        let row = self.inode.row();
+        let old = row.size().get();
         let from = from.max(first_of_map(until - 1));
         if missing_map(row, from).is_some() {
             return Err(Halt::Cold(from));
@@ -144,16 +190,24 @@ impl Request {
         let outer = from >= DOUBLE && row.double().is(Place::Hole);
         let maps = u32::from(word_of(row, from).is_none()) + u32::from(outer);
         let added = self.reserve(edit, me, from, until, old)?;
-        space.data -= added.count_ones();
-        space.maps -= maps;
-        Ok(self.more(me, from, space, added, maps))
+        space.data = space.data.saturating_sub(added.count_ones());
+        space.maps = space.maps.saturating_sub(maps);
+        let next = if size == old { from | KEEP_SIZE } else { from };
+        Ok(Self::more(
+            me,
+            next,
+            space,
+            row.contents().get(),
+            added,
+            maps,
+        ))
     }
 
     #[inline(always)]
-    fn more(self, me: Caller, next: u32, space: Space, added: u64, maps: u32) -> u32 {
+    fn more(me: Caller, next: u32, space: Space, contents: i64, added: u64, maps: u32) -> u32 {
         let stage = me.area().stage();
         stage.put_long(NEEDED, space.pack());
-        stage.put_long(CONTENTS, self.inode.row().contents().get() as u64);
+        stage.put_long(CONTENTS, contents as u64);
         stage.put_long(ADDED, added);
         stage.put_long(NEW_MAPS, u64::from(maps));
         next
@@ -202,8 +256,8 @@ impl Request {
                 Some(me.process),
             );
         } else if added != 0 {
-            // Another allocation must recount. A batch that only sees
-            // existing pages must not force its peers to start again.
+            // Another allocator can no longer rely on its count or undo
+            // an earlier batch after we have changed the map.
             edit.set(row.contents(), Times::take(edit.quiet(), self.ms).latest);
             dirty_inode(edit, inode);
         }
