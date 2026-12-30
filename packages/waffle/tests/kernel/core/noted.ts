@@ -90,7 +90,7 @@ const CALLS: Readonly<Record<string, Call>> = {
   wait: {
     prepare: (h) => h.world.processes.end(child(h).slot, 0),
     act: (h) => wait(h),
-    isDone: (h) => moved(h) > 0 && wait(h) === Errno.CHILD,
+    isDone: (h) => moved(h) > 0 && wait(h) === -Errno.CHILD,
   },
   "wait in vain": {
     prepare: (h) => void child(h),
