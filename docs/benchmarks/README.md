@@ -2,7 +2,9 @@
 
 ## Bundle sizes
 
-After [setup](../development.md#set-up), run the following commands at the repository root.
+The size tables on this page describe the previous kernel. They cannot
+predict the download size of a build with shared program Workers.
+Check the current build separately. After [setup](../development.md#set-up), run the following commands at the repository root.
 
 ```sh
 bun run size
@@ -42,7 +44,7 @@ application, a program download, startup latency or memory use.
 
 ### Full Vite build
 
-Chromium downloaded **313,137 bytes (306 KiB) gzipped** to write and read one
+In the December 14 build of the previous kernel, Chromium downloaded **313,137 bytes (306 KiB) gzipped** to write and read one
 file in the minimal filesystem app.
 That includes `index.html` (401 bytes), the page entry and its 17 static imports
 (109,092 bytes), and `fs-worker-*.js` (203,644 bytes). The app uses the default

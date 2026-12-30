@@ -1,65 +1,14 @@
-# Share a runtime with a view
+# Show a workspace in another tab
 
-Keep the runtime in the page that created it. A view borrows the parts you grant: a directory, the
-runtime's terminals, surface ids. It never receives the page's command launcher, mount manager or
-workspace controls.
-
-A view reaches the runtime one of two ways:
-
-- **A port**, for a Worker, an iframe or another document the page scripts:
-  `runtime.createViewPort(grants)`, then `connectRuntimeView(port)` on the other side.
-- **A follower page** of the same workspace, through [workspace presence](../storage.md#workspace-presence):
-  the leader's `lease.serve(grants)`, and the follower's `presence.view`. Pages share no memory, so a
-  follower's view carries terminals and state, never a filesystem.
-
-## Send the grant
-
-Suppose `/reports` contains `latest.txt` and `viewer` is a Worker you started.
-The page chooses the root and the access mode before handing over the port.
-
-```ts
-import type { RuntimeViewGrants } from "@waffle-os/runtime"
-
-const root = await runtime.filesystem.root("/reports")
-const grants: RuntimeViewGrants = { filesystem: { root, writable: false } }
-const port = runtime.createViewPort(grants)
-viewer.postMessage({ port }, [port])
-```
-
-For an iframe, send the same message and transfer list with
-`frame.contentWindow!.postMessage({ port }, viewerOrigin, [port])`. Use the
-intended viewer's exact origin. Check the sender's origin and window before
-accepting a port in a frame. Treat the port itself as access to the grant.
-
-## Read through the view
-
-In the Worker, connect once and use paths relative to the granted directory.
-
-```ts
-import { connectRuntimeView } from "@waffle-os/runtime"
-
-self.onmessage = async ({ data }) => {
-  const view = await connectRuntimeView(data.port)
-  try {
-    if (!view.filesystem) throw new Error("Missing reports directory")
-    const file = await view.filesystem.readFile("latest.txt")
-    console.log(new TextDecoder().decode(file.bytes))
-  } finally {
-    view.disconnect()
-  }
-}
-```
-
-The page closes its own root with `await root.close()` when the viewer
-finishes. Disposing the runtime revokes its views. A refused connection
-rejects with `EACCES`. The filesystem ends with its view, whichever side ends
-it: a viewer that disconnects or is revoked loses the directory in the runtime
-too, even if it kept the port.
+Use [workspace presence](../storage.md#workspace-presence) to connect tabs on the
+same origin. The leader owns the runtime. Each follower gets a `presence.view`
+with the terminals the leader grants and the state it publishes.
+The view cannot open files, start programs or present frames.
 
 ## Share a terminal
 
 A terminal has one output reader. `shareTerminal` from `@waffle-os/runtime/workspaces` takes it, and
-the page's own UI attaches to `local` instead of the terminal:
+the page attaches its UI to `local`. Here `boot` is the result of `runtime.boot()`.
 
 ```ts
 import { shareTerminal } from "@waffle-os/runtime/workspaces"
@@ -253,17 +202,3 @@ revision, and stays the same object while it follows that leader. `view.state` a
   disconnects and its size no longer counts. It resumes when shown.
 - **Ending.** The leader's terminals end in every follower when it parks, loses its workspace or
   leaves, and `onTerminalsChange` hears an empty list. Call `serve` again on the new lease.
-
-## What crosses the port
-
-- `RuntimeView.filesystem` is optional. It preserves the [root's path restrictions](../vfs.md#rooted-filesystems).
-  Use `stat`, `readFile` and `readdir`. A remote listing returns at most one
-  page, with a default limit of 256 entries.
-- A writable grant also exposes `mkdir` and `unlink` through the public view.
-  A read-only grant rejects mutations with `EROFS`. Operations such as
-  `open`, `watch`, `rename` and `stageFile` fail with `ENOTSUP`.
-- `terminals` take `{ terminal, writable }` grants of shared terminals and arrive as
-  `RemoteTerminal`s.
-- `surfaces` take `SurfaceCapability`s and arrive carrying only their string `id`. Keep
-  [canvas presentation](display-and-gpu.md) with its owner. Receiving an id gives the viewer no
-  `presentShm` method.

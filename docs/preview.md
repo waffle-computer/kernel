@@ -143,8 +143,7 @@ is the preview's own.
   HTTP/1.1 request. `PreviewRequestOptions` accepts an optional `signal` to
   cancel the guest connection and an optional `host` authority string for the
   HTTP `Host` header (defaulting to `localhost:${port}` when omitted).
-  `PreviewRequestOptions` is exported from both `@waffle-os/runtime/preview` and
-  `@waffle-os/runtime/adapter/net`. Root previews pass `{ signal, host: url.host }`
+  `PreviewRequestOptions` comes from `@waffle-os/runtime/preview`. Root previews pass `{ signal, host: url.host }`
   so guest servers see the public preview `Host` while keeping non-draining
   completion on normal HTTP responses and immediate reset on abort, timeout, or
   revocation.

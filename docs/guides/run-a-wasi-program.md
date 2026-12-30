@@ -1,8 +1,8 @@
 # Run a WASI program
 
-Compile a custom WASI Preview 1 command, register it on a runtime, run it with `runtime.run()`, and optionally bind a launch socket before start.
+Compile a custom WASI Preview 1 command, register it on a runtime, run it with `runtime.run()`.
 
-To run packaged commands from `@waffle-os/base` or another program package, see [Run an installed Wasm command](run-an-installed-command.md).
+To run packaged commands from a matching program package, see [Run an installed Wasm command](run-an-installed-command.md).
 
 ## Compile a guest
 
@@ -33,12 +33,13 @@ Save this example as `hello.wat` and compile it with [WABT](https://github.com/W
 ```
 
 ```sh
+mkdir -p public
 wat2wasm hello.wat -o public/hello.wasm
 ```
 
 ## Package and run with `defineProgramPackage`
 
-Register the command with `defineProgramPackage` from `@waffle-os/runtime/programs`. Waffle writes the executable marker, instruments the Wasm source bytes for cooperative signal interruption, and launches it with the built-in `preview1` worker:
+Register the command with `defineProgramPackage` from `@waffle-os/runtime/programs`. Waffle creates the executable file. On first use it loads the bytes, inserts interrupt checks and runs the command in a Worker.
 
 ```ts
 import { createRuntime } from "@waffle-os/runtime";
@@ -72,80 +73,27 @@ Vite makes the runtime's Workers itself. With `Bun.build` or `esbuild`, build th
 `files`, as shown in [Bundlers](bundlers.md#without-vite). Use [Wafflify](../contributor/program-builds.md#prepare-a-program-for-distribution)
 to instrument ahead of time. Pass the receipt as `prepared` with the final bytes.
 
-## Register a custom adapter or precompiled module
+## Register bytes directly
 
-When you need custom launch behavior (such as binding sockets before start or launching a language runtime with `cooperative: true`), register an adapter and program directly on the runtime. Custom launchers pass an explicit worker URL built from `@waffle-os/runtime/workers/preview1` (or your own worker module) and forward `context.interruptible`:
-
-```ts
-import { createRuntime } from "@waffle-os/runtime";
-
-const runtime = createRuntime();
-const bytes = new Uint8Array(await (await fetch("/hello.wasm")).arrayBuffer());
-
-runtime.registerAdapter("custom-preview1", (context, service) =>
-  service.launchWorker(context, {
-    worker: "/preview1-worker.js",
-    request: {
-      module: context.module,
-      args: context.request.argv,
-      env: context.request.env,
-      interruptible: context.interruptible,
-    },
-  }),
-);
-
-await runtime.filesystem.writeFile("/bin/hello", "registered executable\n", { mode: 0o755 });
-runtime.registerProgram("/bin/hello", { adapter: "custom-preview1", source: bytes });
-
-const { stdout, exit } = await runtime.run("/bin/hello");
-console.log(new TextDecoder().decode(stdout.bytes).trimEnd(), exit);
-```
-
-Passing `source` bytes runs Waffle's interrupt rewriter so `SIGINT` and `SIGKILL` stop CPU-bound loops cleanly. Passing a precompiled `WebAssembly.Module` skips rewriting and requires `cooperative: true` (plus `programs: "guest"` when calling `runtime.run()` or `runtime.spawn()`).
-
-## Bind a socket before launch
-
-Standard Preview 1 has no `connect` import. Programs linked with Waffle's
-`waffle-sockets.o` can instead use [`runtime_net`](../host-abi.md#kernel-posix-sockets-runtime_net)
-to open sockets. The following example uses the standard Preview 1 path. To give a guest a pre-connected or listening socket on fd 3 (moving the root preopen to fd 4), attach `createPreview1Network` from `@waffle-os/runtime/adapter/host` in a custom adapter built around `@waffle-os/runtime/workers/preview1`. When using a custom executor, do not bind its reserved `hostCallFd`; bootstrap rejects that collision before socket installation.
+Use `registerProgram` for a single program. It creates the executable file.
+Give it bytes or a loader that returns bytes. If a build prepared them with
+Wafflify, include its receipt.
 
 ```ts
-import type { NetConnect } from "@waffle-os/runtime/adapter/net";
-import { createPreview1Network } from "@waffle-os/runtime/adapter/host";
-
-// Supply the application's trusted connector on the page, never in guest env or worker data.
-const connect: NetConnect = appConnect;
-
-runtime.registerAdapter("preview1-net", async (context, service) => {
-  const network = await createPreview1Network(runtime, {
-    egress: { connect },
-    sockets: [{ fd: 3, socket: { connect: { host: "echo.example", port: 4321 } } }],
-  });
-  return service.launchWorker(context, {
-    worker: "/preview1-worker.js",
-    network,
-    request: {
-      module: context.module,
-      args: context.request.argv,
-      env: context.request.env,
-      interruptible: context.interruptible,
-    },
-  });
-});
-
-await runtime.filesystem.writeFile("/bin/echo-client", "registered executable\n", { mode: 0o755 });
-runtime.registerProgram("/bin/echo-client", { adapter: "preview1-net", source: clientBytes });
-const { stdout } = await runtime.run("/bin/echo-client");
+const unregister = runtime.registerProgram("/work/hello", {
+  async source(signal) {
+    const response = await fetch("/hello.wasm", { signal })
+    if (!response.ok) throw new Error(response.statusText)
+    return new Uint8Array(await response.arrayBuffer())
+  },
+})
+try {
+  console.log((await runtime.run("/work/hello")).exit)
+} finally {
+  unregister()
+}
 ```
 
-The helper runs on the page, so the guest worker can block without preventing the connector from making progress. `launchWorker` owns network cleanup after handoff, including failed setup, revocation, and normal exit. Empty `sockets` creates no helper. Without `connect`, virtual loopback still works and a non-loopback socket reports `ENOTSUP` when the guest uses it. To hand a bound socket to a manual worker instead of `launchWorker`, follow the manual handoff rules in [Host ABI](../host-abi.md#preview-1-launch-sockets).
-
-To accept connections from peers inside the same runtime over virtual loopback, replace the binding with:
-
-```ts
-const network = await createPreview1Network(runtime, {
-  sockets: [{ fd: 3, socket: { listen: { host: "127.0.0.1", port: 4321 } } }],
-});
-```
-
-The guest calls `sock_accept(3, flags, out_fd)` and uses the returned descriptor with `sock_recv`, `sock_send`, `sock_shutdown`, `FDFLAG_NONBLOCK`, and `poll_oneoff`. Never pass `NetConnect`, credentials, or helpers into guest worker data. See [Host ABI](../host-abi.md#preview-1-launch-sockets) and [Guest libc](../wasi-libc.md) for moved preopen discovery.
+For a program that needs JavaScript imports, see [program adapters](program-adapters.md).
+For sockets, link the [Waffle C library](../wasi-libc.md) and use the
+[network](../network.md) from the program.

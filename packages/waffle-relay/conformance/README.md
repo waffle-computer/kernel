@@ -31,11 +31,19 @@ These rules are binding. Reviewers may not ask for machinery against the non-goa
 
 ## External group: bun-wasm guests
 
-The guest rows (`g5.guest.*`: PostgreSQL over TLS, HTTP and HTTPS over guest sockets, on each forced carrier) run a real bun-wasm guest, so they live in [waffle-computer/bun-wasm](https://github.com/waffle-computer/bun-wasm), not here. They are required for S3 acceptance and the cutover. The driver is waffle-computer/bun-wasm#1121:
+The guest rows (`g5.guest.*`) run PostgreSQL over TLS, HTTP and HTTPS in
+[bun-wasm](https://github.com/waffle-computer/bun-wasm) on each carrier.
+Run the following command from that checkout. Set `BUN_WASM` to the absolute
+path of `bun-browser.wasm`, `PG_MODULES` to the absolute path of the
+`node_modules` directory with `pg` 8.16.3, and `OUTPUT` to an absolute
+output directory. Put the native `waffle-relay` binary on `PATH`.
 
 ```sh
-cd <bun-wasm checkout> && bun web/tests/relay-matrix/run.ts --wasm <bun-browser.wasm> \
-  --pg-modules <dir with pg 8.16.3 node_modules> --output <dir> -- <relay server command>
+bun web/tests/relay-matrix/run.ts --wasm "$BUN_WASM" \
+  --pg-modules "$PG_MODULES" --output "$OUTPUT" \
+  -- waffle-relay serve --config '{config}'
 ```
 
-It takes the guest build, the `pg` modules and an output directory, and runs the server under test from the command after `--`. It writes that server's `serve --config` JSON itself and mints tokens with `@waffle-os/relay/token`. `retired.json` records the group under `external`.
+The driver writes the server configuration, substitutes its path for
+`{config}` and mints tokens with `@waffle-os/relay/token`. `retired.json`
+lists this group under `external`.

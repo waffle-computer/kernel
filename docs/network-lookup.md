@@ -9,14 +9,13 @@ does. Both read the same sources:
 
 ```ts
 const network = await runtime.network()
-const records = await network.lookup("api.example", { family: 0, egress })
-// [{ address: "2001:db8::10", family: 6 }, { address: "192.0.2.10", family: 4 }]
+const records = await network.lookup("127.0.0.1", { family: 4 })
+// [{ address: "127.0.0.1", family: 4 }]
 ```
 
 `lookup` resolves to a fresh, mutable array of fresh `{ address: string, family: 4 | 6 }` records,
-with `scopeId` on a scoped IPv6 literal. For the same name, options, egress record and `/etc/hosts`
-bytes, it returns what a guest's `getaddrinfo` returns in the same runtime: the same addresses, in
-the same order, or the same error.
+with `scopeId` on a scoped IPv6 literal. The page lookup uses the resolver defaults below.
+A C program can also read settings from `/etc/resolv.conf`.
 
 ## How a name resolves
 

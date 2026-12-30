@@ -12,10 +12,9 @@ exemption or known violation no longer matches the code, or when a change adds a
 an operation violation or an exemption. Change this file and the code in the same pull
 request.
 
-The kernel's core is in `kernel/core-ts/` until its Rust version replaces it piece by piece. `kernel/core.ts`
-and `kernel/core-install.ts` are its only doors, and a lint rule keeps every other file away from it. Nothing
-new goes into that folder. What the core owns, such as processes, open files, pipes and locks, gets its rows
-here with the Rust version.
+The [kernel core](../../crates/kernel/) owns processes, open files, pipes and locks. `kernel/core/`
+loads its module and makes its calls. `kernel/core.ts` collects what other modules share of it.
+See [the architecture](../architecture.md) for how Workers use the tables.
 
 Paths are relative to `packages/waffle/`. A path ending in `/` names a directory. Production files
 are the package's source directories; `tests/`, `tooling/` and `scripts/` are not production.
@@ -27,8 +26,8 @@ that lists the party. An owner's own files may always import each other.
 
 | Party      | Files                                                                                                                                                            |
 | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `page`     | `index.ts`, `runtime.ts`, `workspaces.ts`, `support.ts`, `programs/**`, `kernel/page/**`, `kernel/tabs/**`, `testing/filesystem.ts`, `testing/memory-machine.ts` |
-| `kernel`   | `kernel/**`, `store/**`, `testing/filesystem.ts`, `testing/memory-machine.ts`                                                                                    |
+| `page`     | `index.ts`, `runtime.ts`, `workspaces.ts`, `support.ts`, `programs/**`, `kernel/page/**`, `kernel/tabs/**`, `testing/filesystem.ts`, `testing/memory-machine.ts`, `testing/start-filesystem.ts` |
+| `kernel`   | `kernel/**`, `store/**`, `testing/filesystem.ts`, `testing/memory-machine.ts`, `testing/start-filesystem.ts`                                                                                    |
 | `hardware` | `browser/audio/**`, `browser/display/**`, `browser/gpu/**`, `browser/media/**`, `browser/grant-handoff.ts`                                                       |
 | `tools`    | `interrupt/**`, `link/**`, `memory/**`                                                                                                                           |
 | `network`  | `browser/net/**`, `preview/**`                                                                                                                                   |
@@ -41,10 +40,11 @@ the pattern, as candidates for a second store, but never fails on them.
 | Concept                                                       | Owner                                                                                                                                                                                                                           | Allowed callers                                                                                                    | State                                                          | Change |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------- | ------ |
 | Door to the core                                              | `kernel/core.ts`, `kernel/core-install.ts`                                                                                                                                                                                      | `kernel`                                                                                                           |                                                                |        |
+| Loading and calling the core in Rust | `kernel/core/` | `kernel` | | |
 | The core in TypeScript                                        | `kernel/core-ts/`                                                                                                                                                                                                               | `kernel/core.ts`, `kernel/core-install.ts`                                                                         | `/^(Kernel\|SharedStore\|Terminals\|Sockets\|Epolls\|Fifos)$/` |        |
 | Starting and ending the system and its Workers                | `kernel/page/system.ts`, `kernel/page/burial.ts`, `kernel/page/leave.ts`, `kernel/page/over.ts`, `kernel/page/memory-files.ts`                                                                                                                                 | `page`                                                                                                             | `/^(System\|Undertaker)$/`                                     |        |
 | The page as a process: its files, pipes and children          | `kernel/page/own/`                                                                                                                                                                                                              | `page`                                                                                                             | `/^Page(Process\|Store)$/`                                     |        |
-| Calls of `createRuntime()`                                    | `kernel/page/api/`                                                                                                                                                                                                              | `index.ts`, `workspaces.ts`, `programs/**`, `kernel/page/**`, `testing/filesystem.ts`, `testing/memory-machine.ts` |                                                                |        |
+| Calls of `createRuntime()`                                    | `kernel/page/api/`                                                                                                                                                                                                              | `index.ts`, `workspaces.ts`, `programs/**`, `kernel/page/**`, `testing/filesystem.ts`, `testing/memory-machine.ts`, `testing/start-filesystem.ts` |                                                                |        |
 | Public types                                                  | `kernel/page/types/`                                                                                                                                                                                                            | `page`, `vfs/**`                                                                                                   |                                                                |        |
 | Types and lifecycle of the runtime                            | `adapter.ts`, `index.ts`, `runtime.ts`, `support.ts`, `workspaces.ts`, `programs/`                                                                                                                                              | `page`, `testing/**`                                                                                               |                                                                |        |
 | System calls of programs                                      | `kernel/abi/`, `kernel/calls/`, `kernel/threads/`                                                                                                                                                                               | `kernel`                                                                                                           |                                                                |        |
@@ -81,8 +81,9 @@ the pattern, as candidates for a second store, but never fails on them.
 | Filesystem for unit tests of products                         | `testing/filesystem.ts`, `testing/memory-machine.ts`                                                                                                                                                                            | `testing/**`                                                                                                       |                                                                |        |
 
 The core answers the calls of programs, and the features add theirs in `kernel/features.ts`, the only
-list of them. Graphics, sound, linking and memory groups are not connected to the kernel yet: their
-modules are here and tested by themselves, and nothing starts them for a program.
+list of them. The graphics feature supplies `runtime_gpu`. The program
+loader can link libraries before launch. Sound and memory groups are
+unavailable. See [release status](../status.md).
 
 C/C++ sysroot and libc profile: `waffle-computer/wasi-libc` builds the C sysroot and its C++
 companion from the same release. `scripts/wasi-libc.json` pins both archives for each target.
@@ -118,9 +119,10 @@ whole module when `Names` is empty. A row goes with the change that retires its 
 Each transport's declared operations, senders and handlers must match both ways: every declared
 operation has a handler, and every sender has a handler.
 
-Guest imports are declared in the import index of `docs/host-abi.md`. A handler is a key of an import
-table in one of the handler modules. A module may answer a call in place of a later one in the list,
-as `kernel/calls/imports.ts` does for `kernel/abi/imports.ts`. The index also lists the imports that
+Guest imports are declared in the import index of `docs/host-abi.md`. A handler is an export of the
+Rust bridge in `crates/kernel/bridge/src/`, or a key of an import table in one of the TypeScript
+modules. The bridge answers a call in place of a table that has the same name. A module may do the
+same for a later one in the list, as `kernel/calls/imports.ts` does for `kernel/abi/imports.ts`. The index also lists the imports that
 nothing answers yet. An import leaves that list in the change that builds it. Every import a guest
 source here declares needs a handler or a place on that list; guests outside this repository may
 call any listed import.
@@ -129,10 +131,10 @@ An operation set may leave this table only when its declaring file is gone.
 
 | Operations             | Declared                                | Senders                                    | Handlers                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ---------------------- | --------------------------------------- | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runtime_proc` imports | `../../docs/host-abi.md` `runtime_proc` | `tests/fixtures/`, `../../tools/rust-sdk/` | `kernel/calls/imports.ts`, `kernel/calls/more-imports.ts`, `kernel/threads/imports.ts`, `kernel/abi/imports.ts`, `kernel/abi/today/released.ts`, `kernel/core-ts/terminals/terminal-calls.ts`, `kernel/core-ts/terminals/event-calls.ts`, `kernel/core-ts/terminals/fifo-calls.ts`, `kernel/core-ts/terminals/lock-calls.ts`, `kernel/core-ts/terminals/watch-calls.ts` `makeGuestImports`, `moreImports`, `threadImports`, `makeImports` |
-| `runtime_fs` imports   | `../../docs/host-abi.md` `runtime_fs`   | `tests/fixtures/`, `../../tools/rust-sdk/` | `kernel/calls/imports.ts`, `kernel/calls/more-imports.ts`, `kernel/threads/imports.ts`, `kernel/abi/imports.ts`, `kernel/core-ts/terminals/terminal-calls.ts`, `kernel/core-ts/terminals/event-calls.ts`, `kernel/core-ts/terminals/fifo-calls.ts`, `kernel/core-ts/terminals/lock-calls.ts`, `kernel/core-ts/terminals/watch-calls.ts` `makeGuestImports`, `moreImports`, `makeImports`                                                  |
+| `runtime_proc` imports | `../../docs/host-abi.md` `runtime_proc` | `tests/fixtures/`, `../../tools/rust-sdk/` | `../../crates/kernel/bridge/src/`, `kernel/calls/imports.ts`, `kernel/calls/more-imports.ts`, `kernel/threads/imports.ts`, `kernel/abi/imports.ts`, `kernel/abi/today/released.ts`, `kernel/core-ts/terminals/terminal-calls.ts`, `kernel/core-ts/terminals/event-calls.ts`, `kernel/core-ts/terminals/fifo-calls.ts`, `kernel/core-ts/terminals/lock-calls.ts`, `kernel/core-ts/terminals/watch-calls.ts` `makeGuestImports`, `moreImports`, `threadImports`, `makeImports` |
+| `runtime_fs` imports   | `../../docs/host-abi.md` `runtime_fs`   | `tests/fixtures/`, `../../tools/rust-sdk/` | `../../crates/kernel/bridge/src/`, `kernel/calls/imports.ts`, `kernel/calls/more-imports.ts`, `kernel/threads/imports.ts`, `kernel/abi/imports.ts`, `kernel/core-ts/terminals/terminal-calls.ts`, `kernel/core-ts/terminals/event-calls.ts`, `kernel/core-ts/terminals/fifo-calls.ts`, `kernel/core-ts/terminals/lock-calls.ts`, `kernel/core-ts/terminals/watch-calls.ts` `makeGuestImports`, `moreImports`, `makeImports` |
 | `runtime_shm` imports  | `../../docs/host-abi.md` `runtime_shm`  | `tests/fixtures/`, `../../tools/rust-sdk/` | `kernel/shared-memory/install.ts` `sharedMemory`                                                                                                                                                                                                                                                                                                                                                                                          |
-| `runtime_net` imports  | `../../docs/host-abi.md` `runtime_net`  | `tests/fixtures/`, `../../tools/rust-sdk/` | `kernel/core-ts/terminals/socket-calls.ts` `socketImports`                                                                                                                                                                                                                                                                                                                                                                                |
+| `runtime_net` imports  | `../../docs/host-abi.md` `runtime_net`  | `tests/fixtures/`, `../../tools/rust-sdk/` | `../../crates/kernel/bridge/src/`, `kernel/core-ts/terminals/socket-calls.ts` `socketImports` |
 
 ## Known violations
 

@@ -30,8 +30,8 @@ int main(void) {
 ```
 
 Build the [threads sysroot](../wasi-libc.md#build-and-link), then compile
-and link with the same target. This example reserves a maximum of 512
-Wasm pages for the shared memory.
+and link with the same target. This example declares a maximum of 512
+Wasm pages. [The runtime reserves more](../shared-memory.md#size-for-safari).
 
 ```sh
 "$WASI_SDK_PATH/bin/clang" --target=wasm32-wasip1-threads \
@@ -42,13 +42,15 @@ Wasm pages for the shared memory.
 ```
 
 [Run the module](run-a-wasi-program.md) and expect exit code 0.
+If you prepare it at build time, use [Wafflify](../contributor/wafflify.md)
+with `--profile supervised-thread` and install the receipt with the bytes.
 The command imports shared `env.memory` and `wasi.thread-spawn`. Each new
 Worker enters `wasi_thread_start` with an image-local thread ID and the
 argument supplied by libc. The pthread startup code initializes thread-local
 storage (TLS). Use [`/proc/self/task`](../reference/procfs-devfs.md) to
 inspect public task IDs.
 
-A process runs up to 32 threads besides its main thread, and a page up to 64.
+A process runs up to 32 threads besides its main thread.
 A pool can join every worker and start a full new pool at once: a thread
 gives its place back before `pthread_join` returns. A spawn past the limit
 fails with `EAGAIN` at once. See [thread limits](../host-abi.md#thread-limits).
@@ -68,7 +70,7 @@ Waffle supervises `memory.atomic.wait32` and `memory.atomic.wait64` so
 stops and signal delivery can interrupt waits, including the main thread's
 wait inside a join. Recheck the condition after waking. A stop and resume
 can cause a spurious wake. Each pthread inherits its creator's signal mask.
-The main thread delivers catchable signals. A successful
+An unblocked thread can take a process signal. A successful
 [`exec`](../host-abi.md#process-image-replacement) from any thread
 replaces the entire image, keeps the PID and starts one main thread.
 
@@ -123,17 +125,11 @@ try {
 
 The loader selects the receipt by the file revision's output hash. For a
 [registered program](install-program-packages.md), put the receipt in the
-program's `prepared` field. The process owner reserves a child, restores
-its copy of the private memory and publishes it before either side resumes.
-The parent gets the PID and the child gets zero.
+program's `prepared` field. After the program captures its state, the kernel creates
+the child. The parent gets the PID and the child gets zero. The kernel
+can lend the child the parent's instance while the parent waits.
 
 ## When the child will exec
-
-[Phase 1 fork](../host-abi.md#fork-phase-1) borrows the parent's execution
-image for a restricted child path. It uses `fork_begin`, `fork_restore`
-and `fork_exit`. Build with `_WAFFLE_FORK_PROFILE`, `-mllvm -wasm-enable-sjlj`,
-`-lsetjmp` and `waffle-fork.o` alongside `waffle-process.o`. Keep these imports out
-of continuation builds.
 
 For a pthread command, use the threads sysroot with `-pthread`, import shared
 memory and link `waffle-continuation-fork.o` with `waffle-process.o`. Prepare
@@ -141,4 +137,4 @@ the final module with Wafflify. The launcher checks both entry points and
 the shared-memory initializer. Only the caller resumes in the child.
 Follow the [pre-exec restrictions](../host-abi.md#continuation-fork).
 Use `posix_spawn` to start another executable without copying the calling image.
-Memory groups and graphics launches cannot fork.
+The child must open its own graphics connection.

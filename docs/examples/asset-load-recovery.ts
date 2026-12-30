@@ -6,7 +6,7 @@ export interface LoadFailure {
 
 interface RecoveryOptions {
   showFailure(failure: LoadFailure): void
-  /** Stop edits and writers, save editor buffers, then await filesystem.flush(). */
+  /** Stop edits and writers, save editor buffers, then await filesystem.sync(). */
   preserve(): Promise<void>
   storage(): Pick<Storage, "getItem" | "setItem">
   navigate(): void

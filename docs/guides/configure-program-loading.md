@@ -2,40 +2,33 @@
 
 Choose the programs your page installs. The collection lists registrations. Executable files can also run directly. Waffle never searches a remote catalog or creates an interpreter to satisfy a missing command.
 
-The program packages on npm [don't run on the current runtime](../status.md). Until newer ones are published, define a package from a program release, as the [quickstart](../getting-started.md) does.
+This example uses the [hello module](run-a-wasi-program.md#compile-a-guest)
+in your app's public folder. Choose `onDemand` to install the name now and
+fetch the bytes on first use. Choose `preload` to prepare the program before
+you enable a control that needs it.
 
 ```ts
-import { createRuntime } from "@waffle-os/runtime";
-import { coreutils } from "@waffle-os/coreutils";
-import { ripgrep } from "@waffle-os/ripgrep";
-import { sed } from "@waffle-os/sed";
-import { findutils } from "@waffle-os/findutils";
+import { createRuntime } from "@waffle-os/runtime"
+import { defineProgramPackage } from "@waffle-os/runtime/programs"
 
-const runtime = createRuntime({
-  programs: { preload: [coreutils.pick("ls", "cat", "echo")], onDemand: [ripgrep, sed, findutils] },
-});
-await runtime.programs.ready;
-await runtime.programs.preload("rg");
+const tools = defineProgramPackage({
+  name: "tools",
+  programs: [{ path: "/usr/bin/hello", wasm: new URL("/hello.wasm", location.href) }],
+})
+const runtime = createRuntime({ programs: { onDemand: [tools] } })
+await runtime.programs.ready
+await runtime.programs.preload("hello")
 ```
 
-`createRuntime` returns synchronously. `programs.ready` waits for the configured markers, registrations, payload preparation, and preload compilation. Await it before enabling commands that require those preloads. A rejected preload leaves its program registered with an error state. Retry with `preload`. The error's `code` is `ENOEXEC` for bytes that are no program and `ENOENT` for a script whose interpreter is missing, and its `name` is `AbortError` when the program was removed meanwhile. The original startup promise keeps its original result. The process service waits for initial metadata registration, not for unrelated preloads.
+`createRuntime()` returns immediately. `programs.ready` waits for the initial
+installations and requested preloads. Commands wait for installation and can
+run while unrelated preloads continue. Preloading starts no process.
+After a failed preload, retry with `preload`. The original `ready` promise
+keeps its result.
 
-`onDemand` writes markers and registers executable metadata. Lookup, including aliases and missing names, does not fetch or compile programs. The first execution prepares and compiles its program. Both paths check a prepared receipt when supplied. Unprepared bytes go through the interrupt rewriter. Preloading does not launch a process or instantiate a guest.
-
-A program registered with `registerProgram` is loaded when somebody first runs it. Set `preload: true`
-to load and compile it before that:
-
-```ts
-runtime.registerProgram("/usr/bin/tool", { source: () => fetchTool(), prepared: receipt, preload: true });
-```
-
-`registerProgram` doesn't wait for that, and neither does any command. The download begins when the system
-has started. If the page has started a command by then, it begins once the first output of that command is on
-the screen, or after two seconds without one. An earlier download can hold that output back: 12 MB took
-0.1 s of it in WebKit. Whoever runs the program earlier doesn't wait for this. `onLoad` hears how it goes.
-If it fails, the first run loads the program again.
-
-To schedule work during idle time, call `preload` from your own idle callback and handle its promise. Waffle adds no implicit idle scheduler.
+For a single program, [register a loader](run-a-wasi-program.md#register-bytes-directly)
+and set `preload: true` to request a background load. Use `onLoad` to follow
+its progress. A failed background load can retry on first use.
 
 ## Run an executable file
 
@@ -47,19 +40,18 @@ path registration. Unknown bytes go through normal admission. See
 
 ## Add programs after startup
 
-```ts
-import { base } from "@waffle-os/base";
+Pass a package or a selection such as `tools.pick("hello")` to
+`runtime.programs.onDemand()` or `runtime.programs.preload()`. A selection
+includes its aliases. Adding the same definition again is safe. A second
+definition that claims the same path fails with `ProgramConflictError`.
 
-await runtime.programs.onDemand(coreutils.pick("wc"));
-await runtime.programs.preload(sed);
-await runtime.programs.onDemand(base);
-```
+`preload` also accepts the name or absolute path of an installed program.
+An unknown name fails without a download. A script package needs an installed
+interpreter. For a Wasm program that needs JavaScript of its own, use a
+[program adapter](program-adapters.md).
 
-A family installs all of its programs. A pick installs only the named programs and their aliases. `base` selects all five ordinary families. It excludes Python and Git. Picks and base retain each original family definition and payload owner. Readding that same definition is idempotent. A different package identity or definition claiming an occupied path rejects before changing files.
-
-`preload` accepts package definitions to add and load, or names and absolute paths already installed in the collection. A bare name is the canonical path's final component. An uninstalled name rejects without fetching. Concurrent preload and execution share the existing registration's module promise. A failed attempt can be retried.
-
-Preloading starts no process. Waffle launches programs in its own worker and rejects a custom `programs.launcher` at startup.
+Preloading starts no process. Waffle launches programs in its own Worker and rejects
+a custom `programs.launcher` at startup.
 
 ## Bound URL downloads and cancel loading
 
@@ -78,117 +70,29 @@ another consumer needs. Removing the program, disposing its installation or disp
 runtime aborts its URL fetch, including while waiting for headers or body bytes. An
 `installPrograms` caller can also abort its installation with `options.signal`.
 
-Removal waits for the fetch and body cancellation to settle before releasing ownership.
-A custom fetch that ignores cancellation, or a body whose cancellation never settles, keeps
-removal pending. Cleanup errors do not replace a download's primary failure.
-
 `source(signal)` and `script.source(signal)` get an abort signal too. It is aborted when the
 program is removed or the runtime ends, and nobody waits for the loader after that. A late answer
 or error is dropped. The package's `dispose` can run while such a loader still works, so a loader
 that writes files should stop when the signal is aborted, or `dispose` should wait for it.
 
-There are no automatic retries, including for HTTP errors, network errors and aborts
-wrapped in a `TypeError` cause. After a failed attempt settles, an explicit preload or
-execution can try again while the installation remains live. An aborted installation
-cannot restart a fetch. Oversized or failed downloads never reach compilation or the
-admitted-byte cache. Invalid Wasm still fails normal admission.
-
-A program without a prepared receipt is prepared in the page. Waffle keeps the prepared bytes of
-programs of 4 MiB or more in the browser's Cache Storage, so a later visit can skip that work. The
-cache is only a shortcut. A start waits for it for about 20 ms per MiB of program, which is what
-preparing costs, and then prepares the program itself. Stored bytes are checked against their digest
-before they are compiled, and a damaged entry is replaced by the next write. Writing happens after
-the start. Smaller programs never use the cache: it would save them 20 ms or so at best, and in
-Firefox finding the entry takes longer than preparing the program again.
+After an HTTP or network failure, preload or run the program again.
+An aborted installation cannot restart a fetch.
 
 ## Inspect and remove programs
 
 ```ts
-const rg = runtime.programs.get("rg");
-if (rg) await rg.preload();
+const hello = runtime.programs.get("hello");
+await hello?.preload();
 for (const program of runtime.programs) console.log(program.name, program.mode, program.state);
-await rg?.remove();
+await hello?.remove();
 ```
 
 The collection is iterable and has `forEach`. `status()` returns its current handles. A handle's desired `mode` is `onDemand` or `preload`. Its actual `state.kind` is `registered`, `preparing`, `loaded`, `error`, or `removed`. An error state also contains `error`. Switching a loaded program to on-demand mode does not discard its compiled module.
 
-Removal closes new loading immediately, removes unchanged owned files, aborts loads that go on, and waits for closed downloads and physically stopped consumers. It does not kill running processes. A retiring program keeps its path reserved until removal completes. Await removal before readding it. An old handle cannot preload or remove its replacement. The last selected member releases its family's payload. `runtime.dispose()` stops its owned consumers through the existing fences and releases collection-owned payloads before closing the filesystem.
-
-A program already accepted before removal may still need to finish or report cancellation. Files that another writer replaced are not owned by the installation and survive removal. A persistent marker reused from a previous page remains on disk but is not registered after removal.
-
-## Load Python, Git and scripts
-
-Python is a runtime-bound package because it owns standard-library files.
-
-```ts
-import { createPythonPackage } from "@waffle-os/python";
-const python = createPythonPackage(runtime);
-await runtime.programs.onDemand(python);
-```
-
-The `@waffle-os/git-wasi` package runs upstream Git as Wasm.
-
-```ts
-import { gitWasi } from "@waffle-os/git-wasi";
-await runtime.programs.onDemand(gitWasi);
-```
-
-For a script package, register its interpreter and create the executable file first. Lookup checks the registration without fetching the script or loading the interpreter. Preload and execution prepare the script and resolve the interpreter. A missing interpreter makes the script unavailable, and its preload fails.
-
-The lower-level `registerProgram` and `installPrograms` APIs remain available for caller-driven registration and installation. They do not implicitly install base. The collection does not own registrations created outside it. Live filesystem admission still governs all execution, including symlinks, user-written shebang scripts, deleted markers, and non-runnable files.
-
-## Publish family metadata
-
-Family packages create their catalog with `defineProgramPackage` from `@waffle-os/runtime/programs`. Picks preserve the same package identity across source and prepared entrypoints.
-
-## Install trusted host commands
-
-A command definition loads a page-thread function instead of Wasm bytes. Installation and access checks do not load it. Aliases, picks, preload, and concurrent execution share the definition's lazy loader. A failed load can be retried.
-
-```ts
-import { defineProgramPackage } from "@waffle-os/runtime/programs";
-
-const commands = defineProgramPackage({
-  name: "page-tools",
-  programs: [
-    {
-      path: "/usr/bin/hello",
-      aliases: ["/bin/hello"],
-      command: {
-        load:
-          async () =>
-          async ({ stdout }) => {
-            await stdout.write(new TextEncoder().encode("hello\n"));
-            return 0;
-          },
-      },
-    },
-  ],
-});
-await runtime.programs.onDemand(commands);
-```
-
-The context has the real PID, original parent PID, a copied request, asynchronous stdin/stdout/stderr, root-local copied process rows, and an abort signal. It has no module, launcher, process service, or runtime owner. File redirections use the admitted process's filesystem identity. Pipe and terminal I/O apply backpressure. An uncaught `EPIPE` takes the default SIGPIPE action. Other uncaught errors and invalid exit codes produce exit 126. Valid exit codes are integers from 0 to 255.
-
-Host commands are trusted page code, not sandboxed guests. Cancellation aborts the signal and revokes borrowed capabilities immediately. It cannot preempt JavaScript. The command's physical stop waits for its callback and every admitted I/O operation to settle or fence. A callback that ignores abort keeps its package hold and prevents runtime disposal from completing. No timeout changes that result.
-
-Removal closes new admission synchronously but does not kill running commands. It ends the wait for a `source` loader, and waits for physical stop before releasing package resources. Declared script packages still require a module interpreter. A user-written shebang may name a command and receives the normal argv rewrite.
-
-## Grant sibling signaling explicitly
-
-A package that requests `command.signals: "delegated"` still receives no signal authority by default. The actual root controller must opt in with the same package identity that the collection installs:
-
-```ts
-await service.adoptRuntimeRoot(root, {
-  signalDelegation: { packages: [trustedCommands] },
-});
-```
-
-The broker copies the package identities at root adoption. Picks preserve the original package identity. A different package at the same path does not inherit trust. A command cannot choose its root or act as its parent.
-
-A granted command receives `signals.send(pid, signal)`. It returns `"sent"` only for a live process under its captured root, excluding the anchor root itself. Other results are `"missing"`, `"denied"`, and `"revoked"`. It validates the current runtime signal set before lookup. Signal zero, signals 32 and 33, and values outside 1 through 64 are invalid.
-
-Exit, installation removal, root exit, and runtime disposal revoke retained grants. Process queries stay root-local whether or not signaling is granted. Ordinary guest self-and-descendant signaling policy is unchanged.
+Removal stops new launches and aborts outstanding loads. It waits for
+running programs to finish. Await `remove()` before you reuse a path.
+The last member of a package releases the resources it prepared.
+See [installation and cleanup](install-program-packages.md#uninstall).
 
 ## Reopen a workspace
 
@@ -197,22 +101,8 @@ Use one runtime for the terminal and program list. The
 wraps the collection. Copy it into the app and change its runtime import
 to `@waffle-os/runtime`. Use this in place of creating a runtime directly.
 
-```ts
-import { ProgramSession } from "./program-session";
-import { ripgrep } from "@waffle-os/ripgrep";
-
-const session = new ProgramSession();
-try {
-  await session.open({
-    filesystem: { storage: "opfs", name: "workspace", onBusy: "wait" },
-    programs: { onDemand: [ripgrep] },
-  });
-  await session.preload("rg");
-  console.log(session.snapshot());
-} finally {
-  await session.close();
-}
-```
+Pass your runtime options to `session.open()`. Use `session.preload(name)` to
+prepare a program and `await session.close()` to end the session.
 
 Read a new snapshot after commands change the collection. Only a known,
 empty catalog means no commands are installed. A failed startup keeps its

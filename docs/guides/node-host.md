@@ -59,11 +59,6 @@ threads load their files from the installed package.
 `runtime.display()` fails with a `TypeError` too: only a page has a display. A program that asks for the
 graphics card gets `ENODEV`.
 
-Release 0.0.212 needs `nodeWorkers()` instead. Its
-[own version of this page](https://github.com/waffle-computer/kernel/blob/%40waffle-os/runtime%400.0.212/docs/guides/node-host.md)
-shows how. `nodeWorkers()` and `waitStatus` are gone from this checkout: `dispose()` waits for the
-threads, and the `exit` of a command has its `status`.
-
 ## Avoid long pauses under Bun
 
 In Bun 1.4.4 and 1.4.5, one sleeping thread can block garbage collection in the
@@ -82,8 +77,7 @@ Each collection of a large heap then takes longer. Node and browsers don't have 
 
 ## Use a Linux directory
 
-Release 0.0.212 can do what the rest of this page shows. In
-[this checkout](../status.md#this-checkout-is-between-two-kernels), only programs can use the
+Only programs can use the
 directory. They can read and change it, and run what is in it. Calls of `runtime.filesystem` for a
 path in it fail with `ENOTSUP`. To use the same files in your own code, use `node:fs`.
 
@@ -121,7 +115,7 @@ system, not of the computer. Know this before you choose one:
 - Directories in which upper and lower case are the same have not been tested.
 
 Choose a directory whose contents the guest may read. The next example exposes
-the current working directory at `/work`. Put it inside a `try` that disposes the runtime.
+the current working directory at `/work`. Install `cat` on the guest root first. Put it inside a `try` that disposes the runtime.
 
 ```ts
 const mount = await runtime.mounts.mount({
@@ -132,15 +126,15 @@ const mount = await runtime.mounts.mount({
   noexec: true,
 });
 try {
-  const contents = await runtime.filesystem.readFile("/work/README.md");
-  if (contents) console.log(new TextDecoder().decode(contents));
+  const { stdout, exit } = await runtime.run("/usr/bin/cat", ["/work/README.md"]);
+  console.log(new TextDecoder().decode(stdout.bytes), exit);
 } finally {
   await runtime.mounts.unmount(mount.id);
 }
 ```
 
 Use an absolute `hostPath` and a mount point below the guest root.
-Mounting at `/` fails with `EINVAL`. The driver requires Linux with procfs and
+The root is already mounted. A second mount there fails with `EBUSY`. The driver requires Linux with procfs and
 a supported filesystem such as ext4, XFS or tmpfs. Other platforms and the
 generic filesystem Worker reject host mounts with `ENOTSUP`.
 
@@ -151,30 +145,8 @@ generic filesystem Worker reject host mounts with `ENOTSUP`.
 | `crossMounts: true` | Enters supported filesystems mounted below the host directory. By default these appear as empty read-only directories. |
 | `owner: { uid, gid }` | Maps the Node process's own user and group IDs to guest IDs. Both default to 1000. |
 
-## Give the same files a second name
-
-Each filesystem kernel accepts one host directory. A second returns `EBUSY`
-until the last reference to the first closes, even after a lazy detach.
-While `/work` is mounted, bind a [rooted filesystem](../vfs.md#rooted-filesystems)
-to an existing directory. A bind inherits the mount flags and can further restrict writes.
-
-```ts
-await runtime.filesystem.mkdirp("/input");
-const source = await runtime.filesystem.root("/work");
-try {
-  const alias = await runtime.mounts.bind(source, "/input", { readOnly: true });
-  try {
-    console.log(await runtime.filesystem.stat("/input/README.md"));
-  } finally {
-    await runtime.mounts.unmount(alias.id);
-  }
-} finally {
-  await source.close();
-}
-```
-
-[Watches](../vfs.md#watches) report mutations through this runtime. Reread files
-or list the directory after an external editor saves changes. Keep FIFOs and
+Each runtime accepts one host directory. A second returns `EBUSY`.
+Keep FIFOs and
 [Unix socket paths](../unix-sockets.md) on tmpfs, for example under `/run`.
 Creating either on a host mount fails with `EPERM`. Existing host FIFOs, sockets
 and devices may appear in listings but cannot be opened as data files.
