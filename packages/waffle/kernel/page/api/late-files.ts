@@ -112,6 +112,7 @@ class Watch implements FilesystemWatchHandle {
   private isClosed = false
   /** Of the last event. */
   private id = 0n
+  private readonly ending: AbortSignal
 
   constructor(
     page: Page,
@@ -122,10 +123,11 @@ class Watch implements FilesystemWatchHandle {
     const { promise, resolve } = Promise.withResolvers<void>()
     this.closed = promise
     this.settle = resolve
+    this.ending = page.ending.signal
     // During the end nobody would close it, and the caller first gets it in hand.
     if (page.ending.hasBegun) queueMicrotask(this.close)
     else {
-      page.ending.signal.addEventListener("abort", this.close, { once: true })
+      this.ending.addEventListener("abort", this.close, { once: true })
       void this.open(page, watchesOf, path)
     }
   }
@@ -160,6 +162,7 @@ class Watch implements FilesystemWatchHandle {
   readonly close = (): void => {
     if (this.isClosed) return
     this.isClosed = true
+    this.ending.removeEventListener("abort", this.close)
     void this.leave?.().catch(() => {})
     if (this.options.onClose) tell(this.options.onClose)
     this.settle()
