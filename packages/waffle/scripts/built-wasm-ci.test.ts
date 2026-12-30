@@ -62,8 +62,8 @@ const HANDOFFS: readonly Handoff[] = [
     key: "kernel-key",
     cached: "kernel-artifact",
     prebuilt: "WAFFLE_KERNEL_PREBUILT",
-    users: /prepare:package/,
-    consumers: PREPARING,
+    users: /prepare:package|tests\/kernel\/run\.ts/,
+    consumers: PREPARING.concat("kernel-core"),
   },
 ]
 const directoryOf = ({ built }: Handoff): string => `packages/waffle/${built.folder}`

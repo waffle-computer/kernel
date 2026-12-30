@@ -17,6 +17,7 @@ import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { PRODUCER } from "../scripts/build-kernel-files.ts"
 import "../scripts/built-wasm-ci.test.ts"
+import "./kernel-builds-ci.test.ts"
 import "./kernel-shares.test.ts"
 import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
 import { recordName } from "../../../tools/ci-same-tree.ts"
@@ -1989,11 +1990,19 @@ test("both halves of the job for the kernel's core build it, and each of its che
     expect(programs, check).toContain(check)
 })
 
-test("the kernel job leaves program and browser runs to the regular jobs", () => {
-  for (const step of kernelCoreSteps) {
-    expect(stringField(step.run)).not.toContain(" chromium,bun new")
-    expect(step.uses).not.toBe("./.github/actions/playwright-browsers")
-  }
+test("the kernel job leaves browser runs to the regular jobs, except for the suite that needs its checked build", () => {
+  const inPages = kernelCoreSteps
+    .map((step) => stringField(step.run))
+    .filter((run) => /run\.ts \S+ \S*(?:browsers|chromium|firefox|webkit)/.test(run))
+  expect(inPages).toEqual(["bun tests/kernel/run.ts broken-call browsers new --side-by-side 2"])
+  const browsers = kernelCoreSteps.findIndex(
+    (step) => step.uses === "./.github/actions/playwright-browsers",
+  )
+  const at = (part: string) =>
+    kernelCoreSteps.findIndex((step) => stringField(step.run).includes(part))
+  // Some of the other tests start each browser that is there.
+  expect(browsers).toBeGreaterThan(at("LAB_CORE=rust-checked "))
+  expect(at("broken-call browsers")).toBeGreaterThan(browsers)
 })
 
 /** One pattern at a time, because Bun finds nothing for braces that have a slash in them. */
@@ -2051,6 +2060,8 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     "packages/waffle/tooling/kernel-tables.ts",
     "packages/waffle/tooling/kernel-numbers.ts",
     ".github/actions/ubuntu-main-archive/action.yml",
+    ".github/actions/kernel-wasm/action.yml",
+    ".github/actions/playwright-browsers/action.yml",
   )
   for (const path of inputs) expect(existsSync(join(repositoryRoot, path)), path).toBe(true)
   expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])

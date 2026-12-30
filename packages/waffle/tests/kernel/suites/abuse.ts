@@ -1,8 +1,6 @@
 /** Programs that fault, overflow, grow and never stop, and what others notice of it. */
-import type { BrokenCall, Fault } from "../../../../../lab/combined/broken-call.ts"
 import type { MemoryLimits } from "../../../kernel/tables/process.ts"
 import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
-import { isInRust } from "../core/files.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, type Ended, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -10,10 +8,10 @@ import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { build, call, constant, memoryAt, padded } from "../worker/module.ts"
+import { afterwards } from "./afterwards.ts"
 import { print } from "./script-cases.ts"
 
 const FOUR = { workers: 4, warm: 4 }
-const TWO_WORKERS = "two Workers"
 const ONE = "one"
 const WAYS: Readonly<Record<string, BootOptions>> = {
   /** Everything is in the Worker that is asked to start it. */
@@ -22,12 +20,6 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
   busy: { ...FOUR, host: { spread: "busy" } },
   /** As `busy`, but a busy program goes on to the end of its slice. */
   "busy-whole": { ...FOUR, host: { spread: "busy", wakeSliceMs: 4 } },
-  /** What a program does to those of the other Worker. Its turns are so long that only its calls take the lock. */
-  [TWO_WORKERS]: {
-    workers: 2,
-    warm: 2,
-    host: { spread: "none", sliceMs: MINUTE_MS, sharedSliceMs: MINUTE_MS, wakeSliceMs: MINUTE_MS },
-  },
 }
 const LIMIT_MS = 45_000
 const INTERRUPT = 2
@@ -228,61 +220,6 @@ async function follows(page: KernelPage, way: string): Promise<string | undefine
 const MOST_WAIT_MS = 15_000
 const LOOK_MS = 20
 const JOBS = 3
-/** What the program ends with, and the one call that breaks down. In Rust that is in the middle of its change. */
-function brokenOnce(): BrokenCall {
-  const fault: Fault = {
-    call: isInRust() ? "path_remove_directory" : "spawn",
-    isReady: true,
-    isLocked: true,
-    hasChanged: isInRust(),
-    isAwaited: true,
-  }
-  return { code: 1, signal: 0, faults: [fault], releases: [true] }
-}
-/**
- * Takes the lock again and again, and goes on when the page has heard how the other program has ended. It starts no program and never
- * waits, so its Worker always has something to do, and takes nobody else.
- */
-const UNTIL_BROKEN = `echo begun >begun; until [ -e broken ]; do : >tried; done
-echo went on >beside; read -r line <beside; echo $line`
-/** The change that broke down is taken back, so the directory that it had begun to remove is there. */
-const AFTER_BROKEN = ": >broken; [ ! -d caught ] || echo caught"
-const inTime = <T>(asked: Promise<T>): Promise<T | undefined> =>
-  Promise.race([asked, Bun.sleep(MOST_WAIT_MS).then(() => undefined)])
-/** In which Worker the only program is. Those who start one have no parent. */
-async function workerOfShell(page: KernelPage): Promise<number | undefined> {
-  for (const end = performance.now() + MOST_WAIT_MS; performance.now() < end;) {
-    const where = await page.call<string>("whereabouts")
-    const worker = /Parent \d+,.*? Worker (\d+)/.exec(where)?.[1]
-    if (worker !== undefined) return Number(worker)
-    await Bun.sleep(LOOK_MS)
-  }
-  return undefined
-}
-/**
- * The call of a program breaks down with the lock, while a shell in the other Worker waits for that. The program can't go on, and the
- * shell gets the lock.
- */
-async function besideBroken(page: KernelPage): Promise<string | undefined> {
-  const shell = page.sh(UNTIL_BROKEN)
-  const worker = await workerOfShell(page)
-  if (worker === undefined) return "the shell does not begin"
-  // The Worker of the shell hears nothing from the page until that ends.
-  const inOther = <T>(...asked: readonly unknown[]): Promise<T | undefined> =>
-    inTime(page.call<T>("on", 1 - worker, ...asked))
-  if (!(await inOther("sh", "until [ -s begun ]; do clear; done >/dev/null")))
-    return "the shell does not come to its loop"
-  const broken = await inOther<BrokenCall>("brokenCall")
-  if (!broken) return "the program whose call breaks down does not end"
-  if (!Bun.deepEquals(broken, brokenOnce())) return `it broke down so: ${JSON.stringify(broken)}`
-  const next = await inOther<Ended>("sh", AFTER_BROKEN)
-  const answer = next && (await inTime(shell))
-  if (!answer) return "the shell still waits for the lock"
-  const wrong = await page.call<readonly string[]>("pageAudit")
-  const isRight = answer.out === "went on\n" && next.out === (isInRust() ? "caught\n" : "")
-  if (isRight && wrong.length === 0) return undefined
-  return JSON.stringify({ answer, next, wrong })
-}
 /** Ends at once. */
 const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] = []) =>
   build({
@@ -392,17 +329,6 @@ async function shortBesideMany(page: KernelPage, run: TestRun): Promise<string |
   const isRight = /^\d+\n$/.test(out) && Number(out) < MOST_LINES
   return isRight ? undefined : `the others came ${JSON.stringify(out)} lines further ${err}`
 }
-async function afterwards(page: KernelPage): Promise<string> {
-  const { out } = await page.sh("clear >/dev/null; echo alive")
-  const processes = await page.call<number>("processesLeft")
-  const wrong = await page.call<readonly string[]>("pageAudit")
-  return wrong
-    .concat(
-      out === "alive\n" ? [] : `the shell printed ${JSON.stringify(out)}`,
-      processes === 0 ? [] : `${processes} processes are left`,
-    )
-    .join("\n")
-}
 async function abuse(run: TestRun): Promise<void> {
   const { part } = run.plan
   const usual: Readonly<Record<string, (page: KernelPage) => Promise<unknown>>> = {
@@ -440,9 +366,7 @@ async function abuse(run: TestRun): Promise<void> {
     }),
   }
   const tests = {
-    ...(part === TWO_WORKERS
-      ? { "a shell beside a program whose call breaks down": besideBroken }
-      : usual),
+    ...usual,
     "the kernel afterwards": afterwards,
   }
   const chosen = run.choose(

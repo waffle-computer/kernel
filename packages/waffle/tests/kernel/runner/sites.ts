@@ -7,7 +7,6 @@ import { Kernel } from "./names.ts"
 import { copyCore } from "../core/files.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { LAB, PACKAGE } from "./places.ts"
-import { CORE_MODULES } from "../places.ts"
 import { buildTodaySite } from "./today.ts"
 
 const HOSTS = join(import.meta.dir, "../hosts")
@@ -16,6 +15,8 @@ export const Site = {
   Today: "today",
   /** The same on the new one, and everything else that a test can ask of its page. */
   New: "new",
+  /** The same page with all builds of the core beside it, for a program that is stopped inside a call. */
+  Checked: "checked",
   /** With files that come late. */
   Late: "late",
   /** With helpers that a test can silence. */
@@ -72,6 +73,7 @@ const SHIPPED: Entries = {
 }
 const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>> = {
   [Site.New]: () => newEntries({}),
+  [Site.Checked]: () => newEntries({}),
   [Site.Late]: () => newEntries(entriesIn("late", ["page", "worker", "disk-worker"])),
   [Site.Faults]: () =>
     newEntries(
@@ -108,9 +110,8 @@ const LATER: Partial<Record<Site, readonly string[]>> = {
 const CHECKED = { LOCK_CHECKS: "true" }
 /** Beside the page, with all builds. */
 const MODULES = "core"
-/** The suite `abuse` gives one program of a plain page the checked build, which is there only when `LAB_CORE_MODULES` names one. */
-const hasAllBuilds = (site: Site): boolean =>
-  site === Site.Core || (site === Site.New && CORE_MODULES !== "")
+/** Such a site can't be built without `LAB_CORE_MODULES`. */
+export const hasAllBuilds = (site: Site): boolean => site === Site.Core || site === Site.Checked
 export async function buildSite(
   site: Site,
   out: string,
