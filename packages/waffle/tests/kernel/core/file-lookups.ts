@@ -284,6 +284,7 @@ function tryRace(eachStep: typeof atEachStep, race: Race, then: Then, bad: strin
   const name = nameOf(race, then)
   const h = new Hand(true)
   const { root, kernel } = h.world
+  const isOpen = (fd: number): boolean => kernel.file(h.task.slot, fd) >= 0
   root.mount(FOLDER)
   root.device(ZEROS, Device.ZERO)
   root.device(NO_ROOM, Device.FULL)
@@ -304,7 +305,7 @@ function tryRace(eachStep: typeof atEachStep, race: Race, then: Then, bad: strin
       theirs === undefined ? by.close(helper, fd) : by.dup(helper, theirs, fd, true, false) - fd
     if (errno !== 0) throw new Error(`${name}: it stays`)
     // Then the program has it open once, as a file that nobody shares.
-    if (theirs !== undefined && by.close(helper, theirs) !== 0)
+    if (theirs !== undefined && (by.close(helper, theirs) !== 0 || isOpen(theirs)))
       throw new Error(`${name}: the other number stays`)
     if (then === Then.Ends) endProcess(kernel, helper.slot, THREAD_OVER)
     const foreign = foreigners[foreigner](other)

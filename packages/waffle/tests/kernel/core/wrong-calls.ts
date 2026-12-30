@@ -113,6 +113,7 @@ class Caller extends EventProgram {
     h.world.root.mkdir("/open/folder")
     const file = h.open("/open/file", { flags: Open.CREAT, write: true })
     const folder = h.open("/open/folder")
+    if (file < 0 || folder < 0) throw new Error(`no file or folder: ${file}, ${folder}`)
     putText(this.bytes, PATH, "/open/file")
     putText(this.bytes, SECOND_PATH, "/open/other")
     const epoll = this.call(PROC, "epoll_create1", 0)!

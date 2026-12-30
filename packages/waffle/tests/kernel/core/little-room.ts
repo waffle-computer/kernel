@@ -257,7 +257,9 @@ class Scene {
       const { way, place, length } = losing
       const what = `${length} bytes ${way}, ${place}, stopped at step ${last} of ${steps}`
       f.isTrue(`${what}: it goes on`, !this.writeUntil(last, losing, salt).isWhole)
-      if (judge.files.lock.holder === WORKER + 1) repair.with(judge, WORKER)
+      const { lock } = judge.files
+      if (lock.holder === WORKER + 1) repair.with(judge, WORKER)
+      if (lock.holder !== 0) throw new Error(`${what}: ${lock.holder} still has the lock`)
       bury(judge, WORKER)
       f.equal(`${what}: pages that the Worker still has`, h.head(Head.HELD + WORKER), 0)
       const got = this.look()

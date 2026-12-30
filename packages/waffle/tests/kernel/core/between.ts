@@ -15,7 +15,7 @@ import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { THREAD_OVER, Errno, F, FileKind, NONE, P } from "../../../kernel/tables/layout.ts"
-import { copyOf, restore, tablesOf } from "../compared-tables.ts"
+import { areAlike, copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { broken, newProgramMemory, newWorker, newWorkerWith, OTHER, WORKER } from "../world.ts"
 import { makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
@@ -219,7 +219,10 @@ export function atEachStep(
       }
       if (!now) return
       done++
+      // A look at everything takes long, and the first time nothing of it can have happened before.
+      const unchanged = done === 1 ? copyOf(live) : undefined
       act(other, hadLock)
+      if (unchanged && areAlike(live, unchanged)) throw new Error(`${name}: nothing came in between`)
       pending = next
     })
     hand.with(world).as(user)

@@ -430,11 +430,19 @@ function anotherThread(f: Findings, h: Hand): (fd: number, ends?: boolean) => vo
   const other = makeTask(thread(h, h.task, true), h.task.pid, h.task.slot)
   other.threaded = h.task.threaded = true
   return (fd, ends = false) => {
+    const before = kernel.proc(h.task.slot, P.Cwd) - 1
     f.equal("fchdir by another thread", by.call(other, "fchdir", fd), 0)
     const [now, wanted] = [kernel.proc(h.task.slot, P.Cwd) - 1, kernel.file(h.task.slot, fd)]
+    f.isTrue("the program still works at the same open file", now !== before)
     f.equal("the inode where the program works", inodeBehind(h, now), inodeBehind(h, wanted))
     if (ends) h.world.processes.end(other.slot, THREAD_OVER)
   }
+}
+/** The row of the file at `path`, which the program has open as `fd`. */
+function openRow(f: Findings, h: Hand, path: string, fd: number): number {
+  const row = fileRow(h, path)
+  f.equal(`the row of ${path}`, row, inodeBehind(h, h.world.kernel.file(h.task.slot, fd)))
+  return row
 }
 function inodeBehind({ world: { kernel, store, at } }: Hand, file: number): number {
   const handle = at.handle + handleOfRow(kernel.words, file) * HandleField.WORDS
@@ -762,7 +770,7 @@ const cases: Cases = {
     const LONG = 5 * PAGE_BYTES
     const forPage = (cold: Cold): void => cold.near.forget()
     const forOldPage = (cold: Cold): void => {
-      const inode = fileRow(cold.h, first)
+      const inode = openRow(f, cold.h, first, 1)
       cold.near.forget()
       cold.leaveAsked(inode)
     }
@@ -808,6 +816,8 @@ const cases: Cases = {
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
       f.equal(`${what}: the first file`, cold.look(first).size, size)
       f.equal(`${what}: the second file`, cold.look(second).size, 2 * PAGE_BYTES)
+      const wanted = isWatched ? Change.READ | Change.WRITTEN : 0
+      f.equal(`${what}: what the page wants to hear`, h.world.store[Head.WATCHED], wanted)
       f.isWhole(h)
     }
   },
@@ -1194,7 +1204,7 @@ const cases: Cases = {
     const path = "/open/long"
     const fd = cold.try(() => make(h, path))
     f.equal("write", fill(h, fd, PAGE_BYTES), 0)
-    const inode = fileRow(h, path)
+    const inode = openRow(f, h, path, fd)
     cold.near.forget()
     cold.fillUp(true)
     cold.leaveAsked(inode)

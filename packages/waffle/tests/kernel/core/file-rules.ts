@@ -797,6 +797,7 @@ const cases: Cases = {
     const h = new Hand(false)
     hearOf(h, Change.READ)
     showsNamesToReaders(f, h)
+    f.equal("what the page still wants to hear", h.world.store[Head.WATCHED], Change.READ)
   },
   "a directory that is gone has nothing in it, not even itself"(f) {
     const h = new Hand(false)
