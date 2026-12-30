@@ -16,7 +16,7 @@ import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 
 const core = await chooseForFile(afterAll)
-// In TypeScript such a read answers a part after so many waits. `store/disk/room.test.ts` has that.
+// In TypeScript such a read answers a part after so many waits.
 const inRust = test.skipIf(core === Core.TYPESCRIPT)
 
 const SIZES = { inodes: 64, pages: 64 }
@@ -25,7 +25,7 @@ const USABLE = SIZES.pages - 1
 /** With fewer free ones the disk lets pages go before it brings others. */
 const FEW = SIZES.pages / 4
 const [BIG, OTHER] = [40, 20] as const
-/** Pages that a program with many unsaved ones leaves free, see `store/disk/room.test.ts`. */
+/** Pages that a write leaves free: four for loads, four for others, and seven for a step of a write to a volume in memory. */
 const LEFT_BY_BUSY = 15
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 

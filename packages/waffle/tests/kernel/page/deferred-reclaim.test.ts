@@ -41,7 +41,7 @@ import { Beside } from "./beside.ts"
 import { mountedDisk } from "./disk/quiet-worker.ts"
 
 const core = await chooseForFile(afterAll)
-// The page in TypeScript frees such a file by itself later on. `page-files.test.ts` has that.
+// Rust frees such a file inside the call that lets it go. The page in TypeScript did it by itself afterwards.
 const inRust = test.skipIf(core === Core.TYPESCRIPT)
 
 /** Three whole steps and a page. */
@@ -281,7 +281,10 @@ inRust("without a disk its pages and its row are free as soon as somebody goes o
   }
 })
 
-/** The page's system at its end. Its files end their open calls with it. */
+/**
+ * The page's system at its end. Its files end their open calls with it. What is left of a deleted file then may stay in memory, which
+ * goes with the system. The disk gives its blocks back with the first save of the next mount.
+ */
 async function systemOn({ page, kernel }: Scene) {
   const ended = new AbortController()
   const { memory, at } = kernel
