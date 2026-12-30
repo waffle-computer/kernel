@@ -1807,7 +1807,7 @@ jobs:
           LAB_SCRATCH: ${{ runner.temp }}
         run: |
           LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/page ./tests/kernel/sockets ./tests/kernel/preview ./tests/kernel/graphics ./tests/page ./tests/kernel/core/recorded-steps.test.ts --parallel=4
-          LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/abi/emptied-file.test.ts --parallel=4
+          LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker ./tests/kernel/apps ./tests/kernel/tabs ./tests/kernel/abi/emptied-file.test.ts --parallel=4
       # The browser comes after those tests, because some of them start any browser that is there.
       - uses: actions/cache/restore@v4
         id: sdk
