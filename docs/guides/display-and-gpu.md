@@ -57,7 +57,8 @@ clears visible pixels and releases retained texture storage. Call
 
 ## Give a command GPU access
 
-Pass a graphics session to the command. In this example, the application
+Pass a graphics session to `run`, `spawn` or `boot`. A session given to `boot` is for process 1 and
+what it starts. In this example, the application
 supplies `windows.register` to track clients by PID and image generation.
 
 ```ts

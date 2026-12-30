@@ -5,6 +5,8 @@ The page owns one runtime and controls its lifetime. The
 implementation. The [host ABI](host-abi.md#import-index) lists guest calls.
 
 The [kernel core](../crates/kernel/) is written in Rust and compiled to WebAssembly.
+The page loads it as `kernel.wasm` at every start and shares the compiled module with its Workers.
+The first program that runs JavaScript in its Worker also loads `kernel-lanes.wasm`.
 TypeScript starts Workers, runs programs and manages the volume file.
 Applications use the same API on every host. See [supported calls](status.md).
 
@@ -21,11 +23,11 @@ under one lock, so most system calls send no message.
 | Lane Worker      | Answers the system calls of programs that run JavaScript in their Worker's realm  | `kernel/lane/worker.ts`             |
 | Disk Worker      | The only one that touches OPFS. Without storage, it keeps the files in its memory | `kernel/page/disk-worker.ts`        |
 | Admission Worker | Checks and rewrites large programs while other programs can run               | `kernel/worker/admission/worker.ts` |
-| Core             | The tables, the file store in memory, and the calls that work on both             | `kernel/core.ts`                    |
+| Core             | The tables, the file store in memory, and the calls that work on both             | `kernel/core/`                      |
 | Volume           | The file format on disk: a log, a tree of files, and a map of the space in use    | `store/disk/`                       |
 | Display service  | Presents shared pixels and replays WebGPU commands                                | `browser/display/`, `browser/gpu/`  |
 
-All other code reaches the core only through `kernel/core.ts` and `kernel/core-install.ts`.
+`kernel/core/` loads the core and calls it. [The ownership map](architecture/owners.md#owners) says who may import that.
 `kernel/abi/imports.ts` holds the imports a program can call. One that isn't built yet answers
 `ENOSYS`.
 

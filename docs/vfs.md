@@ -158,7 +158,7 @@ it is moved. Calls after `close()` fail with `EBADF`. Files that were opened bel
 `rm -rf`, but it never follows a link. A link inside the tree is removed and its target is left
 alone, and a link earlier in `path` fails with `ELOOP`. It returns `false` when nothing is there,
 including when a parent is missing, and fails with `EBUSY`, before removing anything, when a mount
-sits anywhere inside the tree. A large tree goes in several steps, so another error can leave a part of it. So can a volume
+sits anywhere inside the tree. A tree may be 16,384 directories deep. A deeper one fails with `ENOTEMPTY`. A large tree goes in several steps, so another error can leave a part of it. So can a volume
 that is mounted in the tree meanwhile: the call fails with `EBUSY` then too, and nothing in the volume is removed.
 
 ### Programs that change the tree meanwhile
@@ -202,7 +202,8 @@ when the owner of a `posix` range waits for one of the page's.
 
 - `readFile` and `readText` answer `undefined` only when nothing has that name. For a directory they fail with
   `EISDIR`. Earlier versions answered `undefined` there too.
-- `writeFile` makes the directories on the way. `remove` takes a directory away with everything in it.
+- `writeFile` makes the directories on the way. `remove` takes a directory away with everything in it,
+  up to 16,384 directories deep. It fails with `ENOTEMPTY` for a deeper tree, of which a part can be gone then.
 - With `ifContent`, `writeFile` and `remove` act only on a file that has exactly these bytes. Otherwise `writeFile` fails
   with `EAGAIN`, and `remove` answers `false`. A file that the page may not read, or not write, is `EACCES`, and a path below
   a file is `ENOTDIR`.

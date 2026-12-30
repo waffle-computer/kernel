@@ -2,18 +2,17 @@
 
 ## Status
 
-Accepted on 2026-12-23. The release uses one Rust core compiled to
-WebAssembly. Applications do not select an implementation.
+Accepted on 2026-12-23. The runtime loads one core, written in Rust and
+compiled to WebAssembly. Applications do not select an implementation.
 
-During the transition the TypeScript and Rust cores used the same tables
-and lock. Calls that Rust did not yet handle continued in TypeScript.
-The comparison suite ran both versions and checked the resulting tables.
+The source still has the earlier core in TypeScript, which works on the same tables
+under the same lock. No page, Worker or Node entry starts with it. The suite `compare`
+makes each call on both and checks the resulting tables.
 
 ## Context
 
 The page and trusted kernel Workers share one set of tables for processes, descriptors, pipes, signals, names, inodes and the contents of
-files. The core is the code that works on them under one lock. Everything else asks the core, through
-`packages/waffle/kernel/core.ts`.
+files. The core is the code that works on them under one lock. Everything else asks the core.
 
 Three things make that code hard:
 
@@ -54,8 +53,8 @@ Workers, making instances and memories, suspending a program, timers, the disk a
 - **One list of numbers.** Offsets, states and error numbers come from TypeScript.
   `packages/waffle/tooling/kernel-tables.ts` writes them down for Rust, and `bun run check:kernel-tables` fails when the two
   differ. Both sides also carry a checksum of the list, so a module for other tables does not start.
-- The public entry point is `createRuntime()`. Tests compared results and
-  table contents with the TypeScript implementation during the transition.
+- **One core for applications.** `createRuntime()` always starts the Rust core. The TypeScript core is only the other side
+  of the comparison in tests, until written answers take its place.
 
 ### How it is built and loaded
 

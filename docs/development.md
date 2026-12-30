@@ -316,8 +316,7 @@ Each of these suites is there once more, with the same rules: `lock-lives-in-rus
 `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `fifo-in-rust`, `epoll-in-rust`, `file-locks-in-rust`,
 `families-in-rust`, `kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too.
 The Workers and the page make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md).
-In `lock-turns-in-rust` the writers and waiters change the pair of words in Rust. The page runs in
-TypeScript. The lists of orders are there too,
+In `lock-turns-in-rust` the writers, the waiters and the page change the pair of words in Rust. The lists of orders are there too,
 with `-in-rust` behind their names. All of them need the compiler from `rust-toolchain.toml`, so they run
 by name only:
 
@@ -339,17 +338,18 @@ which bytes a reader has to find, and who sleeps although its call could go on. 
 connection goes through a block of its own if it can get one, as in a program, and the rules know how many
 bytes go in with either kind of step. `parts/socket/orders.ts` lets two of the processes come in the middle of
 each other's calls, or ends one before each of its accesses. The model follows the kernel for nonblocking TCP connections.
-A connection completes immediately when the listener has room and returns `EAGAIN` while the queue is full.
-Linux returns `EINPROGRESS` in both cases.
+A connection completes immediately when the listener has room. While the queue is full it stays pending, and
+`connect` returns `EINPROGRESS`, as Linux does in both cases. A Unix connection returns `EAGAIN` then.
 
 In `lock-lives-in-rust` Workers use files in another way. They open and free them with the calls of a process,
 which take more accesses, so its plans cut such a call off later. A call that breaks down after its change
 doesn't say there which handle it has opened. That one may stay open until its Worker ends. Once the Worker has
 tidied up, the rules allow that for no other handle. Two planted faults of `lock-lives` have no counterpart,
 `kept-handle-stays-open` and `kept-handle-closed-without-the-lock`, because no call in Rust makes a handle that
-only it knows of. What a call keeps meanwhile is a file, and `kept-file-stays-open` is the fault for that. Most
-of the others that are missing change code in TypeScript that runs with both cores, such as waiting for the
-lock and asking whether to stop. `rust/planted.ts` names each of them with its reason.
+only it knows of. What a call keeps meanwhile is a file, and `kept-file-stays-open` is the fault for that.
+Faults in host code that runs with both cores, such as waiting for the lock and asking whether to stop, are
+planted in both suites. `rust/planted.ts` gives the reason for each other difference, and `rust/coverage.sim.ts`
+fails when a fault of these suites has no counterpart in Rust.
 
 One more list is only there, `ends-after-stop-in-rust`. A call of a Worker hears that it has to stop and gives
 the lock back, another one wins it again, and the browser ends the Worker at that point. A Worker that asks

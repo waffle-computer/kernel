@@ -24,6 +24,16 @@ The start fails, and every call rejects with a message such as `Worker 0: cannot
 3. If the address ends in `.ts`, your bundler hasn't made the runtime's Workers. `Bun.build` and `esbuild` don't. [Build them into a folder](guides/bundlers.md#without-vite) and name it with the option `files`.
 4. With `files`, the folder needs all files of the table there, from the same version of `@waffle-os/runtime` as the page. If `programs/manifest.json` is missing, the start rejects with a `RuntimeFileError` that has its address.
 
+## `Could not load`, and the address of `kernel.wasm`
+
+The start fails with a `RuntimeFileError`. Its `url` is the address and its `reason` says what went wrong.
+
+1. `REFUSED` comes with the HTTP status. For 404, publish `kernel.wasm` where the error says. With `files`, [copy it into that folder](guides/bundlers.md#without-vite).
+2. `OTHER_VERSION` means that the server sent something else, often the app's page or the kernel of another version. The kernel and the Workers have to come from the same version of `@waffle-os/runtime` as the page. After an update, reload the page.
+3. `UNREACHABLE` means that nothing came. Check the connection.
+
+Once the file is right, `createRuntime()` can start again on the same page. The error for `kernel-lanes.wasm` comes later, when a [program with an adapter](guides/program-adapters.md) starts, and [`onError`](runtime-startup.md#files-that-fail-to-load-later) receives it.
+
 ## Node cannot load the runtime or start a worker
 
 In a source checkout, run `bun run prepare:package` at the root to generate

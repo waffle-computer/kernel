@@ -14,7 +14,7 @@ bun add @waffle-os/runtime
 
 Add `waffle()` to `vite.config.ts`. In dev and preview it sends the `COOP`, `COEP`, and `CORP` headers that `SharedArrayBuffer` needs, excludes Waffle packages from `optimizeDeps`, and builds each Worker as one file.
 
-You copy no files. Vite finds the runtime's Workers and `wafflify.wasm` in the package, and the page loads each when it needs it.
+You copy no files. Vite finds the runtime's Workers and Wasm modules in the package. Every start loads the kernel, `kernel.wasm`, and the page loads the others when it needs them.
 
 ```ts
 import { defineConfig } from "vite";
@@ -64,9 +64,9 @@ before startup to check `worker`, `sharedArrayBuffer` and `jspi`.
 
 ## Other bundlers and production headers
 
-`Bun.build` and `esbuild` don't make the runtime's Workers. Build them into a folder and name it with `createRuntime({ files: "./runtime/" })`. [Bundlers and production headers](guides/bundlers.md#without-vite) has the commands, and the headers that your own server has to send.
+`Bun.build` and `esbuild` don't make the runtime's files. Put the Workers and the Wasm modules into a folder and name it with `createRuntime({ files: "./runtime/" })`. [Bundlers and production headers](guides/bundlers.md#without-vite) has the commands, and the headers that your own server has to send.
 
-If a start fails with `cannot load` and an address, a Worker's file is missing there: see [Troubleshooting](troubleshooting.md#cannot-load-and-the-address-of-a-worker).
+If a start fails and names an address, a file of the runtime is missing there. See Troubleshooting for [the kernel](troubleshooting.md#could-not-load-and-the-address-of-kernelwasm) and [a Worker](troubleshooting.md#cannot-load-and-the-address-of-a-worker).
 
 ## Run on Node
 
