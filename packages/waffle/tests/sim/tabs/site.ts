@@ -375,9 +375,14 @@ export class Site {
   }
   private checkLeft({ page, name, listened }: Tab): void {
     const { timers, ports } = this.world.resources(page.actor as Actor)
+    // It has asked for a lock of its disk Worker, to hear when that one ends.
+    const stuck = page.workers.filter(({ isStuck }: Worker) => isStuck).map(({ actor }) => actor.name)
+    const inVain = page.locks
+      .waitsFor(name)
+      .filter((lock) => stuck.includes(page.locks.holder(lock) ?? ""))
     const left = Object.entries({
       channels: this.browser.channelsOf(page),
-      locks: page.locks.entries(name),
+      locks: page.locks.entries(name) - inVain.length,
       listeners: page.window.listening - listened,
       workers: page.workers.filter(({ actor, isStuck }: Worker) => actor.alive && !isStuck).length,
       timers,
