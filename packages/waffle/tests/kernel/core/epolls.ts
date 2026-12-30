@@ -2,7 +2,7 @@
  * What `epoll` watches and tells, and what ends its wait.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/epolls.ts [CASE...]`.
  */
-import { endProcess } from "../processes.ts"
+import { endProcess, setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
@@ -11,7 +11,6 @@ import {
   FD_CLOEXEC,
   FILE_BASE,
   FileKind,
-  PROC_BASE,
   Errno,
   F,
   G,
@@ -24,6 +23,7 @@ import { Flag, Ctl, EpollBit } from "../../../kernel/tables/events.ts"
 import * as rows from "../../../kernel/tables/rows.ts"
 import { Ioctl, Lflag, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -841,18 +841,18 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a new watch", program.watch(epolls[0]!, program.eventfd(1)!), 0)
     isGood(f, h)
   },
-  "a watched file without a holder closes when a Worker is lost"(f) {
+  async "a watched file without a holder closes when a Worker is lost"(f) {
     const [h, program] = programOf()
     const { kernel } = h.world
     const [epoll, event] = [program.epoll()!, program.eventfd(1)!]
     program.watch(epoll, event)
     const file = kernel.file(h.task.home, event)
-    // As TypeScript leaves it when a call breaks down before the watches are gone.
-    kernel.update(() => {
-      kernel.set(PROC_BASE + h.task.home * P.WORDS + P.Fds + event, 0)
-      kernel.set(FILE_BASE + file * F.WORDS + F.Refs, 0)
-    })
-    void kernel.recover(OTHER)
+    // Another Worker has let go of it under the lock, and is lost before the watches are gone.
+    new LockKeeper(kernel, OTHER).take()
+    setProcessWord(kernel, h.task.home, P.Fds + event, 0)
+    kernel.words[FILE_BASE + file * F.WORDS + F.Refs] = 0
+    const { heldLock } = await kernel.recover(OTHER)
+    f.isTrue("the Worker held the lock", heldLock)
     f.equal("what it is now", kernel.fileWord(file, F.Kind), FileKind.Free)
     tells(f, program, epoll, "its news are gone too", "")
     isGood(f, h)

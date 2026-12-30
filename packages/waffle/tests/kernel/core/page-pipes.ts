@@ -5,8 +5,10 @@ import { BYTES_AT_ONCE } from "../../../kernel/core/page.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { Step } from "../../../kernel/core/shared-numbers.ts"
 import { BLOCK_BYTES, Errno, F, I, PIPE_BASE } from "../../../kernel/tables/layout.ts"
+import { LockKeeper } from "../lock-keeper.ts"
+import { OTHER } from "../workers.ts"
 import type { Cases, Findings } from "./findings.ts"
-import { here, isSame, Meeting, pattern, TOO_MUCH } from "./page-sockets.ts"
+import { here, isSame, Meeting, pattern, signalsOf, TOO_MUCH } from "./page-sockets.ts"
 import { coreOf, pageBeside } from "./page-world.ts"
 import { onWakes } from "./talker.ts"
 
@@ -117,7 +119,6 @@ export const PAGE_PIPE_CASES: Cases = {
   "a write into a pipe of the page waits for room, is woken, and says when nobody reads"(f) {
     const ends = new Ends(f)
     const { page, from, to, meeting } = ends
-    const { kernel } = meeting.h.world
     f.equal("a write of too much", page.write(to, pattern(TOO_MUCH)), BLOCK_BYTES)
     f.equal("the next one", page.write(to, pattern(LITTLE)), BLOCK)
     meeting.wakes("a long read", () => ends.reads(pattern(TOO_MUCH).subarray(0, BLOCK_BYTES)))
@@ -125,7 +126,7 @@ export const PAGE_PIPE_CASES: Cases = {
     meeting.wakes("a write", () => ends.writes(pattern(LONG)))
     meeting.h.world.processes.close(meeting.slot, from)
     f.equal("a write for nobody", page.write(to, pattern(LONG)), -Errno.PIPE)
-    f.equal("signals", kernel.waitingSignals(meeting.slot), 0)
+    f.equal("signals", signalsOf(meeting.h.world, meeting.slot), 0)
     f.equal("a write into no pipe", page.write(50, pattern(1)), -Errno.BADF)
     f.equal("a read of no pipe", page.read(50, 1), -Errno.BADF)
     ends.isWhole()
@@ -161,15 +162,15 @@ export const PAGE_PIPE_CASES: Cases = {
   "a long read that finds the lock taken at its end has read nothing"(f) {
     const ends = new Ends(f)
     const { page, from, meeting } = ends
-    const { mutex } = meeting.h.other.kernel
+    const keeper = new LockKeeper(meeting.h.world.kernel, OTHER)
     ends.writes(pattern(LONG))
-    page.between = () => mutex.take()
+    page.between = () => keeper.take()
     f.equal(
       "the read",
       unlessTaken(() => page.read(from, TOO_MUCH)),
       undefined,
     )
-    mutex.drop()
+    keeper.drop()
     page.between = () => {}
     ends.reads(pattern(LONG))
     ends.isWhole()

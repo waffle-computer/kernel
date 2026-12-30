@@ -9,13 +9,8 @@ import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import { DIRECT_PAGES, Head } from "../../../kernel/tables/store.ts"
-import { DISK_OWNER, Errno } from "../../../kernel/tables/layout.ts"
-import {
-  FileType,
-  OpenFlag,
-  ROOT_INO,
-  type Stat as StoreStat,
-} from "../../../kernel/tables/files.ts"
+import { DISK_OWNER, Errno, F } from "../../../kernel/tables/layout.ts"
+import { FileType, OpenFlag, type Stat as StoreStat } from "../../../kernel/tables/files.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { TimedCore } from "./checked.ts"
 import {
@@ -678,11 +673,16 @@ const cases: Cases = {
     }
     f.isWhole(h)
   },
-  "a handle of TypeScript is for TypeScript"(f) {
+  "the page does nothing with the open file of a program"(f) {
     const h = worldWith()
+    const { kernel, root } = h.world
     const { rust, files } = new OwnPage(h.world)
-    files.actFor(0, 0)
-    const handle = files.open(ROOT_INO, NAME, RW, 0o644)
+    const old = bytesOf(OLD, 100)
+    root.put(NAME, old)
+    const fd = h.as(ROOT).open(NAME, { write: true })
+    f.isTrue(`a program has it open: ${fd}`, fd >= 0)
+    const handle = kernel.fileWord(kernel.file(h.task.slot, fd), F.Target)
+    f.equal("its handle is of this file", files.inoOf(handle), h.world.rowOf(NAME))
     f.equal("a write", rust.write(handle, bytesOf(1, 9000), 0), undefined)
     f.equal("a read", rust.read(handle, bytesOf(1, 10), 0), undefined)
     f.equal("a cut", rust.truncate(handle, 0), undefined)
@@ -692,7 +692,11 @@ const cases: Cases = {
       undefined,
     )
     f.equal("a close", rust.close(handle), undefined)
-    f.equal("close", files.close(handle), 0)
+    f.equal("a close by the page's files", files.close(handle), -Errno.BADF)
+    f.equal("the handle afterwards", files.inoOf(handle), h.world.rowOf(NAME))
+    f.isTrue("the contents afterwards", isSame(root.read(NAME), old))
+    f.equal("the program's close", h.world.by.close(h.task, fd), 0)
+    f.equal("the handle after that", files.inoOf(handle), -Errno.BADF)
     f.isWhole(h)
   },
 }
