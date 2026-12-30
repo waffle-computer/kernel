@@ -123,6 +123,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["readers", Core.CHECKED],
   ["mid-look", Core.LOADS],
   ["closed-in-a-look", Core.LOADS],
+  ["swapped", Core.CHECKED],
+  ["swapped", Core.RUST],
   ["unsettled", Core.CHECKED],
   // Only this build stops at each store.
   ["typed-over", Core.CHECKED],
