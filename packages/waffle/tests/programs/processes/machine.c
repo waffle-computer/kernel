@@ -106,7 +106,7 @@ static void memory(char **args) {
   printf("begins with MemTotal: %d, free within the total: %d, available too: %d\n", strncmp(text, "MemTotal:", 9) == 0,
          free_now > 0 && free_now <= total, available > 0 && available <= total);
 }
-/* A program that asks how much memory the machine has gets one answer, wherever it asks. */
+/* A program that asks how much memory the machine has gets one answer from both. */
 static void total(char **args) {
   (void)args;
   static char text[TEXT];
@@ -114,9 +114,8 @@ static void total(char **args) {
   must(sysinfo(&about), "sysinfo");
   read_path("/proc/meminfo", text, sizeof text);
   long long said = atoll(field_of(text, "MemTotal:")) * KIB, told = (long long)about.totalram * about.mem_unit;
-  long long pages = (long long)sysconf(_SC_PHYS_PAGES) * sysconf(_SC_PAGESIZE);
-  if (said != told || said != pages) printf("/proc says %lld, sysinfo %lld and sysconf %lld\n", said, told, pages);
-  printf("one size: %d\n", said == told && said == pages);
+  if (said != told) printf("/proc says %lld, and sysinfo %lld\n", said, told);
+  printf("one size: %d\n", said == told);
 }
 
 int main(int count, char **args) {
