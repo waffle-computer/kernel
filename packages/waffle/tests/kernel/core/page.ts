@@ -3,6 +3,7 @@
  * step and somebody else goes on, the same with the page itself going on, and calls that would have to wait. In a process of its
  * own: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/page.ts [CASE...]`.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { still } from "./still-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Fate, isWake, type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
@@ -29,50 +30,48 @@ import { QuestionsInRust } from "../../../kernel/core/questions-in-rust.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { CONSOLE_TERMINAL } from "../../../kernel/devices/number.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
-import { FOLLOW } from "../../../kernel/core-ts/combined/core/five.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { FD_CLOEXEC, Kept } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { COLD_MAP } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { INOTIFY_BASE, Inotify } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { ALL_CHANGES, Bit, InotifyState } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Questions } from "../../../kernel/core-ts/late/questions.ts"
-import { type VolumeCore, Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { Steps } from "../../../kernel/page/own/files/steps.ts"
-import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
 import {
+  FD_CLOEXEC,
+  Kept,
   Access,
   Errno,
   F,
   G,
-  Head,
   I as Pipe,
-  InodeField,
-  leftInMemory,
-  LoadField,
-  LoadState,
-  LOCK_WAITERS,
-  LockErrno,
-  LockKind,
-  LockMode,
   MAX_TERMINALS,
-  newStat,
-  NO_END,
-  OpenFlag,
   P,
   PAGE_OWNER,
   PIPE_BASE,
   PIPE_BUF,
-  type Question,
-  ROOM_TRIES,
-  ROOT_INO,
   T,
-  Task,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { PtyFlag } from "../../../kernel/tables/termios.ts"
+import {
+  COLD_MAP,
+  Head,
+  InodeField,
+  LoadField,
+  LoadState,
+  LOCK_WAITERS,
+  ROOM_TRIES,
+} from "../../../kernel/tables/store.ts"
+import { Ctl, EpollBit, Flag } from "../../../kernel/tables/events.ts"
+import { INOTIFY_BASE, Inotify } from "../../../kernel/tables/rows.ts"
+import { ALL_CHANGES, Bit, InotifyState } from "../../../kernel/tables/watches.ts"
+import {
+  PendingQuestions as Questions,
+  type Question,
+} from "../../../kernel/worker/task/questions.ts"
+import { type VolumeCore, Volumes } from "../../../kernel/core-ts/late/volumes.ts"
+import { Steps } from "../../../kernel/page/own/files/steps.ts"
+import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { leftInMemory } from "../core.ts"
+import { LockErrno, LockKind, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
+import { newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { Program } from "../compare/program.ts"
@@ -297,7 +296,7 @@ class Rival {
   constructor(private readonly h: Hand) {
     const { kernel } = h.other
     this.slot = createHost(kernel, OTHER)
-    const task = new Task(this.slot, kernel.proc(this.slot, P.Pid), this.slot)
+    const task = makeTask(this.slot, kernel.proc(this.slot, P.Pid), this.slot)
     const fd = h.other.by.open(task, AT_CWD, LOCKED, true, 0, Access.Read | Access.Write, 0, 0)
     if (fd !== 0) throw new Error(`the rival can't open the file: ${fd}`)
     this.file = kernel.file(this.slot, fd)
@@ -1082,7 +1081,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { by, kernel } = h.world
     const slot = pageProcess(h.world)
-    const task = new Task(slot, kernel.proc(slot, P.Pid), slot)
+    const task = makeTask(slot, kernel.proc(slot, P.Pid), slot)
     f.equal("it begins", kernel.core?.settleIn(slot), 0)
     const program = new Program(h.world, false).as(task)
     const directory = 3

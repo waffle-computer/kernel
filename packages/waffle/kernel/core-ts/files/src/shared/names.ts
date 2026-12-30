@@ -1,14 +1,13 @@
-import { Errno, FileType, SOURCE_WORDS } from "../store.ts"
+import { Errno, FileType, SOURCE_WORDS } from "../../../../tables/files.ts"
 import { freePage, freeSlot, type Locked } from "./changes.ts"
-import { HandleLost } from "./disk-file.ts"
-import { eachPlace, type Index, Item } from "./index.ts"
-import {
-  DentryField as D, DentryFlag, DIRECT_PAGES, fileAt, isStaying, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, ModeFlag, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O,
-  PAGE, PAGE_WORDS, PageField as P,
-} from "./layout.ts"
-import { bucketOf, hashOf } from "./name-hash.ts"
+import { HandleLost } from "../../../../../store/disk/disk-file.ts"
+import { eachPlace, Item } from "../../../../../store/disk/items.ts"
+import type { Index } from "../../../../../store/disk/index.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, fileAt, isStaying, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, ModeFlag, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P } from "../../../../tables/store.ts"
+import { bucketOf, hashOf } from "../../../../tables/name-hash.ts"
 import { markCold } from "./page-cache.ts"
-import { SavedName, takeInode, TYPE_SHIFT } from "./records.ts"
+import { SavedName, TYPE_SHIFT } from "../../../../../store/log/records.ts"
+import { takeInode } from "./records.ts"
 
 /** Try this often when programs take the room that was just made. */
 const ROOM_TRIES = 3

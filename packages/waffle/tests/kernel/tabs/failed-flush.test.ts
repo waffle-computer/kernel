@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { DiskNews } from "../../../kernel/tabs/news.ts"
 import { FailingFile, Unflushed } from "../../store/failing-file.ts"
 import { mounted } from "../../store/mounted.ts"
-import { OpenFlag } from "../core.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { PlayedBrowser, settle } from "./played-browser.ts"
 

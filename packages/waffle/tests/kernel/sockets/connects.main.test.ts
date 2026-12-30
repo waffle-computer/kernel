@@ -5,10 +5,14 @@ import {
   type NetConnect,
   type NetOutboundStream,
 } from "../../../browser/net/outbound.ts"
-import { EHOSTUNREACH, ETIMEDOUT } from "../../../core/control/errno.js"
+import { EHOSTUNREACH, ETIMEDOUT } from "../../../core/control/errno.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { inet } from "../core/socket-steps.ts"
-import { EpollBit, Errno, kernelLayout, NetErrno, Ready } from "../core.ts"
+import { EpollBit } from "../../../kernel/tables/events.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { NetErrno } from "../../../kernel/tables/sockets.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
 import { Client, newPage, READ_AND_WRITE } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
 

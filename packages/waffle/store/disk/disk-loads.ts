@@ -1,15 +1,15 @@
+import { Errno } from "../../kernel/tables/files.ts"
 import {
-  StoreErrno as Errno,
   Head,
-  isDirty,
   type Layout,
   LOAD_NAMES,
   LOAD_ROOM,
   LoadField,
   LoadState,
-  type PageLoader,
   ROOM_TRIES,
-} from "../../kernel/core.ts"
+} from "../../kernel/tables/store.ts"
+import { isDirty } from "../../kernel/tables/disk.ts"
+import type { PageLoader } from "../../kernel/core.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import type { Helpers } from "./helpers.ts"
 

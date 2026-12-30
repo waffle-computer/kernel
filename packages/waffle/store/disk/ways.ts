@@ -1,5 +1,5 @@
 /** Reads what lies on the way to a path in a tree on disk. */
-import { FileType, ROOT_INO } from "../../kernel/core.ts"
+import { FileType, ROOT_INO } from "../../kernel/tables/files.ts"
 import type { Index } from "./index.ts"
 import { linkBytes, readNames, type SavedEntry, typeOf } from "./saved-names.ts"
 

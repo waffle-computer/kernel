@@ -1,6 +1,8 @@
 /** The page has a single row for disk requests. A blocked step keeps its turn until the disk answers. */
 import { BLOCK } from "../../abi/calls.ts"
-import { LockTaken, NO_PROGRAM, type PageFilesInRust } from "../../core.ts"
+import { LockTaken } from "../../tables/lock.ts"
+import { NO_PROGRAM } from "../../worker/task/unfinished.ts"
+import type { PageFilesInRust } from "../../core.ts"
 import type { PageFiles } from "../page-files.ts"
 
 const FIRST_MS = 1

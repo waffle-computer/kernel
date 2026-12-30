@@ -1,13 +1,10 @@
 /** Programs at one terminal on the real tables, with a page that draws and types, and with Workers that end at any access. */
 import { PAGE_BYTES } from "../../../../memory/wasm-pages.ts"
-import {
-  Head,
-  KernelRows as K,
-  LineWord as L,
-  P,
-  TerminalRow,
-  TermiosWord,
-} from "../../../kernel/core.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
+import { KernelRows as K } from "../../../kernel/core.ts"
+import { L, Y as TerminalRow } from "../../../../kernel/tables/terminal.ts"
+import { P } from "../../../../kernel/tables/layout.ts"
+import { TermiosWord } from "../../../../kernel/tables/termios.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Subject, WasmAlone } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"

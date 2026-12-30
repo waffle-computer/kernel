@@ -120,8 +120,9 @@ scheduler does not notice.
 
 The suites in `packages/waffle/tests/sim/lock/` have the kernel's lock:
 
-- `lock-turns` has long writes that step aside for others, Workers and a page that wait for the lock, and
-  Workers that end or are told to stop meanwhile.
+- `lock-turns` has writers that release the lock between steps. It checks that Workers mark the lock
+  before they sleep, that a release wakes a waiter and that the page retries without blocking. A writer
+  can win the lock again before a waiter runs. Each sleeper checks again after at most 50 ms of sleep.
 - `lock-lives` gives the same few process numbers to one Worker after the other. Some of them end in the
   middle of a change, and the page undoes what they leave half done. For others only the call breaks down, as
   with a full stack, or a change of the page throws halfway. Then the lock has to be free again at once, with
@@ -315,8 +316,8 @@ Each of these suites is there once more, with the same rules: `lock-lives-in-rus
 `mask-in-rust`, `fast-calls-in-rust`, `pipe-in-rust`, `fifo-in-rust`, `epoll-in-rust`, `file-locks-in-rust`,
 `families-in-rust`, `kept-files-in-rust` and `terminal-in-rust`. All but the first have the same plans too.
 The Workers and the page make their changes with the [core in Rust](adr/014-rust-for-the-kernel-core.md).
-In `lock-turns-in-rust` only the Workers that wait for the lock use Rust. The writers step aside after
-each change, and that is TypeScript, as is all that the page does there. The lists of orders are there too,
+In `lock-turns-in-rust` the writers and waiters change the pair of words in Rust. The page runs in
+TypeScript. The lists of orders are there too,
 with `-in-rust` behind their names. All of them need the compiler from `rust-toolchain.toml`, so they run
 by name only:
 
@@ -415,8 +416,8 @@ A run that finds nothing says less there than the words "the core passes" would:
   before and after sleep in `open`. It gives up the file and returns `EINTR` when it claims one. The only
   time limit is that of a `read` at a terminal. All bytes come from one place, and the range of a lock counts
   from the start of the file. A fault in the real part would not show.
-- Some of it is still TypeScript: the words that say that the disk Worker is lost, waiting for the lock, and
-  writers that step aside. Whoever waits for the lock and finds that a broken call of its own still has it puts
+- TypeScript still marks a lost disk Worker and handles waits for the lock.
+  Whoever waits for the lock and finds that a broken call of its own still has it puts
   that right there. The page also takes the lock from a Worker that it has told to stop. When `awaitLock` gives
   the lock back, the page looks after terminal notes at once, but a Worker leaves them for the next try in Rust
   where the real host would handle them in TypeScript.

@@ -1,29 +1,15 @@
-/**
- * Putting volumes into the tree and taking them out. All volumes share the store's tables. A mounted one is found through
- * the name of the directory that it hides, so a lookup never asks whether something is mounted.
- */
-import { COMPUTED, DentryField as D, FIRST_VOLUME, HandleField as H, Head, InodeField as I, MAX_VOLUMES, ModeFlag, MountField as M, MountState } from "../files/src/shared/layout.ts"
-import { OUTSIDE } from "../files/src/shared/lookup.ts"
-import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
+import { COMPUTED, DentryField as D, FIRST_VOLUME, HandleField as H, Head, InodeField as I, MAX_VOLUMES, ModeFlag, MountField as M, MountState } from "../../tables/store.ts"
+import { OUTSIDE, Errno, FileType, ROOT_INO } from "../../tables/files.ts"
+import { mountRow, volumesOf, type MountOptions } from "../../tables/mounts.ts"
 import type { SharedStore } from "../files/src/shared/shared-store.ts"
-import { Errno, FileType, ROOT_INO } from "../files/src/store.ts"
-
-export interface MountOptions {
-  /** Pages of 4 KiB that it may fill. Usually as many as all volumes in memory may have together. */
-  readonly pages?: number
-  /** Its pages don't count for what all of them may have. Only for the system's own files, see `SYSTEM_PAGES`. */
-  readonly hasOwnRoom?: boolean
-  readonly mode?: number
-  /** Names in it are computed: `/proc`. */
-  readonly computed?: boolean
-  /** Files in it are not in the store: a path that leads there gets the answer `OUTSIDE`. */
-  readonly outside?: boolean
-}
 const DIRECTORY_MODE = 0o755
+
 /** Only one volume can be computed, and nothing can be mounted in it. */
 const NOT_POSSIBLE = -Errno.NOTSUP
+
 /** `EINVAL`: nothing is mounted there. */
 const NOT_MOUNTED = -Errno.INVAL
+
 
 /** Members of the store that are private to it. */
 interface Inside {
@@ -42,6 +28,7 @@ interface Inside {
   endAndDrop(ino: number): number
 }
 
+
 /** What the core in Rust does of this. Each call answers `undefined` when it has to be done here. */
 export interface VolumeCore {
   /** `hasOwnRoom` as in `MountOptions`. */
@@ -49,6 +36,7 @@ export interface VolumeCore {
   unmount(path: string): number | undefined
   sweep(): number | undefined
 }
+
 export class Volumes {
   private readonly inside: Inside
   constructor(private readonly store: SharedStore, private readonly core?: VolumeCore) {

@@ -3,7 +3,9 @@
  * at which millisecond something is saved, and minutes pass at once.
  */
 import { expect, spyOn } from "bun:test"
-import { Head, type PageLoader, ROOT_INO } from "../kernel/core.ts"
+import { Head } from "../../kernel/tables/store.ts"
+import type { PageLoader } from "../kernel/core.ts"
+import { ROOT_INO } from "../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
 import type { StoreWords } from "../../store/disk/unsaved.ts"

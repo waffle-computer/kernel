@@ -1,17 +1,9 @@
 /** Directories and names: listing, removing and moving them. `ways.ts` makes them. */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { ModeBit } from "../../../abi/wire.ts"
-import {
-  type FileFacts,
-  FileType,
-  newStat,
-  type FilesInRust,
-  type PageFilesInRust,
-  ROOT_INO,
-  type SaidBeside,
-  StoreErrno,
-  USER,
-} from "../../../core.ts"
+import type { FileFacts, FilesInRust, PageFilesInRust, SaidBeside } from "../../../core.ts"
+import { FileType, newStat, ROOT_INO, Errno as StoreErrno } from "../../../tables/files.ts"
+import { USER } from "../../../tables/layout.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { Emptying, TO_EMPTY } from "./emptying.ts"
 import { type Listed, namesIn } from "./listing.ts"

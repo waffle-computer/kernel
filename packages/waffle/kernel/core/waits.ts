@@ -10,9 +10,9 @@ import {
 } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls } from "../core-ts/combined/calls.ts"
-import { alarmOf } from "../core-ts/combined/kernel/alarms.ts"
-import type { Task } from "../core-ts/combined/task.ts"
-import { handles } from "./handling.ts"
+import { alarmOf } from "../tables/alarms.ts"
+import type { Task } from "../worker/task/task.ts"
+import { handles } from "../abi/handling.ts"
 
 /** Synchronous reentry into the bridge, from the promise that owns this transfer. */
 export type ResumeTransfer = (

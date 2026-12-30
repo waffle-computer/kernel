@@ -1,7 +1,7 @@
 /** Pipes of all sizes, with many free blocks for them and with none. */
 import { join } from "node:path"
 import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
-import { KEPT_BLOCKS, PIPE_BUF } from "../../../kernel/core.ts"
+import { KEPT_BLOCKS, PIPE_BUF } from "../../../../kernel/tables/layout.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { AT } from "../../lock/tables.ts"
 import { PartProperty } from "../rules.ts"

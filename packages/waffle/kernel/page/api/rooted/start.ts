@@ -1,5 +1,6 @@
 /** Everything behind `filesystem.root()`. The page loads it with the first folder that it opens. */
-import { FileType, NONE, type StoreStat } from "../../../core.ts"
+import { FileType, type Stat as StoreStat } from "../../../tables/files.ts"
+import { NONE } from "../../../tables/layout.ts"
 import { bringLate, contentPending, isPending } from "../../own/late/elsewhere.ts"
 import { Folder } from "../../own/rooted/folder.ts"
 import { FileLocks } from "../../own/rooted/locks.ts"

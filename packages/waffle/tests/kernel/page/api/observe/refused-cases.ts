@@ -1,5 +1,5 @@
 /** A program with threads for which there is no memory never begins, whoever starts it, and all others go on. */
-import { MAX_MEMORIES } from "../../../../../kernel/core.ts"
+import { MAX_MEMORIES } from "../../../../../kernel/tables/layout.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { printsOnce } from "../../../worker/threaded.ts"
 import { ENV, type PageCase, Place, textOf } from "../case.ts"

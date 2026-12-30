@@ -13,17 +13,11 @@ import { fillOnPage } from "../../../../../kernel/page/own/fill-on-page.ts"
 import { FileInMemory } from "../../../../../store/disk/memory-file.ts"
 import { openInMemory } from "../../../../../store/disk/volume.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
-import {
-  DISK_OWNER,
-  Head,
-  isDirty,
-  Kernel,
-  type KernelLayout,
-  kernelLayout,
-  PAGE,
-  PAGE_OWNER,
-  type PageInRust,
-} from "../../../core.ts"
+import { DISK_OWNER, PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { Head, PAGE } from "../../../../../kernel/tables/store.ts"
+import { isDirty } from "../../../../../kernel/tables/disk.ts"
+import { Kernel, type PageInRust } from "../../../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../../../kernel/tables/memory.ts"
 import type { MemoryFile } from "../../../../store/memory-file.ts"
 import { diskSide } from "../../../disk-side.ts"
 import { NearDisk } from "../../../late/near-disk.ts"
@@ -59,6 +53,7 @@ export interface FileRuntime {
   readonly filesystem: Runtime["filesystem"]
   readonly life: Life | undefined
   /** The page's own, to look at. */
+  readonly kernel: Kernel
   readonly files: PageFiles
   /** Other programs, and root. */
   readonly beside: Beside
@@ -165,6 +160,7 @@ export async function fileRuntime({
     runtime,
     life,
     filesystem: runtime.filesystem,
+    kernel,
     files,
     beside,
     core,

@@ -1,23 +1,9 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
-import {
-  Head,
-  type BellOf,
-  Kernel,
-  DISK_OWNER,
-  G,
-  HOME,
-  LANES,
-  NO_BIRTH,
-  NONE,
-  PAGE_OWNER,
-  type PageInRust,
-  type KernelLayout,
-  kernelLayout,
-  newMemory,
-  wordsOf,
-  type Sizes,
-  unlessTold,
-} from "../core.ts"
+import { Head } from "../tables/store.ts"
+import type { BellOf } from "../tables/process.ts"
+import { Kernel, type PageInRust, newMemory, wordsOf, unlessTold } from "../core.ts"
+import { DISK_OWNER, G, HOME, LANES, NO_BIRTH, NONE, PAGE_OWNER } from "../tables/layout.ts"
+import { type KernelLayout, kernelLayout, type Sizes } from "../tables/memory.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import type { CoreModules } from "../core/core.ts"
@@ -458,7 +444,7 @@ export class System {
           (adapted?.byteLength ?? 0) +
           (inRust ? 0 : bell.words.byteLength),
       )
-      const allowance = new PageAllowance(counted, page.kernel)
+      const allowance = new PageAllowance(counted, page.core ?? page.kernel)
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }
@@ -1145,11 +1131,17 @@ export class System {
   }
   whereabouts(): string {
     const { w } = this.files
-    const heads = ["LOCK", "DISK_WAKE", "DISK_IDLE", "SYNC_WANT", "SYNC_DONE", "COMMITS"] as const
     return this.kernel
       .describe()
       .concat(
-        heads.map((name) => `${name} ${w[Head[name]]}`),
+        [
+          `LOCK ${w[Head.LOCK]}`,
+          `DISK_WAKE ${w[Head.DISK_WAKE]}`,
+          `DISK_IDLE ${w[Head.DISK_IDLE]}`,
+          `SYNC_WANT ${w[Head.SYNC_WANT]}`,
+          `SYNC_DONE ${w[Head.SYNC_DONE]}`,
+          `COMMITS ${w[Head.COMMITS]}`,
+        ],
         this.lanes?.describe() ?? [],
       )
       .join("\n")

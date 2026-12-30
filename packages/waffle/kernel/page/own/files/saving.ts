@@ -1,7 +1,9 @@
 /** What the disk has of the page's files. */
 import { isClosed } from "../../../../store/disk/disk-hold.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
-import { FIRST_VOLUME, Head, StoreErrno, volumesOf } from "../../../core.ts"
+import { FIRST_VOLUME, Head } from "../../../tables/store.ts"
+import { Errno as StoreErrno } from "../../../tables/files.ts"
+import { volumesOf } from "../../../tables/mounts.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { canceled } from "../last-calls.ts"
 import type { Notices } from "../notices.ts"

@@ -2,15 +2,10 @@
 import { Open } from "../../../kernel/abi/wire.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
-import {
-  Access,
-  Errno,
-  HandleField as H,
-  type Kernel,
-  MAX_FILES,
-  nextTurn,
-  Unfinished,
-} from "../../kernel/core.ts"
+import { Access, Errno } from "../../../kernel/tables/layout.ts"
+import { HandleField as H, type Kernel, MAX_FILES } from "../../kernel/core.ts"
+import { nextTurn } from "../../../kernel/tables/sleep.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT } from "../lock/tables.ts"
 import { CONTENTS, MISSING, NAMELESS, PROGRAM, type WorkerFiles } from "../lock/lives/files.ts"
 import type { WasmContext } from "../threads.ts"

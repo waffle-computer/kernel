@@ -1,11 +1,6 @@
-import {
-  OpenFlag,
-  PAGE,
-  PAGE_WORDS,
-  ROOT_INO,
-  type SharedStore,
-  type StoreSizes,
-} from "../../../kernel/core.ts"
+import { OpenFlag, ROOT_INO } from "../../../../kernel/tables/files.ts"
+import { PAGE, PAGE_WORDS, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
+import type { SharedStore } from "../../../kernel/core.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { Recorder } from "../../../store/recorder.ts"
 import { History } from "../history.ts"

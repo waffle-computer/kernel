@@ -8,10 +8,8 @@ import {
   LoadState,
   PAGE,
   PAGE_WORDS,
-  StoreErrno as Errno,
-  newStat,
-  OpenFlag,
-} from "../../kernel/core.ts"
+} from "../../../kernel/tables/store.ts"
+import { Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { inMemory, type Mounted, mounted, type Sizes } from "../mounted.ts"

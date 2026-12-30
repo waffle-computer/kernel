@@ -4,17 +4,14 @@ import { AT, formatTables, TABLES_BYTES } from "../lock/tables.ts"
 import {
   F,
   FD_FILE,
-  Files,
-  Kernel,
-  KernelRows,
-  makeFast,
   MAX_WORKERS,
   P,
   PAGE_OWNER,
   Signal,
-  sleep,
   WOULD_BLOCK,
-} from "../../kernel/core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { Files, Kernel, KernelRows, makeFast } from "../../kernel/core.ts"
+import { sleep } from "../../../kernel/tables/sleep.ts"
 import { leave, onlyReads, useRust, useRustInPage } from "../rust/core.ts"
 import type { Context } from "../threads.ts"
 

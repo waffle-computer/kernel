@@ -4,14 +4,13 @@ import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
 import {
   FileType,
-  Head,
   newStat,
   OpenFlag,
-  PAGE,
-  StoreErrno,
+  Errno as StoreErrno,
   Time,
-  USER,
-} from "../../kernel/core.ts"
+} from "../../../kernel/tables/files.ts"
+import { Head, PAGE } from "../../../kernel/tables/store.ts"
+import { USER } from "../../../kernel/tables/layout.ts"
 import { isInRust } from "../../kernel/core/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { lostSince } from "../../../store/disk/disk-hold.ts"

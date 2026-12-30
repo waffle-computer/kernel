@@ -1,5 +1,5 @@
 /** What must hold when Workers are ended, from what everybody said, what the simulator saw and what is left in the tables. */
-import { IS_RETIRED, LOCK_OWNER } from "../../../kernel/core.ts"
+import { IS_RETIRED, LOCK_OWNER } from "../../../../kernel/tables/store.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { NOBODY } from "../owners.ts"
 import { LockProperty } from "../properties.ts"

@@ -1,4 +1,4 @@
-import { Head, PAGE } from "../../kernel/core.ts"
+import { Head, PAGE } from "../../kernel/tables/store.ts"
 import { Checkpoint } from "./checkpoint.ts"
 import type { Volume } from "./disk.ts"
 import { type Loss, writeLoss } from "./loss.ts"

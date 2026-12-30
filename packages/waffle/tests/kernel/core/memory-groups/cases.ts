@@ -8,9 +8,17 @@ import {
   MOST_TIMES,
 } from "../../../../kernel/core/memory-groups.ts"
 import { SpawnHow, Step } from "../../../../kernel/core/shared-numbers.ts"
-import { WaitResult } from "../../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Errno, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
-import { G, Job, M, MAX_MEMORIES, P, Signal } from "../../core.ts"
+import { WaitResult } from "../../../../kernel/tables/process.ts"
+import {
+  Errno,
+  MemoryState,
+  G,
+  Job,
+  M,
+  MAX_MEMORIES,
+  P,
+  Signal,
+} from "../../../../kernel/tables/layout.ts"
 import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
 import { HOST, memoryWord, rowAt, rowsOf, rowWord } from "./table.ts"
 import { AREA } from "../../../../kernel/core/area.ts"

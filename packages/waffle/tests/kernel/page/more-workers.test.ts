@@ -1,7 +1,7 @@
 /** What a system says to its programs about Workers that may still come. Real tables, and Workers that the test speaks for. */
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
-import { HOME } from "../core.ts"
+import { HOME } from "../../../kernel/tables/layout.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { chosenCore, workerOf } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"

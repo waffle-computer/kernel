@@ -1,7 +1,7 @@
 /** Another process, which does something to the files of a start. The disk may have to bring something for a call of it. */
 import { type Open, RIGHT_WRITE } from "../../../../kernel/abi/wire.ts"
 import { Ended, type Given, Program } from "../../compare/program.ts"
-import { FOLLOW } from "../../core.ts"
+import { FOLLOW } from "../../../../kernel/abi/file-calls.ts"
 import { AT_CWD, type World } from "../../world.ts"
 
 /** The disk has to bring something first. Then it is done again from the beginning. */

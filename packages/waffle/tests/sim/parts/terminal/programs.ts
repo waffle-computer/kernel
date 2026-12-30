@@ -1,14 +1,8 @@
 /** Programs at a terminal, each in a Worker of its own. They call the tables as the imports of a program do. */
-import {
-  Condemned,
-  Errno,
-  Ioctl,
-  type Kernel,
-  P,
-  Signal,
-  WaitFor,
-  WOULD_BLOCK,
-} from "../../../kernel/core.ts"
+import { Condemned, WaitFor } from "../../../../kernel/tables/process.ts"
+import { Errno, P, Signal, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
+import { Ioctl } from "../../../../kernel/tables/termios.ts"
+import type { Kernel } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import type { Run } from "../runs.ts"
 import type { Context } from "../../threads.ts"

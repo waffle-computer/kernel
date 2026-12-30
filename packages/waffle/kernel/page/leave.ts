@@ -1,6 +1,6 @@
 /** How a page that is left gets its disk Worker to save the volume and give its file up. */
 import { fileState, letGo } from "../../store/disk/disk-hold.ts"
-import { FileState } from "../core.ts"
+import { FileState } from "../tables/store.ts"
 
 /** A page must not hold up the next one when the disk is slow. What is lost then is what a crash would lose. */
 const LAST_SAVE_MS = 250

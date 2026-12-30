@@ -1,13 +1,7 @@
 /** The volume for tests that still ask the store in TypeScript itself. It goes with the last of them, see `mounted.ts`. */
-import {
-  layoutOf,
-  newStat,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  SharedStore,
-  type StoreSizes,
-} from "../kernel/core.ts"
+import { layoutOf, PAGE, type Sizes as StoreSizes } from "../../kernel/tables/store.ts"
+import { newStat, OpenFlag, ROOT_INO } from "../../kernel/tables/files.ts"
+import { SharedStore } from "../kernel/core.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import type { DiskFile } from "../../store/disk/disk-file.ts"
 import { openVolume } from "../../store/disk/volume.ts"

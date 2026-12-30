@@ -7,15 +7,11 @@ import { Whence } from "../../../kernel/abi/wire.ts"
 import { PROGRAM } from "../../../kernel/core/area.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer, Claimed, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
-import {
-  type Ctl,
-  EPOLL_EVENT_BYTES,
-  type Kernel,
-  type LockKind,
-  type LockMode,
-  type MaskChange,
-  PIPE_BUF,
-} from "../../kernel/core.ts"
+import { type Ctl, EVENT_BYTES as EPOLL_EVENT_BYTES } from "../../../kernel/tables/events.ts"
+import type { Kernel } from "../../kernel/core.ts"
+import type { LockKind, LockMode } from "../../../kernel/tables/file-locks.ts"
+import type { MaskChange } from "../../../kernel/tables/process.ts"
+import { PIPE_BUF } from "../../../kernel/tables/layout.ts"
 import { untilWoken } from "../parts/tables.ts"
 import { onceFree } from "./core.ts"
 

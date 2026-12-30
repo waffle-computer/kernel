@@ -22,19 +22,15 @@ import { End, Links, type Start, Walk } from "../../../kernel/page/own/rooted/wa
 import { WalkInRust } from "../../../kernel/page/own/rooted/walk-in-rust.ts"
 import type { EntryVersion } from "../../../kernel/page/types/rooted.ts"
 import { Errno as PageError, isVfsErrnoError } from "../../../vfs/errno.ts"
+import { Access, Errno, PAGE_OWNER, USER } from "../../../kernel/tables/layout.ts"
 import {
-  Access,
-  Errno,
   FileType,
-  Head,
-  InodeField,
   newStat,
-  PAGE_OWNER,
   ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-  USER,
-} from "../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
+import { Head, InodeField } from "../../../kernel/tables/store.ts"
 import { answering, AT_CWD, newWorker, OTHER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"

@@ -1,15 +1,16 @@
-import { FileType } from "../store.ts"
-import { DentryField as D, DentryFlag, END, fileAt, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, ON_DISK, OverflowField as O, PageField as P, PageState } from "./layout.ts"
-import { putEntry, putInode, putSource, putText, Record, Words } from "./records.ts"
-
-/** A changed page that has to be copied to disk. */
-export interface Copy { readonly page: number; readonly file: number; readonly index: number }
+import { FileType } from "../../../../tables/files.ts"
+import { DentryField as D, DentryFlag, END, fileAt, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, ON_DISK, OverflowField as O, PageField as P, PageState } from "../../../../tables/store.ts"
+import { putEntry, putInode, putSource, putText } from "./records.ts"
+import { Record, Words } from "../../../../../store/log/records.ts"
+import type { Copy } from "../../../../tables/disk.ts"
 /** Whoever has to know which inodes are saved. Called with the lock held. */
 export interface Witness {
   saved(row: number): void
   dropped(file: number): void
 }
+
 export type Locked = <T>(work: () => T) => T
+
 
 /** Put a page back on the free list. With the lock held. */
 export function freePage(w: Int32Array, r: number, page: number): void {
@@ -20,6 +21,7 @@ export function freePage(w: Int32Array, r: number, page: number): void {
   w[Head.PAGES_LEFT]!++
 }
 
+
 /** Put a slot of the names' table back on its free list. With the lock held. */
 export function freeSlot(w: Int32Array, at: Layout, slot: number): void {
   const r = at.dentry + slot * D.WORDS
@@ -27,6 +29,7 @@ export function freeSlot(w: Int32Array, at: Layout, slot: number): void {
   Atomics.store(w, r + D.NEXT, w[Head.DENTRY_FREE]!)
   w[Head.DENTRY_FREE] = slot
 }
+
 
 /**
  * What programs have changed in memory since the last commit. Taking it holds the lock only to make the lists of it.

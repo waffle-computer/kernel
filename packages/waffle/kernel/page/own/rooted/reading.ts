@@ -1,5 +1,11 @@
 /** Reading below a folder: a file as it was in one moment, and a directory page by page. */
-import { FileType, OpenFlag, StoreErrno, type StoreStat, Time } from "../../../core.ts"
+import {
+  FileType,
+  OpenFlag,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+  Time,
+} from "../../../tables/files.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { failure, type Steps } from "../files/steps.ts"
 import { type Folder, stale } from "./folder.ts"

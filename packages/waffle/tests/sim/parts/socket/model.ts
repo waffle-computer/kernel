@@ -3,7 +3,8 @@
  * is one function here. It says what the call comes to at this moment, and changes nothing until somebody asks for that. So the
  * rules can also ask what a call that sleeps would come to now.
  */
-import { Errno, NetErrno, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
+import { Errno, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../../kernel/tables/layout.ts"
+import { NetErrno } from "../../../../kernel/tables/sockets.ts"
 import { Queue, type Run } from "../runs.ts"
 
 export enum Comes {

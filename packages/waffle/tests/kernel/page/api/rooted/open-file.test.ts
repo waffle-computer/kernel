@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { OpenFile } from "../../../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { isDirty } from "../../../core.ts"
+import { isDirty } from "../../../../../kernel/tables/disk.ts"
 import { APPENDING } from "../../beside.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"
 import { bytesOf, endAll, read, start, textOf, visible, write } from "./product.ts"

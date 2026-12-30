@@ -1999,20 +1999,24 @@ export const cases = {
     turn([read]),
   ),
   /** One that has its contents only gets shorter, and nothing is behind its new end when it grows. */
-  "cutting-ends-between-two-steps": scenario(
-    CHROMIUM,
-    turn([
-      op(OpKind.WRITE, LARGE),
-      sync,
-      begin(cut),
-      sync,
-      read,
-      op(OpKind.TRUNCATE, LARGE),
-      read,
-      sync,
-    ]),
-    turn([read]),
-  ),
+  "cutting-ends-between-two-steps": {
+    ...scenario(
+      CHROMIUM,
+      turn([
+        op(OpKind.WRITE, LARGE),
+        sync,
+        begin(cut),
+        sync,
+        read,
+        op(OpKind.TRUNCATE, LARGE),
+        read,
+        sync,
+      ]),
+      turn([read]),
+    ),
+    // Give the initial write room for all 300 pages. A short write can leave just one step to cut.
+    pages: 512,
+  },
   /** What somebody has made or changed stays when the system image has something of that name. */
   "programs-take-no-names-from-others": scenario(
     CHROMIUM,

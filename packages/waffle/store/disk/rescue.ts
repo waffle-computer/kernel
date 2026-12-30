@@ -1,17 +1,8 @@
-import {
-  FileType,
-  ROOT_INO,
-  checksum,
-  Durable,
-  failForGood,
-  formatFiles,
-  type Layout,
-  PAGE,
-  Saved,
-  SavedName,
-  TYPE_SHIFT,
-  Words,
-} from "../../kernel/core.ts"
+import { FileType, ROOT_INO } from "../../kernel/tables/files.ts"
+import { checksum } from "../log/checksum.ts"
+import { Durable, type Layout, PAGE } from "../../kernel/tables/store.ts"
+import { failForGood, formatFiles } from "../../kernel/core.ts"
+import { Saved, SavedName, TYPE_SHIFT, Words } from "../log/records.ts"
 import { Damaged } from "./damage.ts"
 import { SharedDisk } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"

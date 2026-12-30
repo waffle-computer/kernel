@@ -4,17 +4,12 @@ import type { RustCore } from "../../kernel/core/core.ts"
 import { Making } from "../../kernel/core/making.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { check } from "../kernel/audit/store.ts"
-import {
-  DISK_OWNER,
-  FIRST_VOLUME,
-  kernelLayout,
-  MountField,
-  mountRow,
-  OpenFlag,
-  PAGE,
-  StoreErrno,
-  Volumes,
-} from "../kernel/core.ts"
+import { DISK_OWNER } from "../../kernel/tables/layout.ts"
+import { FIRST_VOLUME, MountField, PAGE } from "../../kernel/tables/store.ts"
+import { kernelLayout } from "../../kernel/tables/memory.ts"
+import { mountRow } from "../../kernel/tables/mounts.ts"
+import { OpenFlag, Errno as StoreErrno } from "../../kernel/tables/files.ts"
+import { Volumes } from "../kernel/core.ts"
 import { diskSide } from "../kernel/disk-side.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { newWorker, tablesFor, WORKER } from "../kernel/world.ts"

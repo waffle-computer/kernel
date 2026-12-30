@@ -2,11 +2,12 @@
  * What a program with threads hears when it forks. Its child has its memory, and as soon as that waits the parent needs another one.
  * It can hear that there is none only before, so what it needs is kept until then.
  */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { afterAll, expect, test } from "bun:test"
 import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { ENOMEM } from "../../../kernel/abi/wire.ts"
-import { Job, MAX_MEMORIES, MemoryState, NONE, Task, THREAD_OVER } from "../../../kernel/core.ts"
+import { Job, MAX_MEMORIES, MemoryState, NONE, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { PAGE, type Program } from "../../../kernel/worker/program.ts"
 import { reservedFor } from "../../../kernel/worker/settled.ts"
 import { PROGRAM_MAX_MEMORY_PAGES as USUAL } from "../../../memory/shared-memory-limits.ts"
@@ -117,7 +118,7 @@ test("a thread that exits leaves the memory kept for another thread's fork", () 
   kernel.addModule(program, Job.Thread)
   const id = kernel.spawnThread(parent.slot, program, 0)
   expect(id).toBeGreaterThan(0)
-  const thread = new Task(kernel.nextJob(), parent.pid, parent.home, id)
+  const thread = makeTask(kernel.nextJob(), parent.pid, parent.home, id)
   kernel.finishJob(thread.slot)
   expect(room.toFork(parent, image, true)).toBe(FORKED)
   thread.over = THREAD_OVER

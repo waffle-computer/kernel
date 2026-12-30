@@ -1,7 +1,7 @@
 /** A process with a pipe, for the tests of what the links of its descriptors in `/proc` lead to. */
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { P } from "../core.ts"
+import { P } from "../../../kernel/tables/layout.ts"
 import type { Findings } from "./findings.ts"
 import { OUT } from "./program.ts"
 import { WatchProgram } from "./watching-program.ts"

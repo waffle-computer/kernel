@@ -5,22 +5,21 @@ import { checkDisk } from "../kernel/audit/disk.ts"
 import {
   Durable,
   FIRST_VOLUME,
-  formatFiles,
   Head,
   layoutOf,
   MountField,
-  mountRow,
+  PAGE,
+} from "../../kernel/tables/store.ts"
+import { formatFiles, SharedStore, Volumes } from "../kernel/core.ts"
+import { mountRow } from "../../kernel/tables/mounts.ts"
+import {
   newStat,
   OpenFlag,
-  PAGE,
-  type Room,
-  RoomKind,
   ROOT_INO,
-  SharedStore,
   SOURCE_WORDS,
-  StoreErrno,
-  Volumes,
-} from "../kernel/core.ts"
+  Errno as StoreErrno,
+} from "../../kernel/tables/files.ts"
+import { type Room, RoomKind } from "../../kernel/tables/disk.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { setSource } from "./elsewhere.ts"
 import { MemoryFile } from "./memory-file.ts"

@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import { PAGE, StoreErrno as Errno, OpenFlag } from "../../kernel/core.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
+import { Errno, OpenFlag } from "../../../kernel/tables/files.ts"
 import { Trouble } from "../../../store/disk/damage.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoot } from "../../../store/disk/root.ts"

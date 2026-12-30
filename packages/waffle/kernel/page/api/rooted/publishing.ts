@@ -1,5 +1,5 @@
 /** Stages, and the calls of a folder that replace a file or a link in one step. */
-import { FIRST_VOLUME } from "../../../core.ts"
+import { FIRST_VOLUME } from "../../../tables/store.ts"
 import type { Folder } from "../../own/rooted/folder.ts"
 import type { OpenedParts } from "../../own/rooted/opened.ts"
 import type { Candidate, Order, Replaced, Replacing } from "../../own/rooted/replacing.ts"

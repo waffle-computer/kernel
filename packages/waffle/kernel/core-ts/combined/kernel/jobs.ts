@@ -1,7 +1,7 @@
 /** Sessions, process groups, and stopping and continuing them. Everything here runs with the kernel's lock held. */
-import { CONTINUED, stoppedBy } from "./child-status.ts"
+import { CONTINUED, stoppedBy } from "../../../abi/child-status.ts"
 import type { Kernel } from "./kernel.ts"
-import { ChildNews, Errno, G, Job, NONE, P, PROC_BASE, ProcState, Signal } from "./layout.ts"
+import { ChildNews, Errno, G, Job, NONE, P, PROC_BASE, ProcState, Signal } from "../../../tables/layout.ts"
 
 const bitOf = (signal: number): number => 1 << signal
 export const STOPS = bitOf(Signal.STOP) | bitOf(Signal.TSTP) | bitOf(Signal.TTIN) | bitOf(Signal.TTOU)

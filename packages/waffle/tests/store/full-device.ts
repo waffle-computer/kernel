@@ -1,7 +1,8 @@
 /** A device that is full itself. It says so only when something is written where the file has nothing yet, not when the file gets longer. */
 import type { Programs } from "./programs.ts"
 import { expect } from "bun:test"
-import { OpenFlag, PAGE, StoreErrno as Errno } from "../kernel/core.ts"
+import { OpenFlag, Errno } from "../../kernel/tables/files.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../store/disk/space.ts"
 import { LoopFile } from "./disk-day.ts"

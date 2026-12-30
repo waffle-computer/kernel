@@ -1,13 +1,7 @@
-import {
-  fileAt,
-  HandleField,
-  Head,
-  InodeField,
-  ModeFlag,
-  type StoreStat as Stat,
-  TIME_WORDS,
-  TYPE_SHIFT,
-} from "../../kernel/core.ts"
+import { fileAt, Head, InodeField, ModeFlag } from "../../../kernel/tables/store.ts"
+import { HandleField } from "../../kernel/core.ts"
+import type { Stat } from "../../../kernel/tables/files.ts"
+import { TIME_WORDS, TYPE_SHIFT } from "../../../store/log/records.ts"
 import type { Tables } from "./calls.ts"
 
 const WORD_BYTES = 4

@@ -4,7 +4,7 @@
  */
 import { afterAll, expect, test } from "bun:test"
 import { fileState, letGo, setFileState } from "../../../store/disk/disk-hold.ts"
-import { FileState } from "../../kernel/core.ts"
+import { FileState } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { type Day, liveDay, LoopFile } from "../disk-day.ts"
 import { put } from "../one-value.ts"

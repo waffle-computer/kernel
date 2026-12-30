@@ -3,7 +3,7 @@
  * a change happens only when they still fit. They are made of what the store says, so they also fit after a restart.
  */
 import { nsAt } from "../../../../store/time.ts"
-import { FileType, type StoreStat, Time } from "../../../core.ts"
+import { FileType, type Stat as StoreStat, Time } from "../../../tables/files.ts"
 import type { EntryVersion, InodeVersion } from "../../types/rooted.ts"
 
 /** A name in a directory, which has a number that no other directory of its volume ever had. */

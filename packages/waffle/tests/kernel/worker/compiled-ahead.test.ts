@@ -7,13 +7,13 @@ import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import type { Compiled, CompiledFile } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
-import { nsAt } from "../../../store/time.ts"
 import { bootWith } from "../check.ts"
-import { Access, FileSystem, InodeField, keyOf, NONE, ProgramFiles } from "../core.ts"
+import { Access, NONE } from "../../../kernel/tables/layout.ts"
+import { ProgramFiles } from "../core.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
-import { sceneOf } from "../scene.ts"
+import { keyOfFile, sceneOf } from "../scene.ts"
 import { AT_CWD, type World } from "../world.ts"
 import { build } from "./module.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -61,14 +61,7 @@ async function put(host: SuspendHost, bytes: Uint8Array): Promise<void> {
   const { root } = await sceneOf(host)
   root.put(PATH, bytes, 0o755)
 }
-async function keyIn(host: SuspendHost): Promise<string> {
-  const scene = await sceneOf(host)
-  const { store, at } = scene
-  const file = scene.root.look(PATH)
-  const row = at.inode + scene.rowOf(file) * InodeField.WORDS
-  const version = nsAt(store, row + InodeField.CONTENTS)
-  return keyOf({ volume: file.dev - FileSystem.FILES, ino: file.ino, version })
-}
+const keyIn = (host: SuspendHost): Promise<string> => keyOfFile(host, PATH)
 /** Writes over the first bytes of a file. Answers how many. */
 function writeOver({ by, tasks: [root] }: World, path: string, bytes: Uint8Array): number {
   const fd = by.open(root!, AT_CWD, path, true, 0, Access.Write, 0, 0)

@@ -3,7 +3,8 @@
  * ended, and another tab may have the volume. So nothing may reach the file from when the page says that it is stopped until it goes on.
  */
 import { afterAll, expect, test } from "bun:test"
-import { FileState, Head, PAGE, ROOT_INO } from "../../kernel/core.ts"
+import { FileState, Head, PAGE } from "../../../kernel/tables/store.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { ToldFile } from "../../../kernel/page/disk-progress.ts"
 import { type DiskFile, HandleLost, VolumeFile } from "../../../store/disk/disk-file.ts"
 import {

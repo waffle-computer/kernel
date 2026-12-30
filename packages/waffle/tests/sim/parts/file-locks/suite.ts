@@ -1,7 +1,7 @@
 /** Locks on files and on bytes of them, of all three kinds. */
 import { join } from "node:path"
 import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
-import { LockKind, LockMode } from "../../../kernel/core.ts"
+import { LockKind, LockMode } from "../../../../kernel/tables/file-locks.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
 import { faults } from "./faults.ts"

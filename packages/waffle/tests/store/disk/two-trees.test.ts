@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { OpenFlag, ROOT_INO } from "../../kernel/core.ts"
+import { OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Needs } from "../../../store/disk/volume.ts"
 import { join, leavesOf, lostOne, settle, type Volume, writeTree, writtenOver } from "../leaves.ts"

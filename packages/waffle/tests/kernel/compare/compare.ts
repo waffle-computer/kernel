@@ -3,7 +3,7 @@
  * of them. The first version is the measure, so nobody writes down what is right.
  */
 import { differences, nextDifference, type Tables } from "../compared-tables.ts"
-import { Head, LoadField } from "../core.ts"
+import { Head, LoadField } from "../../../kernel/tables/store.ts"
 import type { Case } from "./case.ts"
 import { withOwnEnd } from "../how-it-ends.ts"
 import { type Left, type Seen, Side, type Version, waysOf } from "./side.ts"

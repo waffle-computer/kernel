@@ -2,7 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { Bell, Handled, Reply, Special } from "../../../kernel/lane/layout.ts"
-import { exited, signaled } from "../core.ts"
+import { exited, signaled } from "../../../kernel/tables/layout.ts"
 import type { Writes } from "./bell-writer.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import {

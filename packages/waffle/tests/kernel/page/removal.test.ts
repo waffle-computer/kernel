@@ -1,7 +1,7 @@
 /** What the page removes with all that is in it. Nothing of it goes when the whole can't: a volume keeps its place, and a folder itself. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../vfs/errno.ts"
-import { StoreErrno } from "../core.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import {

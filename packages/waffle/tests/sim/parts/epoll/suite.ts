@@ -1,7 +1,7 @@
 /** One change of an epoll, which may be cut short anywhere. `orders.ts` ends the program before each of its accesses. */
 import { join } from "node:path"
 import { ThreadProperty, type ThreadSuite } from "../../engine.ts"
-import { Ctl } from "../../../kernel/core.ts"
+import { Ctl } from "../../../../kernel/tables/events.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"
 import { faults } from "./faults.ts"

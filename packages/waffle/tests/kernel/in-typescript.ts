@@ -2,16 +2,9 @@
 import { orphansOf } from "./audit/handles.ts"
 import type { Order } from "../../kernel/core/making.ts"
 import { InTypeScript } from "./core/made-in-typescript.ts"
-import {
-  HandleField,
-  LockKind,
-  LockMode,
-  type Locks,
-  NO_END,
-  OpenFlag,
-  ROOT_INO,
-  Volumes,
-} from "./core.ts"
+import { HandleField, type Locks, Volumes } from "./core.ts"
+import { LockKind, LockMode, NO_END } from "../../kernel/tables/file-locks.ts"
+import { OpenFlag, ROOT_INO } from "../../kernel/tables/files.ts"
 import type { World } from "./world.ts"
 
 type Files = Pick<World, "files">
