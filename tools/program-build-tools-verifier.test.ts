@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { resolve } from "node:path"
 import { test } from "node:test"
 import { stageProgram, verifyStandaloneWasiModule, verifyWasiGuest } from "./program-build-tools.ts"
+import { verifyPrivateStack } from "./program-fork-wasm.ts"
 
 const integer = (value: number): number[] => {
   const bytes: number[] = []
@@ -109,6 +110,48 @@ test("verifier rejects final guest memory cap drift", () => {
   fixture((path, sdk) => {
     assert.throws(() => verifyWasiGuest(path, { sdk }), /guest memory cap changed/)
   }, 65536)
+})
+
+test("a private cap must match exactly and cannot select an imported memory", () => {
+  fixture((path, sdk) => {
+    const recipe = { sdk, privateMaximumPages: 16384 }
+    verifyWasiGuest(path, recipe)
+    assert.throws(() => verifyWasiGuest(path, { sdk }), /guest memory cap changed/)
+    for (const privateMaximumPages of [0, 1.5, 65537])
+      assert.throws(() => verifyWasiGuest(path, { sdk, privateMaximumPages }), /invalid private/)
+    assert.throws(
+      () => verifyWasiGuest(path, { ...recipe, sharedMemory: true }),
+      /requires private/,
+    )
+    assert.throws(
+      () => verifyWasiGuest(path, { ...recipe, target: "wasm32-wasip1-threads" }),
+      /requires private/,
+    )
+    writeFileSync(path, moduleBytes(4096))
+    assert.throws(() => verifyWasiGuest(path, recipe), /guest memory cap changed/)
+    writeFileSync(path, threadedModuleBytes({ maximum: 16384, limits: UNSHARED_CAPPED_LIMITS }))
+    assert.throws(() => verifyWasiGuest(path, recipe), /guest memory must not be imported/)
+  }, 16384)
+})
+
+test("private stack verification follows the named mutable i32 global and its initializer", () => {
+  function check(index: number, expected: number, mutable = 1, name = "__stack_pointer") {
+    const bytes = new Uint8Array(
+      [0, 97, 115, 109, 1, 0, 0, 0].concat(
+        section(2, [1].concat(text("env"), text("import"), [3, 0x7f, 0])),
+        section(6, [2, 0x7f, 0, 0x41, 16, 0x0b, 0x7f, mutable, 0x41, 0x70, 0x0b]),
+        section(0, text("name").concat(section(7, [1, index].concat(text(name))))),
+      ),
+    )
+    verifyPrivateStack("guest", bytes, new WebAssembly.Module(bytes), expected)
+  }
+  check(2, 0xfffffff0)
+  assert.throws(() => check(2, 16), /__stack_pointer/)
+  assert.throws(() => check(2, 0xfffffff0, 0), /mutable i32/)
+  assert.throws(() => check(1, 16), /mutable i32/)
+  assert.throws(() => check(0, 16), /defined/)
+  assert.throws(() => check(3, 16), /defined/)
+  assert.throws(() => check(2, 0xfffffff0, 1, "other"), /named __stack_pointer/)
 })
 
 for (const [description, limits] of [
