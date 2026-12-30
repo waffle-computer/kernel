@@ -115,8 +115,11 @@ export const threadCases: readonly PageCase[] = [
         place,
         `setTimeout(() => { throw new RangeError("out of memory") }, 0)
          setTimeout(() => void Promise.reject(new Error("rejected")), 10)
-         setTimeout(() => postMessage("still here"), 30)`,
-        async ({ heard, hears }) => {
+         onmessage = () => postMessage("still here")`,
+        async ({ worker, heard, hears }) => {
+          // Errors and messages arrive on different ports.
+          await hears(2)
+          worker.postMessage("ping")
           await hears(3)
           return heard
         },
@@ -133,8 +136,10 @@ export const threadCases: readonly PageCase[] = [
            postMessage("expected " + event.error)
          })
          setTimeout(() => { throw new Error("known") }, 0)
-         setTimeout(() => postMessage("end"), 30)`,
-        async ({ heard, hears }) => {
+         onmessage = () => postMessage("end")`,
+        async ({ worker, heard, hears }) => {
+          await hears(1)
+          worker.postMessage("ping")
           await hears(2)
           return heard
         },
@@ -159,12 +164,14 @@ export const threadCases: readonly PageCase[] = [
       })
       const code = `void navigator.locks.request("${LOCK}", {}, () => {
         postMessage("held")
-        setTimeout(() => process.exit(3), 5)
+        onmessage = () => process.exit(3)
         return new Promise(() => {})
       })`
-      const withLock = await withThread(place, code, async ({ table, heard, hears }) => {
+      const withLock = await withThread(place, code, async ({ worker, table, heard, hears }) => {
         await hears(1)
-        await whenReleased(locksFrom(table.ask), LOCK)
+        const released = whenReleased(locksFrom(table.ask), LOCK)
+        worker.postMessage("exit")
+        await released
         return heard
       })
       return { without, with: withLock }
@@ -227,18 +234,17 @@ export const threadCases: readonly PageCase[] = [
       withThread(
         place,
         `const words = new Int32Array(new SharedArrayBuffer(4))
+         void navigator.locks.request("other", {}, () => {})
          void navigator.locks.request("${LOCK}", {}, () => {
-           void navigator.locks.request("other", {}, () => {})
            postMessage("held")
-           setTimeout(() => Atomics.wait(words, 0, 0), 5)
-           return new Promise(() => {})
+           Atomics.wait(words, 0, 0)
          })`,
         async ({ worker, table, heard, hears }) => {
           const locks = locksFrom(table.ask)
           const mine = Promise.withResolvers<void>()
           void locks.request("other", {}, () => mine.promise)
           await hears(1)
-          await sleep(MOMENT_MS)
+          // The thread asked for "other" on the same port before it got its own lock.
           const next = locks.request("other", {}, () => "next")
           worker.terminate()
           await whenReleased(locks, LOCK)

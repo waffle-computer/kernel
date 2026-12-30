@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import { readLife } from "../../../../../kernel/page/api/life/options.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
+import { sourcesOf } from "../../../../../kernel/page/sources.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 
@@ -11,7 +12,7 @@ const saved = (filesystem: RuntimeOptions["filesystem"] = {}): RuntimeOptions =>
 })
 
 test("without options the files are in memory, and nobody waits for anything for long", () => {
-  const { machineId, timezone, ...plan } = readLife({})
+  const { machineId, timezone, sources, ...plan } = readLife({})
   expect(plan).toEqual({
     volume: undefined,
     onBusy: "error",
@@ -21,11 +22,15 @@ test("without options the files are in memory, and nobody waits for anything for
     signal: undefined,
     shutdownTimeoutMs: 10_000,
     receipts: [],
+    programs: { onDemand: [], preload: [] },
+    onStateChange: undefined,
+    onStartupStage: undefined,
     mounts: { given: undefined, rootMode: undefined, budgetBytes: undefined },
   })
   expect(machineId).toMatch(/^[0-9a-f]{32}$/)
   expect(readLife({}).machineId).not.toBe(machineId)
   expect(timezone.length).toBeGreaterThan(0)
+  expect(sources).toEqual(sourcesOf())
 })
 test("a volume has the name that it was given, and keeps the machine id that it has", () => {
   expect(readLife(saved())).toMatchObject({ volume: "waffle-workspace", machineId: undefined })
@@ -96,4 +101,110 @@ test("a volume's file has a name that is possible, and that no other one begins 
   )
   expect(errnoOf(() => fileOf("x".repeat(201)))).toBe(Errno.ENAMETOOLONG)
   expect(errnoOf(() => fileOf(""))).toBe(Errno.EINVAL)
+})
+
+const badPrograms = {
+  get preload(): never {
+    throw new Error("unreadable")
+  },
+}
+const badFiles = {
+  get onStateChange(): never {
+    throw new Error("unreadable")
+  },
+}
+const unreadable = [{ programs: badPrograms }, { filesystem: badFiles }]
+test.each(unreadable)("a throwing option leaves no start behind", (options) => {
+  let starts = 0
+  const start = async (): Promise<never> => {
+    starts++
+    throw new Error("unexpected start")
+  }
+  expect(() => createRuntime(options, start)).toThrow("unreadable")
+  expect([starts, runtimeAvailability().state]).toEqual([0, "free"])
+})
+
+/** A caller's slice can hand the runtime an object that still calls the caller. */
+class Programs extends Array<never> {
+  override slice(): never[] {
+    return new Proxy([], {
+      get() {
+        throw new Error("read after startup")
+      },
+    })
+  }
+}
+test("startup never reads a caller's slice of either program list", async () => {
+  const programs = { onDemand: new Programs(), preload: new Programs() }
+  const stopped = new Error("stopped")
+  const runtime = createRuntime({ programs }, () => Promise.reject(stopped))
+  try {
+    await expect(runtime.filesystem.ready()).rejects.toBe(stopped)
+  } finally {
+    await runtime.dispose()
+  }
+})
+
+test("the host and mount plan use the first reading of the page's options", async () => {
+  const reads = { workers: 0, files: 0, filesystem: 0, root: 0, folder: 0 }
+  const runtime = createRuntime({
+    get workers() {
+      reads.workers++
+      return {}
+    },
+    get files() {
+      reads.files++
+      return undefined
+    },
+    get filesystem() {
+      reads.filesystem++
+      return {}
+    },
+    mounts: [
+      {
+        at: "/",
+        get type() {
+          reads.root++
+          return "tmpfs" as const
+        },
+      },
+      {
+        at: "/dir",
+        hostPath: "/dir",
+        get type() {
+          reads.folder++
+          return "host" as const
+        },
+      },
+    ],
+  })
+  try {
+    await expect(runtime.filesystem.ready()).rejects.toThrow("option workers")
+    expect(reads).toEqual({ workers: 1, files: 1, filesystem: 1, root: 1, folder: 1 })
+  } finally {
+    await runtime.dispose()
+  }
+})
+
+test("a throwing ownership signal leaves no page or abort listeners behind", () => {
+  let listeners = 0
+  const listen = () => {
+    listeners++
+    return () => void listeners--
+  }
+  const view = { isHidden: () => false, isStoppedWhenHidden: () => false, listen }
+  const signal: AbortSignal = {
+    get aborted(): never {
+      throw new Error("cannot read signal")
+    },
+    reason: undefined,
+    onabort: null,
+    addEventListener: () => void listeners++,
+    removeEventListener: () => void listeners--,
+    dispatchEvent: () => true,
+    throwIfAborted: () => {},
+  }
+  const options = { ...saved(), workspaceOwnership: { signal } }
+  expect(() => createRuntime(options, undefined, view)).toThrow("cannot read signal")
+  expect([listeners, runtimeAvailability().state]).toEqual([0, "free"])
 })

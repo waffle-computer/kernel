@@ -151,6 +151,7 @@ static void two_readers(void) {
     if (checked(fork()) != 0) continue;
     close(ends[1]);
     memset(&result, 0, sizeof result);
+    write(results[1], "", 1);
     unsigned char block[300];
     ssize_t count;
     srand(who + 1);
@@ -164,6 +165,9 @@ static void two_readers(void) {
     _exit(0);
   }
   close(ends[0]);
+  /* One that starts late would find nothing left. */
+  char ready;
+  for (int who = 0; who < READERS; who++) read(results[0], &ready, 1);
   unsigned char block[200];
   long bytes = 0, sum = 0;
   srand(3);

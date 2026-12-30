@@ -92,5 +92,4 @@ test("actual lifecycle accepts the runner's physical scratch", async () => {
         await rm(root, { recursive: true, force: true })
       }
     },
-    30_000,
   )

@@ -5,10 +5,11 @@ import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { companionOf } from "../../../kernel/worker/compile.ts"
 import { undone } from "../../../kernel/worker/undo.ts"
 import { bootReleased } from "../check.ts"
-import { ENV, sh } from "../../../kernel/worker/driver.ts"
+import { ENV, sh } from "./driver.ts"
 import { WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
-import { newStat, ROOT_INO } from "../core.ts"
+import { sceneOf } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 async function run(
   shell: string,
@@ -19,7 +20,7 @@ async function run(
     argv: [`/usr/bin/${shell}`, "-c", script],
     env: ENV,
   })
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
   return { out, err, status }
 }
 const same = (name: string, shell: string, script: string, out: string): void =>
@@ -65,10 +66,11 @@ same(
 )
 testReleased("output is handed over at once when somebody takes times from it", async () => {
   const host = await bootReleased()
+  const { root } = await sceneOf(host)
   const text = new TextDecoder()
   // Both run at once, and each has its own reader.
   const all = ["f", "g"].map(async (file) => {
-    const written = (): boolean => host.files.stat(ROOT_INO, `/work/${file}`, true, newStat()) === 0
+    const written = (): boolean => root.isThere(`/work/${file}`)
     const seen: [string, boolean][] = []
     await sh(host, `echo before; echo x >${file}; echo after`, {
       env: ENV,
@@ -82,7 +84,7 @@ testReleased("output is handed over at once when somebody takes times from it", 
     ["after\n", true],
   ]
   expect<unknown>(await Promise.all(all)).toEqual([right, right])
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
 })
 testReleased(
   "only a fork asks for the module with a program's copies, and one that did not come is asked for again",
@@ -111,6 +113,6 @@ testReleased(
     const before = asked
     expect((await bash("echo $(echo c)")).out).toBe("c\n")
     expect(asked).toBe(before)
-    expect(host.kernel.audit()).toEqual([])
+    expect(auditKernel(host.kernel)).toEqual([])
   },
 )

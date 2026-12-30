@@ -2,11 +2,18 @@
  * When a Worker that computes takes another program from the queue, and when it leaves that one to a Worker that is only starting.
  * Real tables, and Workers that the test speaks for.
  */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { WorkerJobs } from "../worker-jobs.ts"
+import { createHost, startFor } from "../processes.ts"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
-import { HOME, Kernel, NONE, PAGE_OWNER, startFor } from "../core.ts"
+import { HOME, NONE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { chosenCore, workerOf } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const WORKERS = 3
 /** The page may just not have come to it. */
@@ -34,6 +41,7 @@ let failures: unknown[]
 let workers: PlayedWorker[]
 /** The first Worker, where a program computes all the time. */
 let first: Kernel
+let jobs: WorkerJobs
 /** Whoever starts programs for the page. */
 let self: number
 beforeEach(async () => {
@@ -45,25 +53,26 @@ beforeEach(async () => {
     workers.push(worker)
     return worker as unknown as Worker
   }
-  // The Worker for lanes is there too, and takes no programs.
   const booting = System.boot({
+    ...chosenCore,
     workers: WORKERS,
     locks: new PlayedLocks(),
     sources: { program, lanes: program },
-    host: { lanes: ["none"] },
     onError: (error) => failures.push(error),
   })
-  for (let count = 1; count <= 2; count++) {
-    await arrival(count)
-    workers[count - 1]!.onmessage!({ data: { ready: true } })
-  }
+  await begins(1)
   system = await booting
-  first = new Kernel(system.memory, system.at, HOME)
-  first.begin()
-  self = system.kernel.createHost(PAGE_OWNER)
+  // The Worker for lanes is there too, and takes no programs.
+  const opening = system.openLanes()
+  await begins(2)
+  await opening
+  first = workerOf(system, HOME)
+  jobs = new WorkerJobs(first)
+  jobs.begin()
+  self = createHost(system.kernel, PAGE_OWNER)
   queue(1)
   take()
-  first.setActive(1)
+  jobs.setActive(1)
   workers = []
 })
 afterEach(async () => {
@@ -73,11 +82,20 @@ afterEach(async () => {
 async function arrival(count: number): Promise<void> {
   while (workers.length < count) await Bun.sleep(1)
 }
+/** The one that comes as number `count` says that it is ready. */
+async function begins(count: number): Promise<void> {
+  await arrival(count)
+  workers[count - 1]!.onmessage!({ data: { ready: true } })
+}
 /** The page starts so many programs at once. */
 const queue = (count: number): number[] =>
-  Array.from({ length: count }, () => startFor(system.kernel, self, START))
+  Array.from({ length: count }, () => {
+    const pid = startFor(system.kernel, self, START)
+    expect(pid).toBeGreaterThan(0)
+    return pid
+  })
 /** The first Worker takes one of them. */
-const take = (): void => first.finishJob(first.nextJob())
+const take = (): void => jobs.finishJob(jobs.nextJob())
 /** Whether the first Worker would take another program if all had waited for so long, however slow the computer is. */
 function shares(waitedMs: number): boolean {
   const waited = spyOn(first, "queueTime").mockReturnValue(waitedMs)
@@ -93,13 +111,13 @@ test("while the page has started nobody, a program that waits is taken after a m
 })
 test("programs wait for the Workers that the page is starting, but not for ever", async () => {
   queue(2)
-  first.demandWorker()
+  jobs.demandWorker()
   await arrival(2)
   expect(sharing()).toEqual([false, false, true])
 })
 test("a program for which no Worker is on its way doesn't wait for those of others", async () => {
   queue(3)
-  first.demandWorker()
+  jobs.demandWorker()
   await arrival(2)
   expect(sharing()).toEqual([false, true, true])
   take()
@@ -107,7 +125,7 @@ test("a program for which no Worker is on its way doesn't wait for those of othe
 })
 test("programs that waited for a Worker share the others as soon as its start has failed", async () => {
   queue(1)
-  first.demandWorker()
+  jobs.demandWorker()
   await arrival(1)
   expect(sharing()).toEqual([false, false, true])
   workers[0]!.onerror!({ message: "" })
@@ -116,7 +134,7 @@ test("programs that waited for a Worker share the others as soon as its start ha
 })
 test("nobody waits for a Worker whose start has failed when others start after it", async () => {
   queue(2)
-  first.demandWorker()
+  jobs.demandWorker()
   await arrival(2)
   for (const worker of workers) worker.onerror!({ message: "" })
   // The first one for programs and the one for lanes stay.
@@ -128,7 +146,7 @@ test("nobody waits for a Worker whose start has failed when others start after i
 })
 test("nor when the pause after a failed start ends while the page looks at it", async () => {
   queue(2)
-  first.demandWorker()
+  jobs.demandWorker()
   await arrival(2)
   const failedAt = performance.now()
   const clock = spyOn(performance, "now").mockReturnValue(failedAt)
@@ -138,7 +156,7 @@ test("nor when the pause after a failed start ends while the page looks at it", 
     take()
     // Only the next look is still in the pause.
     clock.mockReturnValue(failedAt + PAUSE_MS).mockReturnValueOnce(failedAt + PAUSE_MS - 1)
-    first.demandWorker()
+    jobs.demandWorker()
     await arrival(3)
   } finally {
     clock.mockRestore()

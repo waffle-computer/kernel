@@ -1,5 +1,5 @@
 /** What a caller gives to a call is what it was at that moment, and is refused when it makes no sense. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import type {
   EntryVersion,
   FileStage,
@@ -8,6 +8,9 @@ import type {
 import { Errno } from "../../../../../vfs/errno.ts"
 import { errnoOf } from "../files/file-runtime.ts"
 import { bytesOf, endAll, names, read, stageOf, start, textOf, visible } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -27,31 +30,42 @@ function once<T extends object>(values: T, later: unknown): { given: T; looks: (
   return { given, looks: () => Array.from(looks.values()) }
 }
 
-test("bytes and paths can be used for something else as soon as the call is made", async () => {
-  const root = await top()
-  const all = new Uint8Array(300_000).fill(0xee)
-  const part = all.subarray(12_345, 12_350)
-  part.set(bytesOf("hello"))
-  // No text has this name.
-  const name = Uint8Array.of(0x72, 0x61, 0x77, 0xff, 0xfe)
-  const path = name.slice()
-  const link = bytesOf("target")
-  const replaced = root.replaceFile(path, part, { ...visible("file"), mode: 0o4755 })
-  const linked = root.replaceSymlink("link", link, visible("link"))
-  const stage = await root.stageFile()
-  const written = stage.write(part)
-  path.fill(0x41)
-  part.fill(0)
-  link.fill(0x41)
-  await Promise.all([replaced, linked, written])
-  expect(all).toHaveLength(300_000)
-  expect(textOf((await root.readFile(name)).bytes)).toBe("hello")
-  expect(await root.stat(name)).toMatchObject({ mode: 0o4755, uid: 0, gid: 0 })
-  expect(textOf(await root.readlink("link"))).toBe("target")
-  await stage.finish()
-  await root.replaceFile("staged", stage, visible("stage"))
-  expect(await read(root, "staged")).toBe("hello")
-})
+test.each([
+  ["a Uint8Array", (size: number) => new Uint8Array(size)],
+  // Its `slice` makes no copy.
+  ["a Buffer", (size: number) => Buffer.alloc(size)],
+])(
+  "bytes in %s can be used for something else as soon as the call is made, and so can paths",
+  async (_, make) => {
+    const root = await top()
+    const all = make(300_000).fill(0xee)
+    const part = all.subarray(12_345, 12_350)
+    part.set(bytesOf("hello"))
+    // No text has this name.
+    const name = Uint8Array.of(0x72, 0x61, 0x77, 0xff, 0xfe)
+    const path = name.slice()
+    const link = bytesOf("target")
+    const replaced = root.replaceFile(path, part, { ...visible("file"), mode: 0o4755 })
+    const linked = root.replaceSymlink("link", link, visible("link"))
+    const stage = await root.stageFile()
+    const written = stage.write(part)
+    const file = await root.open("open", { access: "write", create: true })
+    const writes = [file.write(part), file.write(part, { offset: 5n })]
+    path.fill(0x41)
+    part.fill(0)
+    link.fill(0x41)
+    await Promise.all([replaced, linked, written, ...writes])
+    await file.close()
+    expect(await read(root, "open")).toBe("hellohello")
+    expect(all).toHaveLength(300_000)
+    expect(textOf((await root.readFile(name)).bytes)).toBe("hello")
+    expect(await root.stat(name)).toMatchObject({ mode: 0o4755, uid: 0, gid: 0 })
+    expect(textOf(await root.readlink("link"))).toBe("target")
+    await stage.finish()
+    await root.replaceFile("staged", stage, visible("stage"))
+    expect(await read(root, "staged")).toBe("hello")
+  },
+)
 test("each option is looked at once", async () => {
   const root = await top()
   const { version } = await root.replaceFile("a", bytesOf("0"), visible("first"))

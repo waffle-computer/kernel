@@ -10,14 +10,26 @@
  * Linux looks without a lock and begins again when a name was moved meanwhile. The page has the lock for one change anyway,
  * so it looks and changes in the same hold, and nobody can put a link where a folder was. All of this is for the first half
  * of `Steps.inOneHold`. Answers below zero are errnos, or `BLOCK` when names have to come from the disk.
+ *
+ * With the core in Rust, that one follows the same rule, see `core/src/rooted.rs`. The page looks with `walk-in-rust.ts` then, and the
+ * call that makes a change gets what was found, and does nothing when it finds something else.
  */
-import { type Files, FileType, newStat, StoreErrno, type StoreStat, USER } from "../../../core.ts"
+import type { Files } from "../../../core.ts"
+import {
+  FileType,
+  newStat,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
+import { USER } from "../../../tables/layout.ts"
+import { ModeBit } from "../../../abi/wire.ts"
 import { ROOT } from "../files/rights.ts"
+import type { Walker } from "./walker.ts"
 
 /** As in the kernel's lookup: how many links one path may have, and how much text in all of them. */
 const Most = { LINKS: 40, LINK_TEXT: 16 * 1024 } as const
 const HERE = "."
-const UP = ".."
+export const UP = ".."
 /** Bits of a directory's mode. */
 const Mode = {
   /** Not only its owner can change it. */
@@ -59,6 +71,10 @@ export interface Start {
   readonly user: number
   /** The one that no path may leave. Without it, paths lead from one volume into the next. */
   readonly volume?: number
+  /** Only as long as the folder is where it was when the path began. */
+  readonly keepsName?: boolean
+  /** What `Head.MOVED` was when it was seen there. Only Rust asks for it: TypeScript looks at both in one hold. */
+  readonly moved?: number
 }
 interface Level {
   readonly row: number
@@ -67,7 +83,11 @@ interface Level {
   readonly isSafe: boolean
 }
 
-export class Walk {
+type Entries = Pick<Files, "actFor" | "stat" | "pathOf" | "readlink"> & {
+  readonly paths: Pick<Files["paths"], "isComputed">
+}
+
+export class Walk implements Walker {
   private levels: Level[] = []
   /** The names that are still to come, the next one last. */
   private rest: string[] = []
@@ -76,27 +96,17 @@ export class Walk {
   /** With so many names or more to come, they are those of a link. */
   private linked = Infinity
 
-  /** What the path names, when `isThere`. */
   readonly found: StoreStat = newStat()
   isThere = false
-  /** The directory that has it, and its name in there. The name is empty when the path ends in the folder itself or in dots. */
   directory = 0
   directoryIno = 0
   name = ""
-  /** The path itself has this name. Otherwise a link on the way says it. */
   isOwnName = true
-  /** A slash at the end asks for a directory. */
   hasSlash = false
-  /** Root, unless a link on the way can be a program's. Behind that, the page may do what a program may. */
   user = ROOT
 
-  constructor(private readonly files: Files) {}
+  constructor(private readonly files: Entries) {}
 
-  /**
-   * Follows `path` from the start of `from` on. Links on the way are followed in any case. Answers for whom the page acts
-   * there, also when only the last name is missing. When there is no such name earlier, that is `ENOENT`, and `name` says
-   * which.
-   */
   to(from: Start, path: string, end: End): number {
     const errno = this.begin(from, path)
     if (errno < 0) return errno
@@ -125,7 +135,8 @@ export class Walk {
     this.levels.push(levelOf(found, this.level))
     return undefined
   }
-  private begin({ row, user }: Start, path: string): number {
+  private begin(from: Start, path: string): number {
+    const { row, user } = from
     this.rest = stepsOf(path)
     this.links = 0
     this.text = 0
@@ -189,18 +200,22 @@ export class Walk {
     return errno < 0 ? errno : this.endAt("", true)
   }
 
-  /** Whether the path goes up again after the name that is missing. */
+  /** Only Rust looks again. TypeScript has the lock from its look to its change. */
+  again(): undefined {
+    return undefined
+  }
   get goesUp(): boolean {
     return this.rest.includes(UP)
   }
-  /** The name for calls that need one: the directory itself is `.`. */
   get step(): string {
     return this.name || HERE
   }
-  /**
-   * For whom the page may change or read the file that was found. A program can have given a file of the system this name,
-   * with a hard link in a directory that it may change.
-   */
+  target(): string | number {
+    return this.files.readlink(this.directory, this.step)
+  }
+  place(): string | number {
+    return this.files.pathOf(this.found.row)
+  }
   owner(): number {
     const { files, found, user } = this
     const canBePlanted = found.type !== FileType.DIR && found.uid === ROOT && found.nlink > 1
@@ -210,7 +225,6 @@ export class Walk {
     if (errno < 0) return errno
     return parent.uid !== ROOT || (parent.mode & Mode.WRITABLE_BY_OTHERS) !== 0 ? USER : ROOT
   }
-  /** For a change that root makes in the end: 0 when `user` could make it too, or an errno. */
   mayChangeNames(): number {
     const { files, user } = this
     if (user === ROOT) return 0
@@ -218,7 +232,11 @@ export class Walk {
     const errno = files.stat(this.directory, HERE, false, parent)
     if (errno < 0) return errno
     const { CHANGE } = Mode
-    return ((parent.mode >> shiftFor(user, parent)) & CHANGE) === CHANGE ? 0 : -StoreErrno.ACCES
+    if (((parent.mode >> shiftFor(user, parent)) & CHANGE) !== CHANGE) return -StoreErrno.ACCES
+    // As in `/tmp`, where everybody can make names, and only who owns the file or the directory takes one away.
+    const isKept = this.isThere && (parent.mode & ModeBit.STICKY) !== 0
+    const isOwners = user === parent.uid || user === this.found.uid
+    return isKept && !isOwners ? -StoreErrno.PERM : 0
   }
 }
 
@@ -234,4 +252,5 @@ function shiftFor(user: number, { uid, gid }: StoreStat): number {
   return user === gid ? Mode.GROUP_SHIFT : 0
 }
 
-const stepsOf = (path: string): string[] => path.split("/").filter(Boolean).toReversed()
+/** Its names, the last one first. */
+export const stepsOf = (path: string): string[] => path.split("/").filter(Boolean).toReversed()

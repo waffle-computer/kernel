@@ -1,18 +1,18 @@
 /** One case of the comparison in this process or Worker, with the TypeScript core as the measure and the Rust core beside it. */
+import { stopClocks } from "./clocks.ts"
 import { CASES } from "../compare/cases.ts"
 import { type Compared, compareCase } from "../compare/compare.ts"
 import type { Version } from "../compare/side.ts"
 import type { BytesOf } from "../core.ts"
 import { Core } from "../core/builds.ts"
-import { chooseCore, tallies } from "../core/version.ts"
-import { answering, stopClock } from "../world.ts"
+import { answered, chooseCore, tallies } from "../core/version.ts"
+import { answering } from "../world.ts"
 
 let versions: Promise<readonly [Version, Version]> | undefined
 
-const answered = (): number => tallies.reduce((sum, { taken }) => sum + taken, 0)
-
 async function bothVersions(bytesOf: BytesOf): Promise<readonly [Version, Version]> {
-  stopClock()
+  stopClocks()
+  await chooseCore(Core.TYPESCRIPT, bytesOf)
   const typescript = { ...answering }
   await chooseCore(Core.CHECKED, bytesOf)
   return [

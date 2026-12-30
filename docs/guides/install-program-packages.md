@@ -87,6 +87,11 @@ For prepared executable files outside the catalog, supply trusted receipts
 with `createRuntime({ preparedReceipts: [receipt] })`. A registered program's
 `prepared` field vouches for those bytes, so a copy of its file runs as well. See [prepared programs](../host-abi.md#prepared-programs).
 
+In a saved workspace, such a copy also runs on later pages that have a newer build of the program, or don't have it at all. The page
+remembers which programs it has vouched for. That ends when your site moves to a runtime with another
+[format or revision](../contributor/program-builds.md#build-programs-for-one-version-of-the-runtime). The copy is then refused with `ENOEXEC`, and
+`onError` hears that the program has to be installed again.
+
 ## Failures and rollback
 
 - Two programs in one call claiming the same path throw `ProgramConflictError` before changing any files.

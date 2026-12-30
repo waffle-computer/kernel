@@ -1,15 +1,16 @@
 /** One case for each thing the five calls must get right, with the answer written down. */
-import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
-import { HandleField as H, Head, InodeField as I } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
-import { Errno as StoreErrno, FileType, ROOT_INO } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { GONE } from "../../../packages/waffle/kernel/core-ts/abi/calls.ts"
-import { Volumes } from "../../../packages/waffle/kernel/core-ts/late/volumes.ts"
-import type { CombinedCalls } from "../../../packages/waffle/kernel/core-ts/combined/calls.ts"
-import { Device } from "../../../packages/waffle/kernel/core-ts/combined/devices.ts"
-import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
-import { Errno, F, FD_CLOEXEC, FileKind, Kept, MAX_FDS, MAX_FILES, P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
-import { DEVICE_LINKS } from "../../../packages/waffle/kernel/core-ts/combined/system-image.ts"
-import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES, StatHas } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
+import { countsOf } from "../../../packages/waffle/tests/kernel/audit/counts.ts"
+import { setProcessWord } from "../../../packages/waffle/tests/kernel/processes.ts"
+import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal } from "../../../packages/waffle/kernel/abi/wire.ts"
+import { HandleField as H, Head, InodeField as I } from "../../../packages/waffle/kernel/tables/store.ts"
+import { Errno as StoreErrno, FileType, ROOT_INO } from "../../../packages/waffle/kernel/tables/files.ts"
+import { GONE } from "../../../packages/waffle/kernel/abi/calls.ts"
+import { Making } from "../../../packages/waffle/kernel/core/making.ts"
+import type { Callers } from "../../../packages/waffle/tests/kernel/callers.ts"
+import { Device, DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES, StatHas } from "../../../packages/waffle/kernel/abi/file-calls.ts"
+import { Disposition } from "../../../packages/waffle/kernel/tables/process.ts"
+import { Errno, F, FD_CLOEXEC, FileKind, Kept, MAX_FDS, MAX_FILES, P } from "../../../packages/waffle/kernel/tables/layout.ts"
+import { DEVICE_LINKS } from "../../../packages/waffle/kernel/late/system-image.ts"
 import { allWritten, answering, AT_CWD, broken, LONG, makeWorld, maskIn, newTask, newWorker, OTHER, TOOL, USERS, type World } from "./world.ts"
 
 const PATH_AT = 4096
@@ -33,18 +34,18 @@ interface How {
   readonly appends?: boolean
   readonly mode?: number
 }
-interface Seen { readonly type: number; readonly ino: number; readonly mode: number; readonly uid: number; readonly gid: number; readonly nlink: number; readonly size: number; readonly rdev: number; readonly has: number }
+interface Seen { readonly dev: number; readonly type: number; readonly ino: number; readonly mode: number; readonly uid: number; readonly gid: number; readonly nlink: number; readonly size: number; readonly rdev: number; readonly has: number }
 
 /** The calls as a program would make them, and what else happens in the system meanwhile. */
 export class Hand {
   readonly wrong: string[] = []
   world: World
   /** Another Worker. What it changes, the one under test can only learn from the tables. */
-  readonly other: CombinedCalls
+  readonly other: World
   constructor(readonly durable: boolean) {
     this.world = makeWorld(durable)
     const { kernel: { memory }, at, tasks } = this.world
-    this.other = newWorker(memory, at, OTHER, tasks).calls
+    this.other = newWorker(memory, at, OTHER, tasks)
   }
   /** Go on in another Worker with the same tables. */
   with(world: World): this {
@@ -85,7 +86,7 @@ export class Hand {
     const { view } = this.world.guest
     const long = (at: number): number => Number(view.getBigUint64(OUT_AT + at, true))
     const word = (at: number): number => view.getUint32(OUT_AT + at, true)
-    return { ino: long(8), type: long(16), nlink: long(24), size: long(32), has: word(64), mode: word(68), uid: word(72), gid: word(76), rdev: long(88) }
+    return { dev: long(0), ino: long(8), type: long(16), nlink: long(24), size: long(32), has: word(64), mode: word(68), uid: word(72), gid: word(76), rdev: long(88) }
   }
   /** Sets the mask, and returns the old one, or a negative result. */
   mask(how: number, set: bigint): bigint | number {
@@ -96,45 +97,44 @@ export class Hand {
     return result === 0 ? guest.view.getBigUint64(OLD_AT, true) : result
   }
   /** Something the system does as root, from another Worker. */
-  root(what: string, act: (calls: CombinedCalls) => number): void {
+  root(what: string, act: (by: Callers) => number): void {
     const { task } = this
     this.as(ROOT)
-    this.other.actFor(this.task.slot)
-    const result = act(this.other)
+    const result = act(this.other.by)
     if (result < 0) this.wrong.push(`${what}: ${result}`)
     this.world.seat.proc = task
   }
   chmod(path: string, mode: number): void {
-    this.root(`chmod ${path}`, (calls) => calls.chmod(this.task, AT_CWD, path, true, mode))
+    this.root(`chmod ${path}`, (by) => by.chmod(this.task, AT_CWD, path, mode))
   }
   unlink(path: string): void {
-    this.root(`unlink ${path}`, (calls) => calls.unlink(this.task, AT_CWD, path))
+    this.root(`unlink ${path}`, (by) => by.unlink(this.task, AT_CWD, path))
   }
   rename(from: string, to: string): void {
-    this.root(`rename ${from}`, (calls) => calls.rename(this.task, AT_CWD, from, AT_CWD, to))
+    this.root(`rename ${from}`, (by) => by.rename(this.task, AT_CWD, from, AT_CWD, to))
   }
   /** The names of descriptors, as in a page. */
   addProc(): void {
-    const { files } = this.world
-    files.makeDirs("/proc")
-    this.equal("mounted", new Volumes(files).mount("/proc", { computed: true }) > 0, true)
-    for (const [name, target] of Object.entries(DEVICE_LINKS)) files.symlink(target, ROOT_INO, `/dev/${name}`)
+    const { root } = this.world
+    root.mkdir("/proc")
+    root.make({ kind: Making.MOUNT, path: "/proc", mode: 0o755, pages: 0, isComputed: true })
+    for (const [name, target] of Object.entries(DEVICE_LINKS)) root.symlink(target, `/dev/${name}`)
   }
   row(fd: number, field: F): number {
     const { kernel } = this.world
     return kernel.fileWord(kernel.file(this.task.slot, fd), field)
   }
   head(field: number): number {
-    return this.world.files.w[field]!
+    return this.world.store[field]!
   }
 }
 
 /** Processes open files until there is no room for more. */
 function fillFiles(h: Hand): void {
-  const { calls, five, tasks } = h.world
+  const { five, tasks } = h.world
   const [first] = tasks
   for (let room = true; room; ) {
-    h.world.seat.proc = newTask(calls, USERS[ROOT]!)
+    h.world.seat.proc = newTask(h.world, USERS[ROOT]!)
     for (let fd = 0; fd < MAX_FDS && room; fd++) room = h.open("/etc/passwd") >= 0
   }
   const last = h.task
@@ -206,7 +206,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     want(OWNER, "/open/none", {}, -EACCES)
     want(OWNER, "/open/e/x", { flags: Open.CREAT, write: true }, -EACCES)
     h.equal("nothing was made", h.as(ROOT).stat("/open/e/x"), -ENOENT)
-    h.as(OWNER).world.calls.umask(h.task, 0o027)
+    h.as(OWNER).world.by.umask(h.task, 0o027)
     want(OWNER, "/open/masked", { flags: Open.CREAT, write: true, mode: 0o666 }, 0)
     const made = h.look("/open/masked")
     h.equal("mode", made.mode, 0o640)
@@ -308,7 +308,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("dup onto one", h.world.five.dup(3, 5, DupFlag.EXACT), 5)
     h.equal("close", h.world.five.close(9), 0)
     h.equal("the free one", h.open("/etc"), 9)
-    h.as(OWNER).world.kernel.setProc(h.task.slot, P.FileLimit, 2)
+    setProcessWord(h.as(OWNER).world.kernel, h.task.slot, P.FileLimit, 2)
     h.equal("under a limit", h.open("/etc"), 0)
     h.equal("under a limit", h.open("/etc"), 1)
     h.equal("at the limit", h.open("/etc"), -MFILE)
@@ -321,10 +321,10 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
   },
   // Its ends take rows and no handles, so that rows run out first.
   "no row left in the table of open files"(h) {
-    h.world.calls.pipe(h.task, 0)
-    h.world.calls.pipe(h.task, 0)
+    h.world.by.pipe(h.task, 0)
+    h.world.by.pipe(h.task, 0)
     fillFiles(h)
-    h.equal("rows", h.world.kernel.counts().files, MAX_FILES - Kept.Files)
+    h.equal("rows", countsOf(h.world.kernel).files, MAX_FILES - Kept.Files)
   },
   "O_EXCL and making files"(h) {
     const make = { flags: Open.CREAT, write: true } as const
@@ -383,13 +383,15 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("to make one", h.open("/open/late", { flags: Open.PATH | Open.CREAT, write: true }), -ENOENT)
     h.equal("a directory to write", h.open("/etc", { flags: Open.PATH, write: true }), 2)
     h.equal("a program of the image to write", h.open("/bin/tool", { flags: Open.PATH, write: true }), 3)
-    h.equal("it is still one", h.row(3, F.Kind), FileKind.Image)
-    h.equal("write", h.world.calls.write(h.task, 0, new Uint8Array(1)), -EBADF)
+    // Nobody has copied it into its file, so whoever opens it now still reads the image.
+    h.equal("the same program to read", h.open("/bin/tool"), 4)
+    h.equal("it is still one", h.row(4, F.Kind), FileKind.Image)
+    h.equal("write", h.world.by.write(h.task, 0, new Uint8Array(1)), -EBADF)
   },
   "a program of the image that is opened to append"(h) {
     h.equal("open", h.open("/bin/tool", { write: true, appends: true }), 0)
     h.equal("its size", h.look("/bin/tool").size, TOOL.length)
-    h.equal("write", h.world.calls.write(h.task, 0, new Uint8Array(3)), 3)
+    h.equal("write", h.world.by.write(h.task, 0, new Uint8Array(3)), 3)
     h.equal("its new size", h.look("/bin/tool").size, TOOL.length + 3)
   },
   "names that stand for a descriptor"(h) {
@@ -404,11 +406,12 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
       h.equal("close", h.world.five.close(1), 0)
     }
     h.equal("close", h.world.five.close(0), 0)
-    h.world.kernel.pipe(h.task.slot, false)
+    h.world.by.pipe(h.task)
     for (const path of ["/dev/fd/0", "/dev/stdin", "/proc/self/fd/0"]) {
       h.look(path)
       h.equal(`open ${path}`, h.open(path), 2)
-      h.equal("a pipe is the same open file", h.row(2, F.Refs), 2)
+      // TypeScript gives the very same open file.
+      h.equal("a pipe is opened anew", h.row(2, F.Refs), h.world.kernel.core ? 1 : 2)
       h.equal("to write", h.open(path, { write: true }), -EACCES)
       h.equal("close", h.world.five.close(2), 0)
     }
@@ -437,12 +440,12 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     const { five, kernel } = h.world
     h.equal("open", h.open("/etc/passwd"), 0)
     h.equal("open", h.open("/open/a"), 1)
-    const before = kernel.counts().files
+    const before = countsOf(kernel).files
     h.equal("from ten on", five.dup(0, 10, 0), 10)
     h.equal("the same file", kernel.file(h.task.slot, 10), kernel.file(h.task.slot, 0))
     h.equal("counted", h.row(0, F.Refs), 2)
     h.equal("onto an open one", five.dup(0, 1, DupFlag.EXACT), 1)
-    h.equal("which is closed", kernel.counts().files, before - 1)
+    h.equal("which is closed", countsOf(kernel).files, before - 1)
     h.equal("onto itself", five.dup(0, 0, DupFlag.EXACT), -EINVAL)
     h.equal("onto its own copy", five.dup(0, 1, DupFlag.EXACT), 1)
     h.equal("still counted right", h.row(0, F.Refs), 3)
@@ -454,14 +457,13 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("from a place that cannot be", five.dup(0, MAX_FDS, 0), -EINVAL)
     h.equal("the last place", five.dup(0, MAX_FDS - 1, 0), MAX_FDS - 1)
     h.equal("none behind it", five.dup(0, MAX_FDS - 1, 0), -MFILE)
-    const pipe = h.world.calls.pipe(h.task, 0)
-    const [read, write] = [pipe & 0xffff, pipe >> 16]
+    const [read, write] = h.world.by.pipe(h.task)
     h.equal("a pipe", five.dup(write, 20, DupFlag.EXACT), 20)
     h.equal("over a pipe's end", five.dup(0, read, DupFlag.EXACT), read)
-    h.equal("the pipe is still there", kernel.counts().pipes, 1)
+    h.equal("the pipe is still there", countsOf(kernel).pipes, 1)
     h.equal("close", five.close(write), 0)
     h.equal("close", five.close(20), 0)
-    h.equal("the pipe is gone", kernel.counts().pipes, 0)
+    h.equal("the pipe is gone", countsOf(kernel).pipes, 0)
   },
   // The disk Worker takes its inode back, which has to be on the list of what the disk lacks for that.
   "close the last of a file whose name has left memory"(h) {
@@ -476,25 +478,26 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     w[inode + I.NAMED] = named
   },
   "close, and the last of an unlinked file"(h) {
-    const { five, files, kernel } = h.world
+    const { five, kernel, store, at } = h.world
+    const typeOf = (ino: number): number => store[at.inode + ino * I.WORDS + I.MODE]! >>> 16
     h.equal("nothing open", five.close(0), EBADF)
     h.equal("no descriptor", five.close(-1), EBADF)
     h.equal("no descriptor", five.close(MAX_FDS), EBADF)
     h.equal("open", h.open("/home/u/file"), 0)
     h.equal("dup", five.dup(0, 0, 0), 1)
     const { ino } = h.look("/home/u/file")
-    const [pages, rows] = [h.head(Head.PAGES_LEFT), kernel.counts().files]
+    const [pages, rows] = [h.head(Head.PAGES_LEFT), countsOf(kernel).files]
     h.unlink("/home/u/file")
     h.equal("the name is gone", h.stat("/home/u/file"), -ENOENT)
     h.equal("close one", five.close(0), 0)
     h.equal("twice", five.close(0), EBADF)
-    h.equal("the file is still there", files.typeOf(ino), FileType.FILE)
+    h.equal("the file is still there", typeOf(ino), FileType.FILE)
     h.equal("with its pages", h.head(Head.PAGES_LEFT), pages)
     h.equal("close the last", five.close(1), 0)
-    h.equal("the file is gone", files.typeOf(ino), 0)
+    h.equal("the file is gone", typeOf(ino), 0)
     // Pages that the disk has not seen yet stay until it has.
     h.equal("its pages are free", h.head(Head.PAGES_LEFT), h.durable ? pages : pages + 3)
-    h.equal("and its row", kernel.counts().files, rows - 1)
+    h.equal("and its row", countsOf(kernel).files, rows - 1)
     h.equal("open another", h.open("/open/a"), 0)
     h.unlink("/open/a")
     h.equal("open", h.open("/open/b"), 1)
@@ -505,7 +508,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     const { kernel, tasks } = h.world
     const { slot, pid } = h.task
     const all = 0x7fff_ffffn
-    const waits = (): boolean => kernel.proc(slot, P.Pending) !== 0
+    const waits = (): boolean => kernel.waitingSignals(slot) !== 0
     h.equal("at first", h.mask(0, bit(Signal.INT)), 0n)
     h.equal("one more", h.mask(0, bit(Signal.TERM)), bit(Signal.INT))
     h.equal("one less", h.mask(1, bit(Signal.INT)), bit(Signal.INT) | bit(Signal.TERM))
@@ -571,7 +574,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("open to the last word", five.open(AT_CWD, FOLLOW, at, text.length, 0, 2, 0, 0, PAGE_BYTES - 4), 0)
     for (let i = 0; i < text.length; i++) guest.bytes[at + i] = text.charCodeAt(i)
     h.equal("open over the end", five.open(AT_CWD, FOLLOW, at, text.length, Open.CREAT, 2, 0, 0, PAGE_BYTES - 3), EFAULT)
-    h.equal("only one is open", h.world.kernel.counts().files, USERS.length + 1)
+    h.equal("only one is open", countsOf(h.world.kernel).files, USERS.length + 1)
   },
   "answers that another Worker made wrong"(h) {
     h.as(GROUP)
@@ -587,10 +590,10 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.chmod("/home/u/later", 0o600)
     h.equal("the new mode", h.look("/home/u/later").mode, 0o600)
     h.equal("no read any more", h.open("/home/u/later"), -EACCES)
-    h.root("chown", (calls) => calls.files.chown(ROOT_INO, "/home/u/later", USERS[GROUP]!.uid, 1))
+    h.other.root.give("/home/u/later", { uid: USERS[GROUP]!.uid, gid: 1 })
     h.equal("the new owner", h.look("/home/u/later").uid, USERS[GROUP]!.uid)
     h.equal("may read it", Math.min(0, h.open("/home/u/later")), 0)
-    h.root("chown", (calls) => calls.files.chown(ROOT_INO, "/home/u", 1002, 200))
+    h.other.root.give("/home/u", { uid: 1002, gid: 200 })
     h.equal("not the directory's group any more", h.stat("/home/u/later"), -EACCES)
     h.equal("but this one is", h.as(STRANGER).stat("/home/u/later"), 0)
     h.rename("/home/u/pub/deep", "/home/u/deep")
@@ -599,87 +602,87 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.as(ROOT)
     h.equal("a link", h.look("/l1").size, 100)
     h.unlink("/l1")
-    h.root("symlink", (calls) => calls.symlink(h.task, "/etc/shadow", AT_CWD, "/l1"))
+    h.root("symlink", (by) => by.symlink(h.task, "/etc/shadow", AT_CWD, "/l1"))
     h.equal("the same link elsewhere", h.look("/l1").size, 10)
     h.equal("and one that leads to it", h.look("/l2").size, 10)
     h.unlink("/etc/shadow")
     h.equal("to nothing", h.stat("/l2"), -ENOENT)
-    h.root("write", (calls) => { calls.files.putNow("/etc/passwd", new Uint8Array(7)); return 0 })
+    h.other.root.put("/etc/passwd", new Uint8Array(7))
     h.equal("a new size", h.look("/etc/passwd").size, 7)
     // The number of a file that is gone is used again.
     h.unlink("/open/b")
-    h.root("mkdir", (calls) => calls.mkdir(h.task, AT_CWD, "/open/b", 0o700))
+    h.root("mkdir", (by) => by.mkdir(h.task, AT_CWD, "/open/b", 0o700))
     h.equal("another kind", h.look("/open/b").type, FileType.DIR)
     h.equal("made and gone", h.stat("/open/b/x"), -ENOENT)
-    h.root("make", (calls) => { calls.files.putNow("/open/b/x", new Uint8Array(1)); return 0 })
+    h.other.root.put("/open/b/x", new Uint8Array(1))
     h.equal("now there", h.stat("/open/b/x"), 0)
     h.equal("not for others", h.as(OWNER).stat("/open/b/x"), -EACCES)
   },
   // A path is looked up without the lock, and what it leads to is opened with it.
   "what changes before the lock is there"(h) {
     if (!answering.isStepped) return
-    const { files } = h.world
+    const { world } = h
     const { ino } = h.look("/open/a")
-    files.meanwhile = () => h.rename("/open/a", "/open/away")
+    world.meanwhile = () => h.rename("/open/a", "/open/away")
     h.equal("renamed", h.open("/open/a"), -ENOENT)
-    files.meanwhile = () => h.rename("/open/b", "/open/away")
+    world.meanwhile = () => h.rename("/open/b", "/open/away")
     h.equal("another file under its name", h.open("/open/away"), 0)
     h.equal("not the first one", h.look("/open/away").ino !== ino, true)
     h.as(OWNER)
     h.look("/home/u/pub/deep/er")
-    files.meanwhile = () => h.chmod("/home/u/pub", 0)
+    world.meanwhile = () => h.chmod("/home/u/pub", 0)
     h.equal("closed", h.open("/home/u/pub/deep/er"), -EACCES)
-    files.meanwhile = () => h.chmod("/home/u/file", 0)
+    world.meanwhile = () => h.chmod("/home/u/file", 0)
     h.equal("the file closed", h.open("/home/u/file"), -EACCES)
-    files.meanwhile = () => h.root("make", (calls) => { calls.files.putNow("/open/born", new Uint8Array(3), 0o666); return 0 })
+    world.meanwhile = () => h.other.root.put("/open/born", new Uint8Array(3), 0o666)
     h.equal("made by somebody else first", h.open("/open/born", { flags: Open.CREAT, write: true }), 0)
     h.equal("the same file", h.look("/open/born").size, 3)
   },
   "a directory that was removed"(h) {
-    h.root("mkdir", (calls) => calls.mkdir(h.task, AT_CWD, "/open/d/gone", 0o777))
-    h.root("chdir", (calls) => calls.chdir(h.world.tasks[OWNER]!, "/open/d/gone"))
+    h.root("mkdir", (by) => by.mkdir(h.task, AT_CWD, "/open/d/gone", 0o777))
+    h.root("chdir", (by) => by.chdir(h.world.tasks[OWNER]!, "/open/d/gone"))
     h.as(OWNER)
     h.equal("it is empty", h.stat("x"), -ENOENT)
     h.equal("it can be opened", h.open("."), 0)
-    h.root("rmdir", (calls) => calls.rmdir(h.task, AT_CWD, "/open/d/gone"))
+    h.root("rmdir", (by) => by.rmdir(h.task, AT_CWD, "/open/d/gone"))
     h.equal("still there for who works in it", h.look(".").nlink, 0)
     h.equal("its name is gone", h.stat("/open/d/gone"), -ENOENT)
     h.equal("no new file", h.open("x", { flags: Open.CREAT, write: true }), -ENOENT)
     h.equal("none from its descriptor", h.open("x", { dir: 0, flags: Open.CREAT, write: true }), -ENOENT)
-    const { calls } = h.world
-    h.equal("no new directory", calls.mkdir(h.task, AT_CWD, "x", 0o777), -ENOENT)
-    h.equal("no link", calls.symlink(h.task, "y", AT_CWD, "x"), -ENOENT)
-    h.equal("no other name", calls.link(h.task, AT_CWD, "/open/a", true, AT_CWD, "x"), -ENOENT)
-    h.equal("nothing moves here", calls.rename(h.task, AT_CWD, "/open/a", AT_CWD, "x"), -ENOENT)
+    const { by } = h.world
+    h.equal("no new directory", by.mkdir(h.task, AT_CWD, "x", 0o777), -ENOENT)
+    h.equal("no link", by.symlink(h.task, "y", AT_CWD, "x"), -ENOENT)
+    h.equal("no other name", by.link(h.task, AT_CWD, "/open/a", true, AT_CWD, "x"), -ENOENT)
+    h.equal("nothing moves here", by.rename(h.task, AT_CWD, "/open/a", AT_CWD, "x"), -ENOENT)
   },
   "names that cannot be given or taken"(h) {
-    const { calls } = h.world
+    const { by } = h.world
     const { BUSY, NOTEMPTY } = StoreErrno
     for (const path of ["/", "/open/.", "/open/.."]) {
-      h.equal(`unlink ${path}`, calls.unlink(h.task, AT_CWD, path), -EISDIR)
-      h.equal(`rename to ${path}`, calls.rename(h.task, AT_CWD, "/open/d", AT_CWD, path), -BUSY)
-      h.equal(`rename ${path}`, calls.rename(h.task, AT_CWD, path, AT_CWD, "/open/x"), -BUSY)
-      h.equal(`link ${path}`, calls.link(h.task, AT_CWD, "/open/a", true, AT_CWD, path), -EXIST)
-      h.equal(`symlink ${path}`, calls.symlink(h.task, "x", AT_CWD, path), -EXIST)
-      h.equal(`mkdir ${path}`, calls.mkdir(h.task, AT_CWD, path, 0o777), -EXIST)
+      h.equal(`unlink ${path}`, by.unlink(h.task, AT_CWD, path), -EISDIR)
+      h.equal(`rename to ${path}`, by.rename(h.task, AT_CWD, "/open/d", AT_CWD, path), -BUSY)
+      h.equal(`rename ${path}`, by.rename(h.task, AT_CWD, path, AT_CWD, "/open/x"), -BUSY)
+      h.equal(`link ${path}`, by.link(h.task, AT_CWD, "/open/a", true, AT_CWD, path), -EXIST)
+      h.equal(`symlink ${path}`, by.symlink(h.task, "x", AT_CWD, path), -EXIST)
+      h.equal(`mkdir ${path}`, by.mkdir(h.task, AT_CWD, path, 0o777), -EXIST)
     }
-    h.equal("rmdir /", calls.rmdir(h.task, AT_CWD, "/"), -BUSY)
-    h.equal("rmdir .", calls.rmdir(h.task, AT_CWD, "/open/d/."), -EINVAL)
-    h.equal("rmdir ..", calls.rmdir(h.task, AT_CWD, "/open/d/.."), -NOTEMPTY)
+    h.equal("rmdir /", by.rmdir(h.task, AT_CWD, "/"), -BUSY)
+    h.equal("rmdir .", by.rmdir(h.task, AT_CWD, "/open/d/."), -EINVAL)
+    h.equal("rmdir ..", by.rmdir(h.task, AT_CWD, "/open/d/.."), -NOTEMPTY)
   },
   "the same path from other places and for other users"(h) {
     h.equal("a", h.as(OWNER).look("file", { dir: h.open("/home/u") }).size, 9000)
     h.equal("from here", h.stat("file"), -ENOENT)
     h.equal("as a link", h.look("/homel", { nofollow: true }).type, FileType.LINK)
     h.equal("followed", h.look("/homel").type, FT_DIR)
-    h.root("chdir", (calls) => calls.chdir(h.world.tasks[OWNER]!, "/home/u"))
+    h.root("chdir", (by) => by.chdir(h.world.tasks[OWNER]!, "/home/u"))
     h.equal("after chdir", h.look("file").size, 9000)
     h.equal("as another user", h.as(STRANGER).stat("/home/u/file"), -EACCES)
-    h.world.kernel.setProc(h.task.slot, P.Gid, 100)
+    setProcessWord(h.world.kernel, h.task.slot, P.Gid, 100)
     h.equal("in another group", h.stat("/home/u/file"), 0)
-    h.world.kernel.setProc(h.task.slot, P.Gid, 200)
+    setProcessWord(h.world.kernel, h.task.slot, P.Gid, 200)
     h.equal("and back", h.stat("/home/u/file"), -EACCES)
-    h.root("unlink", (calls) => calls.unlink(h.task, AT_CWD, "/home/u/file"))
+    h.root("unlink", (by) => by.unlink(h.task, AT_CWD, "/home/u/file"))
   },
 }
 

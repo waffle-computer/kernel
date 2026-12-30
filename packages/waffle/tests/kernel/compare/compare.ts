@@ -2,101 +2,75 @@
  * Runs the same calls on two versions of the kernel's core, and compares what a program, the page and other Workers can see
  * of them. The first version is the measure, so nobody writes down what is right.
  */
-import { copyInto, copyOf, differences, nextDifference, restore, type Tables } from "../world.ts"
+import { differences, nextDifference, type Tables } from "../compared-tables.ts"
+import { Head, LoadField } from "../../../kernel/tables/store.ts"
 import type { Case } from "./case.ts"
-import { Ended } from "./program.ts"
-import { comparable, Side, type Version } from "./side.ts"
+import { withOwnEnd } from "../how-it-ends.ts"
+import { type Left, type Seen, Side, type Version, waysOf } from "./side.ts"
+import { finder, stopEverywhere } from "./stops.ts"
 
 /** So much is said about one difference. */
 const MOST_TOLD = 6
-const NOT_BEGUN = -1
-class Stopped extends Error {}
 
 /** The first word that differs. */
 function firstDifference(a: Int32Array, b: Int32Array): string | undefined {
   const at = nextDifference(a, b, 0, a.length)
   return at === a.length ? undefined : `at word ${at}: ${a[at]} and ${b[at]}`
 }
-/** Of a program's memory, which is whole pages. */
-const wordsOf = ({ program }: Side): Int32Array => new Int32Array(program.bytes.buffer)
-function differencesNow(sides: readonly [Side, Side]): string[] {
-  const [one, two] = sides
-  const inMemory = firstDifference(wordsOf(one), wordsOf(two))
-  const inPipes = firstDifference(one.blocks(), two.blocks())
-  const [woken, wokenToo] = [one.woken(), two.woken()]
-  return differences(comparable(one.live), comparable(two.live)).concat(
+/** What was asked of the disk, for a case that says that the versions ask for different things. */
+function clearQuestions({ store, at }: Tables): void {
+  store[Head.SYNC_WANT] = store[Head.SYNC_DONE]!
+  for (let row = Head.LOADS; row < at.undo; row += LoadField.WORDS)
+    store.fill(0, row, row + LoadField.ERRNO)
+}
+function differencesNow(sides: readonly [Side, Side], { waitsForSave }: Case): string[] {
+  const [one, two] = sides.map((side) => side.seen()) as [Seen, Seen]
+  if (waitsForSave) for (const { tables } of [one, two]) clearQuestions(tables)
+  const inMemory = firstDifference(one.memory, two.memory)
+  const inPipes = firstDifference(one.blocks, two.blocks)
+  const [woken, wokenToo] = [one, two].map((seen) => seen.woken.join() || "nobody")
+  const [changed, changedToo] = [one.hasChanged, two.hasChanged]
+  return differences(one.tables, two.tables).concat(
     inMemory ? [`the program's memory ${inMemory}`] : [],
     inPipes ? [`what is in the pipes ${inPipes}`] : [],
     woken === wokenToo ? [] : [`woken were ${woken} and ${wokenToo}`],
-    sides.flatMap((side) => side.broken().map((text) => `${side.version.name}: ${text}`)),
+    changed === changedToo ? [] : [`something new for the disk: ${changed} and ${changedToo}`],
   )
 }
-/**
- * Makes the call on the second side, and looks whether that version answered it itself. Otherwise the first version would be
- * compared with itself, and nobody would know. A call that has to wait has not been answered, so nothing is said about it.
- */
-function callAndCheck(side: Side, { notInRust }: Case): { answer: string; bad: string[] } {
-  const { name, answered } = side.version
-  const before = answered?.()
-  const answer = String(side.call())
-  if (!answered || answer === Ended.WAITS) return { answer, bad: [] }
-  const isOwn = answered() !== before
-  if (isOwn === !notInRust) return { answer, bad: [] }
-  const what = isOwn
-    ? "answers this now, so take `notInRust` away"
-    : "left the call to the other one"
-  return { answer, bad: [`${name} ${what}`] }
-}
+const brokenNow = (sides: readonly [Side, Side]): string[] =>
+  sides.flatMap((side) => side.broken().map((text) => `${side.version.name}: ${text}`))
 /** The call as it is, on both. */
-function compareWhole(sides: readonly [Side, Side], tried: Case): string[] {
-  const before = differencesNow(sides)
+async function compareWhole(sides: readonly [Side, Side], tried: Case): Promise<string[]> {
+  const before = differencesNow(sides, tried).concat(brokenNow(sides))
   if (before.length > 0) return ["the preparations differ already"].concat(before)
-  const expected = String(sides[0].call())
-  const { answer, bad } = callAndCheck(sides[1], tried)
+  const expected = String(await sides[0].call())
+  const { answer: told, bad } = await sides[1].callItself()
+  const answer = String(told)
   const isSame = answer === expected
+  const unequal = (isSame ? [] : [`the answers are ${expected} and ${answer}`]).concat(
+    differencesNow(sides, tried),
+  )
+  if (tried.unlikeTypeScript === undefined) return bad.concat(unequal, brokenNow(sides))
+  const isNeeded = unequal.length > 0
   return bad.concat(
-    isSame ? [] : [`the answers are ${expected} and ${answer}`],
-    differencesNow(sides),
+    isNeeded ? [] : ["both cores do the same, so `unlikeTypeScript` can go"],
+    brokenNow(sides),
   )
 }
 
-/** Makes the call up to one of its steps, where its Worker ends. False when it was over before. `relic` is room for the tables. */
-function endAt(side: Side, step: number, relic: Tables): boolean {
-  const { live } = side
-  let left = step
-  // A Worker that is ended leaves the tables as they are. One that throws may still tidy up, so they are kept.
-  let isLeft = false
-  try {
-    side.callStepped(() => {
-      if (left-- > 0) return
-      if (!isLeft) copyInto(relic, live)
-      isLeft = true
-      throw new Stopped()
-    })
-    return false
-  } catch (error) {
-    if (!(error instanceof Stopped) || !isLeft) throw error
-    copyInto(live, relic)
-    return true
-  }
+/** The tables go to `room`, if there is some. */
+function leftBy(side: Side, { waitsForSave }: Case, room?: Tables): Left {
+  const left = side.left(room)
+  if (waitsForSave) clearQuestions(left.tables)
+  return left
 }
-/**
- * Hands over the tables after a stop at each step, as the next Worker finds them once it has the lock. The first ones are
- * those without the call, and the last ones those after all of it. Answers how many steps there are. `look` says whether to
- * go on.
- */
-async function stopEverywhere(side: Side, look: (step: number) => boolean): Promise<number> {
-  const [before, relic] = [copyOf(side.live), copyOf(side.live)]
-  await side.mend()
-  if (!look(NOT_BEGUN)) return 0
-  for (let step = 0; ; step++) {
-    restore(side.live, before)
-    const isOver = !endAt(side, step, relic)
-    await side.mend()
-    if (!look(step) || isOver) return step
-  }
+function differencesAfter(a: Left, b: Left): string[] {
+  const inTerminals = firstDifference(a.onTerminals, b.onTerminals)
+  return differences(a.tables, b.tables, true).concat(
+    inTerminals ? [`what is in the terminals ${inTerminals}`] : [],
+  )
 }
-const isSame = (a: Tables, b: Tables): boolean => differences(a, b, true).length === 0
+const isSame = (a: Left, b: Left): boolean => differencesAfter(a, b).length === 0
 function brokenAt(side: Side, step: number): string[] {
   return side.broken().map((text) => `${side.version.name} stopped at step ${step}: ${text}`)
 }
@@ -105,23 +79,40 @@ function brokenAt(side: Side, step: number): string[] {
  * Both are stopped at each of their steps. Whatever the second one leaves must be something that the first one can leave
  * too: the tables before the call, those after it, or one of a few between when the call is several changes.
  */
-async function compareStops(sides: readonly [Side, Side]): Promise<Compared> {
+async function compareStops(sides: readonly [Side, Side], tried: Case): Promise<Compared> {
+  const { isInPieces, ends } = tried
   const [one, two] = sides
+  const { pid } = two.program.task
   const [name, other] = sides.map(({ version }) => version.name)
   const bad: string[] = []
-  const known: Tables[] = []
+  const known: Left[] = []
+  const find = finder(isSame)
+  let room: Tables | undefined
   const steps = await stopEverywhere(one, (step) => {
     bad.push(...brokenAt(one, step))
-    const left = comparable(one.live)
-    if (!known.some((state) => isSame(left, state))) known.push(left)
+    const left = leftBy(one, tried, room)
+    const isNew = find(left, known) === undefined
+    if (isNew) known.push(left)
+    room = isNew ? undefined : left.tables
     return bad.length === 0
   })
   if (bad.length > 0) return { text: "", bad }
+  const allowed =
+    ends === undefined
+      ? known
+      : known.concat(
+          known.map(({ tables, onTerminals }) => ({
+            tables: withOwnEnd(tables, pid, ends),
+            onTerminals,
+          })),
+        )
+  const findAllowed = finder(isSame)
   const others = await stopEverywhere(two, (step) => {
     bad.push(...brokenAt(two, step))
-    const left = comparable(two.live)
-    if (known.some((state) => isSame(left, state))) return bad.length === 0
-    const all = known.map((state) => differences(left, state, true))
+    const left = leftBy(two, tried, room)
+    room = left.tables
+    if (isInPieces || findAllowed(left, allowed)) return bad.length === 0
+    const all = allowed.map((state) => differencesAfter(left, state))
     const nearest = all.reduce((least, some) => (some.length < least.length ? some : least))
     bad.push(`${other} stopped at step ${step} leaves what ${name} never does`)
     bad.push(...nearest.slice(0, MOST_TOLD))
@@ -136,28 +127,25 @@ export interface Compared {
   readonly text: string
   readonly bad: readonly string[]
 }
-/** `isShared`: the program has threads, so its memory is of the other kind. */
-const WAYS = [
-  { isDurable: false, isShared: false },
-  { isDurable: false, isShared: true },
-  { isDurable: true, isShared: false },
-] as const
 export async function compareCase(
   tried: Case,
   versions: readonly [Version, Version],
 ): Promise<Compared> {
   const texts: string[] = []
-  for (const { isDurable, isShared } of WAYS) {
+  // Each is stopped at each step.
+  for (const { name, isDurable, isShared } of waysOf(tried)) {
     const make = (version: Version): Side => new Side(version, tried, isDurable, isShared)
     const sides = (): [Side, Side] => [make(versions[0]), make(versions[1])]
-    const about = `${isDurable ? "with a disk: " : ""}${isShared ? "with threads: " : ""}`
-    const whole = compareWhole(sides(), tried)
+    const about = name === "" ? "" : `${name}: `
+    const whole = await compareWhole(sides(), tried)
     if (whole.length > 0) return { text: about, bad: whole.map((text) => about + text) }
-    if (isShared) continue
-    const { text, bad } = await compareStops(sides())
+    // What a stop leaves differs then too. The written answers have what Rust leaves.
+    if (tried.unlikeTypeScript !== undefined) continue
+    const { text, bad } = await compareStops(sides(), tried)
     if (bad.length > 0) return { text: about, bad: bad.map((one) => about + one) }
     texts.push(about + text)
   }
   if (tried.notInRust) texts.push("not in Rust")
+  if (tried.unlikeTypeScript !== undefined) texts.push(`differs: ${tried.unlikeTypeScript}`)
   return { text: texts.join(", "), bad: [] }
 }

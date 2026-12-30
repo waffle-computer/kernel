@@ -46,7 +46,7 @@ import {
 } from "./bulk.ts"
 
 // Bump on every edit. interrupt-transform-pin.test.ts binds this revision to the implementation.
-export const INTERRUPT_REWRITER_REVISION = 60
+export const INTERRUPT_REWRITER_REVISION = 61
 
 /**
  * Fail-closed core-Wasm interrupt instrumentation. Supported features are MVP,

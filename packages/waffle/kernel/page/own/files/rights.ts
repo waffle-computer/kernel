@@ -6,22 +6,16 @@
  * errno, and `BLOCK` when the look has to wait.
  */
 import { BLOCK } from "../../../abi/calls.ts"
-import {
-  type Files,
-  FileType,
-  newStat,
-  ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-  USER,
-} from "../../../core.ts"
+import type { FileFacts, Files } from "../../../core.ts"
+import { FileType, newStat, ROOT_INO, Errno as StoreErrno } from "../../../tables/files.ts"
+import { USER } from "../../../tables/layout.ts"
 import { above, bare, straight } from "./paths.ts"
 
 export const ROOT = 0
 /** The mode of a directory that not only its owner can change. */
 const WRITABLE_BY_OTHERS = 0o022
 
-export const isSameFile = (one: StoreStat, other: StoreStat): boolean =>
+export const isSameFile = (one: FileFacts, other: FileFacts): boolean =>
   one.volume === other.volume && one.ino === other.ino
 
 export class Rights {
@@ -29,7 +23,7 @@ export class Rights {
   private readonly parent = newStat()
   private readonly own = newStat()
 
-  constructor(private readonly files: Files) {}
+  constructor(private readonly files: Pick<Files, "stat" | "pathOf">) {}
 
   /** To change these names, and not what they stand for. */
   at(names: readonly string[]): number {
@@ -43,7 +37,7 @@ export class Rights {
     return errno === 0 && files.pathOf(parent.row) === straight(directory) ? ROOT : USER
   }
   /** To take a name away or to change its file, when it is still the name of this one. */
-  toTake(name: string, file: StoreStat): number {
+  toTake(name: string, file: FileFacts): number {
     const user = this.atName(name)
     const errno = user < 0 ? user : this.look(name)
     if (errno < 0) return errno

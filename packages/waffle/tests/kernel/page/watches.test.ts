@@ -1,32 +1,44 @@
 /** Whoever watches files hears of every change, whatever happens beside that, until it leaves. */
-import { expect, spyOn, test } from "bun:test"
-import { OpenFlag, ROOT_INO } from "../core.ts"
-import { watchesFor } from "../../../kernel/core-install.ts"
-import { PageWatches } from "../../../kernel/page/page-watch.ts"
+import { afterAll, expect, spyOn, test } from "bun:test"
 import { type WatchBatch, WatchBatchKind } from "../../../kernel/page/watch-batch.ts"
 import { pageStore } from "./page-store.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
+
+const SOME_LOOKS_MS = 30
+const NOTHING = new Uint8Array()
 
 function watched() {
-  const { page, files, worker, theirs } = pageStore()
-  watchesFor(worker, theirs)
-  const tables = watchesFor(page, files)
-  const watches = new PageWatches(page, files, tables)
+  const store = pageStore()
   const heard: string[] = []
   const onBatch = ({ kind, events }: WatchBatch): void => {
     if (kind !== WatchBatchKind.events) heard.push(kind)
     heard.push(...events.map(({ name }) => String(name)))
   }
   const create = (name: string): void => {
-    expect(theirs.open(ROOT_INO, `/${name}`, OpenFlag.CREAT, 0o600)).toBeGreaterThanOrEqual(0)
+    expect(store.beside.system.write(`/${name}`, NOTHING)).toBe(0)
   }
-  return { page, tables, watches, heard, onBatch, create }
+  return { ...store, heard, onBatch, create }
 }
 
-test("events that were taken reach their watcher, also when something throws after that change of the tables", async () => {
-  const { page, tables, watches, heard, onBatch, create } = watched()
-  const thrown = Promise.withResolvers<unknown>()
-  const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
-  const leave = await watches.watch("/", { onBatch })
+/** TypeScript can throw on release. Rust returns a whole batch, so interrupt the next read in the same turn. */
+function failAfterBatch(
+  { inRust, tables, page }: ReturnType<typeof watched>,
+  error: Error,
+): () => void {
+  const fail = (): never => {
+    throw error
+  }
+  if (inRust) {
+    const read = inRust.take.bind(inRust)
+    const take = spyOn(inRust, "take").mockImplementation((into) => {
+      const bytes = read(into)
+      if (bytes !== undefined && bytes > 0) take.mockImplementationOnce(fail)
+      return bytes
+    })
+    return () => take.mockRestore()
+  }
   const takeFor = tables.takeFor.bind(tables)
   const drop = page.mutex.drop.bind(page.mutex)
   const dropping = spyOn(page.mutex, "drop")
@@ -36,19 +48,38 @@ test("events that were taken reach their watcher, also when something throws aft
     take.mockRestore()
     dropping.mockImplementationOnce(() => {
       drop()
-      throw new Error("the lock's own")
+      throw error
     })
     return bytes
   })
-  create("one")
-  expect(String(await thrown.promise)).toContain("the lock's own")
-  create("two")
-  while (!heard.includes("two")) await Bun.sleep(1)
-  expect(heard).toContain("one")
-  dropping.mockRestore()
-  report.mockRestore()
-  await leave()
-  watches.stop()
+  return () => {
+    take.mockRestore()
+    dropping.mockRestore()
+  }
+}
+
+test("events that were taken reach their watcher, also when something throws after that change of the tables", async () => {
+  const store = watched()
+  const { watches, heard, onBatch, create } = store
+  const thrown = Promise.withResolvers<unknown>()
+  const report = spyOn(globalThis, "reportError").mockImplementation(thrown.resolve)
+  const leave = await watches.watch("/", { onBatch })
+  const failure = new Error("after taking the batch")
+  const restore = failAfterBatch(store, failure)
+  try {
+    create("one")
+    expect(await thrown.promise).toBe(failure)
+    expect(heard).toEqual(["one"])
+    restore()
+    create("two")
+    while (!heard.includes("two")) await Bun.sleep(1)
+    expect(heard).toEqual(["one", "two"])
+  } finally {
+    restore()
+    report.mockRestore()
+    await leave()
+    watches.stop()
+  }
 })
 test("a new watch goes on when the last one of the same file ends while it is being added", async () => {
   const { watches, heard, onBatch, create } = watched()
@@ -60,6 +91,29 @@ test("a new watch goes on when the last one of the same file ends while it is be
   while (heard.length === 0) await Bun.sleep(1)
   expect(heard).toContain("one")
   expect(heard).not.toContain(WatchBatchKind.closed)
+  await leave()
+  watches.stop()
+})
+test("nobody goes on looking for a file that was gone again before its watch was ready", async () => {
+  const { files, beside, tables, inRust, watches, heard, onBatch, create } = watched()
+  create("gone")
+  const patient = files.patient.bind(files)
+  spyOn(files, "patient").mockImplementationOnce(async (work) => {
+    const number = await patient(work)
+    expect(beside.system.unlink("/gone")).toBe(0)
+    await watches.flush()
+    return number
+  })
+  await watches.watch("/gone", { onBatch })
+  expect(heard).toContain(WatchBatchKind.closed)
+  const looks = inRust ? spyOn(inRust, "take") : spyOn(tables, "takeFor")
+  // The first look would come at once, and the next one after 4 ms.
+  await Bun.sleep(SOME_LOOKS_MS)
+  expect(looks).not.toHaveBeenCalled()
+  // Whoever comes then is heard all the same.
+  const leave = await watches.watch("/", { onBatch })
+  create("one")
+  while (!heard.includes("one")) await Bun.sleep(1)
   await leave()
   watches.stop()
 })

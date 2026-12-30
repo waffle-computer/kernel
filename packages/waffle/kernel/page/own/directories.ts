@@ -3,9 +3,10 @@
  * released or the runtime ends.
  */
 import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
-import { OpenFlag, ROOT_INO } from "../../core.ts"
+import { OpenFlag, ROOT_INO } from "../../tables/files.ts"
 import type { PageFiles } from "../page-files.ts"
 import { toStore } from "./files/paths.ts"
+import { ROOT } from "./files/rights.ts"
 import { Session } from "./rooted/session.ts"
 
 interface Held {
@@ -31,7 +32,12 @@ export class Directories {
       const { steps } = session
       const name = toStore(path)
       const flags = OpenFlag.DIRECTORY | OpenFlag.PATH
-      const handle = await steps.step(name, () => files.open(ROOT_INO, name, flags, 0))
+      const handle = await steps.step(
+        name,
+        () => files.open(ROOT_INO, name, flags, 0),
+        ROOT,
+        (rust, acts) => rust.open(name, OpenFlag.DIRECTORY | OpenFlag.READ, 0, { acts }),
+      )
       const close = async (): Promise<void> => {
         await steps.step(name, () => files.close(handle))
       }
@@ -61,3 +67,6 @@ export class Directories {
     this.held.clear()
   }
 }
+
+// Its files are there already when this one is loaded, see `machine.ts`.
+export { startMachine } from "./machine.ts"

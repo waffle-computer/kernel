@@ -2,7 +2,10 @@
 use crate::Numbered;
 
 /// The numbers that memory can hold. Every pattern of bits is one, so a word can be read whatever it says.
-pub trait Bits: Copy + PartialEq + sealed::Sealed {}
+pub trait Bits:
+    Copy + PartialEq + sealed::Sealed + Stored<Bits = Self, Read = Self, Written = Self>
+{
+}
 impl Bits for i32 {}
 impl Bits for i64 {}
 impl Bits for f64 {}
@@ -60,5 +63,6 @@ stored_as! {
     u32: i32, |bits: i32| bits as u32, |value: u32| value as i32;
     bool: i32, |bits| bits != 0, |value| value as i32;
     i64: i64, |bits| bits, |value| value;
+    u64: i64, |bits: i64| bits as u64, |value: u64| value as i64;
     f64: f64, |bits| bits, |value| value;
 }

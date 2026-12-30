@@ -47,6 +47,30 @@ test("the hardware imports pass private and threaded admission before and after 
   }
 })
 
+test("a program imports a memory that nobody shares only from a host that makes one", async () => {
+  const importing = (name: string, limits: string): Promise<Uint8Array> =>
+    binary(`(import "env" "${name}" (memory ${limits}))`, '(export "memory" (memory 0))')
+  for (const limits of ["1", "1 2"]) {
+    const bytes = await importing("memory", limits)
+    const command = { rewritten: true, privateCommand: true }
+    expect(inspectDefaultLauncherAbi(bytes, { ...command, hostMemory: true })).toEqual({
+      valid: true,
+    })
+    for (const options of [command, { rewritten: true }])
+      expect(inspectDefaultLauncherAbi(bytes, options)).toEqual({
+        valid: false,
+        reason: "imported env.memory must be shared with a maximum",
+      })
+  }
+  for (const [name, limits] of [
+    ["memory", "1 2 shared"],
+    ["other", "1"],
+  ] as const) {
+    const options = { rewritten: true, privateCommand: true, hostMemory: true }
+    expect(inspectDefaultLauncherAbi(await importing(name, limits), options).valid).toBe(false)
+  }
+})
+
 test.each(operations)(
   "both admission passes reject wrong types for %s.%s",
   async (mod, name, params) => {

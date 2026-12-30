@@ -1,13 +1,35 @@
 /** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { WorkerJobs } from "../worker-jobs.ts"
+import { createHost } from "../processes.ts"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import { Making } from "../../../kernel/core/making.ts"
+import { makeLane } from "../../../kernel/lane/layout.ts"
+import { Processes } from "../../../kernel/lane/processes.ts"
+import { fillWaiting } from "../../../kernel/late/filled.ts"
+import { workerOn } from "./beside.ts"
+import { OtherBuild, OtherLocks } from "../../../kernel/page/needs-reload.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
+import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
+import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
+import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
-import { HOME, Kernel, LANES, newStat, P, ProcState, ROOT_INO } from "../core.ts"
+import { isInRust } from "../core/files.ts"
+import { HOME, LANES, P, ProcState } from "../../../kernel/tables/layout.ts"
+import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
+import { BROKEN, noteBroken, uncaughtIn } from "./broken-note.ts"
 import { PlayedClock, PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+import { besideOf, chosenCore, workerOf } from "./systems.ts"
+import { chooseForFile } from "../scene.ts"
+import { auditSystem } from "../audit/kernel.ts"
+
+await chooseForFile(afterAll)
 
 const SECOND = 1
 /** So long nothing happens by itself. */
 const QUIET_MS = 20
+/** So long the page waits for the first word of a Worker. */
+const SILENT_MS = 100
 const READY = { data: { ready: true } }
 
 let restore = (): void => {}
@@ -31,31 +53,44 @@ async function ready(count: number): Promise<void> {
   await until(() => workers.length >= count)
   workers[count - 1]!.onmessage!(READY)
 }
+interface Start extends SystemOptions {
+  /** The last Worker is the one that answers lanes. */
+  readonly withLanes?: boolean
+}
 /** With two Workers for programs, or as many as `warm` says. */
-async function boot({ locks = new PlayedLocks(), ...options }: SystemOptions = {}): Promise<void> {
+async function boot({
+  locks = new PlayedLocks(),
+  withLanes = false,
+  ...options
+}: Start = {}): Promise<void> {
   const program = (): Worker => {
     const worker = new PlayedWorker()
     workers.push(worker)
     return worker as unknown as Worker
   }
   const booting = System.boot({
+    ...chosenCore,
     warm: 2,
     workers: 2,
     locks,
-    sources: { program, lanes: program },
+    sources: { program, lanes: program, runner: program },
     onError: (error) => failures.push(String(error)),
     ...options,
   })
-  const count = (options.warm ?? 2) + Number(options.host?.lanes !== undefined)
-  for (let worker = 1; worker <= count; worker++) await ready(worker)
+  const { warm = 2 } = options
+  for (let worker = 1; worker <= warm; worker++) await ready(worker)
   system = await booting
+  if (!withLanes) return
+  const opening = system.openLanes()
+  await ready(warm + 1)
+  await opening
 }
 const numbers = (): number[] => Array.from(system.remotes.keys()).toSorted((a, b) => a - b)
 const lost = (number: number): string =>
   `Error: Worker ${number} has ended by itself, and its programs with it`
 /** What a call to the first Worker comes to. */
 const answered = (): Promise<string> =>
-  system.call("describe", []).then(
+  system.call("compileAhead", ["/bin/tool"]).then(
     () => "an answer",
     (error: Error) => error.message,
   )
@@ -78,26 +113,222 @@ test("a call to the first Worker fails when the browser ends it, and the next on
 })
 test("a Worker that ends with the kernel's lock in its hand gives it back, and its programs end", async () => {
   await boot()
-  const inside = new Kernel(system.memory, system.at, SECOND)
-  inside.begin()
-  const slot = inside.createHost(SECOND)
-  inside.lock()
+  const inside = workerOf(system, SECOND)
+  new WorkerJobs(inside).begin()
+  const slot = createHost(inside, SECOND)
+  new LockKeeper(system, SECOND).take()
   workers[SECOND]!.vanish()
-  await until(() => !system.remotes.has(SECOND) && system.kernel.mutex.holder === 0)
+  await until(() => !system.remotes.has(SECOND) && holderOf(system) === 0)
   expect(system.kernel.proc(slot, P.State)).not.toBe(ProcState.Running)
-  expect(await system.audit()).toEqual([])
+  expect(await auditSystem(system)).toEqual([])
   expect(failures).toEqual([lost(SECOND)])
 })
+/** The second Worker finds a broken table and is gone with the lock. It has only left a note and woken the page. */
+function findBroken(): void {
+  const inside = workerOf(system, SECOND)
+  new LockKeeper(system, SECOND).take()
+  noteBroken(inside)
+  inside.broken.found()
+}
+const ended = (): boolean[] => workers.map(({ isEnded }) => isEnded)
+// Only the core in Rust looks for that.
+const testInRust = test.skipIf(!isInRust())
+testInRust(
+  "a Worker is gone with the lock after it has found a broken table, and the page ends the system without the lock",
+  async () => {
+    const broken: string[] = []
+    await boot({ onBroken: ({ message }) => broken.push(message) })
+    findBroken()
+    await until(() => failures.length > 0)
+    expect(workers.map(({ isEnded }) => isEnded)).toEqual([true, true])
+    // It says that something may be unsaved.
+    expect(await system.stop()).toBe(false)
+    expect(await answered()).toBe(BROKEN)
+    expect({ broken, failures, holder: holderOf(system) }).toEqual({
+      broken: [BROKEN],
+      failures: [`Error: ${BROKEN}`],
+      holder: SECOND + 1,
+    })
+  },
+)
+testInRust("a page that can start no Worker any more hears of a broken table too", async () => {
+  const reloads: string[] = []
+  await boot({ onNeedsReload: ({ message }) => reloads.push(message) })
+  workers[HOME]!.vanish()
+  await until(() => workers.length === 3)
+  workers[2]!.onmessage!({ data: { otherBuild: true } })
+  await until(() => reloads.length > 0)
+  findBroken()
+  await until(() => failures.includes(`Error: ${BROKEN}`))
+  expect(await system.stop()).toBe(false)
+})
+testInRust(
+  "a Worker that waits to be ended ends too when whoever has the lock has found a broken table",
+  async () => {
+    await boot()
+    new LockKeeper(system, SECOND).take()
+    const killing = system.kill(HOME).catch(String)
+    await Bun.sleep(QUIET_MS)
+    expect(ended()).toEqual([false, false])
+    noteBroken(system.kernel)
+    expect(await killing).toBe(`Error: ${BROKEN}`)
+    expect({ ended: ended(), failures }).toEqual({
+      ended: [true, true],
+      failures: [`Error: ${BROKEN}`],
+    })
+  },
+)
+testInRust(
+  "it ends also when the page finds that only as it begins to end it, and whoever waits for its answer hears of the end",
+  async () => {
+    await boot()
+    const call = answered()
+    noteBroken(system.kernel)
+    expect(await system.kill(HOME).catch(String)).toBe(`Error: ${BROKEN}`)
+    expect(await call).toBe("Worker 0 was ended")
+    expect({ ended: ended(), failures }).toEqual({
+      ended: [true, true],
+      failures: [`Error: ${BROKEN}`],
+    })
+  },
+)
+testInRust(
+  "the page kills a program behind a lane, and only the app hears that a table is broken",
+  async () => {
+    await boot()
+    const inside = workerOf(system, SECOND)
+    new WorkerJobs(inside).begin()
+    const pid = system.kernel.proc(createHost(inside, SECOND), P.Pid)
+    const processes = new Processes(system.kernel, new AbortController().signal)
+    new LockKeeper(system, SECOND).take()
+    const uncaught = await uncaughtIn(async () => {
+      processes.kill(processes.of(pid))
+      noteBroken(system.kernel)
+      await until(() => failures.length > 0)
+    })
+    expect({ uncaught, failures }).toEqual({ uncaught: [], failures: [`Error: ${BROKEN}`] })
+  },
+)
+testInRust.each([
+  ["the first Worker", HOME, 0],
+  ["the Worker that answers lanes", LANES, 2],
+])(
+  "%s can't be started again, and only the app hears that a table is broken",
+  async (_who, number, place) => {
+    await boot({ withLanes: true })
+    workers[place]!.vanish()
+    await until(() => workers.length === 4)
+    // The Worker that finds it comes just after this page has looked for the last time.
+    const { kernel } = system
+    const allow = kernel.allow.bind(kernel)
+    spyOn(kernel, "allow").mockImplementationOnce((...given) => {
+      allow(...given)
+      noteBroken(kernel)
+    })
+    const uncaught = await uncaughtIn(async () => {
+      workers[3]!.onerror!({ message: "no script" })
+      await until(() => failures.includes(`Error: ${BROKEN}`))
+    })
+    expect({ uncaught, failures }).toEqual({
+      uncaught: [],
+      failures: [lost(number), `Error: ${BROKEN}`],
+    })
+  },
+)
+test("what was kept for forks in it is free again", async () => {
+  await boot()
+  const { kernel } = system
+  for (const [number, pages] of [
+    [HOME, 7],
+    [SECOND, 10],
+  ] as const) {
+    const inside = workerOf(system, number)
+    new WorkerJobs(inside).begin()
+    expect(
+      memoryCalls(inside).keepMemory(createHost(inside, number), needs({ pages }), ALL_ROOM),
+    ).toBe(true)
+  }
+  expect(kernel.sharedHeld()).toBe(17)
+  workers[SECOND]!.vanish()
+  await until(() => kernel.sharedHeld() !== 17)
+  expect(kernel.sharedHeld()).toBe(7)
+  expect(await auditSystem(system)).toEqual([])
+})
 test("the Worker that answers lanes is started again when the browser ends it", async () => {
-  await boot({ host: { lanes: ["none"] } })
-  // It comes after the first one for programs.
-  workers[1]!.vanish()
+  await boot({ withLanes: true })
+  workers[2]!.vanish()
   await ready(4)
   await until(() => system.remotes.get(LANES)?.works === true)
   expect({ failures, numbers: numbers() }).toEqual({
     failures: [lost(LANES)],
     numbers: [HOME, SECOND, LANES],
   })
+})
+test.each([
+  ["with other locks than the page", { otherLocks: true }, new OtherLocks()],
+  ["of another build", { otherBuild: true }, new OtherBuild("the Worker for one program")],
+])(
+  "a program's Worker %s asks for a reload once, and then the page makes none",
+  async (_what, said, news) => {
+    const reloads: string[] = []
+    await boot({
+      withLanes: true,
+      onNeedsReload: ({ message }) => reloads.push(message),
+    })
+    const others = workers.length
+    const want = (wanted: number): void => {
+      const init = {
+        lane: makeLane(system.bell!.words.buffer as SharedArrayBuffer),
+        port: new MessageChannel().port2,
+      }
+      workers[2]!.onmessage!({ data: { wanted, init } })
+    }
+    for (const wanted of [0, 1]) want(wanted)
+    for (const runner of workers.slice(others)) runner.onmessage!({ data: said })
+    await until(() => reloads.length > 0)
+    want(2)
+    await Bun.sleep(QUIET_MS)
+    expect(reloads).toEqual([news.message])
+    expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
+    expect(failures).toEqual([])
+  },
+)
+test("a Worker of another build asks for a reload, and then the page starts none", async () => {
+  const reloads: string[] = []
+  await boot({ onNeedsReload: ({ message }) => reloads.push(message) })
+  workers[SECOND]!.vanish()
+  await until(() => !system.remotes.has(SECOND))
+  workers[HOME]!.vanish()
+  await until(() => workers.length === 3)
+  workers[2]!.onmessage!({ data: { otherBuild: true } })
+  await until(() => reloads.length > 0)
+  await Bun.sleep(QUIET_MS)
+  const why = new OtherBuild("Worker 0").message
+  expect(reloads).toEqual([why])
+  await expect(system.openLanes()).rejects.toThrow(why)
+  expect({ count: workers.length, isEnded: workers[2]!.isEnded }).toEqual({
+    count: 3,
+    isEnded: true,
+  })
+  expect(failures).toEqual([lost(SECOND)])
+})
+test("a program's Worker that ends before it says a word is given up, and the next one may take longer", async () => {
+  await boot({ withLanes: true, startLimit: { limitMs: SILENT_MS } })
+  const [lanes, others] = [workers[2]!, workers.length]
+  const answers = spyOn(lanes, "postMessage")
+  const lane = makeLane(system.bell!.words.buffer as SharedArrayBuffer)
+  const tookMs: number[] = []
+  for (const wanted of [0, 1]) {
+    const from = performance.now()
+    lanes.onmessage!({ data: { wanted, init: { lane, port: new MessageChannel().port2 } } })
+    workers[others + wanted]!.vanish()
+    await until(() => answers.mock.calls.length > wanted)
+    tookMs.push(performance.now() - from)
+  }
+  expect(answers.mock.calls).toEqual([0, 1].map((lost) => [{ lost, hasLived: false }]))
+  expect(workers.slice(others).map(({ isEnded }) => isEnded)).toEqual([true, true])
+  // A timer may be a little early.
+  expect(tookMs.map((ms, i) => ms >= SILENT_MS * 2 ** i * 0.8)).toEqual([true, true])
 })
 test("a Worker that the page ends is not reported, nor are those of a system that ends", async () => {
   await boot()
@@ -149,9 +380,9 @@ test("an error in a Worker that goes on is reported", async () => {
 
 /** Only the first Worker for programs, and beside it perhaps the one that answers lanes. */
 const FEWEST: SystemOptions = { warm: 1, workers: 1 }
-const KINDS: readonly [string, number, SystemOptions][] = [
+const KINDS: readonly [string, number, Start][] = [
   ["only Worker for programs", HOME, FEWEST],
-  ["Worker that answers lanes", LANES, { ...FEWEST, host: { lanes: ["none"] } }],
+  ["Worker that answers lanes", LANES, { ...FEWEST, withLanes: true }],
 ]
 const SHORT_MS = 250
 const LONGEST_MS = 10_000
@@ -166,7 +397,7 @@ class Losses {
   /** The page looks at what it has to do now and then, and always when somebody asks for a Worker. */
   private async look(): Promise<void> {
     const { looks } = this.clock
-    system.kernel.demandWorker()
+    new WorkerJobs(system.kernel).demandWorker()
     await until(() => this.clock.looks > looks)
   }
   /** Until the page is done with the last one of this number, which `end` ends. */
@@ -283,13 +514,13 @@ test.each([
 const LATE = { bytes: new Uint8Array([1]), source: new Int32Array(8).fill(1) }
 const WITH_LATE: SystemOptions = { supplier: { contents: async () => LATE.bytes } }
 /** Somebody wants a file whose contents have just come. */
-async function bringLate(signal = new AbortController().signal): Promise<number> {
-  const { files, pending } = system
+async function bringLate(
+  signal = new AbortController().signal,
+  beside = besideOf(system),
+): Promise<number> {
   const { bytes, source } = LATE
-  expect(await files.patient(() => files.imageFile("/late", source, bytes.length))).toBe(0)
-  const stat = newStat()
-  files.stat(ROOT_INO, "/late", true, stat)
-  return pending.bringContents(stat.row, source, signal)
+  beside.make([{ kind: Making.LATER, path: "/late", mode: 0o644, size: bytes.length, source }])
+  return system.pending.bringContents(beside.world.rowOf("/late"), source, signal)
 }
 /** The Worker is asked to write them, and has. */
 async function fill(worker: PlayedWorker): Promise<void> {
@@ -342,4 +573,215 @@ test("contents that nobody wants any more wait for no Worker", async () => {
   } finally {
     losses.end()
   }
+})
+
+test("a file for a replacement Worker waits for welcome and reaches it once", async () => {
+  await boot({ ...FEWEST, ...WITH_LATE })
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    await losses.pause()
+    const next = workers.at(-1)!
+    const sent = spyOn(next, "postMessage")
+    const calls = spyOn(system, "call")
+    const beside = besideOf(system)
+    const brought = bringLate(undefined, beside).catch((error: unknown) => error)
+    await until(() => calls.mock.calls.length > 0)
+    expect(next.asked).toEqual([])
+    const world = workerOn(system.memory, system.at, HOME, [])
+    world.kernel.begin()
+    await losses.ready()
+    await until(() => next.asked.length > 0)
+    const { id, op } = next.asked[0]!
+    const row = beside.world.rowOf("/late")
+    const { source, bytes } = LATE
+    expect(op).toBe("fillPending")
+    expect(sent.mock.calls).toEqual([[{ id, op, args: [row, source, bytes] }]])
+    const value = await fillWaiting(world.kernel, world.files, row, source, bytes)
+    next.onmessage!({ data: { id, value } })
+    expect(await brought).toBe(0)
+    expect(beside.root.read("/late")).toEqual(bytes)
+    expect(next.asked).toHaveLength(1)
+  } finally {
+    losses.end()
+  }
+})
+
+test("a file cancelled while waiting for welcome is never posted", async () => {
+  await boot({ ...FEWEST, ...WITH_LATE })
+  const losses = new Losses(HOME)
+  const wish = new AbortController()
+  try {
+    await losses.lose()
+    await losses.pause()
+    const calls = spyOn(system, "call")
+    const brought = bringLate(wish.signal).catch((error: unknown) => error)
+    await until(() => calls.mock.calls.length > 0)
+    const reason = new Error("no longer needed")
+    wish.abort(reason)
+    await losses.ready()
+    await Bun.sleep(0)
+    expect(workers.at(-1)!.asked).toEqual([])
+    expect(await brought).toBe(reason)
+  } finally {
+    losses.end()
+  }
+})
+
+test("a call waiting for welcome cannot follow a reused Worker number", async () => {
+  await boot(FEWEST)
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    await losses.pause()
+    const second = workers.at(-1)!
+    const remote = system.remotes.get(HOME)!
+    // End it after welcome, before the waiting call can use it.
+    const ending = remote.ready.then(() => system.kill(HOME))
+    const call = answered()
+    second.onmessage!(READY)
+    await ending
+    expect(remote.works).toBe(true)
+    const starting = system.start(HOME)
+    await ready(3)
+    await starting
+    expect(await call).toBe("Worker 0 was ended")
+    expect(second.asked).toEqual([])
+    expect(workers.at(-1)!.asked).toEqual([])
+  } finally {
+    losses.end()
+  }
+})
+
+test("a shutdown ends a call still waiting for welcome without sending it", async () => {
+  await boot(FEWEST)
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    await losses.pause()
+    const call = answered()
+    await system.stop()
+    expect(await call).toBe("this system was given up")
+    expect(workers.at(-1)!.asked).toEqual([])
+  } finally {
+    losses.end()
+  }
+})
+
+testInRust("a call waiting for welcome hears why a broken table ended the system", async () => {
+  await boot(FEWEST)
+  const losses = new Losses(HOME)
+  try {
+    await losses.lose()
+    await losses.pause()
+    const call = answered()
+    noteBroken(system.kernel)
+    system.kernel.broken.found()
+    expect(await call).toBe(BROKEN)
+    expect(workers.at(-1)!.asked).toEqual([])
+  } finally {
+    losses.end()
+  }
+})
+
+test("a throwing send leaves only the other call keeping an idle Worker alive", async () => {
+  let turns = 0
+  await boot({ restMs: 0, supplier: { look: () => turns++ } })
+  const look = async (): Promise<void> => {
+    const before = turns
+    system.kernel.demandWorker()
+    await until(() => turns > before)
+  }
+  const second = workers[SECOND]!
+  const ask = () => system.call("compileAhead", ["/bin/tool"], undefined, SECOND)
+  const first = ask()
+  const error = new RangeError("no memory for the message")
+  spyOn(second, "postMessage").mockImplementationOnce(() => {
+    throw error
+  })
+  await expect(ask()).rejects.toBe(error)
+  workerOf(system, SECOND).begin()
+  await look()
+  await look()
+  expect(second.isEnded).toBe(false)
+  second.onmessage!({ data: { id: second.asked[0]!.id, value: "done" } })
+  expect(await first).toBe("done")
+  await look()
+  await look()
+  expect(system.remotes.has(SECOND)).toBe(false)
+})
+
+/** Count release checks by the name sent to each generation. Only the browser can tell when the last holder is gone. */
+async function countedStart() {
+  const locks = new PlayedLocks()
+  const requests = spyOn(locks, "request")
+  const platform = defaultSharedMemoryPlatform
+  const ledger = new SharedMemoryLedger(platform)
+  const counted = new CountedMemory(ledger.openRuntime(platform))
+  await boot({ locks, counted, warm: 1 })
+  const checks = (name: string): number =>
+    requests.mock.calls.filter(([asked, options]) => asked === name && options.mode === "shared")
+      .length
+  const used = (): number => ledger.snapshot().reservedBytes
+  expect(used()).toBeGreaterThan(0)
+  return { checks, locks, used }
+}
+
+test("a failed setup that was never sent needs no release check", async () => {
+  const { checks, used } = await countedStart()
+  const error = new RangeError("no room for setup")
+  let name = ""
+  const send = spyOn(PlayedWorker.prototype, "postMessage").mockImplementationOnce(() => {
+    name = system.remotes.get(SECOND)!.lockName
+    throw error
+  })
+  try {
+    await expect(system.start(SECOND)).rejects.toBe(error)
+  } finally {
+    send.mockRestore()
+  }
+  expect(name).not.toBe("")
+  await system.stop()
+  await until(() => used() === 0)
+  expect(checks(name)).toBe(0)
+})
+
+test("failed replacements release their lock names before recovery, once per start", async () => {
+  const { checks, used } = await countedStart()
+  const names: string[] = []
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const starting = system.start(SECOND)
+    names.push(system.remotes.get(SECOND)!.lockName)
+    workers.at(-1)!.onerror!({ message: "no script" })
+    await expect(starting).rejects.toThrow("no script")
+  }
+  const recovery = system.start(SECOND)
+  await ready(workers.length)
+  await recovery
+  expect(new Set(names).size).toBe(names.length)
+  expect(names.map(checks)).toEqual([1, 1, 1])
+  await system.stop()
+  await until(() => used() === 0)
+  expect(names.map(checks)).toEqual([1, 1, 1])
+})
+
+test("a failed replacement that still holds its lock keeps the memory charged", async () => {
+  const { checks, locks, used } = await countedStart()
+  const starting = system.start(SECOND)
+  const name = system.remotes.get(SECOND)!.lockName
+  const worker = workers.at(-1)!
+  await until(() => locks.held.has(name))
+  // Termination was requested. The browser has not finished it yet.
+  spyOn(worker, "terminate").mockImplementationOnce(() => {})
+  try {
+    worker.onerror!({ message: "failed after setup" })
+    await expect(starting).rejects.toThrow("failed after setup")
+    expect(checks(name)).toBe(1)
+    await system.stop()
+    await Bun.sleep(0)
+    expect(used()).toBeGreaterThan(0)
+  } finally {
+    worker.vanish()
+  }
+  await until(() => used() === 0)
 })

@@ -1,12 +1,28 @@
 /** An open file below a folder: bytes at a position that its duplicates share, as with `dup`. */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
-import { type Files, FileType, OpenFlag, StoreErrno, type StoreStat } from "../../../core.ts"
+import { ActsAs } from "../../../core.ts"
+import {
+  FileType,
+  OpenFlag,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
+import type { PageFiles } from "../../page-files.ts"
 import type { Saving } from "../files/saving.ts"
 import { failure, type Steps } from "../files/steps.ts"
-import { type Change, type Folder, isDirectory, type Look, UMASK } from "./folder.ts"
+import {
+  type Change,
+  type ChangeInRust,
+  type Folder,
+  isDirectory,
+  type Look,
+  UMASK,
+} from "./folder.ts"
 import type { Entry } from "./versions.ts"
 import { End } from "./walk.ts"
+import type { Walker } from "./walker.ts"
+import { ownBytes } from "../../../../core/own-bytes.ts"
 
 /** So much is read or written in one go, so that others get the lock in between. */
 const STEP = 256 * 1024
@@ -48,23 +64,36 @@ function admitted(order: OpenOrder): Look {
   }
 }
 
-/** Opens what a path names, or makes a file. Whoever calls closes the handle. */
-export async function openIn(folder: Folder, path: string, order: OpenOrder): Promise<Opening> {
+/** Opens what a path names, or makes a file. Whoever calls closes the handle. With Rust, process `slot` has it, if one is said. */
+export async function openIn(
+  folder: Folder,
+  path: string,
+  order: OpenOrder,
+  slot?: number,
+): Promise<Opening> {
   const { files, steps } = folder
   const { flags, mode = 0, mustBeNew, follow, empty } = order
   const bits = mode & ~UMASK
   let isNew = false
   let entry: Entry = { directoryIno: 0, name: "" }
-  const open: Change = ({ directory, directoryIno, isThere, name, step }) => {
+  /** What it is, and with which flags it opens. */
+  const plan = ({ directoryIno, isThere, name }: Walker): number => {
     isNew = !isThere
     entry = { directoryIno, name }
-    const making = isNew ? OpenFlag.CREAT | OpenFlag.EXCL : 0
-    return files.open(directory, step, flags | making | OpenFlag.NOFOLLOW, bits & Mode.CREATED)
+    return flags | OpenFlag.NOFOLLOW | (isNew ? OpenFlag.CREAT | OpenFlag.EXCL : 0)
   }
+  const open: Change = (walk) =>
+    files.open(walk.directory, walk.step, plan(walk), bits & Mode.CREATED)
+  const inRust: ChangeInRust = (rust, walk) =>
+    walk.again((name, asked) =>
+      rust.open(name, plan(walk), bits, { acts: ActsAs.File, ...asked }, slot),
+    )
   const end = follow && !mustBeNew ? End.FILE : End.ITSELF
-  const handle = await folder.at(path, end, admitted(order), open)
+  const handle = await folder.at(path, end, admitted(order), open, inRust)
+  // Rust gives a new file all of them.
+  const isBare = isNew && has(bits, Mode.REST) && !files.inRust
   try {
-    if (isNew && has(bits, Mode.REST)) await steps.step(path, () => files.chmodOpen(handle, bits))
+    if (isBare) await steps.step(path, () => files.chmodOpen(handle, bits))
     if (!isNew && empty) await steps.step(path, () => files.truncate(handle, 0))
   } catch (error) {
     await steps.attempt(() => files.close(handle))
@@ -85,10 +114,15 @@ export interface OpenedParts {
   readonly steps: Steps
   readonly saving: Saving
   readonly imageBytes: ImageBytes
+  /**
+   * Puts the contents of a file into the store. False when they are there or in the image. After true the file has them or awaits
+   * others, as that of a program does once it is loaded. Throws when the page can't get them.
+   */
+  readonly bringContents: (stat: StoreStat, name: string) => Promise<boolean>
 }
 /** What all duplicates share. The last one that is closed closes it. */
 export class OpenedFile {
-  private readonly files: Files
+  private readonly files: PageFiles
   private readonly steps: Steps
   private holders = 1
   private finish = (): Promise<unknown> => this.step(() => this.files.close(this.handle))
@@ -135,6 +169,13 @@ export class OpenedFile {
       return turn
     })
   }
+  /** For one that is open to read or write. The page can't wait for contents that somebody else brings. */
+  mustHaveContents(): Promise<void> {
+    const look = (): Promise<StoreStat> => this.steps.statOpen(this.handle, this.path)
+    return this.during(async () => {
+      while (await this.parts.bringContents(await look(), this.path));
+    })
+  }
   stat(): Promise<StoreStat> {
     return this.during(() => this.steps.statOpen(this.handle, this.path))
   }
@@ -157,23 +198,28 @@ export class OpenedFile {
   }
   private readOnce(into: Uint8Array, place?: number): number {
     const { files, handle } = this
-    const source = files.sourceOf(files.inoOf(handle))
+    const source = files.sourceOfOpen(handle)
+    if (typeof source === "number") return source
     // Nobody else has this open file, so its position moves only here.
     if (!source)
       return place === undefined
         ? files.readNext(handle, into, false)
         : files.read(handle, into, place)
-    const from = place ?? files.position(handle)
+    const from = place ?? files.seek(handle, 0, Whence.CUR, false)
+    if (from < 0) return from
     const bytes = this.parts.imageBytes(source).subarray(from, from + into.length)
     into.set(bytes)
-    if (place === undefined) files.seek(handle, from + bytes.length, Whence.SET, false)
+    if (place === undefined) {
+      const moved = files.seek(handle, from + bytes.length, Whence.SET, false)
+      if (moved < 0) return moved
+    }
     return bytes.length
   }
 
   /** Writes all of it, or as much as there is room for. An error means that nothing was written. */
   write(bytes: Uint8Array, offset?: bigint): Promise<number> {
     this.mustHave(OpenFlag.WRITE)
-    const own = bytes.slice()
+    const own = ownBytes(bytes)
     if (offset === undefined) return this.inTurn(() => this.writeFrom(own))
     const place = placeOf(offset)
     return this.during(() => this.writeFrom(own, place))
@@ -194,12 +240,15 @@ export class OpenedFile {
   }
   /** Before a part of a file changes, all of it has to be in the store. */
   private async bringContents(): Promise<void> {
+    do await this.step(() => this.bringStep())
+    while (this.files.isElsewhere(this.files.inoOf(this.handle)))
+  }
+  private bringStep(): number {
     const { files, handle } = this
-    await this.step(() => {
-      const row = files.inoOf(handle)
-      const source = files.sourceOf(row)
-      return source ? files.fillContents(row, source, this.parts.imageBytes(source)) : 0
-    })
+    const source = files.sourceOfOpen(handle)
+    if (typeof source === "number") return source
+    if (!source) return 0
+    return files.fillContents(files.inoOf(handle), source, this.parts.imageBytes(source))
   }
 
   seek(offset: bigint, whence: number): Promise<bigint> {

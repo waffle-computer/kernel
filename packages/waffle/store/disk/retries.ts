@@ -1,4 +1,4 @@
-import { Head } from "../../kernel/core.ts"
+import { Head } from "../../kernel/tables/store.ts"
 import type { Answers } from "./answers.ts"
 
 /** Wait this long before a disk that did not take a save is asked again, then twice as long, up to the most. */

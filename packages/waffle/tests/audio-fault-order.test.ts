@@ -1,9 +1,6 @@
-import { afterAll, beforeAll, expect, setDefaultTimeout, test } from "bun:test"
+import { afterAll, beforeAll, expect, test } from "bun:test"
 import { AUDIO_ERRNO } from "../browser/audio/protocol.js"
 import type { AudioFaultOrderReport } from "./fixtures/audio/audio-fault-order-worker.js"
-import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
-
-setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 let worker: Worker | undefined
 let report: AudioFaultOrderReport
@@ -14,7 +11,7 @@ beforeAll(async () => {
   worker.onerror = (event) => reported.reject(new Error(event.message))
   worker.onmessage = (event: MessageEvent<AudioFaultOrderReport>) => reported.resolve(event.data)
   report = await reported.promise
-}, SUBPROCESS_TEST_MS)
+})
 
 afterAll(() => worker?.terminate())
 

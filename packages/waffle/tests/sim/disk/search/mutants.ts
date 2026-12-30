@@ -17,6 +17,9 @@ const LOOP = diskFile("disk-loop.ts")
 const SAVE_WHILE_BUSY = "    disk.save(true, true)\n"
 const TRUSTED_UNTIL = "    const trustedUntil = this.askedAt + ASK_EVERY_MS\n"
 
+/** From how many flushes on the newest record can be left as the only one, in the eyes of whoever has just opened the volume. */
+const IS_THERE = "    const isThere = isThereFrom(1)\n"
+
 /** Every page that is read loses its last word. */
 const LAST_WORD_LOST: SuiteMutant = {
   name: "last-word-of-a-page-is-lost",
@@ -105,10 +108,11 @@ export const turnMutants: readonly SuiteMutant[] = [
     // The first record is whole, and fewer bytes than a name has are in the other place.
     name: "torn-name-hides-the-first-record",
     file: ROOT,
-    find: "  if (whole.length > 0) return whole.toSorted(",
+    find: "  if (whole.length > 0)\n    return {",
     replace: `  if (has(Slot.FOREIGN) && whole[0]?.[R.GENERATION] === 1)
     throw new VolumeError(Trouble.FOREIGN, "this file is not a volume")
-  if (whole.length > 0) return whole.toSorted(`,
+  if (whole.length > 0)
+    return {`,
     caughtBy: TurnCheck.OPENS,
   },
   { ...OWN_RECORD_STRANGE, caughtBy: TurnCheck.OWN },
@@ -143,7 +147,7 @@ const LEFT_OUT_RECORD_STAYS: SuiteMutant = {
   // It leads to commits that the mount leaves out, and the next tree goes to the same blocks.
   name: "left-out-root-record-stays",
   file: DISK,
-  find: "    if (!this.flushUntil(() => this.root.isNewestSafe)) return false\n",
+  find: "    if (!this.flushUntil(() => this.root.isLasting)) return false\n",
   replace: "",
   caughtBy: LeftOutCheck.KEEPS,
 }
@@ -152,9 +156,8 @@ export const fixedMutants: readonly FixedMutant[] = [
     // As if a power cut had been here only where the mount itself finds a gap. A wiped commit leaves nothing to find.
     name: "wiped-commit-comes-back",
     file: DISK,
-    find: "    if (!this.flushUntil(() => this.root.isNewestSafe)) return false\n",
-    replace:
-      "    if (this.volume.hasGap && !this.flushUntil(() => this.root.isNewestSafe)) return false\n",
+    find: "    if (this.canSettle && !this.flushUntil(() => this.root.isSettled)) return false\n",
+    replace: "    if (this.canSettle) this.hasTakenOver = true\n",
     caughtBy: FixedCheck.GONE,
     foundIn: FixedSearch.WIPED_COMMIT,
   },
@@ -180,9 +183,9 @@ export const fixedMutants: readonly FixedMutant[] = [
     // The note says that everything is lost. A commit that is cut off after that is still no gap.
     name: "emptied-volume-has-a-gap",
     file: VOLUME,
-    find: "  const highest = Math.max(",
-    replace: `  found.hasGap ||= known !== undefined && found.here.group <= told.seen
-  const highest = Math.max(`,
+    find: "  const plan = recoveryOf({",
+    replace: `  found.isCut ||= known !== undefined && found.here.group <= told.seen
+  const plan = recoveryOf({`,
     caughtBy: FixedCheck.GONE,
     foundIn: FixedSearch.LOST_BEGINNING,
   },
@@ -191,8 +194,8 @@ export const fixedMutants: readonly FixedMutant[] = [
     // Commits go to a segment while the only one that leads there can still be missing.
     name: "next-segment-is-used-at-once",
     file: DISK,
-    find: "    if (hasChanges && !this.flushUntil(() => this.log.isReady(this.flushes))) return\n",
-    replace: "",
+    find: "    return !isCommit || this.flushUntil(() => this.log.isReady(this.flushes))\n",
+    replace: "    return true\n",
     caughtBy: FixedCheck.TOLD,
     foundIn: FixedSearch.BIG_COMMIT,
   },
@@ -202,6 +205,15 @@ export const fixedMutants: readonly FixedMutant[] = [
     file: ROOT,
     find: "segment * SEGMENT < file.getSize(); segment++)\n    if (!isBlank(",
     replace: "segment < 2; segment++)\n    if (!isBlank(",
+    caughtBy: FixedCheck.TOLD,
+    foundIn: FixedSearch.BIG_FIRST_SAVE,
+  },
+  {
+    // It can lie in the last one too, when the file is full.
+    name: "last-segment-does-not-tell-of-a-lost-first-save",
+    file: ROOT,
+    find: "segment * SEGMENT < file.getSize(); segment++)\n    if (!isBlank(",
+    replace: "(segment + 1) * SEGMENT < file.getSize(); segment++)\n    if (!isBlank(",
     caughtBy: FixedCheck.TOLD,
     foundIn: FixedSearch.BIG_FIRST_SAVE,
   },
@@ -272,7 +284,7 @@ export const fixedMutants: readonly FixedMutant[] = [
     file: DISK,
     find: IDLE_FLUSH,
     replace:
-      "        this.flushAgain()\n        this.freeAt = performance.now() + 3_600_000\n      } catch (error) {\n",
+      "        this.flushAgain()\n        this.aheadAt = performance.now() + 3_600_000\n      } catch (error) {\n",
     caughtBy: FixedCheck.SOON,
     foundIn: FixedSearch.IDLE_FLUSHES,
   },
@@ -319,8 +331,8 @@ export const fixedMutants: readonly FixedMutant[] = [
   {
     name: "nobody-flushes-while-idle",
     file: DISK,
-    find: "    return this.held.count > this.space.unused &&",
-    replace: "    return this.held.count < 0 &&",
+    find: "    return this.canFlushAhead && this.held.count > this.space.unused\n",
+    replace: "    return false\n",
     caughtBy: FixedCheck.SOON,
     foundIn: FixedSearch.IDLE_FLUSHES,
   },
@@ -397,13 +409,61 @@ export const fixedMutants: readonly FixedMutant[] = [
     foundIn: FixedSearch.YOUNG_FIRST_RECORD,
   },
   {
+    // A person knows of a loss, so the record changes. It went over the only one that is there for sure, or over the older one
+    // while the tree of the newest could still be missing.
+    name: "changed-record-does-not-wait-for-the-mark",
+    file: DISK,
+    find: "    if (this.isOurs || this.hasTakenOver) this.root.write(this.savedGroup)\n",
+    replace: "    this.root.write(this.savedGroup)\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.YOUNG_FIRST_RECORD,
+    alsoIn: [FixedSearch.DISMISSED_LOSS],
+  },
+  {
     // The first tab ended before its first flush, and the first flush of the next one can be the first that has the only record.
     name: "only-record-counts-as-old-one-flush-early",
     file: ROOT,
-    find: " ? isRecordThereFrom(1) : isThereFrom(1)\n",
-    replace: " ? isRecordThereFrom(1) : isRecordThereFrom(1)\n",
+    find: IS_THERE,
+    replace: "    const isThere = older ? isThereFrom(1) : isRecordThereFrom(1)\n",
     caughtBy: FixedCheck.SAVED,
     foundIn: FixedSearch.YOUNG_FIRST_RECORD,
+  },
+  {
+    // Under the newest one can be a record without its tree. Only the tab that wrote over it knew that, and it is gone.
+    name: "newest-record-is-trusted-to-lie-over-a-good-one",
+    file: ROOT,
+    find: IS_THERE,
+    replace: "    const isThere = older ? isRecordThereFrom(1) : isThereFrom(1)\n",
+    caughtBy: FixedCheck.SAVED,
+    foundIn: FixedSearch.TORN_MARK,
+  },
+  {
+    // A commit that was wiped just now can come back after a power cut, and what comes after it is there.
+    name: "first-save-does-not-wait-for-its-flushes",
+    file: ROOT,
+    find: "      this.isAgreed &&\n      this.isNewestSafe &&\n",
+    replace: "      this.isAgreed &&\n",
+    caughtBy: FixedCheck.GONE,
+    foundIn: FixedSearch.WIPED_COMMIT,
+  },
+  {
+    // Also a tab that only looks would write its mark.
+    name: "flushes-ahead-write-the-mark",
+    file: DISK,
+    find: "        this.flushAgain()\n      } catch (error) {\n        if (!(error instanceof NotWritten)) throw error\n        this.aheadAt",
+    replace:
+      "        this.claim()\n        this.flushAgain()\n      } catch (error) {\n        if (!(error instanceof NotWritten)) throw error\n        this.aheadAt",
+    caughtBy: FixedCheck.LOOKS,
+    foundIn: FixedSearch.AHEAD_WITHOUT_MARK,
+  },
+  {
+    // Whoever comes back finds its contents cut off, and all that it hasn't saved is lost.
+    name: "file-gets-shorter-without-the-mark",
+    file: DISK,
+    find: "    if (hasRoom && (isAllOurs || this.hasTakenOver)) this.space",
+    replace: "    if (hasRoom) this.space",
+    caughtBy: FixedCheck.LOOKS,
+    foundIn: FixedSearch.AHEAD_WITHOUT_MARK,
   },
   {
     // The checksum fits, because it is made of what is written.

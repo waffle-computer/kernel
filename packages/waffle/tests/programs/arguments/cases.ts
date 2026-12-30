@@ -72,7 +72,7 @@ const cases: readonly Case[] = [
     ),
   },
   {
-    name: "the limits of others are refused, and nobody has a number that no process has",
+    name: "a process may ask for its own limits, and nobody has a number that no process has",
     script: "raw others",
     out: lines(
       "itself: ok",
@@ -81,7 +81,6 @@ const cases: readonly Case[] = [
       "a process that has gone: ESRCH",
       "that and an unknown limit: ESRCH",
       "an unknown limit: EINVAL",
-      "the first process: EPERM",
     ),
   },
   {
@@ -98,11 +97,17 @@ const cases: readonly Case[] = [
     fails: { linux: "these are the imports of WebAssembly" },
   },
   {
-    name: "the system is stricter than Linux about a sleep's flags and a parent's limits",
+    name: "a program may ask for the limits of another one of its user",
+    script: "raw parent",
+    out: "a parent: ok\n",
+    fails: { typescript: "it knows only the limits of the process itself" },
+  },
+  {
+    name: "the system is stricter than Linux about a sleep's flags and the limits of the first process",
     script: "raw differs",
-    out: lines("an unknown flag: EINVAL", "the limits of a parent: EPERM"),
+    out: lines("an unknown flag: EINVAL", "the limits of the first process: EPERM"),
     fails: {
-      linux: "Linux passes over such a flag, and a user may set the limits of an own program",
+      linux: "Linux passes over such a flag, and a user may ask for the limits of all own programs",
     },
   },
 ]

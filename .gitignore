@@ -27,3 +27,7 @@ packages/waffle/tests/sim/failures/
 /packages/waffle/interrupt/wafflify-prepare.wasm
 /packages/waffle/interrupt/wafflify.sha256
 /packages/waffle/interrupt/wafflify.input-hash
+/packages/waffle/kernel/core/kernel.wasm
+/packages/waffle/kernel/core/kernel-lanes.wasm
+/packages/waffle/kernel/core/kernel.sha256
+/packages/waffle/kernel/core/kernel.input-hash

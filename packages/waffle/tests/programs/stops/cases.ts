@@ -19,27 +19,30 @@ const WHERE = {
   thread: { of: " in a thread", threads: true },
 } as const
 const SIGNALS = { 9: "kill -9", 2: "an interrupt" } as const
-/** It ends programs eight times, each after it has moved a GiB twice. */
+/** It ends programs eight times, each after it has moved a GiB. */
 const LIMIT_MS = 120_000
 
+const isLarge = (what: What): boolean => what === What.Fill || what === What.Copy
 const whats = Object.values(What)
 const stopped = Object.entries(WHERE).flatMap(([where, { of, threads }]) =>
   whats.flatMap((what) =>
     Object.entries(SIGNALS).map(([signal, name]): Case => {
       // For threads `interrupt-bulk.test.ts` counts the pieces, and `interrupt_differential.rs` holds the tool to the same.
-      const isTimed = !threads && (what === What.Fill || what === What.Copy)
+      const isAsked = !threads && isLarge(what)
       return {
         name: `${name} ends ${NAMES[what]}${of}`,
         script: `stop ${where} ${what} ${signal}`,
-        out: lines(`ended by ${signal}`, ...(isTimed ? ["soon"] : [])),
+        out: lines(`ended by ${signal}`, ...(isAsked ? ["in the middle"] : [])),
         limitMs: LIMIT_MS,
         threads,
+        isLarge: isLarge(what),
       }
     }),
   ),
 )
 const interrupted = whats.map((what): Case => ({
   name: `Ctrl-C ends ${NAMES[what]}`,
+  isLarge: isLarge(what),
   async talk(terminal) {
     await terminal.see(PROMPT)
     await terminal.type(`busy ${what}\n`)

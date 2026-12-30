@@ -1,24 +1,31 @@
-/** `eventfd`, `timerfd` and `signalfd`: numbers that programs read and wait for like files. */
 import { ofWall, sharedNow, toShared } from "../../../../store/clock.ts"
-import { codeOf, valueOf } from "../../combined/kernel/child-status.ts"
-import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
+import { FROM_THREAD } from "../../../abi/process.ts"
+import { codeOf, valueOf } from "../../../abi/child-status.ts"
+import type { FileType, Kernel } from "../../combined/kernel/kernel.ts"
+import { Ready } from "../../../tables/process.ts"
+import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, G, P, PROC_BASE } from "../../../tables/layout.ts"
 import { newFileFor } from "./epoll.ts"
-import { Kind, NONBLOCK } from "./kinds.ts"
-import { Event as V, EVENT_BASE, MAX_EVENTS, MAX_SIGNAL_FILES, MAX_TIMERS, SIGNAL_BASE, SignalFile as S, Timer as M, TIMER_BASE } from "./rows.ts"
-
+import { Kind, NONBLOCK } from "../../../tables/kinds.ts"
+import { Event as V, EVENT_BASE, MAX_EVENTS, MAX_SIGNAL_FILES, MAX_TIMERS, MOST_TICKS, SIGNAL_BASE, SignalFile as S, Timer as M, TIMER_BASE } from "../../../tables/rows.ts"
+import { TimerClock, SIGNAL_RECORD, SignalRecord } from "../../../tables/events.ts"
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
+
 export const COUNT_BYTES = 8
+
 const HIGH = 2 ** 32
+
 /** The counter may be one less than all bits set. */
 const HIGHEST = 0xffff_ffff
 
-const flagsOf = (nonblock: boolean): number => READ_WRITE | (nonblock ? NONBLOCK : 0)
+
+export const flagsOf = (nonblock: boolean): number => READ_WRITE | (nonblock ? NONBLOCK : 0)
+
 /** The first free row of a table. */
 function freeRow(kernel: Kernel, base: number, size: number, count: number): number {
   for (let object = 0; object < count; object++) if (!kernel.words[base + object * size]) return object
   return -1
 }
+
 /** Claims a row, empty but for its state. */
 export function claim(kernel: Kernel, base: number, size: number, count: number): number {
   const object = freeRow(kernel, base, size, count)
@@ -28,6 +35,7 @@ export function claim(kernel: Kernel, base: number, size: number, count: number)
   kernel.set(row, 1)
   return object
 }
+
 
 export class Events implements FileType {
   constructor(readonly kernel: Kernel) {
@@ -105,17 +113,21 @@ export class Events implements FileType {
   }
 }
 
+
 export interface TimerSetting {
   /** Milliseconds until it is due, or 0 when it is off, and its period or 0. */
   left: number
   period: number
 }
-export enum TimerClock {
-  REALTIME = 0,
-  MONOTONIC = 1,
-}
+
+/** A timer that goes on has at least 1 ns left, also when its next moment is rounded to this one. None is left when it is off. */
+const LEAST_LEFT = 1e-6
+
 export class Timers implements FileType {
   private readonly doubles: Float64Array
+  /** Which change has asked last whether a timer is due, and when. All of that change sees the same moment, so no timer comes due in the middle. */
+  private asked = 0
+  private askedAt = 0
   constructor(readonly kernel: Kernel) {
     kernel.types[Kind.TIMER] = this
     this.doubles = new Float64Array(kernel.memory)
@@ -170,19 +182,33 @@ export class Timers implements FileType {
     const now = sharedNow()
     this.catchUp(row, now)
     const due = this.double(row + M.Due)
-    out.left = due === 0 ? 0 : due - now
+    out.left = due === 0 ? 0 : Math.max(LEAST_LEFT, due - now)
     out.period = this.double(row + M.Period)
   }
-  /** Counts the moments that have passed. The first who comes by does it, and tells the others. */
-  private catchUp(row: number, now = sharedNow()): void {
+  /** How many moments have passed that nobody has counted yet. */
+  private passed(row: number, now: number): number {
     const due = this.double(row + M.Due)
-    const late = now - due
-    if (due === 0 || late < 0) return
+    if (due === 0 || now < due) return 0
     const period = this.double(row + M.Period)
-    const ticks = period > 0 ? Math.floor(late / period) + 1 : 1
-    this.kernel.set(row + M.Ticks, this.kernel.words[row + M.Ticks]! + ticks)
-    this.setDouble(row + M.Due, period > 0 ? due + ticks * period : 0)
-    this.kernel.wakeWaiters(row + M.Wait)
+    return period > 0 ? Math.floor((now - due) / period) + 1 : 1
+  }
+  /** Notes `ticks` for the next `read`, now that so many moments more are counted, and tells the others. */
+  private count(row: number, passed: number, ticks: number): void {
+    const { kernel } = this
+    kernel.set(row + M.Ticks, ticks)
+    if (passed === 0) return
+    const period = this.double(row + M.Period)
+    this.setDouble(row + M.Due, period > 0 ? this.double(row + M.Due) + passed * period : 0)
+    kernel.wakeWaiters(row + M.Wait)
+  }
+  /**
+   * Counts the moments that have passed, as many as there is room for. The first who comes by does it. The others stay behind `Due` for
+   * the next `read`, and nobody is told of them.
+   */
+  private catchUp(row: number, now: number): void {
+    const ticks = this.kernel.words[row + M.Ticks]!
+    const passed = Math.min(this.passed(row, now), MOST_TICKS - (ticks & MOST_TICKS))
+    if (passed > 0) this.count(row, passed, ticks + passed)
   }
   /** When the next one is due, or Infinity. */
   private nextOf(row: number): number {
@@ -194,11 +220,11 @@ export class Timers implements FileType {
     const { kernel } = this
     return kernel.update(() => {
       const row = this.row(file)
-      this.catchUp(row)
-      const ticks = kernel.words[row + M.Ticks]!
+      const passed = this.passed(row, sharedNow())
+      const ticks = (kernel.words[row + M.Ticks]! & MOST_TICKS) + passed
       if (ticks > 0) {
         new DataView(into.buffer, into.byteOffset).setBigUint64(0, BigInt(ticks), true)
-        kernel.set(row + M.Ticks, 0)
+        this.count(row, passed, 0)
         return COUNT_BYTES
       }
       if (nonblock) return -Errno.AGAIN
@@ -209,26 +235,29 @@ export class Timers implements FileType {
   readiness(file: number, want: number): number {
     if (!(want & Access.Read)) return 0
     const row = this.row(file)
-    this.catchUp(row)
+    this.catchUp(row, this.momentOfAsking())
     if (this.kernel.words[row + M.Ticks]! > 0) return Ready.In
     this.kernel.soonest = Math.min(this.kernel.soonest, this.nextOf(row))
     return 0
+  }
+  private momentOfAsking(): number {
+    if (this.asked !== this.kernel.asking) {
+      this.asked = this.kernel.asking
+      this.askedAt = sharedNow()
+    }
+    return this.askedAt
   }
   watch(file: number, _want: number, on: (list: number) => void): void {
     on(this.row(file) + M.Wait)
   }
 }
+
 const scratch = new Float64Array(1)
+
 const halves = new Int32Array(scratch.buffer)
 
-export const SIGNAL_RECORD = 128
-enum Record {
-  Signo = 0,
-  Code = 8,
-  Pid = 12,
-  Status = 40,
-}
 const CHILD = 17
+
 /** `sigtimedwait`: takes the lowest signal of a set, whether it is blocked or has a handler. */
 export function takeSignal(kernel: Kernel, slot: number, set: number, isLast: boolean): number {
   return kernel.update(() => {
@@ -239,6 +268,7 @@ export function takeSignal(kernel: Kernel, slot: number, set: number, isLast: bo
     return signal
   })
 }
+
 
 export class SignalFiles implements FileType {
   constructor(readonly kernel: Kernel) {
@@ -253,6 +283,7 @@ export class SignalFiles implements FileType {
       const object = claim(kernel, SIGNAL_BASE, S.WORDS, MAX_SIGNAL_FILES)
       if (object < 0) return -Errno.NFILE
       kernel.words[SIGNAL_BASE + object * S.WORDS + S.Mask] = mask
+      if (object >= kernel.words[G.SignalFileHigh]!) kernel.set(G.SignalFileHigh, object + 1)
       return newFileFor(kernel, slot, Kind.SIGNAL, object, flagsOf(nonblock), cloexec ? FD_CLOEXEC : 0)
     })
   }
@@ -280,12 +311,17 @@ export class SignalFiles implements FileType {
         kernel.takeSignal(slot, signal)
         const view = new DataView(into.buffer, into.byteOffset + at, SIGNAL_RECORD)
         for (let word = 0; word < SIGNAL_RECORD; word += 4) view.setUint32(word, 0, true)
-        view.setUint32(Record.Signo, signal, true)
+        view.setUint32(SignalRecord.Signo, signal, true)
+        if (kernel.isFromThread) {
+          view.setInt32(SignalRecord.Code, FROM_THREAD, true)
+          view.setInt32(SignalRecord.Pid, words[row + P.Pid]!, true)
+          continue
+        }
         if (signal !== CHILD) continue
         const status = words[row + P.ChildStatus]!
-        view.setInt32(Record.Code, codeOf(status), true)
-        view.setInt32(Record.Pid, words[row + P.ChildPid]!, true)
-        view.setInt32(Record.Status, valueOf(status), true)
+        view.setInt32(SignalRecord.Code, codeOf(status), true)
+        view.setInt32(SignalRecord.Pid, words[row + P.ChildPid]!, true)
+        view.setInt32(SignalRecord.Status, valueOf(status), true)
       }
       if (at > 0) return at
       // A signal wakes its process also when it is blocked, so this needs no list. The list is for a change of the mask.

@@ -1,5 +1,5 @@
 /** A thread waits for a word of its memory, and a signal handler runs that waits for another one. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import {
   type BlockingImport,
   parkPlacement,
@@ -8,8 +8,16 @@ import {
   type Seat,
 } from "../../../kernel/abi/placement.ts"
 import { threadImports } from "../../../kernel/threads/imports.ts"
-import { Disposition, Signal, type Task, WaitResult } from "../core.ts"
+import { Disposition, WaitResult } from "../../../kernel/tables/process.ts"
+import { Signal } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { makeWorld, type World } from "../world.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 const [OUTER, INNER] = [64, 128] as const
 const FOR_EVER = -1n
@@ -92,7 +100,7 @@ for (const [how, place] of Object.entries(PLACEMENTS)) {
     expect(await wait(OUTER, 0)).toBe(WaitResult.Woken)
     expect(inner).toBe(WaitResult.Woken)
     expect(whenAsleep).toEqual([])
-    expect(world.kernel.audit()).toEqual([])
+    expect(auditKernel(world.kernel)).toEqual([])
   }
   test(`a thread ${how} is woken where its handler waits, and nowhere else`, () =>
     isWokenWhere(false))

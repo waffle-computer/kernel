@@ -14,7 +14,9 @@ bun add @waffle-os/runtime
 
 ## 2. Add the Vite plugin
 
-Add `waffle()` to `vite.config.ts`. In dev and preview it sends the `COOP`, `COEP`, and `CORP` headers that `SharedArrayBuffer` needs, excludes Waffle packages from `optimizeDeps`, and bundles workers into single files for WebKit.
+Add `waffle()` to `vite.config.ts`. In dev and preview it sends the `COOP`, `COEP`, and `CORP` headers that `SharedArrayBuffer` needs, excludes Waffle packages from `optimizeDeps`, and builds each Worker as one file.
+
+You copy no files. Vite finds the runtime's Workers and `wafflify.wasm` in the package, and the page loads each when it needs it.
 
 ```ts
 import { defineConfig } from "vite";
@@ -67,9 +69,11 @@ needs it. This example ends the session as soon as the command finishes.
 
 The default filesystem lives in memory and resets on reload. Pass `filesystem: { storage: "opfs", name: "my-workspace" }` for OPFS persistence across reloads, covered in [Persist the filesystem](guides/persist-the-filesystem.md). Call `await probeRuntimeSupport()` from `@waffle-os/runtime` before booting to check module worker and `SharedArrayBuffer` support. Pass `{ jspi: true }` to probe JSPI too. The probe does not select an execution mode.
 
-## Non-Vite bundlers and production headers
+## Other bundlers and production headers
 
-For `Bun.build`, `esbuild`, or production hosting, see [Bundlers and production headers](guides/bundlers.md) for explicit `@waffle-os/runtime/workers/*` entries and cross-origin isolation headers.
+`Bun.build` and `esbuild` don't make the runtime's Workers. Build them into a folder and name it with `createRuntime({ files: "./runtime/" })`. [Bundlers and production headers](guides/bundlers.md#without-vite) has the commands, and the headers that your own server has to send.
+
+If a start fails with `cannot load` and an address, a Worker's file is missing there: see [Troubleshooting](troubleshooting.md#cannot-load-and-the-address-of-a-worker).
 
 ## Run on Node
 

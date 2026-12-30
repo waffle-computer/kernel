@@ -1,0 +1,426 @@
+/**
+ * The kernel's core in Rust under the programs of a volume. They call as the page does, through `PageCore`: such a call never
+ * sleeps, and is made again from its start when the disk Worker has answered. That Worker is in the same thread here, so nobody
+ * could sleep until it does.
+ */
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { type CoreModules, RustCore } from "../../../kernel/core/core.ts"
+import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
+import type { Facts } from "../../../kernel/core/facts-in-rust.ts"
+import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
+import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
+import { type LaterOrder, Making } from "../../../kernel/core/making.ts"
+import { type Beside, PageCore } from "../../../kernel/core/page.ts"
+import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
+import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kernel/core/tables.ts"
+import { DISK_OWNER, PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
+import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { Head, LoadField, PAGE } from "../../../kernel/tables/store.ts"
+import { Kernel } from "../../kernel/core.ts"
+import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
+import {
+  type Answering,
+  type Calls,
+  type CoreTables,
+  Ended,
+  type ProgramCore,
+  type Save,
+  type Tables,
+} from "../disk/calls.ts"
+import { FileRows } from "../disk/file-rows.ts"
+import { HANDLES, joinedLayout } from "../disk/sizes.ts"
+import { CallWatch, type Check } from "./call-watch.ts"
+import { leave, onlyWaits } from "./core.ts"
+import { completed } from "./same-file.ts"
+
+/** The compiled core, and the number of the planted fault that counts in it, or 0. */
+export interface BuiltCore {
+  readonly modules: Omit<CoreModules, keyof CoreMemory>
+  readonly planted: number
+}
+
+/** Beside the disk Worker only the page makes calls here, and it has an area of its own. */
+const NO_WORKERS = { workers: 0, hasDisk: true } as const
+const NO_MASK = 0
+/** The lock is with nobody. */
+const FREE = 0
+/** The page acts as root everywhere. */
+const AS_ITSELF: Beside = { acts: ActsAs.Itself }
+/** A call that asks the disk Worker more often than this will never have all that it needs. */
+const ASKS_MOST = 10_000
+/** How many bits of a `LongAnswer` in `crates/kernel/abi` a ticket has. */
+const TICKET_BITS = 32
+/** One step that brings contents takes at most one of so many parts of all pages, as in `long_writes.rs`. */
+const PARTS_OF_A_STEP = 16
+/** As the page gives them to the files that it makes. */
+const LateMode = { PROGRAM: 0o755, FILE: 0o644 } as const
+
+/** What the module offers to whoever is around it, and to no program. */
+interface Saves {
+  save_all(caller: number): bigint
+  saved(caller: number, ticket: number): bigint
+}
+type Truncate = (caller: number, fd: number, size: bigint, how: number) => bigint
+type MakeAll = (caller: number, from: number, bytes: number) => bigint
+
+/** What the module gets with its start, for the Worker of this kernel. */
+const startOf = (modules: CoreModules, { at, worker }: Kernel, planted: number) => ({
+  at: { ...addressesOf(modules, at, worker), planted },
+})
+/** The disk Worker's instance. Whenever it has given the lock back, others can have a turn. */
+class PausingCore extends RustCore {
+  declare readonly kernel: WebAssembly.Exports
+  constructor(modules: CoreModules, kernel: Kernel, planted: number, onUnlocked: () => void) {
+    super(modules, kernel, startOf(modules, kernel, planted))
+    const pausing =
+      (call: Call): Call =>
+      (...given) => {
+        const answer = call(...given)
+        if (kernel.mutex.holder === FREE) onUnlocked()
+        return answer
+      }
+    const calls = Object.entries(this.kernel).filter(isCallOfDisk)
+    const all = calls.map(([name, call]) => [name, pausing(call)] as const)
+    this.kernel = { ...this.kernel, ...Object.fromEntries(all) }
+  }
+}
+type Call = (...given: readonly number[]) => number
+/** The one that cleans up after a call that has failed comes before the error goes on, and nobody has a turn then. */
+const isCallOfDisk = (entry: [string, unknown]): entry is [string, Call] =>
+  typeof entry[1] === "function" && entry[0] !== "abandon"
+
+/**
+ * Emptying a long file takes several steps, and so does making another program of one. Whoever does it can be ended between two of them.
+ */
+class SteppedCore extends RustCore {
+  declare readonly kernel: WebAssembly.Exports
+  endsAfterStep = false
+  /** Programs and the page's own calls share one process with the page's exact file modes. */
+  readonly slot: number
+  constructor(modules: CoreModules, kernel: Kernel, planted: number) {
+    super(modules, kernel, startOf(modules, kernel, planted))
+    this.slot = super.createHost(ROOT_UID, ROOT_UID, NO_MASK)
+    if (this.slot < 0) throw new Error(`the page cannot start its process: ${this.slot}`)
+    const cut = this.kernel.truncate as unknown as Truncate
+    const truncate: Truncate = (caller, fd, size, how) => {
+      if (this.endsAfterStep && (how & Step.LATER) !== 0) throw new Ended()
+      return cut(caller, fd, size, how)
+    }
+    const make = this.kernel.make_all as unknown as MakeAll
+    const makeAll: MakeAll = (caller, from, bytes) => {
+      const reply = make(caller, from, bytes)
+      const isStep = answerOf(reply) === Answer.DONE && valueOf(reply) < bytes
+      if (this.endsAfterStep && isStep) throw new Ended()
+      return reply
+    }
+    this.kernel = { ...this.kernel, truncate, make_all: makeAll }
+  }
+  /** It is there already. */
+  override createHost(): number {
+    return this.slot
+  }
+}
+/** For what Rust leaves, and `FilesInRust` then does in another way, so that its answer would not show it. */
+class PageAlone extends PageCore {
+  constructor(
+    private readonly watch: CallWatch,
+    ...of: ConstructorParameters<typeof PageCore>
+  ) {
+    super(...of)
+  }
+  /** Without an answer it becomes a short one. */
+  override writeLong(...of: Parameters<PageCore["writeLong"]>): number | undefined {
+    const count = super.writeLong(...of)
+    if (count === undefined) this.watch.leftLongWrite()
+    return count
+  }
+}
+
+/** The same bytes with others behind them, which nobody writes. */
+function lengthened(bytes: Uint8Array, length: number): Uint8Array {
+  if (bytes.length === length) return bytes
+  const all = new Uint8Array(length)
+  all.set(bytes)
+  return all
+}
+/** How far the contents of a file have come. */
+interface Bringing {
+  readonly file: number
+  /** The page where the next step begins. */
+  first: number
+}
+
+class CallsInRust implements Calls {
+  readonly renewsEmpty = true
+  /** A call waits for a page or a name. The question is in the tables. */
+  isWaiting = false
+  /** That call is being made again. What the disk has answered is for it alone. */
+  private isGoingOn = false
+  /** What it waits for is not a page or a name but a save, which makes room. */
+  private isForRoom = false
+  /** The contents that a call brings which waits. */
+  private bringing: Bringing | undefined
+  private readonly kernel: Kernel
+  private readonly core: SteppedCore
+  private readonly page: PageCore
+  private readonly files: FilesInRust
+  private readonly lists: ListsInRust
+  private readonly rows: FileRows
+  /** The process that makes the calls. */
+  private readonly slot: number
+  private readonly watch: CallWatch
+  private readonly opened = new Set<number>()
+
+  constructor(
+    private readonly tables: Tables,
+    modules: CoreModules,
+    planted: number,
+    private readonly disk: Answering,
+    check: Check,
+  ) {
+    const { memory, at } = tables
+    const kernel = new Kernel(memory, at, PAGE_OWNER)
+    onlyWaits(kernel)
+    // Nobody can have the lock while a call is made, or it would never be free.
+    kernel.mutex.mayPark = false
+    this.kernel = kernel
+    this.core = new SteppedCore(modules, kernel, planted)
+    this.slot = this.core.slot
+    const fail = (error: unknown): never => {
+      throw error
+    }
+    const question = Head.LOADS + (FIRST_PROCESS_LOAD + this.slot) * LoadField.WORDS
+    this.watch = new CallWatch(tables, question, check)
+    this.page = new PageAlone(this.watch, kernel, modules, fail, () => this.core)
+    this.files = new FilesInRust(this.page, this.slot)
+    this.lists = new ListsInRust(this.page)
+    this.rows = new FileRows(tables)
+  }
+  get endsAfterStep(): boolean {
+    return this.core.endsAfterStep
+  }
+  set endsAfterStep(isEnded: boolean) {
+    this.core.endsAfterStep = isEnded
+  }
+
+  // ---- Waiting for the disk Worker ----
+
+  /** Makes a call until the disk Worker has brought all that it needs. */
+  private made<T>(name: string, call: () => T | undefined, waitsForRoom = false): T | number {
+    for (let asks = 0; asks < ASKS_MOST; asks++) {
+      const answer = this.watch.made(name, () => call() ?? leave(name))
+      if (answer !== BLOCK) {
+        this.over()
+        return answer
+      }
+      if (!this.bring(waitsForRoom)) return -Errno.AGAIN
+    }
+    return this.watch.made(name, () => {
+      throw new Error("it asks the disk Worker without end")
+    })
+  }
+  /** What the last call needs. False when that comes later. */
+  private bring(waitsForRoom: boolean): boolean {
+    if (!this.watch.isAsked) return this.makeRoom(waitsForRoom)
+    // There is one place to ask in, and another program waits there.
+    if (this.isWaiting) return false
+    this.isWaiting = !this.disk.serve()
+    return !this.isWaiting
+  }
+  /** The call has asked for a save. When nobody can make one now, it waits or fails, as in the other core. */
+  private makeRoom(waitsForRoom: boolean): boolean {
+    if (this.disk.save() !== undefined) return true
+    if (waitsForRoom && !this.isWaiting) {
+      this.isWaiting = true
+      this.isForRoom = true
+      return false
+    }
+    this.over()
+    return false
+  }
+  /** What the disk Worker has answered is of no use to the next call. */
+  private over(): void {
+    if (!this.isWaiting && !this.isGoingOn) this.watch.made("over", () => this.page.over())
+  }
+  private get isAnswered(): boolean {
+    return this.isForRoom ? this.watch.isSaveOver : !this.watch.isAsked
+  }
+  answered(goOn: () => void): void {
+    if (!this.isWaiting || !this.isAnswered) return
+    this.isWaiting = false
+    this.isForRoom = false
+    this.isGoingOn = true
+    goOn()
+    this.isGoingOn = false
+    this.over()
+  }
+
+  save(): Save {
+    const answer = this.ask("save_all", (saves, caller) => saves.save_all(caller))
+    if (answer <= 0n) return { ticket: undefined, result: Number(answer) }
+    this.watch.waitsForSave("save_all")
+    return { ticket: Number(BigInt.asIntN(TICKET_BITS, answer)), result: 0 }
+  }
+  saved(ticket: number): number {
+    return Number(
+      this.ask("saved", (saves, caller) => BigInt(answerOf(saves.saved(caller, ticket)))),
+    )
+  }
+  /** What it answers, or -errno. Below those are the numbers of `Answer`, and none of them may come here. */
+  private ask(name: string, call: (saves: Saves, caller: number) => bigint): bigint {
+    return this.watch.made(name, () => {
+      const answer = this.page.ask((core) =>
+        core.whole(() => call(core.kernel as unknown as Saves, core.caller(this.slot))),
+      )
+      if (answer === undefined) return leave(name)
+      if (answer <= Answer.NOT_YET) throw new Error(`it answers ${answer}`)
+      return answer
+    })
+  }
+
+  // ---- Files whose contents are elsewhere ----
+
+  // Rust makes, fills, empties and replaces them. A page makes its programs and time zones with such lists too. Only the row of a
+  // pending file in one of its folders is still from `Files.pend` in TypeScript, because the folder makes that in the same hold of
+  // the lock in which it has looked at the directory. Nothing here does.
+  install(path: string, source: Int32Array, size: number): number {
+    return this.later("install", { path, source, size, mode: LateMode.PROGRAM, isOfImage: true })
+  }
+  pend(path: string, source: Int32Array, size: number): number {
+    return this.later("pend", { path, source, size, mode: LateMode.FILE })
+  }
+  private later(name: string, order: Omit<LaterOrder, "kind">): number {
+    return this.made(name, () => this.lists.now({ kind: Making.LATER, ...order }))
+  }
+  fill(handle: number, bytes: Uint8Array): number {
+    const waiting = this.made("fill", () => this.files.statOpen(handle))
+    if (typeof waiting === "number") return waiting
+    if (waiting.aux === 0) return 0
+    const { bringing } = this
+    const going = bringing?.file === waiting.ino ? bringing : { file: waiting.ino, first: 0 }
+    this.bringing = going
+    let next = this.fillStep(waiting, bytes, going)
+    while (next > 0) {
+      going.first = next
+      next = this.fillStep(waiting, bytes, going)
+    }
+    // The same call goes on there later.
+    if (!this.isWaiting) this.bringing = undefined
+    return next
+  }
+  /** Each step has to know how long the contents are. Only the last one hears that some are missing. */
+  private fillStep(
+    { row, source, size }: Stat,
+    given: Uint8Array,
+    { file, first }: Bringing,
+  ): number {
+    const most = this.tables.at.pages / PARTS_OF_A_STEP
+    const canBeLast = (first + most) * PAGE >= given.length
+    const bytes = canBeLast ? given : lengthened(given, size)
+    const filling = { row, file, program: NO_PROGRAM, first }
+    return this.made("fill", () => this.files.fill(filling, { bytes, source }), true)
+  }
+
+  // ---- Files and names ----
+
+  open(path: string, flags: number, mode: number): number {
+    try {
+      const handle = this.made("open", () => this.files.open(path, flags, mode, AS_ITSELF))
+      if (handle > 0) this.opened.add(handle)
+      return handle
+    } catch (error) {
+      if (error instanceof Ended) this.closeLeftOver()
+      throw error
+    }
+  }
+  /** Whoever was ended while it emptied a file had that file open already, and its process would close it now. */
+  private closeLeftOver(): void {
+    const { kernel, page, slot, opened } = this
+    for (let fd = 0; fd <= HANDLES; fd++) {
+      if (kernel.file(slot, fd) < 0 || opened.has(page.handleOf(slot, fd))) continue
+      this.made("close", () =>
+        page.make(slot, ({ wasi_snapshot_preview1: wasi }) => wasi.fd_close(fd)),
+      )
+    }
+  }
+  close(handle: number): number {
+    this.opened.delete(handle)
+    return this.made("close", () => this.files.close(handle))
+  }
+  read(handle: number, into: Uint8Array, at: number): number {
+    return this.made("read", () => this.files.read(handle, into, at))
+  }
+  write(handle: number, from: Uint8Array, at: number): number {
+    return this.made("write", () => this.files.write(handle, from, at))
+  }
+  truncate(handle: number, length: number): number {
+    return this.made("truncate", () => this.files.truncate(handle, length))
+  }
+  names(handle: number): string[] | number {
+    return this.made<string[] | number>("readdir", () => {
+      const names: string[] = []
+      const result = this.files.readdir(handle, 0, (name) => {
+        names.push(name)
+        return true
+      })
+      return result === 0 ? names : result
+    })
+  }
+  /** The answer is what a program hears. The page looks once more, for what only it hears, and both have to say the same. */
+  stat(path: string, into: Stat): number {
+    const told = this.made("stat", () => this.files.stat(path, false, into))
+    if (told !== 0) return told
+    const found = this.made<Facts | number>("look", () => this.files.look(path))
+    // The page also reads where a link leads, and that can be on the disk.
+    if (typeof found === "number" && into.type === FileType.LINK) return found
+    const differences = this.watch.made("stat", () => completed(into, found, this.rows))
+    this.watch.tellsOneThing(path, differences)
+    return 0
+  }
+  readlink(path: string): string | number {
+    return this.made("readlink", () => this.files.readlink(path))
+  }
+  chmod(path: string, mode: number): number {
+    return this.made("chmod", () => this.files.chmod(path, mode, AS_ITSELF))
+  }
+  mkdir(path: string, mode: number): number {
+    return this.made("mkdir", () => this.files.mkdir(path, mode, AS_ITSELF))
+  }
+  rmdir(path: string): number {
+    return this.made("rmdir", () => this.files.rmdir(path, AS_ITSELF))
+  }
+  unlink(path: string): number {
+    return this.made("unlink", () => this.files.unlink(path, AS_ITSELF))
+  }
+  rename(from: string, to: string): number {
+    return this.made("rename", () => this.files.rename(from, to, AS_ITSELF))
+  }
+  link(from: string, to: string): number {
+    return this.made("link", () => this.files.link(from, to, AS_ITSELF))
+  }
+  symlink(target: string, path: string): number {
+    return this.made("symlink", () => this.files.symlink(target, path, AS_ITSELF))
+  }
+}
+
+/** All tables of a kernel are there, and the one process that makes the calls. `check` hears what is wrong with a call. */
+export const coreInRust =
+  ({ modules, planted }: BuiltCore, check: Check): ProgramCore =>
+  (pages): CoreTables => {
+    const at = joinedLayout(pages)
+    const core = newTables(at, NO_WORKERS)
+    const tables = { memory: core.tables.buffer as unknown as SharedArrayBuffer, at }
+    const all = { ...modules, ...core }
+    return {
+      ...tables,
+      diskParts: (onUnlocked) => {
+        const kernel = new Kernel(tables.memory, at, DISK_OWNER)
+        onlyWaits(kernel)
+        const disk = new DiskCore(new PausingCore(all, kernel, planted, onUnlocked))
+        return { make: inRust(disk), answered: () => disk.answered() }
+      },
+      callsWith: (disk) => new CallsInRust(tables, all, planted, disk, check),
+    }
+  }

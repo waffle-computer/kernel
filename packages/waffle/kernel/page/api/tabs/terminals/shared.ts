@@ -3,12 +3,26 @@
  * others. The terminal never waits for them.
  */
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
+import { tell } from "../../../own/callbacks.ts"
 import type { Size } from "../../../own/terminals.ts"
-import type { SharedTerminal, SharedTerminalLocal, ShareTerminal } from "../../../types/tabs.ts"
+import type {
+  SharedTerminal,
+  SharedTerminalLocal,
+  ShareTerminalOptions,
+  TerminalCheckpointProvider,
+} from "../../../types/tabs.ts"
 import type { BootedTerminal } from "../../../types/terminals.ts"
 import { checked } from "../../terminals/size.ts"
 import { KeptOutput } from "./kept-output.ts"
+import { Positions } from "./positions.ts"
 import { Sizes } from "./sizes.ts"
+
+const DRAIN_MS = 10_000
+type Schedule = (expire: () => void, ms: number) => () => void
+const after: Schedule = (expire, ms) => {
+  const timer = setTimeout(expire, ms)
+  return () => clearTimeout(timer)
+}
 
 /** So much of the last output is kept. */
 const Kept = {
@@ -26,6 +40,8 @@ export interface Watcher {
   typed(count: number): void
   /** The terminal has ended. */
   over(): void
+  /** The final answer was never acknowledged. */
+  expire(): void
 }
 /** What was typed in another tab and is not in the terminal yet. */
 interface Keys {
@@ -36,7 +52,10 @@ type Output = ReadableStreamDefaultController<Uint8Array>
 
 export class Shared {
   readonly kept: KeptOutput
+  readonly positions: Positions
   isOver = false
+  readonly settled = Promise.withResolvers<void>()
+  private stopTimer: (() => void) | undefined
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>
   private readonly watchers = new Set<Watcher>()
   /** Whose size counts. This page is `here`. */
@@ -55,20 +74,27 @@ export class Shared {
     readonly title: string,
     private readonly terminal: BootedTerminal,
     keptBytes: number,
+    public checkpoint: TerminalCheckpointProvider | undefined,
+    private readonly schedule: Schedule,
   ) {
     this.reader = terminal.output.getReader()
     this.kept = new KeptOutput(keptBytes)
-    this.sizes = new Sizes<object>(this.here, ({ cols, rows }) => {
-      if (!this.isOver) terminal.resize(cols, rows)
-    })
+    this.positions = new Positions(this.kept)
+    this.sizes = new Sizes<object>(this.here, (size) => this.apply(size))
   }
 
   // Output
 
   /** What this page has in place of the terminal. */
   local(): SharedTerminalLocal {
-    const { terminal, sizes, here } = this
+    const { terminal, sizes, here, positions } = this
     return {
+      get onSize() {
+        return positions.onSize
+      },
+      set onSize(listener) {
+        positions.onSize = listener
+      },
       output: new ReadableStream<Uint8Array>(
         { pull: (output) => this.pull(output), cancel: () => this.leaveToOthers() },
         // Nothing is taken from the terminal before this page wants it.
@@ -92,6 +118,13 @@ export class Shared {
       closeAndDrain: () => terminal.closeAndDrain(),
     }
   }
+  private apply(size: Size): void {
+    if (this.isOver) return
+    this.terminal.resize(size.cols, size.rows)
+    const position = this.positions.resize(size)
+    for (const watcher of this.watchers) watcher.more()
+    if (this.positions.onSize) tell(this.positions.onSize, { ...position })
+  }
   private async pull(output: Output): Promise<void> {
     const bytes = await this.read()
     if (this.isLeft) return this.drain()
@@ -114,8 +147,8 @@ export class Shared {
     this.isReading = true
     try {
       const { value } = await this.reader.read()
-      if (value) this.print(value)
-      else this.end()
+      if (!value) this.end()
+      else if (!this.isOver) this.print(value)
       return value
     } catch (error) {
       this.end()
@@ -132,9 +165,20 @@ export class Shared {
     if (this.isOver) return
     this.isOver = true
     this.keys = []
-    const watchers = Array.from(this.watchers)
-    this.watchers.clear()
-    for (const watcher of watchers) watcher.over()
+    if (!this.watchers.size) return this.settle()
+    this.stopTimer = this.schedule(() => {
+      for (const watcher of this.watchers) watcher.expire()
+    }, DRAIN_MS)
+    for (const watcher of this.watchers) watcher.over()
+  }
+  /** A grant list can still hold the handle. Release its history and emulator here. */
+  private settle(): void {
+    this.stopTimer?.()
+    this.stopTimer = undefined
+    this.checkpoint = undefined
+    this.positions.release()
+    this.kept.release()
+    this.settled.resolve()
   }
 
   // Other tabs
@@ -145,9 +189,10 @@ export class Shared {
   }
   /** It has closed the terminal, may not type any more, or is gone. What the terminal has not taken from it yet is dropped. */
   leave(who: Watcher): void {
-    this.watchers.delete(who)
+    if (!this.watchers.delete(who)) return
     this.keys = this.keys.filter((keys) => keys.who !== who)
     this.sizes.leave(who)
+    if (this.isOver && !this.watchers.size) this.settle()
   }
   resize(who: Watcher, size: Size): void {
     this.sizes.resize(who, size)
@@ -199,7 +244,11 @@ export const sharedBehind = (terminal: unknown): Shared | undefined =>
   typeof terminal === "object" && terminal !== null ? all.get(terminal) : undefined
 
 let count = 0
-export const shareTerminal: ShareTerminal = (terminal, options = {}) => {
+export function shareTerminal(
+  terminal: BootedTerminal,
+  options: ShareTerminalOptions = {},
+  { schedule = after }: { readonly schedule?: Schedule } = {},
+): SharedTerminal {
   const { title = "", scrollbackBytes = Kept.USUAL_BYTES } = options
   if (
     !Number.isInteger(scrollbackBytes) ||
@@ -210,8 +259,20 @@ export const shareTerminal: ShareTerminal = (terminal, options = {}) => {
       Errno.EINVAL,
       `scrollbackBytes must be an integer between 1 and ${Kept.MOST_BYTES}`,
     )
-  const shared = new Shared(`terminal-${++count}`, title, terminal, scrollbackBytes)
-  const handle = Object.freeze<SharedTerminal>({ id: shared.id, title, local: shared.local() })
+  const shared = new Shared(
+    `terminal-${++count}`,
+    title,
+    terminal,
+    scrollbackBytes,
+    options.checkpoint,
+    schedule,
+  )
+  const handle = Object.freeze<SharedTerminal>({
+    id: shared.id,
+    title,
+    local: shared.local(),
+    settled: shared.settled.promise,
+  })
   all.set(handle, shared)
   return handle
 }

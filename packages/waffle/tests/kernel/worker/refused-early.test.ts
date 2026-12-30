@@ -1,11 +1,13 @@
 /** A copy of a prepared program that somebody starts before the page vouches for these bytes. */
 import { expect } from "bun:test"
 import { sourceOf } from "../../../kernel/late/source.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sh } from "./driver.ts"
 import { bootWith } from "../check.ts"
-import { SOURCE_WORDS } from "../core.ts"
+import { SOURCE_WORDS } from "../../../kernel/tables/files.ts"
 import { RELEASE } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
+import { sceneOf } from "../scene.ts"
+import { auditKernel } from "../audit/kernel.ts"
 
 testReleased("a Worker looks again at what it refused once the page vouches for more", async () => {
   const said: string[] = []
@@ -15,9 +17,10 @@ testReleased("a Worker looks again at what it refused once the page vouches for 
     undefined,
     { diagnostic: (text) => void said.push(text) },
   )
-  const { files, image } = host
+  const { image } = host
+  const { root } = await sceneOf(host)
   const bytes = await Bun.file(`${RELEASE}/grep.wasm`).bytes()
-  await files.put("/tmp/copy", bytes, 0o755)
+  root.put("/tmp/copy", bytes, 0o755)
   const search = async (): Promise<string> =>
     (await sh(host, "echo alpha | /tmp/copy a 2>/dev/null")).out
   expect([await search(), await search()]).toEqual(["", ""])
@@ -29,5 +32,5 @@ testReleased("a Worker looks again at what it refused once the page vouches for 
   image.vouched.add(await sourceOf(bytes), bytes.length)
   expect(await search()).toBe("alpha\n")
   expect(said).toHaveLength(2)
-  expect(host.kernel.audit()).toEqual([])
+  expect(auditKernel(host.kernel)).toEqual([])
 })

@@ -37,6 +37,8 @@ export class Ending {
   private readonly hooks = new Steps()
   private ended: Promise<void> | undefined
   private isSaving = false
+  /** Why the runtime has ended by itself. Then its files can't be used any more, and every later call says this. */
+  failure: Error | undefined
 
   /** Aborted as soon as the end begins. */
   get signal(): AbortSignal {
@@ -47,11 +49,15 @@ export class Ending {
   }
   /** For a call that starts something new. */
   mustGoOn(): void {
-    if (this.hasBegun) throw new Error(OVER)
+    if (this.hasBegun) throw this.reason
+  }
+  /** What a call says that comes too late. */
+  get reason(): Error {
+    return this.failure ?? new Error(OVER)
   }
   /** The same for a call about files. Whoever cleans up after the programs may still use them. */
   mustHaveFiles(): void {
-    if (this.isSaving) throw new Error(OVER)
+    if (this.failure || this.isSaving) throw this.reason
   }
   /** A group closes something of its own then. The programs are over by that time, and files can still be used. */
   onClose(close: Close): () => void {
@@ -75,13 +81,15 @@ export class Ending {
         errors.push(error)
       }
     }
-    this.stopping.abort(new Error(OVER))
+    this.stopping.abort(this.reason)
     await attempt(kill)
     await this.groups.run(attempt)
     await this.hooks.run(attempt)
     this.isSaving = true
     await attempt(save)
     await attempt(leave)
+    // Whatever else went wrong follows from that. Nobody can say either whether something was unsaved.
+    if (this.failure) throw this.failure
     if (errors.length === 1) throw errors[0]
     if (errors.length > 1) throw new AggregateError(errors, "Runtime disposal failed")
   }

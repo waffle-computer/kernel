@@ -1,10 +1,17 @@
 /** The streams of a command on real pipes. The test is the program at their other ends. */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import type { StreamOptions, Streams } from "../../../../../kernel/page/api/streams.ts"
-import { openStreams } from "../../../../../kernel/page/api/streams.ts"
+import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
+import {
+  type StreamOptions,
+  type Streams,
+  openStreams,
+} from "../../../../../kernel/page/api/streams.ts"
 import type { PageProcess } from "../../../../../kernel/page/own/process.ts"
-import { Kernel, nextTurn } from "../../../core.ts"
+import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
+import { EventsInRust } from "../../../../../kernel/core/events-in-rust.ts"
 import { type OwnPage, openPage } from "./page-process.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const PIPE_BYTES = 65_536
 /** So many small pieces fill a turn. A turn of the test can meet two, and the stream has one more ready. */
@@ -58,6 +65,11 @@ function scripted(chunks: readonly unknown[], isEnding: boolean) {
   })
   return { stream: stream as ReadableStream<Uint8Array>, seen }
 }
+/** Counts how often the page asks whether anybody still reads, with whichever core. */
+function looksForReaders() {
+  const look = page.core ? spyOn(EventsInRust.prototype, "hasEnded") : spyOn(page.kernel, "poll")
+  return { count: () => look.mock.calls.length, stop: () => look.mockRestore() }
+}
 /** How much `count` grows between two turns of the test, at most. */
 async function mostInATurn(count: () => number): Promise<number> {
   let most = 0
@@ -89,6 +101,36 @@ test.each([65_536, 65_537, 69_622, 69_632, 69_633, 135_168, 200_000])(
     await carried
   },
 )
+test("a deferred input stays unopened if the program never asks for data", async () => {
+  let opened = 0
+  const stdin = () => {
+    opened++
+    return scripted([], true).stream
+  }
+  const { streams, end, carried } = await play({ stdin })
+  await end()
+  await carried
+  await streams.close()
+  expect(opened).toBe(0)
+})
+
+test("the first request for input opens one stream for the command", async () => {
+  let opened = 0
+  const stdin = () => {
+    opened++
+    return scripted([encoder.encode("abc")], true).stream
+  }
+  const { streams, end, carried, fds } = await play({ stdin })
+  expect(opened).toBe(0)
+  expect(textOf((await process.take(fds[0], 1))!)).toBe("a")
+  expect(textOf((await process.take(fds[0], 2))!)).toBe("bc")
+  expect(await process.take(fds[0], 1)).toBeUndefined()
+  await end()
+  await carried
+  await streams.close()
+  expect(opened).toBe(1)
+})
+
 test("a stream is read to its end, stays locked and is never cancelled", async () => {
   const { stream, seen } = scripted([encoder.encode("hi")], true)
   const { streams, fds, carried, end } = await play({ stdin: stream })
@@ -302,16 +344,16 @@ test("a source may do with its chunk what it likes once nobody reads any more", 
 test("a source that always has a chunk ready is never watched", async () => {
   const chunks = Array.from({ length: 64 }, () => new Uint8Array(PIPE_BYTES))
   const { stream } = scripted(chunks, true)
-  const looks = spyOn(Kernel.prototype, "poll")
+  const looks = looksForReaders()
   try {
     const { fds, carried, streams, end } = await play({ stdin: stream })
     while (await process.take(fds[0], PIPE_BYTES));
-    expect(looks).not.toHaveBeenCalled()
+    expect(looks.count()).toBe(0)
     await end()
     await carried
     await streams.close()
   } finally {
-    looks.mockRestore()
+    looks.stop()
   }
 })
 test("a slow source is watched only until its chunk is there", async () => {
@@ -324,18 +366,18 @@ test("a slow source is watched only until its chunk is there", async () => {
       controller.enqueue(encoder.encode("x"))
     },
   })
-  const looks = spyOn(Kernel.prototype, "poll")
+  const looks = looksForReaders()
   try {
     const { fds, carried, streams, end } = await play({ stdin })
     while (await process.take(fds[0], PIPE_BYTES));
     // If each chunk left one behind that goes on looking, these would be hundreds.
-    expect(looks.mock.calls.length).toBeGreaterThan(0)
-    expect(looks.mock.calls.length).toBeLessThan(5 * CHUNKS)
+    expect(looks.count()).toBeGreaterThan(0)
+    expect(looks.count()).toBeLessThan(5 * CHUNKS)
     await end()
     await carried
     await streams.close()
   } finally {
-    looks.mockRestore()
+    looks.stop()
   }
 })
 

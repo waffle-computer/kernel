@@ -16,6 +16,8 @@ row! {
         owner: Word<Slot> = OWNER;
         /// How many of its processes have not ended.
         left: Word<u32> = LEFT;
+        /// Its first program does not run yet.
+        begins: Word<bool> = BEGINS;
     }
 }
 impl AppId {

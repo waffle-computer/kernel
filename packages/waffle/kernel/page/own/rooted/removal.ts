@@ -1,49 +1,20 @@
 /**
- * Takes a directory away with all that is in it. No link is followed, neither in the path nor in the tree. What is below is
- * found from the open directory that it is in, so it does not matter where somebody moves that meanwhile, as with `rm -rf`.
+ * What goes from a folder: a file, a link, or a directory with all that is in it. No link is followed, neither in the path nor in the
+ * tree. What is below the name is emptied as by `filesystem.remove()`.
  */
-import {
-  type Files,
-  FileType,
-  MountField,
-  mountRow,
-  OpenFlag,
-  StoreErrno,
-  volumesOf,
-} from "../../../core.ts"
-import { failure, must, type Steps } from "../files/steps.ts"
-import { type Folder, isDirectory, stale } from "./folder.ts"
-import { type Listed, Listing } from "./reading.ts"
-import { End, Links, Walk } from "./walk.ts"
-
-/** Somebody who fills a directory all the time cannot keep the page busy forever. */
-const TRIES = 5
-/** So many names are read in one hold of the lock. */
-const MOST_AT_ONCE = 256
-const DIRECTORY = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
-
-/** A directory that is not empty yet, by its name. Each call is one hold. */
-interface Doomed {
-  readonly name: string
-  readonly user: number
-  open(): Promise<number>
-  remove(): Promise<number>
-}
-
-/** Whether another volume begins in a directory or below it. */
-function hasMounts(files: Files, directory: number): boolean {
-  const path = files.pathOf(directory)
-  const above = path === "/" ? path : `${path}/`
-  return volumesOf(files.w).some((volume) => {
-    const root = files.pathOf(files.w[mountRow(volume) + MountField.ROOT]!)
-    return typeof root === "string" && root.startsWith(above)
-  })
-}
+import type { PageFilesInRust } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../tables/files.ts"
+import type { PageFiles } from "../../page-files.ts"
+import { Emptying, TO_EMPTY } from "../files/emptying.ts"
+import type { Steps } from "../files/steps.ts"
+import { byName, type Folder, isDirectory, stale } from "./folder.ts"
+import { End, Links } from "./walk.ts"
+import { type Walker, walkerOf } from "./walker.ts"
 
 export class Removal {
-  private readonly files: Files
+  private readonly files: PageFiles
   private readonly steps: Steps
-  private readonly walk: Walk
+  private readonly walk: Walker
   /** The number of the directory that is being emptied. */
   private ino: number | undefined
 
@@ -53,34 +24,48 @@ export class Removal {
   ) {
     this.files = folder.files
     this.steps = folder.steps
-    this.walk = new Walk(folder.files)
+    this.walk = walkerOf(folder.files)
   }
 
   /** False when nothing has that name. */
-  async run(): Promise<boolean> {
+  run(): Promise<boolean> {
     const { files, path, steps, walk } = this
     const look = (): number => this.look()
-    const remove = (): Promise<number> => steps.inOneHold(look, () => this.removeNow())
+    const remove = async (): Promise<number> => {
+      const errno = await steps.lookAndChange(
+        look,
+        () => this.removeNow(),
+        (rust) => this.removeInRust(rust),
+      )
+      // From here on it is only this one.
+      if (errno === -StoreErrno.NOTEMPTY) this.ino = walk.found.ino
+      return errno
+    }
     const open = (): Promise<number> =>
-      steps.inOneHold(look, () => files.open(walk.directory, walk.name, DIRECTORY, 0))
-    const errno = await remove()
-    if (errno === -StoreErrno.NOENT) return false
-    if (errno !== -StoreErrno.NOTEMPTY) return must(errno, path) === 0
-    this.ino = walk.found.ino
-    await this.removeAll({ name: path, user: walk.user, open, remove })
-    return true
+      steps.lookAndChange(
+        look,
+        () => files.open(walk.directory, walk.name, TO_EMPTY, 0),
+        (rust) => walk.again((name, asked) => rust.open(name, TO_EMPTY, 0, byName(asked))),
+      )
+    const top = {
+      name: path,
+      get user() {
+        return walk.user
+      },
+      open,
+      remove,
+    }
+    return new Emptying(steps, top).run()
   }
   /** For the first half of a hold: whether the name can go away. */
   private look(): number {
-    const { files, folder, ino, path, walk } = this
+    const { folder, ino, path, walk } = this
     const user = folder.reach(walk, path, End.NAME, Links.NONE)
     if (user < 0) return user
     if (walk.name === "") return -StoreErrno.INVAL
     if (!walk.isThere) return -StoreErrno.NOENT
     if (ino !== undefined && walk.found.ino !== ino) throw stale("The directory was replaced")
-    if (!isDirectory(walk)) return walk.hasSlash ? -StoreErrno.NOTDIR : user
-    // That has to be known before the first file in it goes away.
-    return hasMounts(files, walk.found.row) ? -StoreErrno.BUSY : user
+    return walk.hasSlash && !isDirectory(walk) ? -StoreErrno.NOTDIR : user
   }
   private removeNow(): number {
     const { files, walk } = this
@@ -88,38 +73,11 @@ export class Removal {
     return isDirectory(walk) ? files.rmdir(directory, name) : files.unlink(directory, name)
   }
 
-  private async removeAll({ name, user, open, remove }: Doomed): Promise<void> {
-    for (let tries = 0; tries < TRIES; tries++) {
-      const handle = await open()
-      if (handle === -StoreErrno.NOENT) return
-      await this.steps.using(must(handle, name), name, () => this.empty(handle, user))
-      const errno = await remove()
-      if (errno === 0 || errno === -StoreErrno.NOENT) return
-      // Somebody can have put something into it since it was emptied.
-      if (errno !== -StoreErrno.NOTEMPTY) throw failure(-errno, name)
-    }
-    throw failure(StoreErrno.NOTEMPTY, name)
-  }
-  private async empty(handle: number, user: number): Promise<void> {
-    const row = this.files.inoOf(handle)
-    const listing = new Listing(this.steps, handle, ".")
-    for (;;) {
-      const children = await listing.next(MOST_AT_ONCE)
-      if (children.length === 0) return
-      for (const child of children) await this.removeChild(row, child, user)
-    }
-  }
-  private async removeChild(from: number, { name, type }: Listed, user: number): Promise<void> {
-    const { files, steps } = this
-    const remove = (): Promise<number> => steps.attempt(() => files.rmdir(from, name), user)
-    const open = (): Promise<number> =>
-      steps.attempt(() => files.open(from, name, DIRECTORY, 0), user)
-    const unlink = (): Promise<number> => steps.attempt(() => files.unlink(from, name), user)
-    const errno = await (type === FileType.DIR ? remove() : unlink())
-    if (errno === 0 || errno === -StoreErrno.NOENT) return
-    if (errno === -StoreErrno.NOTEMPTY) return this.removeAll({ name, user, open, remove })
-    // Something else has the name by now. The next look at the directory finds it.
-    if (errno === -StoreErrno.ISDIR || errno === -StoreErrno.NOTDIR) return
-    throw failure(-errno, name)
+  private removeInRust(rust: PageFilesInRust): number | undefined {
+    const { walk } = this
+    return walk.again((path, asked) => {
+      const beside = byName(asked)
+      return isDirectory(walk) ? rust.rmdir(path, beside) : rust.unlink(path, beside)
+    })
   }
 }

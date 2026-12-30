@@ -1,18 +1,20 @@
 /** One browser with a page of a kernel in it, and the server that the page comes from. */
 import { existsSync } from "node:fs"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import type { BrowserContext, Page } from "playwright"
 import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import type { BrowserSettings } from "../../../testing/browser-runner-lifecycle.ts"
 import { untilObserved, waitForPageCondition } from "../../../testing/page-wait.ts"
+import { THREADS } from "../hosts/in-page.ts"
 import { processesOf } from "./folder.ts"
 import { Engine, isPlaywright, type Kernel, type PlaywrightEngine } from "./names.ts"
 import { ANSWER, type PageAnswer, safariPlace, SafariSession } from "./safari.ts"
+import { openPlainChromium } from "./plain-chromium.ts"
 import { type Plan, planned } from "./plan.ts"
 import { programFile } from "./programs.ts"
 import type { Site } from "./sites.ts"
 import { answerOf, type TestRun } from "./test-run.ts"
-import { describeThreads } from "./threads.ts"
+import { describeThreads, isCrashed } from "./threads.ts"
 
 const ISOLATED = {
   "Cross-Origin-Opener-Policy": "same-origin",
@@ -35,6 +37,8 @@ const IDLE_SECONDS = 120
 const NOT_FOUND = 404
 const OPEN_MS = 60_000
 const CLOSE_MS = 5000
+/** Said of a page that hangs. What its browser does then is in `TestRun.threads`. */
+export const SILENT = "The page gives no answer."
 
 /** Playwright's Firefox records where every promise was made, which Mozilla's doesn't. */
 const LIKE_MOZILLAS = { "javascript.options.asyncstack": false }
@@ -49,13 +53,17 @@ export interface PageOptions {
   readonly respond?: (path: string) => Response | Promise<Response | undefined> | undefined
   /** The global that the page sets when it is ready. */
   readonly ready: string
+  /** Where the page is in its site, which `respond` then has to answer. */
+  readonly path?: string
   readonly firefoxUserPrefs?: BrowserSettings["firefoxUserPrefs"]
   /** Whose programs the page gets, when it is another than the kernel of the run. */
   readonly kernel?: Kernel
-  /** Has another build of the site than the run's folder, and gets the profile. */
+  /** Has a comparison build. Its profile is private to this browser. */
   readonly folder?: string
   /** Takes the browser and the tab of this one, so that only one of the two is open at a time. */
   readonly beside?: TestPage | undefined
+  /** Its tabs are hidden and stopped as a person's are, see `openPlainChromium`. */
+  readonly isPlain?: boolean
 }
 
 /** The processes that run pages. */
@@ -78,7 +86,7 @@ export class TestPage {
     private readonly engine: Engine,
     /** With a slash at its end. */
     readonly url: string,
-    readonly profile: string,
+    public profile: string,
     private readonly options: PageOptions,
   ) {}
 
@@ -92,10 +100,11 @@ export class TestPage {
       serve(planned.site(options.folder ?? folder, site), plan, port, (request) =>
         opened.respond(request),
       ),
-      join(options.folder ?? run.lifecycle.scratch, "profile"),
+      join(run.lifecycle.scratch, options.folder ? basename(options.folder) : "profile"),
       options,
     )
     await opened.launch()
+    if (isPlaywright(engine) && !options.beside) run.browsers.push(opened)
     run.version = opened.context.browser()?.version() ?? ""
     return opened
   }
@@ -108,6 +117,7 @@ export class TestPage {
   /** What a page tells a test, and what the test answers instead of the files. */
   private async respond(request: Request): Promise<Response | undefined> {
     const { pathname } = new URL(request.url)
+    if (pathname === THREADS) return new Response(await this.run.threads())
     if (pathname !== ANSWER) return this.options.respond?.(pathname)
     this.safari?.answered((await request.json()) as PageAnswer)
     return new Response("")
@@ -120,6 +130,11 @@ export class TestPage {
       return this.safari.asContext()
     }
     if (!isPlaywright(engine)) throw new Error(`${engine} has no page`)
+    if (this.options.isPlain) {
+      const { context, profile } = await openPlainChromium(run)
+      this.profile = profile
+      return context
+    }
     // OPFS needs a profile on disk in WebKit.
     return run.lifecycle.persistent(
       engine,
@@ -157,7 +172,8 @@ export class TestPage {
   }
   /** A fresh page. */
   async reload(): Promise<void> {
-    await navigateTestPage(this.page, this.url, { timeout: OPEN_MS })
+    const { href } = new URL(this.options.path ?? "", this.url)
+    await navigateTestPage(this.page, href, { timeout: OPEN_MS })
     await this.whenReady(this.page)
   }
   async whenReady(page: Page): Promise<void> {
@@ -169,16 +185,23 @@ export class TestPage {
   evaluate = <T>(work: (argument: never) => T | Promise<T>, argument: unknown): Promise<T> =>
     this.page.evaluate(work as (argument: unknown) => T, argument)
 
-  /** For a case that hangs: what the page says of itself, or what its browser does when it gives no answer. */
-  async describe(work: () => string): Promise<string> {
-    const said = await answerOf(this.evaluate(work, undefined))
-    return said ?? `The page gives no answer.\n${await this.threads()}`
+  /** For a case that hangs: what the page says of itself. */
+  async describe(work: () => string | Promise<string>): Promise<string> {
+    return (await answerOf(this.evaluate(work, undefined))) ?? SILENT
   }
-  /** A page that gives no answer either runs without end, or waits for something. */
+  /** Whether they run without end, or wait for something. */
   async threads(): Promise<string> {
     const pages = await this.pageProcesses()
     const threads = await describeThreads(pages.concat(await this.networkProcesses()))
     return pages.length > 0 ? threads : `No process of a page is left.\n${threads}`
+  }
+  /** WebKit also ends the process of a page that was left so, when it doesn't end by itself. Then the open pages still answer. */
+  async hasCrashed(): Promise<boolean> {
+    const crashed = await Promise.all((await this.pageProcesses()).map((pid) => isCrashed(pid)))
+    if (!crashed.includes(true)) return false
+    const pages = this.context.pages()
+    const answers = await Promise.all(pages.map((page) => answerOf(page.evaluate(() => true))))
+    return answers.includes(undefined)
   }
   pageProcesses = async (): Promise<number[]> =>
     isPlaywright(this.engine) ? this.processes(PAGE_PROCESS[this.engine]) : []

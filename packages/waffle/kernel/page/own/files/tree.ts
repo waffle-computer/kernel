@@ -1,34 +1,29 @@
 /** Directories and names: listing, removing and moving them. `ways.ts` makes them. */
-import { Errno } from "../../../../vfs/errno.ts"
-import {
-  type Files,
-  FileType,
-  MountField,
-  mountRow,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-  USER,
-  volumesOf,
-} from "../../../core.ts"
+import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
+import { ModeBit } from "../../../abi/wire.ts"
+import type { FileFacts, FilesInRust, PageFilesInRust, SaidBeside } from "../../../core.ts"
+import { FileType, newStat, ROOT_INO, Errno as StoreErrno } from "../../../tables/files.ts"
+import { USER } from "../../../tables/layout.ts"
+import type { PageFiles } from "../../page-files.ts"
+import { Emptying, TO_EMPTY } from "./emptying.ts"
+import { type Listed, namesIn } from "./listing.ts"
 import { above, bare, fromStore, lastOf, toStore, within } from "./paths.ts"
-import { failure, type Found, isErrno, must, orMissing, type Steps } from "./steps.ts"
+import {
+  failure,
+  type Found,
+  type FoundWhole,
+  type InRust,
+  isErrno,
+  must,
+  orMissing,
+  type Steps,
+} from "./steps.ts"
 import type { Ways } from "./ways.ts"
 
 const TOP = "/"
-/** Somebody who fills a directory all the time cannot keep the page busy forever. */
+/** A directory that changes all the time cannot keep the page busy forever. */
 const TRIES = 5
-const Special = { ID_BITS: 0o6000, STICKY: 0o1000 } as const
 
-interface Listed {
-  readonly name: string
-  readonly ino: number
-  readonly type: number
-}
-/** Makes a change, and answers what it answers. */
-type Act = (work: () => number) => Promise<number>
 export interface Looked extends Found {
   /** Only of a directory. */
   readonly children?: ReadonlyMap<string, Found>
@@ -40,14 +35,14 @@ export interface Resolved extends Found {
 
 export class Tree {
   constructor(
-    private readonly files: Files,
+    private readonly files: PageFiles,
     private readonly steps: Steps,
     private readonly ways: Ways,
   ) {}
 
   /** Nothing when there is no such file. */
-  find(path: string, follow: boolean): Promise<Found | undefined> {
-    return this.steps.admit(async () => this.steps.find(ROOT_INO, toStore(path), follow))
+  find(path: string, follow: boolean): Promise<FoundWhole | undefined> {
+    return this.steps.admit(async () => this.steps.findWhole(ROOT_INO, toStore(path), follow))
   }
   /** The same without following a link, and a directory with all that is in it. */
   lookup(path: string): Promise<Looked | undefined> {
@@ -78,23 +73,11 @@ export class Tree {
   private async childrenOf(handle: number, name: string): Promise<Map<string, Found>> {
     const row = this.files.inoOf(handle)
     const all = new Map<string, Found>()
-    for (const { name: child, ino } of await this.listOpen(handle, name)) {
+    for (const { name: child, ino } of await namesIn(this.steps, handle, name)) {
       const found = await this.steps.find(row, child, false)
       // Otherwise it is gone, or another one has its name by now.
       if (found?.stat.ino === ino) all.set(fromStore(child), found)
     }
-    return all
-  }
-  /** The names in a directory, in the order in which they were made. */
-  private async listOpen(handle: number, name: string): Promise<Listed[]> {
-    let all: Listed[] = []
-    await this.steps.step(name, () => {
-      all = []
-      return this.files.readdir(handle, 0, (each, ino, type) => {
-        if (each !== "." && each !== "..") all.push({ name: each, ino, type })
-        return true
-      })
-    })
     return all
   }
   /** The paths of all that is below a directory and is no directory. Links in it are not followed. */
@@ -114,7 +97,7 @@ export class Tree {
   }
   /** None when somebody has removed or replaced it meanwhile. */
   private async namesNow(name: string, isTop: boolean): Promise<Listed[]> {
-    const list = (handle: number): Promise<Listed[]> => this.listOpen(handle, name)
+    const list = (handle: number): Promise<Listed[]> => namesIn(this.steps, handle, name)
     try {
       return await this.steps.usingDirectory(ROOT_INO, name, list, isTop)
     } catch (error) {
@@ -140,7 +123,12 @@ export class Tree {
     })
   }
   private async nameOfDirectory(name: string): Promise<string | undefined> {
-    const { files } = this
+    const { files, steps } = this
+    const { inRust } = files
+    if (inRust) {
+      const look = (handle: number): Promise<string> => this.pathOfOpen(inRust, handle, name)
+      return orMissing(steps.usingDirectory(ROOT_INO, name, look, true))
+    }
     const stat = newStat()
     let own = ""
     const work = (): number => {
@@ -150,19 +138,32 @@ export class Tree {
       own = path
       return 0
     }
-    const errno = await orMissing(this.steps.step(name, work))
+    const errno = await orMissing(steps.step(name, work))
     return errno === undefined ? undefined : own
+  }
+  private async pathOfOpen(inRust: FilesInRust, handle: number, name: string): Promise<string> {
+    let own = ""
+    await this.steps.step(name, () => {
+      const path = inRust.pathOf(handle)
+      if (typeof path === "number") return path
+      own = path
+      return 0
+    })
+    return own
   }
 
   chmod(path: string, mode: number): Promise<void> {
     return this.steps.admit(async () => {
       const { files, steps } = this
       const name = toStore(path)
-      if ((mode & Special.ID_BITS) !== 0) throw failure(StoreErrno.NOTSUP, name)
-      const isSticky = (mode & Special.STICKY) !== 0
+      if ((mode & (ModeBit.SET_USER | ModeBit.SET_GROUP)) !== 0)
+        throw failure(StoreErrno.NOTSUP, name)
+      const isSticky = (mode & ModeBit.STICKY) !== 0
       const there = isSticky ? await steps.look(name, true) : undefined
       if (there && there.type !== FileType.DIR) throw failure(StoreErrno.NOTSUP, name)
-      must(await steps.changeFile(name, () => files.chmod(ROOT_INO, name, mode)), name)
+      const change = (): number => files.chmod(ROOT_INO, name, mode)
+      const inRust: InRust = (rust, acts) => rust.chmod(name, mode, { acts })
+      must(await steps.changeFile(name, change, inRust), name)
     })
   }
   /** Makes the directory for the new name. */
@@ -173,7 +174,8 @@ export class Tree {
       if (!(await steps.look(bare(old), false))) throw failure(StoreErrno.NOENT, old)
       await this.ways.makeAll(above(name))
       const rename = (): number => files.rename(ROOT_INO, old, ROOT_INO, name)
-      must(await steps.changeNames([old, name], rename), old)
+      const inRust: InRust = (rust, acts) => rust.rename(old, name, { acts })
+      must(await steps.changeNames([old, name], rename, inRust), old)
     })
   }
 
@@ -185,64 +187,65 @@ export class Tree {
       const own = bare(name)
       const there = await steps.look(own, false)
       if (!there) return false
-      if (there.type === FileType.DIR) {
-        await this.removeDirectory(own, there)
-        return true
-      }
+      if (there.type === FileType.DIR) return this.removeDirectory(own, there)
       if (own !== name) throw failure(StoreErrno.NOTDIR, name)
-      const errno = await steps.changeNames([own], () => files.unlink(ROOT_INO, own))
+      const errno = await steps.changeNames(
+        [own],
+        () => files.unlink(ROOT_INO, own),
+        (rust, acts) => rust.unlink(own, { acts }),
+      )
       if (errno < 0 && errno !== -StoreErrno.NOENT) throw failure(-errno, own)
       return errno === 0
     })
   }
-  private async removeDirectory(name: string, { row }: StoreStat): Promise<void> {
+  /** Only this directory goes, as with `rm -r`. Another one that gets its name meanwhile stays, and ends it. */
+  private async removeDirectory(name: string, directory: FileFacts): Promise<boolean> {
     const { files, steps } = this
-    const act: Act = (work) => steps.changeNames([name], work)
     // It fails with these names. That has to be known before the first file in it goes away.
     if (lastOf(name) === "." || lastOf(name) === "..")
-      must(await act(() => files.rmdir(ROOT_INO, name)), name)
-    const isInUse = await steps.attempt(() => Number(this.hasMounts(row)))
-    if (name === TOP || isInUse !== 0) throw failure(StoreErrno.BUSY, name)
-    await this.removeAll(ROOT_INO, name, act)
-  }
-  /** Whether another volume begins in a directory or below it. */
-  private hasMounts(directory: number): boolean {
-    const { files } = this
-    const path = files.pathOf(directory)
-    if (typeof path === "number") return false
-    const roots = volumesOf(files.w).map((volume) => files.w[mountRow(volume) + MountField.ROOT]!)
-    return roots.some((root) => `${files.pathOf(root)}/`.startsWith(`${path}/`))
-  }
-  /** `act` says for whom the names in `from` are changed. All that is in the directory goes for the same one. */
-  private async removeAll(from: number, name: string, act: Act): Promise<void> {
-    const { files } = this
-    for (let tries = 0; ; tries++) {
-      const errno = await act(() => files.rmdir(from, name))
-      if (errno === 0 || errno === -StoreErrno.NOENT) return
-      // Somebody can have put something into it since it was emptied.
-      if (errno !== -StoreErrno.NOTEMPTY || tries === TRIES) throw failure(-errno, name)
-      await this.empty(from, name, act)
+      must(
+        await steps.changeNames(
+          [name],
+          () => files.rmdir(ROOT_INO, name),
+          (rust, acts) => rust.rmdir(name, { acts }),
+        ),
+        name,
+      )
+    if (name === TOP) throw failure(StoreErrno.BUSY, name)
+    const act = async (
+      work: () => number,
+      inRust: (rust: PageFilesInRust, beside: SaidBeside) => number | undefined,
+    ): Promise<number> => {
+      const result = await steps.changeNameOf(name, directory, work, inRust)
+      if (result === -StoreErrno.AGAIN) throw await this.replaced(name, directory)
+      return result
     }
-  }
-  private async empty(from: number, name: string, act: Act): Promise<void> {
-    const { files, steps } = this
-    let user = USER
-    const handle = await act(() => {
-      user = files.uid
-      return files.open(from, name, OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW, 0)
-    })
-    if (handle === -StoreErrno.NOENT) return
-    await steps.using(must(handle, name), name, () => this.removeIn(handle, name, user))
-  }
-  private async removeIn(handle: number, name: string, user: number): Promise<void> {
-    const { files, steps } = this
-    const act: Act = (work) => steps.attempt(work, user)
-    const row = files.inoOf(handle)
-    for (const { name: child, type } of await this.listOpen(handle, name)) {
-      const isDirectory = type === FileType.DIR
-      const errno = isDirectory ? 0 : await act(() => files.unlink(row, child))
-      if (isDirectory || errno === -StoreErrno.ISDIR) await this.removeAll(row, child, act)
-      else if (errno < 0 && errno !== -StoreErrno.NOENT) throw failure(-errno, child)
+    const top = {
+      name,
+      user: USER,
+      open: () =>
+        act(
+          () => {
+            top.user = files.uid
+            return files.open(ROOT_INO, name, TO_EMPTY, 0)
+          },
+          (rust, beside) => {
+            const handle = rust.open(name, TO_EMPTY, 0, beside)
+            top.user = rust.uid
+            return handle
+          },
+        ),
+      remove: () =>
+        act(
+          () => files.rmdir(ROOT_INO, name),
+          (rust, beside) => rust.rmdir(name, beside),
+        ),
     }
+    return new Emptying(steps, top).run()
+  }
+  private async replaced(name: string, directory: FileFacts): Promise<VfsErrnoError> {
+    const now = await this.steps.look(name, false)
+    if (now && now.volume !== directory.volume) return failure(StoreErrno.XDEV, name)
+    return new VfsErrnoError(Errno.ESTALE, `The directory was replaced: ${fromStore(name)}`)
   }
 }

@@ -3,6 +3,7 @@
  * pipe in several pieces is one write, directories are listed straight into the guest, and files can be synced.
  * Five calls come from `core/`.
  */
+import { writeEnds, type Task } from "../worker/task/task.ts"
 import { BLOCK, type Calls, FdStat, GONE } from "../abi/calls.ts"
 import { follow, SLOW } from "../abi/gate.ts"
 import { GOES_ON, type GuestImport, isQuietMask, makeImports } from "../abi/imports.ts"
@@ -28,18 +29,11 @@ import {
   writeU64,
 } from "../abi/wire.ts"
 import { threadImports } from "../threads/imports.ts"
-import {
-  movesAtPlace,
-  type CombinedCalls,
-  fiveCalls,
-  SIGNATURES,
-  holding,
-  PIPE_BUF,
-  type AddedImport,
-  FINISH_OPEN,
-  modules,
-  type Task,
-} from "../core.ts"
+import { movesAtPlace, type CombinedCalls, fiveCalls } from "../core.ts"
+import { SIGNATURES } from "../abi/file-calls.ts"
+import { holding } from "../worker/task/holding.ts"
+import { PIPE_BUF } from "../tables/layout.ts"
+import { type AddedImport, FINISH_OPEN, modules } from "../modules.ts"
 import { MORE, moreImports } from "./more-imports.ts"
 
 /** What the modules beside the kernel add. */
@@ -146,7 +140,10 @@ export function makeGuestImports(
       if (errno === BLOCK || errno === GONE) return errno
       if (errno !== 0) return endWrite(out, errno)
     }
-    return endWrite(out, 0)
+    if (seat.progress > 0) return endWrite(out, 0)
+    // All pieces are empty, so nobody has asked yet whether the descriptor is one to write to. Linux does.
+    const errno = writeAll(fd, 0, 0, false)
+    return errno === BLOCK || errno === GONE ? errno : endWrite(out, errno)
   }
   function writeAll(fd: number, from: number, length: number, goesOn: boolean): number {
     for (let since = 0; ;) {
@@ -174,7 +171,7 @@ export function makeGuestImports(
     const saved = calls.saveWritten(seat.proc, total)
     if (saved === BLOCK) return BLOCK
     seat.progress = 0
-    seat.proc.writeEnds()
+    writeEnds(seat.proc)
     if (saved < 0) return code(saved)
     if (errno !== 0 && total === 0) return errno
     guest.view.setUint32(out >>> 0, total, true)
@@ -228,19 +225,20 @@ export function makeGuestImports(
     call: WebAssembly.ImportValue,
     seldom?: SeldomWaits,
   ): WebAssembly.ImportValue => placement.plain(seat, call, signature, seldom)
-  /** `open` may wait long for a file's contents, so a handler without `SA_RESTART` ends it. */
-  const toOpen: SeldomWaits = { restart: Restart.SYS, interrupted: never }
   const added = Object.assign(
     {},
     ...modules.imports.map((make) => make(seat, raw, calls)),
   ) as Readonly<Record<string, AddedImport>>
-  /** An `open` that waits for another program does so in a second import, so all others cost a plain call. */
+  /**
+   * An `open` that waits for another program does so in a second import, so all others cost a plain call. That wait ends for
+   * every handler without `SA_RESTART`, and the one for the page only for signals that ask the program to end.
+   */
   function opening(
     signature: string,
     open: (...args: number[]) => number,
   ): WebAssembly.ImportValue {
     const second = added[FINISH_OPEN]
-    if (!second) return plain(signature, open, toOpen)
+    if (!second) return plain(signature, open, GOES_ON)
     const first = (
       a: number,
       b: number,
@@ -258,7 +256,7 @@ export function makeGuestImports(
       calls.halfOpen = 0
       return SLOW
     }
-    const begin = plain(signature, first, toOpen)
+    const begin = plain(signature, first, GOES_ON)
     return follow(signature, begin, bound(seat, second, placement), seat.broken)
   }
   const FILE_MODE = 0o600

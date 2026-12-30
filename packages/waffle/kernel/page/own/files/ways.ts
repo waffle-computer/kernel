@@ -1,6 +1,7 @@
 /** Making directories. A start needs that for what it mounts, and the other calls of the page come later. */
 import { Errno } from "../../../../vfs/errno.ts"
-import { type Files, FileType, ROOT_INO, StoreErrno } from "../../../core.ts"
+import type { Files } from "../../../core.ts"
+import { FileType, ROOT_INO, Errno as StoreErrno } from "../../../tables/files.ts"
 import { above, toStore } from "./paths.ts"
 import { ROOT } from "./rights.ts"
 import { failure, isErrno, type Steps } from "./steps.ts"
@@ -44,7 +45,11 @@ export class Ways {
   private async makeOne(name: string): Promise<void> {
     const { files, steps } = this
     try {
-      await steps.asOwner(name, () => files.mkdir(ROOT_INO, name, NEW_DIRECTORY))
+      await steps.asOwner(
+        name,
+        () => files.mkdir(ROOT_INO, name, NEW_DIRECTORY),
+        (rust, acts) => rust.mkdir(name, NEW_DIRECTORY, { acts }),
+      )
     } catch (error) {
       if (!isErrno(error, Errno.EEXIST)) throw error
       // Somebody else has made it meanwhile, or it is a link that leads nowhere.

@@ -60,6 +60,9 @@ export class FileInMemory implements OpenFile {
   }
   flush(): void {}
   close(): void {}
+  isSiteKept(): Promise<boolean> {
+    return Promise.resolve(true)
+  }
   isCurrent(): Promise<boolean> {
     return Promise.resolve(true)
   }

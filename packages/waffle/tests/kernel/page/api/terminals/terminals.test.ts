@@ -1,31 +1,31 @@
 /** Terminals of the page on real tables, with programs that are functions here. */
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { EBUSY } from "../../../../../core/control/errno.ts"
-import { addedTo } from "../../../../../kernel/core-install.ts"
+import { isOpen, terminalWord } from "../../../audit/terminal-rows.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type {
   RunningCommand,
   SpawnCommandOptions,
 } from "../../../../../kernel/page/types/commands.ts"
+import { FdFlag, Open } from "../../../../../kernel/abi/wire.ts"
+import { Access, Errno, F, G, MAX_TERMINALS, T } from "../../../../../kernel/tables/layout.ts"
+import type { KernelLayout } from "../../../../../kernel/tables/memory.ts"
+import { Lflag, TermiosWord } from "../../../../../kernel/tables/termios.ts"
 import {
-  Errno,
-  G,
-  type KernelLayout,
-  Lflag,
-  MAX_TERMINALS,
-  T,
-  TerminalRow,
-  TermiosWord,
-} from "../../../core.ts"
+  L as LineWord,
+  PTY_MAJOR,
+  Y as TerminalRow,
+} from "../../../../../kernel/tables/terminal.ts"
+import { TERMINAL_BASE } from "../../../core.ts"
 import { type Behaviour, type FakeProgram, type Made, makeRuntime } from "../fake-worker.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { ENDS_OF_A_START, endOf, lettersOf, Looking, messageOf, type, typeAll } from "./looking.ts"
+import { DEADLINE_MS, playDeadline } from "../../played.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const LINES = 50
-/** The standard descriptors, which come first. */
-const STANDARD = 3
-/** Long enough for two programs to start. */
-const DEADLINE_MS = 1000
 /** What a program outside a command prints. No letter is that. */
 const FOREIGN = "#"
 const PIECE = 1000
@@ -35,45 +35,32 @@ const OPENING_STEPS = 60
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
 
-/** What a program does with its terminal. */
+/** What a program does with its terminal. It never sleeps in the kernel. */
 class Side {
-  private readonly file: number
-  private readonly terminals
-  private readonly worker: Made["worker"]
   constructor(
-    private readonly made: Made,
     private readonly program: FakeProgram,
-    fd = 0,
+    private readonly fd = 0,
   ) {
-    const { worker } = made
-    this.worker = worker
-    this.terminals = addedTo(worker).terminals
-    this.file = worker.file(program.slot, fd)
+    program.calls.setFlags(fd, FdFlag.NONBLOCK)
   }
   /** Where the program's errors go. */
   errors(): Side {
-    return new Side(this.made, this.program, 2)
+    return new Side(this.program, 2)
   }
   async write(bytes: Uint8Array): Promise<void> {
+    const { calls } = this.program
     for (let at = 0; at < bytes.length;)
-      at += await this.until((slot) =>
-        this.terminals.write(slot, this.file, true, bytes.subarray(at), false),
-      )
+      at += await this.until(() => calls.writeTo(this.fd, bytes.subarray(at)))
   }
   async read(): Promise<Uint8Array> {
+    const { calls } = this.program
     const bytes = new Uint8Array(4096)
-    const state = { until: Infinity, arrived: 0, waits: false }
-    const count = await this.until((slot) =>
-      this.terminals.read(slot, this.file, true, bytes, state),
-    )
+    const count = await this.until(() => calls.readFrom(this.fd, bytes))
     return bytes.subarray(0, count)
   }
-  private async until(work: (slot: number) => number): Promise<number> {
-    const { sleep, slot } = this.program
+  private async until(work: () => number): Promise<number> {
     for (;;) {
-      // Ends the program.
-      if (this.worker.isEnding(slot)) await sleep()
-      const result = work(slot)
+      const result = await this.program.until(work)
       if (result >= 0) return result
       if (result !== -Errno.AGAIN) throw new Error(`errno ${-result}`)
       await Bun.sleep(0)
@@ -89,7 +76,7 @@ async function withPrograms<T>(
 ): Promise<T> {
   const programs = Object.entries(plays).map(([name, play]): [string, Behaviour] => [
     `/bin/${name}`,
-    (program) => play(new Side(made, program), program),
+    (program) => play(new Side(program), program),
   ])
   const made = makeRuntime(Object.fromEntries(programs), {}, beside)
   try {
@@ -113,6 +100,68 @@ const repeats: Play = async (side) => {
 }
 const sleeps: Play = (_, { sleep }) => sleep()
 
+test("closeAndDrain saves the last write for a late reader while close drops it", async () => {
+  const last: Play = async (side) => {
+    await side.write(encoder.encode("final"))
+    return 0
+  }
+  await withPrograms({ last }, async ({ runtime, worker }) => {
+    const terminal = runtime.openTerminal()
+    await runtime.run("/bin/last", [], { terminal })
+    const draining = terminal.closeAndDrain()
+    expect(terminal.closeAndDrain()).toBe(draining)
+    expect(() => runtime.spawn("/bin/last", [], { terminal })).toThrow("Terminal is closed")
+    terminal.close()
+    await draining
+    expect(openIn(worker)).toBe(0)
+    expect(await new Response(terminal.output).text()).toBe("final")
+    const next = runtime.openTerminal()
+    await runtime.run("/bin/last", [], { terminal: next })
+    next.close()
+    expect(await new Response(next.output).text()).toBe("")
+  })
+})
+test("closeAndDrain hangs up a live writer even if nobody reads", async () => {
+  const printed = Promise.withResolvers<void>()
+  const stays: Play = async (side, { sleep }) => {
+    await side.write(encoder.encode("here"))
+    printed.resolve()
+    return sleep()
+  }
+  await withPrograms({ stays }, async ({ runtime, worker }) => {
+    const terminal = runtime.openTerminal()
+    const command = runtime.spawn("/bin/stays", [], { terminal })
+    await printed.promise
+    await terminal.closeAndDrain()
+    expect((await command.result).exit).toMatchObject({ kind: "signaled", code: 1 })
+    expect(openIn(worker)).toBe(0)
+  })
+})
+test.each([
+  ["paused", false],
+  ["cancelled", true],
+])("closeAndDrain after the reader has %s", async (_, cancel) => {
+  const rest = Promise.withResolvers<void>()
+  const parts: Play = async (side) => {
+    await side.write(encoder.encode("first"))
+    await rest.promise
+    await side.write(encoder.encode("last"))
+    return 0
+  }
+  await withPrograms({ parts }, async ({ runtime, worker }) => {
+    const terminal = runtime.openTerminal()
+    const reader = terminal.output.getReader()
+    const command = runtime.spawn("/bin/parts", [], { terminal })
+    expect(decoder.decode((await reader.read()).value)).toBe("first")
+    if (cancel) await reader.cancel()
+    rest.resolve()
+    await command.result
+    await terminal.closeAndDrain()
+    expect(openIn(worker)).toBe(0)
+    if (!cancel) expect(decoder.decode((await reader.read()).value)).toBe("last")
+    expect((await reader.read()).done).toBe(true)
+  })
+})
 test("output that nobody reads wakes the page once, and is all there later", async () => {
   await withPrograms({ prints }, async ({ runtime, worker }) => {
     const terminal = runtime.openTerminal()
@@ -187,14 +236,12 @@ test("a size that is set before the terminal is open is the one it gets", async 
     terminal.resize(111, 37)
     type(terminal, "x")
     await new Looking(terminal).until("x")
-    const { terminals } = addedTo(worker)
-    const size = [T.Rows, T.Columns].map((word) => terminals.get(0, word))
+    const size = [T.Rows, T.Columns].map((word) => terminalWord(worker, 0, word))
     expect(size).toEqual([37, 111])
   })
 })
 test("a size or an end that comes while the terminal opens is not forgotten", async () => {
   await withPrograms({}, async ({ runtime, worker }) => {
-    const { terminals } = addedTo(worker)
     await runtime.filesystem.ready()
     for (let steps = 0; steps < OPENING_STEPS; steps++) {
       const closed = runtime.openTerminal()
@@ -206,8 +253,8 @@ test("a size or an end that comes while the terminal opens is not forgotten", as
       await new Looking(resized).until("x")
       await Bun.sleep(1)
       const rows = Array.from({ length: MAX_TERMINALS }, (_, at) => at)
-        .filter((at) => terminals.isOpen(at))
-        .map((at) => terminals.get(at, T.Rows))
+        .filter((at) => isOpen(worker, at))
+        .map((at) => terminalWord(worker, at, T.Rows))
       expect(rows).toEqual([10 + steps])
       resized.close()
       await Bun.sleep(1)
@@ -216,13 +263,11 @@ test("a size or an end that comes while the terminal opens is not forgotten", as
 })
 test("a key that comes at any step of the opening is in the kernel at once", async () => {
   await withPrograms({}, async ({ runtime, worker }) => {
-    const { terminals } = addedTo(worker)
     // This one stays open. The page watches already then, and doesn't look again because of the next one.
     const first = runtime.openTerminal()
     type(first, "x")
     await new Looking(first).until("x")
     const late: number[] = []
-    const echo = new Uint8Array(1)
     for (let steps = 0; steps < OPENING_STEPS; steps++) {
       await Bun.sleep(1)
       const terminal = runtime.openTerminal()
@@ -231,7 +276,10 @@ test("a key that comes at any step of the opening is in the kernel at once", asy
       // The page's timer doesn't come in between, because these are all microtasks.
       for (let step = 0; step < OPENING_STEPS; step++) await Promise.resolve()
       // Nobody reads on the page, so its echo is still there.
-      if (terminals.look(1, echo) === 0) late.push(steps)
+      const [end, begin] = [LineWord.Shown, LineWord.OutTail].map((word) =>
+        terminalWord(worker, 1, T.Rules + word),
+      )
+      if (end === begin) late.push(steps)
       terminal.close()
     }
     expect(late).toEqual([])
@@ -348,13 +396,12 @@ test.each([
     const screen = new Looking(terminal)
     type(terminal, "x\x7f")
     await screen.until("x\b \b")
-    const { terminals } = addedTo(worker)
+    const row = worker.words.subarray(TERMINAL_BASE)
     const flags = T.Termios + TermiosWord.LFLAG
-    const others = terminals.get(0, flags) & ~Lflag.ICANON
-    worker.update(() => terminals.put(0, flags, others | mode))
+    row[flags] = (row[flags]! & ~Lflag.ICANON) | mode
     type(terminal, "typed\n")
     await screen.until(echo)
-    worker.update(() => terminals.put(0, TerminalRow.InputOver, 1))
+    row[TerminalRow.InputOver] = 1
     const { exit } = await runtime.run("/bin/reads", [], { terminal })
     expect(exit).toMatchObject({ kind: "exited", code: 0 })
   })
@@ -439,12 +486,15 @@ test("output of terminal: true comes as it was written", async () => {
     expect(exit).toMatchObject({ kind: "exited", code: 0 })
   })
 })
-/** `program` has the terminal of the one in slot `other` open too, as after it has opened that by its name. */
-function opensToo(made: Made, program: FakeProgram, other: number): Side {
-  const { worker } = made
-  const file = worker.file(other, 0)
-  const fd = worker.update(() => worker.bind(program.slot, STANDARD, file, 0))
-  return new Side(made, program, fd)
+/** `program` opens the terminal of the one in slot `other` by its name. */
+function opensToo({ worker, beside }: Made, program: FakeProgram, other: number): Side {
+  const number = worker.fileWord(worker.file(other, 0), F.Target)
+  const path = `/dev/pts/${number}`
+  beside.root.mkdir("/dev/pts")
+  beside.root.device(path, PTY_MAJOR + number)
+  const fd = program.calls.open(path, { how: Open.NOCTTY, access: Access.Read | Access.Write })
+  if (fd < 0) throw new Error(`${path} can't be opened: ${fd}`)
+  return new Side(program, fd)
 }
 test.each<[what: string, options: SpawnCommandOptions]>([
   ["a kill", {}],
@@ -455,14 +505,14 @@ test.each<[what: string, options: SpawnCommandOptions]>([
   async (_, options) => {
     const [printed, taken] = [Promise.withResolvers<number>(), Promise.withResolvers<void>()]
     const letters = lettersOf(100_000)
-    let written = 0
     let made: Made
     const says: Play = async (side, { slot, sleep }) => {
       printed.resolve(slot)
       await taken.promise
-      for (; written < letters.length; written += PIECE)
+      for (let written = 0; written < letters.length; written += PIECE)
         await side.write(letters.subarray(written, written + PIECE))
-      if (!options.deadlineMs && !options.onLeaderExit) void command.kill()
+      if (options.deadlineMs) expire()
+      else if (!options.onLeaderExit) void command.kill()
       return options.onLeaderExit ? 0 : sleep()
     }
     const floods: Play = async (_side, program) => {
@@ -476,19 +526,20 @@ test.each<[what: string, options: SpawnCommandOptions]>([
       return flood().catch(() => program.sleep())
     }
     let command: RunningCommand
+    let expire: () => void
     await withPrograms({ says, floods }, async (all) => {
       made = all
       const { runtime, worker } = all
       const limits = { stdout: { limitBytes: 10 * letters.length } }
-      command = runtime.spawn("/bin/says", [], { terminal: true, ...limits, ...options })
+      ;({ command, expire } = playDeadline(() =>
+        runtime.spawn("/bin/says", [], { terminal: true, ...limits, ...options }),
+      ))
       const other = runtime.spawn("/bin/floods")
       const { stdout } = await command.result
       const text = decoder.decode(stdout.bytes)
       expect(text).toContain(FOREIGN)
       const own = text.replaceAll(FOREIGN, "")
-      expect(own).toBe(decoder.decode(letters.subarray(0, own.length)))
-      // The deadline can come in the middle of a piece.
-      expect(own.length).toBeGreaterThanOrEqual(written)
+      expect(own).toBe(decoder.decode(letters))
       // The other one still has it open.
       await other.kill()
       expect(openIn(worker)).toBe(0)
@@ -525,7 +576,5 @@ test("a command with terminal: true that nobody stops has the output of all who 
 })
 
 const openIn = (kernel: Made["worker"]): number => {
-  const { terminals } = addedTo(kernel)
-  return Array.from({ length: MAX_TERMINALS }, (_, at) => terminals.isOpen(at)).filter(Boolean)
-    .length
+  return Array.from({ length: MAX_TERMINALS }, (_, at) => isOpen(kernel, at)).filter(Boolean).length
 }

@@ -9,6 +9,8 @@ import {
   encoder,
   Eyes,
   hangingDisk,
+  hangingFlush,
+  whenDiskHangs,
   inVolume,
   isVolumeFree,
   leftBy,
@@ -32,10 +34,40 @@ const GO = "/tmp/go"
 /** Longer than any disk needs for a few pages. A page that waits so long was never told that they are saved. */
 const SAVED_MS = 20_000
 const WAITS = { workspaceOwnership: { onBusy: "wait" } } as const
+/** A disk Worker that nobody asks for anything has long begun with what it does between commits. */
+const IDLE_MS = 1000
 /** Shorter than a program waits for a Worker of its own. */
 const MORE_MS = 50
 
 export const lifeCases: readonly PageCase[] = [
+  {
+    name: "a refused launcher starts no Workers and leaves the workspace free",
+    right: ["option launcher is not built yet", 0, "free", true, "again\n", {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const name = "life-refused"
+      let starts = 0
+      const make = (path: string) => (): Worker => {
+        starts++
+        return new Worker(path, { type: "module" })
+      }
+      const launcher = (): never => {
+        throw new Error("unused")
+      }
+      const workers = { program: make("/worker.js"), disk: make("/disk-worker.js") }
+      const options = inVolume(name, { programs: { launcher }, workers })
+      const reason = await codeOf(withRuntime(options, async () => {}))
+      const state = runtimeAvailability().state
+      const free = await isVolumeFree(name)
+      let said = ""
+      const left = await leftBy(() =>
+        withRuntime(inVolume(name), async (runtime) => {
+          said = await sh(runtime, "echo again")
+        }),
+      )
+      return [reason, starts, state, free, said, left]
+    },
+  },
   {
     name: "a start in memory tells its stages, and its end leaves nothing",
     right: ["opening ready", "hi\n", {}],
@@ -210,27 +242,15 @@ export const lifeCases: readonly PageCase[] = [
   },
   {
     name: "a disk that hangs is given up, its runtime says so, and the next one has all that was saved",
-    right: ["OWNER_LOST", "saved\n", {}],
+    right: [["OWNER_LOST", true, "saved"], ["OWNER_LOST", true, "saved"], {}],
     async got(place) {
       await place.runtime.dispose()
-      let said = ""
-      let failure: unknown
+      const said: unknown[] = []
       const left = await leftBy(async () => {
-        const stuck = createRuntime(
-          inVolume("life-stuck", {
-            filesystem: { shutdownTimeoutMs: 300 },
-            workers: { disk: hangingDisk },
-          }),
-        )
-        await sh(stuck, "echo saved >/work/first; sync")
-        await stuck.filesystem.writeFile("/work/second", encoder.encode(MARK))
-        failure = await codeOf(stuck.dispose())
-        // Chromium goes on with a Worker that hangs for two seconds. This start waits for its file, and nobody told it to.
-        await withRuntime(inVolume("life-stuck"), async (next) => {
-          said = await sh(next, "cat /work/first")
-        })
+        said.push(await stalledSave("life-stuck", hangingDisk, "writing the volume"))
+        said.push(await stalledSave("life-flush", hangingFlush, "waiting for a disk flush"))
       })
-      return [failure, said, left]
+      return said.concat(left)
     },
   },
   {
@@ -433,13 +453,13 @@ export const lifeCases: readonly PageCase[] = [
     },
   },
   {
-    name: "a volume that somebody has taken from a hidden page is lost for it",
-    right: ["superseded", true, {}],
+    name: "a volume that somebody has taken from a hidden page is lost for it, and its files say so",
+    right: ["superseded", true, "failed", ["OWNER_LOST", "OWNER_LOST", "OWNER_LOST"], {}],
     async got(place) {
       await place.runtime.dispose()
       const eyes = new Eyes()
       const losses: string[] = []
-      let isLost = false
+      let said: readonly unknown[] = []
       const left = await leftBy(() =>
         withRuntime(
           inVolume("life-lost"),
@@ -451,14 +471,73 @@ export const lifeCases: readonly PageCase[] = [
             const giveBack = await ownVolume("life-lost")
             eyes.see(Sight.Visible)
             await until(() => losses.length > 0)
-            isLost = filesystem.ownershipLost
+            const calls = [
+              filesystem.readFile("/work/file"),
+              filesystem.writeFile("/work/file", "more"),
+              filesystem.sync(),
+            ]
+            const codes = await Promise.all(calls.map(codeOf))
+            said = [filesystem.ownershipLost, filesystem.state.status, codes]
             giveBack()
           },
           undefined,
           eyes,
         ),
       )
-      return [losses.join(" "), isLost, left]
+      return [losses.join(" "), ...said, left]
     },
   },
+  ...[true, false].map((hasFile): PageCase => ({
+    name: `a parked page goes on after another tab only opened its volume, with a file in /tmp: ${hasFile}`,
+    right: [true, [], false, hasFile ? "mine\nfile\n" : "mine\n"],
+    async got(place) {
+      await place.runtime.dispose()
+      const eyes = new Eyes()
+      const volume = `life-looked-${hasFile}`
+      const work = async (runtime: Runtime): Promise<unknown> => {
+        const { filesystem } = runtime
+        const losses: string[] = []
+        filesystem.onOwnershipLost = ({ reason }) => void losses.push(reason)
+        const make = hasFile ? "echo mine >/tmp/file" : ":"
+        await sh(runtime, `echo mine >/work/file; ${make}; sync`)
+        eyes.see(Sight.Hidden)
+        const wasFree = await until(() => isVolumeFree(volume))
+        const other = await openBeside()
+        const theirs = other.life.createRuntime(inVolume(volume))
+        await theirs.filesystem.ready()
+        await sleep(IDLE_MS)
+        await theirs.dispose()
+        other.close()
+        eyes.see(Sight.Visible)
+        // A page that has lost its volume answers nothing.
+        const said = await Promise.race([
+          sh(runtime, "cat /work/file; ls /tmp").catch(String),
+          sleep(SETTLE_MS).then(() => "nothing"),
+        ])
+        return [wasFree, losses, filesystem.ownershipLost, said]
+      }
+      return withRuntime(inVolume(volume), work, undefined, eyes)
+    },
+  })),
 ]
+
+/** Keep the same call pending through a hide, a return and shutdown. Only the first file has a durability promise. */
+async function stalledSave(volume: string, disk: () => Worker, step: string): Promise<unknown[]> {
+  const eyes = new Eyes()
+  const options = inVolume(volume, { filesystem: { shutdownTimeoutMs: 300 }, workers: { disk } })
+  const stuck = createRuntime(options, undefined, eyes)
+  await stuck.filesystem.writeFileDurable("/work/first", "saved")
+  const hangs = whenDiskHangs()
+  await stuck.filesystem.writeFile("/work/second", encoder.encode(MARK))
+  await hangs
+  eyes.see(Sight.Hidden)
+  eyes.see(Sight.Visible)
+  const ending = stuck.dispose()
+  const code = await codeOf(ending)
+  const reason = await ending.catch(String)
+  // Chromium may take two seconds to end the Worker. The next start has to wait for its file.
+  const saved = await withRuntime(inVolume(volume), (next) =>
+    next.filesystem.readText("/work/first"),
+  )
+  return [code, reason?.includes(step) ? true : reason, saved]
+}

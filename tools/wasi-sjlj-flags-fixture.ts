@@ -5,15 +5,18 @@ import { wasiBuildConfiguration, wasiTarget, type WasiBuildRecipe } from "./prog
 import { wasiSysrootOutputs } from "./wasi-libc-install.ts"
 
 /**
- * The exnref setjmp/longjmp flags every C and Rust WASI producer must pass, written out
- * independently of the shared recipe so that dropping one from the recipe fails its tests.
+ * The flags every C and Rust WASI producer must pass, written out independently of the shared recipe
+ * so that dropping one from the recipe fails its tests: setjmp/longjmp as exnref, and no locals below
+ * the stack pointer.
  */
-export const expectedSjljCompileFlags = [
+export const expectedCompileFlags: readonly string[] = [
   "-mllvm",
   "-wasm-enable-sjlj",
   "-mllvm",
   "-wasm-use-legacy-eh=false",
-] as const
+  "-Xclang",
+  "-disable-red-zone",
+]
 
 export const expectedSjljLinkFlags = [
   "-Wl,-mllvm,-wasm-enable-sjlj",

@@ -60,6 +60,24 @@ static void acquired(void) {
   close(another);
 }
 
+/* What it is opened for decides, too. */
+static void opens_one_way(int flags) {
+  setsid();
+  int fd = open(slave_name, flags);
+  printf("/dev/tty %s", tty_opens());
+  printf(", TIOCSCTTY %s", did(ioctl(fd, TIOCSCTTY, 0)));
+  printf(", then /dev/tty %s, ", tty_opens());
+}
+static void opens_to_read(void) { opens_one_way(O_RDONLY); }
+static void opens_to_write(void) { opens_one_way(O_WRONLY); }
+static void one_way(void) {
+  open_pair();
+  printf("O_WRONLY: ");
+  puts(end_of(start(opens_to_write, SAME_GROUP)));
+  printf("O_RDONLY: ");
+  puts(end_of(start(opens_to_read, SAME_GROUP)));
+}
+
 /* Who may not have it. */
 static void tries(void) {
   say(did(ioctl(slave, TIOCSCTTY, 0)));
@@ -325,7 +343,7 @@ static void other_session(void) { in_session(other_session_there); }
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
-      {"acquired", acquired},       {"refused", refused}, {"of-master", of_master}, {"session-of-master", session_of_master}, {"no-group", no_group},         {"member", member},
+      {"acquired", acquired},       {"one-way", one_way}, {"refused", refused}, {"of-master", of_master}, {"session-of-master", session_of_master}, {"no-group", no_group},         {"member", member},
       {"leader", leader},           {"leader-ends", leader_ends}, {"master-closes", master_closes}, {"forgets", forgets},
       {"emptied-front", emptied}, {"after-hang-up", after_hang_up}, {"size", size},   {"other-session", other_session}, {0},
   };

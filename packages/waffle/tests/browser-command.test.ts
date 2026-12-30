@@ -29,6 +29,7 @@ import {
 const linuxTest = process.platform === "linux" ? test : test.skip
 const repo = resolve(import.meta.dir, "..")
 const { SIGKILL } = constants.signals
+const SIGNAL_EXIT_BASE = 128
 function alive(pid: number): boolean {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
@@ -102,11 +103,35 @@ setInterval(() => {}, 1000);
   HANG_CAP_MS,
 )
 
+// Each row gives the parent IDs seen in one poll, in order. A missing guard has no /proc entry.
+const guard = process.pid + 1
+const launcher = guard + 1
+const adopter = launcher + 1
+const missing = -1
+for (const [name, parents, expected] of [
+  ["both alive", [guard, launcher], undefined],
+  ["guard already gone", [adopter], "its guard exited"],
+  ["guard disappears between reads", [guard, missing, adopter], "its guard exited"],
+  ["launcher exits alone", [guard, adopter, guard], "its launcher exited"],
+  ["launcher exits then guard exits before recheck", [guard, adopter, adopter], "its guard exited"],
+] as const)
+  linuxTest(`browser supervisor parent check with ${name}`, async () => {
+    const { parentExit } = await import("../scripts/browser-supervisor.ts")
+    const reads: number[] = []
+    const reason = parentExit(guard, launcher, (pid) => {
+      reads.push(pid)
+      return parents[reads.length - 1]!
+    })
+    expect(reason).toBe(expected)
+    expect(reads).toEqual([process.pid, guard, process.pid].slice(0, parents.length))
+  })
+
 type ContainedMode =
   | "normal"
   | "fast-exit"
   | "killed-owner"
   | "hung-owner"
+  | "killed-guard"
   | "killed-launcher"
   | "deadline"
 const stopReasons: Record<ContainedMode, ((budget: number) => string) | undefined> = {
@@ -114,6 +139,7 @@ const stopReasons: Record<ContainedMode, ((budget: number) => string) | undefine
   "fast-exit": undefined,
   "killed-owner": undefined,
   "hung-owner": () => "it received SIGTERM",
+  "killed-guard": () => "its guard exited",
   "killed-launcher": () => "its launcher exited",
   deadline: (budget) => `its ${budget} ms deadline passed`,
 }
@@ -212,7 +238,7 @@ await supervisor.exited;
     }
     if (mode === "killed-owner") kill(owner, "SIGKILL")
     if (mode === "hung-owner") child.kill("SIGTERM")
-    if (mode === "killed-launcher") child.kill("SIGKILL")
+    if (mode === "killed-launcher" || mode === "killed-guard") child.kill("SIGKILL")
     const exit = await Promise.race([
       child.exited,
       Bun.sleep(budget + RETIRE_MARGIN_MS).then(() => {
@@ -253,60 +279,28 @@ interface Steps {
   readonly after?: Step
 }
 
-/** What a supervised run started, captured while its files are known to be readable. */
-interface Started {
-  /** The suite and its browser. The handles keep a later signal from reaching a reused PID. */
-  readonly processes: ProcessHandle[]
-  directories: readonly string[]
-  held?: ThreadHold
-}
-
-/**
- * Ends a supervised run, whatever failed before. The supervisor's own SIGTERM path does the work,
- * so no step needs a file. It cannot finish while a dead thread is held, and a supervisor that was
- * itself lost leaves its processes and directories here.
- */
-async function endRun(supervisor: Bun.Subprocess, started: Started): Promise<void> {
-  const { held, processes, directories } = started
-  supervisor.kill("SIGTERM")
-  await collected(held, supervisor)
-  await supervisor.exited
-  for (const handle of processes) handle.signal(SIGKILL)
-  const gone = (): boolean =>
-    (held?.release() ?? true) && processes.every((handle) => handle.exited())
-  const end = Date.now() + RETIRE_MARGIN_MS
-  while (!gone() && Date.now() < end) await Bun.sleep(10)
-  const left = processes.filter((handle) => !handle.exited()).map((handle) => handle.pid)
-  for (const handle of processes) handle.close()
-  for (const directory of directories) rmSync(directory, { recursive: true, force: true })
-  if (left.length) throw Error(`supervised processes remain: ${left.join(", ")}`)
-}
-
-/** A handle for `pid` if it still is a process of the run in `root`, which its `PROBE` names. */
-function openOwned(pid: number, root: string): ProcessHandle | undefined {
+/** Once the suite is running, its parent has already finished exec. Pin it before checking ownership. */
+function killSupervisor(pid: number, root: string): void {
   const handle = ProcessHandle.open(pid)
-  if (!handle) return undefined
+  if (!handle) throw Error("The supervisor exited before the suite was ready")
   try {
     const environment = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0")
-    if (environment.includes(`PROBE=${root}`)) return handle
-  } catch {
-    // It has exited since.
+    if (!environment.includes(`PROBE=${root}`)) throw Error("Not this suite's supervisor")
+    expect(handle.signal(SIGKILL)).toBe(0)
+  } finally {
+    handle.close()
   }
-  handle.close()
-  return undefined
 }
 
-/**
- * Runs a supervised suite whose detached browser is kept from finishing its exit, and expects the
- * supervisor to wait for it. Whatever fails, nothing it started is left when it settles.
- */
-async function retireHeldBrowser(root: string, steps: Steps = {}): Promise<void> {
+/** The browser deliberately drops the environment. Only its ancestry identifies this run. */
+function heldSuite(root: string): string[] {
   const suite = join(root, "suite.ts")
   writeFileSync(
     suite,
     `import { existsSync, writeFileSync } from "node:fs"
 const probe = process.env.PROBE
-const browser = Bun.spawn([process.execPath, "-e", ${JSON.stringify(adoptedBrowser)}], { detached: true, stdout: "ignore", stderr: "ignore" })
+writeFileSync(probe + "/supervisor", String(process.ppid))
+const browser = Bun.spawn([process.execPath, "-e", ${JSON.stringify(adoptedBrowser)}], { detached: true, env: {}, stdout: "ignore", stderr: "ignore" })
 writeFileSync(probe + "/scratch", process.env.STORAGE_SCRATCH_ROOT + "\\n" + process.env.WAFFLE_BROWSER_SHM_ROOT)
 writeFileSync(probe + "/suite", String(process.pid))
 writeFileSync(probe + "/browser", String(browser.pid))
@@ -315,10 +309,14 @@ while (!existsSync(probe + "/go") && Date.now() < end) await Bun.sleep(10)
 process.exit(0)
 `,
   )
+  return [process.execPath, suite]
+}
+
+/** The tracer must collect the dead thread before the guard can finish reaping. */
+async function retireHeldBrowser(root: string, steps: Steps = {}): Promise<void> {
   const child = Bun.spawn(
     [process.execPath, resolve(repo, "scripts/browser-supervisor.ts"), "100"].concat(
-      process.execPath,
-      suite,
+      heldSuite(root),
     ),
     {
       env: { ...process.env, PROBE: root, WAFFLE_BROWSER_PARENT: String(process.pid) },
@@ -327,32 +325,28 @@ process.exit(0)
     },
   )
   const log = { text: "" }
-  const started: Started = { processes: [], directories: [] }
+  let held: ThreadHold | undefined
   const logged = collect(child.stderr, log)
   const settled = logged.catch(() => {})
   try {
     const extended = (): boolean => log.text.includes("are already exiting")
     // The suite writes this file last.
     const browser = await waitForPidFile(join(root, "browser"), CHILD_LIMIT_MS)
-    started.directories = readFileSync(join(root, "scratch"), "utf8").split("\n")
-    for (const pid of [browser, await waitForPidFile(join(root, "suite"), 0)]) {
-      const handle = openOwned(pid, root)
-      if (handle) started.processes.push(handle)
-    }
     await steps.before?.(child)
-    const held = await ThreadHold.any(browser)
-    started.held = held
+    held = await ThreadHold.any(browser)
     await steps.after?.(child)
     writeFileSync(join(root, "go"), "")
     while (!extended() && !ended(child)) await Bun.sleep(10)
     // It waits only because the browser is in exit, with one dead thread left to collect.
     expect([extended(), ended(child), alive(held.pid)]).toEqual([true, false, false])
-    await collected(held, child)
+    await collected(held, () => ended(child))
     expect(await child.exited).toBe(0)
     await logged
     expect(log.text).not.toContain("Browser descendants remain")
   } finally {
-    await endRun(child, started)
+    child.kill("SIGTERM")
+    await collected(held, () => ended(child))
+    await child.exited
     await settled
   }
 }
@@ -366,8 +360,8 @@ function ended(child: Bun.Subprocess): boolean {
   return child.exitCode !== null || child.signalCode !== null
 }
 /** Collects the held thread once the supervisor's SIGKILL ends it, or stops with the supervisor. */
-async function collected(held: ThreadHold | undefined, supervisor: Bun.Subprocess): Promise<void> {
-  while (held && !held.release() && !ended(supervisor)) await Bun.sleep(10)
+async function collected(held: ThreadHold | undefined, finished: () => boolean): Promise<void> {
+  while (held && !held.release() && !finished()) await Bun.sleep(10)
 }
 
 linuxTest(
@@ -378,6 +372,53 @@ linuxTest(
       await retireHeldBrowser(root)
       await expectRetired(root, readPidFile(join(root, "browser")))
     } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+  HANG_CAP_MS,
+)
+
+function expectRunRetired(root: string): void {
+  const pids = ["suite", "browser"].map((file) => readPidFile(join(root, file)))
+  expect(pids).toEqual([expect.any(Number), expect.any(Number)])
+  // Checked at once: the run has already ended both and removed its directories.
+  expect(pids.map((pid) => alive(pid!))).toEqual([false, false])
+  const directories = readFileSync(join(root, "scratch"), "utf8").split("\n")
+  expect(directories.map((directory) => existsSync(directory))).toEqual([false, false])
+}
+
+linuxTest(
+  "a supervised suite and its browser are retired when the supervisor is killed",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "wc-"))
+    const cancel = new AbortController()
+    let finished = false
+    const result = runBrowserSuite(heldSuite(root), {
+      cwd: root,
+      env: { ...process.env, PROBE: root },
+      signal: cancel.signal,
+    })
+      .then(
+        () => undefined,
+        (reason: unknown) => reason,
+      )
+      .finally(() => {
+        finished = true
+      })
+    let held: ThreadHold | undefined
+    try {
+      const browser = await waitForPidFile(join(root, "browser"), CHILD_LIMIT_MS)
+      held = await ThreadHold.any(browser)
+      // The suite stays alive. Only its supervisor dies, leaving both processes to the guard.
+      killSupervisor(await waitForPidFile(join(root, "supervisor"), 0), root)
+      await collected(held, () => finished)
+      const failure = await result
+      expectRunRetired(root)
+      expect(String(failure)).toContain(`Browser suite failed (${SIGNAL_EXIT_BASE + SIGKILL})`)
+    } finally {
+      cancel.abort()
+      await collected(held, () => finished)
+      await result
       rmSync(root, { recursive: true, force: true })
     }
   },
@@ -408,15 +449,6 @@ const heldFailures: Record<string, { steps: (root: string) => Steps; error: stri
     }),
     error: "ENOENT",
   },
-  "the supervisor is killed": {
-    steps: () => ({
-      async after(supervisor) {
-        supervisor.kill("SIGKILL")
-        await supervisor.exited
-      },
-    }),
-    error: "expect(received).toEqual(expected)",
-  },
 }
 for (const [name, { steps, error }] of Object.entries(heldFailures))
   linuxTest(
@@ -440,12 +472,7 @@ for (const [name, { steps, error }] of Object.entries(heldFailures))
         )
         expect(String(failure)).toContain(error)
         expect(supervisors.map(ended)).toEqual([true])
-        const pids = ["suite", "browser"].map((file) => readPidFile(join(root, file)))
-        expect(pids).toEqual([expect.any(Number), expect.any(Number)])
-        // Checked at once: the run has already ended both and removed its directories.
-        expect(pids.map((pid) => alive(pid!))).toEqual([false, false])
-        const directories = readFileSync(join(root, "scratch"), "utf8").split("\n")
-        expect(directories.map((directory) => existsSync(directory))).toEqual([false, false])
+        expectRunRetired(root)
       } finally {
         rmSync(root, { recursive: true, force: true })
       }

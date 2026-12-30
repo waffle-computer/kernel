@@ -1,25 +1,15 @@
 /** The kernel's tables with files and nothing else, and a disk in the same thread. There is no Worker, so there are no programs. */
+import { fillOnPage } from "../kernel/page/own/fill-on-page.ts"
 import { SystemImage } from "../kernel/late/system-image.ts"
 import type { Machine } from "../kernel/page/api/page.ts"
 import type { LastCalls } from "../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../kernel/page/page-files.ts"
 import { addedTo } from "../kernel/core-install.ts"
-import {
-  DISK_OWNER,
-  DiskState,
-  Head,
-  Kernel,
-  type KernelLayout,
-  kernelLayout,
-  MEMORY_PLACES,
-  newMemory,
-  PAGE,
-  PAGE_OWNER,
-  ROOT_INO,
-  SharedStore,
-  StoreErrno,
-  USER,
-} from "../kernel/core.ts"
+import { Durable, DiskState, Head, MEMORY_PAGES, PAGE } from "../kernel/tables/store.ts"
+import { formatFiles, Kernel, newMemory } from "../kernel/core.ts"
+import { DISK_OWNER, PAGE_OWNER, USER } from "../kernel/tables/layout.ts"
+import { type KernelLayout, kernelLayout } from "../kernel/tables/memory.ts"
+import { ROOT_INO, Errno as StoreErrno } from "../kernel/tables/files.ts"
 import type { SharedDisk } from "../store/disk/disk.ts"
 import type { DiskFile } from "../store/disk/disk-file.ts"
 import { openVolume } from "../store/disk/volume.ts"
@@ -102,16 +92,23 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
   const files = new PageFiles(memory, at, lastCalls)
   files.actFor(0, 0)
   files.chown(ROOT_INO, "/", USER, USER)
+  const fill = fillOnPage(files)
   void disk?.run()
   return {
     kernel,
     files,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
-    bring: () => Promise.resolve(-StoreErrno.IO),
+    serveGraphics: () => {},
+    dropGraphics: () => {},
+    // The folder holds the file through this call. There is no supplier for a file without staged bytes.
+    bring: (row, source, _signal, given) =>
+      given ? fill(row, source, given.bytes) : Promise.resolve(-StoreErrno.IO),
     compileAhead: () => Promise.resolve(),
     placeCopies: () => {},
+    remember: () => {},
     packedProblem: () => undefined,
+    openLanes: () => Promise.reject(new Error("no program can start here")),
     stop: () => {
       disk?.stop()
       return Promise.resolve(true)
@@ -120,13 +117,13 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
 }
 /** A small budget has fewer pages than the smallest store. The first ones are nobody's then. */
 function formatFor(memory: SharedArrayBuffer, at: KernelLayout, most: number): void {
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.NO)
   if (at.pages > FEWEST_PAGES || most >= FEWEST_PAGES) return
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   w[Head.PAGE_HIGH] = at.pages - most
 }
 function diskIn(memory: SharedArrayBuffer, at: KernelLayout): DiskTurns {
-  const disk = openVolume(memory, at, DISK_OWNER + 1, new MemoryFile(), MEMORY_PLACES)
+  const disk = openVolume(memory, at, DISK_OWNER + 1, new MemoryFile(), MEMORY_PAGES)
   const kernel = new Kernel(memory, at, DISK_OWNER)
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   return new DiskTurns(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), disk)

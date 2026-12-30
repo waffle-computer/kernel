@@ -10,8 +10,8 @@ import {
 import { DiskCheck, OrderCheck } from "./checks.ts"
 import { Known } from "./known.ts"
 import { Survival } from "./medium.ts"
-import { cutNameRefused, youngVolumeRefused } from "./mutants.ts"
-import { sameFate } from "./order.ts"
+import { cutNameRefused, shortVolumeRefused, youngVolumeRefused } from "./mutants.ts"
+import { fates, sameFate } from "./order.ts"
 import type { DiskInput } from "./scenario.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import { diskSuite, orderSuite, tornSuites } from "./suite.ts"
@@ -25,10 +25,12 @@ const withoutTree = (subject: Subject) =>
   runCase(subject, {
     seed: 0n,
     input: recordWithoutFlush,
-    decisions: sameFate(Survival.EXCEPT, 3),
+    decisions: sameFate(Survival.EXCEPT, 2),
   })
 /** In the first flush with a commit, the contents come before the root record. */
 const [CONTENTS, CONTENTS_AND_ROOT] = [1, 2] as const
+/** When so many changes of its length are lost, nothing says how long the file was. */
+const LENGTHS_LOST = 2
 
 test(
   "a new volume whose first root record was cut in its first word opens",
@@ -103,6 +105,26 @@ test(
     const broken = await prepareSubject(orderSuite, "second-record-at-once")
     const { violation } = await withoutTree(broken)
     expect(violation?.property).toBe(OrderCheck.OPENS)
+  },
+  HANG_MS,
+)
+
+// Only about one seed in five hundred comes to this.
+test(
+  "a new volume that has lost its length with its root records opens",
+  async () => {
+    const suite = { ...orderSuite, mutants: [shortVolumeRefused] }
+    const withoutLength = (subject: Subject) =>
+      runCase(subject, {
+        seed: 0n,
+        input: newVolume,
+        decisions: fates([Survival.FIRST, CONTENTS, LENGTHS_LOST], [Survival.NONE, 0]),
+      })
+    expect((await withoutLength(await prepareSubject(suite))).violation).toBeUndefined()
+    const broken = await prepareSubject(suite, shortVolumeRefused.name)
+    const { violation } = await withoutLength(broken)
+    expect(violation?.property).toBe(OrderCheck.OPENS)
+    expect(violation?.detail).toContain("this file is not a volume")
   },
   HANG_MS,
 )

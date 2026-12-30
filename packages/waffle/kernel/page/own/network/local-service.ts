@@ -63,9 +63,12 @@ export class LocalService {
     const number = ++this.last
     const client: Client = { number, connection, asked: new Map(), isClosed: false }
     this.clients.set(number, client)
-    const credentials = await this.outside.peerOf(connection).catch(() => undefined)
+    const peer = await this.outside.peerOf(connection).catch(() => undefined)
     // It is closed already when the end of the listener came first.
-    if (credentials) this.post({ op: LocalOp.Accepted, client: number, credentials })
+    if (!peer) return
+    const { image, ...credentials } = peer
+    const accepted = { op: LocalOp.Accepted, client: number, credentials } as const
+    this.post(image === 0 ? accepted : { ...accepted, generation: image })
   }
   private async dismiss(client: Client): Promise<void> {
     client.isClosed = true

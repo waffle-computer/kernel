@@ -1,0 +1,441 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+ask about the system with a wrong record
+  sysinfo → EINVAL (2 times)
+  sysinfo → EFAULT
+  answers 28,28,21
+  no Linux has checked this: `sysinfo`
+
+a process of the page
+  answers 4
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, is page, parent none, user 0:0, began now
+  no Linux has checked this: `world.kernel.core`
+
+a process of the page for a user
+  answers 4
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 6, worker 1, umask 022, thread 1, session 6, is page, parent none, user 1000:100, began now
+  no Linux has checked this: `world.kernel.core`
+
+several pipes of the page
+  answers 102030405
+  root fd 0 is new: pipe 0, for reading, closes at exec
+  root fd 1 is new: pipe 0, for writing, closes at exec
+  root fd 2 is new: pipe 1, for reading, closes at exec
+  root fd 3 is new: pipe 1, for writing, closes at exec
+  root fd 4 is new: pipe 2, for reading, closes at exec
+  root fd 5 is new: pipe 2, for writing, closes at exec
+  pipe 0 is new: readers 1, writers 1, holds nothing, room 4096
+  pipe 1 is new: readers 1, writers 1, holds nothing, room 4096
+  pipe 2 is new: readers 1, writers 1, holds nothing, room 4096
+  no Linux has checked this: word IsPage of a process
+
+no pipe of the page
+  answers 0
+  no Linux has checked this: word IsPage of a process
+
+several pipes with room for one
+  answers -33
+  no Linux has checked this: word IsPage of a process
+
+end a Worker that rests
+  answers 1
+  worker 20: state idle → dead
+  no Linux has checked this: `world.words`
+
+end a Worker that has had something to do
+  answers 0
+  no Linux has checked this: `world.words`
+
+end a Worker that holds a process
+  answers 0
+  no Linux has checked this: `world.words`
+
+end a Worker that is busy
+  answers 0
+  no Linux has checked this: `world.words`
+
+end a Worker that has programs
+  answers 0
+  no Linux has checked this: `world.words`
+
+a process of the page when all rows are taken
+  answers -6
+  no Linux has checked this: `world.kernel.core`
+
+the page signals a group
+  answers 0
+  wakes child 1 and child 2 and Worker 2
+  child 1: state runs → is killed by INT
+  child 2: state runs → is killed by INT
+
+the page asks for a group
+  answers 0
+
+the page signals nobody
+  answers -71
+
+the page stops a group
+  answers 0
+  wakes root and child 1 and child 2 and Worker 2
+  root: last child none → 7 was stopped by TSTP
+  child 1: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1
+  child 2: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1
+  the system: stopped none → 2
+
+be the first process
+  answers 0
+  root is gone
+  the system: process number 1 none → process 1
+  process 1 is new: state runs, pid 1, group 1, worker 1, umask 022, thread 1, session 1, parent none, user 0:0, began then, works in /open
+  no Linux has checked this: `world.programs`
+
+be the first process when there is one
+  answers -20
+  no Linux has checked this: `world.programs`
+
+restart a system
+  answers 0
+  wakes root and owner and group and stranger and child 1 and child 2 and the page for who has left and Worker 2
+  root: state runs → is killed by KILL
+  owner: state runs → is killed by KILL
+  group: state runs → is killed by KILL
+  stranger: state runs → is killed by KILL
+  child 1: state runs → is killed by KILL
+  child 2: state runs → is killed by KILL
+  the system: over none → 1
+  may stop with: the system: over none → 1
+  or also: root: state runs → is killed by KILL
+  or also: owner: state runs → is killed by KILL
+  or also: group: state runs → is killed by KILL
+  or also: stranger: state runs → is killed by KILL
+  or also: child 1: state runs → is killed by KILL
+  no Linux has checked this: `world.programs`
+
+halt a system
+  answers 0
+  wakes root and owner and group and stranger and child 1 and child 2 and the page for who has left and Worker 2
+  root: state runs → is killed by KILL
+  owner: state runs → is killed by KILL
+  group: state runs → is killed by KILL
+  stranger: state runs → is killed by KILL
+  child 1: state runs → is killed by KILL
+  child 2: state runs → is killed by KILL
+  the system: over none → 3
+  may stop with: the system: over none → 3
+  or also: root: state runs → is killed by KILL
+  or also: owner: state runs → is killed by KILL
+  or also: group: state runs → is killed by KILL
+  or also: stranger: state runs → is killed by KILL
+  or also: child 1: state runs → is killed by KILL
+  no Linux has checked this: `world.programs`
+
+turn a system off
+  answers 0
+  wakes root and owner and group and stranger and child 1 and child 2 and the page for who has left and Worker 2
+  root: state runs → is killed by KILL
+  owner: state runs → is killed by KILL
+  group: state runs → is killed by KILL
+  stranger: state runs → is killed by KILL
+  child 1: state runs → is killed by KILL
+  child 2: state runs → is killed by KILL
+  the system: over none → 2
+  may stop with: the system: over none → 2
+  or also: root: state runs → is killed by KILL
+  or also: owner: state runs → is killed by KILL
+  or also: group: state runs → is killed by KILL
+  or also: stranger: state runs → is killed by KILL
+  or also: child 1: state runs → is killed by KILL
+  no Linux has checked this: `world.programs`
+
+turn a system off twice
+  answers -10
+  no Linux has checked this: `world.programs`
+
+turn off what is no system
+  answers -52
+  no Linux has checked this: `world.kernel.reboot`
+
+do something with a system that there is not
+  answers -28
+  no Linux has checked this: `world.programs`
+
+a program restarts the system
+  reboot → left
+  wakes root and owner and group and stranger and child 1 and child 2 and the page for who has left and Worker 2
+  root: state runs → is killed by KILL
+  owner: state runs → is killed by KILL
+  group: state runs → is killed by KILL
+  stranger: state runs → is killed by KILL
+  child 1: state runs → is killed by KILL
+  child 2: state runs → is killed by KILL
+  the system: over none → 1
+  may stop with: the system: over none → 1
+  or also: root: state runs → is killed by KILL
+  or also: owner: state runs → is killed by KILL
+  or also: group: state runs → is killed by KILL
+  or also: stranger: state runs → is killed by KILL
+  or also: child 1: state runs → is killed by KILL
+  no Linux has checked this: `world.programs`
+
+another program turns the system off
+  reboot → left
+  wakes root and owner and group and stranger and child 1 and child 2 and the page for who has left and Worker 2
+  root: state runs → is killed by KILL
+  owner: state runs → is killed by KILL
+  group: state runs → is killed by KILL
+  stranger: state runs → is killed by KILL
+  child 1: state runs → is killed by KILL
+  child 2: state runs → is killed by KILL
+  the system: over none → 2
+  may stop with: the system: over none → 2
+  or also: root: state runs → is killed by KILL
+  or also: owner: state runs → is killed by KILL
+  or also: group: state runs → is killed by KILL
+  or also: stranger: state runs → is killed by KILL
+  or also: child 1: state runs → is killed by KILL
+  no Linux has checked this: `world.programs`
+
+a program does what is none of the commands
+  reboot → EINVAL (2 times)
+  answers -28,-28
+  no Linux has checked this: `world.programs`
+
+a program turns off what is no system
+  reboot → ENOSYS
+  no Linux has checked this: `reboot`
+
+stop a system
+  wakes root and owner and group and stranger and child 1 and child 2 and the page for who has left and Worker 2
+  root: state runs → is killed by KILL
+  owner: state runs → is killed by KILL
+  group: state runs → is killed by KILL
+  stranger: state runs → is killed by KILL
+  child 1: state runs → is killed by KILL
+  child 2: state runs → is killed by KILL
+  the system: over none → 5
+  may stop with: the system: over none → 5
+  or also: root: state runs → is killed by KILL
+  or also: owner: state runs → is killed by KILL
+  or also: group: state runs → is killed by KILL
+  or also: stranger: state runs → is killed by KILL
+  or also: child 1: state runs → is killed by KILL
+  no Linux has checked this: `world.programs`
+
+stop programs without a system
+  wakes root and owner and group and stranger and child 1 and the page for who has left and Worker 2
+  root: state runs → is killed by KILL
+  owner: state runs → is killed by KILL
+  group: state runs → is killed by KILL
+  stranger: state runs → is killed by KILL
+  child 1: state runs → is killed by KILL
+  the system: over none → 5
+  may stop with: the system: over none → 5
+  or also: root: state runs → is killed by KILL
+  or also: owner: state runs → is killed by KILL
+  or also: group: state runs → is killed by KILL
+  or also: stranger: state runs → is killed by KILL
+  no Linux has checked this: `world.kernel.forceStop`
+
+stop a system that is over
+  wakes root and owner and group and stranger and child 1 and child 2 and Worker 2
+  root: state runs → is killed by KILL
+  owner: state runs → is killed by KILL
+  group: state runs → is killed by KILL
+  stranger: state runs → is killed by KILL
+  child 1: state runs → is killed by KILL
+  child 2: state runs → is killed by KILL
+  may stop with: root: state runs → is killed by KILL
+  or also: owner: state runs → is killed by KILL
+  or also: group: state runs → is killed by KILL
+  or also: stranger: state runs → is killed by KILL
+  or also: child 1: state runs → is killed by KILL
+  no Linux has checked this: `world.programs`
+
+end all programs
+  wakes root and owner and group and stranger and child 1 and child 2 and Worker 2
+  owner: state runs → is killed by KILL
+  group: state runs → is killed by KILL
+  stranger: state runs → is killed by KILL
+  child 1: state runs → is killed by KILL
+  child 2: state runs → is killed by KILL
+  may stop with: owner: state runs → is killed by KILL
+  or also: group: state runs → is killed by KILL
+  or also: stranger: state runs → is killed by KILL
+  or also: child 1: state runs → is killed by KILL
+  no Linux has checked this: `world.programs`
+
+start a program
+  answers 6
+  the system: next pid 6 → 7, blocks none → 1, queued none → 1
+  the blocks: of process 6 none → 1
+  process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
+  process 6 fd 0 is new: same as root fd 0
+  process 6 fd 2 is new: same as root fd 2
+  process 6 fd 3 is new: same as root fd 3, was open at the start
+  command 0 is new: first 6, left 1, begins
+  no Linux has checked this: `world.words`
+
+start a program in a Worker that has nothing to do
+  answers 6
+  wakes process 6 and Worker 2
+  the system: next pid 6 → 7, blocks none → 1
+  worker 2: state idle → busy
+  the blocks: of process 6 none → 1
+  process 6 is new: state runs, pid 6, group 6, worker 2, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
+  process 6 fd 0 is new: same as root fd 0
+  process 6 fd 2 is new: same as root fd 2
+  process 6 fd 3 is new: same as root fd 3, was open at the start
+  command 0 is new: first 6, left 1, begins
+  no Linux has checked this: `world.words`
+
+start process number 1
+  answers 1
+  the system: next pid 6 → 2, blocks none → 1, queued none → 1, pids again none → 1, process number 1 none → process 1
+  the blocks: of process 1 none → 1
+  process 1 is new: state is ready, pid 1, group 1, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 1, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
+  process 1 fd 0 is new: same as root fd 0
+  process 1 fd 2 is new: same as root fd 2
+  process 1 fd 3 is new: same as root fd 3, was open at the start
+  command 0 is new: first 1, left 1, begins
+  no Linux has checked this: `world.words`
+
+start process number 1 when there is one
+  answers -20
+  no Linux has checked this: `world.words`
+
+start process number 1 with a descriptor that is not there
+  answers -8
+  no Linux has checked this: `world.words`
+
+start a program after process number 1
+  answers 6
+  the system: next pid 2 → 7, blocks 1 → 2, queued 1 → 2
+  the blocks: of process 6 none → 1
+  process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, app 1, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
+  process 6 fd 0 is new: same as root fd 0
+  process 6 fd 2 is new: same as root fd 2
+  process 6 fd 3 is new: same as root fd 3, was open at the start
+  command 1 is new: first 6, left 1, begins
+  no Linux has checked this: `world.words`
+
+start a program with another gateway than the page's
+  answers 6
+  the system: next pid 6 → 7, blocks none → 1, queued none → 1
+  the blocks: of process 6 none → 1
+  process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, gateway 77, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
+  process 6 fd 0 is new: same as root fd 0
+  process 6 fd 2 is new: same as root fd 2
+  process 6 fd 3 is new: same as root fd 3, was open at the start
+  command 0 is new: first 6, left 1, begins
+  no Linux has checked this: `world.words`
+
+start a program with nothing
+  answers 6
+  the system: next pid 6 → 7, blocks none → 1, queued none → 1
+  the blocks: of process 6 none → 1
+  process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
+  command 0 is new: first 6, left 1, begins
+  no Linux has checked this: `world.kernel.core`
+
+start a program with one pipe twice
+  answers 6
+  the system: next pid 6 → 7, blocks none → 1, queued none → 1
+  the blocks: of process 6 none → 1
+  process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
+  process 6 fd 0 is new: same as root fd 1
+  process 6 fd 1 is new: same as root fd 1
+  process 6 fd 2 is new: same as root fd 1
+  process 6 fd 3 is new: same as root fd 3, was open at the start
+  command 0 is new: first 6, left 1, begins
+  no Linux has checked this: `world.words`
+
+start a program with a descriptor that is not there
+  answers -8
+  no Linux has checked this: `world.words`
+
+start a program with a long request
+  answers 6
+  the system: next pid 6 → 7, blocks none → 1, queued none → 1
+  the blocks: of process 6 none → 1
+  process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 20040, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 20040 bytes #8fe125e4, works in /open
+  process 6 fd 0 is new: same as root fd 0
+  process 6 fd 2 is new: same as root fd 2
+  process 6 fd 3 is new: same as root fd 3, was open at the start
+  command 0 is new: first 6, left 1, begins
+  no Linux has checked this: `world.words`
+
+start a program when all rows are taken
+  answers -6
+  no Linux has checked this: `world.words`
+
+start a program when there are too many
+  answers -6
+  no Linux has checked this: `world.words`
+
+start a program after the system
+  answers -6
+  no Linux has checked this: `world.words`
+
+signal an app
+  answers 0
+  wakes process 6 and child 1 and child 2 and Worker 2
+  process 6: state is ready → is killed by TERM
+  child 1: state runs → is killed by TERM
+  child 2: state runs → is killed by TERM
+  may stop with: process 6: state is ready → is killed by TERM
+  or also: child 1: state runs → is killed by TERM
+  no Linux has checked this: `world.words`
+
+ask for an app
+  answers 0
+  no Linux has checked this: `world.words`
+
+signal an app that is not there
+  answers -71
+  no Linux has checked this: `world.words`
+
+signal no app
+  answers -71
+  no Linux has checked this: `world.words`
+
+send an app a signal that there is not
+  answers -28
+  no Linux has checked this: `world.words`
+
+count an app
+  answers 3,0,0
+  no Linux has checked this: `world.words`
+
+count an app when some have ended
+  answers 2
+  no Linux has checked this: `world.words`
+
+the program of an app has begun
+  command 0: no longer begins
+  no Linux has checked this: `world.words`
+
+start a program with a terminal
+  answers 6
+  the system: next pid 6 → 7, blocks 1 → 2, queued none → 1
+  terminal 0: foreground none → 6, session none → 6
+  the blocks: of process 6 none → 1
+  process 6 is new: state is ready, pid 6, group 6, worker -1, umask 022, job begin, job module -1, job bytes 53, terminal 0, thread 1, session 6, app 0, parent root, user 1000:100, began now, gets 53 bytes #fd27815e, works in /open
+  process 6 fd 0 is new: same as root fd 0
+  process 6 fd 2 is new: same as root fd 2
+  process 6 fd 3 is new: same as root fd 3, was open at the start
+  command 0 is new: first 6, left 1, begins
+  no Linux has checked this: `world.words`
+
+start a program with a terminal that another one has
+  answers -63
+  no Linux has checked this: `world.words`
+
+start a program with a terminal that is not there
+  answers -59
+  no Linux has checked this: `world.words`
+
+start a program with a terminal that there can't be
+  answers -59
+  no Linux has checked this: `world.words`

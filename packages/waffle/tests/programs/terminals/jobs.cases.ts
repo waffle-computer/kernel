@@ -97,13 +97,11 @@ const cases: readonly Case[] = [
     name: "a new size from the background",
     script: "background size; echo status $?",
     out: lines("exited with 0, now 5 by 6", "status 0"),
-    fails: { new: "a new size from the background asks for the foreground" },
   },
   {
     name: "an orphan can't take the foreground",
     script: "background orphan-takes; echo status $?",
     out: lines("exited with 0", "ENOTTY", "status 0"),
-    fails: { new: "tcsetpgrp of an orphan in the background says EIO" },
   },
   {
     name: "nothing but SIGSTOP stops an orphan",
@@ -211,6 +209,16 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    name: "a terminal that is opened only to write to doesn't become the one of a session",
+    script: "controlling one-way; echo status $?",
+    out: lines(
+      "O_WRONLY: /dev/tty ENXIO, TIOCSCTTY EPERM, then /dev/tty ENXIO, exited with 0",
+      "O_RDONLY: /dev/tty ok, TIOCSCTTY ok, then /dev/tty ok, exited with 0",
+      "status 0",
+    ),
+    fails: { typescript: "it does, whatever it is opened for" },
+  },
+  {
     name: "who can't take a terminal or its foreground",
     script: "controlling refused; echo status $?",
     out: lines(
@@ -230,7 +238,6 @@ const cases: readonly Case[] = [
     name: "a group that isn't there can't be the foreground",
     script: "controlling no-group; echo status $?",
     out: lines("tcsetpgrp ESRCH, it is still 1", "status 0"),
-    fails: { new: "tcsetpgrp says EPERM for a group that isn't there" },
   },
   {
     name: "the master knows the foreground",
@@ -241,7 +248,6 @@ const cases: readonly Case[] = [
     name: "the master knows the session",
     script: "controlling session-of-master; echo status $?",
     out: lines("session 1", "status 0"),
-    fails: { new: "the master can't be asked for the session" },
   },
   {
     name: "a member that gives the terminal up does it for itself",
@@ -364,6 +370,19 @@ const cases: readonly Case[] = [
     name: "a stop holds the read of a second thread",
     script: "thread-jobs parked; echo status $?",
     out: lines("stopped by 19", "it says nothing", 'then "line\\n"', "exited with 0", "status 0"),
+  },
+  {
+    name: "a call from the background ends when the first thread has taken the signal for it",
+    script: "thread-jobs raced; echo status $?",
+    out: lines(
+      "reads: each call ends, exited with 0",
+      "writes: each call ends, exited with 0",
+      "changes: each call ends, exited with 0",
+      "status 0",
+    ),
+    limitMs: 200_000,
+    onlyInRust:
+      "in TypeScript nobody wakes the thread that called when the first one takes the signal before it waits, and in some runs that never happens",
   },
 ]
 export default cases

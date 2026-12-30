@@ -1,5 +1,5 @@
 /** Vite as it is, behind the way to a server in here: its page, its WebSocket, and a change that shows up. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import type { AddressInfo } from "node:net"
 import { tmpdir } from "node:os"
@@ -15,6 +15,9 @@ import { startPreviewReferenceHost } from "../../preview-host-reference.ts"
 import { listenFor } from "./native.ts"
 import { Place, textOf, until } from "./place.ts"
 import { serverOf } from "./product.ts"
+import { chooseForFile } from "../scene.ts"
+
+await chooseForFile(afterAll)
 
 const LIMIT_MS = 60_000
 const LOOPBACK = "127.0.0.1"
@@ -46,7 +49,7 @@ const portOf = (server: { address(): AddressInfo | string | null } | null): numb
 async function shown(port: number, native: number) {
   const place = await Place.open()
   closers.push(() => place.outside.stop())
-  const inside = await Outside.start(place.page)
+  const inside = await Outside.start(place.page, { core: place.core })
   closers.push(() => inside.stop())
   const endListener = await listenFor(inside, port, native)
   const listener = listeningIn(place.outside.sockets)[0]!

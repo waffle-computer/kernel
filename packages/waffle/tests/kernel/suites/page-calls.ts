@@ -1,27 +1,39 @@
 /** What the page can ask for, as a product asks for it. The cases stand in `../page/api/GROUP/cases.ts`. */
 import { join } from "node:path"
+import { isInRust } from "../core/files.ts"
 import type { PageCases } from "../page/api/browser.ts"
+import type { Fails } from "../page/api/case.ts"
 import { divided, groupOf } from "../runner/divided.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
-import { kernelGuests } from "../runner/kernel-guests.ts"
+import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { Kernel, When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
 import { planned } from "../runner/plan.ts"
 import { ran } from "../runner/ran.ts"
 import { Site } from "../runner/sites.ts"
-import { MINUTE_MS, ONLY_NEW, PAGES, shares, type Suite } from "../runner/suite.ts"
+import { LARGE, MINUTE_MS, ONLY_NEW, PAGES, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
+import { answerTo } from "./page-answers.ts"
 import { emptyDisk, noteDiskUse } from "./site-disk.ts"
 
 const API = join(import.meta.dir, "../page/api")
 const tool = guestOf(join(API, "catalog/tool.c"))
-/** The page brings these itself, as it would programs from somewhere else. All but the first and the last are prepared, and have a receipt. */
+const threads = guestOf(join(API, "catalog/counting-threads.c"))
+/** The page brings these itself, as it would programs from somewhere else. Those that are prepared have a receipt. */
 const BROUGHT: readonly Guest[] = [
   { ...tool, isUnprepared: true },
   { ...tool, name: "prepared" },
   guestOf(join(API, "catalog/forks.c")),
-  guestOf(join(API, "catalog/counting-threads.c")),
+  guestOf(join(API, "catalog/forking-threads.c")),
+  threads,
+  { ...threads, name: "strange-threads", isUnprepared: true },
+  // It begins with 512 MiB and may have 1 GiB.
+  {
+    ...threads,
+    name: "large-threads",
+    flags: ["-Wl,--initial-memory=536870912", "-Wl,--max-memory=1073741824"],
+  },
   // The page gets its two files, `/parts.raw` and `/parts.side`, and joins them itself.
   {
     ...guestOf(join(API, "catalog/parts.c")),
@@ -49,14 +61,24 @@ export const OF_CASES: readonly Guest[] = [
   "network/addresses.c",
   "network/crew.c",
   "network/dials.c",
+  "network/images.c",
   "network/serves.c",
+  "observe/ends-with-input.c",
   "rooted/rival.c",
+  "streams/threaded-generator.c",
   "streams/yes.c",
   "terminals/glass.c",
+  "windows/card.c",
+  "windows/card-signals.c",
+  "windows/card-threads.c",
 ]
   .map((file) => guestOf(join(API, file)))
   .concat(kernelGuests("names"))
-const GUESTS = BROUGHT.concat(OF_CASES)
+/** These wait for programs and files that only a page's server has. */
+const LATE = ["exec-waits.c", "open-waits.c"].map((file) =>
+  guestOf(join(import.meta.dir, "../../page/page-life", file)),
+)
+const GUESTS = BROUGHT.concat(guestsApart("jsguest"), OF_CASES, LATE)
 /** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
 const WITH_RUN = [
   "libc-popen",
@@ -79,6 +101,8 @@ const PARTS = shares(3)
 /** How long each group takes in the browsers, on average. A number that is wrong only makes one part longer than the others. */
 const SECONDS: Readonly<Record<string, number>> = {
   life: 114,
+  windows: 42,
+  "late programs": 40,
   "page files": 35,
   terminals: 29,
   "start and end": 29,
@@ -93,7 +117,8 @@ const SECONDS: Readonly<Record<string, number>> = {
   run: 13,
   rooted: 8,
   images: 7,
-  observe: 4,
+  "late-files": 7,
+  observe: 14,
 }
 /** The page's name for `PageCases`. */
 const READY = "pageCases"
@@ -102,33 +127,51 @@ interface InPage {
   readonly pageCases: PageCases
 }
 
-async function pageCalls(run: TestRun): Promise<void> {
-  const tab = await TestPage.open(run, Site.Calls, { ready: READY })
-  const names = await tab.evaluate(
-    () => (globalThis as unknown as InPage).pageCases.names(),
-    undefined,
-  )
-  const inPage = names.map(([name, known]) => ({
-    name,
-    known,
-    work: () => tab.evaluate(runInPage, name),
-  }))
-  const programs = (await olderPrograms()).map((program) => ({
-    name: `run: ${program.name}`,
-    known: undefined,
-    work: () => check(tab, program),
-  }))
-  const all = inPage.concat(programs)
-  const partOf = divided(
-    all.map(({ name }) => groupOf(name)),
+interface Case {
+  readonly name: string
+  readonly isLarge: boolean
+}
+/** The large ones are a part of their own, and the groups of all others are shared out by their time. */
+function partOf<T extends Case>({ plan }: TestRun, all: readonly T[]): readonly T[] {
+  if (plan.part === LARGE) return all.filter(({ isLarge }) => isLarge)
+  const others = all.filter(({ isLarge }) => !isLarge)
+  const places = divided(
+    others.map(({ name }) => groupOf(name)),
     SECONDS,
     PARTS.length,
   )
-  const part = PARTS.indexOf(run.plan.part)
-  const mine = all.filter(({ name }) => partOf.get(groupOf(name)) === part)
-  for (const { name, work, known } of run.choose(mine)) {
+  const part = PARTS.indexOf(plan.part)
+  return others.filter(({ name }) => places.get(groupOf(name)) === part)
+}
+/** Why the core of this run is known to fail a case. */
+export const knownIn = ({ fails, failsInTypeScript }: Fails): string | undefined =>
+  fails ?? (isInRust() ? undefined : failsInTypeScript)
+
+async function pageCalls(run: TestRun): Promise<void> {
+  const respond = (path: string): Promise<Response | undefined> => answerTo(path, () => tab.url)
+  const tab: TestPage = await TestPage.open(run, Site.Calls, { ready: READY, respond })
+  const listed = await tab.evaluate(
+    () => (globalThis as unknown as InPage).pageCases.list(),
+    undefined,
+  )
+  const inPage = listed.map((one) => ({
+    name: one.name,
+    limitMs: one.limitMs ?? HANG_MS,
+    known: knownIn(one),
+    isLarge: one.isLarge,
+    work: () => tab.evaluate(runInPage, one.name),
+  }))
+  const programs = (await olderPrograms()).map((program) => ({
+    name: `run: ${program.name}`,
+    limitMs: HANG_MS,
+    known: undefined,
+    isLarge: false,
+    work: () => check(tab, program),
+  }))
+  const all = inPage.concat(programs)
+  for (const { name, work, known, limitMs } of run.choose(partOf(run, all))) {
     await run.test(name, work, {
-      limitMs: HANG_MS,
+      limitMs,
       known,
       describe: () => tab.describe(describeInPage),
       recover: () => startAnew(tab),
@@ -160,14 +203,15 @@ const startInPage = (path: string): Promise<string> =>
 const runInPage = (name: string): Promise<string | undefined> =>
   (globalThis as unknown as InPage).pageCases.run(name)
 const isFreeInPage = (): boolean => (globalThis as unknown as InPage).pageCases.isFree()
-const describeInPage = (): string => (globalThis as unknown as InPage).pageCases.describe()
+const describeInPage = (): Promise<string> => (globalThis as unknown as InPage).pageCases.describe()
 
 const suite: Suite = {
   about: "The page's own calls: commands, files, terminals and the like",
   engines: PAGES,
   kernels: ONLY_NEW,
-  parts: PARTS,
-  limitMs: 5 * MINUTE_MS,
+  parts: [LARGE].concat(PARTS),
+  // For what hangs. On a busy machine it takes more than five.
+  limitMs: 15 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
   guests: async () => GUESTS.concat((await olderPrograms()).map(({ guest }) => guest)),

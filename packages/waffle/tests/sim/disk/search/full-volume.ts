@@ -1,14 +1,8 @@
-import {
-  DiskHold,
-  FileState,
-  Head,
-  isDirty,
-  ROOT_INO,
-  type SharedStore,
-  StoreErrno as Errno,
-  type StoreSizes,
-} from "../../../kernel/core.ts"
-import { fileState, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { FileState, Head, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
+import { isDirty } from "../../../../kernel/tables/disk.ts"
+import { ROOT_INO, Errno } from "../../../../kernel/tables/files.ts"
+import type { SharedStore } from "../../../kernel/core.ts"
+import { fileState, isLetGo, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../../store/disk/space.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { isLog, Recorder, type Write } from "../../../store/recorder.ts"
@@ -166,7 +160,7 @@ async function deletedAfterLastSave(start: Start, then: Then): Promise<void> {
     if (then === Then.LAST_FLUSH)
       file.flushed = () => {
         // The flushes before that one come while everything that has changed still waits.
-        if (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO || isDirty(w)) return
+        if (!isLetGo(w) || isDirty(w)) return
         told.put(store, "/large", 2, LARGE_PAGES)
       }
     yield* waitFor(FileState.CLOSED)
@@ -225,6 +219,8 @@ const [IDLE_MIB, IDLE_PAGES] = [12, 64] as const
 const [STAY, EARLY] = [2, 4] as const
 /** New ones go to the first room that is free, which belonged to the files behind those that stay. */
 const NEW_FILES = 3
+/** Less than the disk Worker waits before it sets room aside. That flushes too, until nothing waits any more. */
+const IDLE_MS = 500
 
 /**
  * Most files of a nearly full volume are deleted at once. Older commits still name their blocks, so the disk Worker makes
@@ -248,7 +244,7 @@ export async function idleFlushes(): Promise<void> {
     for (let i = made - EARLY; i > STAY; i--) told.remove(store, old(i))
     yield* saveAll()
     if (held.count <= disk.space.unused) throw new Error("enough blocks are free")
-    yield SECOND_MS
+    yield IDLE_MS
     if (held.count > disk.space.unused)
       fails(FixedCheck.SOON, "deleted blocks wait for a program", `${held.count} blocks`)
     for (let i = 1; i <= NEW_FILES; i++) {

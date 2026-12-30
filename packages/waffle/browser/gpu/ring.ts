@@ -245,7 +245,8 @@ export class RecordRing {
    * Wakes are hints; always rescan readiness. No message delivery is required.
    */
   wait(seen: number, timeoutMs: number, checkLiveness: () => void): RingWaitResult {
-    const timeout = waitSlice(seen, timeoutMs)
+    checkWait(seen, timeoutMs)
+    const timeout = minimum(timeoutMs, WAIT_SLICE_MS)
     checkLiveness()
     if (this.terminal()) return "terminal"
     const result = atomicsWait(this.#cells, WAKE, seen, timeout)
@@ -253,11 +254,11 @@ export class RecordRing {
     return this.terminal() ? "terminal" : result
   }
 
-  /** A single bounded native async wait, not a per-connection service loop. */
-  waitAsync(seen: number, timeoutMs: number): ReturnType<typeof atomicsWaitAsync> {
-    const timeout = waitSlice(seen, timeoutMs)
+  /** A single native async wait, not a per-connection service loop. Wakes are hints here too. */
+  waitAsync(seen: number, timeoutMs = Infinity): ReturnType<typeof atomicsWaitAsync> {
+    checkWait(seen, timeoutMs)
     if (this.terminal()) return { async: false, value: "terminal" }
-    return atomicsWaitAsync(this.#cells, WAKE, seen, timeout)
+    return atomicsWaitAsync(this.#cells, WAKE, seen, timeoutMs)
   }
 
   #write(record: Uint8Array): RingWriteResult {
@@ -365,9 +366,8 @@ function terminalFrom(publication: bigint): RingTerminal | undefined {
   return reason === 0 ? undefined : { kind: RingResultKind.terminal, reason }
 }
 
-function waitSlice(seen: number, timeoutMs: number): number {
+function checkWait(seen: number, timeoutMs: number): void {
   if (!integer(seen) || seen < -0x80000000 || seen > 0x7fffffff)
     throw new RangeErrorConstructor("record ring wake sample must be an i32")
   if (!(timeoutMs >= 0)) throw new RangeErrorConstructor("record ring wait timeout is invalid")
-  return minimum(timeoutMs, WAIT_SLICE_MS)
 }

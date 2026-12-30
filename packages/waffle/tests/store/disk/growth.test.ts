@@ -1,12 +1,18 @@
-import { expect, test } from "bun:test"
-import { Head, OpenFlag, PAGE, ROOT_INO, type SharedStore, StoreErrno } from "../../kernel/core.ts"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { Head, PAGE } from "../../../kernel/tables/store.ts"
+import { OpenFlag, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { SEGMENT_BLOCKS } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { chooseForFile } from "../../kernel/scene.ts"
+import { expectCommit, expectDiskCore, expectPages, expectRemoved } from "./checked.ts"
 import { mounted } from "../mounted.ts"
+import type { Programs } from "../programs.ts"
+
+await chooseForFile(afterAll)
 
 /** Contents of four segments fit into memory, so one save can take much more than what is always kept free beside them. */
-const SIZES = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
+const SIZES = { inodes: 256, pages: 1024 }
 const FILES = 60
 const FILE_PAGES = 64
 /** The most that is changed between two saves. Programs keep some pages of memory free. */
@@ -30,11 +36,12 @@ function randomFrom(seed: number): (end: number) => number {
 class Files {
   readonly file = new MemoryFile()
   readonly disk: SharedDisk
-  readonly store: SharedStore
+  readonly store: Programs
   private readonly pages = new Uint8Array(FILES * FILE_PAGES)
   private readonly random: (end: number) => number
   constructor(seed: number) {
     const { store, disk } = mounted(this.file, SIZES)
+    expectDiskCore(disk)
     this.store = store
     this.disk = disk
     this.random = randomFrom(seed)
@@ -42,11 +49,12 @@ class Files {
   write(page: number): void {
     const value = 1 + this.random(255)
     const path = `/${Math.floor(page / FILE_PAGES)}`
-    const h = this.store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    const h = this.store.open(path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    expect(h).toBeGreaterThan(0)
     const at = (page % FILE_PAGES) * PAGE
     if (this.store.write(h, new Uint8Array(PAGE).fill(value), at) !== PAGE)
       throw new Error(`page ${page} was not taken`)
-    this.store.close(h)
+    expect(this.store.close(h)).toBe(0)
     this.pages[page] = value
   }
   /** Change pages all over the files, so that what they leave free on the disk lies in pieces. */
@@ -66,18 +74,20 @@ class Files {
   }
   /** What a new page finds after a crash that loses everything that was not flushed. */
   checkSaved(): void {
-    const { store } = mounted(
+    const { store, disk } = mounted(
       this.file.crashed(() => false),
       SIZES,
     )
-    const found = new Uint8Array(this.pages.length)
-    const into = new Uint8Array(PAGE)
-    for (let page = 0; page < found.length; page++) {
-      const h = store.open(ROOT_INO, `/${Math.floor(page / FILE_PAGES)}`, OpenFlag.READ, 0)
-      if (store.read(h, into, (page % FILE_PAGES) * PAGE) > 0) found[page] = into[0]!
-      store.close(h)
+    expectDiskCore(disk)
+    for (let file = 0; file < FILES; file++) {
+      const path = `/${file}`
+      const first = file * FILE_PAGES
+      const values = Array.from(this.pages.subarray(first, first + FILE_PAGES))
+      // A written page always has a nonzero value. Zeros before the last one are holes.
+      values.length = values.findLastIndex((value) => value !== 0) + 1
+      if (values.length) expectPages(store, path, values)
+      else expect(store.open(path, OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
     }
-    expect(found).toEqual(this.pages)
   }
 }
 /** What the disk Worker does before each turn. */
@@ -166,15 +176,23 @@ test("a disk that does not let the file grow is asked again a second later, and 
   const size = file.getSize()
   file.limit = size
   files.saveUntilTight(100)
-  disk.growAhead()
-  expect(file.getSize()).toBe(size)
-  expect(disk.isTight).toBe(false)
-  Bun.sleepSync(1001)
-  expect(disk.isTight).toBe(true)
-  file.limit = Infinity
-  disk.growAhead()
-  expect(disk.isTight).toBe(false)
-  expect(file.getSize()).toBeGreaterThan(size)
+  const retry = 1000
+  let now = Math.floor(performance.now())
+  const clock = spyOn(performance, "now").mockImplementation(() => now)
+  try {
+    disk.growAhead()
+    expect(file.getSize()).toBe(size)
+    now += retry - 1
+    expect(disk.isTight).toBe(false)
+    now += 1
+    expect(disk.isTight).toBe(true)
+    file.limit = Infinity
+    disk.growAhead()
+    expect(disk.isTight).toBe(false)
+    expect(file.getSize()).toBeGreaterThan(size)
+  } finally {
+    clock.mockRestore()
+  }
 })
 
 test("a save that needs room asks for it, however short ago the disk did not let the file grow", () => {
@@ -183,66 +201,82 @@ test("a save that needs room asks for it, however short ago the disk did not let
   files.saveUntilTight(100)
   const size = file.getSize()
   file.limit = size
-  disk.growAhead()
-  file.limit = Infinity
-  // Within the second in which the disk is not asked to let the file grow for later saves.
-  while (file.getSize() === size) {
-    if (disk.isTight) return
-    files.change(MOST)
-    disk.save()
-    expect(store.w[Head.FULL]).toBe(0)
+  // A save must still be able to grow the file during the pause after a refusal.
+  const now = performance.now()
+  const clock = spyOn(performance, "now").mockReturnValue(now)
+  try {
+    disk.growAhead()
+    file.limit = Infinity
+    for (let round = 0; file.getSize() === size; round++) {
+      if (round > 500) throw new Error("the save never grew the file")
+      expect(disk.isTight).toBe(false)
+      files.change(MOST)
+      disk.save()
+      expect(store.w[Head.FULL]).toBe(0)
+    }
+  } finally {
+    clock.mockRestore()
   }
+  expect(file.getSize()).toBeGreaterThan(size)
   files.checkSaved()
 })
 
 /** Delete that file, and save small changes until the volume's file gets shorter. */
-function deleteLarge(file: MemoryFile, store: SharedStore, disk: SharedDisk): void {
+function deleteLarge(file: MemoryFile, store: Programs, disk: SharedDisk): void {
   const size = file.getSize()
-  expect(store.unlink(ROOT_INO, "/large")).toBe(0)
+  expectRemoved(store, "/large")
+  expect(store.open("/large", OpenFlag.READ, 0)).toBe(-StoreErrno.NOENT)
   for (let i = 0; file.getSize() >= size; i++) {
     if (i > 100) throw new Error("the file never got shorter")
-    store.close(store.open(ROOT_INO, `/${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644))
+    const created = store.open(`/${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    expect(created).toBeGreaterThan(0)
+    expect(store.close(created)).toBe(0)
     disk.save()
     while (disk.step());
   }
 }
 test("a file that got shorter does not have to grow again for the next save", () => {
   const { file, disk, store } = new Files(6)
-  const h = store.open(ROOT_INO, "/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  const h = store.open("/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  expect(h).toBeGreaterThan(0)
   for (let page = 0; page < LARGE_PAGES; page++) {
     expect(store.write(h, new Uint8Array(PAGE).fill(1), page * PAGE)).toBe(PAGE)
     if (page % 500 === 499) disk.save()
   }
-  store.close(h)
+  expect(store.size(h)).toBe(LARGE_PAGES * PAGE)
+  expect(store.close(h)).toBe(0)
   disk.save()
   deleteLarge(file, store, disk)
   expect(disk.isTight).toBe(false)
 })
 
 test("a volume with very many names keeps room for its next tree when its file gets shorter", () => {
-  const sizes = { inodes: 4096, dentries: 8192, handles: 32, pages: 256 }
+  const sizes = { inodes: 4096, pages: 256 }
   const file = new MemoryFile()
   const { store, disk } = mounted(file, sizes)
+  expectDiskCore(disk)
   const create = OpenFlag.CREAT | OpenFlag.WRITE
-  const save = (): void => expect(store.sync()).toBe(0)
   for (let i = 0; i < DIRECTORIES; i++) {
-    expect(store.mkdir(ROOT_INO, `/d${i}`, 0o755)).toBe(0)
+    expect(store.mkdir(`/d${i}`, 0o755)).toBe(0)
     for (let j = 0; j < NAMES_IN_EACH; j++) {
-      const h = store.open(ROOT_INO, `/d${i}/${`${j}-`.padEnd(250, "x")}`, create, 0o644)
+      const h = store.open(`/d${i}/${`${j}-`.padEnd(250, "x")}`, create, 0o644)
       expect(h).toBeGreaterThan(0)
-      store.close(h)
+      expect(store.close(h)).toBe(0)
     }
-    save()
+    expectCommit(store, disk)
   }
   // More than the segments that stay free beside what is promised.
   expect(disk.volume.index.tree.nodes).toBeGreaterThan(6 * SEGMENT_BLOCKS)
-  const h = store.open(ROOT_INO, "/large", create, 0o644)
+  const h = store.open("/large", create, 0o644)
+  expect(h).toBeGreaterThan(0)
   const piece = new Uint8Array(100 * PAGE).fill(1)
-  for (let i = 0; i < 100; i++) {
+  const pieces = 200
+  for (let i = 0; i < pieces; i++) {
     expect(store.write(h, piece, i * piece.length)).toBe(piece.length)
-    save()
+    expectCommit(store, disk)
   }
-  store.close(h)
+  expect(store.size(h)).toBe(pieces * piece.length)
+  expect(store.close(h)).toBe(0)
   deleteLarge(file, store, disk)
   expect(disk.isTight).toBe(false)
 })

@@ -2,7 +2,7 @@
 import { EXEC_CASES } from "../cases/exec-cases.ts"
 import { FILE_CASES } from "../cases/file-cases.ts"
 import { PROC_CASES } from "../cases/proc-cases.ts"
-import type { SlotCounts } from "../../../kernel/worker/slots.ts"
+import type { SlotCounts } from "../../../kernel/worker/instances/slots.ts"
 import { STARTER_CASES } from "../cases/starter-cases.ts"
 import { VFORK_CASES } from "../cases/vfork-cases.ts"
 import { CASES } from "../cases/shell-cases.ts"

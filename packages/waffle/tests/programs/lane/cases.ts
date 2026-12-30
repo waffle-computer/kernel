@@ -11,7 +11,11 @@ export const OPENED = lines(
   "the other half: exit 0",
 )
 /** What it prints about a name that the page has to be asked for. */
-export const INTERRUPTED = lines("without SA_RESTART: EINTR", "with SA_RESTART: ENOENT")
+export const INTERRUPTED = lines(
+  "SIGINT without SA_RESTART: EINTR",
+  "SIGINT with SA_RESTART: ENOENT",
+  "SIGUSR1 without SA_RESTART: ENOENT",
+)
 /** What `rings.c` prints when an alarm has ended its command. */
 export const RANG = {
   waits: lines("the other half: signal 14"),
@@ -23,7 +27,9 @@ const UNTAKEN_MS = 20_000
 const cases: readonly Case[] = [
   {
     name: "a signal that nobody can take ends each call that waits, and nothing stands still",
-    script: `${LATER} no-dispatcher`,
+    // It holds the only end that could write, so there is never a byte. Another program that waits for this one to be over would
+    // wait for ever when the two are cut off.
+    script: "first make in$$; no-dispatcher <>in$$; rm in$$",
     out: lines("sleep: EINTR", "the whole time: 0", "read: EINTR", "and it goes on"),
     limitMs: UNTAKEN_MS,
   },
@@ -61,6 +67,16 @@ const cases: readonly Case[] = [
     script: "alarm-computes",
     out: lines("with a handler: rang 1", "in the next program: rang 1"),
     status: 142,
+  },
+  {
+    name: "a program whose Worker has waited for it",
+    script: "sleep 1.2; begins",
+    out: lines("it has just begun"),
+  },
+  {
+    name: "a program that starts another one",
+    script: "starts echo hello",
+    out: lines("hello", "exit 0"),
   },
   {
     name: "an alarm that ends a child",

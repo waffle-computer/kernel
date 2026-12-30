@@ -1,8 +1,9 @@
 import { FaultKind, type Fault } from "./device.ts"
-import { AfterFailure, Survival, type Survivors } from "./medium.ts"
+import { AfterFailure, NOTHING_SURVIVES, Survival, type Survivors } from "./medium.ts"
 import { OpKind, type Op } from "./model.ts"
-import { NOTHING_SURVIVES, op, turn, type DiskInput } from "./scenario.ts"
+import { op, turn, type DiskInput } from "./scenario.ts"
 import { End, type Turn } from "./tab.ts"
+import { BLOCK } from "./whole-roots.ts"
 
 type Turns = readonly Turn[]
 /** One thing that happens to turn `index`, at step `step` of it. */
@@ -42,7 +43,6 @@ const hides =
 const VISITOR = 9
 const visits = (part: Partial<Turn>, ...ops: readonly Op[]): Turn =>
   turn(ops, { tab: VISITOR, checkpointAt: 1, end: End.HIDE, ...part })
-const BLOCK = 4096
 const rest = op(OpKind.REST, { ms: 60 })
 const writeOwn = op(OpKind.WRITE, { path: "/v", length: BLOCK })
 const sync = op(OpKind.SYNC)

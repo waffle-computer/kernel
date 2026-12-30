@@ -5,6 +5,7 @@
 import type { AddressAnswer } from "./name-hints.js"
 import { IPV4_BYTES, IPV6_BYTES } from "./net-constants.js"
 import { inetNtop } from "./lookup/inet-text.js"
+import { ownBytes } from "../../core/own-bytes.js"
 
 /** Header RCODE values (RFC 1035 §4.1.1). */
 export const DnsRcode = {
@@ -373,7 +374,7 @@ export function* parsedAnswers(response: Uint8Array): Generator<ParsedRecord, vo
 
 /** A copy of `message` carrying transaction ID `id`. */
 export function withId(message: Uint8Array, id: number): Uint8Array {
-  const copy = message.slice()
+  const copy = ownBytes(message)
   setU16(copy, Header.Id, id)
   return copy
 }

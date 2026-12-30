@@ -59,8 +59,8 @@ export class VfsErrnoError extends Error {
   override readonly name = "VfsErrnoError"
   readonly errno: ErrnoCode
 
-  constructor(errno: ErrnoCode, message?: string) {
-    super(message ?? `VFS error (${errno})`)
+  constructor(errno: ErrnoCode, message?: string, options?: ErrorOptions) {
+    super(message ?? `VFS error (${errno})`, options)
     this.errno = errno
   }
 }

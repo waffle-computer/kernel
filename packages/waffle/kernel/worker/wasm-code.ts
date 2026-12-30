@@ -187,6 +187,19 @@ export const body = (code: readonly number[]): Uint8Array =>
   new Uint8Array(u32(code.length).concat(code))
 export const get = (local: number): number[] => [Op.LOCAL_GET, local]
 
+/** How large a memory or a table is at first and at most. */
+export interface Limits {
+  readonly flags: number
+  readonly initial: number
+  readonly most: number | undefined
+}
+export const HAS_MAXIMUM = 1
+export function limits(cursor: Cursor): Limits {
+  const flags = cursor.byte()
+  const initial = cursor.u32()
+  return { flags, initial, most: flags & HAS_MAXIMUM ? cursor.u32() : undefined }
+}
+
 export interface Part {
   readonly id: Section
   readonly from: number
@@ -200,6 +213,31 @@ export function sections(bytes: Uint8Array): Part[] {
     const size = cursor.u32()
     parts.push({ id, from: cursor.at, end: cursor.at + size })
     cursor.at += size
+  }
+  return parts
+}
+/** Far more than compilers write: up to 26 were found, half of them with debug information. */
+const MOST_SECTIONS = 1000
+const LEB_BITS = 7
+const MOST_LEB_BITS = 35
+/**
+ * The same for bytes of which nobody knows whether they are a module at all. It comes to an end whatever they are, and the last
+ * section may end behind them. Undefined when there are too many.
+ */
+export function sectionsOfStranger(bytes: Uint8Array): Part[] | undefined {
+  const parts: Part[] = []
+  let at = HEADER_BYTES
+  while (at < bytes.length) {
+    if (parts.length === MOST_SECTIONS) return undefined
+    const id: Section = bytes[at++]!
+    let size = 0
+    for (let shift = 0, more = true; more && shift < MOST_LEB_BITS; shift += LEB_BITS) {
+      const byte = bytes[at++] ?? 0
+      size += (byte & 0x7f) * 2 ** shift
+      more = byte > 0x7f
+    }
+    parts.push({ id, from: at, end: at + size })
+    at += size
   }
   return parts
 }

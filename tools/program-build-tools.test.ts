@@ -38,7 +38,7 @@ import {
   wasiSysrootOutputs,
 } from "./wasi-libc-install.ts"
 import {
-  expectedSjljCompileFlags,
+  expectedCompileFlags,
   expectedCLinkFlags,
   expectedSjljLinkFlags,
   writeFixtureSdk,
@@ -114,6 +114,8 @@ test("final Rust link uses patched WASI sysroot, clang target, no bundled libc, 
       "-C",
       "link-arg=-Wl,--max-memory=268435456",
       "-C",
+      "no-redzone=yes",
+      "-C",
       "link-arg=-Wl,-mllvm,-wasm-enable-sjlj",
       "-C",
       "link-arg=-Wl,-mllvm,-wasm-use-legacy-eh=false",
@@ -126,9 +128,9 @@ test("final Rust link uses patched WASI sysroot, clang target, no bundled libc, 
     assert.equal(
       result.CFLAGS_wasm32_wasip1,
       `--target=wasm32-wasip1 --sysroot=${config.sysroot} ` +
-        "-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false",
+        "-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -Xclang -disable-red-zone",
     )
-    assert.deepEqual(config.cFlags, [...expectedSjljCompileFlags])
+    assert.deepEqual(config.cFlags, expectedCompileFlags)
     wasiBuildEnvironment(recipe, ".build/another-guest")
     assert.equal(readFileSync(resolve(root, "builds"), "utf8"), "build\n")
     assert.match(
@@ -214,10 +216,7 @@ test("opting into fork profile appends -D_WAFFLE_FORK_PROFILE, waffle-process.o 
     const stock = wasiBuildConfiguration(recipe)
     const forked = wasiBuildConfiguration(recipe, { profile: true, forkProfile: true })
     assert.equal(stock.sysroot, forked.sysroot)
-    assert.deepEqual(
-      forked.cFlags,
-      (expectedSjljCompileFlags as readonly string[]).concat("-D_WAFFLE_FORK_PROFILE"),
-    )
+    assert.deepEqual(forked.cFlags, expectedCompileFlags.concat("-D_WAFFLE_FORK_PROFILE"))
     assert.deepEqual(
       forked.cLinkFlags,
       [forked.processObject, forked.forkObject].concat(expectedCLinkFlags),
@@ -341,12 +340,17 @@ test("an interrupted cold sysroot build publishes nothing and the next build rec
   }
 })
 
-async function waitForFilePath(path: string, timeoutMs = 10_000): Promise<void> {
+/** Waits for what a shell writes to a file. The shell creates the file first, so it can be empty for a moment. */
+async function writtenTo(path: string, timeoutMs = 10_000): Promise<string> {
   const deadline = Date.now() + timeoutMs
-  while (!existsSync(path) && Date.now() < deadline) {
+  const read = () => (existsSync(path) ? readFileSync(path, "utf8") : "")
+  let text = read()
+  while (text === "" && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 10))
+    text = read()
   }
-  assert.ok(existsSync(path), `timed out waiting for ${path}`)
+  assert.notEqual(text, "", `timed out waiting for ${path}`)
+  return text
 }
 
 function isPidAlive(pid: number): boolean {
@@ -410,11 +414,9 @@ test("killing only the JS helper preserves a live Bash writer's staging dir unti
       stdio: "ignore",
     })
     flockPid = child.pid
-    await waitForFilePath(bashPidFile)
-    await waitForFilePath(helperPidFile)
-    bashPid = Number(readFileSync(bashPidFile, "utf8").trim())
+    bashPid = Number(await writtenTo(bashPidFile))
     // bash's PPID is the inner flock, whose parent is the JS helper.
-    const innerFlockPid = Number(readFileSync(helperPidFile, "utf8").trim())
+    const innerFlockPid = Number(await writtenTo(helperPidFile))
     const statText = readFileSync(`/proc/${innerFlockPid}/stat`, "utf8")
     const afterComm = statText.slice(statText.lastIndexOf(")") + 2).split(" ")
     const jsHelperPid = Number(afterComm[1])
@@ -436,7 +438,7 @@ test("killing only the JS helper preserves a live Bash writer's staging dir unti
 
     // Release the orphaned bash writer and wait for it to exit cleanly.
     writeFileSync(releaseFile, "go")
-    await waitForFilePath(doneFile)
+    await writtenTo(doneFile)
     await waitForPidGone(bashPid)
     bashPid = undefined
 
@@ -837,7 +839,7 @@ for (const target of WASI_TARGETS) {
       assert.equal(eh.cxx, resolve(eh.sdk, "bin/clang++"))
       assert.equal(eh.sysroot, noeh.sysroot)
       const threaded = target === WASI_THREADS_TARGET
-      const compile = Array.from<string>(expectedSjljCompileFlags)
+      const compile = Array.from(expectedCompileFlags)
       const link = [eh.processObject, eh.forkObject, eh.socketsObject, eh.locksObject].concat(
         expectedCLinkFlags,
       )

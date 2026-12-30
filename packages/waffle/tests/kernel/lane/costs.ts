@@ -1,8 +1,7 @@
 /** How long one call takes over a lane, for two commits side by side, and without a lane. */
 import { KernelPage } from "../runner/kernel-page.ts"
 import type { TestRun } from "../runner/test-run.ts"
-import { join } from "node:path"
-import { buildSide, HERE, type Side } from "../speed/sides.ts"
+import { HERE, type Side } from "../speed/sides.ts"
 
 /** The calls that `costs.c` times, with how many one batch has. */
 const CALLS = {
@@ -14,6 +13,7 @@ const CALLS = {
   read1m: 100,
   pipe: 1000,
   round: 500,
+  talk: 500,
   child: 10,
 } as const
 const BATCHES = 5
@@ -32,13 +32,14 @@ interface Way {
 const median = (all: readonly number[]): number =>
   all.toSorted((a, b) => a - b)[Math.floor(all.length / 2)]!
 
+export function costSides(wanted: readonly string[]): string[] {
+  const before = wanted.map((word) => BEFORE.exec(word)?.[1]).find(Boolean)
+  return before ? [before, HERE] : [HERE]
+}
+
 /** Asked for with `lanes ENGINE new costs before=COMMIT`. */
 export async function measureCosts(run: TestRun): Promise<void> {
-  const before = run.plan.wanted.map((word) => BEFORE.exec(word)?.[1]).find(Boolean)
-  const names = (before ? [before] : []).concat(HERE)
-  const sides = await Promise.all(
-    names.map((name, at) => buildSide(name, join(run.plan.folder, `lane-side-${at}`))),
-  )
+  const { sides } = run.plan
   const pages: KernelPage[] = []
   for (const side of sides) pages.push(await open(run, side))
   const ways = sides

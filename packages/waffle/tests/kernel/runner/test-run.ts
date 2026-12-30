@@ -8,6 +8,10 @@ import { namesMisuse, type Plan, type Row, RowKind } from "./plan.ts"
 const ASK_MS = 2000
 /** How long somebody may look for what hangs. A debugger has half a minute. */
 const LOOK_MS = 45_000
+/** So often somebody looks whether the page of a case that goes on has crashed. */
+const CRASH_LOOK_MS = 5000
+/** Where the threads are is shown for so many cases of a part that hang. With a broken kernel nearly all do, and each look takes long. */
+const MOST_LOOKS = 4
 /** So much of what the page said during a case is shown with what was wrong. */
 const SAID_LINES = 20
 /** So much of what the browser's processes wrote is shown with a page that has crashed. Chromium's stack takes about thirty lines. */
@@ -19,6 +23,13 @@ export const answerOf = <T>(asked: Promise<T>): Promise<T | string | undefined> 
   Promise.race([asked.catch(String), Bun.sleep(ASK_MS).then(() => undefined)])
 /** Answers what is wrong, or nothing. One that has steps asks `time` how long each may take. */
 export type Work = (time: CaseTime) => Promise<string | undefined | void>
+/** An open browser, for somebody who can't ask its pages. */
+export interface Watched {
+  /** What its threads do. */
+  threads(): Promise<string>
+  /** Whether a page's process has crashed. Playwright says so only when the dump is written, which can take a minute. */
+  hasCrashed(): Promise<boolean>
+}
 interface Ended {
   readonly problem: string | undefined
   readonly isLate?: boolean
@@ -28,6 +39,10 @@ export class TestRun {
   version = ""
   /** What has to be closed when the suite is through, or has failed. */
   readonly closers: (() => Promise<void>)[] = []
+  readonly browsers: Watched[] = []
+  private looks = 0
+  /** Nobody has to look into one that is known to fail. */
+  private isKnown = false
   /** What the page has said since the case began. */
   private said: string[] = []
   /** When pages have crashed since the case began. */
@@ -37,6 +52,7 @@ export class TestRun {
   constructor(
     readonly plan: Plan,
     readonly lifecycle: BrowserRunnerLifecycle,
+    private readonly crashLookMs = CRASH_LOOK_MS,
   ) {}
   private write(row: Row): void {
     appendFileSync(this.plan.rows, `${JSON.stringify(row)}\n`)
@@ -55,15 +71,16 @@ export class TestRun {
   async test(
     name: string,
     work: Work,
-    { limitMs, known, describe, recover }: TestOptions = {},
+    { limitMs, known, describe, recover, crashes = false }: TestOptions = {},
   ): Promise<boolean> {
     this.write({ kind: RowKind.Begin, name })
     this.said = []
     this.crashes = []
     this.place = `in "${name}"`
+    this.isKnown = known !== undefined
     const time = new CaseTime(known === undefined ? undefined : this.plan.knownLimitMs)
     const started = performance.now()
-    const ended = this.limited(() => work(time), limitMs, describe)
+    const ended = this.limited(() => work(time), limitMs, { describe, crashes })
     const { problem: answer, isLate = false } = await ended.catch(
       (error: unknown) =>
         ({
@@ -91,19 +108,40 @@ export class TestRun {
   private async limited(
     work: () => ReturnType<Work>,
     limitMs: number | undefined,
-    describe?: () => Promise<string | undefined>,
+    { describe, crashes }: Pick<TestOptions, "describe" | "crashes">,
   ): Promise<Ended> {
     const working = work().then((problem) => ({ problem }) as Ended)
     if (limitMs === undefined) return working
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), limitMs)
+    const { promise: over, resolve: end } = Promise.withResolvers<string>()
+    const timer = setTimeout(() => end(`it did not end in ${limitMs} ms`), limitMs)
+    const lookForCrash = async (): Promise<void> => {
+      if (!(await this.hasCrashed())) return
+      this.pageCrashed()
+      end("the page's process crashed and writes its dump")
+    }
+    const looks = crashes ? undefined : setInterval(() => void lookForCrash(), this.crashLookMs)
+    const ended = await Promise.race([working, over]).finally(() => {
+      clearTimeout(timer)
+      clearInterval(looks)
     })
-    const ended = await Promise.race([working, late])
-    clearTimeout(timer)
-    if (ended) return ended
-    const where = describe && (await Promise.race([describe().catch(String), Bun.sleep(LOOK_MS)]))
-    return { problem: `it did not end in ${limitMs} ms. ${where ?? ""}`, isLate: true }
+    if (typeof ended !== "string") return ended
+    const said = describe && (await Promise.race([describe().catch(String), Bun.sleep(LOOK_MS)]))
+    const where = [said, await this.threads()].filter(Boolean).join("\n")
+    return { problem: `${ended}. ${where}`, isLate: true }
+  }
+  private async hasCrashed(): Promise<boolean> {
+    const looks = this.browsers.map((browser) => browser.hasCrashed().catch(() => false))
+    return (await Promise.all(looks)).includes(true)
+  }
+  /**
+   * For a case that hangs: where the threads of all browsers are, also when their pages answer. A page can't know that one of its
+   * Workers stands still, or that the browser does something in its name.
+   */
+  async threads(): Promise<string> {
+    if (this.isKnown || this.looks++ >= MOST_LOOKS) return ""
+    const looks = Promise.all(this.browsers.map((browser) => browser.threads().catch(String)))
+    const said = await Promise.race([looks, Bun.sleep(LOOK_MS)])
+    return said ? said.join("\n") : `no browser said in ${LOOK_MS} ms where its threads are`
   }
   /** A line for whoever reads the output, such as a number. */
   note(text: string): void {
@@ -153,4 +191,6 @@ export interface TestOptions {
   readonly describe?: () => Promise<string | undefined>
   /** Then puts things right for the next case. */
   readonly recover?: () => Promise<unknown>
+  /** It makes a page crash, so that this is no reason to end it. */
+  readonly crashes?: boolean | undefined
 }

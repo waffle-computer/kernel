@@ -1,10 +1,14 @@
 /** How a runtime starts: its stages, who waits for it, and what ends it before it is there. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { tryCreateHost } from "../../../processes.ts"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import type { Machine } from "../../../../../kernel/page/api/page.ts"
-import { readLife } from "../../../../../kernel/page/api/life/options.ts"
 import type { PageView } from "../../../../../kernel/page/api/life/parking.ts"
-import { live, type Surroundings } from "../../../../../kernel/page/api/life/run.ts"
+import {
+  Fate,
+  hearOfVolume,
+  type VolumeNews,
+} from "../../../../../kernel/page/api/life/volume-news.ts"
 import {
   createRuntime,
   runtimeAvailability,
@@ -16,9 +20,16 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater as begunLater } from "../start-later.ts"
-import { PAGE_OWNER } from "../../../core.ts"
+import { DISK_OWNER, PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { Durable, Head } from "../../../../../kernel/tables/store.ts"
+import { loseDisk } from "../../../core.ts"
+import { isInRust } from "../../../core/files.ts"
+import { BROKEN, noteBroken } from "../../broken-note.ts"
 import { PlayedWorker } from "../../played.ts"
 import { machineOf } from "./machine.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const NO_PROCESS = "no room for the page's process"
 
@@ -98,16 +109,36 @@ test("a start that fails says why, to each call and as its last stage", async ()
   await runtime.dispose()
   expect(runtimeAvailability().state).toBe("free")
 })
+test("other tabs can know a runtime with a volume by its name, and that is told before it asks for the volume", () => {
+  const told: VolumeNews[] = []
+  const stop = hearOfVolume((news) => told.push(news))
+  const { life } = startLater({ filesystem: { storage: "opfs", name: "notes" } })
+  stop()
+  expect(life.name).not.toBe("")
+  expect(told).toEqual([{ fate: Fate.Starting, life: life.name }])
+})
+test("a runtime without a volume tells nobody of one", () => {
+  const told: VolumeNews[] = []
+  const stop = hearOfVolume((news) => told.push(news))
+  startLater()
+  stop()
+  expect(told).toEqual([])
+})
 /** One that has no process left for the page. */
 function crowdedMachine(stop: Machine["stop"]): Machine {
   const machine = machineOf(stop)
-  while (machine.kernel.createHost(PAGE_OWNER) >= 0);
+  while (tryCreateHost(machine.kernel, PAGE_OWNER) >= 0);
   return machine
 }
 test("a start that fails half way ends what it had started, once", async () => {
   let stops = 0
   const { runtime, resolve } = startLater()
-  resolve(crowdedMachine(async () => ++stops > 0))
+  resolve(
+    crowdedMachine(async () => {
+      stops++
+      return true
+    }),
+  )
   expect(String(await reasonOf(runtime.filesystem.ready()))).toContain(NO_PROCESS)
   await runtime.dispose()
   expect(stops).toBe(1)
@@ -200,6 +231,28 @@ test("a loss of the volume is told once, and before the start that it ends is re
   expect(order).toEqual(["storage-lost", "rejected"])
   expect(runtime.filesystem.ownershipLost).toBe(true)
 })
+test.skipIf(!isInRust())(
+  "a disk Worker that ends in a start because a table is broken loses no volume, and the start says which table it is",
+  async () => {
+    const stages: unknown[] = []
+    const { runtime, resolve } = startLater({ onStartupStage: (...all) => stages.push(all) })
+    const losses: unknown[] = []
+    runtime.filesystem.onOwnershipLost = (loss) => losses.push(loss)
+    const machine = machineOf()
+    const { files, kernel } = machine
+    files.w[Head.DURABLE] = Durable.DISK
+    noteBroken(kernel)
+    loseDisk(files.w, kernel.at, DISK_OWNER + 1)
+    resolve(machine)
+    const reason = await reasonOf(runtime.filesystem.ready())
+    expect(String(reason)).toBe(`Error: ${BROKEN}`)
+    expect({ losses, isLost: runtime.filesystem.ownershipLost }).toEqual({
+      losses: [],
+      isLost: false,
+    })
+    expect(stages.at(-1)).toEqual(["failed", reason])
+  },
+)
 test("a runtime tells its time zone and its machine id at once", () => {
   const machineId = "0123456789abcdef0123456789abcdef"
   const { runtime } = startLater({ timezone: "Asia/Tokyo", filesystem: { machineId } })
@@ -275,38 +328,15 @@ test("a runtime ends while its page still loads what starts the Workers, and tha
   expect(starts).toBe(0)
   expect(made.map(({ isEnded }) => isEnded)).toEqual([true])
 })
-/** A runtime whose Workers have started, and whose page still loads the rest of its code. */
-function beginWith(load: Surroundings["load"], startLimit?: Surroundings["startLimit"]) {
-  const seen = { stops: 0 }
-  const machine = machineOf(async () => (seen.stops++, true))
-  const { page, api } = live({}, readLife({}), {
-    start: () => Promise.resolve(machine),
-    view: undefined,
-    onError: () => {},
-    leavePage: () => {},
-    load,
-    startLimit,
-  })
-  return { api, seen, reason: reasonOf(page.started) }
-}
-test("nor does its end wait for the rest of that code, and the Workers end", async () => {
-  const { api, seen, reason } = beginWith(() => new Promise(() => {}))
-  await Bun.sleep(1)
-  await api.dispose()
-  expect(String(await reason)).toBe("Error: Runtime is disposed")
-  expect(seen.stops).toBe(1)
-})
-test("a server that never sends that code ends the start and the Workers, and names who has asked for it", async () => {
-  const { seen, reason } = beginWith(() => new Promise(() => {}), { limitMs: 40 })
-  expect(await reason).toMatchObject({
-    name: "RuntimeFileError",
-    url: new URL("../../../../../kernel/page/api/life/run.ts", import.meta.url).href,
-    reason: "unreachable",
-  })
-  expect(seen.stops).toBe(1)
-})
-test("a start says when that code can't be loaded, and the Workers end", async () => {
-  const { seen, reason } = beginWith(() => Promise.reject(new Error("no such file")))
-  expect(String(await reason)).toBe("Error: no such file")
-  expect(seen.stops).toBe(1)
+test("a start whose script can't be loaded says so, and the Workers end", async () => {
+  const { workers, made } = playedWorkers()
+  const offline = new Error("no such file")
+  const runtime = createRuntime(
+    { workers },
+    startWith(() => Promise.reject(offline)),
+  )
+  ends.push(() => runtime.dispose())
+  const reason = await reasonOf(runtime.filesystem.ready())
+  expect(reason).toMatchObject({ name: "RuntimeFileError", cause: offline })
+  expect(made.map(({ isEnded }) => isEnded)).toEqual([true])
 })

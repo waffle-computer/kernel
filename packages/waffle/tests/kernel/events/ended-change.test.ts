@@ -2,20 +2,20 @@
  * One change can free a row of a table and take the same row again. A Worker is ended at each step of such a change, and
  * another one takes the lock over. Then the tables are as before the change or as after it.
  */
-import { expect, test } from "bun:test"
-import { Ctl, EpollBit, F, type Kernel, LockKind, LockMode, NO_END, Ready } from "../core.ts"
-import {
-  copyOf,
-  differences,
-  makeWorld,
-  newWorker,
-  OTHER,
-  restore,
-  tablesOf,
-  WORKER,
-  type World,
-} from "../world.ts"
+import { afterAll, expect, test } from "bun:test"
+import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
+import { F } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
+import { LockKind, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import { copyOf, differences, copyInto, restore, tablesOf } from "../compared-tables.ts"
+import { makeWorld, newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
+
+// This tries objects and calls that only the core in TypeScript has. The file goes with that one.
+await chooseForFile(afterAll, Core.TYPESCRIPT)
 
 type Change = (kernel: Kernel) => number
 const INODE = 7
@@ -41,8 +41,7 @@ function endsAfter(steps: number, { kernel, at, tasks }: World, change: Change):
     if (!(error instanceof Ended)) throw error
   }
   if (!relic) return false
-  live.kernel.set(relic.kernel)
-  live.store.set(relic.store)
+  copyInto(live, relic)
   return true
 }
 /** What is wrong after each step at which the Worker can end. */

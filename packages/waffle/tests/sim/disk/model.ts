@@ -1,5 +1,7 @@
+import type { Loss } from "./doubt.ts"
+import { BLOCK } from "./whole-roots.ts"
 import { canonicalEntry, EntryType, pictureOf, type Entry } from "./picture.ts"
-import type { Facts } from "./volume-program.ts"
+import type { Facts, Place } from "./volume-program.ts"
 
 export const OpKind = {
   WRITE: "write",
@@ -25,6 +27,8 @@ export const OpKind = {
   /** Open a file and keep it open, instead of the one before. After that `KEPT` leads to it, with or without a name. */
   KEEP: "keep open",
   SYNC: "sync",
+  /** A person has read that changes are missing, or may be, and the page says so. */
+  FORGET_LOSS: "forget the loss",
   REST: "rest",
 } as const
 export type OpKind = (typeof OpKind)[keyof typeof OpKind]
@@ -79,7 +83,19 @@ interface Node {
   readonly factsFor?: Uint8Array
   /** Nothing has changed since then. */
   readonly areFactsNew?: boolean
+  /** A program can't see the last change but by the times. */
+  readonly hasNewTimes?: boolean
+  /** In which blocks a mount has found its pages. One that was written since is somewhere else. */
+  readonly blocks?: ReadonlyMap<number, number> | undefined
+  /** Some of them are gone, so a call that needs its contents has no plain answer any more. */
+  readonly isHurt?: boolean | undefined
 }
+/** Which blocks may be missing. */
+interface Disk {
+  doubtOf(block: number): Loss | undefined
+}
+/** Pages that a mount cannot read, by the paths of their files. */
+export type Lacking = ReadonlyMap<string, readonly number[]>
 /** What all states of one volume share, also those that a crash took away. */
 interface Known {
   lastNode: number
@@ -88,6 +104,7 @@ interface Known {
 }
 
 const NO_BYTES = new Uint8Array(0)
+const NOTHING_LACKS: Lacking = new Map()
 export const FILE_MODE = 0o644
 export const DIR_MODE = 0o755
 const PROGRAM_MODE = 0o755
@@ -96,13 +113,25 @@ const PERMISSIONS = 0o777
 const OF_IMAGE = 0x2000
 const LINK_MODE = 0o777
 
-function parentOf(path: string): string {
+export function parentOf(path: string): string {
   return path.slice(0, path.lastIndexOf("/"))
 }
 
+/** What the page has heard of the blocks of a file. */
+const doubtsOf = ({ blocks }: Node, disk: Disk): readonly Loss[] =>
+  Array.from(blocks?.values() ?? [], (block) => disk.doubtOf(block)).filter(
+    (loss) => loss !== undefined,
+  )
+const hasGone = (losses: readonly Loss[]): boolean => losses.some(({ isGone }) => isGone)
+function withoutPages(bytes: Uint8Array, pages: readonly number[]): Uint8Array {
+  const left = bytes.slice()
+  for (const page of pages) left.fill(0, page * BLOCK, (page + 1) * BLOCK)
+  return left
+}
+
 /**
- * The tree that a program expects, from its own requests alone. It knows nothing of blocks, pages or
- * logs, and never asks the volume.
+ * The tree that a program expects, from its own requests alone. It knows nothing of pages or logs, and of blocks only
+ * what `foundIn` says. It never asks the volume.
  */
 export class Model {
   /** Nodes by number, so that two names can share one. */
@@ -112,6 +141,8 @@ export class Model {
   private kept = 0
   /** The time of the latest change. */
   private newest = 0n
+  /** The volume has said the time of the very last change. */
+  private isNewestSaid = false
   constructor(private readonly known: Known = { lastNode: 0, numbers: new Map() }) {}
 
   copy(): Model {
@@ -120,20 +151,23 @@ export class Model {
     for (const [path, number] of this.names) other.names.set(path, number)
     other.kept = this.kept
     other.newest = this.newest
+    other.isNewestSaid = this.isNewestSaid
     return other
   }
 
   /** Whether the request has one plain answer: success. The writer asks for nothing else. */
-  allows({ kind, path, to }: Op): boolean {
+  allows({ kind, path, to, length }: Op): boolean {
     switch (kind) {
       case OpKind.SYNC:
+      case OpKind.FORGET_LOSS:
       case OpKind.REST:
         return true
       case OpKind.WRITE:
-        return this.typeOf(path) === EntryType.FILE || this.isFree(path)
+        return this.isWhole(path) || this.isFree(path)
       case OpKind.TRUNCATE:
+        return this.isWhole(path) || (this.typeOf(path) === EntryType.FILE && length === 0)
       case OpKind.READ:
-        return this.typeOf(path) === EntryType.FILE
+        return this.isWhole(path)
       case OpKind.BRING:
       case OpKind.ARRIVE:
         return this.isElsewhere(path)
@@ -188,6 +222,11 @@ export class Model {
   private typeOf(path: string): EntryType | undefined {
     return this.nodes.get(this.numberOf(path))?.type
   }
+  /** A file with all of its contents. */
+  private isWhole(path: string): boolean {
+    const node = this.nodes.get(this.numberOf(path))
+    return node?.type === EntryType.FILE && !node.isHurt
+  }
 
   /** The contents of a file are not in the volume. */
   isElsewhere(path: string): boolean {
@@ -213,6 +252,7 @@ export class Model {
   }
 
   private add(path: string, node: Node): void {
+    this.isNewestSaid = false
     this.known.lastNode += 1
     this.nodes.set(this.known.lastNode, node)
     this.names.set(path, this.known.lastNode)
@@ -229,13 +269,22 @@ export class Model {
     const next = new Uint8Array(Math.max(old.length, at + bytes.length))
     next.set(old)
     next.set(bytes, at)
-    this.change(path, { bytes: next, mode: this.ownMode(path) })
+    const [first, end] = [Math.floor(at / BLOCK), (at + bytes.length) / BLOCK]
+    const blocks = this.blocksOf(path, (page) => page < first || page >= end)
+    this.change(path, { bytes: next, mode: this.ownMode(path), blocks })
   }
 
   resized(path: string, length: number): void {
     const next = new Uint8Array(length)
     next.set(this.bytesOf(path).subarray(0, length))
-    this.change(path, { bytes: next, hash: undefined, mode: this.ownMode(path) })
+    const blocks = this.blocksOf(path, (page) => page * BLOCK < length)
+    const isHurt = length > 0 && this.nodes.get(this.numberOf(path))!.isHurt
+    this.change(path, { bytes: next, hash: undefined, mode: this.ownMode(path), blocks, isHurt })
+  }
+  /** It was empty and is, but somebody has emptied it, which gives it new times. */
+  renewed(path: string): void {
+    this.resized(path, 0)
+    this.change(path, { hasNewTimes: true })
   }
   /** Of a file that somebody has written to: it is not the system image's any more. */
   private ownMode(path: string): number {
@@ -282,7 +331,10 @@ export class Model {
 
   private change(path: string, part: Partial<Node>): void {
     const number = this.numberOf(path)
-    this.nodes.set(number, { ...this.nodes.get(number)!, areFactsNew: false, ...part })
+    // New contents are in other blocks.
+    const fresh = part.bytes ? { blocks: undefined, isHurt: undefined } : {}
+    this.isNewestSaid = false
+    this.nodes.set(number, { ...this.nodes.get(number)!, areFactsNew: false, ...fresh, ...part })
   }
 
   keptOpen(path: string): void {
@@ -320,6 +372,10 @@ export class Model {
   get changedAt(): bigint {
     return this.newest
   }
+  /** That is the time of the very last change. Otherwise it was made at that time or later. */
+  get isTimeKnown(): boolean {
+    return this.isNewestSaid
+  }
   /** The contents of each file that has some in the volume. Whoever writes to a file makes new ones, whatever they are. */
   contents(): ReadonlyMap<string, Uint8Array> {
     const files = Array.from(
@@ -339,7 +395,9 @@ export class Model {
 
   /** A mount shows what `earlier` looked like too, and nobody knows which it is. So later times than those may be lost. */
   mayBe(earlier: Model): void {
-    if (earlier.newest < this.newest) this.newest = earlier.newest
+    if (earlier.newest >= this.newest) return
+    this.newest = earlier.newest
+    this.isNewestSaid = false
   }
 
   /** What the volume says about `path` after a change. Returns what is wrong with that. */
@@ -350,19 +408,31 @@ export class Model {
     const owner = numbers.get(facts.number) ?? number
     if (owner !== number) return `${path} has number ${facts.number}, which another file had`
     const wrong = this.wrongIn(path, node, facts)
-    this.nodes.set(number, { ...node, facts, factsFor: node.bytes, areFactsNew: true })
-    if (facts.changed > this.newest) this.newest = facts.changed
+    const known = { facts, factsFor: node.bytes, areFactsNew: true, hasNewTimes: false }
+    this.nodes.set(number, { ...node, ...known })
+    if (facts.changed > this.newest) {
+      this.newest = facts.changed
+      this.isNewestSaid = true
+    }
     return wrong
+  }
+  /** Something that has changed too says when: the directory of a file that is gone, or a file without a name. */
+  learnTime(changed: bigint): void {
+    if (changed < this.newest) return
+    this.newest = changed
+    this.isNewestSaid = true
   }
   private wrongIn(
     path: string,
-    { facts: old, factsFor, bytes, areFactsNew }: Node,
+    { facts: old, factsFor, bytes, areFactsNew, hasNewTimes }: Node,
     now: Facts,
   ): string | undefined {
     const { number, changed, contents } = now
     if (old && old.number !== number) return `${path} had number ${old.number}, and now ${number}`
     if (old && areFactsNew && timesOf(old) !== timesOf(now))
       return `${path} has not changed, and had the times ${timesOf(old)}, and now ${timesOf(now)}`
+    if (old && hasNewTimes && (old.changed === changed || old.modified === now.modified))
+      return `${path} was emptied, and still has the times ${timesOf(old)}`
     if (old && old.contents === contents && Buffer.compare(factsFor!, bytes) !== 0) {
       return `${path} has other contents, and still version ${contents}`
     }
@@ -400,14 +470,75 @@ export class Model {
     return undefined
   }
 
+  // ---- What the page has heard may be missing ----
+
+  /** A mount has found these pages there. Returns the blocks in which no mount before has found the same page. */
+  foundIn(places: readonly Place[]): readonly number[] {
+    return places.flatMap(({ path, page, block }) => {
+      const number = this.numberOf(path)
+      const node = this.nodes.get(number)!
+      if (node.blocks?.get(page) === block) return []
+      this.nodes.set(number, { ...node, blocks: new Map(node.blocks).set(page, block) })
+      return [block]
+    })
+  }
+  private blocksOf(path: string, isLeft: (page: number) => boolean): Node["blocks"] {
+    const { blocks } = this.nodes.get(this.numberOf(path))!
+    return blocks && new Map(Array.from(blocks).filter(([page]) => isLeft(page)))
+  }
+  /** What some program can still get at. */
+  private reachable(): readonly (readonly [number, Node])[] {
+    const numbers = new Set(this.names.values())
+    if (this.kept !== 0) numbers.add(this.kept)
+    return Array.from(numbers, (number) => [number, this.nodes.get(number)!] as const)
+  }
+  /** What the page has heard of its blocks. */
+  doubts(disk: Disk): readonly Loss[] {
+    return this.reachable().flatMap(([, node]) => doubtsOf(node, disk))
+  }
+  /** The files with such blocks, and since when changes may be missing. */
+  toldOf(disk: Disk): readonly (readonly [path: string, told: number])[] {
+    return Array.from(this.names).flatMap(([path, number]) => {
+      const told = doubtsOf(this.nodes.get(number)!, disk).at(-1)?.told
+      return told === undefined ? [] : [[path, told] as const]
+    })
+  }
+  /** Nobody asks any more for the contents of files that lack some. */
+  giveUp(disk: Disk): void {
+    for (const [number, node] of this.reachable())
+      if (hasGone(doubtsOf(node, disk))) this.nodes.set(number, { ...node, isHurt: true })
+  }
+
+  /** Whether all these pages of a file are gone with what the page has heard of. */
+  mayLack(path: string, pages: readonly number[], disk: Disk): boolean {
+    const blocks = this.nodes.get(this.names.get(path) ?? 0)?.blocks
+    return pages.length > 0 && pages.every((page) => disk.doubtOf(blocks?.get(page) ?? 0)?.isGone)
+  }
+  /** What a mount shows that lacks this, or nothing when some of it has to be there. `heard`: what the page must have heard of. */
+  pictureWithout(lacking: Lacking, disk: Disk, heard = lacking): string | undefined {
+    const mayBe = Array.from(heard).every(([path, pages]) => this.mayLack(path, pages, disk))
+    return mayBe ? this.picture(lacking) : undefined
+  }
+  /** A mount shows this page, and the disk has never had it. Returns what it would have. */
+  withoutPage(path: string, page: number): Uint8Array {
+    const number = this.numberOf(path)
+    const node = this.nodes.get(number)!
+    this.nodes.set(number, { ...node, isHurt: true })
+    const bytes = new Uint8Array(BLOCK)
+    bytes.set(node.bytes.subarray(page * BLOCK, (page + 1) * BLOCK))
+    return bytes
+  }
+
   /** Everything a program can see, in one text. */
-  picture(): string {
+  picture(lacking = NOTHING_LACKS): string {
     const links = new Map<number, number>()
     for (const number of this.names.values()) links.set(number, (links.get(number) ?? 0) + 1)
     const entries = Array.from(this.names, ([path, number]): Entry => {
-      const { type, mode, bytes, target, hash } = this.nodes.get(number)!
-      const elsewhere = hash === undefined ? undefined : { hash, size: bytes.length }
-      return { path, type, mode, bytes, target, elsewhere, links: links.get(number)! }
+      const { type, mode, bytes: all, target, hash } = this.nodes.get(number)!
+      const elsewhere = hash === undefined ? undefined : { hash, size: all.length }
+      const lacks = lacking.get(path)
+      const bytes = lacks ? withoutPages(all, lacks) : all
+      return { path, type, mode, bytes, target, elsewhere, lacks, links: links.get(number)! }
     })
     return pictureOf(entries.map(canonicalEntry))
   }

@@ -15,10 +15,15 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import "../scripts/wafflify-ci.test.ts"
+import { PRODUCER } from "../scripts/build-kernel-files.ts"
+import "../scripts/built-wasm-ci.test.ts"
+import "./kernel-shares.test.ts"
 import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
 import { recordName } from "../../../tools/ci-same-tree.ts"
 import { RUST_SDK_SUITES } from "../../../tools/rust-sdk/install.ts"
+import { readCommand } from "../tests/kernel/runner/command.ts"
+import { divided } from "../tests/kernel/runner/divided.ts"
+import { SECONDS_IN_CI } from "../tests/kernel/runner/suite-seconds.ts"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -800,12 +805,11 @@ test("shared workflow inputs select the gates that consume them", () => {
       expect(selected(name, path), `${name}: ${path}`).toBe(true)
   }
   expect(selected("program_sdk", "tools/program-wasi-command.ts")).toBe(true)
-  for (const runner of [
-    "tools/program-wasi-kernel.ts",
-    "tools/program-wasi-kernel.test.ts",
-    "tools/fixtures/threaded-generator.c",
-  ])
+  for (const runner of ["tools/program-wasi-kernel.ts", "tools/program-wasi-kernel.test.ts"])
     expect(selected("program_sdk", runner), runner).toBe(true)
+  const generator = "packages/waffle/tests/kernel/page/api/streams/threaded-generator.c"
+  for (const job of ["program_sdk", "browser", "kernel_core"])
+    expect(selected(job, generator), job).toBe(true)
 })
 
 const release = record(
@@ -1000,6 +1004,36 @@ test("release qualify verifies the plan via integrity-pinned standards CLI and g
   expect(failed.stdout).toContain("::error::push CI failed")
 })
 
+test("the release refuses an archive with both kernel cores", () => {
+  if (!Array.isArray(packJob.steps)) throw new Error("expected pack steps")
+  const steps = packJob.steps.map(record)
+  const guard = steps.find((step) => step.name === "Refuse a runtime with both kernel cores")
+  const scratch = mkdtempSync(join(tmpdir(), "waffle-release-cores-"))
+  const check = (...files: string[]) => {
+    const archive = ".build/runtime-npm/runtime/runtime-1.tgz"
+    const packed = Bun.spawnSync(["tar", "-czf", archive, ...files], { cwd: scratch })
+    expect(packed.exitCode).toBe(0)
+    return Bun.spawnSync(["bash", "-ec", stringField(guard?.run)], {
+      cwd: scratch,
+      env: { ...process.env, RUNNER_TEMP: scratch, VERSION: "1" },
+    }).exitCode
+  }
+  const source = "package/kernel/core-ts/combined/calls.ts"
+  const module = "package/kernel/core/kernel.wasm"
+  try {
+    mkdirSync(join(scratch, ".build/runtime-npm/runtime"), { recursive: true })
+    for (const path of [source, module]) {
+      mkdirSync(join(scratch, dirname(path)), { recursive: true })
+      writeFileSync(join(scratch, path), "")
+    }
+    expect(check(source)).toBe(0)
+    expect(check(module)).toBe(0)
+    expect(check(source, module)).toBe(1)
+  } finally {
+    rmSync(scratch, { recursive: true, force: true })
+  }
+})
+
 test("release pack, publish, and tag use pinned isolated standards actions without legacy glue", () => {
   if (!Array.isArray(packJob.steps)) throw new Error("expected pack steps")
   const packSteps = packJob.steps.map(record)
@@ -1070,6 +1104,7 @@ test("browser selects runners, shared controls and guest fixtures", () => {
     "packages/waffle/tests/gpu-native-browser-runner.ts",
     "packages/waffle/tests/kernel/run.ts",
     "packages/waffle/tests/kernel/runner/suites.ts",
+    ".github/actions/kernel-test-sources/action.yml",
     "packages/waffle/tests/programs/case.ts",
     "packages/waffle/tests/page-runner/browser-controls-runner.ts",
     "packages/waffle/tests/page-runner/browser-controls-suite.ts",
@@ -1120,11 +1155,21 @@ test("the WebKit job builds and checks the Rust sysroot bundle, cached by its in
   expect(stringField(runs[1]?.run)).toContain('"$RUNNER_TEMP/rust-sysroot-fixtures" --verify')
 })
 
-/** Which engines each browser job runs the kernel's tests in. */
+/** What each browser job says to the runner of the kernel's tests. */
 const kernelRuns = [
-  ["browser-parallel", browserParallelSteps, "${{ matrix.engine }}"],
-  ["browser-webkit", browserWebkitSteps, "webkit,bun"],
+  ["browser-parallel", browserParallelSteps, "${{ matrix.kernel }}"],
+  ["browser-webkit", browserWebkitSteps, "webkit,bun new --side-by-side 2 --share 1/2"],
 ] as const
+/** The engines of `browser-parallel`. Its last runner has only the other half of the kernel's tests in WebKit and Bun. */
+const parallelEngines = [
+  { engine: "chromium", name: "Chromium", kernel: "chromium new --side-by-side 3" },
+  { engine: "firefox", name: "Firefox", kernel: "firefox new --side-by-side 3" },
+  {
+    engine: "webkit",
+    name: "WebKit and Bun",
+    kernel: "webkit,bun new --side-by-side 2 --share 2/2",
+  },
+]
 
 test("the tests of process number 1 run where the WASI SDK is, and none is left out", () => {
   const command = "bun test tests/kernel/process-one.main.test.ts"
@@ -1140,15 +1185,10 @@ test("the tests of process number 1 run where the WASI SDK is, and none is left 
 test("the browser jobs run the kernel's tests in every engine and in Bun", () => {
   expect(browserParallelJob.strategy).toEqual({
     "fail-fast": false,
-    matrix: {
-      include: [
-        { engine: "chromium", name: "Chromium" },
-        { engine: "firefox", name: "Firefox" },
-      ],
-    },
+    matrix: { include: parallelEngines },
   })
-  for (const [label, steps, engines] of kernelRuns) {
-    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side 2 --known-seconds 5`
+  for (const [label, steps, what] of kernelRuns) {
+    const command = `bun tests/kernel/run.ts change ${what} --known-seconds 5`
     const at = steps.findIndex((step) => step.run === command)
     const step = record(steps[at])
     expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")
@@ -1159,7 +1199,12 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
     expect(record(step.env).WASI_SDK_PATH, label).toBe(record(sdk.with).path)
     // The runner's temp directory leaves too little room for the paths of a browser's folders.
     expect(record(step.env).STORAGE_SCRATCH_ROOT, label).toBeUndefined()
-    for (const action of ["wafflify-wasm", "wasi-libc-cache", "playwright-browsers"])
+    for (const action of [
+      "wafflify-wasm",
+      "wasi-libc-cache",
+      "kernel-test-sources",
+      "playwright-browsers",
+    ])
       expect(
         before.some((item) => item.uses === `./.github/actions/${action}`),
         `${label}: ${action}`,
@@ -1167,6 +1212,48 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
   }
   const runner = importClosure(["packages/waffle/tests/kernel/run.ts"], { dynamic: false })
   expect(runner.filter((path) => !selected("browser", path))).toEqual([])
+})
+
+test("the kernel's core is built again when anything has changed that its build reads", () => {
+  const inputs = PRODUCER.inputs(resolve(import.meta.dir, "../../.."))
+  const scripts = importClosure(["packages/waffle/scripts/build-kernel-files.ts"])
+  expect(scripts.filter((path) => !inputs.includes(path))).toEqual([])
+  expect(inputs).toContain("crates/kernel/core/src/lib.rs")
+  expect(inputs.filter((path) => path.includes("/target/"))).toEqual([])
+  expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
+  for (const filter of consumerFilters)
+    expect(
+      inputs.filter((path) => !selected(filter, path)),
+      filter,
+    ).toEqual([])
+})
+
+test("each part of each of the kernel's suites runs in one browser job, also of a suite that nobody has timed", () => {
+  // As the jobs of a pull request say it, with what each runner of the matrix has in its place.
+  const commands = [browserParallelSteps, browserWebkitSteps]
+    .flat()
+    .map((step) => /^bun tests\/kernel\/run\.ts (change .*)$/m.exec(stringField(step.run))?.[1])
+    .filter((command) => command !== undefined)
+    .flatMap((command) =>
+      command.includes("${{ matrix.kernel }}")
+        ? parallelEngines.map(({ kernel }) => command.replace("${{ matrix.kernel }}", kernel))
+        : command,
+    )
+  expect(commands).toHaveLength(4)
+  const partsOf = (command: string): string[] =>
+    readCommand(command.split(" ")).jobs.map(({ suite, engine, part }) =>
+      [suite, engine, part].join(" "),
+    )
+  const everywhere = partsOf("change chromium,firefox,webkit,bun new")
+  expect(commands.flatMap(partsOf).toSorted()).toEqual(everywhere.toSorted())
+  expect(new Set(everywhere).size).toBe(everywhere.length)
+  const late = everywhere.filter((part) => part.startsWith("late "))
+  expect(late).toEqual(partsOf("late browsers new"))
+  // Both halves divide the same suites in the same way, so a new one is in one of them, wherever the others go then.
+  const loads = Object.keys(SECONDS_IN_CI)
+  const halves = divided(loads.concat("a new suite in webkit", "another in bun"), SECONDS_IN_CI, 2)
+  expect(halves.size).toBe(loads.length + 2)
+  expect(new Set(halves.values())).toEqual(new Set([0, 1]))
 })
 
 /** Where a job puts the one archive the artifacts job packs. */
@@ -1279,13 +1366,15 @@ test("browser shards partition the complete matrix into parallel and serial grou
       'bun run test:browser --engine ${{ matrix.engine }} 2>&1 | tee "$RUNNER_TEMP/waffle-browser-parallel-protocol.log"',
   )
   expect(parallelTest?.id).toBe("browser-tests")
-  expect(parallelTest?.if).toBe("needs.artifacts.outputs.browser == 'true'")
+  // WebKit has its matrix in the other job, with the serial group.
+  const inOthers = "needs.artifacts.outputs.browser == 'true' && matrix.engine != 'webkit'"
+  expect(parallelTest?.if).toBe(inOthers)
   expect(parallelTest?.shell).toBe("bash")
   expect(parallelTest?.["continue-on-error"]).toBeUndefined()
   expect(record(parallelTest?.env).DEBUG).toBeUndefined()
   expect(record(parallelTest?.env).WAFFLE_BROWSER_GROUP).toBe("parallel")
   const parallelUpload = artifactStep(browserParallelSteps, parallelProtocolPath)
-  expect(parallelUpload.if).toBe("failure() && needs.artifacts.outputs.browser == 'true'")
+  expect(parallelUpload.if).toBe(`failure() && ${inOthers}`)
   expect(record(parallelUpload.with).name).toBe(
     "browser-protocol-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}",
   )
@@ -1832,6 +1921,31 @@ test("wafflify checks both targets and compares the shared module with the nativ
     for (const step of steps) expect(stringField(step.run), label).not.toContain("-p wafflify")
 })
 
+test("the Rust job runs just the store files that choose a core", () => {
+  const step = record(
+    kernelCoreSteps.find((item) => stringField(item.run).includes("./tests/store")),
+  )
+  expect(step.if).toBe("matrix.half == 'calls'")
+  expect(step["working-directory"]).toBe("packages/waffle")
+  expect(step["continue-on-error"]).toBeUndefined()
+  const run = stringField(step.run)
+  const capture = 'bun() { printf "%s\\n" "$LAB_CORE" "$@"; }'
+  const result = Bun.spawnSync(["bash", "-ec", `${capture}\n${run}`], { cwd: runtimeSource })
+  expect(result.exitCode).toBe(0)
+  const args = result.stdout.toString().trim().split("\n")
+  expect(args.splice(0, 2)).toEqual(["rust", "tooling/test-stall/reporter.ts"])
+  expect(args.pop()).toBe("--parallel=4")
+  const store = new Glob("tests/store/**/*.test.ts")
+  const chosen = Array.from(store.scanSync(runtimeSource))
+    .filter((path) => readFileSync(join(runtimeSource, path), "utf8").includes("chooseForFile"))
+    .map((path) => `./${path}`)
+  expect(chosen.length).toBeGreaterThan(0)
+  expect(args).toHaveLength(chosen.length)
+  expect(new Set(args)).toEqual(new Set(chosen))
+  const inputs = importClosure(args.map((path) => join("packages/waffle", path)))
+  expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
+})
+
 test("the kernel's tests have the programs that they start, with both cores", () => {
   const get = 'bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"'
   const tests = "Run the tests with real programs on both builds of the core"
@@ -1850,23 +1964,107 @@ test("the kernel's tests have the programs that they start, with both cores", ()
   ])
 })
 
+const tryCalls =
+  "bun tests/kernel/run.ts contract,core-scripts,compare,written,on-linux bun,linux --side-by-side"
+test("both halves of the job for the kernel's core build it, and each of its checks runs in one of them", () => {
+  const { strategy } = kernelCoreJob
+  expect(record(record(strategy).matrix).include).toEqual([
+    { half: "calls", name: "calls" },
+    { half: "programs", name: "programs" },
+  ])
+  const stepsOf = (half: string) =>
+    kernelCoreSteps.filter((step) => step.if === `matrix.half == '${half}'`)
+  const commandsOf = (steps: typeof kernelCoreSteps): string =>
+    steps.map((step) => stringField(step.run)).join("\n")
+  const inBoth = commandsOf(kernelCoreSteps.filter((step) => step.if === undefined))
+  expect(inBoth).toContain("scripts/build-kernel.ts")
+  // What asks which lines had a test comes after all that have come to some, on the same machine.
+  const calls = commandsOf(stepsOf("calls"))
+  expect(calls.indexOf("core/listed.ts")).toBeGreaterThan(calls.indexOf(tryCalls))
+  const programs = commandsOf(stepsOf("programs"))
+  for (const check of [
+    "cargo fmt",
+    "cargo clippy",
+    "bun run test:sim:rust",
+    "LAB_CORE=rust ",
+    "LAB_CORE=rust-checked ",
+  ])
+    expect(programs, check).toContain(check)
+})
+
+test("the job for the kernel's core runs the cases of programs in Rust, in Bun and in one browser", () => {
+  const isHere = "matrix.half == 'programs'"
+  const at = kernelCoreSteps.findIndex(
+    (step) => step.name === "Run the cases of programs with the core in Rust",
+  )
+  const step = record(kernelCoreSteps[at])
+  expect(step.run).toBe(
+    "bun tests/kernel/run.ts programs,c-programs,scripts,threads,terminals,lanes,late chromium,bun new --side-by-side 3 --known-seconds 5",
+  )
+  expect(step.if).toBe(isHere)
+  expect(step["working-directory"]).toBe("packages/waffle")
+  expect(step["continue-on-error"]).toBeUndefined()
+  // A second invocation would build the same site again.
+  const runs = kernelCoreSteps.filter(
+    (item) => item.if === isHere && stringField(item.run).includes("tests/kernel/run.ts"),
+  )
+  expect(runs).toEqual([step])
+  const before = kernelCoreSteps.slice(0, at)
+  const sdk = record(before.find((item) => item.id === "sdk"))
+  // Without `LAB_CORE` all of them would run in TypeScript, and be right.
+  expect(step.env).toEqual({ LAB_CORE: "rust", WASI_SDK_PATH: record(sdk.with).path })
+  expect(before.some((item) => stringField(item.run).includes("scripts/build-kernel.ts"))).toBe(
+    true,
+  )
+  for (const action of ["wasi-libc-cache", "kernel-test-sources", "playwright-browsers"])
+    expect(before.find((item) => item.uses === `./.github/actions/${action}`)?.if, action).toBe(
+      isHere,
+    )
+  // The same key as in the browsers' jobs, so that the download is shared.
+  const keyOf = (steps: readonly Record<string, unknown>[]) =>
+    steps.find((item) => item.id === "playwright-cache")?.run
+  expect(keyOf(before)).toBe(keyOf(browserParallelSteps))
+  // Package tests start any browser that is there, so they come before it.
+  const browser = before.findIndex((item) => item.uses === "./.github/actions/playwright-browsers")
+  const tests = before.findIndex((item) => stringField(item.run).includes("reporter.ts"))
+  expect(tests).toBeGreaterThan(-1)
+  expect(tests).toBeLessThan(browser)
+})
+
+/** One pattern at a time, because Bun finds nothing for braces that have a slash in them. */
+function testsOfKernel(files: string): string[] {
+  const pattern = `packages/waffle/tests/kernel/${files}.ts`
+  const found = Array.from(new Glob(pattern).scanSync(repositoryRoot))
+  expect(found, pattern).not.toEqual([])
+  return found
+}
 test("a change of the kernel's core or of what its tests need starts the job that builds and tries it", () => {
   const commands = kernelCoreSteps.map((step) => stringField(step.run)).join("\n")
   const entries = Array.from(commands.matchAll(/bun (packages\/waffle\/\S+\.ts)/g), (m) => m[1]!)
   expect(entries).toContain("packages/waffle/scripts/build-kernel.ts")
   const tried = importClosure(
     entries.concat(
-      ["hosts/contract", "hosts/compare", "run"].map(
+      ["hosts/contract", "hosts/compare", "hosts/written", "run"].map(
         (name) => `packages/waffle/tests/kernel/${name}.ts`,
       ),
-      Array.from(
-        new Bun.Glob("packages/waffle/tests/kernel/{core/*,worker/*.test,apps/*.test}.ts").scanSync(
-          repositoryRoot,
-        ),
+      [
+        "core/*",
+        "worker/*.test",
+        "apps/*.test",
+        "page/**/*.test",
+        "sockets/*.test",
+        "preview/*.test",
+        "graphics/*.test",
+      ].flatMap(testsOfKernel),
+      ["sim/rust/*.sim", "page/**/*.test"].flatMap((files) =>
+        Array.from(new Glob(`packages/waffle/tests/${files}.ts`).scanSync(repositoryRoot)),
       ),
     ),
   )
-  expect(commands).toContain("bun tests/kernel/run.ts contract,core-scripts,compare bun")
+  expect(commands).toContain("bun run test:sim:rust")
+  // What a page promises an app holds with this core too.
+  expect(commands).toMatch(/LAB_CORE=rust bun \S+reporter\.ts .*\.\/tests\/page /)
+  expect(commands).toContain(tryCalls)
   const crates = [
     "core/src/lib.rs",
     "abi/src/layout.rs",
@@ -1876,6 +2074,9 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   ]
   const inputs = tried.concat(
     crates.map((path) => `crates/kernel/${path}`),
+    ["answers/process.txt", "linux/caller.c"].map(
+      (path) => `packages/waffle/tests/kernel/compare/${path}`,
+    ),
     "crates/wafflify/src/lib.rs",
     "crates/Cargo.lock",
     "rust-toolchain.toml",
@@ -1885,13 +2086,25 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     "packages/waffle/tooling/test-stall/reporter.ts",
     "packages/waffle/tooling/kernel-tables.ts",
     "packages/waffle/tooling/kernel-numbers.ts",
+    ".github/actions/playwright-browsers/action.yml",
+    ".github/actions/wasi-libc-cache/action.yml",
+    ".github/actions/kernel-test-sources/action.yml",
+    "packages/waffle/scripts/build-wasi-libc.sh",
+    "packages/waffle/scripts/wasi-libc.json",
+    "packages/waffle/tests/kernel/guests/threads/threads.c",
+    ["programs/**/*", "fixtures/*.{c,expected}", "pthread-conformance/vendor/**/*"].flatMap(
+      (files) => Array.from(new Glob(`packages/waffle/tests/${files}`).scanSync(repositoryRoot)),
+    ),
   )
   for (const path of inputs) expect(existsSync(join(repositoryRoot, path)), path).toBe(true)
   expect(inputs.filter((path) => !selected("kernel_core", path))).toEqual([])
   expect(selected("kernel_core", "docs/concepts.md")).toBe(false)
-  // No program and no package has anything of these crates yet.
-  const others = Object.keys(filters).filter((name) => name !== "kernel_core")
-  expect(others.filter((name) => selected(name, "crates/kernel/core/src/lib.rs"))).toEqual([])
+  // The Core job always runs the package tests and checks the archive.
+  expect(selected("browser", "crates/kernel/core/src/lib.rs")).toBe(true)
+  expect(record(coreSteps.find((step) => step.name === packageTestsStepName)).if).toBeUndefined()
+  expect(
+    record(coreSteps.find((step) => step.name === "Smoke test the packed archive")).if,
+  ).toBeUndefined()
 })
 
 test("a change in any crate starts a job", () => {
@@ -2232,15 +2445,19 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
   // cache is empty or evicted (binary-cache cache-hit != 'true').
   const evalCondition = (
     expr: unknown,
-    state: { relay: boolean; binaryHit: boolean; wafflifyHit: boolean },
+    state: { relay: boolean; binaryHit: boolean; wasmHit: boolean },
   ): boolean => {
     if (expr === undefined) return true
     if (typeof expr !== "string") throw new Error(`unexpected artifacts condition: ${typeof expr}`)
     const text = expr.trim()
     const vars: Record<string, boolean> = {
+      "steps.select.outputs.browser == 'true' || steps.select.outputs.kernel_core == 'true'": false,
       "steps.select.outputs.relay == 'true'": state.relay,
       "steps.binary-cache.outputs.cache-hit != 'true'": !state.binaryHit,
-      "steps.wafflify-artifact.outputs.cache-hit != 'true'": !state.wafflifyHit,
+      "steps.wafflify-artifact.outputs.cache-hit != 'true'": !state.wasmHit,
+      "steps.kernel-artifact.outputs.cache-hit != 'true'": !state.wasmHit,
+      "steps.wafflify-artifact.outputs.cache-hit != 'true' || steps.kernel-artifact.outputs.cache-hit != 'true'":
+        !state.wasmHit,
       "steps.pack.outcome == 'success'": true,
       "success() && env.CI_RELEASE_CACHE_INITIAL != ''": false,
     }
@@ -2252,20 +2469,21 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
       return state.relay && !state.binaryHit
     throw new Error(`unexpected artifacts condition: ${text}`)
   }
-  const coldWafflify = artifactSteps.filter((step) =>
-    evalCondition(step.if, { relay: false, binaryHit: true, wafflifyHit: false }),
+  const coldWasm = artifactSteps.filter((step) =>
+    evalCondition(step.if, { relay: false, binaryHit: true, wasmHit: false }),
   )
-  expect(coldWafflify.filter((step) => step.uses === "dtolnay/rust-toolchain@stable")).toHaveLength(
-    1,
-  )
+  expect(coldWasm.filter((step) => step.uses === "dtolnay/rust-toolchain@stable")).toHaveLength(1)
   expect(
-    coldWafflify.filter((step) => step.name === "Build Wafflify Wasm on a cache miss"),
+    coldWasm.filter((step) => step.name === "Build Wafflify Wasm on a cache miss"),
+  ).toHaveLength(1)
+  expect(
+    coldWasm.filter((step) => step.name === "Build the kernel's core on a cache miss"),
   ).toHaveLength(1)
   // Packing the runtime needs the tools on every run.
-  expect(coldWafflify.some((step) => step.uses === "./.github/actions/setup-tools")).toBe(true)
+  expect(coldWasm.some((step) => step.uses === "./.github/actions/setup-tools")).toBe(true)
   for (const binaryHit of [true, false]) {
     const active = artifactSteps
-      .filter((step) => evalCondition(step.if, { relay: false, binaryHit, wafflifyHit: true }))
+      .filter((step) => evalCondition(step.if, { relay: false, binaryHit, wasmHit: true }))
       .map((step) => step.id ?? step.name ?? step.uses)
     expect(active, `binaryHit=${binaryHit}`).toEqual([
       "actions/checkout@v4",
@@ -2273,10 +2491,14 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
       "select",
       "wafflify-key",
       "wafflify-artifact",
+      "kernel-key",
+      "kernel-artifact",
       "./.github/actions/release-downloads",
       "./.github/actions/setup-tools",
       "Verify Wafflify Wasm before upload",
       "Upload Wafflify Wasm",
+      "Verify the kernel's core before upload",
+      "Upload the kernel's core",
       "Restore Bun package downloads",
       "Install the packing dependencies",
       "pack",
@@ -2285,12 +2507,12 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
   }
   // And when relay=true, a warm binary cache skips compiling while a cold cache builds once.
   const warmRelay = artifactSteps
-    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: true, wafflifyHit: true }))
+    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: true, wasmHit: true }))
     .map((step) => step.id ?? step.name ?? step.uses)
   expect(warmRelay).not.toContain("build")
   expect(warmRelay).toContain("Upload the native relay fixture")
   const coldRelay = artifactSteps
-    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: false, wafflifyHit: true }))
+    .filter((step) => evalCondition(step.if, { relay: true, binaryHit: false, wasmHit: true }))
     .map((step) => step.id ?? step.name ?? step.uses)
   expect(coldRelay).toContain("build")
   expect(coldRelay).toContain("Upload the native relay fixture")
@@ -2725,8 +2947,8 @@ const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url))
  * transitively. Path filters and hashFiles see a symlink's target, never the link, so the closure
  * resolves each one and, as Node does, resolves its imports from the target's directory. An
  * import that resolves to nothing fails instead of being skipped. As loadStockLocks's resolve hook
- * (tools/program-wasi-locks.ts) does, a relative `.js` missing under Waffle's runtime source
- * resolves to its `.ts` sibling. With `dynamic: false` it follows only static imports, for a
+ * (tools/program-wasi-locks.ts) does, a relative `.js` missing in one of our packages resolves to
+ * its `.ts` sibling. With `dynamic: false` it follows only static imports, for a
  * driver whose `import()` loads code only on a path CI does not run.
  */
 function importClosure(entries: readonly string[], { dynamic = true } = {}): string[] {
@@ -2753,12 +2975,13 @@ function importClosure(entries: readonly string[], { dynamic = true } = {}): str
   return Array.from(seen, (path) => relative(repositoryRoot, path)).toSorted()
 }
 
-const runtimeSource = join(repositoryRoot, "packages/waffle/")
+const ownPackages = join(repositoryRoot, "packages/")
+const runtimeSource = join(ownPackages, "waffle/")
 
 function resolveImport(importer: string, path: string): string | undefined {
   const target = resolve(dirname(importer), path)
   if (existsSync(target)) return target
-  if (!importer.startsWith(runtimeSource) || !path.endsWith(".js")) return undefined
+  if (!importer.startsWith(ownPackages) || !path.endsWith(".js")) return undefined
   const source = `${target.slice(0, -".js".length)}.ts`
   return existsSync(source) ? source : undefined
 }

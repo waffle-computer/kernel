@@ -2,9 +2,11 @@
 import { expect, test } from "bun:test"
 import { AdmissionOffice } from "../../../kernel/worker/admission/office.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
+import { withSection } from "../../../kernel/worker/pack.ts"
 import { bootReleased } from "../check.ts"
 import { testReleased } from "../program-tests.ts"
-import { sh } from "../../../kernel/worker/driver.ts"
+import { sceneOf } from "../scene.ts"
+import { sh } from "./driver.ts"
 import { large } from "./hog-programs.ts"
 
 /** The store in memory takes 16 MiB, for both of them. */
@@ -34,10 +36,11 @@ testReleased(
         return office.prepare(source, checked)
       },
     })
-    host.files.makeDirs("/work")
-    await host.files.put("/work/good", large(LARGE), 0o755)
-    await host.files.put("/work/bad", broken(LARGE), 0o755)
-    await host.files.put("/work/small", large(1000), 0o755)
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.put("/work/good", large(LARGE), 0o755)
+    root.put("/work/bad", broken(LARGE), 0o755)
+    root.put("/work/small", large(1000), 0o755)
     let turns = 0
     const counting = setInterval(() => turns++, 1)
     const status = async (name: string): Promise<string> =>
@@ -54,6 +57,33 @@ testReleased(
     expect(sent).toBe(2)
   },
   60_000,
+)
+
+testReleased(
+  "the page hears why a prepared program is refused, but not when there was only no memory for it",
+  async () => {
+    const problems: string[] = []
+    const failures = [new RangeError("no memory"), new WebAssembly.CompileError("refused")]
+    const host = await bootReleased({
+      diagnostic: () => {},
+      complain: (problem) => void problems.push(problem),
+      away: async (source) => {
+        // The bytes go to the other Worker, and none stay.
+        structuredClone(source, { transfer: [source.buffer] })
+        throw failures.shift()
+      },
+    })
+    const last = new TextEncoder().encode('{"waffle":"prepared"}')
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.put("/work/copy", withSection(large(1 << 18), "waffle.start", last), 0o755)
+    const heardAfter = async (): Promise<number> => {
+      await sh(host, "/work/copy 2>/dev/null")
+      return problems.length
+    }
+    expect([await heardAfter(), await heardAfter(), await heardAfter()]).toEqual([0, 1, 1])
+    expect(problems[0]).toContain("prepared for another version")
+  },
 )
 
 test("who waits for a Worker that breaks down is told, and the next one gets a new Worker", async () => {
@@ -81,15 +111,15 @@ testReleased(
       diagnostic: () => {},
       away: (source, checked, signal) => office.prepare(source, checked, signal),
     })
-    const { files, image } = host
-    files.makeDirs("/work")
-    await files.put("/work/good", large(LARGE), 0o755)
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.put("/work/good", large(LARGE), 0o755)
     // Before its check a Worker finds out whether the page vouches for it.
-    const { vouched } = image
+    const { vouched } = host.image
     const numberOf = vouched.numberOf.bind(vouched)
     const killed = Promise.withResolvers<void>()
     vouched.numberOf = async (bytes) => {
-      await files.put("/work/looks", new Uint8Array(0), 0o644)
+      root.put("/work/looks", new Uint8Array(0))
       await killed.promise
       return numberOf(bytes)
     }

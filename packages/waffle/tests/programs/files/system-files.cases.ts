@@ -3,7 +3,6 @@ import { lines, type ScriptCase } from "../case.ts"
 
 const NO_ZONES = "no time zones are there"
 const NO_NUMBER = "the computer has no number"
-const NO_MODES = "access asks for no modes but for running a file"
 
 const cases: readonly ScriptCase[] = [
   {
@@ -100,7 +99,6 @@ const cases: readonly ScriptCase[] = [
       "test -r /etc/hosts && ! test -w /etc/hosts && ! test -x /etc/hosts && echo only to read",
     ].join("\n"),
     out: lines("from the beginning", "the same file", "only to read"),
-    fails: { new: NO_MODES },
   },
   {
     name: "programs find the computer itself and its name server",
@@ -124,7 +122,6 @@ const cases: readonly ScriptCase[] = [
     name: "a shell finds that it may not write /etc/services",
     script: "test -w /etc/services || echo only to read",
     out: lines("only to read"),
-    fails: { new: NO_MODES },
   },
   {
     name: "/etc/hosts is for everybody to read and for nobody to change",

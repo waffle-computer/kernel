@@ -22,7 +22,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 and `runtime_net` lists with the imports that the kernel answers. The graphics, audio and media imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`, `exec_access`, `job_of`, `pipe`, `wait_job`, `kill_job`, `poll`, `interrupted`, `inherited_fd`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `pidfd_open`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`, `exec_access`, `job_of`, `pipe`, `wait_job`, `kill_job`, `poll`, `interrupted`, `inherited_fd`
 - `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `fd_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
 - `runtime_shm`: none yet
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
@@ -114,27 +114,34 @@ next `open` first waits for the cancellation to finish, and a signal interrupts 
 
 Pass the result of `display.createGraphicsSession(onOpen)` as the `graphics` option to
 `runtime.spawn` or `startCommand`. A PTY command has its own policy even when the terminal
-outlives the command. An eligible single-threaded Preview 1 image that imports `runtime_gpu`
-gets a private open port. Its first `open(0, out)` writes a connection ID to guest memory.
-The display admits one primary connection at a time for that image. The page receives
-`onOpen({ pid, generation, signal, bind })` after admission. `signal` aborts when that
-connection ends: on guest close, exit or exec, on revocation and on display shutdown.
-Spawn passes eligibility to children. Exec retires the old connection and rechecks
-eligibility. Session revocation closes all of its images' ports, including pending opens.
+outlives the command. The program and everything it starts can then open the graphics card.
+`open(0, out)` writes a connection ID to guest memory. The first ID of a program is 1, and an ID is
+never used again. All threads of a process share its connection. A process has one open connection
+at a time: `open` returns `-EMFILE` until that one has ended, and opens the next one after that. A
+connection ends when the program closes it, and also when the display ends it, for example after a
+command that makes no sense. The page receives `onOpen({ pid, generation, signal, bind })` after
+admission. `signal` aborts when that connection ends: on guest close, exit or exec, on a broken
+command, on revocation and on display shutdown. Once a program has closed a connection, the other
+calls return `-EPIPE` for it, also when it had replies that nobody has read.
+A forked child does not have its parent's connection and opens its own. Exec ends the old
+connection, and the new program gets a higher `generation` with its first `open`. Session
+revocation ends all of its programs' connections, including pending opens, and wakes a thread that
+waits in `completions`.
+
+In a browser without WebGPU `open` returns `-ENOTSUP`. In one that has WebGPU but finds no adapter,
+the program opens a connection and gets the refusal as the reply to its request for an adapter.
 
 A program that imports `runtime_gpu` also starts without a graphics session, as a
 Linux program linked to GPU libraries starts on a machine without a GPU. All five imports
 resolve in every thread image and in the images it spawns, forks or execs. `open` returns
 `-ENODEV` and leaves its output alone. No connection ID is valid, so `append`, `completions`,
 `payload` and `close` return `-EBADF`, or `-EINVAL` for a span outside memory, as they do for an
-unopened connection of a session. A direct grant without `gpu` behaves the same. The display
-worker does not start. An image that starts after its session was revoked has no GPU either. One
-that was running at the revocation had a GPU, so its next `open` returns `-EPIPE`.
+unopened connection of a session. The display worker does not start. After a session is revoked,
+`open` returns `-EPIPE` in every program that has it, also in one that starts later.
 
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that
-connection. Dispose it before rebinding a resized window. A direct grant can also add a
-commit-aligned window with `grant.bind(connection, surface, resizeGeneration)`. The runtime admits 16 active GPU bindings.
+connection. Dispose it before rebinding a resized window. The runtime admits 16 active GPU bindings.
 
 `surface.configure` takes the present mode `fifo` or `mailbox`. An undefined mode means
 `fifo`, and any other is refused.
@@ -188,6 +195,10 @@ is still pending or was shown. A direct frame replaced before display reports no
 Use `binding.abandon(ticket)` to discard a frame without
 publishing. Reconfiguration, loss and teardown also cancel pending frames. Disposing one
 binding leaves sibling windows and compute work running.
+
+When a connection ends, its pictures leave the screen and their memory is freed: on guest close, exit,
+exec, a kill or revocation. A surface that shows something newer keeps it. Disposing a binding alone
+leaves the picture until the next one, so that a resized window doesn't flicker.
 
 ## Host filesystem writes
 
@@ -772,9 +783,22 @@ does. A failed event is marked too: a closed descriptor is `NVAL` and one withou
   read of `SO_ERROR`. It neither binds the socket nor consumes the refusal. An intervening shutdown
   returns `ENOTCONN`, preserves the pending error and makes later connects and listens fail with
   `EINVAL`, as in `inet_shutdown`.
-  A blocking connect returns the refusal directly and leaves the socket unconnected. A full
-  loopback backlog refuses immediately without a pending error. A retry can connect as soon as
-  the listener has room.
+  A blocking connect returns the refusal directly and leaves the socket unconnected.
+  In the Rust core, a full loopback TCP backlog leaves the connection pending. A nonblocking
+  connect or the first send timeout returns `EINPROGRESS`. A later nonblocking connect or a
+  later call that reaches its send timeout returns `EALREADY`, even if a signal interrupted
+  the original call. The socket becomes writable when the listener has room. All connects
+  already waiting on that socket succeed if it stays connected. A reset after admission but
+  before `connect` returns gives `ECONNRESET`, or `ECONNABORTED` if `SO_ERROR` already took
+  the reset. Closing the listener refuses a pending connection with `ECONNREFUSED`.
+  Shutting down either direction of the pending client cancels its connection and
+  reports `OUT | ERR | HUP` until a waiting call or `SO_ERROR` takes `ECONNRESET`.
+  The first waiting call to resume after a failure gets the error, or `ECONNABORTED`
+  if it was already taken. The other waiting calls get `EPIPE`. A new attempt also
+  ends any outstanding calls on the canceled connection with `EPIPE`, preserving
+  the new attempt's error for its own callers.
+  A full Unix socket backlog still gives a nonblocking caller `EAGAIN`.
+  The TypeScript core also returns `EAGAIN` on a full TCP backlog or a send timeout there.
   A connecting socket reports nothing, and a listening socket only `IN`, while a connection waits.
   A datagram socket is `IN` while a datagram waits or once its receives are shut, `OUT` while it
   can send, `HUP` once both directions are shut, and `ERR` while an error waits, which does not
@@ -809,16 +833,19 @@ terminal subsystem (`proc/tty/`):
 - `runtime_proc.tty_openpt(flags: i32, out_fd: i32) -> i32`:
   Allocates a new locked pseudoterminal master, writes its descriptor number at `out_fd` (`u32 LE`),
   and returns `0` or `-errno`. Supported `flags` bits are `1` (`O_CLOEXEC`), `2` (`O_NONBLOCK`),
-  and `4` (`O_NOCTTY`); unknown bits return `-EINVAL` (`-28`). Out-of-bounds `out_fd` returns
+  `4` (`O_NOCTTY`), and one of `8` (`O_RDONLY`) and `16` (`O_WRONLY`), without which the descriptor
+  reads and writes; other bits return `-EINVAL` (`-28`). Out-of-bounds `out_fd` returns
   `-EFAULT` (`-21`) without allocating a slot. Returns `-ENOSPC` when all PTY slots in the root's
   `TtyTable` (`64` for command scopes, `128` for bounded roots, `256` for desktop roots, up to
   `1,024`) are live.
 - `runtime_proc.tty_open_peer(master_fd: i32, flags: i32, out_fd: i32) -> i32`:
   Opens the slave peer of `master_fd`, writing the new descriptor number at `out_fd` (`u32 LE`)
   and returning `0` or `-errno`. Fails with `-EIO` (`-29`) while the pair is locked (`TIOCSPTLCK`),
-  `-ENOTTY` when `master_fd` is not a TTY master, `-EBADF` for a closed descriptor, or `-EINVAL`
-  for unknown `flags`. Unless `O_NOCTTY` (bit `4`) is set, a session leader without a controlling
-  terminal acquires the pair as its controlling terminal.
+  `-ENOTTY` when `master_fd` is no terminal, `-EIO` when it is one but no master (`-ENOTTY` in the
+  core in TypeScript), `-EBADF` for a closed descriptor, or `-EINVAL`
+  for unknown `flags`, which are those of `tty_openpt`. Unless `O_NOCTTY` (bit `4`) or `O_WRONLY`
+  is set, a session leader without a controlling terminal acquires the pair as its controlling
+  terminal. On a descriptor that can only write, `TIOCSCTTY` returns `-EPERM` to everybody but root.
 - `runtime_proc.tty_ioctl(fd: i32, request: i32, arg_ptr: i32) -> i32`:
   Executes Linux-generic terminal ioctls on a TTY master or slave descriptor:
   `TCGETS`, `TCSETS`, `TCSETSW`, `TCSETSF` (60-byte musl `struct termios`),
@@ -845,7 +872,8 @@ and publish readiness and wake notifications in the root's shared `TtyTable`.
 The pseudoterminal namespace follows a Linux distribution's devpts mount (`gid=5,mode=620`):
 
 - Opening `/dev/pts/N` checks the slave's mode first (`-EACCES`), then fails with `EIO` (29)
-  while the pair is locked, as `TIOCGPTPEER` does.
+  while the pair is locked, as `TIOCGPTPEER` does. After the master's last close the name is gone:
+  opening it fails with `ENOENT` (44), locked or not, also while a program still has the slave open.
 - `/dev/pts` lists `ptmx` and the index of every pair from allocation until its master's last
   close, locked pairs included. Entries come in name byte order (`0`, `1`, `10`, `2`, …, `ptmx`).
 - `/dev/pts/ptmx` is a clone node of `/dev/ptmx` (`5:2`) owned by root, group root, mode `0000`.
@@ -869,6 +897,11 @@ Waffle starts with `IXON` off. With it enabled, `VSTOP` (Ctrl-S) pauses output a
 after input stripping, before CR/LF mapping or signal keys. A zero setting disables that key.
 START wins if both settings use the same byte. Quoting a key with `VLNEXT` makes it data.
 
+A program can do the same with `tcflow` (`TCXONC`). Output that `TCOOFF` has stopped goes on only
+with `TCOON`: no key starts it, and neither does a change of `IXON`. In the same way `TCOON` doesn't start
+what a key has stopped. `TCIOFF` and `TCION` send the terminal's `VSTOP` or `VSTART` character to the
+other side, after a write that is still blocked.
+
 During a stop, the master can still read earlier output. A nonempty slave write blocks or returns
 `EAGAIN`, and slave poll clears `POLLOUT`. Input continues. Echo waits in the same 64 KiB ring.
 Master reads, `FIONREAD` and poll count only visible bytes. `TCOFLUSH` discards visible output
@@ -879,8 +912,8 @@ the usual hangup behavior.
 Clearing `IXON` or receiving START releases held echo before later writes. With `IXANY` set,
 ordinary unquoted input also resumes output, including an ignored CR. Signal keys are looked
 for before CR/LF mapping, as on Linux, and before the ordinary restart. A signal resumes output even
-without `IXANY`. If the signal echo cannot fit, Waffle releases the held bytes intact and
-retries the queued key when space returns. An intervening remap or input flush still applies.
+without `IXANY`. It is sent at once, also when its echo doesn't fit: without `NOFLSH` the output that
+the master has not read then makes way for the echo, and with `NOFLSH` the key is not echoed then.
 
 Waffle keeps the earliest complete echoes that fit. Once a stopped feedback operation would
 overflow the ring, Waffle omits that entire echo and further feedback until restart. Input
@@ -900,8 +933,10 @@ Job control on controlling terminals follows POSIX semantics:
   `VSUSP` byte (0x1a) echoes as `^Z`, and DEL configured as a signal byte echoes as `^?`.
   With `ECHOCTL` clear, the terminal echoes the byte itself. It adds no newline.
 - `NOFLSH` preserves unread input, the line under edit and pending echo. With `NOFLSH` clear,
-  a signal discards all three. The signal key itself still follows the echo settings. Slave
-  output and bytes already available to the master stay readable.
+  a signal discards all three. The signal key itself still follows the echo settings. Bytes already
+  available to the master, slave output among them, stay readable if the echo of the key fits behind
+  them. Otherwise the signal discards them too, and the master reads the echo next. Linux discards
+  unread slave output whether the echo fits or not.
 - While output is running, Waffle commits pending echo at the end of each input pass.
   A single write can span several such passes, and one pass can process several writes.
   Within a pass, Waffle also commits after a complete input operation brings pending echo
@@ -1083,10 +1118,11 @@ flag finds the link, unless a trailing slash follows it, and fails as it does on
 the open file. A stat without the follow flag reports the link itself, devfs's or procfs's
 (below), or `ENOENT` (44) where the filesystem has no entry at the name; a trailing slash makes it
 follow. `runtime_fs.path_access` of a descriptor name checks what a path to the descriptor's inode
-needs, as Linux's `access("/proc/self/fd/N")` does, not the descriptor's access mode. A pipe, socket
-or terminal end has no inode: it is the caller's own, mode `0600`, so only `X_OK` fails, with
-`EACCES` (2). `/dev/null` is the null device for `path_access` and `path_filestat_get` only where
-the filesystem has no entry there. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
+needs, as Linux's `access("/proc/self/fd/N")` does, not the descriptor's access mode. For a pipe, a
+socket or a terminal it asks the mode and the owner that `fd_filestat_ext` shows: a pipe has mode
+`0600` and belongs to whoever made it, so `X_OK` fails with `EACCES` (2), and a socket has `0777`.
+`/dev/null` is the null device for `path_access` and `path_filestat_get` only where the filesystem
+has no entry there. With no filesystem entry at `/dev/null`, `path_filestat_get` reports what
 `fd_filestat_get` reports for an opened `/dev/null`, with or without the follow flag: a character
 device (filetype 2) numbered 1:3 with mode `0666`, size 0 and one fixed inode on the device
 number of the runtime's own files, described with [file identity](#file-identity). When the
@@ -1153,26 +1189,14 @@ if the guest later closes or renumbers the `/` preopen.
 - A lookup that follows more than 40 links returns `ELOOP` (32); 40 is allowed.
 - `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
   more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
-- A file that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is looked up by
-  every name its pathname goes by. When `path_open` (with `O_PATH` too), `path_filestat_get`,
-  `runtime_fs.path_probe`, `runtime_fs.path_access`, `runtime_fs.path_statfs`, `exec`, `exec_access`
-  or a spawn finds a name missing, it asks the loader for these, in this order, until the lookup
-  finds something. Only then does it report the file missing or create it.
-  1. The pathname the guest passed. With `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, say
-     that is `/lib/libz.so`.
-  2. The name the last final link gives, with links to directories left as they are written:
-     `/lib/libz.so.1`.
-  3. The place without any link: `/usr/lib/libz.so.1`.
-  4. The pathname after each link followed, in that order: the link's target in place of the link,
-     then the names that were left. Here that adds `/usr/lib/libz.so`.
+- A name that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is asked for where
+  the lookup has come to. Any lookup that misses a name in a lazy directory waits for the loader and
+  then looks again. Only then does it report the file missing or create it. Links have been
+  followed by then, so the loader hears of the place that they lead to, one name after another.
+  [Files awaiting content](vfs.md#files-awaiting-content) says which paths it is asked for.
 
-  The loader is asked only for names below a registered prefix, and for each once per lookup. If it
-  fails for one, the lookup ends there with that error. `ENOENT` is not a failure: the loader has
-  nothing for that name, and the next one is tried. A loaded link adds the names it leads to. `.`
-  and `..` are taken out of a name as text. A guest confined to a directory never makes the loader
-  run for a name outside it.
-
-- `path_readlink` returns the target exactly as written.
+- `path_readlink` returns the target exactly as written, or as much of it as there is room for. The
+  core in Rust fails with `EINVAL` when `buf_len` is 0, as Linux does.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
   `path_open` without the follow flag (`path_open` then returns `ENOTDIR`, 54, with
   `O_DIRECTORY`, as Linux's `do_open` does, and `ELOOP` otherwise), unlink, rmdir and rename. A
@@ -1435,7 +1459,9 @@ child ends as a failed start with `ENOMEM`, and its `exec` does not return.
 
 A program's file may still have to be downloaded (`filesystem.registerLazyPaths`), and `exec` then waits for it.
 On Linux the file is on a disk, and only a fatal signal ends a wait for a disk. A download can take
-far longer, so the user must be able to stop it. `exec` and `exec_access` follow one rule:
+far longer, so the user must be able to stop it. The same goes for a name that a loader brings. All calls follow one
+rule while the page brings a file or a name: `exec`, `exec_access` and `spawn`, `open`, `stat`, `access`, `readlink`,
+`rename`, `unlink` and every other call that takes a path, and `ftruncate`:
 
 - A handled signal runs its handler at once, during the download.
 - The call then goes on waiting for the same download.
@@ -1445,14 +1471,20 @@ far longer, so the user must be able to stop it. `exec` and `exec_access` follow
 - A guest without `__waffle_signal_dispatch` has no handler to run. Only a pending one of these four
   signals ends its wait. It stays pending, and the call returns `-EINTR`.
 
+A call that ends so has changed nothing. For a `spawn`, no child is left, but files that its file actions have created
+or emptied by then stay so.
+
+Other waits of these calls keep their own rules. No handled signal ends a `stat`, an `open` or a `rename` that waits
+for the disk. An `open` of a FIFO that waits for the other end fails with `EINTR` after any handler without
+`SA_RESTART`, as on Linux.
+
 No other signal makes the call fail, with or without `SA_RESTART`. A shell's `SIGCHLD` handler, for
 example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail because the job ended.
-The same goes for a repeating `SIGALRM`.
+The same goes for a repeating `SIGALRM`, and for a program that opens a file while its child ends.
 
 Before a handler runs, the runtime rolls the `exec` back, so a handler may change descriptors, leave
-by `longjmp`, exit, or call `exec` itself. The `exec` then reads its request again. Each `exec` call
-holds on to its own download, so one that a handler calls never ends the download of the call it
-interrupted. If both want the same file, they wait for one download, which stops only when both have let
+by `longjmp`, exit, or call `exec` itself. Each `exec` call holds on to its own download, so one
+that a handler calls never ends the download of the call it interrupted. If both want the same file, they wait for one download, which stops only when both have let
 go. The call lets go of it when it returns, when a handler jumps out of it or exits, and when another
 program replaces the process. When signals keep coming, each one lets the `exec` run longer before its handler, up to a second, so a fast timer cannot
 keep the `exec` from going ahead. In the main thread the four signals above never wait. Another thread sees only its lowest pending
@@ -1591,7 +1623,7 @@ WaitIdResult (20 bytes, or 32 with WUSAGE, little-endian)
 offset  0: i32 si_pid     child logical PID, or 0 when WNOHANG finds no ready child
 offset  4: i32 si_code    CLD_EXITED (1), CLD_KILLED (2), CLD_STOPPED (5), CLD_CONTINUED (6), or 0
 offset  8: i32 si_status  exit code (0..255), signal number, or 127/126 for START_FAILED
-offset 12: i32 si_uid     0
+offset 12: i32 si_uid     child real UID, or 0 when si_pid == 0
 offset 16: i32 si_signo   SIGCHLD (17), or 0 when si_pid == 0
 offset 24: u64 cpu_time   with WUSAGE, nanoseconds used by the child and the children it waited for
 
@@ -2242,6 +2274,17 @@ delivery points:
    clearing its wait registration. Critical sections and the handler nesting limit still
    defer dispatch.
 
+A dispatcher must leave alone the 240 bytes below the stack pointer it finds. LLVM lets a function
+that calls nothing keep its locals there without lowering the pointer, and points 2 and 5 can lie in
+such a function. LLVM compares only the size of these locals with 128 and then moves down to their
+alignment, which takes up to 112 bytes more. So a dispatcher lowers the pointer by 240 before it
+writes to the stack, and puts it back before it returns. This also holds for an engine that brings
+its own.
+
+No dispatcher can protect `alloca` and arrays of variable length in a function that calls nothing,
+because LLVM keeps them below the pointer whatever their size. Compile such code with
+`-Xclang -disable-red-zone`. clang ignores `-mno-red-zone` for WebAssembly.
+
 A secondary of a process row takes the signals sent to it and those the process owner gives it
 ([signal mask](#signal-mask)), at points 1, 3, 4 and 5 and in `clock_nanosleep`, `epoll_pwait`
 and `ppoll`.
@@ -2277,8 +2320,9 @@ These imports do not deliver as they return:
 - `spawn` and `wait_job`, which deliver during the call: `spawn` before it writes its diagnostic, and
   `wait_job` in every mode but `CLEANUP`.
 - The fork imports, `sleep_reserve` and `sleep_resume`, while the guest's stack is being copied or restored.
-- `runtime_gpu`, which is no system call: a handler that jumped out of one could leave a drawing sequence
-  half done.
+- `runtime_gpu` except `completions`: a handler that jumped out of one of these could leave a drawing
+  sequence half done. No handler runs while one of them waits either. A signal that ends the program
+  still does so at once.
 - `wasi.thread-spawn`, which libc calls while it holds a lock.
 - `runtime_fs.cwd_route`, which returns a constant and never enters the kernel.
 
@@ -2482,11 +2526,13 @@ stop cancel every active timer handle.
 - `runtime_proc.eventfd(initval: i32, flags: i32) -> i32`: creates an `eventfd` kernel descriptor
   with initial uint32 counter `initval` and canonical wire flags (`1` `CLOEXEC`, `2` `NONBLOCK`,
   `4` `SEMAPHORE`). `read` requires at least 8 bytes (writing an 8-byte little-endian `uint64`);
-  `write` requires exactly 8 bytes and rejects `UINT64_MAX` with `-EINVAL`.
+  `write` requires exactly 8 bytes and rejects `UINT64_MAX` with `-EINVAL`. `-ENFILE` when 128
+  are open in the whole system.
 - `runtime_proc.timerfd_create(clockid: i32, flags: i32) -> i32`: creates a `timerfd` kernel
   descriptor for `CLOCK_REALTIME` (`0`), `CLOCK_MONOTONIC` (`1`), or `CLOCK_BOOTTIME` (`7`,
   aliased to monotonic); alarm clocks (`8`, `9`) fail with `-EPERM` and unknown clocks or flags
-  (`1` `CLOEXEC`, `2` `NONBLOCK`) fail with `-EINVAL`.
+  (`1` `CLOEXEC`, `2` `NONBLOCK`) fail with `-EINVAL`. `-ENFILE` when 64 are open in the whole
+  system.
 - `runtime_proc.timerfd_settime(fd: i32, flags: i32, new_ptr: u32, old_ptr: u32) -> i32`: arms or
   disarms a `timerfd` using a 32-byte `waffle_raw_itimerspec` at `new_ptr` (with canonical wire
   flags `1` `ABSTIME`, `2` `CANCEL_ON_SET` accepted on `REALTIME | ABSTIME`), optionally writing the
@@ -2494,7 +2540,8 @@ stop cancel every active timer handle.
   aliases).
 - `runtime_proc.timerfd_gettime(fd: i32, curr_ptr: u32) -> i32`: writes the current 32-byte
   `waffle_raw_itimerspec` remaining time and interval of a `timerfd` to `curr_ptr`. Requires
-  `RIGHT_FD_READ` (`-ENOTCAPABLE` on narrowed aliases).
+  `RIGHT_FD_READ` (`-ENOTCAPABLE` on narrowed aliases). The time left is until the timer comes
+  next, so it can be longer than the interval when the first time is further away than that.
 - `runtime_proc.signalfd(fd: i32, mask_ptr: u32, flags: i32) -> i32`: creates (`fd == -1`) or
   replaces the 64-bit signal mask (`fd >= 0`, preserving `O_NONBLOCK` and `O_CLOEXEC`) of a
   `signalfd` kernel descriptor using the 8-byte little-endian mask at `mask_ptr` (`SIGKILL` and
@@ -2503,10 +2550,17 @@ stop cancel every active timer handle.
   exact 128-byte Linux `struct signalfd_siginfo` records claimed from the calling process's pending
   signals (main thread only; secondary threads observe neither readiness nor records). A
   `sigqueue` record carries `ssi_code = SI_QUEUE`, the sender in `ssi_pid` and `ssi_uid`, and the
-  value in `ssi_int` and, zero-extended, `ssi_ptr`.
+  value in `ssi_int` and, zero-extended, `ssi_ptr`. `-ENFILE` when 64 are open in the whole system.
+- `runtime_proc.pidfd_open(pid: i32, flags: i32) -> i32`: creates a descriptor for the process `pid`,
+  which stands for that process also when its number is given to a later one. `poll` and `epoll`
+  tell `POLLIN` once the process has ended, and also `POLLHUP` once its status has been collected or
+  nobody can collect it any more. `read` and `write` fail with `-EINVAL`. The descriptor always
+  closes on `exec`, and the only flag is `2` `NONBLOCK`. `-EINVAL` for a `pid` below 1 or another
+  flag, `-ESRCH` when there is no such process, `-ENFILE` when 64 such descriptors are open.
 - `runtime_proc.epoll_create1(flags: i32) -> i32`: creates an `epoll` kernel descriptor with
   canonical wire flags (`1` `EPOLL_CLOEXEC`). Rejects unknown flags with `-EINVAL`. Direct `read`
   and `write` fail with `-EINVAL`; `poll` observes non-consuming readiness of the interest list.
+  `-EMFILE` when 64 are open in the whole system.
 - `runtime_proc.epoll_ctl(epfd: i32, op: i32, fd: i32, event_ptr: u32) -> i32`: adds (`1`), deletes
   (`2`), or modifies (`3`) `(targetOfd, fd)` in `epfd` using the 16-byte wire `epoll_event`
   (`events: u32` at offset 0, `data: u64` at offset 8; `event_ptr` is ignored for `DEL`). Enforces
@@ -2515,9 +2569,16 @@ stop cancel every active timer handle.
   before per-instance (`4,096`) and total (`16,384`) `ENOSPC` watch caps, `ENOENT`, and `ELOOP` on
   cycles or nesting deeper than 4 edges (5 instances). Requires `RIGHT_POLL_FD_READWRITE` on `fd`
   for `ADD`/`MOD` (`DEL` requires only descriptor hold).
+  In the new kernel all programs together have room for 2,048 watches. `connect` returns `ENOBUFS`
+  and changes nothing when more than 256 of them are for the socket that connects.
+  Watches added while that call waits do not prevent `shutdown` from canceling it.
+  An `epoll` can itself be watched at most 32 times, by whichever other instances, and `ADD` returns
+  `EINVAL` for the next one. This doesn't limit how many files an `epoll` watches. Linux has limits
+  for `epoll` in `epoll` too.
 - `runtime_proc.epoll_pwait(epfd: i32, events_ptr: u32, maxevents: i32, timeout_ns: i64, sigmask_ptr: u32, out_count_ptr: u32) -> i32`:
   waits for up to `maxevents` ready events (single-payload reply, 16 bytes per event), writing the
   delivered count to `*out_count_ptr` and returning `0`, `-errno`, or `1` on pending fork landing.
+  One call may tell only 512 of them, also when `maxevents` is larger. The next call tells the rest.
   Supports level-triggered, interest-keyed `EPOLLET`, `EPOLLONESHOT`, `EPOLLRDHUP`, nested `epoll`,
   and optional atomic `sigmask_ptr` swap. Every return restores the caller's mask and delivers what
   it lets through, including a host failure during the wait, which returns its errno. A
@@ -2529,7 +2590,9 @@ stop cancel every active timer handle.
   `RIGHT_FD_READ | RIGHT_FD_WRITE | RIGHT_FD_FILESTAT_GET | RIGHT_FD_FDSTAT_SET_FLAGS | RIGHT_POLL_FD_READWRITE`,
   support `dup`/`fork`/`exec`/`SCM_RIGHTS` inheritance, and appear in `/proc/<pid>/fd/N` as
   `anon_inode:[eventfd]`, `anon_inode:[timerfd]`, `anon_inode:[signalfd]`, and
-  `anon_inode:[eventpoll]`.
+  `anon_inode:[eventpoll]`. With `SEEK_SET`, `SEEK_CUR` or `SEEK_END`, `fd_seek` returns position
+  zero on `eventfd`, `timerfd` and `epoll` descriptors. On `signalfd` and `inotify` descriptors,
+  Waffle returns `ESPIPE` where Linux returns zero. An invalid origin returns `EINVAL`.
   Its cells are initialized once, when it is published; adoption by the supervisor takes them
   as they are, so a signal sent to the child after publication stays pending.
 
@@ -3388,9 +3451,8 @@ Callers receive a mode right through `path_open` when they request that bit and 
 directory's inheriting rights include it. `fd_fdstat_set_rights` can remove either bit.
 
 Both imports update the target inode's mode and `ctime`. Changes apply to the inode shared by
-hard links and open descriptors, including retained unlinked files. Regular files accept mode
-bits within `0777`, and directories accept bits within `01777`. Unsupported mode bits return
-`ENOTSUP`, errno 58. On a writable mount, only the inode owner or root can change its
+hard links and open descriptors, including retained unlinked files. Files and directories accept
+all mode bits within `07777`, as on Linux. On a writable mount, only the inode owner or root can change its
 mode, even when the inode denies writes. See [inode policy](permissions.md).
 
 `path_filestat_set_mode` accepts only `LOOKUPFLAGS_SYMLINK_FOLLOW` in bit 0. Setting it follows
@@ -3495,9 +3557,7 @@ or disappears during the call is either opened as an existing file or replaced b
 
 `path_mkfifo` is POSIX `mkfifo`: it creates a FIFO at a relative pathname from `dirfd`, which
 must hold `RIGHT_PATH_CREATE_FILE`, with permission bits `mode & 0777 & ~umask`. Set-user-ID,
-set-group-ID and sticky bits in the request are dropped, as for a file: the filesystem keeps
-set-group-ID and sticky bits only on directories and set-user-ID on no inode, and `chmod` refuses
-them on a FIFO with `ENOTSUP`. It reports
+set-group-ID and sticky bits in the request are dropped, and `chmod` can set them later. It reports
 errors in Linux's order: a walk error, then `EEXIST` for any existing entry (a dangling symbolic
 link included, never followed), then `ENOENT` for a trailing slash, then `EROFS` for a read-only
 mount, then `EACCES` without write and search permission on the parent. `path_open` opens a
@@ -3538,15 +3598,15 @@ a little-endian u64 512-byte block count and a little-endian u64 device number. 
 record and its padding are unchanged. `fd_filestat_ext` and `path_filestat_ext` require
 `buf_len == 96`; any other length returns `EINVAL` without writing any destination byte.
 
-| Offset | Field    | Meaning                                                                                                                                                              |
-| ------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0      | filestat | The Preview 1 record                                                                                                                                                 |
-| 64     | flags    | Bit 0: `mode` is set. Bit 1: `uid` and `gid` are set. Bit 2: `blocks` is set. Bit 3: a FIFO. Bit 4: `rdev` is set                                                    |
-| 68     | mode     | Permission, set-id and sticky bits (`07777`)                                                                                                                         |
-| 72     | uid      | The inode's owner                                                                                                                                                    |
-| 76     | gid      | The inode's group                                                                                                                                                    |
-| 80     | blocks   | Logical-size 512-byte block estimate (`ceil(size / 4096) * 8` for non-empty regular files, else 0; not always physical storage allocation, e.g. inline diskfs files) |
-| 88     | rdev     | A character device's number in musl's `dev_t` layout, which `major()` and `minor()` decode                                                                           |
+| Offset | Field    | Meaning                                                                                                                                                                                                   |
+| ------ | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0      | filestat | The Preview 1 record                                                                                                                                                                                      |
+| 64     | flags    | Bit 0: `mode` is set. Bit 1: `uid` and `gid` are set. Bit 2: `blocks` is set. Bit 3: a FIFO. Bit 4: `rdev` is set                                                                                         |
+| 68     | mode     | Permission, set-id and sticky bits (`07777`)                                                                                                                                                              |
+| 72     | uid      | The inode's owner                                                                                                                                                                                         |
+| 76     | gid      | The inode's group                                                                                                                                                                                         |
+| 80     | blocks   | 512-byte blocks in those 4096-byte pages of a regular file that are there, else 0. A hole has none, but may count while only the disk knows of it. The core in TypeScript counts all pages up to the size |
+| 88     | rdev     | A character device's number in musl's `dev_t` layout, which `major()` and `minor()` decode                                                                                                                |
 
 Preview 1 has no FIFO filetype, so the Preview 1 record of a FIFO or a pipe descriptor reports
 filetype 0 (unknown), and the extended filestat sets bit 3 (`FILESTAT_EXT_FIFO`), so the libc
@@ -4137,6 +4197,42 @@ renames and unlinks, with a null name. An event identical to the newest unread o
 More than 128 unread events on one watch become a single overflow record, which ends that watch.
 A registration that races its process's exit fails and leaves no subscription behind.
 
+## Watching files with `inotify`
+
+Three calls of `runtime_fs` make and change a descriptor that tells what happens to files, as `inotify(7)` describes it. Each
+answers a number from 0 on, or `-errno`.
+
+- `runtime_fs.inotify_init1(flags: i32) -> i32`: creates the descriptor. The flags are `1` (`IN_CLOEXEC`) and `2`
+  (`IN_NONBLOCK`), and any other one fails with `-EINVAL`. `-EMFILE` when the process has no descriptor left, or when 256 of
+  these are open in the whole system.
+- `runtime_fs.inotify_add_watch(fd: i32, path_ptr: u32, path_len: u32, mask: i32) -> i32`: watches the file that the path leads
+  to from the current directory, or gives the watch that `fd` has on it the new mask. Answers the number of the watch. The bits
+  are those of Linux. A mask may name no event at all, such as `IN_ONLYDIR` alone. `0` and unknown bits fail with `-EINVAL`, also
+  when `fd` is not open. `0x08000000` is an addition (`IN_RECURSIVE`): the watch is for all that is below the directory too, and
+  its events have the path from there in place of a name. Further errors are `-EBADF`, `-EINVAL` for a descriptor of another kind
+  and for `IN_MASK_ADD` with `IN_MASK_CREATE`, `-EEXIST` for `IN_MASK_CREATE` when there is a watch, `-ENOTDIR` for `IN_ONLYDIR`
+  when it is no directory, `-EACCES` without permission to read the file, `-ENOSPC` when there is no room for another watch, and
+  those of a path.
+- `runtime_fs.inotify_rm_watch(fd: i32, number: i32) -> i32`: ends a watch, which is told as `IN_IGNORED`. `-EINVAL` when `fd`
+  has no such watch.
+
+`fd_read` gives whole records of `struct inotify_event`: the number of the watch, the event, the number that joins both halves
+of a move and the length of the name, four bytes each, and then the name with zeros up to a multiple of 16. It fails with
+`EINVAL` when the first record does not fit, so also for one empty buffer. Without a record it waits, or fails with `EAGAIN`.
+One call may bring only 8 KiB of records, also into a larger buffer. The next one brings the rest.
+An event that is the same as the newest unread one is told once. A reader with 512 KiB of unread records loses what comes
+after them, and gets `IN_Q_OVERFLOW` for the watch `-1` at the end. The records share their
+memory with the pipes of all programs, and a reader for whose next one there is no room loses it in the same way. In the core in
+Rust so do those who are told last of a change that thousands of watches hear of, and an `IN_ONESHOT` watch that loses it stays
+for the next one.
+
+Whoever watches a named pipe hears of it when somebody opens or closes it, but not when somebody reads or writes there, unlike on
+Linux.
+
+A file that has lost its last name and is still open goes on telling the directory where it was, under that name, unless the
+watch has `IN_EXCL_UNLINK`. The kernel knows the last 237 such names, and only those of files that were removed while somebody
+watched. A watch that begins later hears nothing of them, unlike on Linux.
+
 ## Positioned reads and writes
 
 `fd_pread` and `fd_pwrite` read and write at an offset without moving the descriptor's own. Their
@@ -4328,6 +4424,12 @@ is `1` (`STREAM`) or `2` (`DGRAM`) with optional `SOCK_CLOEXEC` (`0x2000`) and `
 (`1`), `MSG_WAITALL` (`2`), `MSG_TRUNC` (`0x20`, datagram receives only), `MSG_DONTWAIT` (`0x40`),
 and `MSG_NOSIGNAL` (`0x4000`). Unsupported flags return `EOPNOTSUPP`. `AF_UNIX` datagram sockets
 and `socketpair(AF_UNIX, SOCK_DGRAM)` return `EOPNOTSUPP`.
+
+In the Rust core, `fstat` on a socket starts with mode `0777` and zero access, modification and
+change times. Duplicates and inherited descriptors share changes made with `fchmod` and
+`futimens`. A Unix socket path starts with the socket's mode filtered by the process umask.
+Subsequent changes to the path and the socket are independent. An accepted socket gets its
+own initial mode and times.
 
 The message imports use the address and length rules of `sendto` and `recvfrom`.
 `fds_ptr` addresses an array of little-endian u32 descriptors. Counts and capacities

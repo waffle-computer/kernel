@@ -1,32 +1,39 @@
 /**
  * The page as a process of its own kernel. It has one row in the tables, without a program. Its pipes and the programs that it
  * starts belong to that row, and it learns of both by the row's wake word. All that the page's groups do with processes goes
- * through here, because the core behind it may not stay TypeScript: numbers and bytes go in and out, no functions.
+ * through here. The page chooses the core once, when it creates the process.
  */
 import { packStart, type StartRequest } from "../../worker/start-request.ts"
 import {
-  Access,
+  BrokenTable,
   appCount,
   CombinedCalls,
   endApp,
-  endEverybody,
+  type Kernel,
+  type PageInRust,
+  type PipePair,
+  type ProcessInRust,
+  startLocked,
+  unlessTold,
+} from "../../core.ts"
+import {
+  Access,
   Errno,
   F,
-  FD_CLOEXEC,
   FD_PREOPEN,
-  FileKind,
-  type Kernel,
-  type Lifecycle,
+  I,
+  MAX_SIGNAL,
   NONE,
   P,
+  PIPE_BASE,
   PROC_BASE,
-  ROOT_INO,
-  startFor,
-  type UnderLock,
   USER,
-  WaitFor,
   WOULD_BLOCK,
-} from "../../core.ts"
+} from "../../tables/layout.ts"
+import type { Lifecycle } from "../../worker/task/spawn.ts"
+import { ROOT_INO } from "../../tables/files.ts"
+import type { UnderLock } from "../../tables/lock.ts"
+import { WaitFor } from "../../tables/process.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { PageFiles } from "../page-files.ts"
 import { KernelError } from "./kernel-error.ts"
@@ -36,14 +43,8 @@ import type { PageTerminals } from "./terminals.ts"
 
 /** Input, output and errors. The root directory comes after them. */
 const STANDARD = 3
-const EMPTY = new Uint8Array(0)
 
-/** Two descriptors of the page: the one to read from, and the one to write to. */
-export type PipePair = readonly [read: number, write: number]
-export interface StartPlan extends Omit<StartRequest, "uid" | "gid"> {
-  /** Where its connections to other computers leave, see `Outside.gateway`. Without a number there are none. */
-  readonly gateway?: number
-}
+export type StartPlan = Omit<StartRequest, "uid" | "gid">
 /** A process for a program, and all that it starts in turn. When the runtime ends first, its promises reject. */
 export interface Program {
   readonly pid: number
@@ -83,6 +84,7 @@ class Child {
 const NO_PROGRAM: Lifecycle = {
   exec: () => -Errno.NOSYS,
   spawn: () => -Errno.NOSYS,
+  leaveSpawn: () => {},
   forkReserve: () => -Errno.NOSYS,
   willFork: () => {},
   spawnThread: () => -Errno.NOSYS,
@@ -92,7 +94,6 @@ const NO_PROGRAM: Lifecycle = {
 }
 
 export class PageProcess {
-  private readonly calls: CombinedCalls
   private readonly words: Int32Array
   private readonly wakeAt: number
   private readonly leave: () => void
@@ -116,12 +117,12 @@ export class PageProcess {
   private constructor(
     private readonly kernel: Kernel,
     private readonly files: PageFiles,
-    image: SystemImage,
     private readonly slot: number,
+    private readonly rust: ProcessInRust | undefined,
     private readonly notices: Notices,
     private readonly ending: AbortSignal,
+    private readonly core: PageInRust | undefined,
   ) {
-    this.calls = new CombinedCalls(kernel, files, image, NO_PROGRAM)
     this.words = kernel.words
     this.wakeAt = PROC_BASE + slot * P.WORDS + P.Wake
     this.leave = notices.watch(this.wakeAt, () => this.look())
@@ -133,35 +134,47 @@ export class PageProcess {
     image: SystemImage,
     notices: Notices,
     { signal, ending }: ProcessLife,
+    /** Nothing in a system whose core is in TypeScript. */
+    core?: PageInRust,
   ): Promise<PageProcess> {
-    const slot = await kernel.whenTaken(
-      () => kernel.createHost(kernel.worker),
+    const made = await kernel.whenFree(
+      () => (core ? core.openProcess() : kernel.createHost(kernel.worker, USER, USER)),
       undefined,
       () => signal.aborted,
     )
-    if (slot === undefined) throw isOver()
+    if (made === undefined) throw isOver()
+    const slot = typeof made === "number" ? made : made.slot
+    const rust = typeof made === "number" ? undefined : made
     if (slot < 0) throw new KernelError(-slot, "no room for the page's process")
-    const process = new PageProcess(kernel, files, image, slot, notices, ending)
-    const stop = (): void => void process.stop()
+    const process = new PageProcess(kernel, files, slot, rust, notices, ending, core)
+    const stop = (): void => void process.stop().catch(unlessTold)
     signal.addEventListener("abort", stop)
     try {
-      await process.change(() => {
-        kernel.set(rowOf(slot) + P.Uid, USER)
-        kernel.set(rowOf(slot) + P.Gid, USER)
-      })
-      await process.settleIn()
+      await process.settleIn(image)
       return process
+    } catch (error) {
+      if (rust) await process.stop()
+      throw error
     } finally {
       signal.removeEventListener("abort", stop)
     }
   }
   /** Programs find the root directory at the first descriptor after the usual three. */
-  private async settleIn(): Promise<void> {
+  private async settleIn(image: SystemImage): Promise<void> {
+    const { rust } = this
+    if (rust) return void must(await this.call(() => rust.settleIn()), "/")
+    const calls = new CombinedCalls(this.kernel, this.files, image, NO_PROGRAM)
+    const act = (work: () => number): Promise<number> =>
+      this.files.patient(() => {
+        if (this.isStopped) throw isOver()
+        calls.actFor(this.slot)
+        return work()
+      })
     const open = (path: string, flags = 0): Promise<number> =>
-      this.act(this.slot, () =>
-        this.calls.openIn({ home: this.slot }, ROOT_INO, path, true, 0, Access.Read, 0, 0, flags),
+      act(() =>
+        calls.openIn({ home: this.slot }, ROOT_INO, path, true, 0, Access.Read, 0, 0, flags),
       )
-    must(await this.act(this.slot, () => this.calls.enter(this.slot, ROOT_INO, "/")), "/")
+    must(await act(() => calls.enter(this.slot, ROOT_INO, "/")), "/")
     for (let fd = 0; fd < STANDARD; fd++) must(await open("/"), "/")
     must(await open("/", FD_PREOPEN), "/")
     for (let fd = 0; fd < STANDARD; fd++) await this.close(fd)
@@ -172,13 +185,18 @@ export class PageProcess {
     this.isStopped = true
     this.leave()
     this.goOn()
+    const { kernel, slot, rust } = this
+    const broken = kernel.broken.found()
+    this.giveUp(broken ?? isOver())
+    if (broken) return
+    // When somebody keeps the lock, the system ends without this too.
+    await kernel.whenFree(() => (rust ? rust.end() : kernel.end(slot, 0)), LOCK_LIMIT_MS)
+  }
+  private giveUp(error: Error): void {
     for (const children of [this.programs, this.remaining]) {
-      for (const child of children.values()) child.giveUp(isOver())
+      for (const child of children.values()) child.giveUp(error)
       children.clear()
     }
-    const { kernel, slot } = this
-    // When somebody keeps the lock, the system ends without this too.
-    await kernel.whenTaken(() => kernel.end(slot, 0), LOCK_LIMIT_MS)
   }
 
   // Programs
@@ -189,96 +207,98 @@ export class PageProcess {
     signal: AbortSignal,
     /** Throws when what the program would get is gone. Asked in the same step that starts it. */
     mustGoOn = (): void => {},
+    /** Publish the leader as soon as its row exists, before disposal can win the race with the start promise. */
+    onStarted?: (program: Program) => void,
   ): Promise<Program | undefined> {
-    return this.begin(startFor, plan, signal, mustGoOn)
+    return this.begin(plan, signal, mustGoOn, false, onStarted)
   }
   /** The same for process number 1. There is one in the life of a system. */
   async startFirst(plan: StartPlan, mustGoOn: () => void): Promise<Program | undefined> {
-    const { startFirst, forgetFirst } = await import("./first.ts")
-    try {
-      return await this.begin(startFirst, plan, this.ending, mustGoOn)
-    } catch (error) {
-      if (!(error instanceof KernelError && error.errno === Errno.EXIST))
-        await this.unlessOver(() => forgetFirst(this.kernel))
-      throw error
-    }
+    return this.begin(plan, this.ending, mustGoOn, true)
   }
   private async begin(
-    enter: typeof startFor,
     plan: StartPlan,
     signal: AbortSignal,
     mustGoOn: () => void,
+    first: boolean,
+    onStarted?: (program: Program) => void,
   ): Promise<Program | undefined> {
-    const { kernel, slot, programs, ending } = this
-    const request = packStart({ ...plan, uid: USER, gid: USER })
+    const { kernel, programs, ending, slot, rust } = this
+    const request = requestFor(plan)
+    const starting = rust?.starting(request, first)
+    const start = first && !rust ? (await import("./first.ts")).startFirst : startLocked
     const child = new Child()
-    const pid = await this.change(() => {
-      if (signal.aborted || ending.aborted) return 0
+    const begin = (): Program | undefined => {
+      if (signal.aborted || ending.aborted) return undefined
       mustGoOn()
-      // A program gets the gateway of the process that starts it. The page makes no connections itself.
-      kernel.set(rowOf(slot) + P.Gateway, plan.gateway ?? 0)
-      // The start is an update of its own, which would begin by undoing this.
-      kernel.savepoint()
-      const pid = enter(kernel, slot, request)
-      if (pid > 0) programs.set(pid, child)
-      return pid
-    })
-    if (must(pid, plan.path) === 0) return undefined
+      const pid = starting ? starting.begin() : kernel.update(() => start(kernel, slot, request))
+      if (must(pid, plan.path) === 0) return undefined
+      programs.set(pid, child)
+      const program = this.program(pid, child)
+      onStarted?.(program)
+      return program
+    }
+    try {
+      return await this.call(begin)
+    } finally {
+      if (starting?.isHalfDone) await this.unlessOver(() => starting.giveUp())
+    }
+  }
+  private program(pid: number, child: Child): Program {
+    const { kernel, rust } = this
     return {
       pid,
       over: child.over.promise,
       left: child.left.promise,
-      signal: (number) => this.tell(pid, () => kernel.killGroup(pid, number)),
-      endTree: (number) => this.tell(pid, () => endApp(kernel, pid, number)),
+      signal: (number) =>
+        this.tell(pid, () => {
+          if (rust) return rust.signalGroup(pid, number)
+          // The TypeScript core shifts the bit without checking the signal number.
+          if (number > MAX_SIGNAL) return -Errno.INVAL
+          return kernel.killGroup(pid, number)
+        }),
+      endTree: (number) =>
+        this.tell(pid, () => (rust ? rust.endApp(pid, number) : endApp(kernel, pid, number))),
     }
   }
   /** Its number may belong to another program when nobody of its tree is left. */
-  private tell(pid: number, work: UnderLock<unknown>): Promise<void> {
-    const isThere = (): boolean => this.programs.has(pid) || this.remaining.has(pid)
-    return this.unlessOver(() => (isThere() ? work() : undefined))
+  private tell(pid: number, work: UnderLock<number>): Promise<void> {
+    return this.unlessOver(() => {
+      if (!this.programs.has(pid) && !this.remaining.has(pid)) return
+      const result = work()
+      // The group can be gone before the page collects its last process.
+      if (result !== -Errno.SRCH) must(result, "signal")
+    })
   }
   /** Kills all programs of the system, whoever started them. */
   async endPrograms(): Promise<void> {
-    const { kernel } = this
-    const isDone = await kernel.whenTaken(() => (endEverybody(kernel), true), LOCK_LIMIT_MS)
+    const { kernel, rust } = this
+    const broken = kernel.broken.found()
+    if (broken) return this.forgetPrograms(broken)
+    const isDone = await kernel.whenFree(() => {
+      if (rust) rust.endPrograms()
+      else kernel.endEverybody()
+      return true
+    }, LOCK_LIMIT_MS)
     if (!isDone) throw isKept()
+  }
+  /** They have ended with their Workers, and no table says how. Whoever waits for one, or for a pipe, hears why. */
+  private forgetPrograms(why: Error): void {
+    this.giveUp(why)
+    this.goOn()
   }
 
   // Pipes
 
-  /**
-   * So many pipes in one change of the tables, all or none. If a command took them one by one, many at once could each get a
-   * first one, and then nobody would find the rest.
-   */
-  async pipes(count: number): Promise<readonly PipePair[]> {
-    const pairs = await this.change(() => {
-      const made: PipePair[] = []
-      while (made.length < count) {
-        const pair = this.newPair()
-        if (typeof pair === "number") {
-          this.kernel.undoAll()
-          return pair
-        }
-        made.push(pair)
-      }
-      return made
-    })
+  /** So many pipes, all or none. For deferred input the first pair carries stdin. */
+  async pipes(count: number, deferred = false): Promise<readonly PipePair[]> {
+    const { kernel, slot, rust } = this
+    const pairs = await this.call(() =>
+      rust ? rust.makePipes(count, deferred) : kernel.pipes(slot, count),
+    )
     if (typeof pairs === "number") throw new KernelError(-pairs, "no pipe")
+    if (!rust && deferred && pairs[0]) await this.deferInput(pairs[0][0])
     return pairs
-  }
-  /** Part of a change. When it answers an errno, that change has to be taken back. */
-  private newPair(): PipePair | number {
-    const pipe = this.kernel.newPipe(this.slot)
-    if (pipe === NONE) return -Errno.NFILE
-    const read = this.openEnd(pipe, FileKind.PipeRead)
-    if (read < 0) return read
-    const write = this.openEnd(pipe, FileKind.PipeWrite)
-    return write < 0 ? write : [read, write]
-  }
-  private openEnd(pipe: number, kind: FileKind.PipeRead | FileKind.PipeWrite): number {
-    const { kernel, slot } = this
-    const file = kernel.newEnd(kind, pipe, slot)
-    return file === NONE ? -Errno.NFILE : kernel.bind(slot, 0, file, FD_CLOEXEC)
   }
   /**
    * The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more, or when it is empty and that is
@@ -289,18 +309,24 @@ export class PageProcess {
     most: number,
     isEnough = (): boolean => false,
   ): Promise<Uint8Array<ArrayBuffer> | undefined> {
-    const { kernel, slot } = this
-    let bytes: Uint8Array<ArrayBuffer> = EMPTY
-    const count = await this.until(() => {
-      const pipe = this.pipeOf(fd)
-      if (pipe === NONE) return -Errno.BADF
-      bytes = new Uint8Array(Math.min(most, kernel.held(pipe)))
+    const { kernel, rust } = this
+    const taken = await this.until(() => {
       const isLast = isEnough()
-      const count = kernel.readPipe(slot, pipe, isLast, bytes)
-      return isLast && count === -Errno.AGAIN ? 0 : count
+      const next = rust ? rust.read(fd, most) : kernel.update(() => this.takeHere(fd, most))
+      return isLast && next === WOULD_BLOCK ? 0 : next
     })
     this.hasSpoken()
-    return must(count, "read") > 0 ? bytes : undefined
+    if (typeof taken !== "number") return taken
+    must(taken, "read")
+    return undefined
+  }
+  private takeHere(fd: number, most: number): Uint8Array<ArrayBuffer> | number {
+    const { kernel, slot } = this
+    const pipe = this.pipeOf(fd)
+    if (pipe === NONE) return -Errno.BADF
+    const bytes = new Uint8Array(Math.min(most, kernel.held(pipe)))
+    const count = kernel.fromPipe(slot, pipe, false, bytes)
+    return count > 0 ? bytes : count
   }
   /** What programs print on a terminal comes another way. */
   hasSpoken(): void {
@@ -308,11 +334,14 @@ export class PageProcess {
   }
   /** How many of these bytes found room. A negative errno when nobody reads any more. */
   give(fd: number, bytes: Uint8Array): Promise<number> {
-    const { kernel, slot } = this
-    return this.until(() => {
-      const pipe = this.pipeOf(fd)
-      return pipe === NONE ? -Errno.BADF : kernel.writePipe(slot, pipe, false, bytes)
-    })
+    const { kernel, rust } = this
+    return this.until(() =>
+      rust ? rust.write(fd, bytes) : kernel.update(() => this.giveHere(fd, bytes)),
+    )
+  }
+  private giveHere(fd: number, bytes: Uint8Array): number {
+    const pipe = this.pipeOf(fd)
+    return pipe === NONE ? -Errno.BADF : this.kernel.intoPipe(this.slot, pipe, false, bytes)
   }
   /**
    * Settled once nobody can read from a pipe that the page writes to, or at the next wake when `isEnough`. It may wait while
@@ -321,16 +350,47 @@ export class PageProcess {
   async unread(fd: number, isEnough: () => boolean): Promise<void> {
     await this.until(() => (isEnough() ? 0 : this.readersGone(fd, false)))
   }
+  /** Arm the source before the program gets its end, so even its first poll can open it. */
+  private async deferInput(fd: number): Promise<void> {
+    const { kernel, slot } = this
+    await this.call(() =>
+      kernel.update(() => {
+        const pipe = this.pipeOf(fd)
+        if (pipe === NONE) throw new KernelError(Errno.BADF, "no input pipe")
+        kernel.set(PIPE_BASE + pipe * I.WORDS + I.Source, slot + 1)
+      }),
+    )
+  }
+  /** The first request for input, or false when the pipe closes unused. */
+  async whenReading(fd: number, closed: () => boolean): Promise<boolean> {
+    const { kernel, rust } = this
+    const answer = await this.until(() => {
+      // Check again on every retry. After close the descriptor may belong to another command.
+      if (closed()) return false
+      return rust ? rust.inputWanted(fd) : kernel.update(() => this.inputWanted(fd))
+    })
+    return answer === true
+  }
+
+  private inputWanted(fd: number): boolean | number {
+    const pipe = this.pipeOf(fd)
+    if (pipe === NONE) return false
+    const row = PIPE_BASE + pipe * I.WORDS
+    if (this.words[row + I.Readers] === 0) return false
+    return this.words[row + I.Source] === 0 ? true : WOULD_BLOCK
+  }
   /** The same as a question. */
   async isUnread(fd: number): Promise<boolean> {
-    return (await this.change(() => this.readersGone(fd, true))) !== 0
+    return (await this.call(() => this.readersGone(fd, true))) !== 0
   }
   /** 0 when there are some. Without `now` it waits instead. */
   private readersGone(fd: number, now: boolean): number {
+    if (this.rust) return this.rust.readersGone(fd, now)
     return this.kernel.poll(this.slot, [{ fd, want: 0, revents: 0 }], now)
   }
   async close(fd: number): Promise<void> {
-    await this.change(() => this.kernel.close(this.slot, fd))
+    const { kernel, rust, slot } = this
+    await this.call(() => (rust ? rust.close(fd) : kernel.close(slot, fd)))
   }
   private pipeOf(fd: number): number {
     const file = this.kernel.file(this.slot, fd)
@@ -347,57 +407,45 @@ export class PageProcess {
     return this.loading
   }
   private async loadTerminals(): Promise<PageTerminals> {
-    const { kernel, slot, notices } = this
+    const { core, kernel, slot, notices } = this
     const { PageTerminals } = await import("./terminals.ts")
     return new PageTerminals({
       kernel,
       slot,
       notices,
-      change: (work, limitMs) => this.change(work, limitMs),
+      core,
+      call: (work, limitMs) => this.call(work, limitMs),
     })
   }
 
   // Waiting. The page may not sleep, so it waits for the lock and for everything else in its own way.
 
   /**
-   * `work` makes one change of the kernel's tables. Whoever still waits for the lock at the end, or after `limitMs`, goes on then
-   * and gets an error.
+   * `work` makes one call that takes the lock by itself, and with the lock taken it is made again. Whoever still waits for the lock
+   * at the end goes on then, and gets an error. After `limitMs` everybody does.
    */
-  private async change<T>(work: UnderLock<T>, limitMs?: number): Promise<T> {
-    const done = await this.whenTaken(work, limitMs)
+  private async call<T>(work: UnderLock<T>, limitMs?: number): Promise<T> {
+    const done = await this.kernel.whenFree(this.unlessStopped(work), limitMs, this.isPointless)
     if (!done) throw this.isStopped ? isOver() : isKept()
     return done.answer
   }
-  /** The same for a change that nobody needs any more when the runtime has ended. */
-  private async unlessOver(work: UnderLock<unknown>): Promise<void> {
-    await this.whenTaken(work)
+  /** A call that nobody needs any more when the runtime has ended. */
+  private async unlessOver(work: UnderLock<void>): Promise<void> {
+    await this.kernel.whenFree(this.unlessStopped(work), undefined, this.isPointless)
   }
-  /** Nothing once the page's process is over. A Worker may keep the lock for good, so whoever waits for it asks that too. */
-  private whenTaken<T>(
-    work: UnderLock<T>,
-    limitMs?: number,
-  ): Promise<{ readonly answer: T } | undefined> {
-    const isPointless = (): boolean => this.isStopped
-    return this.kernel.whenTaken(
-      () => (this.isStopped ? undefined : { answer: work() }),
-      limitMs,
-      isPointless,
-    )
+  /** Nothing once the page's process is over. */
+  private unlessStopped<T>(work: UnderLock<T>): () => { readonly answer: T } | undefined {
+    return () => (this.isStopped ? undefined : { answer: work() })
   }
-  /** The same with the files, for the process in `slot`. */
-  private act(slot: number, work: () => number): Promise<number> {
-    return this.files.patient(() => {
-      if (this.isStopped) throw isOver()
-      this.calls.actFor(slot)
-      return work()
-    })
-  }
+  /** A Worker may keep the lock for good, so whoever waits for it asks that too. */
+  private readonly isPointless = (): boolean => this.isStopped
   /** The same for a call that may have to wait. */
-  private async until(work: () => number): Promise<number> {
+  private async until<T>(work: UnderLock<T | number>): Promise<T | number> {
     for (;;) {
       const seen = Atomics.load(this.words, this.wakeAt)
       const { wakes } = this
-      const result = await this.change(work)
+      this.kernel.broken.mustBeWhole()
+      const result = await this.call(work)
       if (result !== WOULD_BLOCK) return result
       // `goOn` wakes those who wait already, and may have been called since the look.
       if (this.wakes === wakes && Atomics.load(this.words, this.wakeAt) === seen)
@@ -416,7 +464,10 @@ export class PageProcess {
     if (this.isCollecting) return
     this.collect().catch((error: unknown) => {
       // The end came while it waited for the lock.
-      if (!this.isStopped) throw error
+      if (this.isStopped) return
+      if (error instanceof BrokenTable) return this.forgetPrograms(error)
+      if (this.rust && error instanceof KernelError) return this.giveUp(error)
+      throw error
     })
   }
   /** Takes the programs that are over out of the tables, and looks whose tree is gone. */
@@ -433,10 +484,9 @@ export class PageProcess {
     }
   }
   private async collectOne(): Promise<boolean> {
-    const { kernel, slot, ended, programs, remaining } = this
+    const { ended, programs, remaining } = this
     if (this.isStopped) return false
-    const errno = await this.change(() => kernel.wait(slot, WaitFor.Any, 0, true, ended))
-    if (errno !== 0 || ended[0] === 0) return false
+    if (!(await this.call(() => this.collectStatus()))) return false
     const [pid, status] = ended as unknown as readonly [number, number]
     const child = programs.get(pid)
     programs.delete(pid)
@@ -447,8 +497,18 @@ export class PageProcess {
     child.over.resolve(status)
     return true
   }
+  private collectStatus(): boolean {
+    const { kernel, slot, ended, rust } = this
+    if (rust) return rust.collect(ended)
+    return kernel.wait(slot, WaitFor.Any, 0, true, ended) === 0 && ended[0] !== 0
+  }
   private async askWhoIsLeft(app: number, { left }: Child): Promise<void> {
-    if (this.isStopped || (await this.change(() => appCount(this.kernel, app))) > 0) return
+    const { kernel, rust } = this
+    if (
+      this.isStopped ||
+      (await this.call(() => (rust ? rust.appCount(app) : appCount(kernel, app)))) > 0
+    )
+      return
     this.remaining.delete(app)
     left.resolve()
   }
@@ -456,7 +516,7 @@ export class PageProcess {
 
 const isOver = (): KernelError => new KernelError(Errno.SRCH, "the page's process is over")
 const isKept = (): KernelError => new KernelError(Errno.AGAIN, "somebody keeps the lock")
-const rowOf = (slot: number): number => PROC_BASE + slot * P.WORDS
+const requestFor = (plan: StartPlan): Uint8Array => packStart({ ...plan, uid: USER, gid: USER })
 /** A result that isn't an errno. */
 function must(result: number, what: string): number {
   if (result < 0) throw new KernelError(-result, what)

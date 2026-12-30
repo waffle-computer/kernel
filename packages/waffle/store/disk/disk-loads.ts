@@ -1,26 +1,27 @@
+import { Errno } from "../../kernel/tables/files.ts"
 import {
-  StoreErrno as Errno,
   Head,
-  isDirty,
   type Layout,
   LOAD_NAMES,
   LOAD_ROOM,
   LoadField,
   LoadState,
-  type NameCache,
-  type PageCache,
-  type PageLoader,
   ROOM_TRIES,
-} from "../../kernel/core.ts"
+} from "../../kernel/tables/store.ts"
+import { isDirty } from "../../kernel/tables/disk.ts"
+import type { PageLoader } from "../../kernel/core.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
+import type { Helpers } from "./helpers.ts"
 
 /** What bringing something into memory needs of the disk. */
 export interface LoadSource {
   readonly file: DiskFile
-  readonly cache: PageCache
-  readonly names: NameCache
+  readonly cache: Helpers["cache"]
+  readonly names: Helpers["names"]
   /** Some of `count` pages, from the first one that is not in memory on. */
   load(ino: number, first: number, count: number): number
+  /** Give the tree everything that was taken from memory. False when the disk lacks what that needs, and this file is among the changes. */
+  updateTree(ino: number): boolean
   /** Looking around in a large volume leads through most of the tree. Its nodes leave memory again here. */
   trim(): void
   /** Write what has changed, so that it can leave memory. */
@@ -44,7 +45,7 @@ export class DiskLoads {
 
   /** The same for a store in this Worker, as the tests have it. */
   readonly loader: PageLoader = {
-    load: (ino, first, count) => this.source.load(ino, first, count),
+    load: (ino, first, count) => this.read(ino, first, count),
     names: (directory) => this.withRoom(LOAD_NAMES, () => this.bring(directory, LOAD_NAMES, 0)),
     room: (pages) => this.withRoom(LOAD_ROOM, () => this.bring(0, LOAD_ROOM, pages), pages),
   }
@@ -71,10 +72,16 @@ export class DiskLoads {
     Atomics.notify(w, at + LoadField.STATE)
   }
 
+  /** A tree that lacks changes would bring back what programs have cut off, and not have what they have written. */
+  private read(ino: number, first: number, count: number): number {
+    const { source } = this
+    if (!source.updateTree(ino)) return -Errno.IO
+    return first === LOAD_NAMES ? source.names.bring(ino) : source.load(ino, first, count)
+  }
   private bring(ino: number, first: number, count: number): number {
-    const { cache, names } = this.source
+    const { cache } = this.source
     if (first === LOAD_ROOM) return count > 0 && cache.hasRoom(count) ? 0 : -Errno.NOSPC
-    const errno = first === LOAD_NAMES ? names.bring(ino) : this.source.load(ino, first, count)
+    const errno = this.read(ino, first, count)
     this.source.trim()
     return errno
   }

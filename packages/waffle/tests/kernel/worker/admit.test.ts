@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { inspectDefaultLauncherAbi } from "../../../core/preview1-abi.ts"
+import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { SHAPES } from "../../../kernel/lane/shapes.ts"
 import { admit } from "../../../kernel/worker/admission/admit.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
@@ -32,7 +33,7 @@ const checkpoint: Import = {
   results: [I32],
 }
 const admitting = (shape: Partial<Shape>) => (): unknown =>
-  admit(build({ functions: [main], ...shape }))
+  admit(build({ functions: [main], ...shape }), { profile: InterruptProfile.Ordinary })
 
 test("every import of the kernel, with its type", () => {
   expect(all.length).toBeGreaterThan(100)

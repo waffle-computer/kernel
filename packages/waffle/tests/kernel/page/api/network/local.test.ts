@@ -1,5 +1,5 @@
 /** `network().listenLocal`: a service of the page answers programs on a Unix socket, with bytes. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import {
   EACCES,
   EADDRINUSE,
@@ -19,11 +19,17 @@ import {
   type PeerCredentials,
   type RuntimeLocalListener,
 } from "../../../../../kernel/page/types/network.ts"
-import { Kernel, newStat, PAGE_OWNER, ROOT_INO } from "../../../core.ts"
+import { Outside } from "../../../../../kernel/sockets/outside.ts"
+import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { LockKeeper } from "../../../lock-keeper.ts"
+import { socketsAtWork } from "../../sockets.ts"
 import { fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, processes, start, textOf } from "../rooted/product.ts"
 import { Program, type Stream } from "./program.ts"
 import { type Client, Service, type Wish } from "./service.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -85,7 +91,7 @@ async function meet({ port }: RuntimeLocalListener, program: Program): Promise<M
   const met = Promise.withResolvers<readonly [Client, PeerCredentials]>()
   // It may be in another Worker, so its end of the channel is moved.
   const moved = structuredClone(port, { transfer: [port] })
-  const service = new Service(moved, (...given) => met.resolve(given))
+  const service = new Service(moved, (client, who) => met.resolve([client, who]))
   const stream = program.connected(PATH)
   const [client, who] = await met.promise
   return { service, stream, client, who }
@@ -122,14 +128,31 @@ test("bytes go both ways, and each side sees the last ones of the other", async 
   expect((await nextOf(stream)).length).toBe(0)
 })
 test("the service knows whose program has connected", async () => {
-  const { program, listen } = await world()
+  const { program, listen, beside } = await world()
   program.runAs(1001, 1002)
   const seen: PeerCredentials[] = []
   const { port } = await listen()
+  // Whoever connects needs the right to write to the socket's file.
+  expect(beside.root.chmod(PATH, 0o666)).toBe(0)
   new Service(port, (_, who) => seen.push(who))
   program.connected(PATH)
   while (seen.length < 1) await Bun.sleep(1)
   expect(seen).toEqual([{ pid: program.pid, uid: 1001, gid: 1002 }])
+})
+test("the service knows which program of a process has connected, also when another one runs already", async () => {
+  const { program, listen } = await world()
+  const seen: (number | undefined)[] = []
+  const { port } = await listen()
+  new Service(port, (_client, _who, image) => seen.push(image))
+  // The page looks only after all of this.
+  program.connected(PATH)
+  for (let count = 0; count < 2; count++) {
+    program.exec()
+    program.connected(PATH)
+  }
+  program.exec()
+  while (seen.length < 3) await Bun.sleep(1)
+  expect(seen).toEqual([undefined, 1, 2])
 })
 test("a hundred programs at once each get their own answer, and nothing of them is left", async () => {
   const { runtime, listen, program, open } = await world()
@@ -258,6 +281,25 @@ test("the end of a listener ends its connections, also those that nobody has met
   await filesystem.sync()
   expect(open()).toBe(before)
 })
+test("a program that is let in while the listener closes is let go", async () => {
+  const { program, listen } = await world()
+  let listener: RuntimeLocalListener | undefined
+  const closed = Promise.withResolvers<void>()
+  const { accept } = Outside.prototype
+  const spy = spyOn(Outside.prototype, "accept").mockImplementation(async function (
+    this: Outside,
+    from,
+  ) {
+    const connection = await accept.call(this, from)
+    closed.resolve(listener!.close())
+    return connection
+  })
+  listener = await listen()
+  const stream = program.connected(PATH)
+  await closed.promise
+  spy.mockRestore()
+  expect((await nextOf(stream)).length).toBe(0)
+})
 test("what is asked in the moment in which the listener closes is answered too", async () => {
   const { listener, client } = await pair()
   const receive = client.receive()
@@ -273,12 +315,9 @@ test("what comes after the end of a listener is answered, also when the runtime 
   expect(await client.send(bytesOf("x"))).toMatchObject({ errno: ECANCELED })
 })
 test("its file belongs to whom the page says, and says that others stay out", async () => {
-  const { files, listen } = await world()
+  const { beside, listen } = await world()
   await listen({ credentials: { pid: 0, uid: 1001, gid: 1002 } })
-  const stat = newStat()
-  files.actFor(0, 0)
-  expect(await files.patient(() => files.stat(ROOT_INO, PATH, false, stat))).toBe(0)
-  expect([stat.mode & MODE_BITS, stat.uid, stat.gid]).toEqual([0o600, 1001, 1002])
+  expect(beside.root.look(PATH, false)).toMatchObject({ mode: 0o600, uid: 1001, gid: 1002 })
 })
 test("the page calls its file a socket, by name and in the list of its folder", async () => {
   const { filesystem, listen } = await world()
@@ -335,10 +374,15 @@ test("a name that is none is refused, and a user who may not make the file is to
   expect(open()).toBe(before)
 })
 test("a name of the longest length works, and so does one that isn't ASCII", async () => {
-  const { listen, program } = await world()
-  for (const name of ["n".repeat(108), "€".repeat(36), "sock\u0301"]) {
+  const all = await world()
+  const { listen, program, filesystem } = all
+  const plain = "n".repeat(108)
+  for (const name of [plain, "€".repeat(36), "sock\u0301"]) {
     const listener = await listen({ name })
-    program.connected(`${FOLDER}/${name}`).close()
+    const path = `${FOLDER}/${name}`
+    expect(await filesystem.stat(path)).toMatchObject({ kind: "socket" })
+    // A program finds a socket with another name than an ASCII one only with the core in Rust.
+    if (all.core || name === plain) program.connected(path).close()
     await listener.close()
   }
 })
@@ -349,7 +393,7 @@ test("the end of the runtime ends every listener, also one that is on its way", 
   const network = await runtime.network()
   expect(await runtime.network()).toBe(network)
   const { handle: directory } = await filesystem.directoryHandle(FOLDER)
-  const { stream } = await meet(await listen(), program)
+  await meet(await listen(), program)
   const late = network.listenLocal({ directory, name: "late", credentials: OWNER })
   const bind = { directory, name: "again", credentials: OWNER }
   const left: unknown[] = []
@@ -359,9 +403,10 @@ test("the end of the runtime ends every listener, also one that is on its way", 
   })
   await Promise.all([runtime.dispose(), late.catch(() => {})])
   expect(left).toEqual([undefined, undefined, "Error: Runtime is disposed"])
-  expect((await nextOf(stream)).length).toBe(0)
-  // Only the program itself.
-  expect(processes(all)).toBe(1)
+  // The program is over too, so nobody can read any more that its connection has ended.
+  expect(socketsAtWork(all.beside.world.kernel)).toBe(0)
+  // With the core in Rust, the one of the page that asks for files is left.
+  expect(processes(all)).toBe(all.core ? 1 : 0)
   expect(await runtime.network().catch(String)).toBe("Error: Runtime is disposed")
 })
 test("the runtime ends also when a Worker keeps the kernel's lock for good", async () => {
@@ -370,11 +415,11 @@ test("the runtime ends also when a Worker keeps the kernel's lock for good", asy
   const { runtime, listener, client, memory, at } = await pair(await worldOn(all))
   const receive = client.receive()
   expect(await isWaiting(receive)).toBe(true)
-  new Kernel(memory, at, PAGE_OWNER + 3).mutex.take()
+  new LockKeeper({ memory, at }, PAGE_OWNER + 3).take()
   const [send, close] = [client.send(bytesOf("x")), listener.close().catch(() => {})]
   // That programs could not be ended because of the lock is what this says then, and right.
   const end = runtime.dispose().catch(() => "ended")
   expect(await Promise.race([end, Bun.sleep(HANG_MS)])).toBe("ended")
   await close
   for (const asked of [receive, send]) expect(await asked).toMatchObject({ errno: ECANCELED })
-}, 30_000)
+})

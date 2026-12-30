@@ -11,7 +11,8 @@ import {
   wasiLibcBuildInputs,
   waylandSdkBuildInputs,
 } from "./package-inputs.js"
-import { verifyWafflify, WAFFLIFY_ASSETS } from "./program-tools-package.ts"
+import { verifyBuilt } from "./built-wasm.ts"
+import { KERNEL, WAFFLIFY, WAFFLIFY_ASSETS } from "./program-tools-package.ts"
 import { assertSamePackagePayload } from "../../../scripts/npm-release-archive.ts"
 import { assertPackedStackTrace } from "../scripts/packed-source/stack-trace.ts"
 import { CommandCleanupError, confirmsRetirement, startOwned } from "../scripts/owned-command.ts"
@@ -38,7 +39,13 @@ async function assertWafflifyAssets(packedRoot: string): Promise<void> {
       if (!source.equals(packed)) throw new Error(`archive changed ${directory}/${asset} bytes`)
     }
   }
-  verifyWafflify(packedRoot)
+  verifyBuilt(packedRoot, WAFFLIFY)
+  // Nothing in the archive loads it yet.
+  const cores = [KERNEL.folder, join("dist", KERNEL.folder)].flatMap((directory) =>
+    KERNEL.modules.map((module) => join(directory, module)),
+  )
+  const packed = cores.find((path) => existsSync(join(packedRoot, path)))
+  if (packed) throw new Error(`the archive has ${packed}, which nothing loads`)
 }
 
 function verifyExportTargets(root: string, entry: Record<string, unknown>): void {
@@ -183,7 +190,7 @@ async function prepareArchive(
   signal: AbortSignal,
 ): Promise<{ archive: string; packedRoot: string; nodeSpecifiers: string[] }> {
   await Promise.all([mkdir(extractDirectory), mkdir(consumerDirectory)])
-  const archive = retained ? resolve(retained) : await runtimeArchive(archiveDirectory, signal)
+  const archive = retained ? resolve(retained) : await runtimeArchive(archiveDirectory, { signal })
   await runCommand("tar", ["-xzf", archive, "-C", extractDirectory], { signal })
   const packedRoot = join(extractDirectory, "package")
   // Test files, the tests/ directory and generator-only GPU inputs are never loaded by a consumer.
@@ -570,7 +577,7 @@ async function isolatedPlaywrightConsumer(
       name: "waffle-isolated-consumer",
       private: true,
       type: "module",
-      dependencies: { "@waffle-os/runtime": `file:${archive}`, playwright: "1.65.2" },
+      dependencies: { "@waffle-os/runtime": `file:${archive}`, playwright: "1.66.1" },
       devDependencies: { typescript: "7.0.2", "@types/bun": "1.4.4" },
     }),
   )
@@ -636,7 +643,7 @@ async function pageRunnerConsumer(directory: string, signal: AbortSignal): Promi
   )
   const manifestPath = join(directory, "package.json")
   const manifest = record(JSON.parse(await readFile(manifestPath, "utf8")))
-  manifest.devDependencies = { playwright: "1.65.2", typescript: "7.0.2", "@types/bun": "1.4.4" }
+  manifest.devDependencies = { playwright: "1.66.1", typescript: "7.0.2", "@types/bun": "1.4.4" }
   await writeFile(manifestPath, JSON.stringify(manifest))
   await consumerCommand(
     directory,

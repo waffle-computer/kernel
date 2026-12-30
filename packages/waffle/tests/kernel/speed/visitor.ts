@@ -7,7 +7,7 @@ import { planned } from "../runner/plan.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { PROGRAMS, type Row, scriptOf, WARMING } from "./rows.ts"
 import { isToday, type Side } from "./sides.ts"
-import { childrenOf, workerTime } from "./worker-time.ts"
+import { childrenOf, usedSince, workerTimes } from "./worker-time.ts"
 
 /** The global of the pages in `../hosts`. */
 const READY = "waffleTests"
@@ -86,9 +86,9 @@ export class Visitor {
   }
   async measure(row: Row): Promise<Sample> {
     const turns = turnsOf(row, this.side)
-    const cpu = workerTime(this.processes)
+    const before = workerTimes(this.processes)
     const ms = await this.script(scriptOf(row, turns), `${turns}\n`)
-    const used = this.options.onlyTime ? ms : workerTime(this.processes) - cpu
+    const used = this.options.onlyTime ? ms : usedSince(before, workerTimes(this.processes))
     const sample = { ms: ms / turns, cpu: used / turns }
     if (row.after) await this.script(row.after)
     return sample

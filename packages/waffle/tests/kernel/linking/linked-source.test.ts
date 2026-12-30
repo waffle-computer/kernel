@@ -32,18 +32,24 @@ test("nothing is loaded before the first run, and then all parts at the same tim
   gate.resolve()
   expect(await loading).toEqual(await whole())
 })
-test("what the app changes in its plan after it has registered the program makes no difference", async () => {
-  const mine = library()
-  const initializeMemory: string[] = []
-  const initialize = ["construct"]
-  const libraries = [member("library", mine, { initializeMemory, initialize })]
-  const load = linkedSource({ core: coreMember(core()), libraries, reserve: RESERVE })
-  mine.fill(0)
-  initializeMemory.push("absent")
-  initialize.pop()
-  libraries.pop()
-  expect(await load(never)).toEqual(await whole())
-})
+test.each([
+  ["a Uint8Array", library()],
+  // Its `slice` makes no copy.
+  ["a Buffer", Buffer.from(library())],
+])(
+  "what the app changes in its plan and in %s after it has registered the program makes no difference",
+  async (_, mine) => {
+    const initializeMemory: string[] = []
+    const initialize = ["construct"]
+    const libraries = [member("library", mine, { initializeMemory, initialize })]
+    const load = linkedSource({ core: coreMember(core()), libraries, reserve: RESERVE })
+    mine.fill(0)
+    initializeMemory.push("absent")
+    initialize.pop()
+    libraries.pop()
+    expect(await load(never)).toEqual(await whole())
+  },
+)
 test("when one part cannot be had, the others are told to stop, and the next run tries again", async () => {
   const stopped: unknown[] = []
   let isBroken = true

@@ -2,7 +2,9 @@
  * The page's side of terminals: it types, and takes what programs have printed. Nothing here waits for the kernel's lock.
  * Output stays in the kernel until somebody asks for it, so a program that prints faster than that has to wait.
  */
-import { G, nextTurn, type Terminals } from "../core.ts"
+import { G } from "../tables/layout.ts"
+import { nextTurn } from "../tables/sleep.ts"
+import type { Terminals } from "../core.ts"
 import type { Input } from "./typed.ts"
 
 /** All that a terminal keeps for its reader. */
@@ -32,7 +34,7 @@ export class Screen {
   private left = TURN_BYTES
   /** Of the one who waits for output. */
   private goOn: (() => void) | undefined
-  private isClosed = false
+  private closed = false
   /** What is there is all that is still wanted. */
   isLast = false
 
@@ -43,12 +45,17 @@ export class Screen {
     private readonly endsWhenLeft: boolean,
   ) {}
 
+  get isClosed(): boolean {
+    return this.closed
+  }
   /** The next output, all that is there. Nothing when there won't be any, or when there is none at `last`. Only one may wait at a time. */
   async read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
     if (this.left <= 0) await this.nextShare()
     while (!this.isClosed) {
-      // Whoever prints or leaves after this sets it again. So it comes before both questions, or the last one leaves unseen.
+      // Whoever prints, takes keys or leaves after this sets it again. So it comes before all three questions, or the last one leaves
+      // unseen, or the rest of a long paste waits for ever.
       this.screens.forget(this.terminal)
+      this.type()
       // The last program may print before it leaves, so this question comes first.
       const isLast =
         this.isLast || (this.endsWhenLeft && this.screens.terminals.isLeft(this.terminal))
@@ -82,7 +89,7 @@ export class Screen {
   /** Nobody looks at it any more, and its programs are told. Another screen may have the terminal by the next call. */
   close(): void {
     if (this.isClosed) return
-    this.isClosed = true
+    this.closed = true
     this.screens.end(this)
     this.wake()
   }
@@ -92,7 +99,7 @@ export class Screen {
    */
   leave(): boolean {
     if (this.isClosed) return false
-    this.isClosed = true
+    this.closed = true
     this.screens.forsake(this)
     this.wake()
     return true
@@ -100,9 +107,13 @@ export class Screen {
 
   /** Something may have changed. Output that nobody waits for stays where it is. */
   look(hasOutput: boolean): void {
+    this.type()
+    if (hasOutput) this.wake()
+  }
+  /** What there is room for. */
+  private type(): void {
     const { terminals } = this.screens
     if (this.input.pour((bytes) => terminals.type(this.terminal, bytes))) this.screens.sooner()
-    if (hasOutput) this.wake()
   }
   private wake(): void {
     this.goOn?.()

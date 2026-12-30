@@ -137,23 +137,30 @@ export const rootedCases: readonly PageCase[] = [
   },
   {
     name: "the next runtime knows what the last one replaced",
-    right: ["committed", true, "new", "a link", "none", ["a", "b"]],
+    right: [Errno.EEXIST, "committed", true, "new", "a link", "none", ["a", "b"]],
     async got({ runtime }) {
       await runtime.dispose()
       const options = saved()
       const ask = (root: RootedFilesystem) =>
-        root.replaceFile("a", encoder.encode("new"), durable("install"))
-      const first = await inOwn(options, async ({ runtime: { filesystem } }) => {
+        root.replaceFile("a", encoder.encode("old"), durable("install"))
+      const { first, refused } = await inOwn(options, async ({ runtime: { filesystem } }) => {
         const root = await filesystem.root("/work")
         const { version } = await ask(root)
+        await root.replaceFile("a", encoder.encode("new"), visible("newer"))
+        // Fill the volume's 256 receipts before the refused write.
+        for (let i = 2; i < 255; i++) await root.replaceSymlink("b", "a", visible(String(i)))
         await root.replaceSymlink("b", "a link", durable("link"))
-        return version
+        const options = { ...visible("refused"), exclusive: true }
+        const refused = await errnoOf(root.replaceFile("a", encoder.encode("other"), options))
+        await root.sync()
+        return { first: version, refused }
       })
       return inOwn(options, async ({ runtime: { filesystem } }) => {
         const root = await filesystem.root("/work")
         const outcome = await root.reconcile("install")
         const { version } = await ask(root)
         return [
+          refused,
           outcome.status,
           JSON.stringify(version) === JSON.stringify(first),
           await filesystem.readText("/work/a"),

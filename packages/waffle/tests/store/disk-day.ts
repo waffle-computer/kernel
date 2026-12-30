@@ -3,32 +3,26 @@
  * at which millisecond something is saved, and minutes pass at once.
  */
 import { expect, spyOn } from "bun:test"
-import {
-  Head,
-  layoutOf,
-  newStat,
-  OpenFlag,
-  PAGE,
-  ROOT_INO,
-  SharedStore,
-  type StoreSizes,
-} from "../kernel/core.ts"
+import { Head } from "../../kernel/tables/store.ts"
+import type { PageLoader } from "../kernel/core.ts"
+import { ROOT_INO } from "../../kernel/tables/files.ts"
+import type { SharedDisk } from "../../store/disk/disk.ts"
 import { type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
-import { openVolume } from "../../store/disk/volume.ts"
+import type { StoreWords } from "../../store/disk/unsaved.ts"
 import { MemoryFile } from "./memory-file.ts"
-import { mounted } from "./mounted.ts"
+import { mounted, type Sizes } from "./mounted.ts"
+import type { Programs } from "./programs.ts"
 
-const DISK = 9
-const PROGRAM = 1
-export const SIZES: StoreSizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
+export const SIZES: Sizes = { inodes: 256, pages: 256 }
 /** `performance.now()` is 0 in no Worker that has started. */
 const STARTED_AT = 1000
-const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-const NEW_MODE = 0o644
 
 /** A `MemoryFile` as the loop wants it: it can be closed and opened again. */
 export class LoopFile extends MemoryFile implements OpenFile {
   isLost = false
+  async isSiteKept(): Promise<boolean> {
+    return true
+  }
   async isCurrent(): Promise<boolean> {
     return !this.isLost
   }
@@ -45,8 +39,15 @@ export class LoopFile extends MemoryFile implements OpenFile {
 export const LockNews = { GIVEN: "given", TAKEN: "taken" } as const
 export type LockNews = (typeof LockNews)[keyof typeof LockNews]
 
-export interface Day {
-  readonly store: SharedStore
+/** Whoever changes the files. */
+interface Changing extends StoreWords {
+  onSync: () => number
+  loader: PageLoader | undefined
+  askSync(): number
+  waitSync(ticket: number): number
+}
+export interface Day<Store = Programs> {
+  readonly store: Store
   readonly w: Int32Array
   readonly file: LoopFile
   readonly locks: readonly LockNews[]
@@ -58,7 +59,7 @@ export interface Day {
   spend(ms: number): void
 }
 /** Each value is how many milliseconds pass before the program goes on. */
-export type DayProgram = (day: Day) => Generator<number, void>
+export type DayProgram<Store = Programs> = (day: Day<Store>) => Generator<number, void>
 
 class ProgramOver extends Error {}
 
@@ -86,16 +87,29 @@ class Clock {
   }
 }
 
-/** Runs both until the program is over. It fails when the disk Worker ends before that. */
-export async function liveDay(file: LoopFile, program: DayProgram): Promise<void> {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK, file)
+/**
+ * Runs both until the program is over. It fails when the disk Worker ends before that. That gets the volume's lock back after `inLine`:
+ * another tab can have it for a long time, and the clock stands still meanwhile.
+ */
+export const liveDay = (
+  file: LoopFile,
+  program: DayProgram,
+  inLine?: () => Promise<void>,
+): Promise<void> => liveDayOf(mounted(file, SIZES), file, program, inLine)
+/** The same for whoever changes the files in another way. */
+export async function liveDayOf<Store extends Changing>(
+  { store, disk }: { readonly store: Store; readonly disk: SharedDisk },
+  file: LoopFile,
+  program: DayProgram<Store>,
+  inLine?: () => Promise<void>,
+): Promise<void> {
+  const { w, at } = store
   expect(disk.loader.names(ROOT_INO)).toBe(0)
-  const w = new Int32Array(memory)
+  // The disk Worker sleeps during a call, so all it has to say is what it said before.
+  store.loader = undefined
+  store.onSync = () => 0 - Atomics.load(w, Head.FULL)
   const locks: LockNews[] = []
   const unsaved: (number | undefined)[] = []
-  const store = new SharedStore(memory, at, PROGRAM)
   const now = (): number => clock.ms - STARTED_AT
   const spend = (ms: number): void => void (clock.ms += ms)
   const clock = new Clock(w, program({ store, w, file, locks, unsaved, now, spend }))
@@ -104,11 +118,14 @@ export async function liveDay(file: LoopFile, program: DayProgram): Promise<void
     await runDisk({
       w,
       at,
-      owner: DISK,
+      owner: disk.lock.owner,
       disk,
       file,
       sleep: clock.sleep,
-      takeLock: async () => void locks.push(LockNews.TAKEN),
+      takeLock: async () => {
+        if (inLine) await inLine()
+        locks.push(LockNews.TAKEN)
+      },
       giveLockBack: async () => void locks.push(LockNews.GIVEN),
       onUnsaved: (refusal) => void unsaved.push(refusal),
     })
@@ -120,37 +137,16 @@ export async function liveDay(file: LoopFile, program: DayProgram): Promise<void
 }
 
 /** Waits until the disk has answered, and answers what a program would hear. */
-export function* synced({ store }: Day, ticket = store.askSync()): Generator<number, number> {
-  while (Atomics.load(store.w, Head.SYNC_DONE) - ticket < 0) yield 1
+export function* synced(
+  { store, w }: Day<Changing>,
+  ticket = store.askSync(),
+): Generator<number, number> {
+  while (Atomics.load(w, Head.SYNC_DONE) - ticket < 0) yield 1
   return store.waitSync(ticket)
 }
 
-/** Writes a file of so many pages with one value in every byte. Answers the number of bytes, or the error below 0. */
-export function put(store: SharedStore, path: string, value: number, pages = 1): number {
-  const handle = store.open(ROOT_INO, path, NEW, NEW_MODE)
-  if (handle < 0) return handle
-  const wrote = store.write(handle, new Uint8Array(pages * PAGE).fill(value), 0)
-  store.close(handle)
-  return wrote
-}
-/** The value in every byte, the error below 0, or `NaN` when the bytes differ. */
-export function valueOf(store: SharedStore, path: string): number {
-  const handle = store.open(ROOT_INO, path, OpenFlag.READ, 0)
-  if (handle < 0) return handle
-  const into = new Uint8Array(store.size(handle))
-  const count = store.read(handle, into, 0)
-  store.close(handle)
-  const [first = NaN] = into
-  return count === into.length && into.every((byte) => byte === first) ? first : NaN
-}
-/** The size of a file, or the error below 0. */
-export function sizeOf(store: SharedStore, path: string): number {
-  const stat = newStat()
-  const errno = store.stat(ROOT_INO, path, true, stat)
-  return errno < 0 ? errno : stat.size
-}
 /** What a new page finds when the power fails now, and nothing is kept that was not flushed. */
-export const afterPowerCut = (file: MemoryFile): SharedStore =>
+export const afterPowerCut = (file: MemoryFile): Programs =>
   mounted(
     file.crashed(() => false),
     SIZES,

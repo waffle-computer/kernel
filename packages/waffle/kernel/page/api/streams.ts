@@ -1,5 +1,6 @@
 /** Input and output of a command: pipes between the page's process and the program. */
-import type { PageProcess, PipePair } from "../own/process.ts"
+import type { PipePair } from "../../core.ts"
+import type { PageProcess } from "../own/process.ts"
 import { TurnShare } from "../own/turns.ts"
 import type { CommandOptions, CommandOutput } from "../types/commands.ts"
 import { Capture } from "./streams/capture.ts"
@@ -72,7 +73,7 @@ class PipeStreams implements Streams {
   private async openAll(): Promise<void> {
     const { stdin, stdout, stderr } = this.options
     const open = [stdin, stdout, stderr].filter((stream) => stream !== CLOSED)
-    const pairs = (await this.process.pipes(open.length)).values()
+    const pairs = (await this.process.pipes(open.length, typeof stdin === "function")).values()
     if (stdin !== CLOSED) this.inEnd = this.split(pairs.next().value!, 0)
     if (stdout !== CLOSED) this.outEnd = this.split(pairs.next().value!, 1)
     if (stderr !== CLOSED) this.errEnd = this.split(pairs.next().value!, 2)

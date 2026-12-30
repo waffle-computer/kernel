@@ -40,7 +40,7 @@ async function compiled<T>(
   const names = new Map([
     [await sizeOf(usual), USUAL],
     [await sizeOf(rest), REST],
-    [await sizeOf(FORK_TOOL), TOOL],
+    [await sizeOf(new URL(FORK_TOOL)), TOOL],
   ])
   const { compile } = WebAssembly
   const files: string[] = []

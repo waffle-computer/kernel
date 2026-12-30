@@ -11,7 +11,7 @@
 import { basename } from "node:path"
 import { FORK_SCRIPTS, GIT_SCRIPTS, TYPED } from "../../../../../lab/programs/fork-scripts.ts"
 import { extractRewindMap } from "../../../interrupt/rewind-map.ts"
-import { ENV, run, sh, type Terminal } from "../../../kernel/worker/driver.ts"
+import { ENV, run, sh, type Terminal } from "../worker/driver.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { type PackedProgramOperation, preparedNames } from "../../../../../tools/program-pack.ts"
 import { bootWith, releasedPrograms as rowsIn } from "../check.ts"

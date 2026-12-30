@@ -21,6 +21,8 @@ const LATE: Readonly<Record<string, string>> = {
   "their open files": "class OpenedFile ",
   "their locks": "class FileLocks ",
   "how they replace files": "class Replacing ",
+  "names that come later": "class LateNames",
+  "where those may be": "directoriesIn(",
   "what mounts other file systems": "class Mounts ",
   "what erases a volume": "This page has no OPFS volumes",
   "directories that are held open": "class Directories ",

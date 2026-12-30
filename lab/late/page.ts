@@ -2,6 +2,7 @@
 import { auditStore } from "./audit-store.ts"
 import type { Result } from "../combined/driver.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
+import { whereabouts } from "../../packages/waffle/tests/kernel/who-waits.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
 import { SystemImage } from "../../packages/waffle/kernel/late/system-image.ts"
@@ -11,6 +12,7 @@ import { sourceOf } from "./source.ts"
 import { ending } from "../../packages/waffle/tests/kernel/apps/one-file/programs.ts"
 import { lateStorm } from "./storm.ts"
 import { runVolumeCase, VOLUME_CASES } from "./volume-cases.ts"
+import { auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 const LIMIT_MS = 15_000
 const LATE = "/later"
@@ -27,11 +29,15 @@ function machineOf(running: System): Machine {
     running: () => running.pending.running,
     mount: (path, options) => running.call("mount", [path, options]),
     unmount: (path) => running.call("unmount", [path]),
-    audit: async () => (await running.audit()).concat(await auditStore(running.files)),
+    audit: async () => (await auditSystem(running)).concat(await auditStore(running.files)),
   }
 }
 /** The shelf is asked once for each file. This tells it also of the others that wait for the same. */
-function tellWhoWaits(pending: Pending): void {
+function observeDownloads(pending: Pending): void {
+  const look = pending.look.bind(pending)
+  pending.look = () => {
+    if (!shelf.lookAfterWrite) look()
+  }
   const ask = pending.ask.bind(pending)
   pending.ask = (question) => {
     ask(question)
@@ -40,7 +46,7 @@ function tellWhoWaits(pending: Pending): void {
 }
 async function whereItHangs(running: System): Promise<string[]> {
   const told = await Promise.race([running.call<string>("describe", []), new Promise<string>((resolve) => setTimeout(() => resolve("the Worker does not answer"), 1000))])
-  return [`hangs: ${told}`, running.whereabouts()]
+  return [`hangs: ${told}`, whereabouts(running)]
 }
 
 /** The names of the cases that went wrong, and how. */
@@ -60,7 +66,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     await system?.stop()
     system = await System.boot({ guests: GUEST_NAMES.concat("late"), supplier: shelf, ...pageCore, ...options })
     shelf.machine = machineOf(system)
-    tellWhoWaits(system.pending)
+    observeDownloads(system.pending)
     // A volume from before may have it already.
     for (const directory of [LATE, "/work"]) await system.call("giveDir", [directory])
     await system.call("awaitNames", [LATE])
@@ -71,7 +77,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   volumes: async (word = "") => each(VOLUME_CASES.filter(([name]) => name.includes(word)).map((one) => [one[0], () => runVolumeCase(shelf.machine, one)])),
   numbers: async () => system!.diskNumbers(),
-  audit: async () => (await system!.audit()).concat(await auditStore(system!.files)),
+  audit: async () => (await auditSystem(system!)).concat(await auditStore(system!.files)),
   /** Writes a program that ends with `status`. The page vouches for one with a `receipt`. The test doesn't send the bytes, because for 4 MiB that can take longer than the whole case may. */
   ending: async (path: string, status: number, { size, receipt }: { size?: number; receipt?: boolean } = {}) => {
     const bytes = ending(status, size)

@@ -1,5 +1,6 @@
 /** Prints every call of the programs of a Worker, with its arguments and its result. */
-import type { CombinedCalls, Task } from "../core.ts"
+import type { CombinedCalls } from "../core.ts"
+import type { Task } from "./task/task.ts"
 
 function brief(value: unknown): string {
   if (value instanceof Uint8Array) return `${value.length}b`
@@ -7,7 +8,7 @@ function brief(value: unknown): string {
   return typeof value === "object" ? "{}" : `${value as number | bigint | boolean | undefined}`
 }
 
-const QUIET = new Set(["gone", "deliverable", "spent"])
+const QUIET = new Set(["gone", "deliverable", "spent", "isStopped", "stops"])
 export function traced(
   calls: CombinedCalls,
   worker: number,

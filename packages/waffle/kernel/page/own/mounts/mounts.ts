@@ -6,29 +6,24 @@
  * system.
  */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
-import {
-  FileType,
-  FIRST_VOLUME,
-  LockTaken,
-  MountField,
-  type MountOptions,
-  mountRow,
-  MountState,
-  newStat,
-  PAGE,
-  ROOT_INO,
-  StoreErrno,
-  Volumes,
-  volumesOf,
-} from "../../../core.ts"
+import { FileType, newStat, ROOT_INO, Errno as StoreErrno } from "../../../tables/files.ts"
+import { FIRST_VOLUME, MountField, MountState, PAGE } from "../../../tables/store.ts"
+import { LockTaken } from "../../../tables/lock.ts"
+import { type MountOptions, mountRow, volumesOf } from "../../../tables/mounts.ts"
+import { Volumes } from "../../../core.ts"
+import type { Root, Unmounted } from "../../../core/mounts-in-rust.ts"
 import { DEVICE_PAGES, devices } from "../../../late/system-image.ts"
 import {
+  type FolderOrder,
+  type MemoryOrder,
   MountKind,
   type MountOrder,
   SYSTEM_PLACES,
   type SystemKind,
+  type SystemOrder,
 } from "../../api/mounts/options.ts"
 import { NotBuiltYet } from "../../api/not-built.ts"
+import type { HostFolders } from "../../api/page.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { MountInfo, MountType } from "../../types/mounts.ts"
 import { fromStore } from "../files/paths.ts"
@@ -40,6 +35,7 @@ import { End, Links, Walk } from "../rooted/walk.ts"
 interface Mounted {
   readonly id: string
   readonly type: MountType
+  readonly readOnly?: boolean
   readonly volume: number
   /** The row of its root. */
   readonly root: number
@@ -59,8 +55,7 @@ export class Mounts {
 
   constructor(
     private readonly steps: Steps,
-    /** What the files of one file system in memory may take at the most. */
-    private readonly budgetBytes = Infinity,
+    private readonly folders?: HostFolders,
   ) {
     const { files } = steps
     this.files = files
@@ -87,13 +82,24 @@ export class Mounts {
   /** What the system has mounted there itself, if it has. */
   async adopt(type: SystemKind): Promise<boolean> {
     const place = SYSTEM_PLACES[type]
-    const stat = newStat()
-    const errno = await this.steps.attempt(() => this.files.stat(ROOT_INO, place, true, stat))
-    if (errno < 0 && errno !== -StoreErrno.NOENT) throw failure(-errno, place)
-    const { volume, row: root } = stat
-    if (errno < 0 || !this.isRoot(volume, root)) return false
+    const found = await this.rootAt(place)
+    if (!found) return false
+    const { volume, row: root } = found
+    if (!this.isRoot(volume, root)) return false
     this.enter({ type, volume, root, place })
     return true
+  }
+  /** What is there, also behind a link. */
+  private async rootAt(place: string): Promise<Root | undefined> {
+    const { files, steps } = this
+    const { inRust } = files
+    const stat = newStat()
+    const found = inRust
+      ? await inRust.mounts.rootAt(steps, place)
+      : await steps.attempt(() => files.stat(ROOT_INO, place, true, stat))
+    if (typeof found !== "number") return found
+    if (found < 0 && found !== -StoreErrno.NOENT) throw failure(-found, place)
+    return found < 0 ? undefined : stat
   }
   /** Takes away what `adopt` has found. */
   async removeAdopted(type: SystemKind): Promise<void> {
@@ -118,13 +124,15 @@ export class Mounts {
     return entry
   }
   private infoOf(mounted: Mounted): MountInfo {
-    const { id, type, volume } = mounted
+    const { id, type, volume, readOnly = false } = mounted
     const at = Uint8Array.from(this.placeOf(mounted), (char) => char.charCodeAt(0))
-    return { id, at, type, readOnly: false, volume: String(volume) }
+    return { id, at, type, readOnly, volume: String(volume) }
   }
   private placeOf(mounted: Mounted): string {
     try {
-      const place = this.files.pathOf(mounted.root)
+      const { files } = this
+      const { root } = mounted
+      const place = files.inRust ? files.inRust.mounts.pathOf(root) : files.pathOf(root)
       if (typeof place === "string") mounted.place = place
     } catch (error) {
       // Somebody changes names all the time. The page may not wait for them here.
@@ -146,13 +154,15 @@ export class Mounts {
   private async add(order: MountOrder): Promise<Mounted> {
     const { files, steps, ways } = this
     const { type } = order
+    if (order.type === MountKind.Host) return this.addFolder(order)
     if (order.isMade) await ways.makeDirs(fromStore(order.place))
     const { place, volume } = await this.mountAt(order.place, this.optionsOf(order))
     const root = files.w[mountRow(volume) + MountField.ROOT]!
     const mounted = { type, volume, root, place }
     if (type !== MountKind.Devices) return this.enter(mounted)
     try {
-      for (const [name, work] of devices(files)) await steps.step(name, work)
+      if (files.inRust) await steps.made(files.inRust.image.devices(steps))
+      else for (const [name, work] of devices(files)) await steps.step(name, work)
     } catch (error) {
       // Nobody wants a part of them. When it can't be taken back either, it is in the list, so that the caller can do that later.
       await this.remove(this.enter(mounted), false).catch(() => {})
@@ -160,15 +170,32 @@ export class Mounts {
     }
     return this.enter(mounted)
   }
-  private optionsOf(order: MountOrder): MountOptions {
+  private async addFolder(order: FolderOrder): Promise<Mounted> {
+    const { files, folders, ways } = this
+    if (!folders)
+      throw new VfsErrnoError(Errno.ENOTSUP, "A page cannot mount a directory of the computer")
+    folders.open(order)
+    try {
+      if (order.isMade) await ways.makeDirs(fromStore(order.place))
+      const { place, volume } = await this.mountAt(order.place, { outside: true })
+      const root = files.w[mountRow(volume) + MountField.ROOT]!
+      return this.enter({ type: order.type, readOnly: order.readOnly, volume, root, place })
+    } catch (error) {
+      await folders.close()
+      throw error
+    }
+  }
+  private optionsOf(order: MemoryOrder | SystemOrder): MountOptions {
     if (order.type !== MountKind.Memory)
       return order.type === MountKind.Processes ? { computed: true } : { pages: DEVICE_PAGES }
     const { mode, maxBytes = Infinity } = order
     // A page that is begun counts as a whole one.
-    const pages = Math.min(Math.ceil(maxBytes / PAGE), Math.floor(this.budgetBytes / PAGE))
-    // The row of the first one says what all of them may have together.
-    const all = this.files.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]!
-    return { mode, pages: Math.min(pages, all) }
+    const pages = Math.ceil(maxBytes / PAGE)
+    return { mode, pages: Math.min(pages, this.room) }
+  }
+  /** What all of them may have together. The row of the first one says it. */
+  private get room(): number {
+    return this.files.w[mountRow(FIRST_VOLUME) + MountField.LIMIT]!
   }
   /** Looks where the path leads and mounts in one hold of the lock, so nobody can put a link there in between. */
   private async mountAt(
@@ -178,6 +205,11 @@ export class Mounts {
     const { files, steps, volumes } = this
     // It needs the lock for longer, and would give it back in the middle of the next step.
     await this.freeEnded()
+    if (files.inRust) {
+      const mounted = await files.inRust.mounts.mount(steps, name, { pages: this.room, ...options })
+      if ("errno" in mounted) throw failure(-mounted.errno, name)
+      return mounted
+    }
     const walk = new Walk(files)
     let place = name
     const look = (): number => {
@@ -197,27 +229,32 @@ export class Mounts {
   }
 
   private async remove(mounted: Mounted, isDetached: boolean): Promise<void> {
-    const { files, steps, volumes } = this
-    const { root, volume } = mounted
-    if (volume === FIRST_VOLUME) throw failure(StoreErrno.BUSY, TOP)
+    if (mounted.volume === FIRST_VOLUME) throw failure(StoreErrno.BUSY, TOP)
     await this.freeEnded()
-    let path = mounted.place
+    const { place = mounted.place, errno } = await this.takeAway(mounted)
+    if (isDetached && errno === -StoreErrno.BUSY)
+      throw new NotBuiltYet("mounts.unmount with detach, of a mount in use,")
+    must(errno, place)
+    this.all.splice(this.all.indexOf(mounted), 1)
+    if (mounted.type === MountKind.Host) await this.folders!.close()
+    await this.freeEnded()
+  }
+  private async takeAway({ root, volume }: Mounted): Promise<Unmounted> {
+    const { files, steps, volumes } = this
+    if (files.inRust) return files.inRust.mounts.unmount(steps, root)
+    let place: string | undefined
+    // A try before this one can have done it, and then found the lock taken while it freed the files.
     let isThere = true
     const look = (): number => {
-      // A try before this one can have done it, and then found the lock taken while it freed the files.
       isThere = this.isRoot(volume, root)
       if (!isThere) return -StoreErrno.INVAL
       const now = files.pathOf(root)
       if (typeof now === "number") return now
-      path = now
+      place = now
       return ROOT
     }
-    const errno = await steps.inOneHold(look, () => volumes.unmount(path))
-    if (isThere && isDetached && errno === -StoreErrno.BUSY)
-      throw new NotBuiltYet("mounts.unmount with detach, of a mount in use,")
-    if (isThere) must(errno, path)
-    this.all.splice(this.all.indexOf(mounted), 1)
-    await this.freeEnded()
+    const errno = await steps.inOneHold(look, () => volumes.unmount(place!))
+    return { place, errno: isThere ? errno : 0 }
   }
   /**
    * Frees the files of those that are not mounted any more. When the lock is taken, the next try goes on where this one was.
@@ -228,6 +265,8 @@ export class Mounts {
     const isLeft = (): boolean =>
       volumesOf(w).some((volume) => w[mountRow(volume) + MountField.STATE] === MountState.ENDING)
     // Every call does that first, and this one does nothing else: the root cannot be taken away.
-    if (isLeft()) await steps.attempt(() => volumes.unmount(TOP))
+    if (!isLeft()) return
+    if (files.inRust) return files.inRust.mounts.free(steps)
+    await steps.attempt(() => volumes.unmount(TOP))
   }
 }

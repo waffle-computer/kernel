@@ -27,8 +27,8 @@ export interface ServiceReaderFence {
 }
 
 /** One allocation, one incarnation. Neither attachment nor close resets its word. */
-export function createServiceReaders(): ServiceReaderFence {
-  const bootstrap = allocateSharedControl(64)
+export function createServiceReaders(allocate = allocateSharedControl): ServiceReaderFence {
+  const bootstrap = allocate(64)
   const cells = new Int32ArrayConstructor(bootstrap, 0, 1)
   const proof: JoinedServiceReaders = Object.freeze({ kind: "joined-service-readers" })
   let joined: Promise<JoinedServiceReaders> | undefined

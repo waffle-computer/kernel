@@ -8,7 +8,7 @@ type WatchCapacity = (notify: () => void) => () => void
 const budgets = new WeakMap<
   RuntimeReservations,
   {
-    readonly bytes: number | null
+    readonly platform: SharedMemoryPlatform
     readonly subscribe?: Subscribe
     readonly watch: WatchCapacity
   }
@@ -22,17 +22,15 @@ export function withRuntimeBudget(
 ): RuntimeReservations {
   budgets.set(
     reservations,
-    platform.kind === "bounded"
-      ? { bytes: platform.budgetBytes, subscribe, watch }
-      : { bytes: null, watch },
+    platform.kind === "bounded" ? { platform, subscribe, watch } : { platform, watch },
   )
   return reservations
 }
 
-export function runtimeBudgetBytes(reservations: RuntimeReservations): number | null {
-  const budget = budgets.get(reservations)
-  // Only external reservation implementations need the snapshot. Null means unbounded.
-  return budget === undefined ? reservations.snapshot().budgetBytes : budget.bytes
+/** A declaration can limit fixed buffers without limiting the kernel's shared Wasm memories. */
+export function sharedWasmBudgetBytes(reservations: RuntimeReservations): number | null {
+  const platform = budgets.get(reservations)?.platform ?? reservations.snapshot().platform
+  return platform.kind === "bounded" && platform.counts.sharedMemory ? platform.budgetBytes : null
 }
 
 /** Only a bounded ledger-issued handle can start a filesystem subscription. */

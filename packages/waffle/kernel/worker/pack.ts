@@ -10,7 +10,7 @@ import { ClosureKind, extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { forkPartsOf } from "./compile.ts"
 import { COPY_NAME } from "./fork-stack.ts"
 import { FORK_SECTION, sectionOf } from "./packed.ts"
-import { inPieces, prepareCompanion } from "./prepare.ts"
+import { inPieces, prepareCompanion } from "./prepare/prepare.ts"
 import { undone, UNDO_SECTION, undoOf } from "./undo.ts"
 import { Cursor, HEADER_BYTES, joined, name as named, Section, sections, u32 } from "./wasm-code.ts"
 
@@ -51,9 +51,9 @@ export function pack(program: Bytes, copy: CopyMaker, options: PackOptions): Pac
   const { id, hash, usual = [], checked = false, insideBytes = INSIDE_BYTES } = options
   const { pieces, first, again, shared, long } = inPieces(program, checked)
   const bytes = joined(pieces)
-  const { pages, from, length } = first
+  const { pages, most, from, length } = first
   const parts = forkPartsOf(new WebAssembly.Module(bytes), program)
-  const about = { id, first: { pages, from, length }, again, shared, long }
+  const about = { id, first: { pages, most, from, length }, again, shared, long }
   if (!parts)
     return { bytes: withAbout(bytes, { ...about, fork: undefined }), copies: [], isInside: false }
   const all = copy(program, [], true)

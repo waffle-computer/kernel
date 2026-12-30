@@ -1,17 +1,16 @@
+import { FileType, ROOT_INO, SOURCE_WORDS } from "../../kernel/tables/files.ts"
+import { NO_CUT } from "../../kernel/tables/store.ts"
 import {
-  FileType,
-  ROOT_INO,
-  SOURCE_WORDS,
-  NO_CUT,
-  type RecordSink as Changes,
+  type Changes,
   eachRecord,
   Saved,
   SavedName,
   TIME_WORDS,
   TYPE_SHIFT,
-} from "../../kernel/core.ts"
+} from "../log/records.ts"
 import { eachPlace, Item } from "./items.ts"
 import { VALUE_WORDS } from "./node.ts"
+import { SEGMENT_BLOCKS } from "./space.ts"
 import { Tree } from "./tree.ts"
 
 const NO_FILE = 0
@@ -60,10 +59,13 @@ export class Index implements Changes {
 
   drop(file: number): void {
     const { tree } = this
-    while (tree.seek(file, 0, 0) && tree.file === file) {
+    // The inode goes last. Without it a search for the rest would begin in the node before this one, and the disk may not have that
+    // any more. Nothing of this file is there, so that must not stop the volume.
+    while (tree.seek(file, Item.INODE, 1)) {
       if (tree.kind === Item.BLOCKS) this.freeStretch(0)
       tree.remove(file, tree.kind, tree.arg)
     }
+    tree.remove(file, Item.INODE, 0)
     tree.remove(NO_FILE, Item.ORPHAN, file)
   }
 
@@ -198,11 +200,7 @@ export class Index implements Changes {
       this.writeStretch(file, stretch)
     }
     if (keep % STRETCH !== 0) stretch++
-    while (
-      tree.seek(file, Item.BLOCKS, stretch) &&
-      tree.file === file &&
-      tree.kind === Item.BLOCKS
-    ) {
+    while (tree.seek(file, Item.BLOCKS, stretch) && tree.kind === Item.BLOCKS) {
       this.freeStretch(0)
       tree.remove(file, Item.BLOCKS, tree.arg)
     }
@@ -231,8 +229,8 @@ export class Index implements Changes {
   }
   /** Tell for each item with blocks of a file which pages it can have. */
   stretches(file: number, use: (first: number, last: number) => void): void {
-    this.tree.scan(file, Item.BLOCKS, 0, (other, kind, arg) => {
-      if (other !== file || kind !== Item.BLOCKS) return false
+    this.tree.scanFile(file, Item.BLOCKS, 0, (_, kind, arg) => {
+      if (kind !== Item.BLOCKS) return false
       use(firstPageOf(arg), firstPageOf(arg) + STRETCH - 1)
       return true
     })
@@ -258,7 +256,7 @@ export class Index implements Changes {
     const bad: string[] = []
     const inodes = new Map<number, Int32Array>()
     const names = new Map<number, number>()
-    const wanted = new Map<number, string>()
+    const wanted = new Map<number, string[]>()
     const texts = new Map<number, number>()
     this.tree.scan(NO_FILE, 0, 0, (file, kind, arg, words, at, length) => {
       if (file === NO_FILE) return true
@@ -267,16 +265,21 @@ export class Index implements Changes {
       else if (!inodes.has(file)) bad.push(`item ${kind} ${arg} of ${file}, which has no inode`)
       if (kind !== Item.NAME) return true
       names.set(file, (names.get(file) ?? 0) + 1)
-      wanted.set(words[at + SavedName.CHILD]!, `name ${arg} in ${file}`)
+      const child = words[at + SavedName.CHILD]!
+      wanted.set(child, (wanted.get(child) ?? []).concat(`name ${arg} in ${file}`))
       return true
     })
     for (const [child, what] of wanted)
-      if (!inodes.has(child)) bad.push(`${what} leads to ${child}, which has no inode`)
+      if (!inodes.has(child)) bad.push(`${what.join(", ")} leads to ${child}, which has no inode`)
     const orphans = new Set(this.orphans())
     for (const [file, inode] of inodes) {
       if (((inode[Saved.NLINK] ?? 0) === 0) !== orphans.has(file))
         bad.push(`file ${file} is ${orphans.has(file) ? "" : "not "}listed as one without a name`)
       const type = inode[Saved.MODE]! >>> TYPE_SHIFT
+      const [nlink, led] = [inode[Saved.NLINK] ?? 0, wanted.get(file)?.length ?? 0]
+      const isReached =
+        type === FileType.DIR ? file === ROOT_INO || nlink === 0 || led === 1 : nlink === led
+      if (!isReached) bad.push(`${led} names lead to file ${file}, which counts ${nlink}`)
       const source = (inode[Saved.AUX] ?? 0) === 0 ? 0 : SOURCE_WORDS
       if (type === FileType.FILE && (texts.get(file) ?? 0) !== source)
         bad.push(`file ${file} has ${texts.get(file) ?? 0} words of text, wants ${source}`)
@@ -288,11 +291,11 @@ export class Index implements Changes {
     return bad
   }
 
-  /** Files that were open without a name when this was saved, and are garbage after a mount. */
+  /** Files without a name: those that were open when this was saved, and folders that are being emptied. After a mount all of them can go. */
   orphans(): number[] {
     const found: number[] = []
-    this.tree.scan(NO_FILE, Item.ORPHAN, 0, (file, kind, arg) => {
-      if (file !== NO_FILE || kind !== Item.ORPHAN) return false
+    this.tree.scanFile(NO_FILE, Item.ORPHAN, 0, (_, kind, arg) => {
+      if (kind !== Item.ORPHAN) return false
       found.push(arg)
       return true
     })
@@ -300,30 +303,56 @@ export class Index implements Changes {
   }
 }
 
+/** All words of an inode, or `undefined` when there is no such file. */
+export function readInode(tree: Tree, file: number): Int32Array | undefined {
+  if (!tree.find(file, Item.INODE, 0)) return undefined
+  const inode = new Int32Array(Saved.WORDS)
+  inode.set(tree.words.subarray(tree.at, tree.at + tree.length))
+  return inode
+}
+
 export const firstPageOf = (stretch: number): number => stretch * STRETCH
+
+/** One of these records changes this file, or a name in this folder. */
+export function isAbout(file: number, groups: readonly Int32Array[]): boolean {
+  let isFound = false
+  const look = (changed: number): void => {
+    isFound ||= changed === file
+  }
+  const all = { drop: look, unname: look, inode: look, name: look, text: look, placed: look }
+  for (const words of groups) eachRecord(words, all)
+  return isFound
+}
 
 /** Contents in blocks that follow each other, with the checksum of each. */
 export interface Run {
   readonly block: number
   readonly sums: readonly number[]
 }
-const RUN_MOST = 256
 /**
  * The contents that records leave in use, when all of them are applied in their order. A commit that the disk refused
  * goes into the next group with later changes, so a group can name a block and give it up itself: the file is gone, or
  * shorter, or has the page elsewhere. Such a block is free as soon as the group is saved, and holds anything after that.
+ *
+ * They come in the order of the disk. A save puts pages in a row as programs have changed them, which is often not the order of the pages
+ * in their file. A list by file has a run for each block then, and each run is a write for whoever writes all of it again. None is longer
+ * than the longest write of a save: a page that is about to be stopped waits for one.
  */
 export function contentsLeft(groups: readonly Int32Array[]): Run[] {
   const index = new Index(Tree.inMemory())
   const nobody = { placed: () => {}, freed: () => {} }
   for (const words of groups) index.apply(words, nobody)
+  const blocks: { readonly block: number; readonly sum: number }[] = []
+  index.eachBlock((_file, _index, block, sum) => void blocks.push({ block, sum }))
   const runs: { block: number; sums: number[] }[] = []
-  index.eachBlock((_file, _index, block, sum) => {
+  for (const { block, sum } of blocks.toSorted((a, b) => a.block - b.block)) {
     const last = runs.at(-1)
     const follows =
-      last !== undefined && last.block + last.sums.length === block && last.sums.length < RUN_MOST
+      last !== undefined &&
+      last.block + last.sums.length === block &&
+      last.sums.length < SEGMENT_BLOCKS
     if (follows) last.sums.push(sum)
     else runs.push({ block, sums: [sum] })
-  })
+  }
   return runs
 }

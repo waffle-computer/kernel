@@ -1,8 +1,8 @@
 /** Which functions of a program are on its stack when it forks, from what the program saved there. */
 import { walkArena } from "../../interrupt/arena-walk.ts"
 import { extractRewindMap, type RewindMap } from "../../interrupt/rewind-map.ts"
-import type { Task } from "../../kernel/core.ts"
-import { sh } from "../../kernel/worker/driver.ts"
+import type { Task } from "../../kernel/worker/task/task.ts"
+import { sh } from "./worker/driver.ts"
 import { copiesIn } from "../../kernel/worker/fork-stack.ts"
 import { arenaOf, type Image } from "../../kernel/worker/program.ts"
 import { SuspendHost } from "../../kernel/worker/suspend-host.ts"

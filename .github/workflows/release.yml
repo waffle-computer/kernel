@@ -176,6 +176,26 @@ jobs:
           node packages/waffle/scripts/build-wafflify.ts --verify
           echo 'WAFFLE_WAFFLIFY_PREBUILT=1' >> "$GITHUB_ENV"
 
+      - name: Identify the inputs of the kernel's core
+        id: kernel-key
+        run: node packages/waffle/scripts/build-kernel-files.ts --cache-key >> "$GITHUB_OUTPUT"
+
+      - name: Restore the exact kernel core verified by CI
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            packages/waffle/kernel/core/kernel.wasm
+            packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/kernel.sha256
+            packages/waffle/kernel/core/kernel.input-hash
+          key: ${{ steps.kernel-key.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Verify the kernel's core before packaging
+        run: |
+          node packages/waffle/scripts/build-kernel-files.ts --verify
+          echo 'WAFFLE_KERNEL_PREBUILT=1' >> "$GITHUB_ENV"
+
       - name: Cache release package dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -198,6 +218,18 @@ jobs:
           bun packages/waffle-relay/scripts/pack-check.ts "$relay_tgz"
           node_modules/.bin/standards publint "$runtime_tgz"
           node_modules/.bin/standards publint "$relay_tgz"
+
+      - name: Refuse a runtime with both kernel cores
+        env:
+          VERSION: ${{ needs.qualify.outputs.version }}
+        run: |
+          set -euo pipefail
+          tar -tzf ".build/runtime-npm/runtime/runtime-${VERSION}.tgz" > "$RUNNER_TEMP/runtime-files"
+          if grep -Eq '^package/(dist/)?kernel/core-ts/' "$RUNNER_TEMP/runtime-files" &&
+             grep -Eqx 'package/(dist/)?kernel/core/kernel\.wasm' "$RUNNER_TEMP/runtime-files"; then
+            echo "::error::The runtime archive contains both kernel cores."
+            exit 1
+          fi
 
       - name: Bind checked archives to the release commit
         id: manifest

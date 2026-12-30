@@ -2,5 +2,6 @@
 # `#[expect(clippy::disallowed_methods, reason = "…")]`.
 disallowed-methods = [
   { path = "waffle_kernel_ground::lock::Outside::at_the_start", reason = "a second one under the lock hides that the lock is taken" },
+  { path = "waffle_kernel_abi::Seen::at_the_start_of_a_wait", reason = "a wake word that is read at the wrong moment misses a wake, and the program sleeps for good: `wait_in` and the others in `waits.rs` tell it" },
   { path = "core::iter::successors", reason = "a list in the tables that goes in a circle never ends, and everybody else waits" },
 ]

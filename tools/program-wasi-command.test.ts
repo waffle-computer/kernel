@@ -18,6 +18,7 @@ import {
 } from "./program-build-tools.ts"
 import { namedWasiFixture } from "./program-symbols-fixture.ts"
 import { preparedFixture } from "./program-derivation-fixture.ts"
+import { loadStockLocks } from "./program-wasi-locks.ts"
 import { wasmFunctionImports } from "./wasm-function-imports.ts"
 import { ENOTSUP } from "../packages/waffle/core/control/errno.ts"
 import { RuntimeSignalMode } from "../packages/waffle/core/control/signal-restart.ts"
@@ -26,6 +27,8 @@ import {
   commandProcessImports,
   commandSignalImports,
   ENOSYS,
+  memoryForProgram,
+  runWasiCommand,
   stockRuntimeFs,
   stockRuntimeNet,
 } from "./program-wasi-command.ts"
@@ -277,6 +280,46 @@ int main(void) {
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }
+})
+
+test("only a packed program gets a memory, with its own size and maximum", async () => {
+  const [PAGES, MOST, PAGE] = [2, 40, 65_536]
+  const HEADER = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]
+  const name = (text: string): number[] => [text.length].concat(Array.from(Buffer.from(text)))
+  // One function, `_start`, that does nothing, and `memory`, which is defined or imported as `env.memory`.
+  const program = (imports: number[], memories: number[]): Uint8Array =>
+    Uint8Array.from(
+      HEADER.concat(
+        [0x01, 0x04, 0x01, 0x60, 0x00, 0x00],
+        imports,
+        [0x03, 0x02, 0x01, 0x00],
+        memories,
+        [0x07, 0x13, 0x02].concat(name("_start"), 0x00, 0x00, name("memory"), 0x02, 0x00),
+        [0x0a, 0x04, 0x01, 0x02, 0x00, 0x0b],
+      ),
+    )
+  const importing = (limits: number): Uint8Array =>
+    program([0x02, 0x10, 0x01].concat(name("env"), name("memory"), 0x02, limits, PAGES, MOST), [])
+  const own = program([], [0x05, 0x04, 0x01, 0x01, PAGES, MOST])
+  const [unshared, shared] = [importing(0x01), importing(0x03)]
+  for (const bytes of [own, unshared, shared]) {
+    assert.ok(WebAssembly.validate(bytes))
+    assert.equal(memoryForProgram(bytes), undefined)
+  }
+  // The kernel refuses it too, so a build must not run it.
+  const options = { args: [], env: {}, preopens: {}, locks: await loadStockLocks() }
+  assert.throws(() => runWasiCommand(unshared, options), {
+    message: "imported env.memory must be shared with a maximum",
+  })
+  const [prepare, packing] = await Promise.all([loadWafflifyPreparation(), loadProgramPacking()])
+  const packed = (bytes: Uint8Array) => packing(prepare, { id: "small" }).prepare(bytes).bytes
+  // The kernel makes this one, for all threads.
+  assert.equal(memoryForProgram(packed(shared)), undefined)
+  const memory = memoryForProgram(packed(own))
+  assert.ok(memory)
+  assert.equal(memory.buffer.byteLength, PAGES * PAGE)
+  assert.equal(memory.grow(MOST - PAGES), PAGES)
+  assert.throws(() => memory.grow(1), RangeError)
 })
 
 // tools/fixtures/stock-locks.c built with gcc and run on Linux 7.2 prints these lines.

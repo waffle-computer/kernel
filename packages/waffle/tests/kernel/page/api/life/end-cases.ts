@@ -4,6 +4,7 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime } from "../../../../../runtime.ts"
 import { VfsErrorCode } from "../../../../../vfs/shared/error-code.ts"
 import { DASH, ENV, type PageCase, sleep } from "../case.ts"
+import { failedStartLimitMs, failStarts, reasons, startStep } from "./failing-starts.ts"
 import { codeOf, sh } from "./in-page.ts"
 import {
   encoder,
@@ -24,8 +25,8 @@ import {
 
 const OLD = "/work/old"
 const IMPATIENT_MS = 300
-/** On a busy computer one write to the disk can take most of a second. */
-const DISK_MS = 2_000
+/** As long as a disk has by itself. On a busy computer Firefox took almost nine seconds only to close the file. */
+const DISK_MS = 10_000
 const withOldFile = (name: string): Promise<unknown> =>
   withRuntime(inVolume(name), (runtime) => sh(runtime, `echo old >${OLD}`))
 /** Its page is hidden, and has given its volume away before anybody has read a file. */
@@ -82,12 +83,13 @@ const savedWhenIt = (what: string, sights: readonly Sight[]): PageCase => {
       for (const [at, { pauseMs, isLeft }] of moments.entries()) {
         const eyes = new Eyes()
         const runtime = createRuntime(inVolume(volume), undefined, eyes)
-        await sh(runtime, `echo ${at} >>/work/log`)
+        const output = await sh(runtime, `echo ${at} >>/work/log || echo failed`)
+        if (output) failures.push(`${at}: ${output}`)
         for (const sight of sights) {
           eyes.see(sight)
           await sleep(pauseMs)
         }
-        const ending = codeOf(runtime.dispose())
+        const ending = runtime.dispose().catch(String)
         if (isLeft) eyes.see(Sight.Left)
         const failure = await ending
         if (failure !== undefined) failures.push(`${at}: ${failure}`)
@@ -113,6 +115,25 @@ export const endCases: readonly PageCase[] = [
         }
       })
       return said.concat(left)
+    },
+  },
+  {
+    name: "a start that fails once it has the volume gives it back, so the next one on this page has it at once",
+    right: [reasons, reasons.map(() => "old\n"), {}],
+    limitMs: failedStartLimitMs,
+    async got(place) {
+      await place.runtime.dispose()
+      const volume = "end-failed-start"
+      await startStep("preparing the volume", withOldFile(volume))
+      const options = inVolume(volume, {
+        workspaceOwnership: { onBusy: "error", reloadGraceMs: 0 },
+      })
+      const read: string[] = []
+      const readNext = (): Promise<void> =>
+        withRuntime(options, async (runtime) => void read.push(await sh(runtime, `cat ${OLD}`)))
+      let said: unknown[] = []
+      const left = await leftBy(async () => void (said = await failStarts(volume, readNext)))
+      return [said, read, left]
     },
   },
   {
@@ -186,7 +207,10 @@ export const endCases: readonly PageCase[] = [
         const name = `end-full-${isHidden}`
         const eyes = new Eyes()
         const runtime = createRuntime(
-          inVolume(name, { workers: { disk: fullDisk } }),
+          inVolume(name, {
+            workers: { disk: fullDisk },
+            filesystem: { shutdownTimeoutMs: IMPATIENT_MS },
+          }),
           undefined,
           eyes,
         )

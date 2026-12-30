@@ -1,5 +1,6 @@
 /** Runs the kernel's tests in Bun and in browsers. See `README.md`, or start it without arguments. */
 import { join } from "node:path"
+import { CommandCleanupError } from "../../scripts/owned-command.ts"
 import { runBrowserSuite } from "../../scripts/browser-command.ts"
 import {
   type Command,
@@ -13,7 +14,7 @@ import { makeRunFolder } from "./runner/folder.ts"
 import { Engine } from "./runner/names.ts"
 import { endLeftSession } from "./runner/safari.ts"
 import { namesMisuse, type Plan } from "./runner/plan.ts"
-import { prepare } from "./runner/prepare.ts"
+import { type Comparisons, prepare } from "./runner/prepare.ts"
 import {
   isSurprise,
   type JobResult,
@@ -24,6 +25,7 @@ import {
   seconds,
   titleOf,
 } from "./runner/report.ts"
+import { isLargePart, MANY_MEMORIES } from "./runner/suite.ts"
 import { SUITES } from "./runner/suites.ts"
 
 const EXIT = { Right: 0, Wrong: 1, Usage: 2 } as const
@@ -38,6 +40,7 @@ class Run {
   private readonly results: JobResult[] = []
   /** How long the parts of a suite took together, by title. */
   private readonly times = new Map<string, number>()
+  private sides: Comparisons = new Map()
   private parts = 0
   private reason = ""
   constructor(
@@ -56,17 +59,26 @@ class Run {
     const timer = setTimeout(() => this.stop("the time is over"), limitMs)
     const started = performance.now()
     try {
-      await prepare(jobs, this.command.wanted, this.folder)
+      this.sides = await prepare(jobs, this.command.wanted, this.folder, this.stopped.signal)
       console.log(
         `Built in ${seconds(performance.now() - started)}. ${jobs.length} parts, ${sideBySide} at a time.`,
       )
-      const work = async (queue: Iterable<Job>): Promise<void> => {
-        for (const job of queue) if (!this.stopped.signal.aborted) await this.part(job)
+      const oneByOne = async (row: Iterable<Job>): Promise<void> => {
+        for (const job of row) if (!this.stopped.signal.aborted) await this.part(job)
+      }
+      const work = async (queue: Iterable<readonly Job[]>): Promise<void> => {
+        for (const row of queue) await oneByOne(row)
       }
       const inSafari = jobs.filter(({ engine }) => engine === Engine.Safari)
-      const queue = jobs.filter(({ engine }) => engine !== Engine.Safari).values()
+      const elsewhere = jobs.filter(({ engine }) => engine !== Engine.Safari)
+      const large = elsewhere.filter(({ part }) => isLargePart(part))
+      const others = elsewhere.filter(({ part }) => !isLargePart(part))
+      // The large ones follow each other, so that two of them never meet.
+      const queue = [large].concat(others.map((job) => [job])).values()
       // Safari has one session at a time.
-      const working = Array.from({ length: sideBySide }, () => work(queue)).concat(work(inSafari))
+      const working = Array.from({ length: sideBySide }, () => work(queue)).concat(
+        oneByOne(inSafari),
+      )
       await Promise.all(working)
     } finally {
       clearTimeout(timer)
@@ -91,7 +103,7 @@ class Run {
   /** Answers whether the part is through, or whether another browser has to go on. */
   private async browser(job: Job, done: string[]): Promise<boolean> {
     const at = join(this.folder, `part-${this.parts++}`)
-    const { limitMs } = SUITES[job.suite]!
+    const { limitMs, makesManyMemories = false } = SUITES[job.suite]!
     const { wanted, knownLimitMs } = this.command
     const plan: Plan = {
       ...job,
@@ -100,6 +112,7 @@ class Run {
       limitMs,
       knownLimitMs,
       folder: this.folder,
+      sides: this.sides.get(job.suite) ?? [],
       rows: `${at}.jsonl`,
       log: `${at}.log`,
       browserLog: `${at}.browser.log`,
@@ -112,6 +125,7 @@ class Run {
           // Playwright writes there what the browser's processes say.
           DEBUG: "pw:browser",
           DEBUG_FILE: plan.browserLog,
+          ...(makesManyMemories && MANY_MEMORIES),
           ...process.env,
           STORAGE_SCRATCH_ROOT: this.folder,
           PROCESS_SCRATCH_ROOT: this.folder,
@@ -158,11 +172,15 @@ async function main(argv: readonly string[]): Promise<number> {
   const folder = await makeRunFolder()
   const run = new Run(command, folder.path)
   for (const signal of SIGNALS) process.on(signal, () => run.stop(`got ${signal}`))
+  let canRemove = true
   try {
     return await run.everything()
+  } catch (error) {
+    canRemove = !(error instanceof CommandCleanupError)
+    throw error
   } finally {
     await endLeftSession(folder.path)
-    await folder.remove()
+    if (canRemove) await folder.remove()
   }
 }
 try {

@@ -1,5 +1,5 @@
 /** How the page calls code that isn't ours. */
-import { afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Listeners, reportLater, takePart, tell } from "../../../../../kernel/page/own/callbacks.ts"
 import { TurnShare } from "../../../../../kernel/page/own/turns.ts"
 
@@ -7,6 +7,8 @@ const reported: unknown[] = []
 const report = spyOn(globalThis, "reportError")
 report.mockImplementation((error) => void reported.push(error))
 afterEach(() => void (reported.length = 0))
+// All files of a run may share one process, and the next one that looks at the reports would find these.
+afterAll(() => report.mockRestore())
 const fail = (): never => {
   throw new Error("mine")
 }

@@ -1,29 +1,45 @@
 /** The page of the browser runners: one system at a time, and what only tests ask of it. */
+import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import { pageKey } from "../isolation/page-key.ts"
 import { whenOver } from "../../packages/waffle/kernel/page/over.ts"
 import { System, type SystemOptions } from "../../packages/waffle/kernel/page/system.ts"
-import { LANES, P } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
-import type { SlotCounts } from "../../packages/waffle/kernel/worker/slots.ts"
+import { LANES, P, ProcState } from "../../packages/waffle/kernel/tables/layout.ts"
+import type { SlotCounts } from "../../packages/waffle/kernel/worker/instances/slots.ts"
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
+import { type BehindLanes, putBehindLanes } from "../../packages/waffle/tests/kernel/hosts/lanes.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
+import { whereabouts } from "../../packages/waffle/tests/kernel/who-waits.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
+import { auditSystem } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 
 export * from "../../packages/waffle/kernel/page/system.ts"
 
+type BootOptions = Omit<SystemOptions, "host"> & { readonly host?: SystemOptions["host"] & BehindLanes }
 let system: System | undefined
 let locks: SuspendableLocks | undefined
 let printed = ""
+/** Longer than any program needs to get into the queue. */
+const QUEUED_WITHIN_MS = 5000
+/** So many processes are there before any program. With the core in Rust the page has one for its files, and keeps it. */
+let kept = 0
 /** The system that runs now. */
 export const current = (): System => system!
 export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
-  async boot(options: SystemOptions = {}) {
+  async boot({ host: { lanes, adapters, ...host } = {}, ...options }: BootOptions = {}) {
     await system?.stop()
     system = undefined
     const started = performance.now()
     locks = new SuspendableLocks()
-    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options })
+    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options, host })
+    kept = countsOf(system.kernel).processes
+    await putBehindLanes(system, { lanes, adapters })
     return performance.now() - started
+  },
+  /** How many processes there are that have not been there since the start. */
+  async processesLeft() {
+    const { processes } = await system!.call<{ processes: number }>("counts", [])
+    return processes - kept
   },
   async disk() {
     return system!.diskNumbers()
@@ -69,13 +85,13 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Where every Worker is, for one that does not answer. */
   async whereabouts() {
-    return system!.whereabouts()
+    return whereabouts(system!)
   },
   async sharedMemories() {
     return system!.sharedMemories()
   },
   async pageAudit() {
-    return system!.audit()
+    return auditSystem(system!)
   },
   /** How many pages of 64 KiB count for the programs of all Workers together. */
   async memoryHeld() {
@@ -87,13 +103,32 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Run a script on the driver without waiting for it, and keep what it prints for `printed`. */
   async begin(script: string) {
     printed = ""
-    void system!.call<{ status: number; err: string }>("stream", [["-c", script], "/work"], (text) => (printed += text)).then(
+    void system!.call<{ status: number; err: string }>("stream", [script], (text) => (printed += text)).then(
       ({ status, err }) => (printed += `status ${status} ${err}`),
       (error: unknown) => (printed += String(error)),
     )
   },
   async printed() {
     return printed
+  },
+  /**
+   * Like `begin`, and ends the Worker for lanes once that has put the program `name` into the queue. The message with what it has
+   * compiled gets lost, as it does when the browser drops it with the Worker. False when nothing came into the queue.
+   */
+  async beginAndLose(script: string, name: string) {
+    const { kernel, image, remotes } = system!
+    const module = image.entries.findIndex((entry) => entry.name === name)
+    const { worker } = remotes.get(LANES)!
+    const receive = worker.onmessage!
+    worker.onmessage = (event: MessageEvent<{ readonly compiled?: { readonly id: number } }>) => {
+      if (event.data.compiled?.id !== module) receive.call(worker, event)
+    }
+    const isQueued = (_: unknown, slot: number): boolean => kernel.proc(slot, P.State) === ProcState.Ready && kernel.proc(slot, P.JobModule) === module
+    const isThere = (): boolean => Array.from({ length: kernel.procHigh }, isQueued).includes(true)
+    void ops.begin!(script as never)
+    for (const end = performance.now() + QUEUED_WITHIN_MS; !isThere(); await new Promise((resolve) => setTimeout(resolve, 1))) if (performance.now() > end) return false
+    await system!.kill(LANES, false)
+    return true
   },
   /** The Worker in which a process runs. */
   async workerOf(pid: number) {

@@ -2,15 +2,20 @@
 import {
   type Directory,
   type DiskFile,
+  type FirstLook,
   type SiteStorage,
   VolumeFile,
+  openUnlessCleared,
+  stopIfCleared,
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
 import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
-import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { SiteSign } from "../../store/disk/site-sign.ts"
+import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
+import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
-import { FileState } from "../core.ts"
+import { FileState } from "../tables/store.ts"
 import { Busy, type Patience, type TellStage } from "./disk-messages.ts"
 import {
   DENIED,
@@ -32,29 +37,36 @@ const RESTART_MS = 1000
 
 /** How to ask for the volume's lock. A test plays the browser. */
 export interface VolumeLock {
-  /** Until this Worker has it. The signal ends the wait. */
-  take(signal: AbortSignal): Promise<GiveBack>
+  /** Until this Worker has it. `late` ends the wait for somebody else who has it, and `unwanted` every wait. */
+  take(late: AbortSignal, unwanted?: AbortSignal): Promise<GiveBack>
   /** Whether anybody has it. */
   isTaken(): Promise<boolean>
   /** Something that the browser answers after it has given out what was free. */
   answered(): Promise<unknown>
 }
-/** The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. */
-export const lockOf = (name: string): VolumeLock => ({
-  take: (signal) => holdVolume(name, signal),
-  isTaken: () => isVolumeTaken(name),
-  answered: () => isTaken(navigator.locks, `asked-${crypto.randomUUID()}`),
+/**
+ * The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. It asks twice because
+ * whoever has got the lock asks once more, see `holdVolume`.
+ */
+export const lockOf = (
+  name: string,
+  locks: Pick<LockManager, "query" | "request"> = navigator.locks,
+): VolumeLock => ({
+  take: (late, unwanted) => holdVolume(name, unwanted, locks, late),
+  isTaken: () => isVolumeTaken(name, locks),
+  answered: () => answered(locks).then(() => answered(locks)),
 })
 
-/** Waits for the volume as long as `patience` says. */
+/** Waits for the volume as long as `patience` says, or until nobody wants it any more. */
 export async function takeVolume(
   lock: VolumeLock,
   patience: Omit<Patience, "handoffTimeoutMs">,
   tellStage: TellStage,
+  unwanted?: AbortSignal,
 ): Promise<GiveBack> {
   const { onBusy, reloadGraceMs } = patience
   const late = new AbortController()
-  const taking = lock.take(late.signal)
+  const taking = lock.take(late.signal, unwanted)
   // It counts once it is waited for.
   taking.catch(() => {})
   const isFree = await Promise.race([taking.then(() => true), lock.answered().then(() => false)])
@@ -70,7 +82,7 @@ export async function takeVolume(
     clearTimeout(timer)
   }
   // The time is also over when the browser had stopped this page for a while.
-  if (!(await lock.isTaken())) return takeVolume(lock, patience, tellStage)
+  if (!(await lock.isTaken())) return takeVolume(lock, patience, tellStage, unwanted)
   throw new DiskRefusal({
     code: Code.WorkspaceBusy,
     message: "Workspace is open in another owner",
@@ -81,12 +93,17 @@ export async function takeVolume(
  * Who has the volume now may keep it for as long as a person looks at it. This page's programs would stand still all that time,
  * so the volume is lost for them.
  */
-export async function takeAgain(name: string): Promise<GiveBack> {
+export async function takeAgain(
+  name: string,
+  unwanted: AbortSignal,
+  lock = lockOf(name),
+): Promise<GiveBack> {
   try {
     return await takeVolume(
-      lockOf(name),
+      lock,
       { onBusy: Busy.Error, reloadGraceMs: RETURN_MS },
       () => {},
+      unwanted,
     )
   } catch (error) {
     if (!(error instanceof DiskRefusal)) throw error
@@ -96,6 +113,7 @@ export async function takeAgain(name: string): Promise<GiveBack> {
 
 interface Entry {
   createSyncAccessHandle(): Promise<DiskFile>
+  getFile(): Promise<{ readonly size: number }>
 }
 /**
  * The site's storage for a volume whose last owner may be ending just now. A browser frees that one's file a moment after its
@@ -111,34 +129,43 @@ export class HandoffStorage implements SiteStorage {
     private readonly storage: SiteStorage,
     private readonly limitMs: number,
     private readonly tellStage: TellStage,
+    private readonly sign?: SiteSign,
+    private readonly onRetry?: () => void,
   ) {
     this.refused = new Promise((_, reject) => (this.refuse = reject))
     this.refused.catch(() => {})
   }
   async getDirectory(): Promise<HandoffDirectory> {
-    return new HandoffDirectory(await this.storage.getDirectory(), this)
+    return this.within(await this.storage.getDirectory())
+  }
+  /** The same folder, but its files are waited for. */
+  within(root: Directory): HandoffDirectory {
+    return new HandoffDirectory(root, this)
   }
   estimate(): ReturnType<SiteStorage["estimate"]> {
     return this.storage.estimate()
   }
-  /** From now on a file that stays taken is an error like any other. */
+  /** From now on `VolumeFile` itself goes on trying, as long as the file is wanted. */
   started(): void {
     this.isStarting = false
   }
   /** `isNew`: this Worker has just made the file, so nobody else can have it open. */
   async open(entry: Entry, file: string, isNew: boolean): Promise<DiskFile> {
+    if (!this.isStarting) return entry.createSyncAccessHandle()
     const end = performance.now() + (isNew ? Math.min(RESTART_MS, this.limitMs) : this.limitMs)
     for (;;) {
       try {
         return await entry.createSyncAccessHandle()
       } catch (error) {
-        if (isDenied(error)) return this.giveUp(error, new DiskRefusal(notAllowed(error, file)))
+        if (isDenied(error)) return this.giveUp(new DiskRefusal(notAllowed(error, file)))
         if (!HELD.includes(nameOf(error))) throw error
         if (performance.now() >= end)
-          return this.giveUp(error, isNew ? restartNeeded(error, file) : stillHeld(error, file))
+          return this.giveUp(isNew ? restartNeeded(error, file) : stillHeld(error, file))
         if (!isNew) this.tellOnce(error, file)
+        this.onRetry?.()
       }
       await new Promise((resolve) => setTimeout(resolve, HANDOFF_LOOK_MS))
+      await stopIfCleared(this.sign)
     }
   }
   private tellOnce(error: unknown, file: string): void {
@@ -146,8 +173,7 @@ export class HandoffStorage implements SiteStorage {
     this.isTold = true
     this.tellStage(Stage.StorageHandoff, detailOf(error, file))
   }
-  private giveUp(error: unknown, refusal: DiskRefusal): Promise<never> {
-    if (!this.isStarting) throw error
+  private giveUp(refusal: DiskRefusal): Promise<never> {
     this.refuse(refusal)
     return new Promise(() => {})
   }
@@ -181,7 +207,10 @@ class HandoffDirectory implements Directory {
     if (!("createSyncAccessHandle" in entry))
       throw new DiskRefusal(notAllowed("it has no createSyncAccessHandle"))
     const isNew = !this.old.has(name)
-    return { createSyncAccessHandle: () => this.storage.open(entry, name, isNew) }
+    return {
+      createSyncAccessHandle: () => this.storage.open(entry, name, isNew),
+      getFile: () => entry.getFile(),
+    }
   }
   removeEntry(name: string): Promise<void> {
     return this.directory.removeEntry(name)
@@ -194,45 +223,92 @@ export interface OwnVolume<File = VolumeFile> {
 }
 const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStorage
 
+interface OpenPatience extends Patience {
+  /** A refused handle is an answer. The page may be waiting for proof that the Worker is still working. */
+  readonly onRetry?: () => void
+}
 type OpenVolume<File> = (
   name: string,
-  patience: Patience,
+  patience: OpenPatience,
   tellStage: TellStage,
   lock?: VolumeLock,
   site?: SiteStorage,
 ) => Promise<OwnVolume<File>>
-/** The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way, or with `SiteCleared`. */
-export const openOwn: OpenVolume<VolumeFile> = (...given) => openWith(VolumeFile.open, ...given)
+/**
+ * For a disk Worker, before anything else. Resolves when the root is there, or has failed. That has to be before this Worker asks for
+ * its first Web Lock. After a clear Chromium gives new pages other locks under the same names, and whoever has used the old ones keeps
+ * them. A volume is opened only in the root from before the locks, so nobody opens a new one with old locks, which would keep nobody
+ * else out.
+ */
+export async function lookFirst(site = siteStorage()): Promise<FirstLook> {
+  const look = { root: rootOf(site), sign: SiteSign.find() }
+  // Whoever opens the volume hears why it failed.
+  await look.root.catch(() => {})
+  return look
+}
+type OpenFile<File> = (
+  name: string,
+  root: Directory,
+  storage: SiteStorage,
+  sign?: SiteSign,
+) => Promise<File>
+/**
+ * The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way, or with `SiteCleared`.
+ * The file is opened only once the sign was found, or a clear in between would never be noticed.
+ */
+const opens =
+  <File>(open: OpenFile<File>) =>
+  (look: Partial<FirstLook> = {}): OpenVolume<File> =>
+  (name, patience, tellStage, lock, site) =>
+    openUnlessCleared(() => openWith(open, look, name, patience, tellStage, lock, site), look, site)
+export const openOwn = opens(VolumeFile.open)
 /** The same, but it never makes a file. */
-export const openThere: OpenVolume<VolumeFile | undefined> = (...given) =>
-  openWith(VolumeFile.find, ...given)
+export const openThere = opens<VolumeFile | undefined>(VolumeFile.find)
 
 async function openWith<File>(
-  open: (name: string, root: Directory, storage: SiteStorage) => Promise<File>,
+  open: OpenFile<File>,
+  look: Partial<FirstLook>,
   name: string,
-  patience: Patience,
+  patience: OpenPatience,
   tellStage: TellStage,
   lock = lockOf(name),
   site = siteStorage(),
 ): Promise<OwnVolume<File>> {
-  const storage = new HandoffStorage(site, patience.handoffTimeoutMs, tellStage)
   // The root from before the wait for the lock: a clear meanwhile has made it another one.
-  const root = await rootOf(storage)
-  const giveBack = await takeVolume(lock, patience, tellStage)
+  const before = await (look.root ?? rootOf(site))
+  let hasWaited = false
+  const giveBack = await takeVolume(lock, patience, (stage, detail) => {
+    hasWaited ||= stage === Stage.LockWaiting
+    tellStage(stage, detail)
+  })
   tellStage(Stage.LockAcquired)
-  const opening = open(name, root, storage)
+  const sign = await look.sign
+  // The one before may still have the file open. A wait that nobody is told of, as in an erasure, is over in a moment.
+  if (hasWaited) await stopIfCleared(sign)
+  const storage = new HandoffStorage(
+    site,
+    patience.handoffTimeoutMs,
+    tellStage,
+    sign,
+    patience.onRetry,
+  )
+  const opening = open(name, storage.within(before), storage, sign)
   const file = await Promise.race([opening, storage.refused]).catch((error: unknown) => {
     throw explained(error, name)
   })
   storage.started()
   return { file, giveBack }
 }
+/** Firefox breaks this off when a clear begins. Nothing was read yet, so the volume can as well be the one after that. */
+const BROKEN_OFF = "AbortError"
 /** A private window of WebKit has another word for it, and a browser without this storage lacks the function. */
 const NO_ROOT: readonly string[] = ["UnknownError", "TypeError"]
 const isDenied = (error: unknown): boolean => DENIED.includes(nameOf(error))
-async function rootOf(storage: HandoffStorage): Promise<Directory> {
+async function rootOf(site: SiteStorage): Promise<Directory> {
   try {
-    return await VolumeFile.root(storage)
+    return await patiently(() => VolumeFile.root(site), {
+      isAnswer: (error) => nameOf(error) !== BROKEN_OFF,
+    })
   } catch (error) {
     if (!isDenied(error) && !NO_ROOT.includes(nameOf(error))) throw error
     throw new DiskRefusal(notAllowed(error, "/"))

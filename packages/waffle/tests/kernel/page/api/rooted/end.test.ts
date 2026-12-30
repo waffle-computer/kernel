@@ -1,7 +1,9 @@
 /** What is left of folders and open files when they are closed, moved, or when the runtime ends. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { newStat, OpenFlag, ROOT_INO, StoreErrno, USER } from "../../../core.ts"
+import { Open } from "../../../../../kernel/abi/wire.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
+import { isInRust } from "../../../core/files.ts"
 import { Disk, errnoOf, fileRuntime } from "../files/file-runtime.ts"
 import {
   bytesOf,
@@ -15,6 +17,9 @@ import {
   waiting,
   write,
 } from "./product.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 afterEach(endAll)
 
@@ -55,24 +60,29 @@ test("a closed folder takes no calls, and its pages end", async () => {
   expect(await Promise.all(calls.map(errnoOf))).toEqual(calls.map(() => Errno.EBADF))
   expect(open()).toBe(before)
 })
-test("a new file that cannot get its mode leaves nothing open, and nothing waits", async () => {
-  const all = await start()
-  const { filesystem, files, open } = all
-  const root = await filesystem.root("/")
-  await root.replaceFile("a", bytesOf("x"), visible("1"))
-  const before = open()
-  const chmodOpen = files.chmodOpen.bind(files)
-  files.chmodOpen = () => -StoreErrno.IO
-  const mode = 0o4755
-  expect(await errnoOf(root.stageFile({ mode }))).toBe(Errno.EIO)
-  const request = { ...visible("2"), mode }
-  expect(await errnoOf(root.replaceFile("a", bytesOf("y"), request))).toBe(Errno.EIO)
-  expect(open()).toBe(before)
-  expect(waiting(all)).toEqual([])
-  files.chmodOpen = chmodOpen
-  await root.replaceFile("a", bytesOf("y"), request)
-  expect((await root.stat("a")).mode).toBe(mode)
-})
+// Rust makes a file with all of its mode, in the same change.
+const testInSteps = test.skipIf(isInRust())
+testInSteps(
+  "a new file that cannot get its mode leaves nothing open, and nothing waits",
+  async () => {
+    const all = await start()
+    const { filesystem, files, open } = all
+    const root = await filesystem.root("/")
+    await root.replaceFile("a", bytesOf("x"), visible("1"))
+    const before = open()
+    const chmodOpen = files.chmodOpen.bind(files)
+    files.chmodOpen = () => -StoreErrno.IO
+    const mode = 0o4755
+    expect(await errnoOf(root.stageFile({ mode }))).toBe(Errno.EIO)
+    const request = { ...visible("2"), mode }
+    expect(await errnoOf(root.replaceFile("a", bytesOf("y"), request))).toBe(Errno.EIO)
+    expect(open()).toBe(before)
+    expect(waiting(all)).toEqual([])
+    files.chmodOpen = chmodOpen
+    await root.replaceFile("a", bytesOf("y"), request)
+    expect((await root.stat("a")).mode).toBe(mode)
+  },
+)
 test("whoever stops listing in the middle leaves nothing open", async () => {
   const { filesystem, open } = await start()
   await filesystem.mkdirp("/own")
@@ -128,18 +138,14 @@ for (const disk of [Disk.NONE, Disk.CALM])
     await Promise.all([root.close(), file.close(), twin.close(), revision.close(), stage.abort()])
     await expect(filesystem.root("/")).rejects.toThrow("Runtime is disposed")
     await expect(filesystem.reconcile("0", "1")).rejects.toThrow("Runtime is disposed")
-    const { files } = all
-    files.actFor(0, 0)
-    expect(files.stat(ROOT_INO, "/last", false, newStat())).toBe(0)
+    expect(all.beside.root.isThere("/last")).toBe(true)
   })
 test("a stage waits where only root sees it, and is gone when nobody wants it", async () => {
   const all = await start()
   const root = await all.filesystem.root("/")
   const stage = await stageOf(root, "x")
   expect(waiting(all)).toHaveLength(1)
-  const flags = OpenFlag.DIRECTORY | OpenFlag.READ
-  all.others.actFor(USER, USER)
-  const seen = all.others.open(ROOT_INO, "/.waffle-replace", flags, 0)
+  const seen = all.beside.user.open("/.waffle-replace", { how: Open.DIRECTORY })
   expect(seen).toBe(-StoreErrno.ACCES)
   const asked = root.replaceFile("other", await stageOf(root, "y"), visible("0"))
   const wanted = await stageOf(root, "z")

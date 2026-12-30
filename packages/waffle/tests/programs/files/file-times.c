@@ -23,6 +23,14 @@ static void print_times(const char *path, struct stat found) {
 }
 static void times(const char *path) { print_times(path, stat_of(path)); }
 static void link_times(const char *path) { print_times(path, link_of(path)); }
+/* Whether following a link sets its access time depends on how the disk is mounted, so this leaves that out. */
+static void followed_link(const char *path) {
+  struct stat found = link_of(path);
+  printf("%s:", path);
+  print_time("mtime", found.st_mtim);
+  print_time("ctime", found.st_ctim);
+  putchar('\n');
+}
 
 static int set(const char *path, struct timespec atime, struct timespec mtime) {
   struct timespec both[2] = {atime, mtime};
@@ -184,10 +192,10 @@ static void of_links(void) {
   link_times("link");
   times("target");
   SET("link", THEN(3), THEN(4));
-  link_times("link");
+  followed_link("link");
   times("link");
   TRY(rename("link", "moved"));
-  link_times("moved");
+  followed_link("moved");
   times("target");
   TRY(unlink("moved"));
   times("target");

@@ -65,7 +65,7 @@ For a single-threaded `main.cpp`, use the same variables as above.
 cxx="$WASI_SDK_PATH/bin/clang++"
 "$cxx" --target="$target" --sysroot="$sysroot" -std=c++20 \
   -mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false \
-  -fwasm-exceptions -c main.cpp -o main.o
+  -Xclang -disable-red-zone -fwasm-exceptions -c main.cpp -o main.o
 "$cxx" --target="$target" --sysroot="$sysroot" main.o \
   "$sysroot/lib/$target/waffle-process.o" \
   -Wl,-mllvm,-wasm-enable-sjlj -Wl,-mllvm,-wasm-use-legacy-eh=false \
@@ -82,6 +82,10 @@ Keep the SjLj and `-wasm-use-legacy-eh=false` options in both modes. They let
 legacy encoding. For link-time optimization add `-flto` to both commands. The
 linker needs the backend options too, including `-wasm-enable-eh` for C++ catches.
 
+Keep `-Xclang -disable-red-zone` too. Without it a function that calls nothing keeps its locals below
+the stack pointer, where a [signal handler](host-abi.md#host-driven-signal-dispatch-and-syscall-restart)
+can write over `alloca` and arrays of variable length.
+
 For `wasm32-wasip1-threads`, add `-pthread` to both commands and replace the
 256 MiB memory option with these two linker arguments.
 
@@ -94,10 +98,10 @@ The shared maximum is 32 MiB (512 pages). The exports keep the `wasi.thread-spaw
 import and `wasi_thread_start` entry point even if the command never starts a thread.
 The [thread launcher](host-abi.md#threaded-program-imports) requires both.
 
-A program that needs a larger heap, up to 3.75 GiB, raises `--max-memory` and
-also sets `-Wl,--initial-memory=` above the default maximum (32 MiB threaded,
-256 MiB otherwise). Without the larger initial size the runtime runs it with the
-default maximum. [Shared memory](shared-memory.md) has the full rule.
+A program with shared memory that needs more than 256 MiB, up to 3.75 GiB, raises
+`--max-memory` and also sets `-Wl,--initial-memory=` above 256 MiB. Without the
+larger initial size it gets 256 MiB. [Shared memory](shared-memory.md) has the
+full rule.
 
 ## Runtime behavior
 

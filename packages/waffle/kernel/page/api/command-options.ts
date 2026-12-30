@@ -3,6 +3,7 @@ import { CommandLeaderExit } from "../../../proc/types.ts"
 import type { CommandOptions, CommandOutputOptions } from "../types/commands.ts"
 import type { RuntimeTerminal } from "../types/terminals.ts"
 import { heldAs } from "./terminals/held.ts"
+import { ownBytes } from "../../../core/own-bytes.ts"
 
 function text(value: unknown): value is string {
   return (
@@ -14,6 +15,13 @@ function text(value: unknown): value is string {
 
 function path(value: unknown): value is string {
   return text(value) && value.startsWith("/")
+}
+
+function validateInput(stdin: CommandOptions["stdin"]): void {
+  if (stdin === undefined || stdin === "closed" || typeof stdin === "function") return
+  if (stdin instanceof Uint8Array) return
+  if (!(stdin instanceof ReadableStream)) throw new TypeError("Invalid command stdin")
+  if (stdin.locked) throw new TypeError("Command stdin is already locked")
 }
 
 function output(value: CommandOutputOptions | "closed" | undefined) {
@@ -74,15 +82,7 @@ export function snapshotCommand(executable: string, options: CommandOptions): Co
   const entries = Object.entries(env ?? {})
   if (entries.some(([key, value]) => !text(key) || !text(value) || !key || key.includes("=")))
     throw new TypeError("Invalid command environment entry")
-  if (
-    stdin !== undefined &&
-    stdin !== "closed" &&
-    !(stdin instanceof Uint8Array) &&
-    !(stdin instanceof ReadableStream)
-  )
-    throw new TypeError("Invalid command stdin")
-  if (stdin instanceof ReadableStream && stdin.locked)
-    throw new TypeError("Command stdin is already locked")
+  validateInput(stdin)
   if (
     deadlineMs !== undefined &&
     (!Number.isInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 0x7fffffff)
@@ -99,7 +99,7 @@ export function snapshotCommand(executable: string, options: CommandOptions): Co
     args: argv,
     cwd,
     env: Object.fromEntries(entries),
-    stdin: stdin instanceof Uint8Array ? new Uint8Array(stdin) : stdin,
+    stdin: stdin instanceof Uint8Array ? ownBytes(stdin) : stdin,
     stdout: output(stdout),
     stderr: output(stderr),
     deadlineMs,

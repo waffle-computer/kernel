@@ -1,5 +1,5 @@
 /** A page has one runtime at a time, and everybody can see whether it has one. */
-import { afterEach, expect, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { getEventListeners } from "node:events"
 import {
   type RuntimeAvailability,
@@ -8,6 +8,9 @@ import {
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { type Made, makeRuntime } from "../fake-worker.ts"
+import { chooseForFile } from "../../../scene.ts"
+
+await chooseForFile(afterAll)
 
 const made: Made[] = []
 function make(options?: RuntimeOptions): Made {

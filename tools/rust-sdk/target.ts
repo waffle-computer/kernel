@@ -48,6 +48,8 @@ function waffleTarget(base: TargetSpec, cTarget: WasiTarget) {
     "target-family": ["unix", "wasm"],
     "entry-name": "__main_argc_argv",
     "main-needs-argc-argv": true,
+    // A signal handler could write over what a function keeps below the stack pointer.
+    "disable-redzone": true,
     features: [base.features, "+exception-handling"].filter(Boolean).join(","),
     "dynamic-linking": false,
     "only-cdylib": false,

@@ -37,6 +37,21 @@ export interface SharedFilesystemState {
 }
 
 /**
+ * A page was closed, loaded again or ended while it was hidden, before the disk had its last changes, and they are gone. `onError` of
+ * the next page with that workspace hears of it once, and so does a page that has it already. The error is told apart by its `name`.
+ * See docs/storage.md.
+ */
+export interface ChangesLostError extends Error {
+  readonly name: "ChangesLostError"
+  /** The name of the workspace. */
+  readonly workspace: string
+  /** All that was changed until then is there, in ms since 1970. 0 when nothing was saved before, or nobody can say it. */
+  readonly since: number
+  /** When that page was closed, or hidden if it has ended after that without another word. */
+  readonly until: number
+}
+
+/**
  * Called with each new state. The filesystem does not wait for a returned promise, and a
  * rejection from it is the observer's own to report.
  */
@@ -90,13 +105,17 @@ export interface SharedFilesystemOptions {
    * Once disposal has ended the kernel's parked waits (workspace and file locks, watch reads),
    * how long the page may see no answer and no finished storage call while a request waits on the
    * kernel, final sync included, before it stops the kernel's Worker (default 10,000 ms, at most
-   * 2,147,483,647). Each answer and each finished storage call it sees restarts it; it looks for
-   * finished calls ten times per limit. Waits on guest code never count. Unsynced writes may be lost.
+   * 2,147,483,647). Each answer and each finished storage call it hears of restarts it, which
+   * is at most every 100 ms. Waits on guest code never count. Unsynced writes may be lost.
    */
   readonly shutdownTimeoutMs?: number
 }
 
 export interface PathStat {
+  /**
+   * The bytes are still to come. `size` is right for a file of `createPending`. For an installed program without a receipt
+   * nobody knows it before the program is loaded, which a read does.
+   */
   readonly pending?: true
   readonly kind: "file" | "dir" | "socket" | "fifo" | "symlink"
   /**
@@ -280,6 +299,11 @@ export interface RuntimeFilesystem {
   /** Change POSIX mode bits on `path`, following symlinks across the full page namespace. */
   chmod(path: string, mode: number): Promise<void>
   move(from: string, to: string): Promise<void>
+  /**
+   * Remove a file, a link, or a directory with everything in it. Resolves to `false` when nothing is there. A directory stays when a
+   * volume is mounted in it (`EBUSY`). When another directory gets its name meanwhile, that one stays: `ESTALE`, or `EXDEV` if it is on
+   * another volume.
+   */
   remove(path: string, condition?: RemoveCondition): Promise<boolean>
   /** Every mount's commit or volatile barrier. */
   sync(): Promise<readonly SyncResult[]>

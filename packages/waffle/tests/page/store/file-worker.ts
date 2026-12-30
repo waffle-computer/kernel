@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 /** Looks at the files of a site, damages them, or keeps one open, as something outside the runtime would. */
-import { checksum, PAGE } from "../../kernel/core.ts"
+import { checksum } from "../../../store/log/checksum.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { R } from "../../../store/disk/root.ts"
 import { Deed, type Order } from "./trouble.ts"
 
@@ -12,6 +13,7 @@ const HELD_MOST_MS = 10_000
 const LOOK_MS = 20
 let held: FileSystemSyncAccessHandle | undefined
 let stale: FileSystemDirectoryHandle | undefined
+let unlock: (() => void) | undefined
 
 async function namesOf(volume: string): Promise<string[]> {
   const names: string[] = []
@@ -50,6 +52,14 @@ async function using<T>(
     file.close()
   }
 }
+const lock = (volume: string): Promise<void> =>
+  new Promise((locked, failed) => {
+    const hold = (): Promise<void> => {
+      locked()
+      return new Promise((resolve) => (unlock = resolve))
+    }
+    navigator.locks.request(`volume:${volume}`, hold).catch(failed)
+  })
 /** Changes both root records. */
 const changeRoots = (volume: string, change: (words: Int32Array) => void): Promise<void> =>
   using(volume, (file) => {
@@ -78,6 +88,8 @@ const deeds: Readonly<Record<Deed, (volume: string) => Promise<unknown>>> = {
     }),
   [Deed.HOLD]: async (volume) => void (held = await open(volume)),
   [Deed.RELEASE]: async () => void held?.close(),
+  [Deed.LOCK]: lock,
+  [Deed.UNLOCK]: async () => unlock?.(),
   [Deed.DELETE]: async (volume) => {
     const root = await navigator.storage.getDirectory()
     for (const name of await namesOf(volume)) await root.removeEntry(name)

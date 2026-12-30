@@ -14,6 +14,8 @@ export class Turn {
   hasEnded = false
   /** The runtime has parked. */
   isAway = false
+  /** The name that the browser's locks have for its runtime, as soon as that starts. */
+  life: string | undefined
   /** As soon as the app's start has answered. */
   runtime: LeaderRuntime | undefined
   /** While it has the volume. */

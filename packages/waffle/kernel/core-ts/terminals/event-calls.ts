@@ -1,46 +1,46 @@
-/** The system calls of `epoll`, `eventfd`, `timerfd` and `signalfd`, as docs/host-abi.md has them. */
 import { ofShared } from "../../../store/clock.ts"
-import { BLOCK, GONE, SignalInfo } from "../abi/calls.ts"
-import { type BlockingImport, NO_DEADLINE, Restart, type Seat } from "../abi/placement.ts"
-import { EBADF, EFAULT, EINTR, EINVAL, EPERM, type Guest } from "../abi/wire.ts"
+import { BLOCK, GONE, SignalInfo } from "../../abi/calls.ts"
+import { type BlockingImport, NO_DEADLINE, Restart, type Seat } from "../../abi/placement.ts"
+import { EBADF, EFAULT, EINTR, EINVAL, EPERM, type Guest } from "../../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
-import { F } from "../combined/kernel/layout.ts"
-import type { AddedImport } from "../combined/modules.ts"
-import type { Task } from "../combined/task.ts"
-import { Ctl, Epolls } from "./kernel/epoll.ts"
-import { Events, SignalFiles, takeSignal, TimerClock, Timers, type TimerSetting } from "./kernel/events.ts"
-import { Kind } from "./kernel/kinds.ts"
+import { F } from "../../tables/layout.ts"
+import type { AddedImport } from "../../modules.ts"
+import type { Task } from "../../worker/task/task.ts"
+import { Ctl, TimerClock, Flag, EVENT_BYTES, TIMER_BYTES, SIGINFO_BYTES, TimerFlag, TimerClockName } from "../../tables/events.ts"
+import { Epolls } from "./kernel/epoll.ts"
+import { Events, SignalFiles, takeSignal, Timers, type TimerSetting } from "./kernel/events.ts"
+import { Kind } from "../../tables/kinds.ts"
+import { ProcessFiles } from "./kernel/process-files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-
-enum Flag {
-  CLOEXEC = 1,
-  NONBLOCK = 2,
-  SEMAPHORE = 4,
-}
-const EVENT_BYTES = 16
 const MASK_BYTES = 8
-const TIMER_BYTES = 32
-const SIGINFO_BYTES = 24
-const ABSTIME = 1
-const CANCEL_ON_SET = 2
-const BOOTTIME = 7
-const ALARMS = [8, 9]
+
+const ALARMS: readonly number[] = [TimerClockName.REALTIME_ALARM, TimerClockName.BOOTTIME_ALARM]
+
 /** Preview 1 has no file type for these. */
 const FT_UNKNOWN = 0
+
 const NS_PER_MS = 1e6
+
 const MS_PER_S = 1000
+
 const NS_PER_S = 1e9
+
 /** SIGKILL and SIGSTOP. A guest's mask starts at bit 0, and the tables have each signal at the bit of its number. */
 const UNCATCHABLE = (1 << 9) | (1 << 19)
+
 const toBits = (set: bigint): number => (Number(set & 0x7fffffffn) << 1) & ~UNCATCHABLE
+
 
 export interface EventTables {
   readonly events: Events
   readonly timers: Timers
   readonly signals: SignalFiles
   readonly epolls: Epolls
+  readonly processes: ProcessFiles
 }
-export const eventTables = (kernel: Kernel): EventTables => ({ events: new Events(kernel), timers: new Timers(kernel), signals: new SignalFiles(kernel), epolls: new Epolls(kernel) })
+
+export const eventTables = (kernel: Kernel): EventTables => ({ events: new Events(kernel), timers: new Timers(kernel), signals: new SignalFiles(kernel), epolls: new Epolls(kernel), processes: new ProcessFiles(kernel) })
+
 
 export function addEventCalls(calls: CombinedCalls, { events, timers, signals }: EventTables): void {
   calls.added[Kind.EVENT] = {
@@ -54,8 +54,9 @@ export function addEventCalls(calls: CombinedCalls, { events, timers, signals }:
     write: () => -EINVAL,
   }
   calls.added[Kind.SIGNAL] = { type: FT_UNKNOWN, read: (p, file, into, nonblock) => signals.read(p.slot, file, nonblock, into), write: () => -EINVAL }
-  calls.added[Kind.EPOLL] = { type: FT_UNKNOWN, read: () => -EINVAL, write: () => -EINVAL }
+  for (const kind of [Kind.EPOLL, Kind.PROCESS]) calls.added[kind] = { type: FT_UNKNOWN, read: () => -EINVAL, write: () => -EINVAL }
 }
+
 
 /** Milliseconds, or -1 when it is no time. */
 function readSpec(view: DataView, at: number): number {
@@ -63,6 +64,7 @@ function readSpec(view: DataView, at: number): number {
   const ns = view.getInt32(at + 8, true)
   return seconds < 0 || ns < 0 || ns >= NS_PER_S ? -1 : seconds * MS_PER_S + ns / NS_PER_MS
 }
+
 function writeSpec(view: DataView, at: number, ms: number): void {
   const ns = Math.round(ms * NS_PER_MS)
   view.setBigInt64(at, BigInt(Math.floor(ns / NS_PER_S)), true)
@@ -70,7 +72,8 @@ function writeSpec(view: DataView, at: number, ms: number): void {
   view.setInt32(at + 12, 0, true)
 }
 
-export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls, { events, timers, signals, epolls }: EventTables): Record<string, AddedImport> {
+
+export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls, { events, timers, signals, epolls, processes }: EventTables): Record<string, AddedImport> {
   const { kernel } = calls
   const setting: TimerSetting = { left: 0, period: 0 }
   /** The open file behind a descriptor, if it is of this kind. */
@@ -108,8 +111,6 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
       view.setInt32(at + 8, low, true)
       view.setInt32(at + 12, high, true)
     })
-    // A signal that only this mask lets through is seen before the end of the time, also when there is none.
-    if (result === 0 && mask && !seat.isLeft && calls.deliverable(seat.proc)) return BLOCK
     if (result === BLOCK) {
       seat.proc.deadline = Math.min(seat.deadline, ofShared(kernel.soonest))
       return BLOCK
@@ -184,7 +185,7 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
     "runtime_proc.timerfd_create": (clock: number, flags: number) => {
       if (ALARMS.includes(clock)) return -EPERM
       if (flags & ~(Flag.CLOEXEC | Flag.NONBLOCK)) return -EINVAL
-      if (clock !== (TimerClock.REALTIME as number) && clock !== (TimerClock.MONOTONIC as number) && clock !== BOOTTIME) return -EINVAL
+      if (clock !== (TimerClock.REALTIME as number) && clock !== (TimerClock.MONOTONIC as number) && clock !== (TimerClockName.BOOTTIME as number)) return -EINVAL
       return timers.create(seat.proc.home, clock === (TimerClock.REALTIME as number) ? TimerClock.REALTIME : TimerClock.MONOTONIC, (flags & Flag.NONBLOCK) !== 0, (flags & Flag.CLOEXEC) !== 0)
     },
     "runtime_proc.timerfd_settime": (fd: number, flags: number, next: number, old: number) => {
@@ -196,8 +197,8 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
       const { view } = guest
       const period = readSpec(view, next)
       const first = readSpec(view, next + TIMER_BYTES / 2)
-      if (flags & ~(ABSTIME | CANCEL_ON_SET) || period < 0 || first < 0) return -EINVAL
-      timers.settime(file, first, (flags & ABSTIME) !== 0, period, setting)
+      if (flags & ~(TimerFlag.ABSTIME | TimerFlag.CANCEL_ON_SET) || period < 0 || first < 0) return -EINVAL
+      timers.settime(file, first, (flags & TimerFlag.ABSTIME) !== 0, period, setting)
       if (old) writeSetting(old)
       return 0
     },
@@ -219,6 +220,7 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
       signals.change(file, bits)
       return fd
     },
+    "runtime_proc.pidfd_open": (pid: number, flags: number) => (flags & ~Flag.NONBLOCK ? -EINVAL : processes.create(seat.proc.home, pid, flags !== 0)),
     "runtime_proc.epoll_create1": (flags: number) => (flags & ~Flag.CLOEXEC ? -EINVAL : epolls.create(seat.proc.home, (flags & Flag.CLOEXEC) !== 0)),
     "runtime_proc.epoll_ctl": (epoll: number, op: number, fd: number, event: number) => {
       event >>>= 0

@@ -8,17 +8,23 @@ import {
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { ErrnoName } from "../../../../core/control/errno-name.ts"
 import { tell } from "../../own/callbacks.ts"
-import { refuse } from "../not-built.ts"
+import type { PageAdapter } from "../../../lane/adapters.ts"
 import type { Machine, Page } from "../page.ts"
 import { afterFirstCommand } from "./first-command.ts"
 import { loadOf } from "./loads.ts"
 import { directoriesOf, type Owners } from "./owners.ts"
 import { Payload, type PayloadParts } from "./payload.ts"
 import { Places } from "./places.ts"
-import { plansOf, type ProgramPlan } from "./plan.ts"
+import {
+  cancelled,
+  failureOf,
+  type InstallOrder,
+  orderOf,
+  pathsIn,
+  type ProgramPlan,
+  release,
+} from "./plan.ts"
 import { type Used, Users } from "./users.ts"
-
-const LATER_IN_OPTIONS = ["launcher", "launchInterpreter"] as const
 
 export interface Entry {
   readonly paths: readonly [string, ...string[]]
@@ -58,19 +64,11 @@ export class Installer {
     private readonly owners: Owners,
   ) {
     this.parts = page.started.then((started) => {
-      const { files, image, bring, placeCopies, packedProblem, compileAhead } = started
+      const { files, image, bring, placeCopies, packedProblem, compileAhead, openLanes } = started
       const users = new Users(started)
-      const places = new Places(files, image)
-      return {
-        image,
-        later: page.later,
-        bring,
-        placeCopies,
-        packedProblem,
-        compileAhead,
-        places,
-        users,
-      }
+      const places = new Places(files.inRust?.placesOf(files) ?? files, image)
+      const forKernel = { image, bring, placeCopies, packedProblem, compileAhead, openLanes }
+      return { ...forKernel, remember: started.remember, later: page.later, places, users }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
@@ -78,18 +76,15 @@ export class Installer {
 
   async install(
     packages: readonly ProgramPackage[],
-    options: InstallProgramsOptions = {},
+    options?: InstallProgramsOptions,
   ): Promise<ProgramInstallation> {
     this.page.ending.mustGoOn()
-    refuse(options, LATER_IN_OPTIONS)
-    const { signal, onLoad } = options
-    if (signal?.aborted) throw cancelled()
-    const plans = plansOf(packages.flatMap((pkg) => pkg.programs))
-    const entries = plans.map((plan) => this.entryOf(plan, onLoad))
-    const hooks = packages.flatMap(({ dispose }) => (dispose ? [dispose] : []))
+    return this.carryOut(orderOf(this.owners, packages, options))
+  }
+  /** What a package of the same name has prepared for others stays: whoever gives an order has its paths before anything is taken back. */
+  async carryOut({ plans, hooks, signal, onLoad }: InstallOrder): Promise<ProgramInstallation> {
+    const entries = this.entriesOf(plans, onLoad)
     const installed: Installed = { entries, hooks, made: [], kept: [] }
-    // What a package of the same name has prepared for others stays, so this comes before anything that is taken back.
-    this.claim(entries)
     const stop = (): void => {
       for (const { payload } of entries) payload.stop()
     }
@@ -101,9 +96,7 @@ export class Installer {
     try {
       await this.change(this.place(installed, signal))
     } catch (error) {
-      const more = await uninstall()
-      if (more.length === 0) throw error
-      throw new ProgramRollbackError([error].concat(more), "Program install rollback failed")
+      throw failureOf(error, await uninstall())
     }
     let gone: Promise<void> | undefined
     const executables = entries.flatMap(({ paths }) => paths)
@@ -114,9 +107,13 @@ export class Installer {
     return { path: directoriesOf(executables), executables, dispose: () => (gone ??= dispose()) }
   }
   /** One program without a package, whose path is claimed already. */
-  register(plan: ProgramPlan, onLoad: InstallProgramsOptions["onLoad"]): Registered {
+  register(
+    plan: ProgramPlan,
+    onLoad: InstallProgramsOptions["onLoad"],
+    adapter?: PageAdapter,
+  ): Registered {
     const { program } = plan
-    const entry = this.entryOf(plan, onLoad)
+    const entry = this.entryOf(plan, onLoad, adapter)
     this.owners.give(entry)
     const installed: Installed = { entries: [entry], hooks: [], made: [], kept: [] }
     let gone: Promise<unknown> | undefined
@@ -139,7 +136,7 @@ export class Installer {
   async preload(path: string): Promise<void> {
     const entry = this.owners.at(path)
     if (!entry) throw new Error(`Program is not installed: ${path}`)
-    const { compileAhead, places } = await this.parts
+    const [{ compileAhead, places }] = await Promise.all([this.parts, this.page.afterFileCalls()])
     const chain = this.chainOf(entry)
     const { interpreter } = chain.at(-1)!
     // The file of an installed one may still wait for its bytes, and is there all the same.
@@ -171,28 +168,37 @@ export class Installer {
   // Before anything changes
 
   private entryOf(
-    { program, ...plan }: ProgramPlan,
+    { program, origin, ...plan }: ProgramPlan,
     onLoad: InstallProgramsOptions["onLoad"],
+    adapter?: PageAdapter,
   ): Entry {
     const tellOne = onLoad && ((state: Parameters<typeof onLoad>[1]) => onLoad(program, state))
-    const all = { ...plan, load: loadOf(program), onLoad: tellOne }
+    const all = { ...plan, load: loadOf(origin), adapter, onLoad: tellOne }
     const payload = new Payload(all, this.page.supplies, this.parts)
-    return { paths: plan.paths, interpreter: program.script?.interpreter, payload }
+    return { paths: plan.paths, interpreter: origin.script?.interpreter, payload }
+  }
+
+  /** Gives the paths of these plans to their programs. */
+  private entriesOf(
+    plans: readonly ProgramPlan[],
+    onLoad: InstallProgramsOptions["onLoad"],
+  ): readonly Entry[] {
+    const entries: Entry[] = []
+    try {
+      for (const plan of plans) entries.push(this.entryOf(plan, onLoad))
+    } catch (error) {
+      for (const { payload } of entries) void payload.close()
+      this.owners.free(pathsIn(plans))
+      throw error
+    }
+    for (const entry of entries) this.owners.give(entry)
+    return entries
   }
 
   // The change
 
-  private claim(entries: readonly Entry[]): void {
-    try {
-      this.owners.claim(entries.flatMap(({ paths }) => paths))
-    } catch (error) {
-      for (const { payload } of entries) void payload.close()
-      throw error
-    }
-    for (const entry of entries) this.owners.give(entry)
-  }
   private async place(installed: Installed, signal: AbortSignal | undefined): Promise<void> {
-    const { places } = await this.parts
+    const [{ places }] = await Promise.all([this.parts, this.page.afterFileCalls()])
     for (const { paths, payload } of installed.entries)
       for (const path of paths) {
         this.page.ending.mustGoOn()
@@ -209,7 +215,7 @@ export class Installer {
     // Without a system there is nothing to take away. Whoever installed heard of that already.
     const parts = await this.parts.catch(() => undefined)
     if (parts) await this.clear(parts, { entries, made, kept }, collect)
-    for (const hook of hooks) await Promise.resolve().then(hook).catch(collect)
+    for (const error of await release(hooks)) collect(error)
     for (const { paths } of entries) this.owners.free(paths)
     return errors
   }
@@ -225,16 +231,23 @@ export class Installer {
     await Promise.all(used.map((each) => users.areGone(each)))
   }
   private async usedOf(users: Users, entry: Entry, collect: Collect): Promise<Used> {
-    let others: readonly string[] = []
-    try {
-      others = await users.otherPaths(entry.paths)
-    } catch (error) {
-      // Its own paths are still known.
-      collect(error)
+    const namesOf = async (paths: readonly string[]): Promise<readonly string[]> => {
+      try {
+        return await users.namesOf(paths)
+      } catch (error) {
+        // These are still known.
+        collect(error)
+        return paths
+      }
     }
     // What runs a script can be a script too.
     const runner = this.chainOf(entry).findLast(({ interpreter }) => interpreter !== undefined)
-    return { paths: entry.paths.concat(others), interpreter: runner?.interpreter }
+    const interpreter = runner?.interpreter
+    const [paths, interpreters] = await Promise.all([
+      namesOf(entry.paths),
+      interpreter === undefined ? undefined : namesOf([interpreter]),
+    ])
+    return { paths, interpreters }
   }
   /** A program, what runs it if it is a script, and so on, as far as they were installed here. */
   private chainOf(entry: Entry): readonly Entry[] {
@@ -263,7 +276,6 @@ async function preloadOne(entry: Entry, compileAhead: Machine["compileAhead"]): 
   entry.compiling ??= compileAhead(path).finally(() => (entry.compiling = undefined))
   await entry.compiling
 }
-const cancelled = (): Error => new Error("Program installation was cancelled")
 /** Waits for all, and then fails if one did. */
 async function settleAll(all: readonly Promise<void>[]): Promise<void> {
   const failed = (await Promise.allSettled(all)).find(({ status }) => status === "rejected")

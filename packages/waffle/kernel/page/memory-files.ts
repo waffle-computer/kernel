@@ -13,12 +13,12 @@ import {
   type Layout,
   LoadField,
   LoadState,
-  MEMORY_PLACES,
+  MEMORY_PAGES,
   MountField,
-  SharedStore,
-  StoreErrno as Errno,
-  mountRow,
-} from "../core.ts"
+} from "../tables/store.ts"
+import { formatFiles } from "../core.ts"
+import { Errno } from "../tables/files.ts"
+import { mountRow } from "../tables/mounts.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 
 /** WebKit loses some wake-ups. The first one comes long before the last page is gone, so this need not be often. */
@@ -32,15 +32,14 @@ const PAUSE_LOOK_MS = 100
  */
 const MOST_PAGES = 0x7fffff00
 
-/** How many pages the files of a page without a volume may have. */
-export const memoryLimit = ({ memoryPlaces = MEMORY_PLACES }): number =>
-  Math.min(memoryPlaces, MOST_PAGES)
+/** How many pages all files in memory may have together. */
+export const memoryLimit = ({ memoryPages = MEMORY_PAGES }): number =>
+  Math.min(memoryPages, MOST_PAGES)
 
 /** Makes an empty file system. All files, also those of mounted volumes, may have `pages` pages. Before anybody else sees the memory. */
 export function formatInMemory(memory: SharedArrayBuffer, at: Layout, pages: number): void {
-  SharedStore.format(memory, at, false)
+  formatFiles(memory, at, Durable.WORKER)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-  w[Head.DURABLE] = Durable.WORKER
   // The Worker keeps these up to date once it is there.
   w[Head.DISK_BLOCKS] = w[Head.DISK_FREE] = w[Head.DISK_AVAILABLE] = pages
   w[mountRow(FIRST_VOLUME) + MountField.LIMIT] = pages
@@ -57,8 +56,8 @@ export interface Starter<T> {
 }
 /**
  * Starts the Worker once it is needed, and again as long as none could begin. In between there is only as much room as the shared
- * memory has. Rejects when `signal` ends it, or when a Worker has begun and failed. The signal ends the Worker too later, also
- * while it starts.
+ * memory has. Rejects when `signal` ends it, or when a Worker has begun and failed. The signal tells a Worker that is there to let
+ * go of its file, but doesn't end it.
  */
 export async function startWhenNeeded<T>(
   w: Int32Array,
@@ -85,7 +84,7 @@ async function untilNeeded(w: Int32Array, at: Layout, signal: AbortSignal): Prom
     const wake = Atomics.load(w, Head.DISK_WAKE)
     // In this order: whoever changes too much after the look finds a sleeper, and wakes it.
     Atomics.store(w, Head.DISK_IDLE, DiskState.GATHERING)
-    if (isLow(w, at) || questions(w, at).length > 0) return
+    if (isLow(w, at) || questions(w, at).length > 0 || isSaveAsked(w)) return
     await changeOrLook(w, Head.DISK_WAKE, wake, LOOK_MS)
   }
 }
@@ -99,6 +98,9 @@ function questions(w: Int32Array, at: Layout): number[] {
     if (Atomics.load(w, row + LoadField.STATE) === LoadState.ASKED) rows.push(row)
   return rows
 }
+/** Nothing here is saved for good. But only a save shows how much room there is again after a deletion. */
+const isSaveAsked = (w: Int32Array): boolean =>
+  Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)
 /** Without a Worker nothing leaves shared memory, so all who wait want room. True when there was somebody. */
 function refuseRoom(w: Int32Array, at: Layout): boolean {
   const rows = questions(w, at)
@@ -107,5 +109,13 @@ function refuseRoom(w: Int32Array, at: Layout): boolean {
     Atomics.store(w, row + LoadField.STATE, LoadState.DONE)
     Atomics.notify(w, row + LoadField.STATE)
   }
-  return rows.length > 0
+  return refuseSave(w) || rows.length > 0
+}
+function refuseSave(w: Int32Array): boolean {
+  if (!isSaveAsked(w)) return false
+  const want = Atomics.load(w, Head.SYNC_WANT)
+  Atomics.store(w, Head.SYNC_ERRNO, Errno.NOSPC)
+  Atomics.store(w, Head.SYNC_DONE, want)
+  Atomics.notify(w, Head.SYNC_DONE)
+  return true
 }

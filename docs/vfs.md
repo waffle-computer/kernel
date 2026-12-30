@@ -38,6 +38,21 @@ served files reports nothing, even after a real directory replaces them: open a 
 See the [process and device file reference](reference/procfs-devfs.md) for
 `/proc/self`, task statistics, byte devices and terminal paths.
 
+## The order of calls
+
+What a page starts or opens finds what its earlier file calls did, also when nobody has awaited those:
+
+```ts
+runtime.filesystem.writeFile("/work/hello.sh", "echo hello\n")
+await runtime.run("/usr/bin/dash", ["/work/hello.sh"])
+```
+
+This is so for the calls of `runtime.filesystem` itself, such as `writeFile`, `mkdirp`, `move` and `remove`. Commands, `boot()`,
+`filesystem.root()`, `directoryHandle()`, installations and lookups wait until these calls are done with the
+files. They don't wait for the disk to save anything, and not for bytes that the app still has to bring for a `readFile`. `watch()` and mounts don't wait: await the calls that make their folder first. If
+a call fails, only its own promise says so. Await a call when the next one depends on its success, or when both are file calls:
+`writeFile` calls run one after another, but a `move` right after a `writeFile` can come first.
+
 ## Mounts
 
 Without the option `mounts`, a runtime starts with these file systems beside its root:
@@ -53,9 +68,19 @@ A `tmpfs` is only in memory, also when the root is saved. `filesystem.move()` fr
 directory fails with `EXDEV`, as between any two mounts. If a saved file has the name of one of these
 directories, the runtime starts without that mount, and `onError` hears of it.
 
-`/tmp` is an ordinary directory of the root, so it is saved with it, and a file can be renamed from there into any other
-directory of the root. A page can mount a `tmpfs` at `/tmp`. What is in it is then gone with the runtime, and the limits
-below count for it.
+`/tmp` is a directory of the root with mode `01777`, so its files can leave memory, and a file can be renamed from there into
+any other directory of the root. It is empty at each start, also when the root is saved and when another tab takes the
+workspace over. A file that also has a name elsewhere keeps that one. A page can mount a `tmpfs` at `/tmp`. Its files stay in
+memory, and the limits below count for it.
+
+The start doesn't wait until the old files are deleted. Their space becomes free little by little once the runtime has saved
+something, or when a program needs it, and the next start goes on with the rest. Until then `statfs` counts them as used. A
+runtime that only reads leaves them on the disk.
+
+A link into `/tmp` leads nowhere after the next start. If `/work`, the user's home directory or one with programs is such a
+link, the start makes an empty directory where it points. Such a start writes to the workspace, as does one that makes a mount
+point below `/tmp`, so a page that was parked with the same workspace then ends as
+[`"superseded"`](storage.md#park-a-hidden-page).
 
 With `mounts`, a runtime has exactly what the list says, and the start fails when one of them can't be mounted. The first
 entry is `/`. Its type is `"tmpfs"` with `storage: "memory"`, and `"diskfs"` with `storage: "opfs"`.
@@ -96,16 +121,20 @@ await mounts.unmount(cache.id)
   now. After the runtime has lost its workspace, it throws.
 - **Limits.** `filesystemBudget.tmpfsBytes` is what all `tmpfs` mounts may have together, and `maxBytes` what one of them may
   have. Both count in pages of 4 KiB. A write past them fails with `ENOSPC`. Without a budget it is 512 MiB. Without a saved
-  root, the files of the root count too, see [Without storage](storage.md#without-storage). Beside a saved root, a budget
-  below 8 MiB counts for each mount by itself.
-- **How many files.** All mounts in memory together may have 2,048 files, folders and links, and 4,096
+  root, the files of the root count too, see [Without storage](storage.md#without-storage). A file of more than 28 KiB also
+  takes pages that say where its contents are, about one for each 4 MiB. The time zones in `/usr/share/zoneinfo` don't count.
+- **How many files.** A page can keep 8,192 files, directories and links in memory at once, with 16,384 rows for names.
+  Saved directories can leave memory to make room. An open file keeps the names in its directory and every parent directory
+  in memory together. If they don't fit, opening a saved file can fail with `ENOMEM` and creating one can fail with `ENOSPC`.
+- **Memory mounts.** With a saved root, all memory mounts together can use 4,096 files, directories and links and 8,192 rows for
   names. The devices in `/dev` are about 50 of both. A name of more than 28 bytes counts as two to six. What a symbolic link
   says counts too, as one name for each 56 bytes begun. Past either limit a program gets `ENOSPC`, and the saved files keep
   their room. Deleting files makes room again. `statfs` tells how many still fit.
-- **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs`, `zoneinfofs` and `host`
-  fail with `ENOTSUP`.
+- **Other types.** `procfs` can only be at `/proc` and `devfs` only at `/dev`. A second `diskfs` and
+  `zoneinfofs` fail with `ENOTSUP`. `host` is a [directory of the computer](guides/node-host.md#use-a-linux-directory) in Node
+  and Bun on Linux, and fails with `ENOTSUP` on a page.
 
-`mounts.bind()`, `noexec`, `maxBytes` of the root, and `unmount()` with `detach: true` while the mount is in use aren't built
+`mounts.bind()`, `noexec` of a `tmpfs`, `maxBytes` of the root, and `unmount()` with `detach: true` while the mount is in use aren't built
 yet.
 
 ## Rooted filesystems
@@ -132,7 +161,8 @@ it is moved. Calls after `close()` fail with `EBADF`. Files that were opened bel
 `rm -rf`, but it never follows a link. A link inside the tree is removed and its target is left
 alone, and a link earlier in `path` fails with `ELOOP`. It returns `false` when nothing is there,
 including when a parent is missing, and fails with `EBUSY`, before removing anything, when a mount
-sits anywhere inside the tree. A large tree goes in several steps, so another error can leave a part of it.
+sits anywhere inside the tree. A large tree goes in several steps, so another error can leave a part of it. So can a volume
+that is mounted in the tree meanwhile: the call fails with `EBUSY` then too, and nothing in the volume is removed.
 
 ### Programs that change the tree meanwhile
 
@@ -173,8 +203,8 @@ when the owner of a `posix` range waits for one of the page's.
   `EISDIR`. Earlier versions answered `undefined` there too.
 - `writeFile` makes the directories on the way. `remove` takes a directory away with everything in it.
 - With `ifContent`, `writeFile` and `remove` act only on a file that has exactly these bytes. Otherwise `writeFile` fails
-  with `EAGAIN`, and `remove` answers `false`. A file that the page may not write is `EACCES`, and a path below a file is
-  `ENOTDIR`.
+  with `EAGAIN`, and `remove` answers `false`. A file that the page may not read, or not write, is `EACCES`, and a path below
+  a file is `ENOTDIR`.
 - `writeFileDurable` is done when the disk has the file. In memory, where nothing lasts, it fails before anything changes.
 - Every name has one spelling. A path with another one, such as an escape for a letter that UTF-8 can say, is `EINVAL`,
   and nothing is made.
@@ -230,14 +260,18 @@ A replacement can have conditions, which are checked in the same step:
 | `ifSingleLink` | `EAGAIN`   | The file has a second name, which would keep the old contents. |
 
 With `durability: "durable"` the call is done when the disk has the change. Files in memory fail with `ENOTSUP`.
+While the disk saves a staged file, another operation can publish first. If the order matters, await one replacement
+before starting the next.
 
-`operation` is a name that the caller makes up for the request. A caller that does not know whether a request got through, for
-example after a crash, makes it again with the same `operation`. Each volume remembers its last 256 operations. For those, the
-request is done once and gets the first answer, and another request with that `operation` fails with `EINVAL`.
+`operation` names a request. If the page closes before you get an answer, repeat the request with the same `operation`.
+Each volume remembers the last 256 replacements that gave a file or symlink its new name, in the order of those moves.
+A refused request takes no slot. A repeat returns the recorded version without changing the file or renewing the slot.
+You can ask for durability on a repeat. Changing the destination, contents or conditions for a remembered
+`operation` fails with `EINVAL`.
 
-A request with an older `operation` counts as a new one. It is done again, without an error, and puts its old contents back over
-newer ones. Conditions prevent that: with `ifVersion` such a request fails with `ESTALE`, and with `exclusive` it fails with
-`EEXIST` as long as the name is taken.
+A replacement counts once the move succeeds, even if the final save fails. After a crash, the volume remembers the
+moves that reached disk. Once an operation expires, repeating it runs the request again and can overwrite newer contents.
+Use `ifVersion` to reject a changed file with `ESTALE`, or `exclusive` to reject a name that is taken with `EEXIST`.
 
 `reconcile(operation)` only asks. It answers `committed` with a receipt, `not-committed`, or `unknown` when the volume may have
 forgotten the operation. Files in memory remember their operations only until the runtime ends, and `reconcile` answers
@@ -268,39 +302,79 @@ const serving = runtime.filesystem.servePending(async (file, signal) => {
 await root.createPending("tool", { mode: 0o755, size: BigInt(size), sha256 })
 ```
 
-Register one handler per filesystem. Route each request to the root that holds the file.
-Call `serving.dispose()` when you stop serving files, then close the root. To fill a file
-before a guest requests it, pass the result of `await root.stat("tool")` as the first
-argument of `fillPending`. Use `durability: "durable"` on diskfs to wait for the commit.
+Register one handler per filesystem. A second one fails with `EBUSY`. Route each request to the
+root that holds the file. Call `serving.dispose()` when you stop serving files, then close the
+root. A program that still waits then gets `EIO`. To fill a file before a guest requests it, pass
+the result of `await root.stat("tool")` as the first argument of `fillPending`. Use
+`durability: "durable"` to wait until the disk has the contents. For files in memory that fails
+with `ENOTSUP`.
 
 Creation fails if the name already exists. The file appears immediately in directory
 listings. Its links, mode and times work as usual. Host stat reports `pending: true`
 until the bytes arrive. Host reads fail immediately with `CONTENT_PENDING`, so the
-handler can inspect the filesystem without waiting for itself.
+handler can inspect the filesystem without waiting for itself. A file with the same bytes as
+an installed program isn't pending: Waffle gets its contents without the handler.
+
+The file of an installed program is there before its bytes too. A read of the page loads the program, like a
+start or a guest's open. Its size comes from the package's receipt (`prepared`). Without a receipt nobody knows
+the size yet: programs see 1, and host stat reports `pending: true` until the program is loaded, although the
+page can read it.
 
 A guest can check permissions or open a path-only descriptor without fetching the
 file. An ordinary open, an executable launch or truncation to a nonzero size waits
 for content. Concurrent callers share one request across hard links and symlinks.
+A handled `SIGINT`, `SIGTERM`, `SIGHUP` or `SIGQUIT` can end the wait with `EINTR`, as
+[Signals during a download](host-abi.md#signals-during-a-download) says.
 The handler gets an abort signal when the last waiter leaves. Append keeps the
 downloaded bytes. Opening with `O_TRUNC` or truncating to zero discards the pending
 content immediately.
 
 Filling verifies the size, digest and file identity. It preserves the inode, timestamps
-and versions, even after a rename. A late fill cannot overwrite a replacement. A failed
+and versions, even after a rename. A late fill cannot overwrite a replacement. It fails with
+`ESTALE`, as it does when the file has no name below the root any more. Wrong contents fail with
+`EIO`. After either, the stage can still be used or aborted. A failed
 download leaves the file pending for the next open. Without a handler, or if the
 handler returns without filling the file, the guest gets `EIO`. A handler can throw
-`VfsErrnoError` to report a specific failure such as `ENOSPC`.
+`VfsErrnoError` to report a specific failure such as `ENOSPC`. `ENOENT` reaches the guest as
+`EIO`, because the file is there.
 
 For a directory whose entries you don't yet know, use
 `runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
-lookup of a missing name under that prefix waits for `materialize(path, signal)`. A lookup
-through links counts too, by any of the names it goes by, such as the one a link leads to. The
-[symbolic link rules](host-abi.md#symbolic-links) list them in the order `materialize` is asked. If
-it has nothing for a name, let it return, or throw a `VfsErrnoError` with `ENOENT`: the next name is
-tried, and in the end the guest gets `ENOENT`. Any other error ends the lookup and is what the guest
-gets, so a download that fails is not tried again by another name.
+lookup of a missing name under that prefix waits for `materialize(path, signal)`. Host calls never
+start it. The next command waits until the registration has begun. If that fails, `reportError` gets
+the error and commands run all the same. Waffle tries a directory that it couldn't read again within
+a quarter of a second, and code that it couldn't load at the next registration.
+
+`materialize` is asked for one name at a time, as a directory listing would have it, and not for the
+whole path that the guest wants:
+
+- For `/lib/deep/file` it is asked for `/lib/deep` first, and for `/lib/deep/file` when that is a
+  directory. A loader that puts a whole package there at the first question isn't asked again.
+- When the prefix itself is missing, it is asked for the prefix first, even if directories above it
+  are missing too.
+- A guest that comes through a link asks for the place that the link leads to. The path is
+  spelled with the prefix, wherever that leads at the time. With `/current` leading to `/v2`, a
+  registration of `/current/lib` is asked for `/current/lib/file` also when the guest opens
+  `/v2/lib/file`.
+
+When several registrations have the place, they are asked in the order in which they were made, until
+the name is there. If one has nothing for a name, let it return, or throw a `VfsErrnoError` with
+`ENOENT`. When nobody has it, the guest gets `ENOENT`. Any other error ends the lookup and is what
+the guest gets. Concurrent lookups of a name share one call, and `signal` is aborted when the last of
+them leaves. Nobody is asked for a name that is there by then.
+
+A directory that somebody else makes below a prefix becomes lazy within a quarter of a second. So
+does the new place when a link in a prefix is changed. Directories that `materialize` makes are
+lazy when its call is over.
+
+Until then a guest that looks into such a directory gets `ENOENT` for what isn't there yet. So a
+loader that takes long should unpack elsewhere, and move the finished directory into place with the
+`rename` of a folder. Nobody sees a part of it then. Elsewhere means outside the prefixes, but in the
+same file system: `/tmp` is another one, and a move from there fails with `EXDEV`.
+
 When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
-on the returned registration. Use pending files for names you already know.
+on the returned registration. Whoever waits below that prefix looks again at once. `dispose()` ends
+the whole registration. Use pending files for names you already know.
 
 ## Watches
 
@@ -332,17 +406,13 @@ kernel ends the watch, and the handle then closes. `onEvent`, if set, receives t
 same batches. `onError` reports a watch that could not be registered, and `onClose` runs once when
 the handle closes for any reason.
 
-An isolated edit on an idle watch delivers on a microtask in the same turn, with no timer wait.
-Follow-up changes that arrive within an 8 ms burst window are batched in commit order, without
-deduplicating or dropping events, up to 256 events or 64 KiB per message. A single mutation that
-fans out across more hard links (up to 512 short names within the engine's 64 KiB projection limit)
-flushes earlier buffered events first and delivers intact in one batch. `runtime.filesystem.sync()`,
-`root.sync()`, `drain()` and storage park flush buffered watch events before replying, so listeners
-receive every event committed before the barrier. Explicit `watch.close()` and runtime or
-filesystem disposal cancel watches immediately and discard buffered events; call `sync()` or
-`drain()` before disposing if you need trailing events delivered first.
+Changes are told soon after they are made, in their order. A page that is busy hears of all of them
+when it comes to it: up to 16,384 are kept, and then `"overflow"` says that some are missing.
+`runtime.filesystem.sync()` and `root.sync()` first tell of every change that was made before the
+call, also when they fail. `watch.close()` and the end of the runtime drop what was not told
+yet. Call `sync()` before that if you need it. Filling a pending file is no change.
 
-On a [Linux host directory mount](guides/node-host.md#read-a-linux-directory), watches report
+On a [Linux host directory mount](guides/node-host.md#use-a-linux-directory), watches report
 changes committed through this Waffle runtime. If an editor or another process writes directly
 to the host directory, refresh your view explicitly. Reread the file or list the directory
 again, even if the watch is still open and has reported no overflow.
@@ -471,11 +541,20 @@ files and nodes of the tree of names, or a part of the log.
 
 - **A save** writes what the files got, adds one group to the log, and flushes the file once. A group
   counts only when all of it is there.
-- **A start** reads the tree that a root record names, and repeats the groups that came after it. If the two
-  records name different trees, it takes the older one, which has been on the disk for longer, and the newer
-  one only if a group is missing in between. The tree is written anew every few MiB of log.
+- **A start** reads the tree that a root record names, and repeats the groups that came after it. The tree is
+  written anew every few MiB of log, and for a few saves after that the two records name different trees. Then a
+  start takes the older one, which has been on the disk for longer. It takes the newer one when the older one
+  lacks a group or a part of its tree, or can't be opened. When both have damage, it takes the one that has what
+  a start needs, and if both do, the one that lacks less. When that depends on something that can't be read just
+  now, the start looks again.
 - **Blocks that were given up** wait for four more flushes before anything is written over them. Some
   browsers don't say in which order a disk writes flushes, so a power cut can undo the last few.
+- **The first save of a tab** also waits for five flushes, because a power cut could still undo what the tab has
+  read. A tab that somebody looks at makes them ahead, once no program has read from the disk for 100 ms. Its
+  first save then has one flush, like any other. A tab that opens in the background makes none until somebody
+  looks at it. Only the first save itself makes them after a loss, when the two records name different trees, or
+  when this tab is the first to find that a part of the last save can't be read. In that last case it writes
+  both root records first, which say that the last save counts, and nothing else until they can't be undone.
 - **A checksum** covers every block, also those of files. A read of a damaged block fails with `EIO`.
 
 Whoever changes a volume writes a random number of its own into the record first. A hidden page that gave
@@ -673,9 +752,10 @@ served, so their rings go with them.
 
 ## Unit tests without a browser
 
-`@waffle-os/runtime/testing/filesystem` runs the kernel's tables, its file store and the page's calls
-in the test process, so Bun and Node unit tests get the same rooted filesystems, handles, watches and
-errno codes as a runtime, with no browser or Worker.
+`@waffle-os/runtime/testing/filesystem` runs the kernel's file store in the Bun or Node test process
+without a browser or Worker. It uses the same rooted filesystems, handles and errno codes as a runtime.
+The test filesystem has no `watch()` method. To watch a directory, use
+[`runtime.filesystem.watch()`](#watches) on a full runtime.
 
 ```ts
 import { Errno } from "@waffle-os/runtime"

@@ -1,11 +1,13 @@
 /** Starts a program as the first of a new session on a new terminal. The page types at it and draws it. */
-import { ROOT_INO } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
-import { type ExitStatus, type Runner } from "../combined/driver.ts"
+import { makeTask, type Task } from "../../packages/waffle/kernel/worker/task/task.ts"
+import { createHost, setProcessWord } from "../../packages/waffle/tests/kernel/processes.ts"
+import { Access, FD_PREOPEN, FILE_ACCESS, P, USER } from "../../packages/waffle/kernel/tables/layout.ts"
+import type { Kernel, RustCore, Terminals } from "../../packages/waffle/kernel/core.ts"
+import { Master } from "../../packages/waffle/kernel/tables/terminal.ts"
+import { ROOT_INO } from "../../packages/waffle/kernel/tables/files.ts"
+import { WaitFor } from "../../packages/waffle/kernel/tables/process.ts"
+import type { ExitStatus, Runner } from "../combined/driver.ts"
 import { block, environment } from "../combined/host.ts"
-import { WaitFor } from "../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
-import { Access, FD_PREOPEN, FILE_ACCESS, P, USER } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
-import { Task } from "../../packages/waffle/kernel/core-ts/combined/task.ts"
-import { Master, type Terminals } from "../../packages/waffle/kernel/core-ts/terminals/kernel/tty.ts"
 
 export interface SessionPlan {
   readonly argv: readonly string[]
@@ -24,23 +26,39 @@ export interface Session {
   readonly ended: Promise<ExitStatus>
 }
 
+const READ_AND_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
+/** Its group is a new one, and it has the signals of its parent. */
+const LEADER = { beginsSession: true, group: undefined, mask: undefined, defaults: 0 }
+/** What the core in Rust doesn't make is made in TypeScript. */
+const coreOf = (kernel: Kernel): RustCore | undefined => kernel.core as RustCore | undefined
+/** Root has it, whoever runs there. */
+function newTerminal(kernel: Kernel, terminals: Terminals, rows: number, columns: number): number {
+  const core = coreOf(kernel)
+  if (core) return core.makeTerminal(rows, columns, 0)
+  return kernel.update(() => terminals.create(Master.PAGE, rows, columns))
+}
+/** The first descriptor of a leader, whose terminal it becomes. */
+function openFirst(kernel: Kernel, terminals: Terminals, slot: number, terminal: number): number {
+  const core = coreOf(kernel)
+  if (core) return core.openSide(slot, terminal, 0)
+  return kernel.update(() => terminals.open(slot, terminal, READ_AND_WRITE, 0, true))
+}
+
 export async function openSession(runner: Runner, terminals: Terminals, { argv, env, cwd = "/work", rows, columns, gateway = 0, user = USER }: SessionPlan): Promise<Session> {
   const { calls } = runner
   const { kernel, files } = calls
-  const terminal = kernel.update(() => terminals.create(Master.PAGE, rows, columns))
+  const terminal = newTerminal(kernel, terminals, rows, columns)
   if (terminal < 0) throw new Error(`no terminal: ${terminal}`)
   // It only waits for the first program, as `init` does for a login shell.
-  const slot = kernel.createHost(kernel.worker)
-  const me = new Task(slot, kernel.proc(slot, P.Pid))
+  const slot = createHost(kernel, kernel.worker, user, user)
+  const me = makeTask(slot, kernel.proc(slot, P.Pid))
   me.outside = true
-  kernel.setProc(slot, P.Gateway, gateway)
-  kernel.setProc(slot, P.Uid, user)
-  kernel.setProc(slot, P.Gid, user)
+  setProcessWord(kernel, slot, P.Gateway, gateway)
   const failed = await files.patient(() => calls.enter(slot, ROOT_INO, cwd))
-  const child = failed < 0 ? failed : kernel.fork(slot)
+  const child = failed < 0 ? failed : kernel.spawnChild(slot, LEADER)
   if (child < 0) throw new Error(`no process: ${child}`)
-  kernel.setsid(child)
-  kernel.update(() => terminals.open(child, terminal, (Access.Read | Access.Write) << FILE_ACCESS, 0, true))
+  const first = openFirst(kernel, terminals, child, terminal)
+  if (first !== 0) throw new Error(`no descriptor for its terminal: ${first}`)
   for (const fd of [1, 2]) kernel.dup(child, 0, fd, true, false)
   calls.openIn({ home: child }, ROOT_INO, "/", true, 0, Access.Read, 0, 0, FD_PREOPEN)
   const pid = kernel.proc(child, P.Pid)

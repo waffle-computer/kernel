@@ -1,45 +1,46 @@
-/**
- * The only path lookup. It reads a path straight from a program's memory, four bytes at a time and without a string, and
- * a Worker remembers whole paths with their answers. What it has not seen goes name by name through the shared tables.
- * It takes no lock, and it can run inside a change as long as that has not begun with the names.
- */
-import { Errno, FileType, OpenFlag, ROOT_INO } from "../store.ts"
+import { Errno, FileType, OpenFlag, ROOT_INO, OUTSIDE, May } from "../../../../tables/files.ts"
 import type { ComputedFiles } from "./computed.ts"
-import {
-  COMPUTED, DentryField as D, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LONGEST_NAME, LONGEST_PATH, ModeFlag, MOST_LINK_TEXT, NAME_LENGTH, ON_DISK, OVERFLOW_WORDS,
-  OverflowField as O, PAGE,
-} from "./layout.ts"
-import { hashOf, Mix } from "./name-hash.ts"
-
+import { COMPUTED, DentryField as D, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LONGEST_NAME, LONGEST_PATH, ModeFlag, MOST_LINK_TEXT, NAME_LENGTH, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PAGE } from "../../../../tables/store.ts"
+import { hashOf, Mix } from "../../../../tables/name-hash.ts"
 /** Instead of an answer: only the disk knows the names of the directory in `Who.ABSENT`. Never an errno. */
 export const NAMELESS = -100_002
+
 /** Nobody has this name, in a directory where that is not the last word: see `ModeFlag`. Never an errno. */
 export const UNKNOWN = -100_003
 
+/** In `Outside.from`: the path came to the directory from outside of it. */
+export const FROM_ELSEWHERE = -1
+
+
 const SLASH = 47
+
 const SLASHES = 0x2f2f2f2f
+
 const LOWEST_BITS = 0x01010101
+
 const HIGHEST_BITS = 0x80808080
+
 const DOT = 0x2e
+
 const DOT_DOT = 0x2e2e
+
 /** Bytes of a path that is not in a program's memory, or of what a link says. */
 const LONGEST = 4096
+
 /** So many links in one path are followed, whether one leads to the next or they lie side by side. */
 const LINKS_MAX = 40
+
 /** Four bytes are read at once, so a path needs this much memory behind it. */
 const SLACK = 8
+
 /** Where the memory of `Lookup.text` ends. */
 export const TEXT_LIMIT = LONGEST + SLACK
+
 const SEARCH_BY_ALL = 0o111
+
 /** Without an answer so often, a lookup takes the lock. */
 const TRIES = 64
-/** Permission bits of one of owner, group and others. */
-export enum May {
-  /** To look up names in a directory, or to start a program. */
-  SEARCH = 1,
-  WRITE = 2,
-  READ = 4,
-}
+
 /** What the last name of a path is. */
 export enum Last {
   /** There is none, as in `/`. */
@@ -48,6 +49,7 @@ export enum Last {
   DOT_DOT = 2,
   NAME = 3,
 }
+
 
 /** One remembered path. */
 enum Entry {
@@ -64,12 +66,18 @@ enum Entry {
   PATH = 8,
   WORDS = 32,
 }
+
 const HOLDS = 256
+
 const HOLDS_FOR_BOTH = 3 * HOLDS
+
 const ENTRY_BITS = 10
+
 const LONGEST_KEPT = (Entry.WORDS - Entry.PATH) * 4
 
+
 const low = (bytes: number): number => (1 << (bytes << 3)) - 1
+
 
 /** What a lookup needs besides the path, and what it leaves. In a typed array, because a number above 30 bits in a variable costs an allocation in V8. */
 export enum Who {
@@ -99,6 +107,17 @@ export enum Who {
   WORDS = 14,
 }
 
+
+/** Where the last path went that the tables could not follow to its end. */
+export interface Outside {
+  /** The inode of the directory where it left them, or 0 when nobody has written here since it was cleared. */
+  directory: number
+  /** The row of the open file in that directory where the path began, or `FROM_ELSEWHERE`. */
+  from: number
+  /** What is left of the path, one character for each byte. Links on the way are in it as far as they were followed. */
+  rest: string
+}
+
 /** What a lookup needs beside the tables. */
 export interface Around {
   /** For a lookup that others disturb again and again. */
@@ -110,6 +129,7 @@ export interface Around {
   unknown(directory: number): number
 }
 
+
 /**
  * Where a path is: `length` bytes from `path` on in `view`, whose memory ends at `limit`. It is not empty. It is read more
  * than once, and what was found is remembered for these bytes, so nobody may change them meanwhile, see `take`.
@@ -120,6 +140,8 @@ export interface Lookup {
   readonly name: Int32Array
   /** For paths that are strings: where `put` leaves them, at 0, until the next one or the next `readLink` into it. */
   readonly text: DataView
+  /** What `OUTSIDE` means. */
+  readonly outside: Outside
   /** Its length, or -errno. */
   put(path: string): number
   /** Copies a path out of a memory that others may change at any moment. The copy begins at 0, ends at `TEXT_LIMIT` and lasts until the next one. */
@@ -134,6 +156,8 @@ export interface Lookup {
   missing(directory: number): number
   /** Names in this directory are not in the tables. */
   isComputed(directory: number): boolean
+  /** The same, and a path does not go on here. */
+  isOutside(ino: number): boolean
   /** The file that `name` stands for in such a directory, or -errno. */
   computedLeaf(directory: number, follow: boolean): number
   /** From the start of the store on. */
@@ -147,6 +171,7 @@ export interface Lookup {
   /** 0, or why this user cannot open `ino` with these flags. */
   refusal(ino: number, flags: number): number
 }
+
 
 /** Once in each Worker. An engine then takes the tables for what they are, constants, and puts their address into the code. */
 export function makeLookup(w: Int32Array, layout: Layout, around: Around): Lookup {
@@ -168,8 +193,9 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
   const fence = new Int32Array(new SharedArrayBuffer(4))
   const pair = new Int32Array(2)
   const pairFloat = new Float64Array(pair.buffer)
+  const outside: Outside = { directory: 0, from: FROM_ELSEWHERE, rest: "" }
   who[Who.SELF] = -1
-  return { who, name, text, put, take, find, parent, entry, missing, isComputed, computedLeaf, bucketOf, above, readLink: (ino) => readLink(ino, text), may, refusal }
+  return { who, name, text, outside, put, take, find, parent, entry, missing, isComputed, isOutside, computedLeaf, bucketOf, above, readLink: (ino) => readLink(ino, text), may, refusal }
 
   function put(path: string): number {
     return putInto(text, path)
@@ -280,9 +306,11 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
     let word = view.getInt32(at, true)
     const isAbsolute = (word & 0xff) === SLASH
     if (dir >= COMPUTED && !isAbsolute) return walkComputed(view, dir, at, end, follow, depth)
+    const start = at
     let ino = isAbsolute ? ROOT_INO : dir
     let mode = w[INODES + ino * I.WORDS + I.MODE]!
     for (;;) {
+      if ((mode & ModeFlag.OUTSIDE) !== 0) return leave(view, ino, at, end, at === start)
       if (at >= end) return ino
       word = view.getInt32(at, true)
       while ((word & 0xff) === SLASH) {
@@ -340,10 +368,32 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
       if (at === end && depth === 1) who[Who.ENDS_IN_LINK] = 1
       if (!follow && at === end) return child
       ino = throughLink(ino, child, depth)
-      if (ino < 0) return ino
+      if (ino < 0) return withRest(ino, view, at, end)
       if (ino >= COMPUTED) return walkComputed(view, ino, at, end, follow, depth)
       mode = w[INODES + ino * I.WORDS + I.MODE]!
     }
+  }
+
+  function isOutside(ino: number): boolean {
+    return ino > 0 && ino < COMPUTED && (w[INODES + ino * I.WORDS + I.MODE]! & ModeFlag.OUTSIDE) !== 0
+  }
+  /** The path begins there when somebody has a directory open that is further in. Whoever said so has noted which, in `outside.from`. */
+  function leave(view: DataView, directory: number, at: number, end: number, beginsThere: boolean): number {
+    who[Who.FLEETING] = 1
+    outside.directory = directory
+    outside.rest = textOf(view, at, end)
+    if (!beginsThere) outside.from = FROM_ELSEWHERE
+    return OUTSIDE
+  }
+  /** What a link says has led there, and behind the link the path has more. */
+  function withRest(result: number, view: DataView, at: number, end: number): number {
+    if (result === OUTSIDE) outside.rest += textOf(view, at, end)
+    return result
+  }
+  function textOf(view: DataView, at: number, end: number): string {
+    let read = ""
+    for (let i = at; i < end; i++) read += String.fromCharCode(view.getUint8(i))
+    return read
   }
 
   function missing(directory: number): number {
@@ -376,7 +426,7 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
       let next = at + 1
       while (next < end && view.getUint8(next) !== SLASH) next++
       ino = stepComputed(ino, new Uint8Array(view.buffer, view.byteOffset + at, next - at), follow || next < end, depth)
-      if (ino < 0) return ino
+      if (ino < 0) return withRest(ino, view, next, end)
       at = next
     }
     return view.getUint8(end - 1) === SLASH && !isDirectory(ino) ? -Errno.NOTDIR : ino
@@ -392,7 +442,7 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
     if (found < 0 || !follow || computed.typeOf(found) !== FileType.LINK) return found
     if (++who[Who.LINKS]! > LINKS_MAX) return -Errno.LOOP
     const target = computed.follow(found)
-    if (typeof target === "number") return target
+    if (typeof target === "number") return isOutside(target) ? leave(text, target, 0, 0, true) : target
     const to = targetAt(depth)
     const size = putInto(to, target)
     return size < 0 ? size : walk(to, directory, 0, size, true, depth + 1)
@@ -415,7 +465,8 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
     let from = end
     while (from > path && view.getUint8(from - 1) !== SLASH) from--
     const ino = from === path ? dir : find(view, limit, dir, path, Math.max(1, from - path - 1), 1)
-    if (ino < 0) return ino
+    if (ino < 0) return withRest(ino, view, from - 1, path + length)
+    if (isOutside(ino)) return leave(view, ino, path, path + length, true)
     if (!isDirectory(ino)) return -Errno.NOTDIR
     if (!maySearch(ino)) return -Errno.ACCES
     const own = end - from

@@ -1,6 +1,12 @@
 /** A disk Worker's place in line for its volume. It waits for the lock, makes sure that the file is still the site's, and opens it. */
-import { SiteCleared, VolumeFile } from "../../store/disk/disk-file.ts"
+import {
+  SiteCleared,
+  VolumeFile,
+  openUnlessCleared,
+  stopIfCleared,
+} from "../../store/disk/disk-file.ts"
 import { holdVolume } from "../../store/disk/disk-watch.ts"
+import { type SignBook, SiteSign } from "../../store/disk/site-sign.ts"
 import type { GiveBack } from "../../store/disk/web-locks.ts"
 import { explained } from "../page/disk-trouble.ts"
 import type { LineUp } from "./news.ts"
@@ -10,13 +16,16 @@ import { type RecordBook, Records } from "./record.ts"
 /** What it needs of the browser. A test plays it. */
 export interface LineBrowser<F> {
   openRecords(): Promise<RecordBook>
-  holdVolume(volume: string, signal: AbortSignal): Promise<GiveBack>
-  openFile(name: string): Promise<F>
+  /** Whether there are still any. Asking makes none. */
+  hasRecords(): Promise<boolean>
+  holdVolume(volume: string, signal?: AbortSignal): Promise<GiveBack>
+  openFile(name: string, sign: SiteSign): Promise<F>
 }
 const BROWSER: LineBrowser<VolumeFile> = {
   openRecords: () => Records.open(() => undefined),
+  hasRecords: Records.areThere,
   holdVolume,
-  openFile: async (name) => VolumeFile.open(name, await VolumeFile.root()),
+  openFile: async (name, sign) => VolumeFile.open(name, await VolumeFile.root(), undefined, sign),
 }
 export interface Opened<F> {
   readonly file: F
@@ -28,10 +37,6 @@ export interface Opened<F> {
 export class Line<F = VolumeFile> {
   /** Resolves when the lock is free for others. */
   giveBack: GiveBack = async () => {}
-  /** Whether this tab is in line, and what a tab that left it waits for. */
-  private isWanted = true
-  private wanted = Promise.withResolvers<void>()
-  private waiting = new AbortController()
 
   private constructor(
     private readonly at: LineUp,
@@ -60,32 +65,34 @@ export class Line<F = VolumeFile> {
     const records = await patiently(() => this.browser.openRecords(), { limitMs })
     await this.takeTurn(records)
     const lockAt = Date.now()
-    records.close()
     onLock()
-    const file = await this.openFile()
+    const file = await this.openFile(this.signIn(records))
     return { file, lockAt, openAt: Date.now() }
+  }
+  /** The volume's record goes with the site's files, and names one that no other volume ever has. */
+  private signIn(known: RecordBook): SiteSign {
+    const { volume, file, madeAt } = this.at
+    const bookOf = (records: RecordBook): SignBook => ({
+      async read() {
+        const record = await records.find(volume)
+        return record && { text: record.file, madeAt: record.madeAt }
+      },
+      close: () => records.close(),
+    })
+    const open = async (): Promise<SignBook | undefined> =>
+      (await this.browser.hasRecords()) ? bookOf(await this.browser.openRecords()) : undefined
+    return new SiteSign(open, { book: bookOf(known), sign: { text: file, madeAt } })
   }
   /**
    * Wait behind the leading tab. The record comes before the file: after a clear, a look for the old file would make some
-   * versions of Chromium delete a new tab's files.
+   * versions of Chromium delete a new tab's files. The browser takes the lock back however this Worker ends, and `signal` ends
+   * the wait for it.
    */
-  async takeTurn(known?: RecordBook): Promise<void> {
-    this.giveBack = await this.holdLock()
+  async takeTurn(known?: RecordBook, signal?: AbortSignal): Promise<void> {
+    this.giveBack = await this.browser.holdVolume(this.at.volume, signal)
     if (await this.isOurs(known)) return
     await this.giveBack()
     throw new SiteCleared()
-  }
-  /** The browser takes the lock back however this Worker ends. */
-  private async holdLock(): Promise<GiveBack> {
-    for (;;) {
-      while (!this.isWanted) await this.wanted.promise
-      this.waiting = new AbortController()
-      try {
-        return await this.browser.holdVolume(this.at.volume, this.waiting.signal)
-      } catch (error) {
-        if ((error as Error).name !== "AbortError") throw error
-      }
-    }
   }
   /** Whether the volume still has this file. A connection from before a clear or a restart has ended. A new one tells how things are now. */
   private async isOurs(known: RecordBook | undefined): Promise<boolean> {
@@ -93,6 +100,7 @@ export class Line<F = VolumeFile> {
     const found = await known?.find(volume).catch(() => undefined)
     if (found) return found.file === file
     const look = async (): Promise<boolean> => {
+      if (!(await this.browser.hasRecords())) return false
       const records = await this.browser.openRecords()
       try {
         return (await records.find(volume))?.file === file
@@ -106,20 +114,14 @@ export class Line<F = VolumeFile> {
    * A tab that just ended may hold the file longer than its lock, in Firefox for seconds on a busy machine. Nobody else can take
    * it now. But not for ever: after a clear, Chromium 159 can refuse a file for good.
    */
-  private openFile(): Promise<F> {
-    return patiently(() => this.browser.openFile(this.at.file), {
+  private openFile(sign: SiteSign): Promise<F> {
+    const open = async (): Promise<F> => {
+      await stopIfCleared(sign)
+      return this.browser.openFile(this.at.file, sign)
+    }
+    return patiently(() => openUnlessCleared(open, { sign: Promise.resolve(sign) }), {
       limitMs: this.limitMs,
       isAnswer: (error) => error instanceof SiteCleared,
     })
-  }
-
-  withdraw(): void {
-    this.isWanted = false
-    this.wanted = Promise.withResolvers()
-    this.waiting.abort()
-  }
-  back(): void {
-    this.isWanted = true
-    this.wanted.resolve()
   }
 }

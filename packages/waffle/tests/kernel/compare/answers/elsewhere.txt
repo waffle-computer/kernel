@@ -1,0 +1,243 @@
+# Written by `bun tests/kernel/compare/write-answers.ts`. Read each line that it has changed: is it what the case should show?
+
+look at a directory whose files are elsewhere
+  path_filestat_ext → ENOTSUP
+  no Linux has checked this: `world.files`
+
+open a file that is elsewhere, through a link
+  path_open_mode → ENOTSUP
+  no Linux has checked this: `world.files`
+
+make a file elsewhere
+  path_open_mode → ENOTSUP
+  no Linux has checked this: `world.files`
+
+open from the working directory, which is elsewhere
+  path_open_mode → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+open from an open directory that is elsewhere
+  path_open_mode → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+look at the directory of a process, which is elsewhere
+  path_filestat_ext → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+read the link to a directory that is elsewhere
+  path_readlink → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+open below the link to an open directory that is elsewhere
+  path_open_mode → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+read the link to an open file that is elsewhere
+  path_readlink → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+look at an open file that is elsewhere
+  fd_filestat_ext → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+read a file that is elsewhere
+  fd_read → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+read at a place in a file that is elsewhere
+  fd_pread → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+read a long piece of a file that is elsewhere
+  fd_read → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+read nothing from a file that is elsewhere
+  fd_read → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+read a file that is elsewhere into two pieces
+  fd_read → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+write a file that is elsewhere
+  fd_write → ENOTSUP
+  no Linux has checked this: `world.files`
+
+write at a place in a file that is elsewhere
+  fd_pwrite → ENOTSUP
+  no Linux has checked this: `world.files`
+
+make an open file that is elsewhere longer
+  fd_filestat_set_size → ENOTSUP
+  no Linux has checked this: `world.files`
+
+make a file that is elsewhere longer
+  path_truncate → ENOTSUP
+  no Linux has checked this: `world.files`
+
+rename a file that is elsewhere
+  path_rename → ENOTSUP
+  no Linux has checked this: `world.files`
+
+rename a file to a name that is elsewhere
+  path_rename → ENOTSUP
+  no Linux has checked this: `world.files`
+
+rename a file from one name that is elsewhere to another one
+  path_rename → ENOTSUP
+  no Linux has checked this: `world.files`
+
+rename a file that is elsewhere to a name in a directory that isn't there
+  path_rename → ENOTSUP
+  no Linux has checked this: `world.files`
+
+give a file that is elsewhere a second name
+  path_link → ENOTSUP
+  no Linux has checked this: `world.files`
+
+give a file a second name that is elsewhere
+  path_link → ENOTSUP
+  no Linux has checked this: `world.files`
+
+ask a file that is elsewhere how much there is to read
+  tty_ioctl → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+move in a file that is elsewhere
+  fd_seek → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+list a directory that is elsewhere
+  fd_readdir → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+work in an open directory that is elsewhere
+  fchdir → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+ask for the working directory, which is elsewhere
+  getcwd → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+cut a file that is elsewhere
+  fd_filestat_set_size → ENOTSUP
+  no Linux has checked this: `world.files`
+
+cut a file that is elsewhere and open to read
+  fd_filestat_set_size → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+ask for the room where a file is elsewhere
+  fd_statfs → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+take a file that is elsewhere for a terminal
+  tty_ioctl → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+save a file that is elsewhere
+  fd_sync → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+give a file that is elsewhere other times
+  fd_filestat_set_times → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+give a file that is elsewhere another mode
+  fd_filestat_set_mode → ENOTSUP
+  no Linux has checked this: `world.root.mkdir`
+
+poll a file that is elsewhere, to read
+  poll_oneoff → 0, 26 bytes #9ccfc679, 1
+  no Linux has checked this: `world.root.mkdir`
+
+poll a file that is elsewhere, to write
+  poll_oneoff → 0, 26 bytes #c88568ed, 1
+  no Linux has checked this: `world.root.mkdir`
+
+watch a file that is elsewhere
+  epoll_ctl → EPERM
+  no Linux has checked this: `world.root.mkdir`
+
+watch a file that is elsewhere no more
+  epoll_ctl → EPERM
+  no Linux has checked this: `world.root.mkdir`
+
+write a file that is elsewhere and open to read
+  fd_write → EBADF
+  no Linux has checked this: `world.root.mkdir`
+
+write a long piece to a file that is elsewhere and open to read
+  fd_write → EBADF
+  no Linux has checked this: `world.root.mkdir`
+
+write at a place in a file that is elsewhere and open to read
+  fd_pwrite → EBADF
+  no Linux has checked this: `world.root.mkdir`
+
+say how a file that is elsewhere will be read
+  fd_advise → 0
+  no Linux has checked this: `world.root.mkdir`
+
+have a file that is elsewhere twice
+  fd_dup → 5
+  root fd 5 is new: same as root fd 0
+  no Linux has checked this: `world.root.mkdir`
+
+fork with a file that is elsewhere
+  answers 6
+  the system: next pid 6 → 7
+  process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in kind 26 5 for reading
+  process 6 fd 0 is new: same as root fd 0
+  may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in kind 26 5 for reading; process 6 fd 0 is new: same as root fd 0
+  no Linux has checked this: `world.root.mkdir`
+
+lock a file that is elsewhere
+  fd_flock → 0
+  the system: locks none → 1
+  lock of an open file, root fd 0, on number 7 of kind 26 from 0 to its end is new: write
+  no Linux has checked this: `world.files`
+
+lock a part of a file that is elsewhere
+  fd_lock → 0
+  the system: locks none → 1
+  lock of process 2 on number 7 of kind 26 from 0 to 0 is new: read
+  no Linux has checked this: `world.root.mkdir`
+
+lock a part of a file that is elsewhere for the open file
+  fd_lock → 0
+  the system: locks none → 1
+  lock of an open file, root fd 0, on number 7 of kind 26 from 0 to its end is new: write
+  no Linux has checked this: `world.files`
+
+ask who has a lock on a file that is elsewhere
+  fd_lock → 0, [0 -1 3 0 0 0]
+  no Linux has checked this: `world.root.mkdir`
+
+give up the lock on a file that is elsewhere
+  fd_flock → 0
+  the system: locks 1 → none
+  lock of an open file, root fd 0, on number 7 of kind 26 from 0 to its end is gone
+  no Linux has checked this: `world.files`
+
+leave a directory that is elsewhere
+  chdir → 0
+  root: works in kind 26 5 for reading → /
+  no Linux has checked this: `world.root.mkdir`
+
+close a file that is elsewhere
+  fd_close → 0
+  root fd 0 is gone
+  no Linux has checked this: `world.root.mkdir`
+
+put a copy of a file that is elsewhere in its place
+  fd_dup → 0
+  no Linux has checked this: `world.root.mkdir`
+
+end in a directory that is elsewhere, with a file open there
+  wakes root and Worker 2
+  root: last child none → 6 with status 0
+  the caller: state runs → over with status 0, worker 1 → -1, works in kind 26 5 for reading → none, exit none → status 0
+  the caller fd 0 is gone
+  no Linux has checked this: a Worker that ends
