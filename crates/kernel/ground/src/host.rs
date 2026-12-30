@@ -36,8 +36,10 @@ unsafe extern "C" {
     safe fn host_program_of(source: u32) -> i32;
     #[link_name = "show"]
     safe fn host_show(program: i32, from: f64, bytes: u32) -> f64;
+    #[link_name = "fill_source"]
+    safe fn host_fill_source(program: i32, source: u32) -> f64;
     #[link_name = "pour"]
-    safe fn host_pour(program: i32, from: f64, bytes: u32, source: u32) -> f64;
+    safe fn host_pour(program: i32, from: f64, bytes: u32);
     #[link_name = "asked_over"]
     safe fn host_asked_over(slot: u32);
     #[link_name = "spend"]
@@ -99,16 +101,15 @@ pub fn program_of(_: &Outside, source: &Bytes) -> Option<ProgramId> {
 pub fn show(_: &Outside, program: ProgramId, from: f64, bytes: u32) -> f64 {
     host_show(program.word(), from, bytes)
 }
-/// Copies so many bytes from `from` on into the pages that this Worker has taken, and what stands for the whole contents to `source`.
-/// Without a program they are those that JavaScript has for the file. Answers how many the whole has.
+/// What stands for the contents and how many bytes there are, even when no pages will be taken.
 #[inline(always)]
-pub fn pour(_: &Outside, program: Option<ProgramId>, from: f64, bytes: u32, source: &Bytes) -> f64 {
-    host_pour(
-        program.map_or(0, ProgramId::word),
-        from,
-        bytes,
-        source.place(),
-    )
+pub fn fill_source(_: &Outside, program: Option<ProgramId>, source: &Bytes) -> f64 {
+    host_fill_source(program.map_or(0, ProgramId::word), source.place())
+}
+/// Copies bytes of the image or the contents brought by the page into the pages this Worker has taken.
+#[inline(always)]
+pub fn pour(_: &Outside, program: Option<ProgramId>, from: f64, bytes: u32) {
+    host_pour(program.map_or(0, ProgramId::word), from, bytes);
 }
 /// The thread has its answer, or no longer wants one.
 #[inline(always)]

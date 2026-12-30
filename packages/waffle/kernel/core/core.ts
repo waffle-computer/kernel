@@ -11,7 +11,7 @@ import { TABLES_VERSION } from "../tables-version.ts"
 import { NO_PROGRAM } from "../worker/task/unfinished.ts"
 import { AREA, WANTED_NAME } from "./area.ts"
 import type { BrokenTables } from "./broken-tables.ts"
-import { type Contents, HostCalls, InvalidCaller, isOutOfStack } from "./host-calls.ts"
+import { HostCalls, InvalidCaller, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Part } from "./part.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
@@ -128,11 +128,13 @@ interface AtOnce {
 export interface Programs {
   /** The number of the program for whose bytes this stands, or -1. */
   find(source: Int32Array): number
+  sizeOf(program: number): number
   bytesOf(program: number): Uint8Array
   sourceOf(program: number): Int32Array
 }
 const NO_PROGRAMS: Programs = {
   find: () => -1,
+  sizeOf: () => 0,
   bytesOf: () => new Uint8Array(),
   sourceOf: () => new Int32Array(SOURCE_WORDS),
 }
@@ -202,11 +204,18 @@ export class RustCore extends HostCalls {
         this.stage.set(all.subarray(from, from + bytes))
         return all.length
       },
-      pour: (program: number, from: number, bytes: number, source: number) => {
-        const { bytes: all, source: is } = this.contentsOf(program - 1)
+      fill_source: (program: number, source: number) => {
+        const target = this.sourceAt(source)
+        if (program === NO_PROGRAM) {
+          target.set(this.given!.source)
+          return this.given!.bytes.length
+        }
+        target.set(this.contents.sourceOf(program - 1))
+        return this.contents.sizeOf(program - 1)
+      },
+      pour: (program: number, from: number, bytes: number) => {
+        const all = program === NO_PROGRAM ? this.given!.bytes : this.contents.bytesOf(program - 1)
         this.held.add(all.subarray(from, from + bytes))
-        this.sourceAt(source).set(is)
-        return all.length
       },
       asked_over: (slot: number) => this.questions.withdraw(slot),
       closed: (ticket: number) => this.around.onClosedInFolder?.(ticket) ?? 0,
@@ -296,10 +305,6 @@ export class RustCore extends HostCalls {
   private contents: Programs = NO_PROGRAMS
   readFrom(programs: Programs): void {
     this.contents = programs
-  }
-  private contentsOf(program: number): Contents {
-    if (program < 0) return this.given!
-    return { bytes: this.contents.bytesOf(program), source: this.contents.sourceOf(program) }
   }
   /** As `Files.hold`, with a descriptor of this process and one more in the place of the handle. */
   keepWaiting(slot: number, row: number, source: Int32Array): number {
