@@ -10,7 +10,7 @@ import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
 import { CONTINUED, stoppedBy } from "../../../kernel/abi/child-status.ts"
 import { Errno, Job, P, Signal, THREAD_OVER, signaled } from "../../../kernel/tables/layout.ts"
-import type { Kernel } from "../core.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { WaitEvent } from "../../../kernel/tables/process.ts"
 import { testReleased } from "../program-tests.ts"
 import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
@@ -31,7 +31,7 @@ const ANY_NEWS = WaitEvent.Ended | WaitEvent.Stopped | WaitEvent.Continued
 const STOPPED = stoppedBy(Signal.STOP)
 
 /** A child event names this process. A poll with no event returns two zeroes. */
-function newsFor(kernel: Kernel, parent: number, pid: number) {
+function newsFor(kernel: WorkerKernel, parent: number, pid: number) {
   expect(pid).toBeGreaterThan(0)
   const collect = childNews(kernel, parent, ANY_NEWS)
   return (...statuses: number[]): void => {

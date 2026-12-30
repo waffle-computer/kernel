@@ -317,6 +317,7 @@ testReleased(
     refuseCopies(() => host.counters.taken > SHELL, Infinity)
     const out = await output(host, queued(1))
     expect({ out, taken: host.counters.taken }).toEqual({ out: "3\n", taken: SHELL })
+    engine.doing = doing
     await goesOn(host)
   },
 )
@@ -328,6 +329,7 @@ testReleased("a program starts where it has an instance when there may be no oth
   refuseCopies(() => host.counters.taken > SHELL, Infinity, Doing.NewInstance)
   const out = await output(host, LEAVES)
   expect({ out, taken: host.counters.taken }).toEqual({ out: "a\na\n0\n", taken: SHELL })
+  engine.doing = doing
   await goesOn(host)
 })
 

@@ -4,6 +4,7 @@ import { afterAll, expect, spyOn, test } from "bun:test"
 import { bootReleased } from "../check.ts"
 import { bytesOf, EXIT, SPAWN, text, times, WAITID, WRITE } from "../foreign/code.ts"
 import { testReleased } from "../program-tests.ts"
+import { mountProc } from "../core/outside.ts"
 import { chooseForFile, sceneOf } from "../scene.ts"
 import { WaitOption } from "../../../kernel/abi/wire.ts"
 import { sh } from "./driver.ts"
@@ -125,6 +126,7 @@ function idleTicks({ by, tasks: [task] }: World): number {
 test("the machine's idle time never goes back, whichever Worker tells it", () => {
   const here = makeWorld()
   const { kernel, at, tasks } = here
+  mountProc(here.root)
   const there = newWorker(kernel.memory, at, OTHER, tasks)
   const { slot } = tasks[0]!
   const began = beganIn(kernel.memory)
