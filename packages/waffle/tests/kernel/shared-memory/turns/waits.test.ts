@@ -49,7 +49,11 @@ const WAYS: readonly Way[] = [
   { name: "barrier", word: 0, begin: (turns) => turns.barrier() },
   { name: "exchanges", word: 0, begin: (turns, near, far) => inOrder(turns, [near, far]) },
   // Its walk goes to both parts for the stores, and then it takes the part of its own word.
-  { name: "atomic", word: 1, begin: (turns, near) => turns.atomic(ADD32, near.copy + WORD, 1n, 0n) },
+  {
+    name: "atomic",
+    word: 1,
+    begin: (turns, near) => turns.atomic(ADD32, near.copy + WORD, 1n, 0n),
+  },
 ]
 
 /** Whenever one of them has a part, the other one goes on as far as it can. Answers the parts that each one waited for. */

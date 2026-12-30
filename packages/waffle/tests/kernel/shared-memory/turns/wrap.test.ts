@@ -41,7 +41,10 @@ function far(a: Thread, map: MapReference, distance: number): number {
 
 /** One byte in each piece without a note, at different places of a piece. */
 function storeUnnoted(a: Thread, map: MapReference): number[] {
-  const places = Array.from({ length: PIECES }, (_, i) => i * piece + [0, 777, piece - 1, 31][i % 4]!)
+  const places = Array.from(
+    { length: PIECES },
+    (_, i) => i * piece + [0, 777, piece - 1, 31][i % 4]!,
+  )
   for (const [i, at] of places.entries()) a.of.data[map.copy + at] = i + 1
   return places
 }
@@ -115,29 +118,32 @@ inRust("news from another program doesn't make a far exchange trust the notes", 
     }
 })
 
-inRust("each writable mapping is looked at, also while a sibling sleeps, and none for reading", () => {
-  const { system, a, map } = one(100)
-  const sibling = a.of.sibling()
-  run(sibling.turns.start())
-  const next = a.of.map("next", a, { at: NEXT })
-  const read = a.of.map("read", a, { at: READ_ONLY, isWritten: false })
-  sibling.store(HERE + 1, 5)
-  sibling.turns.leave()
-  far(a, map, HALF + 2)
-  const taken: number[] = []
-  system.held = (part) => void taken.push(part)
-  run(a.turns.before())
-  expect(taken.toSorted()).toEqual([map.part, next.part].toSorted())
-  expect(taken).not.toContain(read.part)
-  expect(system.file(map.part)[1]).toBe(5)
-  // With company Brought stays one turn behind the sample.
-  const { brought } = a.of.row(map)
-  expect(brought).toBe((a.of.word(M.Turn) - 1) >>> 0)
-  run(sibling.turns.enter())
-  sibling.store(HERE + 2, 6)
-  sibling.call()
-  expect(system.file(map.part)[2]).toBe(6)
-})
+inRust(
+  "each writable mapping is looked at, also while a sibling sleeps, and none for reading",
+  () => {
+    const { system, a, map } = one(100)
+    const sibling = a.of.sibling()
+    run(sibling.turns.start())
+    const next = a.of.map("next", a, { at: NEXT })
+    const read = a.of.map("read", a, { at: READ_ONLY, isWritten: false })
+    sibling.store(HERE + 1, 5)
+    sibling.turns.leave()
+    far(a, map, HALF + 2)
+    const taken: number[] = []
+    system.held = (part) => void taken.push(part)
+    run(a.turns.before())
+    expect(taken.toSorted()).toEqual([map.part, next.part].toSorted())
+    expect(taken).not.toContain(read.part)
+    expect(system.file(map.part)[1]).toBe(5)
+    // With company Brought stays one turn behind the sample.
+    const { brought } = a.of.row(map)
+    expect(brought).toBe((a.of.word(M.Turn) - 1) >>> 0)
+    run(sibling.turns.enter())
+    sibling.store(HERE + 2, 6)
+    sibling.call()
+    expect(system.file(map.part)[2]).toBe(6)
+  },
+)
 
 inRust("the distance is that of the sample, and not of the turn during the walk", () => {
   const { system, a, map } = one(100)
