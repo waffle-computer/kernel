@@ -2,20 +2,20 @@
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Pending, type Supplier } from "../../../kernel/late/pending.ts"
 import { fillOnPage } from "../../../kernel/page/own/fill-on-page.ts"
-import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { pageFiles } from "../../../kernel/page/page-files.ts"
+import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { createHost, startFor } from "../processes.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
-import { Kernel, type PageInRust } from "../core.ts"
+import type { Kernel, PageInRust } from "../core.ts"
 import { NONE, P, PAGE_OWNER, Signal, USER } from "../../../kernel/tables/layout.ts"
-import { pageCore } from "../page/api/memory.ts"
+import { pageFor } from "../check.ts"
 import { childNews, signalFrom } from "../worker/children.ts"
 import { sceneOf } from "../scene.ts"
 
 export interface Page {
   readonly host: SuspendHost
   readonly pageCore: PageInRust | undefined
+  readonly files: PageFiles
   readonly kernel: Kernel
   /** The row of the page among the processes. */
   readonly self: number
@@ -27,10 +27,11 @@ export interface Page {
 }
 
 export async function pageOn(host: SuspendHost): Promise<Page> {
-  const { memory, at } = host.kernel
-  const kernel = new Kernel(memory, at, PAGE_OWNER)
+  const { page, core, files } = pageFor(host.files)
+  // Temporary while the helpers for children and app trees still declare the comparison type.
+  const kernel = page as Kernel
   // This synchronous test host can wait for the lane Worker that shares its tables.
-  const core = pageCore(kernel, host.core?.modules)
+  kernel.mutex.mayPark = true
   const self = createHost(kernel, PAGE_OWNER)
   const { by } = await sceneOf(host)
   const task = makeTask(self, kernel.proc(self, P.Pid))
@@ -46,6 +47,7 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
   return {
     host,
     pageCore: core,
+    files,
     kernel,
     self,
     start: (path, more = {}) =>
@@ -63,10 +65,9 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
 
 /** A page holds the file while its bytes arrive and answers through the same core as its Workers. */
 export function loading(
-  { host, kernel, pageCore }: Page,
+  { host, kernel, files, pageCore }: Page,
   contents: NonNullable<Supplier["contents"]>,
 ) {
-  const files = pageFiles(kernel.memory, kernel.at, new LastCalls(0), pageCore?.files)
   const fill = fillOnPage(files)
   const pending = new Pending(kernel, files, { contents }, fill, pageCore?.questions)
   host.files.questions.tell = (question) => pending.ask(question)
