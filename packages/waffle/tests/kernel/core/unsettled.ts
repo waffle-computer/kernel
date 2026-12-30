@@ -17,7 +17,7 @@ import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, isInRust, runCases } from "./findings.ts"
-import { begins } from "./proc-scene.ts"
+import { asBytes, begins } from "./proc-scene.ts"
 import { bytesOf, chmod, identityOf, open, read, readAt, stat } from "./programs.ts"
 import { BUFFER, Program } from "./program.ts"
 import { secondThread } from "./relatives.ts"
@@ -100,7 +100,7 @@ function swapped(f: Findings, what: string, make: (program: Program, fd: number)
 const LINKED_FILE = "/home/u/file"
 const [SHORT, LINKED] = ["/", "/homel/file"].map((path) => ({
   path,
-  args: new Uint8Array(),
+  args: asBytes(`${path}\0`),
   name: path,
 })) as [Runs, Runs]
 const cases: Cases = {

@@ -88,12 +88,21 @@ function beforeEachPart(h: Hand, act: () => void): void {
     set.call(stage, from, at)
   }
 }
-/** The program of a thread runs in its Worker for so many milliseconds more, and the Worker counts them as its host does. */
+/** The values that a word of 32 bits has. */
+const WORD = 2 ** 32
+/**
+ * The program of a thread runs in its Worker for so many milliseconds more, and the Worker counts them as its host does. The row of
+ * the thread has the same time, as far as its word has room.
+ */
 function worker({ kernel }: World, { slot }: Task): (ms: number) => void {
   let all = 0
   return (ms) => {
     all += ms
-    kernel.ran(slot, all * TIME_UNITS, ms)
+    const units = all * TIME_UNITS
+    kernel.ran(slot, units, ms)
+    const counted = kernel.proc(slot, P.Cpu) >>> 0
+    if (counted !== units % WORD)
+      throw new Error(`thread ${slot} ran ${units}, and its row has ${counted}`)
   }
 }
 const cases: Readonly<Record<string, Case>> = {

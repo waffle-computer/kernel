@@ -32,7 +32,7 @@ export const TEXT_BYTES = (COMMAND_WORDS - C.Text) * WORD_BYTES
 export const NOBODY = 77_777
 
 export const asText = (bytes: Uint8Array): string => String.fromCharCode(...bytes)
-const asBytes = (text: string): Uint8Array =>
+export const asBytes = (text: string): Uint8Array =>
   Uint8Array.from(text, (letter) => letter.charCodeAt(0))
 
 /** What Linux keeps of a name: 15 bytes at most, up to the first zero. */
