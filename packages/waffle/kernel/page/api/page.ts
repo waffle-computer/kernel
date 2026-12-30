@@ -87,6 +87,8 @@ export interface Life extends Stages {
   readonly lastCalls: LastCalls
   /** Aborted as soon as the end begins. */
   readonly ending: AbortSignal
+  /** The kernel's tables are broken, and the Workers are ended. So the runtime ends too, without a `dispose` of the app. */
+  readonly onBroken?: (error: Error) => void
   /** Aborted when nobody waits for the start any more. It then ends what it has begun, and rejects with the reason. */
   readonly signal: AbortSignal
   /** Gives those that have begun already. Without it, each one begins when it is wanted. */

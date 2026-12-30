@@ -3,7 +3,7 @@
  * fails that operation, and whoever runs the operation catches it. The other only listens. Neither is ever called with the
  * kernel's lock held.
  */
-import { nextTurn } from "../../core.ts"
+import { BrokenTable, nextTurn } from "../../core.ts"
 
 type Callback<Given extends readonly unknown[]> = (...given: Given) => unknown
 
@@ -23,8 +23,11 @@ export function takePart<Given extends readonly unknown[]>(
 }
 
 /** The browser's `error` event gets it. Node has no such thing, so there it is only printed. */
-export const report = (error: unknown): void =>
-  "reportError" in globalThis ? reportError(error) : console.error(error)
+export function report(error: unknown): void {
+  if (error instanceof BrokenTable) return
+  if ("reportError" in globalThis) reportError(error)
+  else console.error(error)
+}
 /** From a task of its own, so that nothing here stops half way. */
 export function reportLater(error: unknown): void {
   void nextTurn().then(() => report(error))

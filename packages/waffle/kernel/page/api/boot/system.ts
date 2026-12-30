@@ -132,7 +132,8 @@ class Booted {
     })
   }
   private get isOver(): boolean {
-    return Atomics.load(this.kernel.words, G.Over) !== Over.NO
+    const { words, broken } = this.kernel
+    return broken.found() !== undefined || Atomics.load(words, G.Over) !== Over.NO
   }
   private async stop(): Promise<BootOutcome> {
     if (!this.isOver) await stopByForce(this.kernel)

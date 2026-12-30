@@ -31,6 +31,7 @@ export {
   valueOf,
 } from "./core-ts/combined/kernel/child-status.ts"
 export { Over, programsLeft } from "./core-ts/combined/kernel/first.ts"
+export { BrokenTable, unlessTold } from "./core/broken-tables.ts"
 export {
   type BellOf,
   Condemned,
