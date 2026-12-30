@@ -6,7 +6,9 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
-import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import { GONE as LEFT } from "../../../kernel/abi/calls.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
+import { FdFlag, Open, Signal, Whence } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { Changes, type Copy } from "../../../kernel/core-ts/files/src/shared/changes.ts"
 import {
@@ -36,7 +38,7 @@ import {
   whileCopying,
 } from "./findings.ts"
 import { BUFFER, type Piece, Program } from "./program.ts"
-import { childOf, thread } from "./relatives.ts"
+import { childOf, secondThread, thread } from "./relatives.ts"
 import { Dice } from "./dice.ts"
 import { chooseCore } from "./version.ts"
 
@@ -548,6 +550,113 @@ const cases: Cases = {
           )
         team.compare(`${way}, ${what}`)
       }
+  },
+  "a pwrite starts its copy again when another process sets O_APPEND"(f) {
+    const team = new Team(f, new Hand(false))
+    const { h, model, one, two, position } = team
+    team.byOne(long(Way.POSITION, 5000, 0, OLD))
+    const write = long(Way.PLACE, 50_000, 100)
+    let copies = 0
+    whileCopying(
+      () => team.write(one, write),
+      () => {
+        if (++copies !== 1) return
+        f.equal("changed flags", h.other.calls.setFlags(two.by!, position, FdFlag.APPEND), 0)
+      },
+    )
+    f.equal("copies of the same step", copies, 2)
+    model.put(model.bytes.length, write.bytes)
+    team.compare("appended at the new place")
+    f.equal("pages still held", heldBy(h, WORKER), 0)
+    isInRust(f, h, "fd_pwrite")
+  },
+  // The bytes belong into the file that was at the descriptor when the call began.
+  "a pwrite stays in its file when another thread sets O_APPEND and puts another file at the descriptor"(
+    f,
+  ) {
+    const [SIZE, PLACE, MOST] = [5000, 100, 10]
+    const tries = {
+      "only the flag": { sets: true, puts: false, copies: 2 },
+      "only the file": { sets: false, puts: true, copies: 1 },
+      both: { sets: true, puts: true, copies: 2 },
+    } as const
+    for (const [what, wanted] of Object.entries(tries)) {
+      const team = new Team(f, new Hand(false))
+      const { h, model, one, position } = team
+      const helper = secondThread(h)
+      const { calls, by } = h.other
+      team.byOne(long(Way.POSITION, SIZE, 0, OLD))
+      const theirs = h.open("/open/theirs", { flags: Open.CREAT, write: true })
+      const write = long(Way.PLACE, 50_000, PLACE)
+      let copies = 0
+      whileCopying(
+        () => team.write(one, write),
+        () => {
+          if (++copies > MOST) throw new Error(`${what}: the same step again and again`)
+          if (copies !== 1) return
+          if (wanted.sets) f.equal("the flag", calls.setFlags(helper, position, FdFlag.APPEND), 0)
+          if (wanted.puts)
+            f.equal("the dup", by.dup(helper, theirs, position, true, false), position)
+        },
+      )
+      f.equal(`${what}: copies of the same step`, copies, wanted.copies)
+      model.put(wanted.sets ? SIZE : PLACE, write.bytes)
+      f.isTrue(`${what}: the bytes`, isSame(team.contents(), model.bytes))
+      f.equal(`${what}: bytes in the other file`, h.look("/open/theirs").size, 0)
+      f.equal(`${what}: pages still held`, heldBy(h, WORKER), 0)
+      f.isWhole(h)
+      isInRust(f, h, "fd_pwrite")
+    }
+  },
+  "SIGKILL ends a long write between two steps, also when each step has to begin anew"(f) {
+    const [SIZE, PLACE, A_TURN] = [5000, 100, 2]
+    const tries = {
+      "it goes on": { killedAt: 1, isDisturbed: false },
+      "it begins anew": { killedAt: 4, isDisturbed: true },
+    } as const
+    for (const [what, { killedAt, isDisturbed }] of Object.entries(tries)) {
+      const team = new Team(f, new Hand(false))
+      const { h, model, one, two, position } = team
+      const { calls } = h.world
+      team.byOne(long(Way.POSITION, SIZE, 0, OLD))
+      // Nothing kills the first process.
+      const victim = childOf(h, h.task, WORKER)
+      one.by = victim
+      const appends = (flags: number): void =>
+        f.equal("changed flags", h.other.calls.setFlags(two.by!, position, flags), 0)
+      // As in the Worker of a program. The others take the flag away again before the next step takes its pages.
+      calls.tick = (task) => {
+        if (calls.gone(task)) return LEFT
+        one.budget.value = A_TURN
+        if (isDisturbed) appends(0)
+        return 0
+      }
+      one.budget.value = A_TURN
+      const write = long(Way.PLACE, 2 * STEP + 3000, PLACE)
+      let copies = 0
+      let left: unknown
+      try {
+        whileCopying(
+          () => team.write(one, write),
+          () => {
+            copies++
+            if (isDisturbed) appends(FdFlag.APPEND)
+            if (copies === killedAt)
+              f.equal("the kill", h.other.calls.kill(two.by!, victim.pid, Signal.KILL), 0)
+          },
+        )
+      } catch (error) {
+        left = error
+      }
+      f.isTrue(`${what}: the program is left: ${String(left)}`, left === LEAVE)
+      f.equal(`${what}: copies`, copies, killedAt)
+      if (!isDisturbed) model.put(PLACE, write.bytes.subarray(0, STEP - PLACE))
+      f.equal(`${what}: pages still held`, heldBy(h, WORKER), 0)
+      h.world.kernel.end(victim.slot, 0)
+      one.by = undefined
+      f.isTrue(`${what}: what is in the file`, isSame(team.contents(), model.bytes))
+      f.isWhole(h)
+    }
   },
   "a longer write goes on in Rust when somebody begins to watch files"(f) {
     const LENGTH = 2 * STEP + 3000

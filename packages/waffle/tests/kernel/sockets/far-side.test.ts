@@ -1,4 +1,5 @@
 /** What becomes of a connection to another computer when that computer takes nothing, and the program may have ended. */
+import { countsOf } from "../audit/counts.ts"
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { NetConnect, NetOutboundStream } from "../../../browser/net/outbound.ts"
 import { STEP } from "../../../kernel/sockets/far-side.ts"
@@ -101,7 +102,7 @@ async function world() {
   // Who asks is there before anybody counts.
   const { kernel } = beside.world
   const held = () => {
-    const { files, pipes } = kernel.counts()
+    const { files, pipes } = countsOf(kernel)
     return { files, pipes }
   }
   return { beside, outside, program, held }

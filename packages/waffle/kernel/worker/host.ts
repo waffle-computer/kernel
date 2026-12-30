@@ -55,8 +55,6 @@ import {
   type Compiled,
   type CompiledFile,
   copyMemory,
-  dropLarge,
-  engine,
   forget,
   type Image,
   instantiate,
@@ -64,6 +62,7 @@ import {
   isCaptured,
   makeForkable,
   makePlace,
+  observePrograms,
   PAGE,
   pagesOf,
   type Program,
@@ -72,7 +71,6 @@ import {
   rootsOf,
   save,
   type Snapshot,
-  spareMemory,
   whole,
   wholeFrom,
 } from "./program.ts"
@@ -142,6 +140,7 @@ export abstract class Host implements Lifecycle {
   protected readonly tasks = new Map<number, Task>()
   readonly programs: KnownPrograms
   protected readonly spread: Spread
+  protected readonly stopObserving: (retired: boolean) => void
   protected readonly finder: ProgramFinder
   protected abstract readonly placement: Placement<Task>
   protected abstract readonly entrance: Entrance | undefined
@@ -170,10 +169,10 @@ export abstract class Host implements Lifecycle {
     this.shared = this.instances.shared
     this.room = new Room(kernel, this.instances, options.diagnostic)
     files.questions.tell = options.want
-    engine.doing = (what) => kernel.doing(what)
-    // The buffer of a host before this one, as tests have it, counts for the kernel of that one.
-    dropLarge()
-    spareMemory.counts = (pages) => this.budget.count(pages)
+    this.stopObserving = observePrograms(
+      (what) => kernel.doing(what),
+      (pages) => this.budget.count(pages),
+    )
     const calls = new CombinedCalls(
       kernel,
       files,

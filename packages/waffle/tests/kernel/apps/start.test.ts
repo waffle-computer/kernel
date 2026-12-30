@@ -1,5 +1,6 @@
 /** The first program of a command, started by a real Worker: what it finds, and why it could not begin. */
-import { afterAll, expect, spyOn, test } from "bun:test"
+import { appCount, endApp } from "./trees.ts"
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import type { StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
@@ -15,7 +16,7 @@ import {
   VOID,
 } from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
-import { appCount, endApp, Errno, exited, Signal, startErrnoOf } from "../core.ts"
+import { Errno, exited, Signal, startErrnoOf } from "../core.ts"
 import { SCRATCH } from "../places.ts"
 import { resize, sceneOf } from "../scene.ts"
 import { type Page, pageOn } from "./page.ts"
@@ -74,6 +75,11 @@ const folder = await mkdtemp(`${SCRATCH}/kernel-apps-`)
 afterAll(() => rm(folder, { recursive: true }))
 await Bun.write(`${folder}/count.wasm`, COUNT)
 
+const opened: SuspendHost[] = []
+afterEach(() => {
+  for (const host of opened.splice(0)) host.stop()
+})
+
 async function open(options: Parameters<typeof bootWith>[3] = {}): Promise<Page> {
   const host = await bootWith(
     [{ id: "count", path: "/usr/bin/count", aliases: [] }],
@@ -81,6 +87,7 @@ async function open(options: Parameters<typeof bootWith>[3] = {}): Promise<Page>
     undefined,
     { diagnostic: () => {}, ...options },
   )
+  opened.push(host)
   const scene = await sceneOf(host)
   const { root } = scene
   root.mkdir("/work/deep")
@@ -113,6 +120,7 @@ test.each<[string, string, Partial<StartRequest>, number]>([
   async (_, path, more, code) => {
     const { start, ended, kernel, host } = await open()
     const pid = start(path, more)
+    expect(appCount(kernel, pid)).toBe(1)
     expect(await ended()).toEqual([pid, exited(code)])
     expect(appCount(kernel, pid)).toBe(0)
     expect(auditKernel(kernel)).toEqual([])
@@ -151,6 +159,7 @@ test.each<Failing>([
   async (...[, path, errno, more, options]) => {
     const { start, ended, kernel } = await open(options)
     const pid = start(path, more)
+    expect(appCount(kernel, pid)).toBe(1)
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, errno])
     expect(appCount(kernel, pid)).toBe(0)
@@ -176,6 +185,7 @@ test(
   async () => {
     const { start, ended, kernel } = await open({ Host: BreaksOnce })
     const pid = start("/work/seven")
+    expect(appCount(kernel, pid)).toBe(1)
     const [over, status] = await ended()
     expect([over, startErrnoOf(status)]).toEqual([pid, Errno.IO])
     expect(appCount(kernel, pid)).toBe(0)

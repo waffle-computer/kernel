@@ -8,7 +8,7 @@ import type { RuntimeTerminal } from "../../types/terminals.ts"
 import type { Page } from "../page.ts"
 import { checked } from "./size.ts"
 
-const Over = { CLOSED: "Terminal is closed", DISPOSED: "Runtime is disposed" } as const
+const CLOSED = "Terminal is closed"
 type Output = ReadableStreamDefaultController<Uint8Array>
 /** Nothing is taken from the kernel before somebody wants it. */
 const AHEAD = 0
@@ -61,7 +61,7 @@ export class HeldTerminal {
       writable: () => this.writable(),
       resize: (cols, rows) => this.resize(checked(cols, rows)),
       close: () => {
-        if (!this.drained) this.end(new Error(Over.CLOSED))
+        if (!this.drained) this.end(new Error(CLOSED))
       },
       closeAndDrain: () => this.drain(),
     })
@@ -83,7 +83,7 @@ export class HeldTerminal {
   mustGoOn(): void {
     if (this.over) throw this.over
     // The kernel can reuse the slot before the last bytes reach the stream.
-    if (this.drained) throw new Error(Over.CLOSED)
+    if (this.drained) throw new Error(CLOSED)
   }
 
   /**
@@ -95,7 +95,7 @@ export class HeldTerminal {
   }
   private async takeRest(): Promise<void> {
     const { screen } = this
-    if (!screen) return this.end(new Error(Over.CLOSED))
+    if (!screen) return this.end(new Error(CLOSED))
     if (this.over) return
     try {
       const { process } = await this.page.started
@@ -103,7 +103,7 @@ export class HeldTerminal {
       // These bytes were printed before the rest.
       await this.pulled.catch(() => {})
       for (const piece of rest) this.output?.enqueue(piece)
-      this.end(new Error(Over.CLOSED))
+      this.end(new Error(CLOSED))
     } catch (error) {
       this.fail(error as Error)
       throw error
@@ -165,7 +165,7 @@ export class HeldTerminal {
 
   private readonly dispose = (): void => {
     const { drained } = this
-    if (!drained) return this.end(new Error(Over.DISPOSED))
+    if (!drained) return this.end(this.page.ending.reason)
     // Keep the page's process alive until the drain has taken the last bytes.
     this.page.ending.onClose(() => drained)
   }

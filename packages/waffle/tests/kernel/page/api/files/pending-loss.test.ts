@@ -1,4 +1,5 @@
 /** What a page's call answers that is under way when the workspace is lost, what a start tells that has lost it, and what goes on. */
+import { diskLost } from "../../../audit/handles.ts"
 import { afterAll, expect, onTestFinished, test } from "bun:test"
 import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
 import { PageStore } from "../../../../../kernel/page/own/store.ts"
@@ -29,7 +30,7 @@ function loseAfterOneStep({ files, life }: Pick<FileRuntime, "files" | "life">):
   const patient = files.patient.bind(files)
   files.patient = async (work) => {
     const result = await patient(work)
-    if (!files.isLost) {
+    if (!diskLost(files)) {
       loseDisk(files.w, files.at, DISK_OWNER + 1)
       life!.ownership.lose(LOSS)
     }

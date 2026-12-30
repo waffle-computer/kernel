@@ -7,6 +7,8 @@ import { BYTES_AT_ONCE, type PageCore, retryIfHeld } from "./page.ts"
 import type { RustCore } from "./core.ts"
 import { Answer } from "./shared-numbers.ts"
 
+const PIECE_BYTES = 32_768
+
 export class TerminalsInRust {
   constructor(private readonly core: Pick<PageCore, "kernel" | "forNotes">) {}
   get kernel(): Kernel {
@@ -28,14 +30,20 @@ export class TerminalsInRust {
   isLeft(terminal: number): boolean {
     return this.instance("check").hasLeft(terminal)
   }
-  /** The holder sees the note when it releases the lock. Taking our own lock again would undo its change. */
   serveNotes(): void {
-    if (!this.kernel.mutex.held()) this.instance("serve notes for").lookAfter()
+    if (this.canServe) this.instance("serve notes for").lookAfter()
+  }
+  /**
+   * The holder sees the note when it releases the lock. Taking our own lock again would undo its change. With broken tables nobody
+   * serves notes any more.
+   */
+  private get canServe(): boolean {
+    return !this.kernel.mutex.held() && !this.kernel.broken.found()
   }
   private noting<R>(what: string, work: (rust: RustCore) => R): R {
     const rust = this.instance(what)
     const result = work(rust)
-    if (!this.kernel.mutex.held()) rust.lookAfter()
+    if (this.canServe) rust.lookAfter()
     return result
   }
   private instance(what: string): RustCore {
@@ -46,6 +54,7 @@ export class TerminalsInRust {
 
   /** A change takes its own lock. The page tries again after the current holder has finished. */
   private change<T>(what: string, work: (rust: RustCore) => T | undefined): T {
+    this.kernel.broken.mustBeWhole()
     retryIfHeld(this.core, what)
     const answer = work(this.instance(what))
     if (answer === undefined || answer === Answer.NOT_HERE)
@@ -69,11 +78,22 @@ export class TerminalsInRust {
     pieces: Uint8Array<ArrayBuffer>[],
     begun: () => void,
   ): void {
+    if (this.kernel.broken.found()) {
+      begun()
+      return this.readRest(terminal, pieces)
+    }
     for (;;) {
       const piece = this.change("drain", (rust) => rust.takeRest(slot, terminal))
       pieces.push(piece)
       begun()
       if (piece.length < BYTES_AT_ONCE) return
     }
+  }
+  /** With broken tables the Workers are ended, so nobody prints any more. What is there needs no lock. */
+  private readRest(terminal: number, pieces: Uint8Array<ArrayBuffer>[]): void {
+    const rust = this.instance("read")
+    const piece = new Uint8Array(PIECE_BYTES)
+    for (let count = rust.lookAt(terminal, piece); count > 0; count = rust.lookAt(terminal, piece))
+      pieces.push(piece.slice(0, count))
   }
 }
