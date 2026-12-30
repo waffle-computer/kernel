@@ -79,7 +79,9 @@ export class TableOwner extends Tables {
 
   /**
    * A busy call has not changed anything. Wait for the lock, then let the caller retry on its own. When the lock is ours, a call was cut
-   * off, and so was `abandon` after it. Then Rust does that once more: only it goes on with a process whose end was cut off.
+   * off, and so was `abandon` after it. Then Rust does that once more: only it knows what else a call of it has left to do, such as the
+   * rest of an end or the news for a terminal. `take` can't ask for that. A page may have taken the lock ahead for several changes, and
+   * giving it back there would let somebody else in between.
    */
   awaitLock(): void {
     const rust = this.ownCore ?? this.pageCore?.forNotes

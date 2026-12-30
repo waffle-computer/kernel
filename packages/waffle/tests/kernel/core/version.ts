@@ -60,6 +60,9 @@ const unchosen = { ...answering }
 export const forgetCore = (): void => void Object.assign(answering, unchosen)
 /** How often a lost Worker had the lock, and what was undone then. They are for the reports, and no part of what a call has left. */
 export const COUNTS = [G.LocksRecovered, G.UpdatesUndone, G.WordsUndone] as const
+/** Where a take-over also says that the Worker is gone, as `bury` does after it. The page and the disk Worker have no such word. */
+export const stateOf = (gone: number): readonly number[] =>
+  gone < MAX_WORKERS ? [WORKER_BASE + gone * W.WORDS + W.State] : []
 /** From now on this core answers. */
 export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
   const core = coreNamed(chosen)
@@ -108,9 +111,7 @@ function selectCore(modules: Awaited<ReturnType<typeof compileCore>>, isStepped:
     (order) =>
       madeInRust(kernel.core as RustCore, order)
   answering.takeOver = ({ kernel, words }, gone) => {
-    // It also says that the Worker is gone, as `bury` does after it.
-    const state = gone < MAX_WORKERS ? [WORKER_BASE + gone * W.WORDS + W.State] : []
-    const said = state.concat(COUNTS)
+    const said = stateOf(gone).concat(COUNTS)
     const before = said.map((word) => words[word]!)
     ;(kernel.core as RustCore).takeOver(gone)
     for (const [i, word] of said.entries()) words[word] = before[i]!

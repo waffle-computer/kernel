@@ -17,12 +17,12 @@ import {
   ownerWord,
 } from "../../../kernel/tables/store.ts"
 import { Errno } from "../../../kernel/tables/files.ts"
-import { G, P } from "../../../kernel/tables/layout.ts"
+import { G, P, WorkerState } from "../../../kernel/tables/layout.ts"
 import { broken, newWorker, OTHER, stopClock, WORKER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { transparent } from "./sim.ts"
 import { checkStores, forgetsReaders, readSites, saveReached, strayStores } from "./store-check.ts"
-import { chooseCore, COUNTS, memories } from "./version.ts"
+import { chooseCore, COUNTS, memories, stateOf } from "./version.ts"
 
 interface Checks {
   /** Repairs what the Worker `gone` left, and gives its lock back. How many words it put back, minus the number of a finished change, or `NOT_THEIRS`. */
@@ -109,12 +109,18 @@ let [undone, finished] = [0, 0]
 repair.with = (judge, gone) => {
   const { words } = judge
   const before = COUNTS.map((count) => words[count]!)
+  const states = stateOf(gone)
+  const lived = states.map((state) => words[state]!)
   const count = checksOf(judge, OTHER).take_over(OTHER, gone)
   const settled = Math.max(0, count)
   const counted = COUNTS.map((each, i) => words[each]! - before[i]!)
   equal("what it counts", counted.join(), [1, Math.min(1, settled), settled].join())
   // They are for the reports, and no part of what the call has left.
   for (const [i, each] of COUNTS.entries()) words[each] = before[i]!
+  for (const [i, state] of states.entries()) {
+    equal("the Worker is gone", words[state], WorkerState.Dead)
+    words[state] = lived[i]!
+  }
   equal("somebody else has the lock", count === NOT_THEIRS, false)
   if (count > 0) undone++
   if (count < 0) finished++

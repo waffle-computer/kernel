@@ -36,6 +36,7 @@ import {
   wait,
   wordAt,
 } from "./programs.ts"
+import { coreOf } from "./page-world.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { as } from "./stopped-sockets.ts"
 import { chooseCore } from "./version.ts"
@@ -235,10 +236,10 @@ const ENDS: Readonly<Record<string, End>> = {
   },
 }
 type Tried = (f: Findings, scene: Scene, tries: Tries, signal: Signal) => Promise<void>
-const afterEnd = ({ begin, call, signal }: End, tried: Tried): Case => {
+const afterEnd = ({ begin, call, signal }: End, tried: Tried, worker = WORKER): Case => {
   return (f) => {
     const scene = waitsForNobody(begin())
-    return tried(f, scene, new Tries(scene.h, WORKER, (h) => call(h, scene.child)), signal)
+    return tried(f, scene, new Tries(scene.h, worker, (h) => call(h, scene.child)), signal)
   }
 }
 const atEachStep =
@@ -279,6 +280,13 @@ const cutAgain =
     if (f.wrong.length === 0) f.isTrue(`only ${again} steps more`, again > FEW_STEPS)
   }
 const nextCallRepairs = cutAgain((h, _, { world }) => kill(h.with(world).as(0), h.task.pid, 0))
+/** The page has its core only from call to call, and none while it has the lock. */
+const pageRepairs = cutAgain((_, __, { world }) => {
+  const { kernel } = world
+  kernel.pageCore = coreOf(world)
+  kernel.core = undefined
+  kernel.awaitLock()
+})
 const burialRepairs = cutAgain(async (_, tries) => {
   const page = tries.other(PAGE_OWNER)
   repair.with(page, WORKER)
@@ -366,6 +374,8 @@ const cases: Record<string, Case> = {
   "the page is cut off at any step of a burial, and the next one finds a program that goes on with another":
     buried(() => beginNext(GONE), nextProgram),
 }
+cases["SIGKILL of the page is cut off, and so is the repair at any step, and its next call makes up for it"] =
+  afterEnd(ENDS.SIGKILL!, pageRepairs, PAGE_OWNER)
 for (const [name, end] of Object.entries(ENDS))
   for (const [fate, tried] of Object.entries(FATES)) cases[`${name} ${fate}`] = afterEnd(end, tried)
 for (const [name, prepare] of Object.entries(BURIED))

@@ -18,7 +18,16 @@ import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { DentryField as D, Head } from "../../../kernel/tables/store.ts"
-import { Errno, G, P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import {
+  Access,
+  Errno,
+  FILE_ACCESS,
+  G,
+  P,
+  ProcState,
+  Signal,
+  THREAD_OVER,
+} from "../../../kernel/tables/layout.ts"
 import type { Kernel } from "../core.ts"
 import { Master } from "../../../kernel/tables/terminal.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
@@ -342,6 +351,44 @@ function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): 
   return true
 }
 
+const UNSHOWN =
+  "a print is cut off with its clean-up, and after the next call the page sees all that was printed"
+const [ROWS, COLUMNS] = [24, 80]
+const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
+/**
+ * What the page sees after a print whose stack is full from that step on, and what it still finds once somebody has looked after the
+ * terminal. Undefined when the print is over before that step.
+ */
+function printCutOff(f: Findings, step: number): readonly [seen: string, late: string] | undefined {
+  const h = new Hand(false)
+  const { at, kernel, tasks } = h.world
+  const { terminals } = addedTo(kernel)
+  const terminal = kernel.update(() => terminals.create(Master.PAGE, ROWS, COLUMNS))
+  const fd = kernel.update(() => terminals.open(h.task.slot, terminal, READ_WRITE, 0, false))
+  let left = Infinity
+  const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {
+    if (left-- <= 0) throw new RangeError("Maximum call stack size exceeded.")
+  })
+  const page = addedTo(newWorker(kernel.memory, at, OTHER, tasks).kernel).terminals
+  const look = (): string => {
+    const into = new Uint8Array(LITTLE)
+    return new TextDecoder().decode(into.subarray(0, page.look(terminal, into)))
+  }
+  const program = new Program(h.with(doomed))
+  program.fill(OWN)
+  program.list([BUFFER, 5])
+  left = step
+  isThrown(() => program.write(fd))
+  const isOver = left >= 0
+  if (!isOver) isThrown(() => abandonCall(doomed))
+  left = Infinity
+  doomed.kernel.awaitLock()
+  f.equal(`step ${step}: the lock`, kernel.mutex.holder, 0)
+  const seen = look()
+  page.askSize(terminal, ROWS + 1, COLUMNS)
+  return isOver ? undefined : [seen, look()]
+}
+
 /** Its call keeps the file when it begins, and has no other thread any more when it waits. */
 const ALONE = "the other thread ends in the middle of a long write"
 const LEFT_WAIT = "a read was left while it slept, and the next one sleeps as soon as it has looked"
@@ -509,6 +556,16 @@ const cases: Readonly<Record<string, Case>> = {
       },
     ]),
   ),
+  [UNSHOWN](f) {
+    const seen = new Set<string>()
+    for (let step = 0; f.wrong.length === 0; step++) {
+      const printed = printCutOff(f, step)
+      if (!printed) break
+      seen.add(printed[0])
+      f.equal(`step ${step}: what the page finds only later`, printed[1], "")
+    }
+    if (f.wrong.length === 0) f.equal("what it saw", Array.from(seen).join(), ",AAAAA")
+  },
   [`${ALONE}: it is left, and a reader hears of the end of its pipe`](f) {
     const h = new Hand(false)
     const [writer, reader] = [new Program(h), new Program(h)]
@@ -699,7 +756,9 @@ const NEEDS_RUST: ReadonlySet<string> = new Set(
   ),
 )
 /** Only the build for tests can be cut off at any step. */
-const NEEDS_STEPS: ReadonlySet<string> = new Set([LEFT_WAIT].concat(Object.keys(CUT).map(cutOff)))
+const NEEDS_STEPS: ReadonlySet<string> = new Set(
+  [LEFT_WAIT, UNSHOWN].concat(Object.keys(CUT).map(cutOff)),
+)
 stopClock()
 await chooseCore(chosen, coreFile)
 const isRust = chosen === Core.RUST || chosen === Core.CHECKED
