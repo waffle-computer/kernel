@@ -90,16 +90,20 @@ function verify(path: string, project: Project, requiredImports?: readonly strin
   }
 }
 
-export async function compile(
+interface Verification {
+  collect: (message: Message) => void
+  check: () => void
+}
+
+/** Build and Clippy both emit Cargo JSON interleaved with verbose script traces. */
+export async function compilerEvents(
   project: Project,
   args: string[],
-  requiredImports?: readonly string[],
+  program: string,
+  verification?: Verification,
 ) {
   const { json } = project.options.diagnostics
   const report = project.diagnostics ?? process.stderr.write.bind(process.stderr)
-  const paths = new Set<string>()
-  const scripts: Script[] = []
-  const hostBuilds = new Set<string>()
   const decoder = new TextDecoder()
   let partial = ""
   let success = ""
@@ -115,6 +119,28 @@ export async function compile(
       return
     }
     if (json) process.stdout.write(line + "\n")
+    verification?.collect(message)
+  }
+  function onStdout(chunk: Uint8Array) {
+    const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n")
+    partial = lines.pop()!
+    for (const line of lines) consume(line)
+  }
+  await cargo(project, args, { program, onStdout })
+  assert.ok(success && !partial && !decoder.decode(), "Incomplete Cargo events")
+  verification?.check()
+  if (json) process.stdout.write(success + "\n")
+}
+
+export async function compile(
+  project: Project,
+  args: string[],
+  requiredImports?: readonly string[],
+) {
+  const paths = new Set<string>()
+  const scripts: Script[] = []
+  const hostBuilds = new Set<string>()
+  function collect(message: Message) {
     if (message.reason === event.script && message.linked_libs.length) scripts.push(message)
     if (message.reason !== event.artifact) return
     if (message.target.kind.includes("custom-build"))
@@ -131,15 +157,10 @@ export async function compile(
     assert.ok(!paths.has(path), `Multiple commands share ${path}`)
     paths.add(path)
   }
-  function onStdout(chunk: Uint8Array) {
-    const lines = (partial + decoder.decode(chunk, { stream: true })).split("\n")
-    partial = lines.pop()!
-    for (const line of lines) consume(line)
+  function check() {
+    checkScripts(scripts, hostBuilds)
+    for (const path of paths) verify(path, project, requiredImports)
   }
-  await cargo(project, args, { onStdout })
-  assert.ok(success && !partial && !decoder.decode(), "Incomplete Cargo events")
-  checkScripts(scripts, hostBuilds)
-  for (const path of paths) verify(path, project, requiredImports)
-  if (json) process.stdout.write(success + "\n")
+  await compilerEvents(project, args, project.sdk.cargo, { collect, check })
   return Array.from(paths)
 }

@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { compile } from "./artifacts.ts"
+import { compile, compilerEvents } from "./artifacts.ts"
 import { cargo, type Project } from "./cargo.ts"
 import { validateConfig } from "./config.ts"
 import { cleanEnvironment } from "./environment.ts"
@@ -72,17 +72,11 @@ export async function inspect(
   command: typeof Command.Clippy | typeof Command.Tree,
 ) {
   const { project, args } = await resolveProject(request, command)
-  let program = project.sdk.cargo
-  if (command === Command.Clippy) {
-    project.env.CARGO = project.sdk.cargo
-    delete project.env.SYSROOT
-    program = clippy(project.sdk, project.env)
+  if (command === Command.Tree) {
+    await cargo(project, args, { onStdout: (chunk) => process.stdout.write(chunk) })
+    return
   }
-  const write = command === Command.Tree || project.options.diagnostics.json
-  await cargo(project, args, {
-    program,
-    onStdout: (chunk) => {
-      if (write) process.stdout.write(chunk)
-    },
-  })
+  project.env.CARGO = project.sdk.cargo
+  delete project.env.SYSROOT
+  await compilerEvents(project, args, clippy(project.sdk, project.env))
 }

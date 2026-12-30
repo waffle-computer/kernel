@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { TEST_CAP_MS, testDeadline } from "./caps.ts"
 import {
+  commands,
   file,
   json,
   privateTarget,
@@ -44,6 +45,7 @@ async function fixture(cwd: string) {
     `#[cfg(target_arch = "wasm32")]
 compile_error!("build script compiled for the guest");
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
     if std::env::var("TARGET").unwrap() == "${privateTarget}" {
         assert!(std::env::var_os("WAFFLE_C_SYSROOT").is_some());
         assert_eq!(std::env::var("WAFFLE_CPP").unwrap(), "true");
@@ -105,14 +107,16 @@ async function inspect(input: Project) {
     ...input,
     env: { ...input.env, SYSROOT: input.cwd, RUSTC_WORKSPACE_WRAPPER: "missing" },
   }
-  const failed = await run(inherited, clippy.concat("--locked", lint), /print[_-]stdout/)
-  assert.match(failed.stderr, /guest only/)
-  const checked = await run(input, clippy.concat("--frozen", json))
+  const checked = await run(input, clippy.concat("--locked", "-vv", json))
+  assert.deepEqual(commands(checked), [])
+  assert.match(checked.stderr, /\[inspect 0\.1\.0\] cargo:rerun-if-changed=build\.rs/)
   assert.match(checked.stdout, /"name":"inspect"/)
   assert.match(checked.stdout, /vendor\/libc\/Cargo.toml/)
   assert.doesNotMatch(checked.stdout, /"executable":"[^"]+\.wasm"/)
   assert.doesNotMatch(checked.stderr, /Verified/)
   assert.ok(!existsSync(join(input.cwd, "target", privateTarget, "debug/inspect.wasm")))
+  const failed = await run(inherited, clippy.concat("--frozen", lint), /print[_-]stdout/)
+  assert.match(failed.stderr, /guest only/)
   await run(input, host.concat("clippy", frozen, lint))
   assert.equal(await readFile(lock, "utf8"), before)
 }

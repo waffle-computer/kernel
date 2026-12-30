@@ -107,6 +107,19 @@ async function checkMixed(input: Project) {
   }
 }
 
+async function rejectInheritedFlags(input: Project) {
+  const pack = "-fpack-struct=1"
+  for (const key of ["CFLAGS", "CXXFLAGS", "TARGET_CFLAGS", "TARGET_CXXFLAGS"]) {
+    const env = { ...input.env, [key]: pack }
+    await invoke({ ...input, env }, args, new RegExp(`Remove ${key}`))
+    await invoke(
+      input,
+      args.concat("--config", `env.${key}="${pack}"`),
+      new RegExp(`Remove env\\.${key}`),
+    )
+  }
+}
+
 test(
   "only the SDK selects the guest C++ runtime, including on cached transitive links",
   async () => {
@@ -124,6 +137,7 @@ test(
         CARGO_TARGET_DIR: join(scratch, privateTarget),
       }
       const input = { cwd, signal, env }
+      await rejectInheritedFlags(input)
       await invoke(
         input,
         args.concat("--config", 'env.CXXFLAGS_wasm32_unknown_waffle="-fexceptions"'),

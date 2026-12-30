@@ -113,6 +113,11 @@ final link. A guest build script that asks Cargo to bundle these libraries
 can mix two runtimes. The SDK checks build-script output and the link map.
 Host dependencies retain their own C++ runtime.
 
+Use `HOST_CFLAGS` and `HOST_CXXFLAGS` for flags that apply only to host
+builds. The SDK rejects unqualified and `TARGET_` forms of `CFLAGS`,
+`CXXFLAGS`, `ARFLAGS` and `RANLIBFLAGS` because cc-rs adds those flags to
+the guest build as well.
+
 ### Build a native archive before Cargo runs
 
 Run `cargo waffle config` in the project with the same options as the build.

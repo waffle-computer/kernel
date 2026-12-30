@@ -15,7 +15,7 @@ import {
 import { readWasiLibcPin, WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { fingerprint, inventory, publish, root } from "./cache.ts"
 import type { Project } from "./cargo.ts"
-import { buildInputs, cmakeToolchain } from "./inputs.ts"
+import { buildInputs, cmakeToolchain, processClocks } from "./inputs.ts"
 import { cppVariables } from "./config.ts"
 
 export const Profile = { Std: "std", Core: "core", Mixed: "mixed" } as const
@@ -99,7 +99,7 @@ export async function linkEnvironment(project: Project, link: Link) {
   if (target !== WASI_THREADS_TARGET) args.push(join(lib, "waffle-continuation-fork.o"))
   if (cpp) {
     const keys = cppVariables(stem.replaceAll("-", "_"))
-    common.push("-D_WASI_EMULATED_PROCESS_CLOCKS")
+    common.push(processClocks)
     companion[keys.cxx] = config.cxx
     cxxflags = common.concat(config.cxxFlags)
     companion[keys.flags] = cxxflags.map(escapeFlag).join(" ")

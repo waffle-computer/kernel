@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { readFile } from "node:fs/promises"
+import { copyFile, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { withCommand } from "./command.ts"
 import { commands, file, invoke, json, project, run, type Project } from "./external-project.ts"
@@ -31,10 +31,10 @@ async function prebuild(input: Project) {
     "CMakeLists.txt",
     `cmake_minimum_required(VERSION 3.31)
 project(probe LANGUAGES C CXX)
-add_library(probe STATIC count.cpp input.c)
+add_library(probe STATIC count.cpp clocks.c)
 `,
   )
-  await file(cwd, "input.c", "int length(void) { return 77; }")
+  await copyFile(join(import.meta.dir, "cpp/clocks.c"), join(cwd, "clocks.c"))
   await file(
     cwd,
     "count.cpp",
@@ -42,9 +42,10 @@ add_library(probe STATIC count.cpp input.c)
 #ifdef __EXCEPTIONS
 #error "Expected C++ without exceptions"
 #endif
-extern "C" int length();
+extern "C" int check_clocks();
 extern "C" int count() {
-  return static_cast<int>(std::string(length(), 'x').size());
+  if (!check_clocks()) return -1;
+  return static_cast<int>(std::string(77, 'x').size());
 }
 `,
   )

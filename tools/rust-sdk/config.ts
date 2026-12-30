@@ -38,6 +38,11 @@ function checkEnvironment(
     "CARGO_BUILD_RUSTFLAGS",
     names.rustflags,
   ])
+  // cc-rs appends these to the per-target flags, even when a compiler is pinned.
+  for (const name of ["CFLAGS", "CXXFLAGS", "ARFLAGS", "RANLIBFLAGS"]) {
+    flags.add(name)
+    flags.add(`TARGET_${name}`)
+  }
   const tools = new Set([
     names.linker,
     names.ar,

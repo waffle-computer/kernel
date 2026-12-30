@@ -5,6 +5,7 @@ import { root } from "./cache.ts"
 import type { Project } from "./cargo.ts"
 
 export const cmakeToolchain = join(root, "packages/waffle/cmake/waffle-toolchain.cmake")
+export const processClocks = "-D_WASI_EMULATED_PROCESS_CLOCKS"
 
 interface LinkInputs {
   config: ReturnType<typeof wasiBuildConfiguration>
@@ -26,6 +27,8 @@ export function buildInputs({ sdk, spec, options }: Project, link: LinkInputs) {
     `-DWAFFLE_SYSROOT=${installed.path}`,
     `-DWAFFLE_TARGET=${config.target}`,
     "-DWAFFLE_EXCEPTIONS=OFF",
+    `-DCMAKE_C_FLAGS_INIT=${processClocks}`,
+    `-DCMAKE_CXX_FLAGS_INIT=${processClocks}`,
   ]
   if (memory) cmake.push(`-DWAFFLE_MAX_MEMORY=${memory.maxBytes}`)
   return {
