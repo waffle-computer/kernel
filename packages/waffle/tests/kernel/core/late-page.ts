@@ -32,6 +32,9 @@ export const USR1 = 10
 /** What a program's dispatcher answers after a handler. */
 export const RAN = 1
 
+/** No call here waits so often. */
+const MOST_WAITS = 100
+
 /** How another thread leaves the directory in which a path of the first one begins. */
 export enum Way {
   LEAVES = "goes elsewhere",
@@ -72,7 +75,7 @@ export class Page {
     this.page = new OwnPage(this.h.world)
     this.hears((question) => this.questions.push(question))
     this.program.onPark = () => {
-      this.waits++
+      if (++this.waits > MOST_WAITS) throw new Error("it asks the page for ever")
       this.act(this.questions.at(-1)!)
       if (kernel.proc(this.h.task.slot, P.Wake) === kernel.parkedAt) throw new Asleep("it waits")
     }
