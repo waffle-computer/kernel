@@ -221,7 +221,10 @@ export class Mounts {
       place = own
       return user
     }
-    const volume = must(await steps.inOneHold(look, () => files.volumes.mount(place, options)), name)
+    const volume = must(
+      await steps.inOneHold(look, () => files.volumes.mount(place, options)),
+      name,
+    )
     return { place, volume }
   }
 
