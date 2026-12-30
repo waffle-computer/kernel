@@ -172,7 +172,8 @@ export function machineAnswer(
       "SwapTotal",
       "SwapFree",
     ]
-    const kb = Math.floor(kernel.bytes.length / 1024)
+    // All that a memory of 32 bits can have, as `sysinfo` says too.
+    const kb = 4 * 1024 * 1024
     const text = keys
       .map(
         (key) =>

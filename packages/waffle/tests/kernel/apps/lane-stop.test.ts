@@ -26,7 +26,7 @@ afterEach(() => lanes?.close())
 async function begin(
   spins?: number,
 ): Promise<{ program: Program; send: (signal: number) => void }> {
-  lanes = await openPrograms(spins)
+  lanes = await openPrograms({ spins })
   const { kill } = lanes
   const program = await lanes.begin(0)
   expect(await program.call(SIGNAL, 0, 0)).toBe(Reply.Done)

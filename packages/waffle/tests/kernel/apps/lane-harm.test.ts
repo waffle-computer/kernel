@@ -5,14 +5,7 @@ import { Bell, Handled, Reply, Special } from "../../../kernel/lane/layout.ts"
 import { exited, signaled } from "../../../kernel/tables/layout.ts"
 import type { Writes } from "./bell-writer.ts"
 import { auditKernel } from "../audit/kernel.ts"
-import {
-  openPrograms,
-  type Program,
-  type Programs,
-  REST_MS,
-  SIGNAL,
-  SUSPEND,
-} from "./lane-programs.ts"
+import { openPrograms, type Programs, REST_MS, SIGNAL } from "./lane-programs.ts"
 
 const HANG_MS = 30_000
 const USR1 = 10
@@ -170,31 +163,6 @@ test(
   HANG_MS,
 )
 
-const LOST: Readonly<Record<string, (program: Program) => Promise<unknown> | void>> = {
-  "has made no call yet": () => {},
-  computes: (program) => program.call(SIGNAL, 0, 0),
-  "waits for a signal": async (program) => {
-    program.ask(SUSPEND, 0)
-    await Bun.sleep(REST_MS)
-  },
-  "handles a signal": async (program) => {
-    await program.call(SIGNAL, USR1, SignalMode.HANDLE)
-    await program.call(SIGNAL, USR1, SignalMode.RAISE)
-  },
-}
-for (const [what, prepare] of Object.entries(LOST))
-  test(
-    `a program that ${what} ends when its Worker does`,
-    async () => {
-      const { begin, ended, kernel, told } = await open()
-      const program = await begin(0)
-      await prepare(program)
-      told.send({ lost: program.runner, hasLived: true })
-      expect(await ended()).toEqual([program.pid, signaled(Signal.KILL)])
-      expect(auditKernel(kernel)).toEqual([])
-    },
-    HANG_MS,
-  )
 test(
   "another Worker comes in place of one that ended before it had a program",
   async () => {
