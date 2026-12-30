@@ -1,18 +1,28 @@
 /** The kernel's tables with files and nothing else, and a disk in the same thread. There is no Worker, so there are no programs. */
-import { fillOnPage } from "../kernel/page/own/fill-on-page.ts"
+import { diskStart } from "../kernel/core/disk/parts.ts"
+import { ListsInRust } from "../kernel/core/lists-in-rust.ts"
+import { Making } from "../kernel/core/making.ts"
+import { PageInRust } from "../kernel/core/page-in-rust.ts"
+import { newTables, tableBytes, type Tables } from "../kernel/core/tables.ts"
+import { type CoreModules, formatFiles, wordsOf } from "../kernel/core.ts"
 import { SystemImage } from "../kernel/late/system-image.ts"
-import type { Machine } from "../kernel/page/api/page.ts"
-import type { LastCalls } from "../kernel/page/own/last-calls.ts"
-import { pageFiles } from "../kernel/page/page-files.ts"
-import { addedTo } from "../kernel/core-install.ts"
-import { Durable, DiskState, Head, MEMORY_PAGES, PAGE } from "../kernel/tables/store.ts"
-import { formatFiles, Kernel, newMemory } from "../kernel/core.ts"
-import { DISK_OWNER, PAGE_OWNER, USER } from "../kernel/tables/layout.ts"
+import type { Life, Machine } from "../kernel/page/api/page.ts"
+import { Undertaker } from "../kernel/page/burial.ts"
+import { brokenTable } from "../kernel/page/own/broken-table.ts"
+import { failure } from "../kernel/page/own/files/steps.ts"
+import { fillOnPage } from "../kernel/page/own/fill-on-page.ts"
+import { pageFiles, type PageFiles } from "../kernel/page/page-files.ts"
+import { Errno as StoreErrno } from "../kernel/tables/files.ts"
+import { DISK_OWNER, USER } from "../kernel/tables/layout.ts"
 import { type KernelLayout, kernelLayout } from "../kernel/tables/memory.ts"
-import { ROOT_INO, Errno as StoreErrno } from "../kernel/tables/files.ts"
+import { Durable, DiskState, Head, MEMORY_PAGES, PAGE } from "../kernel/tables/store.ts"
+import { PAGE_BYTES } from "../memory/wasm-pages.ts"
 import type { SharedDisk } from "../store/disk/disk.ts"
 import type { DiskFile } from "../store/disk/disk-file.ts"
 import { openVolume } from "../store/disk/volume.ts"
+
+export type FilesystemLife = Pick<Life, "memory" | "lastCalls">
+export type CompiledCore = Omit<CoreModules, keyof Tables>
 
 const FEWEST_PAGES = 512
 /** A file of some size has pages that say where its contents are. */
@@ -55,12 +65,16 @@ class MemoryFile implements DiskFile {
 /** Does the disk Worker's part whenever the page asks for something, and only then. */
 class DiskTurns {
   private isOver = false
+  private readonly running: Promise<void>
   constructor(
     private readonly w: Int32Array,
     private readonly disk: SharedDisk,
-  ) {}
+    undertaker: Undertaker,
+  ) {
+    this.running = this.run().catch(() => undertaker.loseDisk(DISK_OWNER))
+  }
 
-  async run(): Promise<void> {
+  private async run(): Promise<void> {
     const { w, disk } = this
     while (!this.isOver) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
@@ -73,48 +87,86 @@ class DiskTurns {
     }
   }
   /** Lets go of the tables too. */
-  stop(): void {
+  stop(): Promise<void> {
     this.isOver = true
     Atomics.add(this.w, Head.DISK_WAKE, 1)
     Atomics.notify(this.w, Head.DISK_WAKE)
+    return this.running
   }
 }
 
 /** `maxBytes` is what files in memory may take. With a disk they may take what the computer has. */
-export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: LastCalls): Machine {
+export async function memoryMachine(
+  isOnDisk: boolean,
+  maxBytes: number,
+  { memory: counted, lastCalls }: FilesystemLife,
+  compiled: CompiledCore,
+): Promise<Machine> {
   const most = Math.floor(maxBytes / PAGE)
   const pages = Math.max(FEWEST_PAGES, most + Math.ceil(most / PAGES_PER_MAP))
   const at = kernelLayout({ ...NO_PROGRAMS, pages })
-  const memory = newMemory(at)
-  const disk = isOnDisk ? diskIn(memory, at) : undefined
-  if (!disk) formatFor(memory, at, most)
-  const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = pageFiles(memory, at, lastCalls)
-  files.actFor(0, 0)
-  files.chown(ROOT_INO, "/", USER, USER)
-  const fill = fillOnPage(files)
-  void disk?.run()
-  return {
-    kernel,
-    files,
-    core: undefined,
-    image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
-    watches: () => addedTo(kernel).watches,
-    serveGraphics: () => {},
-    dropGraphics: () => {},
-    // The folder holds the file through this call. There is no supplier for a file without staged bytes.
-    bring: (row, source, _signal, given) =>
-      given ? fill(row, source, given.bytes) : Promise.resolve(-StoreErrno.IO),
-    compileAhead: () => Promise.resolve(),
-    placeCopies: () => {},
-    remember: () => {},
-    packedProblem: () => undefined,
-    openLanes: () => Promise.reject(new Error("no program can start here")),
-    stop: () => {
-      disk?.stop()
-      return Promise.resolve(true)
-    },
+  const areas = { workers: 0, hasDisk: isOnDisk }
+  let disk: DiskTurns | undefined
+  const stop = async (): Promise<true> => {
+    try {
+      await disk?.stop()
+      return true
+    } finally {
+      counted.end()
+    }
   }
+  try {
+    counted.addWasm(tableBytes(at, areas) / PAGE_BYTES)
+    const modules = { ...compiled, ...newTables(at, areas) }
+    const kernel = pageOn(modules, at)
+    const volume = isOnDisk ? diskIn(modules, at) : undefined
+    if (!volume) formatFor(kernel.memory, at, most)
+    const { page: core } = kernel
+    const files = pageFiles(kernel.memory, at, lastCalls, core.files)
+    if (volume) disk = new DiskTurns(files.w, volume, new Undertaker(kernel))
+    await giveRoot(core, files)
+    const fill = fillOnPage(files)
+    return {
+      kernel,
+      files,
+      core,
+      image: new SystemImage({ entries: [], bytes: counted.make(0) }),
+      watches: () => undefined,
+      serveGraphics: () => {},
+      dropGraphics: () => {},
+      // The folder holds the file through this call. There is no supplier for a file without staged bytes.
+      bring: (row, source, _signal, given) =>
+        given ? fill(row, source, given.bytes) : Promise.resolve(-StoreErrno.IO),
+      compileAhead: () => Promise.resolve(),
+      placeCopies: () => {},
+      remember: () => {},
+      packedProblem: () => undefined,
+      openLanes: () => Promise.reject(new Error("no program can start here")),
+      stop,
+    }
+  } catch (error) {
+    await stop()
+    throw error
+  }
+}
+
+/** Throws a `LinkError` when the module is from another build. Any other reason comes with the first call that needs the core. */
+function pageOn(modules: CoreModules, at: KernelLayout) {
+  const kernel = new PageInRust.Owner(
+    wordsOf(modules),
+    at,
+    undefined,
+    (owner) => new PageInRust(owner, modules, () => {}),
+  )
+  kernel.broken.errorOf = brokenTable
+  kernel.page.makeReady()
+  return kernel
+}
+async function giveRoot(core: PageInRust, files: PageFiles): Promise<void> {
+  const owner = { uid: USER, gid: USER }
+  const order = { kind: Making.ATTRIBUTES, path: "/", owner } as const
+  const refused = await new ListsInRust(core).make(files, [order])
+  if (refused) throw failure(-refused.errno, refused.path)
 }
 /** A small budget has fewer pages than the smallest store. The first ones are nobody's then. */
 function formatFor(memory: SharedArrayBuffer, at: KernelLayout, most: number): void {
@@ -123,9 +175,14 @@ function formatFor(memory: SharedArrayBuffer, at: KernelLayout, most: number): v
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   w[Head.PAGE_HIGH] = at.pages - most
 }
-function diskIn(memory: SharedArrayBuffer, at: KernelLayout): DiskTurns {
-  const disk = openVolume(memory, at, DISK_OWNER + 1, new MemoryFile(), MEMORY_PAGES)
-  const kernel = new Kernel(memory, at, DISK_OWNER)
-  disk.onAnswered = () => kernel.wakeDiskWaiters()
-  return new DiskTurns(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), disk)
+/** An instance of its own, as the disk Worker of a page has it. */
+function diskIn(core: CoreModules, at: KernelLayout): SharedDisk {
+  const memory = wordsOf(core)
+  const { kernel, begin } = diskStart({ memory, at, core })
+  const { make, answered } = begin()
+  const file = new MemoryFile()
+  const disk = openVolume(memory, at, DISK_OWNER + 1, file, MEMORY_PAGES, undefined, make)
+  disk.onAnswered = answered
+  disk.lock.onDropped = kernel.mutex.onDropped
+  return disk
 }
