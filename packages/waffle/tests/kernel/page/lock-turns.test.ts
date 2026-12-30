@@ -18,7 +18,7 @@ function failToTake({ tables, inRust }: PageStore): () => void {
   const fail = (): never => {
     throw new Error("the tables' own")
   }
-  const take = inRust ? spyOn(inRust, "take") : spyOn(tables, "takeFor")
+  const take = inRust ? spyOn(inRust, "take") : spyOn(tables!, "takeFor")
   take.mockImplementationOnce(fail)
   return () => take.mockRestore()
 }

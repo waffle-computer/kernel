@@ -122,7 +122,13 @@ export async function fileRuntime({
   const { memory, core: modules } = memoryFor(at)
   const endDisk = startDisk({ memory, at }, { disk, file, pages, budget: budgetIn(options) })
   const { runtime, life, lastCalls, supplies, resolve } = startLater(options)
-  const { page: kernel, files, core, beside, tables: watches } = pageTables(at, { memory, core: modules }, lastCalls)
+  const {
+    page: kernel,
+    files,
+    core,
+    beside,
+    tables: watches,
+  } = pageTables(at, { memory, core: modules }, lastCalls)
   const image = await toolImage(tool)
   await installImage(files, image)
   const pending = new Pending(kernel, files, supplies, fillOnPage(files))

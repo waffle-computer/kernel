@@ -89,7 +89,9 @@ export class World {
     inspect,
     install,
   }: { inspect?: () => void; install?: () => void } = {}): PlaceFiles {
-    const files: PlaceFiles = this.files.inRust ? this.files.inRust.placesOf(this.files) : this.files
+    const files: PlaceFiles = this.files.inRust
+      ? this.files.inRust.placesOf(this.files)
+      : this.files
     return {
       actFor: (uid, gid) => files.actFor(uid, gid),
       makeDirs: (path) => files.makeDirs(path),

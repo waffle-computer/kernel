@@ -47,8 +47,10 @@ export type Fill = (
 
 /** The page's own files, with the calls in Rust when the system has that core. */
 type LateFiles = Pick<Files, "patient" | "hold" | "close" | "fstat" | "identityOf"> &
-  (| { readonly inRust: PageFilesInRust }
-    | (Pick<Files, "actFor" | "stat" | "pathOf" | "questions"> & { readonly inRust?: undefined }))
+  (
+    | { readonly inRust: PageFilesInRust }
+    | (Pick<Files, "actFor" | "stat" | "pathOf" | "questions"> & { readonly inRust?: undefined })
+  )
 interface Download {
   readonly key: string
   /** The row of the file, or of the directory. */
@@ -149,18 +151,20 @@ export class Pending {
     // They came between the program's look and its question, or the file has another row now. It looks again.
     if (handle <= 0) return handle
     if (download) download.handle = handle
+    let result: number
+    let closed: number
     try {
       if (download) download.hadName = await this.hasName(handle)
       const found = bytes ?? (await this.wait(source, signal, handle, download))
-      if (!found) return await this.whetherFilled(handle)
-      const errno = await this.fillAgain(ino, source, cut(found), signal)
-      if (errno === 0) this.tellFilled(ino)
-      return errno
+      result = found
+        ? await this.fillAgain(ino, source, cut(found), signal)
+        : await this.whetherFilled(handle)
+      if (found && result === 0) this.tellFilled(ino)
     } finally {
       if (download) download.handle = NO_HANDLE
-      const closed = await files.patient(() => files.close(handle))
-      if (closed < 0) throw new CannotBring(-closed)
+      closed = await files.patient(() => files.close(handle))
     }
+    return result === 0 ? closed : result
   }
   private wait(
     source: Int32Array,

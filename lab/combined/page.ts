@@ -52,7 +52,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     return system!.added
   },
   async pageKey() {
-    return pageKey(system!.kernel)
+    return pageKey(system!)
   },
   /** An operation of another Worker than the first. */
   async on(number: number, op: string, ...args: unknown[]) {
