@@ -243,8 +243,8 @@ function boundLooks({ kernel }: Thread): () => number {
   }
   return () => looks
 }
-/** What JavaScriptCore says when a module stops itself. */
-const TRAP = "Unreachable code should not be executed"
+/** What JavaScriptCore says when a module stops itself, and where `ask` in `host-calls.ts` has called it. */
+const TRAP = "Unreachable code should not be executed (evaluating 'call(...given)')"
 /** What `work` throws. */
 function thrownBy(work: () => void): unknown {
   try {
