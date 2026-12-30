@@ -2,13 +2,11 @@
 import type { RuntimeOptions } from "../../runtime.ts"
 import { StorageUnavailableError } from "../../vfs/runtime-error.ts"
 import type { GetModule } from "../core/source.ts"
-import { addFeatures } from "../features.ts"
 import { loadImage } from "../late/system-image.ts"
 import type { Life, StartMachine } from "../page/api/page.ts"
 import { startSystem } from "../page/own/machine.ts"
 import { coreIn, type Programs } from "../page/system.ts"
 import { Folders } from "./folder/folders.ts"
-import { folderOnPage } from "./folder/install.ts"
 import { LockTable, locksFrom } from "./locks.ts"
 import {
   ADMISSION,
@@ -55,7 +53,6 @@ export const startWithPrograms =
   (firstPrograms: () => Promise<Programs>, modules = OWN_MODULES): StartMachine =>
   async (options, onError, life, supplies) => {
     mustBePossible(options, life)
-    addFeatures([folderOnPage])
     const { ask } = new LockTable()
     const threads = new Threads(ask)
     const whenEnded = async (): Promise<void> => {

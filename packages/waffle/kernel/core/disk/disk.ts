@@ -2,8 +2,7 @@
  * What the disk Worker does in the tables, with the core in Rust. TypeScript says when and what, reads and writes the file, and has
  * the tree and the log. Each call of the module here is one stretch for which it needs the lock.
  */
-import type { MakeHelpers } from "../../../store/disk/helpers.ts"
-import type { Changes } from "../../core.ts"
+import type { Changes, MakeHelpers } from "../../../store/disk/helpers.ts"
 import type { Copy } from "../../tables/disk.ts"
 import { AREA, FREE_ROWS, PAGES_EXPECTED, PAGES_GONE, TAKEN_PART } from "../area.ts"
 import { type CoreModules, type Imports, RustCore } from "../core.ts"
@@ -272,8 +271,7 @@ export class DiskCore {
 }
 type PageWords = readonly [page: number, file: number, index: number]
 
-/** `Changes` with the core in Rust. */
-class ChangesInRust implements Pick<Changes, "take" | "thaw" | "putBack"> {
+class ChangesInRust implements Changes {
   constructor(
     private readonly core: DiskCore,
     private readonly names: Listed,
