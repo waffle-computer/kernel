@@ -1,5 +1,5 @@
 /** The page can use the rings and leave notes even while somebody holds the lock. */
-import type { TableOwner } from "./table-owner.ts"
+import type { TableOwner } from "./host/table-owner.ts"
 import { Errno } from "../tables/layout.ts"
 import { PtyFlag } from "../tables/termios.ts"
 import { KernelError } from "../page/own/kernel-error.ts"

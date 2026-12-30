@@ -6,7 +6,7 @@ import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { LockKeeper } from "../lock-keeper.ts"
-import { TableOwner } from "../../../kernel/core/table-owner.ts"
+import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { Durable, Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { loseDisk } from "../../../store/disk/answers.ts"
@@ -109,30 +109,33 @@ test.skipIf(!isInRust())("the page opens and closes real pipes with only a table
   expect(page.mutex.holder).toBe(0)
 })
 
-test.skipIf(!isInRust())("the page recovers an interrupted Worker before its number is reused", async () => {
-  const {page, core, store} = owners()
-  const number = 3
-  const worker = new TableOwner(page.memory, page.at, number)
-  pageCore(page, core)!.makeReady()
-  const undertaker = new Undertaker(page)
-  const lock = new LockKeeper(page, number)
-  const before = page.words[G.Blocks]!
-  lock.take()
-  lock.cutOff(G.Blocks, 77)
-  const gone = Promise.withResolvers<void>()
-  const ending = undertaker.find({number, gone: gone.promise})
-  await Promise.resolve()
-  expect(undertaker.hasLock(number)).toBe(true)
-  expect(page.words[G.Blocks]).toBe(77)
-  gone.resolve()
-  const result = await ending
-  expect(result.held).toBe(true)
-  expect(result.undone).toBe(1)
-  expect(page.words[G.Blocks]).toBe(before)
-  expect(store[Head.UNDO]).toBe(0)
-  expect(page.mutex.holder).toBe(0)
-  expect(() => worker.heed()).toThrow(Condemned)
-  const next = new TableOwner(page.memory, page.at, number)
-  next.awaitLock()
-  expect(next.mutex.holder).toBe(0)
-})
+test.skipIf(!isInRust())(
+  "the page recovers an interrupted Worker before its number is reused",
+  async () => {
+    const { page, core, store } = owners()
+    const number = 3
+    const worker = new TableOwner(page.memory, page.at, number)
+    pageCore(page, core)!.makeReady()
+    const undertaker = new Undertaker(page)
+    const lock = new LockKeeper(page, number)
+    const before = page.words[G.Blocks]!
+    lock.take()
+    lock.cutOff(G.Blocks, 77)
+    const gone = Promise.withResolvers<void>()
+    const ending = undertaker.find({ number, gone: gone.promise })
+    await Promise.resolve()
+    expect(undertaker.hasLock(number)).toBe(true)
+    expect(page.words[G.Blocks]).toBe(77)
+    gone.resolve()
+    const result = await ending
+    expect(result.held).toBe(true)
+    expect(result.undone).toBe(1)
+    expect(page.words[G.Blocks]).toBe(before)
+    expect(store[Head.UNDO]).toBe(0)
+    expect(page.mutex.holder).toBe(0)
+    expect(() => worker.heed()).toThrow(Condemned)
+    const next = new TableOwner(page.memory, page.at, number)
+    next.awaitLock()
+    expect(next.mutex.holder).toBe(0)
+  },
+)

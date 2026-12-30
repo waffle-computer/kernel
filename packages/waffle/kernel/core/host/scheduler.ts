@@ -1,14 +1,41 @@
 /** Scheduling decisions see the same table rows on either core. Only the chosen core may claim the job. */
-import type { HostCalls } from "./host-calls.ts"
-import { longTime, LongTime } from "./long-times.ts"
-import { sharedNow } from "../../store/clock.ts"
-import { rowOf } from "../tables/apps.ts"
-import { Doing, WORD_BYTES, G, Kept, Job, KNOWN_BASE, KNOWN_WORDS, Knows, LANES, M, MAX_WORKERS, MEMORY_BASE, NO_BIRTH, NONE, P, PROC_BASE, ProcState, PROGRAM_WORDS, QUEUE_BASE, Signal, T, W, WORKER_BASE, WorkerState, WOULD_BLOCK } from "../tables/layout.ts"
-import type { JobRequest } from "../tables/process.ts"
+import type { HostCalls } from "../host-calls.ts"
+import { longTime, LongTime } from "../long-times.ts"
+import { sharedNow } from "../../../store/clock.ts"
+import { rowOf } from "../../tables/apps.ts"
+import {
+  Doing,
+  WORD_BYTES,
+  G,
+  Kept,
+  Job,
+  KNOWN_BASE,
+  KNOWN_WORDS,
+  Knows,
+  LANES,
+  M,
+  MAX_WORKERS,
+  MEMORY_BASE,
+  NO_BIRTH,
+  NONE,
+  P,
+  PROC_BASE,
+  ProcState,
+  PROGRAM_WORDS,
+  QUEUE_BASE,
+  Signal,
+  T,
+  W,
+  WORKER_BASE,
+  WorkerState,
+  WOULD_BLOCK,
+} from "../../tables/layout.ts"
+import type { JobRequest } from "../../tables/process.ts"
 import { TableOwner } from "./table-owner.ts"
 
 /** The byte beside the word of one of its times. */
-export const byteOf = (slot: number, which: LongTime): number => (rowOf(slot) + P.LongTimes) * WORD_BYTES + which
+export const byteOf = (slot: number, which: LongTime): number =>
+  (rowOf(slot) + P.LongTimes) * WORD_BYTES + which
 
 const WORD_BITS = 32
 /** What a Worker has to know about a program for a job of `kind`. */
@@ -18,7 +45,8 @@ function knowledgeFor(kind: Job): Knows {
 }
 
 /** The word with the bit of `module`, which is the number of a program in the image. */
-export const knownAt = (worker: number, module: number, kind: Job): number => KNOWN_BASE + worker * KNOWN_WORDS + knowledgeFor(kind) * PROGRAM_WORDS + (module >>> 5)
+export const knownAt = (worker: number, module: number, kind: Job): number =>
+  KNOWN_BASE + worker * KNOWN_WORDS + knowledgeFor(kind) * PROGRAM_WORDS + (module >>> 5)
 
 /** A process in the queue goes to a busy Worker after this time when no other Worker is on its way. The page may be too busy to start one. */
 const PATIENCE_MS = 100
@@ -77,7 +105,8 @@ export class Scheduler extends TableOwner {
   /** Whether they all stand still. Ask again after a wake. */
   areHeld(caller: number): boolean {
     this.parkedAt = this.proc(caller, P.Wake)
-    for (let slot = this.proc(caller, P.Home); slot !== NONE; slot = this.nextThread(slot)) if (slot !== caller && this.proc(slot, P.Active) !== 0) return false
+    for (let slot = this.proc(caller, P.Home); slot !== NONE; slot = this.nextThread(slot))
+      if (slot !== caller && this.proc(slot, P.Active) !== 0) return false
     return true
   }
 
@@ -85,7 +114,8 @@ export class Scheduler extends TableOwner {
   isPutOff(slot: number): boolean {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
-    const pending = Atomics.load(words, row + P.Pending) | words[rowOf(words[row + P.Home]!) + P.Shared]!
+    const pending =
+      Atomics.load(words, row + P.Pending) | words[rowOf(words[row + P.Home]!) + P.Shared]!
     return words[row + P.Critical] !== 0 && (pending & ~words[row + P.Blocked]!) !== 0
   }
 
@@ -95,7 +125,8 @@ export class Scheduler extends TableOwner {
     const row = PROC_BASE + slot * P.WORDS
     const home = rowOf(words[row + P.Home]!)
     const pending = Atomics.load(words, row + P.Pending) | words[home + P.Shared]!
-    if (pending === 0 || words[row + P.Critical] !== 0 || words[home + P.After] !== Job.None) return 0
+    if (pending === 0 || words[row + P.Critical] !== 0 || words[home + P.After] !== Job.None)
+      return 0
     return pending & words[home + P.Caught]! & ~words[row + P.Blocked]!
   }
 
@@ -115,7 +146,8 @@ export class Scheduler extends TableOwner {
   isBackground(slot: number): boolean {
     const home = this.proc(slot, P.Home)
     const terminal = this.proc(home, P.Terminal) - 1
-    if (terminal >= 0 && this.terminalWord(terminal, T.Foreground) !== this.proc(home, P.Group)) return true
+    if (terminal >= 0 && this.terminalWord(terminal, T.Foreground) !== this.proc(home, P.Group))
+      return true
     return (this.proc(home, P.Ignored) & (1 << Signal.INT)) !== 0
   }
 
@@ -124,7 +156,11 @@ export class Scheduler extends TableOwner {
     const { processes } = this.at
     const end = isForPage ? processes : processes - Kept.Procs
     for (let slot = 0; slot < end; slot++)
-      if (words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Free && words[PROC_BASE + slot * P.WORDS + P.HeldBy] === 0) return slot
+      if (
+        words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Free &&
+        words[PROC_BASE + slot * P.WORDS + P.HeldBy] === 0
+      )
+        return slot
     return NONE
   }
 
@@ -142,7 +178,8 @@ export class Scheduler extends TableOwner {
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = PROC_BASE + slot * P.WORDS
       const state = words[row + P.State]!
-      if ((state === ProcState.Running && words[row + P.Worker] !== 0) || state === ProcState.Ready) programs++
+      if ((state === ProcState.Running && words[row + P.Worker] !== 0) || state === ProcState.Ready)
+        programs++
     }
     return programs >= limit
   }
@@ -181,7 +218,8 @@ export class Scheduler extends TableOwner {
   }
 
   set needsSpare(needs: boolean) {
-    if (!this.core?.setSpare(needs)) this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] = Number(needs)
+    if (!this.core?.setSpare(needs))
+      this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] = Number(needs)
   }
 
   /** How many Workers have nothing to do, beside the one that somebody may need. Negative when that one is missing. */
@@ -207,7 +245,8 @@ export class Scheduler extends TableOwner {
    */
   restingSince(worker: number): number {
     const row = WORKER_BASE + worker * W.WORDS
-    const rests = Atomics.load(this.words, row + W.State) === WorkerState.Idle && this.words[row + W.Load] === 0
+    const rests =
+      Atomics.load(this.words, row + W.State) === WorkerState.Idle && this.words[row + W.Load] === 0
     return rests ? this.words[row + W.Used]! : NONE
   }
 
@@ -230,7 +269,9 @@ export class Scheduler extends TableOwner {
   get mayShare(): boolean {
     const slot = this.queuedJob()
     if (slot === NONE || this.mayStillStart(this.queueTime(slot))) return false
-    return this.leastActive((worker) => this.canStart(rowOf(slot), worker)) >= this.active(this.worker)
+    return (
+      this.leastActive((worker) => this.canStart(rowOf(slot), worker)) >= this.active(this.worker)
+    )
   }
 
   /** Whether a new Worker is likely to take a process that has `waited` in the queue for so long. */
@@ -245,21 +286,30 @@ export class Scheduler extends TableOwner {
   private get startingWorkers(): number {
     let starting = 0
     for (let row = WORKER_BASE; row < WORKER_BASE + LANES * W.WORDS; row += W.WORDS)
-      if (this.words[row + W.State] === WorkerState.Off && this.words[row + W.Birth] !== NO_BIRTH) starting++
+      if (this.words[row + W.State] === WorkerState.Off && this.words[row + W.Birth] !== NO_BIRTH)
+        starting++
     return starting
   }
 
   /** Whether a process that leaves this busy Worker could have a better place. Without the lock, so only a hint. */
   isWorthLeaving(module: number, kind: Job): boolean {
     // Its own place in this Worker goes with it.
-    return this.room > 0 || this.hasIdleWorker(module, kind) || this.leastActive((worker) => this.knows(module, kind, worker)) < this.active(this.worker) - 1
+    return (
+      this.room > 0 ||
+      this.hasIdleWorker(module, kind) ||
+      this.leastActive((worker) => this.knows(module, kind, worker)) < this.active(this.worker) - 1
+    )
   }
 
   /** What the least busy of the other Workers that `could` take a process has to do. One that has nothing to do yet has just been given something. */
   private leastActive(could: (worker: number) => boolean): number {
     let least = Infinity
     for (let worker = 0; worker < MAX_WORKERS; worker++) {
-      if (worker === this.worker || this.words[WORKER_BASE + worker * W.WORDS + W.State] !== WorkerState.Busy) continue
+      if (
+        worker === this.worker ||
+        this.words[WORKER_BASE + worker * W.WORDS + W.State] !== WorkerState.Busy
+      )
+        continue
       if (!could(worker)) continue
       least = Math.min(least, Math.max(1, this.active(worker)))
     }
@@ -277,20 +327,33 @@ export class Scheduler extends TableOwner {
   }
 
   protected hasMemory(worker: number, memory: number): boolean {
-    return memory === NONE || (this.words[MEMORY_BASE + memory * M.WORDS + M.Known + (worker >>> 5)]! & (1 << (worker % WORD_BITS))) !== 0
+    return (
+      memory === NONE ||
+      (this.words[MEMORY_BASE + memory * M.WORDS + M.Known + (worker >>> 5)]! &
+        (1 << (worker % WORD_BITS))) !==
+        0
+    )
   }
 
   /** The one with the lowest number, so that those added last have the least to do and can go again. */
   protected idleWorker(module: number, kind: Job, memory = NONE): number {
     for (let worker = 0; worker < MAX_WORKERS; worker++) {
-      if (worker !== this.worker && this.isIdle(worker, module, kind) && this.hasMemory(worker, memory)) return worker
+      if (
+        worker !== this.worker &&
+        this.isIdle(worker, module, kind) &&
+        this.hasMemory(worker, memory)
+      )
+        return worker
     }
     return NONE
   }
 
   /** Whether `worker` is idle and has what such a job needs. Without the lock, so only a hint, like the next one. */
   isIdle(worker: number, module: number, kind: Job): boolean {
-    return this.words[WORKER_BASE + worker * W.WORDS + W.State] === WorkerState.Idle && this.knows(module, kind, worker)
+    return (
+      this.words[WORKER_BASE + worker * W.WORDS + W.State] === WorkerState.Idle &&
+      this.knows(module, kind, worker)
+    )
   }
 
   /** The same for any other Worker. */
@@ -319,7 +382,10 @@ export class Scheduler extends TableOwner {
 
   private canStart(row: number, worker: number): boolean {
     const kind = this.words[row + P.Job]!
-    return this.knows(this.words[row + P.JobModule]!, kind, worker) && this.hasMemory(worker, this.memoryOfJob(row, kind, this.words[row + P.JobFrom]!))
+    return (
+      this.knows(this.words[row + P.JobModule]!, kind, worker) &&
+      this.hasMemory(worker, this.memoryOfJob(row, kind, this.words[row + P.JobFrom]!))
+    )
   }
 
   /** A thread joins its process. A fork needs its own memory or a kept one that was already made. */
@@ -371,7 +437,11 @@ export class Scheduler extends TableOwner {
       } catch {
         return -1
       }
-      if (this.core?.growMemory(memory, pages, wanted) ?? Atomics.compareExchange(this.words, at + M.Pages, pages, wanted) === pages) return pages
+      if (
+        this.core?.growMemory(memory, pages, wanted) ??
+        Atomics.compareExchange(this.words, at + M.Pages, pages, wanted) === pages
+      )
+        return pages
     }
   }
 
@@ -380,7 +450,8 @@ export class Scheduler extends TableOwner {
     if (!all) return this.longTime(slot, P.Cpu, LongTime.Cpu)
     const home = this.proc(slot, P.Home)
     let sum = this.longTime(home, P.CpuPast, LongTime.Past)
-    for (let at = home; at !== NONE; at = this.nextThread(at)) sum += this.longTime(at, P.Cpu, LongTime.Cpu)
+    for (let at = home; at !== NONE; at = this.nextThread(at))
+      sum += this.longTime(at, P.Cpu, LongTime.Cpu)
     return sum
   }
   /** The time of the children that the process of a thread has waited for, with that of their own children. */
@@ -405,11 +476,16 @@ export class Scheduler extends TableOwner {
     const lines: string[] = [`lock ${this.mutex.holder}`]
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       if (this.proc(slot, P.State) === ProcState.Free) continue
-      lines.push(`${slot}: State ${this.proc(slot, P.State)}, Status ${this.proc(slot, P.Status)}, Pid ${this.proc(slot, P.Pid)}, Parent ${this.proc(slot, P.Parent)}, Home ${this.proc(slot, P.Home)}, Worker ${this.proc(slot, P.Worker)}, Kill ${this.proc(slot, P.Kill)}, Pending ${this.proc(slot, P.Pending)}, Blocked ${this.proc(slot, P.Blocked)}, Caught ${this.proc(slot, P.Caught)}, Job ${this.proc(slot, P.Job)}, Wake ${this.proc(slot, P.Wake)}, Suspended ${this.proc(slot, P.Suspended)}, Critical ${this.proc(slot, P.Critical)}, Threads ${this.proc(slot, P.Threads)}, Futex ${this.proc(slot, P.Futex)}, Exit ${this.proc(slot, P.Exit)}, Still ${this.proc(slot, P.Still)}, Active ${this.proc(slot, P.Active)}`)
+      lines.push(
+        `${slot}: State ${this.proc(slot, P.State)}, Status ${this.proc(slot, P.Status)}, Pid ${this.proc(slot, P.Pid)}, Parent ${this.proc(slot, P.Parent)}, Home ${this.proc(slot, P.Home)}, Worker ${this.proc(slot, P.Worker)}, Kill ${this.proc(slot, P.Kill)}, Pending ${this.proc(slot, P.Pending)}, Blocked ${this.proc(slot, P.Blocked)}, Caught ${this.proc(slot, P.Caught)}, Job ${this.proc(slot, P.Job)}, Wake ${this.proc(slot, P.Wake)}, Suspended ${this.proc(slot, P.Suspended)}, Critical ${this.proc(slot, P.Critical)}, Threads ${this.proc(slot, P.Threads)}, Futex ${this.proc(slot, P.Futex)}, Exit ${this.proc(slot, P.Exit)}, Still ${this.proc(slot, P.Still)}, Active ${this.proc(slot, P.Active)}`,
+      )
     }
     for (let worker = 0; worker < MAX_WORKERS; worker++) {
       const row = WORKER_BASE + worker * W.WORDS
-      if (this.words[row + W.State]) lines.push(`worker ${worker}: state ${this.words[row + W.State]}, wake ${this.words[row + W.Wake]}, doing ${Doing[this.words[row + W.Doing]!]}`)
+      if (this.words[row + W.State])
+        lines.push(
+          `worker ${worker}: state ${this.words[row + W.State]}, wake ${this.words[row + W.Wake]}, doing ${Doing[this.words[row + W.Doing]!]}`,
+        )
     }
     lines.push(`disk Worker: doing ${Doing[this.words[G.DiskDoing]!]}`)
     return lines

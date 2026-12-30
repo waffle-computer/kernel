@@ -7,9 +7,8 @@ import { AT_CWD, BLOCK, type Calls, ChildEvent, GONE, SignalInfo, Stat } from ".
 import { codeOf, valueOf } from "../child-status.ts"
 import { handles } from "../handling.ts"
 import { fromTables } from "../process.ts"
-import { PipeEnds, WaitHow, Answer } from "../../core/shared-numbers.ts"
 import type { HostCalls } from "../../core/host-calls.ts"
-import { WaitEvent, WaitFor } from "../../tables/process.ts"
+import { PipeEnds, WaitEvent, WaitFor, WaitHow } from "../../tables/process.ts"
 import type { Task } from "../../worker/task/task.ts"
 import { Unfinished } from "../../worker/task/unfinished.ts"
 import type { AnyImport } from "../imports.ts"
@@ -100,7 +99,7 @@ export function releasedInRust(
       if (options & WaitOption.NOWAIT) how |= WaitHow.KEEPS
       const reply = core.wait(seat.proc.slot, WaitFor.Pid, job, how)
       if (!reply) throw new Error("missing wait reply")
-      seat.proc.forChild = reply.answer === Answer.NOT_YET
+      seat.proc.forChild = reply.answer === BLOCK
       if (seat.proc.forChild) host.parkedAt = reply.value
       if (reply.answer < 0) return reply.answer
       child.pid = reply.value

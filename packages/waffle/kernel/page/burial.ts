@@ -2,7 +2,7 @@
  * How the page ends a Worker without leaving anything half done, for the kernel's tables and the file store
  * alike: mark it, end its processes, stop it, wait for proof that it is gone, then use its number again.
  */
-import type { TableOwner } from "../core/table-owner.ts"
+import type { TableOwner } from "../core/host/table-owner.ts"
 import { loseDisk } from "../../store/disk/answers.ts"
 
 export interface Mortal {

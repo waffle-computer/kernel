@@ -18,11 +18,11 @@ import { tellOfLife } from "./process-files.ts"
 import { Life } from "../../../tables/rows.ts"
 import type { HostCalls, PipePair } from "../../../core/host-calls.ts"
 import { LongTime, stepsOf, TIME_UNITS } from "../../../core/long-times.ts"
-import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
+import { Answer, JobFor } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../../tables/commands.ts"
 import { ring } from "../../../lane/layout.ts"
-import { PIPE_TAG, QUARANTINE_TAG, MaskChange, Disposition, WaitEvent, WaitFor, Ready, WaitResult, type MemoryNeeds, type MemoryLimits, type MemoryRoom, type JobRequest, type ChildStart, type BellOf } from "../../../tables/process.ts"
-import { byteOf, knownAt, queueClock, Scheduler } from "../../../core/scheduler.ts"
+import { PIPE_TAG, QUARANTINE_TAG, MaskChange, Disposition, WaitEvent, WaitFor, WaitHow, Ready, WaitResult, type MemoryNeeds, type MemoryLimits, type MemoryRoom, type JobRequest, type ChildStart, type BellOf } from "../../../tables/process.ts"
+import { byteOf, knownAt, queueClock, Scheduler } from "../../../core/host/scheduler.ts"
 const WORD_BITS = 32
 
 /** Blocks from `first` up to `end`. */

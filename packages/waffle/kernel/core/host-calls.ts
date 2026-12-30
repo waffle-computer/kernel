@@ -7,6 +7,7 @@ import {
   type MemoryNeeds,
   type MemoryRoom,
   WaitResult,
+  PipeEnds,
 } from "../tables/process.ts"
 import type { SharedLock } from "../tables/shared-lock.ts"
 import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../tables/layout.ts"
@@ -24,7 +25,6 @@ import {
   Claimed,
   OpenHas,
   OpenHow,
-  PipeEnds,
   SocketFacts,
   SpawnHow,
   Step,

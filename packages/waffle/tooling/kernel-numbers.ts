@@ -49,13 +49,11 @@ import {
   OpenHow,
   PageErrno,
   PathHow,
-  PipeEnds,
   Shown,
   SocketFacts,
   SpawnHow,
   Step,
   TakenOver,
-  WaitHow,
   Wants,
 } from "../kernel/core/shared-numbers.ts"
 import {
@@ -85,6 +83,8 @@ import {
   WaitEvent,
   WaitFor,
   WaitResult,
+  PipeEnds,
+  WaitHow,
 } from "../kernel/tables/process.ts"
 import * as kernel from "../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../kernel/tables/memory.ts"
