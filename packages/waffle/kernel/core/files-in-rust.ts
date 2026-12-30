@@ -1,6 +1,6 @@
 /** The page's calls to the file store in Rust, as root unless they are for another process of the page. */
 import { BLOCK } from "../abi/calls.ts"
-import { Access, FdFlag, Open, rightsOfAccess, SetTime, Whence } from "../abi/wire.ts"
+import { Access, FdFlag, rightsOfAccess, SetTime, Whence } from "../abi/wire.ts"
 import { FileSystem } from "../core-ts/combined/devices.ts"
 import { FOLLOW, STAT_BYTES, StatHas } from "../core-ts/combined/core/five.ts"
 import { Errno, USER } from "../core-ts/combined/kernel/layout.ts"
@@ -186,8 +186,7 @@ export class FilesInRust {
     const access =
       (flags & OpenFlag.READ ? Access.READ : 0) | (flags & OpenFlag.WRITE ? Access.WRITE : 0)
     const how = [
-      // The page leads a session. Otherwise a terminal that it opens could become its own, and no program's session could have that one.
-      (flags & FOR_PROGRAMS) | Open.NOCTTY,
+      flags & FOR_PROGRAMS,
       BigInt(rightsOfAccess(access)),
       0n,
       flags & OpenFlag.APPEND ? FdFlag.APPEND : 0,
