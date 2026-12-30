@@ -1,5 +1,5 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
-import { PartState } from "../../../../kernel/shared-memory/calls.ts"
+import { Busy, MappingCalls, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import type { FromPage } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { DISK_OWNER, Errno, LANES } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
@@ -122,6 +122,69 @@ inRust("a failed post undoes only that Share and a later request can try again",
   disk.local.leaving(a.part)
   await scene.freed(a.part)
   expect(disk.local.get(a.part)).toBeUndefined()
+})
+
+inRust(
+  "a request fails although neither its buffer nor its answer could be posted at first",
+  async () => {
+    scene = new Scene({ stored: true })
+    const first = scene.join(scene.core.worker)
+    const a = scene.begin()
+    await scene.fill(a, first.local)
+    const error = new Error("failed post")
+    let failures = 0
+    // The buffer, its answer, and that answer once more.
+    const disk = scene.join(DISK_OWNER, (mail, local) => {
+      if (failures++ < 3) throw error
+      local.receive(mail)
+    })
+    // Because it has just joined, the page has tried by itself.
+    expect(await scene.page.request(a.part)).toBe(0)
+    failures = 0
+    expect(await disk.local.request(a.part)).toBe(Errno.IO)
+    expect(scene.errors).toEqual(Array.from({ length: 4 }, () => error))
+    expect(disk.local.isDue()).toBe(false)
+    expect(await disk.local.request(a.part)).toBe(0)
+    expect(disk.local.get(a.part)).toBe(first.local.get(a.part))
+    scene.commitAndUnmap(a.first)
+    scene.retire(a.part)
+    scene.page.leaving(a.part)
+    await scene.freed(a.part)
+  },
+)
+
+inRust("a failed post is undone also when its recipient holds the part for a moment", async () => {
+  scene = new Scene({ stored: true })
+  const a = scene.begin()
+  expect(await scene.page.request(a.part)).toBe(0)
+  const core = scene.forWorker(DISK_OWNER)
+  const calls = new MappingCalls(core)
+  const busy = (what: Busy): number => calls.call("mapping_busy", core.caller(0), a.part, what)
+  const error = new Error("failed post")
+  let fails = true
+  const disk = scene.join(DISK_OWNER, (mail, local) => {
+    if (!fails) return local.receive(mail)
+    // It finds the mark and doesn't know that no buffer comes.
+    expect(busy(Busy.Take)).toBe(0)
+    throw error
+  })
+  // By then it was tried once to undo that.
+  await Bun.sleep(1)
+  expect(scene.reader.call("mapping_part", scene.agent.caller(0), a.part)).toBe(PartState.Ready)
+  expect(scene.reader.part().disk).toBe(2)
+  expect(scene.woken).toEqual([])
+  fails = false
+  expect(busy(Busy.Release)).toBe(0)
+  expect(await scene.page.request(a.part)).toBe(0)
+  expect(scene.state(a.part)).toBe(PartState.Ready)
+  expect(scene.reader.part().disk).toBe(0)
+  expect(scene.woken).toEqual([DISK_OWNER])
+  expect(scene.errors).toEqual([error])
+  expect(await disk.local.request(a.part)).toBe(0)
+  expect(disk.local.get(a.part)).toBe(scene.page.get(a.part))
+  scene.rollback(a)
+  scene.page.leaving(a.part)
+  await scene.freed(a.part)
 })
 
 inRust("a failed start cannot claim the bit of its replacement", async () => {

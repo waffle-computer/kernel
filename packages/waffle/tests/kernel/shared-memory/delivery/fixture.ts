@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
 import { AT_CWD, makeWorld, type World } from "../../world.ts"
 import { Access, Open } from "../../../../kernel/abi/wire.ts"
-import { Busy, MappingCalls, PartState } from "../../../../kernel/shared-memory/calls.ts"
+import { Busy, MappingCalls, Pages, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import type { FromPage, Recipient } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { PageBuffers } from "../../../../kernel/shared-memory/delivery/page.ts"
 import { WorkerBuffers } from "../../../../kernel/shared-memory/delivery/worker.ts"
@@ -28,6 +28,8 @@ function hasAdmission(exports: WebAssembly.Exports): exports is WebAssembly.Expo
   return typeof exports.mapping_begin === "function" && typeof exports.mapping_finish === "function"
 }
 
+const STORE_PAGE = 4096
+const PAGES_PER_PIECE = 4
 export const SIZE = PAGE + 4 * BigUint64Array.BYTES_PER_ELEMENT
 
 export class Scene {
@@ -139,6 +141,32 @@ export class Scene {
     const { part } = calls.map()
     expect(this.state(part)).toBe(PartState.Asked)
     return { part, first }
+  }
+
+  /** The first Worker gets the buffer and reads the file into it. */
+  async fill(
+    { first, part }: { first: number; part: number },
+    local: WorkerBuffers,
+  ): Promise<SharedArrayBuffer> {
+    const calls = new MappingCalls(this.core)
+    const caller = this.core.caller(this.world.seat.proc.slot)
+    expect(await local.request(part)).toBe(0)
+    const home = local.get(part)!
+    const bytes = new Uint8Array(home)
+    expect(calls.call("mapping_busy", caller, part, Busy.Take)).toBe(0)
+    try {
+      for (let at = 0; at < PAGE / STORE_PAGE; at += 2) {
+        expect(calls.call("mapping_pages", caller, part, Pages.Load, at, 2, 0n)).toBe(2)
+        bytes.set(calls.stage, at * STORE_PAGE)
+        if ((at + 2) % PAGES_PER_PIECE === 0)
+          expect(calls.call("mapping_pages", caller, part, Pages.Load, at + 2, 0, 0n)).toBe(0)
+      }
+      expect(calls.call("mapping_fill", caller, first)).toBe(0)
+    } finally {
+      expect(calls.call("mapping_busy", caller, part, Busy.Release)).toBe(0)
+    }
+    expect(this.state(part)).toBe(PartState.Full)
+    return home
   }
 
   state(part: number): number {
