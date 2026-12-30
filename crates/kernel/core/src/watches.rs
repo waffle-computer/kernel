@@ -1,7 +1,7 @@
 //! The files that an `epoll` watches. Each watch is on the lists of its file, so that whoever changes the file finds it there.
 use crate::calls::Behind;
 use crate::epoll::news_of;
-use crate::ready::{Halt, Lists, Now, Unsaid, lists_of};
+use crate::ready::{Halt, Lists, Now, lists_of};
 use crate::sockets;
 use crate::waits::make_ready;
 use abi::layout::{Errno, FileKind, feature};
@@ -79,7 +79,7 @@ fn ask(me: Locked, thread: Slot, now: Now, watch: WatchId, asked: Asked) -> Resu
     me.set(row.events(), asked.events);
     me.set(row.data_low(), asked.data as u32);
     me.set(row.data_high(), (asked.data >> u32::BITS) as u32);
-    join_lists(me, watch)?;
+    join_lists(me, watch);
     let has_news = news_of(me, thread, now, watch)?.is_any();
     if has_news && !row.is_ready().get() {
         make_ready(me, watch);
@@ -156,20 +156,19 @@ fn move_all_of(me: Locked, file: FileId) {
 
 // The lists of a file
 
-fn join_lists(me: Locked, watch: WatchId) -> Result<(), Unsaid> {
+fn join_lists(me: Locked, watch: WatchId) {
     let row = watch.row();
     let file = row.file().get();
     let [_, second] = row.links();
     join_these(
         me,
         watch,
-        lists_of(me, file, row.events().get().want(), Ready::NOTHING)?,
+        lists_of(me, file, row.events().get().want(), Ready::NOTHING),
     );
     let epoll = row.epoll().get().filter(|_| is_quiet(file));
     if let Some(epoll) = epoll {
         join(me, watch, second, epoll.row().looked());
     }
-    Ok(())
 }
 #[inline(always)]
 fn join_these(me: Locked, watch: WatchId, [some, more]: Lists) {
@@ -258,15 +257,11 @@ pub fn tell_again(me: Locked, watch: WatchId) {
 /// the list they would keep their next news from waking anybody. They go together: that writes down one word for each, and three when
 /// they go one by one. What `tell_no_more` says about `make_ready` goes for them too.
 #[inline(always)]
-pub fn tell_no_more_before(
-    me: Locked,
-    epoll: EpollId,
-    first: Option<WatchId>,
-) -> Result<(), Unsaid> {
+pub fn tell_no_more_before(me: Locked, epoll: EpollId, first: Option<WatchId>) {
     let list = epoll.row();
     let mut next = list.first_ready().get();
     if next == first {
-        return Ok(());
+        return;
     }
     for _ in 0..WatchId::MOST {
         let Some(watch) = next.filter(|_| next != first) else {
@@ -280,13 +275,12 @@ pub fn tell_no_more_before(
             row.file().get(),
             row.events().get().want(),
             Ready::NOTHING,
-        )?;
+        );
         next = row.ready_after().get();
     }
     let place = first.map_or(list.last_ready(), |first| first.row().ready_before());
     me.set(list.first_ready(), first);
     me.set(place, None);
-    Ok(())
 }
 
 // An `epoll` that watches others

@@ -64,6 +64,7 @@ import { Change } from "../../../kernel/tables/watches.ts"
 import { readAlarm, setAlarm } from "../core.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { copyInto, copyOf, type Tables, tablesOf } from "../compared-tables.ts"
+import { PLACES } from "../../../tooling/kernel-numbers.ts"
 import {
   answering,
   AT_CWD,
@@ -79,6 +80,7 @@ import {
   type World,
 } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
+import { stopped } from "./broken.ts"
 import { CheckedCore, TimedCore } from "./checked.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -1131,11 +1133,13 @@ const cases: Readonly<Record<string, Case>> = {
     setProcessWord(kernel, second, P.Cpu, CPU)
     setProcessWord(kernel, second, P.Active, 1)
     setProcessWord(kernel, child.slot, P.NextThread, 0)
+    const end = (): void => endProcess(kernel, second, THREAD_OVER)
+    // With Rust the whole system ends, so nothing goes on after it.
+    if (kernel.core) return stopped(f, h, PLACES.ThreadOutsideItsProcess, second, end)
     let threw = false
     try {
-      endProcess(kernel, second, THREAD_OVER)
-    } catch (error) {
-      if (kernel.core && !(error instanceof WebAssembly.RuntimeError)) throw error
+      end()
+    } catch {
       threw = true
     }
     f.isTrue("its end throws, and nobody looks for it for ever", threw)
@@ -1148,7 +1152,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("CPU time of threads that are over", kernel.proc(child.slot, P.CpuPast), 0)
     f.equal("threads that are left", kernel.proc(child.slot, P.Threads), 1)
     setProcessWord(kernel, child.slot, P.NextThread, second + 1)
-    endProcess(kernel, second, THREAD_OVER)
+    end()
     f.equal("CPU time after its end", kernel.proc(child.slot, P.CpuPast), CPU)
     f.equal("threads after its end", kernel.proc(child.slot, P.Threads), 0)
     f.isWhole(h)
