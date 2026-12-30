@@ -146,9 +146,12 @@ test(
       "out",
       "--locked",
     ]
-    const result = await run(base, example)
+    const result = await run(base, example.concat("-vv", json))
     assert.match(result.stderr, /instead of locked 0.2.189/)
-    await execute(join(base.cwd, "out", privateTarget, "debug/examples/probe.wasm"), "42\n")
+    assert.match(result.stderr, /\[app 0\.1\.0\] cargo:rustc-link-lib=static=answer/)
+    const path = join(base.cwd, "out", privateTarget, "debug/examples/probe.wasm")
+    assert.equal(commands(result)[0].executable, path)
+    await execute(path, "42\n")
     for (const cwd of [ws.cwd, join(ws.cwd, "app")])
       await invoke({ ...base, cwd }, ["--features", "probe", "--locked"])
     const threaded = await run(base, example.concat("--target", threadsTarget))
