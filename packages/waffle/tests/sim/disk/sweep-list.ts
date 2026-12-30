@@ -3,7 +3,7 @@ import { type RunReport, type Subject, Verdict } from "../engine.ts"
 import { AS_PROGRAM, Outcome, outcomeOf, parseSeconds, TimeLimit } from "../outcome.ts"
 import { caseNames, cases, type CaseName } from "./cases.ts"
 import { type DiskWith, nameOfCode } from "./defects.ts"
-import { isKnown, knownAt } from "./known-points.ts"
+import { isKnown, knownAt, knownIn, turnsWithKnown } from "./known-points.ts"
 import { turnsBefore, type DiskInput } from "./scenario.ts"
 import { pointOf, sweptTurns, type SweptTurn } from "./sweep-points.ts"
 import { runInput, showTrace, turnsOf, type TurnNote } from "./trace.ts"
@@ -144,6 +144,19 @@ class Sweep {
     }
     return true
   }
+  /** Known points of this turn that the sweep doesn't come to. If they were left out in silence, nobody would hear that the fault is gone. */
+  private missKnown(findings: Findings, place: string, stepsOfEvent: Map<string, number>): void {
+    if (!mayBeKnown(this.options)) return
+    for (const point of knownIn(place)) {
+      const [event = "", step] = point.split("/")
+      const steps = stepsOfEvent.get(event) ?? 0
+      if (!this.isChosen(event) || Number(step) < steps) continue
+      findings.addOther(
+        `${place}/${point}`,
+        `a known point was not visited, because ${event} comes at ${steps} steps`,
+      )
+    }
+  }
   private isChosen(event: string): boolean {
     return this.options.event?.split(",").some((part) => event.includes(part)) ?? true
   }
@@ -153,11 +166,14 @@ class Sweep {
     const note = await this.stepsOf(findings, place, turn)
     if (!note) return findings
     const input = inputOf(name, this.options)
+    const tried = new Map<string, number>()
     for (const event of Object.keys(turn.events).filter((event) => this.isChosen(event))) {
       const steps = Math.min(event.includes(CALL_EVENT) ? note.pauses : note.steps, MOST_STEPS)
       const inputAt = (step: number): DiskInput => pointOf(input, turn, event, step)
       if (!(await this.event(findings, `${place}/${event}`, steps, inputAt))) return findings
+      tried.set(event, steps)
     }
+    this.missKnown(findings, place, tried)
     findings.isWhole = true
     return findings
   }
@@ -173,6 +189,16 @@ class Sweep {
     this.say(`== ${point}, code ${nameOfCode(this.options.with)}: ${report.verdict}`)
     showTrace(report)
   }
+  /** Known points of turns that these cases don't have any more. */
+  private missTurns(names: readonly string[], turns: ReadonlySet<string>): Findings {
+    const findings = new Findings(this.options)
+    if (!mayBeKnown(this.options)) return findings
+    const gone = turnsWithKnown.filter(
+      (turn) => names.includes(turn.split("/")[0]!) && !turns.has(turn),
+    )
+    for (const turn of gone) findings.addOther(turn, "has known points, but there is no such turn")
+    return findings
+  }
   async all(): Promise<Outcome> {
     const { options, limit, say } = this
     const [part = 0, parts = 1] = options.part.split("/").map(Number)
@@ -181,7 +207,12 @@ class Sweep {
     )
     const share = all.filter((_, i) => i % parts === part)
     const spent = (): string => limit.spent.toFixed(0)
-    let [points, failed, others, done] = [0, 0, 0, 0]
+    const gone = this.missTurns(
+      options.names,
+      new Set(all.map(([name, { index }]) => `${name}/${index}`)),
+    )
+    gone.print(say)
+    let [points, failed, others, done] = [0, 0, gone.otherFaults, 0]
     const isStopped = (): boolean => failed + others > 0 && !options.all
     for (const [name, turn] of share) {
       if (limit.isOver || isStopped()) break

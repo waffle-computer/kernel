@@ -254,6 +254,11 @@ const FAULTS: readonly KnownFault[] = [
 const KNOWN: ReadonlyMap<string, KnownFault> = new Map(
   FAULTS.flatMap((fault) => fault.points.map((point) => [point, fault] as const)),
 )
+/** The known points of each turn, as `EVENT/STEP`. */
+const BY_TURN = Map.groupBy(KNOWN.keys(), (point) => point.split("/", 2).join("/"))
+export const turnsWithKnown: readonly string[] = Array.from(BY_TURN.keys())
+export const knownIn = (turn: string): readonly string[] =>
+  (BY_TURN.get(turn) ?? []).map((point) => point.slice(turn.length + 1))
 export const knownAt = (point: string): KnownFault | undefined => KNOWN.get(point)
 export const isKnown = (fault: KnownFault, { violation }: RunReport): boolean =>
   violation?.property === fault.property && fault.isIt(violation.detail, violation.cause)
