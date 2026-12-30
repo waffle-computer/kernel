@@ -143,7 +143,7 @@ export function waitsOf(
     renew: (() => Number(placement.renew(seat) === BLOCK)) as WebAssembly.ImportValue,
     wait: wait(Restart.SYS),
     wait_once: wait(Restart.NOHAND),
-    wait_on: wait(Restart.NOINTR),
+    wait_on: wait(Restart.DISK),
     // The handlers that are due run at the end of every call, and before that a program that is stopped waits to go on.
     called: placement.blocking(seat, handlerCheck(seat, calls)),
     now: (() => performance.now()) as WebAssembly.ImportValue,

@@ -23,6 +23,11 @@ export enum Restart {
   NOINTR = 3,
   /** Go on, unless a handler without SA_RESTART took a signal that asks the program to end: it waits for a download, which can take long. See `ruleNow`. */
   DOWNLOAD = 4,
+  /**
+   * No handler runs in this wait, as in one of Linux for the disk. It runs when the call is over. A call in several steps counts on
+   * that: a handler could give its descriptor to another file, and the next step would go on in that one.
+   */
+  DISK = 5,
 }
 /** What `__waffle_signal_dispatch` returns. */
 const RAN = 1
@@ -255,6 +260,10 @@ const ruleNow = <P>(
   { restart }: SeldomWaits | BlockingImport,
 ): Restart => (calls.takeAskedPage?.(proc) ? Restart.DOWNLOAD : restart)
 
+/** Whether no signal ends the call. */
+const goesOn = (restart: Restart): boolean =>
+  restart === Restart.NOINTR || restart === Restart.DISK
+
 /** Whether the interrupted call is repeated, from the first handler's flags. Zero: none ran, and `NOBODY`: there is none. */
 function repeats(restart: Restart, ran: number): boolean {
   if (ran === 0 || restart === Restart.NOINTR) return true
@@ -280,7 +289,7 @@ function madeAfter(
  */
 function isCut<P>(calls: Calls<P>, { proc, dispatch }: Seat<P>, restart: Restart): boolean {
   if (restart === Restart.DOWNLOAD) return !dispatch && calls.isAskedToEnd?.(proc) === true
-  return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
+  return !goesOn(restart) && calls.cutShort?.(proc, restart === Restart.SYS) === true
 }
 /** The same, before each wait. A signal that has ended the program may have come before the call could note that it waits. */
 function endsNow<P>(calls: Calls<P>, seat: Seat<P>, restart: Restart): boolean {
@@ -289,7 +298,8 @@ function endsNow<P>(calls: Calls<P>, seat: Seat<P>, restart: Restart): boolean {
 }
 /** Whether a signal changes nothing for a call that waits and isn't cut: nobody takes it, and the call goes on for every one. */
 const isFutile = <P>({ dispatch }: Seat<P>, restart: Restart): boolean =>
-  !dispatch && (restart === Restart.NOINTR || restart === Restart.DOWNLOAD)
+  restart === Restart.DISK ||
+  (!dispatch && (restart === Restart.NOINTR || restart === Restart.DOWNLOAD))
 /** Notes whether the program has left the signals that are due, after its handlers `ran`. Then the call looks once more and waits. */
 function noteLeft<P>(calls: Calls<P>, { proc }: Seat<P>, { left }: SeldomWaits, ran: number): void {
   if (left) left.isLeft = !(ran & RAN) && calls.deliverable(proc)
@@ -498,7 +508,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
       const hasStopped = await sleep(proc, stops)
       // After every sleep, also when handlers run first now: with this mark the call would sleep over the next signal.
       if (waits.left) waits.left.isLeft = false
-      if (!hasStopped || !calls.deliverable(proc)) return BLOCK
+      if (!hasStopped || rule === Restart.DISK || !calls.deliverable(proc)) return BLOCK
     }
     try {
       const ran = await handlers(seat)
@@ -763,7 +773,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       const hasStopped = sleep(proc, stops)
       // After every sleep, also when handlers run first now: with this mark the call would sleep over the next signal.
       if (waits.left) waits.left.isLeft = false
-      if (!hasStopped || !calls.deliverable(proc)) return BLOCK
+      if (!hasStopped || rule === Restart.DISK || !calls.deliverable(proc)) return BLOCK
     }
     try {
       const ran = handlers(seat)

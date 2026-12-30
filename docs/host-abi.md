@@ -1556,6 +1556,10 @@ Other waits of these calls keep their own rules. No handled signal ends a `stat`
 for the disk. An `open` of a FIFO that waits for the other end fails with `EINTR` after any handler without
 `SA_RESTART`, as on Linux.
 
+In the Rust core, the handler of a signal that comes while a call waits for the disk runs when that call is over, as on
+Linux. A `read`, `write`, `pread` or `pwrite` in several steps would otherwise go on in another file when the handler
+gives its descriptor to that one.
+
 No other signal makes the call fail, with or without `SA_RESTART`. A shell's `SIGCHLD` handler, for
 example, usually has no `SA_RESTART`, and `job & exec grep foo` must not fail because the job ended.
 The same goes for a repeating `SIGALRM`, and for a program that opens a file while its child ends.
