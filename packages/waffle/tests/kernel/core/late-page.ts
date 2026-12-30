@@ -1,4 +1,6 @@
 /** A page that brings names and contents of files when a program first wants them, as the test tells it to. */
+import { SignalMode } from "../../../kernel/abi/wire.ts"
+import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
@@ -6,7 +8,6 @@ import { Making } from "../../../kernel/core/making.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { AskField, fileAt, LoadField, Head } from "../../../kernel/tables/store.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import {
   newStat,
   ROOT_INO,
@@ -119,7 +120,7 @@ export class Page {
         return
       }
       this.goTo(ELSEWHERE)
-      if (way === Way.ENDS) kernel.end(other, THREAD_OVER)
+      if (way === Way.ENDS) endProcess(kernel, other, THREAD_OVER)
     }
   }
   /** Another Worker has the lock until the program waits for that. Answers how often it has waited. */
@@ -197,16 +198,16 @@ export class Page {
     signal: number = USR1,
     flags = RAN,
   ): void {
-    const { kernel, calls } = this.own
+    const { calls } = this.own
     const { task } = this.h
-    kernel.dispose(task.slot, signal, Disposition.Handle, false)
+    this.own.by.setSignal(task, signal, SignalMode.HANDLE)
     this.program.place.seat.dispatch = () => {
       if (calls.claim(task, new SignalInfo()) !== signal) return 0
       handler()
       return flags
     }
     this.act = (question) => {
-      if (this.waits === 1) return void kernel.kill(task.pid, signal)
+      if (this.waits === 1) return void this.own.signals.kill(task.pid, signal)
       act(question)
     }
   }

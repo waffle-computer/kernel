@@ -98,7 +98,7 @@ const group = (p: Program): void => {
 const signaled =
   (signal: number) =>
   (p: Program): number =>
-    p.kernel.killGroup(p.children[0]?.pid ?? NOBODY, signal)
+    p.signalGroup(p.children[0]?.pid ?? NOBODY, signal)
 const GROUPS: Cases = {
   // One after the other, as when a program does it.
   "the page signals a group": { isInPieces: true, prepare: group, call: signaled(Signal.INT) },
@@ -120,7 +120,7 @@ function system(p: Program): void {
   p.world.programs.beFirst(p.task.slot)
   childOf(p)
   as(p, childOf(p), () => mask(p, MaskChange.Block, Signal.TERM, Signal.INT))
-  p.kernel.end(childOf(p).slot, STATUS)
+  p.end(childOf(p).slot, STATUS)
 }
 const SYSTEMS: Cases = {
   "be the first process": { call: first },
@@ -320,7 +320,7 @@ const APPS: Cases = {
   "count an app when some have ended": {
     prepare: (p) => {
       withApp(p)
-      p.kernel.end(p.children[0]!.slot, STATUS)
+      p.end(p.children[0]!.slot, STATUS)
     },
     call: (p) => appCount(p.kernel, APP.pid),
   },

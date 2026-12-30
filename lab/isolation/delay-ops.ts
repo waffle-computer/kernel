@@ -1,4 +1,5 @@
 /** What a program Worker does to measure delays: `cat` on a terminal gives back each key, while a hog runs beside it. */
+import { HostSignals } from "../../packages/waffle/tests/kernel/host-signals.ts"
 import { DASH, ENV, run, type Runner, type Terminal } from "../combined/driver.ts"
 import { P, ProcState, Signal } from "../../packages/waffle/kernel/tables/layout.ts"
 
@@ -36,7 +37,7 @@ export function delayOps(host: () => Runner) {
     },
     async hogStop(): Promise<void> {
       const { kernel } = host().calls
-      for (const slot of live()) if (!spared.has(slot) && kernel.proc(slot, P.Parent) >= 0) kernel.kill(kernel.proc(slot, P.Pid), Signal.KILL)
+      for (const slot of live()) if (!spared.has(slot) && kernel.proc(slot, P.Parent) >= 0) new HostSignals(kernel).kill(kernel.proc(slot, P.Pid), Signal.KILL)
     },
   }
 }
