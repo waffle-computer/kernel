@@ -237,12 +237,12 @@ export class RustCore extends HostCalls {
       spend: (calls: number) => this.spend(calls),
       random: (bytes: number) => this.random(bytes),
     }
-    this.kernel = new WebAssembly.Instance(modules.kernel, {
+    this.kernel = linked(modules.kernel, {
       kernel: { memory: modules.tables },
       at: addressesOf(modules, at, worker),
       host,
       ...sim,
-    }).exports
+    })
     // One from another build, such as an old one in a cache, would write into the wrong words.
     if (this.atOnce.version?.() !== TABLES_VERSION)
       throw new WebAssembly.LinkError("the kernel's module was built for other tables")
