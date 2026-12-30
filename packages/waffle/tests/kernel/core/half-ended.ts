@@ -374,8 +374,9 @@ const cases: Record<string, Case> = {
   "the page is cut off at any step of a burial, and the next one finds a program that goes on with another":
     buried(() => beginNext(GONE), nextProgram),
 }
-cases["SIGKILL of the page is cut off, and so is the repair at any step, and its next call makes up for it"] =
-  afterEnd(ENDS.SIGKILL!, pageRepairs, PAGE_OWNER)
+cases[
+  "SIGKILL of the page is cut off, and so is the repair at any step, and its next call makes up for it"
+] = afterEnd(ENDS.SIGKILL!, pageRepairs, PAGE_OWNER)
 for (const [name, end] of Object.entries(ENDS))
   for (const [fate, tried] of Object.entries(FATES)) cases[`${name} ${fate}`] = afterEnd(end, tried)
 for (const [name, prepare] of Object.entries(BURIED))

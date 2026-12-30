@@ -60,7 +60,7 @@ const PROCESS = fieldsOf(
     NoChildWait: isSaid,
     NoChildStop: isSaid,
     IsPage: isSaid,
-    FirstLeft: named(Left),
+    FirstLeft: (value, at) => (value === Left.AllThreads ? "and all others" : isSaid(value, at)),
     Exit: (value) => (value === 0 ? undefined : ending(value - 1)),
     Terminal: lessOne,
     Memory: lessOne,

@@ -466,7 +466,8 @@ const EXEC: Cases = {
   },
   "the last thread leaves for a program that one Worker can start": {
     isInPieces: true,
-    prepare: (p) => replaced(p, undefined, OTHER),
+    // It is there, and hasn't told that it can start this one.
+    prepare: (p) => replaced(p, () => comes(p), OTHER),
     call: goesOn,
   },
   "the last thread leaves a program that was a file": {

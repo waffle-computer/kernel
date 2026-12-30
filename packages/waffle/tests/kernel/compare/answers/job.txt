@@ -577,8 +577,8 @@ end with something that was kept
   root: last child none → 6 with status 0
   child 1: state runs → over with status 0, worker 2 → -1, kept memory 0 → none, works in /open → none, exit none → status 0
   memory 0 is gone
-  may stop with: child 1: worker 2 → 1, works in /open → none, exit none → status 0
-  may stop with: child 1: worker 2 → 1, kept memory 0 → none, works in /open → none, exit none → status 0; memory 0 is gone
+  may stop with: child 1: works in /open → none, exit none → status 0, first left none → and all others
+  may stop with: child 1: kept memory 0 → none, works in /open → none, exit none → status 0, first left none → and all others; memory 0 is gone
   no Linux has checked this: `world.kernel.core`
 
 hand on what was kept

@@ -69,8 +69,8 @@ pub extern "C" fn close_program(caller: u32) -> Answer {
 }
 
 /// The process goes on with another program as soon as all of its threads have left this one, in the Worker `only`, or in any that can
-/// start it: with -1, and when that one is gone by then. For `/proc` its path and its arguments are on the stage, see `name_program`. Answers false, with nothing
-/// changed, when it ends or when another thread was first.
+/// start it: with -1, and when that one is gone by then. For `/proc` its path and its arguments are on the stage, see `name_program`.
+/// Answers false, with nothing changed, when it ends or when another thread was first.
 #[unsafe(no_mangle)]
 pub extern "C" fn replace(
     caller: u32,
