@@ -36,7 +36,12 @@ function waffleTarget(base: TargetSpec, cTarget: WasiTarget) {
   const linkerArgs = base["pre-link-args"]["wasm-lld"].filter(
     (arg) => !arg.startsWith("--max-memory="),
   )
-  linkerArgs.push(`--max-memory=${profiles[cTarget].maxBytes}`)
+  if (cTarget === WASI_THREADS_TARGET) linkerArgs.push(`--max-memory=${profiles[cTarget].maxBytes}`)
+  else {
+    const stack = linkerArgs.findIndex((arg) => arg.startsWith("stack-size="))
+    if (linkerArgs[stack - 1] !== "-z") throw new Error("Unexpected rustc stack arguments")
+    linkerArgs.splice(stack - 1, 2)
+  }
   // Derive both lists from LLD. The upstream threaded Clang list has a stray comma after --export-memory.
   const driverArgs = linkerArgs.map((arg) => `-Wl,${arg}`)
   driverArgs.push(`--target=${cTarget}`)

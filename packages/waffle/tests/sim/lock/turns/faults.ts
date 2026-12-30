@@ -13,8 +13,8 @@ export const faults = [
     "taken-in-two-steps",
     ALONE,
     LOCK,
-    "if (Atomics.load(w, Head.LOCK) === 0 && Atomics.compareExchange(w, Head.LOCK, 0, this.mine) === 0) return",
-    "if (Atomics.load(w, Head.LOCK) === 0 && Atomics.store(w, Head.LOCK, this.mine)) return",
+    "Atomics.compareExchange(w, Head.LOCK, NO_HOLDER, this.mine) === NO_HOLDER",
+    "Atomics.store(w, Head.LOCK, this.mine)",
   ),
   fault(
     "wait-noted-in-two-steps",
