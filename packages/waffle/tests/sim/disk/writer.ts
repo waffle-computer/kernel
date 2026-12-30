@@ -358,13 +358,13 @@ export class Writer {
     volume.close(handle)
   }
   private emptied(path: string): void {
-    const { past, volume } = this
+    const { past } = this
     const model = past.stateAt(past.latest)
     if (!model.has(path)) this.add((next) => next.created(path), path)
     else if (model.bytesOf(path).length > 0 || model.isElsewhere(path))
       this.add((next) => next.resized(path, 0), path)
-    // The other core leaves an empty one as it was.
-    else if (volume.renewsEmpty) this.add((next) => next.renewed(path), path)
+    // As on Linux.
+    else this.add((next) => next.renewed(path), path)
   }
 
   private keep(path: string): void {

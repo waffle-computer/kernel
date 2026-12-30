@@ -4,13 +4,12 @@ import { R } from "../../../store/disk/root.ts"
 import { DiskCheck, OrderCheck } from "./checks.ts"
 import type { CaseName } from "./cases.ts"
 import { type SuiteMutant } from "../engine.ts"
-import { coreFile, diskFile, tableFile } from "./sources.ts"
+import { diskFile } from "./sources.ts"
 
 const DISK = diskFile("disk.ts")
 const ASIDE = diskFile("aside.ts")
 const LOG = diskFile("segment-log.ts")
 const TREES = diskFile("trees.ts")
-const FILES = coreFile("combined", "files.ts")
 const RECOVERY = diskFile("loss.ts")
 const VOLUME = diskFile("volume.ts")
 const ROOT = diskFile("root.ts")
@@ -772,15 +771,6 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "number-of-a-deleted-file",
   },
   {
-    // A directory leaves memory although the disk still has a name that was taken away.
-    name: "unsaved-names-leave",
-    file: tableFile("names.ts"),
-    find: "    if (w[p + I.DIRTY] !== 0) return\n",
-    replace: "",
-    caughtBy: DiskCheck.REPLIES,
-    foundIn: "name-goes-during-a-commit",
-  },
-  {
     name: "harmed-node-unnoticed",
     file: diskFile("node-reader.ts"),
     find: "    if (!fits(words, block, sum)) throw new Damaged(`names and metadata in block ${block}`)\n",
@@ -797,14 +787,6 @@ export const mutants: readonly DiskDefect[] = [
     replace: "    if (near) return near\n",
     caughtBy: DiskCheck.REPLIES,
     foundIn: "nodes-leave-memory",
-  },
-  {
-    name: "harmed-contents-unnoticed",
-    file: tableFile("page-cache.ts"),
-    find: "block + i) !== this.sums[i]) return false\n",
-    replace: "block + i) === undefined) return false\n",
-    caughtBy: DiskCheck.HARM,
-    foundIn: "every-block-is-harmed",
   },
   {
     name: "harmed-map-unnoticed",
@@ -833,39 +815,6 @@ export const mutants: readonly DiskDefect[] = [
     harmedWord: R.VERSION,
   },
   {
-    // Whoever wrote over the page while the disk read the old one loses that.
-    name: "old-page-takes-the-place-of-a-new-one",
-    file: tableFile("page-cache.ts"),
-    find: "if (slot <= 0 || w[slot] !== -block) return 0",
-    replace: "if (slot <= 0) return 0",
-    caughtBy: DiskCheck.CONTENTS,
-    foundIn: "page-changes-while-it-comes",
-  },
-  {
-    name: "old-map-takes-the-place-of-a-new-one",
-    file: tableFile("page-cache.ts"),
-    find: "if (pointer <= 0 || w[pointer] !== COLD_MAP) return true",
-    replace: "if (pointer <= 0) return true",
-    caughtBy: DiskCheck.CONTENTS,
-    foundIn: "file-gets-a-new-map-while-the-old-one-comes",
-  },
-  {
-    name: "cut-places-come-back",
-    file: tableFile("page-cache.ts"),
-    find: "if (firstOf(map, i) >= cut) w[to + i] = 0",
-    replace: "if (firstOf(map, i) >= Infinity) w[to + i] = 0",
-    caughtBy: DiskCheck.CONTENTS,
-    foundIn: "file-is-cut-while-its-map-comes",
-  },
-  {
-    name: "file-does-not-say-what-its-contents-are",
-    file: tableFile("changes.ts"),
-    find: "    if (type === FileType.FILE && this.w[r + I.AUX] !== 0) putSource(this.named, this.w, this.at, ino)\n",
-    replace: "",
-    caughtBy: DiskCheck.OPENS,
-    foundIn: "file-says-what-its-contents-are",
-  },
-  {
     name: "arrived-contents-still-have-a-hash",
     file: diskFile("index.ts"),
     find: `    if (count <= Saved.AUX && words[at + Saved.MODE]! >>> TYPE_SHIFT === FileType.FILE)
@@ -876,32 +825,6 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "contents-arrive-in-steps",
   },
   {
-    // As if the pages that a file has already were its contents.
-    name: "elsewhere-is-not-saved",
-    file: tableFile("records.ts"),
-    find: "  inode[Saved.AUX] = aux !== 0 && w[r + I.MODE]! >>> TYPE_SHIFT === FileType.FILE ? HAS_SOURCE : aux\n",
-    replace: "  inode[Saved.AUX] = w[r + I.MODE]! >>> TYPE_SHIFT === FileType.FILE ? 0 : aux\n",
-    caughtBy: DiskCheck.OPENS,
-    foundIn: "file-says-what-its-contents-are",
-  },
-  {
-    name: "emptied-file-keeps-its-hash",
-    file: tableFile("shared-store.ts"),
-    find: "    if (isElsewhere && (errno === 0 || errno === MORE)) this.dropSource(ino)\n",
-    replace: "",
-    caughtBy: DiskCheck.STATE,
-    foundIn: "file-with-other-contents-is-emptied",
-  },
-  {
-    // In between, the size is not that of the contents any more.
-    name: "hash-stays-until-the-file-is-empty",
-    file: tableFile("shared-store.ts"),
-    find: "    if (isElsewhere && (errno === 0 || errno === MORE)) this.dropSource(ino)\n",
-    replace: "    if (isElsewhere && errno === 0) this.dropSource(ino)\n",
-    caughtBy: DiskCheck.STATE,
-    foundIn: "emptying-ends-between-two-steps",
-  },
-  {
     // Everything is written, but no commit names it yet.
     name: "sync-does-not-wait-for-the-commit",
     file: DISK,
@@ -909,32 +832,6 @@ export const mutants: readonly DiskDefect[] = [
     replace: "    return this.isProven\n",
     caughtBy: DiskCheck.STATE,
     foundIn: "sync-comes-after-room-was-made",
-  },
-  {
-    // The new contents then have the old ones behind them.
-    name: "update-keeps-old-pages",
-    file: FILES,
-    find: "    const result = this.shorten(ino, 0)\n",
-    replace: "    const result: number = 0\n",
-    caughtBy: DiskCheck.GIVES,
-    foundIn: "old-contents-had-begun-to-arrive",
-  },
-  {
-    name: "first-step-counts-as-all",
-    file: FILES,
-    find: "    if (total >= 0) this.dropSource(ino)\n",
-    replace: "    this.dropSource(ino)\n",
-    caughtBy: DiskCheck.REPLIES,
-    foundIn: "contents-arrive-in-steps",
-  },
-  {
-    // As if what somebody has said about a file of their own were the system image's.
-    name: "update-takes-any-file",
-    file: FILES,
-    find: "this.typeOf(ino) === FileType.FILE && (this.w[this.inode(ino) + I.MODE]! & ModeFlag.OF_IMAGE) !== 0",
-    replace: "this.isElsewhere(ino)",
-    caughtBy: DiskCheck.STATE,
-    foundIn: "programs-take-no-names-from-others",
   },
   {
     // Whoever has tried to write its record, and finds none of it there, is still the only one.
@@ -1050,14 +947,6 @@ export const mutants: readonly DiskDefect[] = [
     foundIn: "newest-record-given-late-and-a-visitor-saves",
   },
   {
-    name: "mark-goes-with-a-new-mode",
-    file: tableFile("shared-store.ts"),
-    find: "(old & ~PERMISSIONS) | (mode & PERMISSIONS)",
-    replace: "((old >>> 16) << 16) | (mode & PERMISSIONS)",
-    caughtBy: DiskCheck.STATE,
-    foundIn: "file-says-what-its-contents-are",
-  },
-  {
     // A rescue then has a file that does not say so, and its pages are taken for its contents.
     name: "rescue-forgets-lost-places",
     file: diskFile("rescue.ts"),
@@ -1074,16 +963,6 @@ export const mutants: readonly DiskDefect[] = [
     replace: "    () => {},\n    () => true,\n",
     caughtBy: DiskCheck.HARM,
     foundIn: "every-block-is-harmed",
-  },
-  {
-    // The program gets zeros and no error.
-    name: "unreadable-contents-are-empty",
-    file: tableFile("page-cache.ts"),
-    find: "      return false\n    }\n    for (let i = 0; i < count; i++) if (checksum(",
-    replace:
-      "      this.incoming.fill(0)\n      return true\n    }\n    for (let i = 0; i < count; i++) if (checksum(",
-    caughtBy: DiskCheck.CONTENTS,
-    foundIn: "sector-stays-unreadable",
   },
   { ...youngVolumeRefused, caughtBy: DiskCheck.OPENS, foundIn: "first-record-alone" },
   {

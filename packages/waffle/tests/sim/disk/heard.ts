@@ -116,9 +116,12 @@ const WAITS: Answered = [OpKind.ARRIVE, StoreErrno.AGAIN]
 const IS_READ: Answered = [OpKind.READ, 0]
 /**
  * What it has to be in `contents-wait-for-room-on-a-full-disk`, where a refused write explains any errno. The program that waits hears
- * that the disk is full only from the core in Rust. With both, later reads find the contents.
+ * that the disk is full, and later reads find the contents.
  */
-export const answersOnFullDisk = {
-  TYPESCRIPT: [WAITS, WAITS, IS_READ, IS_READ],
-  RUST: [WAITS, WAITS, [OpKind.ARRIVE, StoreErrno.NOSPC], IS_READ, IS_READ],
-} as const satisfies Record<string, readonly Answered[]>
+export const answersOnFullDisk: readonly Answered[] = [
+  WAITS,
+  WAITS,
+  [OpKind.ARRIVE, StoreErrno.NOSPC],
+  IS_READ,
+  IS_READ,
+]

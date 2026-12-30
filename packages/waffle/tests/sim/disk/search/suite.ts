@@ -47,11 +47,11 @@ function judge(world: World, checked: ReadonlySet<string>, found: Finding | unde
  */
 export function searchSuite<Input>(
   options: SearchOptions<Input>,
+  /** The core, for a program that opens the shared store. */
   build?: () => Promise<BuiltCore & { readonly fingerprint: string }>,
-): Suite<Input> & { readonly options: SearchOptions<Input> } {
+): Suite<Input> {
   const { name, program, usesStore, input, checks, witnesses = [], mutants = [] } = options
   return {
-    options,
     name,
     input,
     always: checks,

@@ -4,12 +4,12 @@ import { MANY_MEMORIES } from "../engine.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import { DiskCheck } from "./checks.ts"
 
-/** The programs of `fixedLists`. */
+/** The programs of `fixedLists` in `rust/long.ts`. */
 export const SWEEP = "sweep.ts"
 const TORN_PAIRS = "torn-pairs.ts"
 type Args = readonly string[]
 
-/** A few points of each list. It has as many of them on both cores. */
+/** A few points of each list. */
 const PARTS: readonly (readonly [program: string, args: Args, says: string])[] = [
   [SWEEP, ["--event", "broken", "disk-stays-broken"], "as it is: 0 of 50 points fail"],
   [TORN_PAIRS, ["--part", "0/1200"], "as it is: 50 runs, in 2 of them something never came"],
@@ -26,7 +26,7 @@ export interface ListFault {
   readonly fault: string
   readonly says: string
 }
-/** In the files of the store, so both cores can have them. */
+/** In the files of the store. */
 const FAULTS: readonly ListFault[] = [
   {
     program: SWEEP,
@@ -58,7 +58,7 @@ async function run(path: string, args: Args): Promise<readonly [code: number, sa
   return [await list.exited, said]
 }
 
-/** The lists as `sim:long` runs them, by the programs in `folder`. `others` are faults of that core alone. */
+/** The lists as `sim:long` runs them, by the programs in `folder`. `others` are faults of the core. */
 export function testLists(folder: string, others: readonly ListFault[] = []): void {
   test.each(PARTS)(
     `${folder}: %s goes through %j`,

@@ -1,12 +1,19 @@
 import { expect, test } from "bun:test"
 import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
-import { coreInTypescript } from "./calls-in-typescript.ts"
-import { Medium } from "./medium.ts"
-import { plainFile } from "./plain-file.ts"
+import { Medium } from "../disk/medium.ts"
+import { plainFile } from "../disk/plain-file.ts"
+import { coreOfPage } from "./build.ts"
+import { RUST_CHANGES } from "./planted.ts"
+import { coreInRust } from "./volume-calls.ts"
+
+const PAGES = 128
+const makeTables = coreInRust(await coreOfPage(RUST_CHANGES), (rule, holds, cause) => {
+  if (!holds) throw new Error(`${rule}: ${cause}`)
+})
 
 function mount(medium: Medium, pause: () => void) {
-  const { memory, at, diskParts } = coreInTypescript(128)
+  const { memory, at, diskParts } = makeTables(PAGES)
   const { make } = diskParts(pause)
   return openVolume(memory, at, DISK_OWNER + 1, plainFile(medium), undefined, undefined, make)
 }

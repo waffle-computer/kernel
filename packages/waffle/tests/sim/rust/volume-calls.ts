@@ -18,10 +18,10 @@ import { ROOT_UID } from "../../../kernel/tables/layout.ts"
 import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Head, LoadField, PAGE } from "../../../kernel/tables/store.ts"
-import { PageInRust, RustPageOwner } from "../../../kernel/core/page-in-rust.ts"
+import { PageInRust, PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { diskStart } from "../../../kernel/core/disk/parts.ts"
 import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
-import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
+import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import {
@@ -168,7 +168,6 @@ interface Bringing {
 }
 
 class CallsInRust implements Calls {
-  readonly renewsEmpty = true
   /** A call waits for a page or a name. The question is in the tables. */
   isWaiting = false
   /** That call is being made again. What the disk has answered is for it alone. */
@@ -177,7 +176,7 @@ class CallsInRust implements Calls {
   private isForRoom = false
   /** The contents that a call brings which waits. */
   private bringing: Bringing | undefined
-  private readonly kernel: RustPageOwner
+  private readonly kernel: PageOwner
   private readonly core: SteppedCore
   private readonly page: PageAlone
   readonly pageFiles: PageFiles
@@ -197,7 +196,7 @@ class CallsInRust implements Calls {
     check: Check,
   ) {
     const { memory, at } = tables
-    this.kernel = new RustPageOwner(
+    this.kernel = new PageOwner(
       memory,
       at,
       undefined,
@@ -206,7 +205,7 @@ class CallsInRust implements Calls {
     const { page } = this.kernel
     if (!(page instanceof PageAlone)) throw new Error("missing volume call observer")
     this.page = page
-    this.pageFiles = pageFiles(memory, at, new LastCalls(Infinity), page.files)
+    this.pageFiles = new PageFiles(page.files, new LastCalls(Infinity))
     this.core = page.stepped
     this.slot = this.core.slot
     this.watch = page.watch
@@ -248,7 +247,7 @@ class CallsInRust implements Calls {
     this.isWaiting = !this.disk.serve()
     return !this.isWaiting
   }
-  /** The call has asked for a save. When nobody can make one now, it waits or fails, as in the other core. */
+  /** The call has asked for a save. When nobody can make one now, it waits or fails. */
   private makeRoom(waitsForRoom: boolean): boolean {
     if (this.disk.save() !== undefined) return true
     if (waitsForRoom && !this.isWaiting) {
@@ -301,9 +300,7 @@ class CallsInRust implements Calls {
 
   // ---- Files whose contents are elsewhere ----
 
-  // Rust makes, fills, empties and replaces them. A page makes its programs and time zones with such lists too. Only the row of a
-  // pending file in one of its folders is still from `Files.pend` in TypeScript, because the folder makes that in the same hold of
-  // the lock in which it has looked at the directory. Nothing here does.
+  // A page makes its programs and time zones with such lists too.
   install(path: string, source: Int32Array, size: number): number {
     return this.later("install", { path, source, size, mode: LateMode.PROGRAM, isOfImage: true })
   }

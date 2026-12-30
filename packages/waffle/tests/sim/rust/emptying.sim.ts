@@ -11,7 +11,7 @@ import { RUST_CHANGES } from "./planted.ts"
 import { rustTables } from "./volume-calls.ts"
 
 const core = await coreOfPage(RUST_CHANGES)
-// 64 pages per fill, as in the other core. More than enough room for the file and its map.
+// More than enough room for the file and its map, with 64 pages per fill.
 const at = kernelLayout({ processes: 32, pipes: 16, blocks: 32, rows: 64, pages: 1024 })
 
 function unexpected(): never {

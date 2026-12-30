@@ -5,10 +5,7 @@ import { kernelFile } from "../disk/sources.ts"
 import { RustCheck } from "./call-watch.ts"
 import { Crate } from "./crates.ts"
 
-/**
- * What the disk Worker does in the tables. The faults of its own files are in `disk/mutants.ts`. One that is in the core in TypeScript
- * too has the same name here.
- */
+/** What the disk Worker does in the tables. The faults of its own files are in `disk/mutants.ts`. */
 const inDiskWorker: readonly DiskDefect[] = [
   {
     // A directory leaves memory although the disk still has a name that was taken away.
@@ -95,7 +92,7 @@ export const pageFaults: readonly DiskDefect[] = [
 ]
 /** In the calls of programs. */
 const inPrograms: readonly DiskDefect[] = [
-  // Of files whose contents are elsewhere. Each of these is in TypeScript too, by the same name.
+  // Of files whose contents are elsewhere.
   {
     // The next write tries to bring the old contents first, and they do not fit the empty file.
     name: "emptied-file-keeps-its-hash",
@@ -170,7 +167,7 @@ const inPrograms: readonly DiskDefect[] = [
     replace: "true",
   },
   {
-    // Of a file that goes then, because it has no name any more or none in memory. TypeScript could make that call.
+    // Of a file that goes then, because it has no name any more or none in memory.
     name: "last-close-left-to-typescript",
     caughtBy: RustCheck.MAKES,
     foundIn: "file-without-a-name-is-closed",

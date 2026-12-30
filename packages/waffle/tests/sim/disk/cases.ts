@@ -2091,8 +2091,7 @@ export const cases = {
     pages: SMALL_CACHE,
   },
   /**
-   * The same on a disk that is full for a moment. With the core in TypeScript only the sync hears of that, and the program
-   * that waits gets the simulator's own `EAGAIN`. The one in Rust tells it that the disk is full. The read after the next
+   * The same on a disk that is full for a moment. The program that waits hears that the disk is full. The read after the next
    * sync does not get the error that was meant for it.
    */
   "contents-wait-for-room-on-a-full-disk": {

@@ -1,8 +1,6 @@
-import { prepareSubject, type Mutant, type Subject } from "../engine.ts"
-import { mutants, tornMutants } from "./mutants.ts"
-import { diskSuiteWith } from "./suite.ts"
+import type { Mutant, Subject } from "../engine.ts"
 
-/** The disk suite on one of the kernel's cores, with the planted defects that have these names, separated by commas. */
+/** The disk suite with the planted defects that have these names, separated by commas. */
 export type DiskWith = (names?: string) => Promise<Subject>
 export const nameOfCode = (names: string | undefined): string => names ?? "as it is"
 
@@ -18,7 +16,3 @@ export function chosenFrom<Defect extends Mutant>(
     throw new Error(`No defect ${name}, only: ${all.map(({ name }) => name).join(", ")}`)
   })
 }
-
-const all = (mutants as readonly Mutant[]).concat(tornMutants)
-export const diskWith: DiskWith = (names) =>
-  prepareSubject(diskSuiteWith(nameOfCode(names), ...chosenFrom(all, names)))
