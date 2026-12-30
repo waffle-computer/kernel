@@ -6,6 +6,8 @@ import { onlyBelow } from "./only-below.ts"
 
 /** In `InodeField.DIRTY`: the list of changed inodes doesn't have this one. */
 const NOT_LISTED = 0
+/** In `InodeField.NLINK`: a file that is gone with whoever has it open. */
+const NAMELESS = 0
 
 /** The memory of a store, and where its tables are. */
 export interface StoreWords {
@@ -41,7 +43,7 @@ function isAnyNamed({ w, at }: StoreWords, first: number): boolean {
   for (let left = at.inodes; ino !== END; left--) {
     const inode = at.inode + ino * InodeField.WORDS
     // A list with more than there are is being changed just now.
-    if (left === 0 || Atomics.load(w, inode + InodeField.NLINK) !== 0) return true
+    if (left === 0 || Atomics.load(w, inode + InodeField.NLINK) !== NAMELESS) return true
     ino = Atomics.load(w, inode + InodeField.DIRTY)
   }
   return false
