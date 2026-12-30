@@ -77,22 +77,21 @@ impl Admission {
     /// Contents that are elsewhere come into the store first, as for a call with a path. Until then the kernel has changed nothing, so
     /// each try is a new request: it looks its descriptor up again and checks what is open there by then. No path is walked, so there
     /// is no start to keep.
+    ///
+    /// A lost member of the program's group may still store into the memory. A first mapping that only `asks` for its size waits here
+    /// until nobody can. It has nothing in hand meanwhile. An attach has a place from an older answer, so the guest hears `EAGAIN` and
+    /// asks for the size again.
     #[inline(always)]
-    fn of(begin: impl Fn() -> Answer) -> Result<Admission, Failure> {
-        Starts::at(NONE)
-            .find(|_, _| begin().result().map(Admission::take))
-            .unwrap_or(Err(Errno::EIO.into()))
-    }
-
-    /// The same for a first mapping whose size the guest only asks for. A lost member of its group may still store into the memory,
-    /// so the call waits until nobody can. It has nothing in hand meanwhile and begins anew after each wait. An attach has a place
-    /// from an older answer, so the guest hears `EAGAIN` and asks for the size again.
-    #[inline(always)]
-    fn after_the_lost(begin: impl Fn() -> Answer) -> Result<Admission, Failure> {
+    fn of(asks: bool, begin: impl Fn() -> Answer) -> Result<Admission, Failure> {
         loop {
-            match Admission::of(&begin) {
-                Err(failure) if failure.is(Errno::EAGAIN) => {}
-                over => return over,
+            let admission = Starts::at(NONE)
+                .find(|_, _| begin().result().map(Admission::take))
+                .unwrap_or(Err(Errno::EIO.into()));
+            let is_closed = admission
+                .as_ref()
+                .is_err_and(|error| error.is(Errno::EAGAIN));
+            if !asks || !is_closed {
+                return admission;
             }
             Tries::new(Handled::Restarts)
                 .until_over(|how| mapping_wait(caller(), how))
@@ -177,7 +176,8 @@ pub extern "C" fn mmap_shared(
         if twin != 0 {
             Span::of(twin, capacity).ok_or(Errno::EFAULT)?;
         }
-        let begin = || {
+        let asks = operation == Operation::Map && capacity == 0;
+        let admission = Admission::of(asks, || {
             mapping_begin(
                 caller(),
                 op,
@@ -191,12 +191,7 @@ pub extern "C" fn mmap_shared(
                 twin,
                 capacity,
             )
-        };
-        let admission = if operation == Operation::Map && capacity == 0 {
-            Admission::after_the_lost(begin)
-        } else {
-            Admission::of(begin)
-        }?;
+        })?;
         let mut released = admission.released;
         if admission.first != 0 {
             released = Change {
