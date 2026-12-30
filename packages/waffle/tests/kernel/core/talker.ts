@@ -1,9 +1,10 @@
 /** A program that talks through sockets, for the tests of them, and what it does while it waits. */
+import { SignalMode } from "../../../kernel/abi/wire.ts"
+import { HostSignals } from "../host-signals.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { OptionLevel, type SocketOption, TIMEVAL_BYTES } from "../../../kernel/abi/socket-wire.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { P, Signal } from "../../../kernel/tables/layout.ts"
 import { CheckedCore } from "./checked.ts"
 import type { Findings } from "./findings.ts"
@@ -155,18 +156,17 @@ export function onWakes(
   return onWaits(talker, ...waking)
 }
 export function handles({ h, program }: Talker, signal: Signal, answer: number): () => number {
-  const { kernel } = h.world
-  kernel.dispose(h.task.slot, signal, Disposition.Handle, false)
+  h.world.by.setSignal(h.task, signal, SignalMode.HANDLE)
   let handled = 0
   program.place.seat.dispatch = () => {
-    if (kernel.claimSignal(h.task.slot) !== signal) return 0
+    if (h.world.signals.claimSignal(h.task.slot) !== signal) return 0
     handled++
     return answer
   }
   return () => handled
 }
 export const interrupt = ({ task, world: { kernel } }: Hand): void =>
-  void kernel.kill(task.pid, Signal.INT)
+  void new HostSignals(kernel).kill(task.pid, Signal.INT)
 /** That these calls needed nothing of the TypeScript core. */
 export function isInRust(
   f: Findings,

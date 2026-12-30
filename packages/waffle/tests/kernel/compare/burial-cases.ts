@@ -83,7 +83,7 @@ function goesOn(p: Program): void {
     args: new Uint8Array(4),
     name: "next",
   })
-  kernel.end(slot, 0)
+  theirs.end(slot, 0)
 }
 /** Its program is in a call with two files, whose descriptors are closed by now. */
 function usesFiles(p: Program): void {

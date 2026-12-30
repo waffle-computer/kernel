@@ -5,42 +5,42 @@ spawn a child that is as its parent
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, blocked INT TERM, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
-  no Linux has checked this: `world.kernel.dispose`
+  no Linux has checked this: a mode of `signal` that only Waffle has
 
 spawn a child from a part that no signal cuts short
   answers 4 with number 6
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  no Linux has checked this: `world.kernel.critical`
+  no Linux has checked this: `world.signals`
 
 spawn a child without some handlers
   answers 4 with number 6
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, blocked INT TERM, caught CHLD, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught CHLD, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
-  no Linux has checked this: `world.kernel.dispose`
+  no Linux has checked this: a mode of `signal` that only Waffle has
 
 spawn a child that hears of its own children
   answers 4 with number 6
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, blocked INT TERM, caught INT, ignored PIPE, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked INT TERM, caught INT, ignored PIPE, umask 022, thread 1, session 2, parent root, user 0:0, began now, works in /open
-  no Linux has checked this: `world.kernel.dispose`
+  no Linux has checked this: a mode of `signal` that only Waffle has
 
 spawn a child with another mask
   answers 4 with number 6
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, blocked PIPE, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, blocked PIPE, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
-  no Linux has checked this: `world.kernel.dispose`
+  no Linux has checked this: a mode of `signal` that only Waffle has
 
 spawn a child that holds nothing back
   answers 4 with number 6
   the system: next pid 6 → 7
   process 6 is new: state runs, pid 6, group 2, worker 2, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 6 → 7; process 6 is new: state runs, pid 6, group 2, worker 1, caught INT CHLD, ignored PIPE, umask 022, no child wait, thread 1, session 2, no child stop, parent root, user 0:0, began now, works in /open
-  no Linux has checked this: `world.kernel.dispose`
+  no Linux has checked this: a mode of `signal` that only Waffle has
 
 spawn a child with a session
   answers 4 with number 6
