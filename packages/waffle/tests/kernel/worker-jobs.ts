@@ -14,8 +14,7 @@ import {
 } from "../../kernel/tables/layout.ts"
 import type { JobRequest } from "../../kernel/tables/process.ts"
 import type { Scheduler } from "../../kernel/core/host/scheduler.ts"
-import { comparisonKernel } from "./processes.ts"
-import { completed } from "./host-reply.ts"
+import { comparisonKernel, completed } from "./host-reply.ts"
 
 function workerWord(kernel: Scheduler, word: W, worker = kernel.worker): number {
   return Atomics.load(kernel.words, WORKER_BASE + worker * W.WORDS + word)

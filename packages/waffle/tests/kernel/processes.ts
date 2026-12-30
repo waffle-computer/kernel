@@ -3,19 +3,15 @@ import type { PipePair } from "../../kernel/core/host-calls.ts"
 import { type ChildStart, WaitEvent, WaitFor, WaitHow } from "../../kernel/tables/process.ts"
 import type { Scheduler } from "../../kernel/core/host/scheduler.ts"
 import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
-import { Kernel, startLocked } from "../../kernel/core.ts"
+import { startLocked } from "../../kernel/core.ts"
 import { Over } from "../../kernel/tables/apps.ts"
 import { G, NONE, P, PROC_BASE, ProcState, ROOT_UID } from "../../kernel/tables/layout.ts"
-import { completed } from "./host-reply.ts"
+import { comparisonKernel, completed } from "./host-reply.ts"
 import { WorkerJobs } from "./worker-jobs.ts"
 import { required, StartingInRust } from "../../kernel/core/starting-in-rust.ts"
 import { startFirst } from "../../kernel/page/own/first.ts"
 
-/** A Rust owner without an instance cannot hand an unfinished operation to the comparison core. */
-export function comparisonKernel(kernel: Scheduler): Kernel {
-  if (kernel instanceof Kernel) return kernel
-  throw new Error("missing test core")
-}
+export { comparisonKernel }
 
 /** A small kernel starts synchronously. A real page keeps the request until the lock is free. */
 export function startFor(
