@@ -8,15 +8,14 @@ export class Wakes {
   private answer?: () => void
   constructor(private readonly kernel: Kernel) {}
   wakeProcess(slot: number): void {
-  const { kernel } = this
-  const { core } = kernel
-  if (!core) return kernel.wakeProcess(slot)
-  const before = kernel.proc(slot, P.Wake)
-  completed(core.wakeProcess(slot), "wake the process")
-  if (kernel.proc(slot, P.Wake) === before)
-    throw new Error(`process ${slot} did not hear the wake`)
-}
-
+    const { kernel } = this
+    const { core } = kernel
+    if (!core) return kernel.wakeProcess(slot)
+    const before = kernel.proc(slot, P.Wake)
+    completed(core.wakeProcess(slot), "wake the process")
+    if (kernel.proc(slot, P.Wake) === before)
+      throw new Error(`process ${slot} did not hear the wake`)
+  }
 
   wakeAgain(slot: number): void {
     const { kernel } = this

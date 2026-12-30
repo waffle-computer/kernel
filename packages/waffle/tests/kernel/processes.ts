@@ -121,13 +121,19 @@ export class ProcessCalls {
     if (kernel.core) {
       const how = WaitHow.RETURNS | (WaitEvent.Ended << WaitHow.EVENTS_SHIFT)
       const waited = kernel.core.wait(parent, WaitFor.Any, 0, how)
-      if (!waited || waited.answer < 0 || waited.value !== expected || !Number.isInteger(waited.status))
+      if (
+        !waited ||
+        waited.answer < 0 ||
+        waited.value !== expected ||
+        !Number.isInteger(waited.status)
+      )
         throw new Error(`no exit status for child ${expected}`)
       return waited.status
     }
     const status = new Int32Array(2)
     const answer = kernel.wait(parent, WaitFor.Any, 0, false, status)
-    if (answer !== 0 || status[0] !== expected) throw new Error(`no exit status for child ${expected}`)
+    if (answer !== 0 || status[0] !== expected)
+      throw new Error(`no exit status for child ${expected}`)
     return status[1]!
   }
 
@@ -135,7 +141,8 @@ export class ProcessCalls {
     const { kernel } = this
     const result = (kernel.core ?? kernel).close(slot, fd)
     if (result === undefined) throw new Error("missing descriptor close reply")
-    if (result === 0 && kernel.file(slot, fd) >= 0) throw new Error(`descriptor ${fd} is still open`)
+    if (result === 0 && kernel.file(slot, fd) >= 0)
+      throw new Error(`descriptor ${fd} is still open`)
     return result
   }
 

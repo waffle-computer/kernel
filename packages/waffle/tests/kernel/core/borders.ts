@@ -1000,7 +1000,8 @@ const cases: Readonly<Record<string, Case>> = {
       setProcessWord(kernel, second, P.Worker, GONE)
       h.world.programs.setRunning(second, true)
       const isHolding = what !== "the program was told to stop"
-      if (isHolding) f.isTrue(`${what}: it is the only one`, h.world.processes.holdThreads(child.slot))
+      if (isHolding)
+        f.isTrue(`${what}: it is the only one`, h.world.processes.holdThreads(child.slot))
       else h.world.signals.kill(child.pid, Signal.STOP)
       h.world.programs.setRunning(second, false)
       const before = kernel.proc(child.slot, P.Wake)

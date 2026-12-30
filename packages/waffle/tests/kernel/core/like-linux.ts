@@ -497,7 +497,12 @@ const cases = {
     } else {
       // Exercise the old direct send whose wrong choice the TypeScript count checks.
       const { slot } = h.task
-      const sent = socketsOf(kernel).send(slot, kernel.file(slot, sender), Uint8Array.of(ONE), undefined)
+      const sent = socketsOf(kernel).send(
+        slot,
+        kernel.file(slot, sender),
+        Uint8Array.of(ONE),
+        undefined,
+      )
       f.equal("send", sent, 1)
     }
     talker.receives(there, ONE, 1)

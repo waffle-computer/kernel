@@ -1206,7 +1206,8 @@ const single: Readonly<Record<string, Stop>> = {
   fstat: { prepare: (h) => void h.open("/open/a"), call: (h) => fstat(h, 0), quiet: true },
   "fstat of a terminal": {
     prepare: (h) => {
-      if (makeForPage(h.world.kernel, h.task.slot, false) !== 0) throw new Error("no terminal at descriptor zero")
+      if (makeForPage(h.world.kernel, h.task.slot, false) !== 0)
+        throw new Error("no terminal at descriptor zero")
     },
     call: (h) => fstat(h, 0),
     quiet: true,

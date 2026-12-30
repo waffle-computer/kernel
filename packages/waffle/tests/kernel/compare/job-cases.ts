@@ -374,7 +374,10 @@ const THREADS: Cases = {
       p.world.processes.releaseThreads(p.kernel.threadOf(p.task.slot, 2))
     },
   },
-  "forget a child": { prepare: childOf, call: (p) => p.world.processes.forgetChild(p.children[0]!.slot) },
+  "forget a child": {
+    prepare: childOf,
+    call: (p) => p.world.processes.forgetChild(p.children[0]!.slot),
+  },
 }
 
 /** Descriptors 0 and 2 close at exec. */

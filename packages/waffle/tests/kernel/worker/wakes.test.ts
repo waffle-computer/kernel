@@ -1,7 +1,20 @@
 import { afterAll, expect, test } from "bun:test"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
-import { BLOCK_BASE, BLOCK_BYTES, ChildNews, exited, Futex, G, NONE, P, Signal, W, WORKER_BASE, WorkerState } from "../../../kernel/tables/layout.ts"
+import {
+  BLOCK_BASE,
+  BLOCK_BYTES,
+  ChildNews,
+  exited,
+  Futex,
+  G,
+  NONE,
+  P,
+  Signal,
+  W,
+  WORKER_BASE,
+  WorkerState,
+} from "../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 
