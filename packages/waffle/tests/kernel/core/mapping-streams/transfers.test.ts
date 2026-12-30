@@ -144,7 +144,7 @@ inRust("a part that is still not enough when it is held makes the call wait, and
 })
 
 inRust("the disk brings what a held call misses, after the part went back", () => {
-  const homes = mapped(100)
+  const homes = mapped(PART)
   const { program, file } = homes
   // Behind the pages that the row of the file names, so the write needs a map of the others.
   const at = 10 * 4096
@@ -165,9 +165,8 @@ inRust("the disk brings what a held call misses, after the part went back", () =
   expect(homes.answers.length).toBe(2)
   expect(homes.answers[0]).toBeLessThan(0)
   expect(homes.answers[1]).toBe(Answer.DONE)
-  expect(sizeOf(homes)).toBe(at + 4)
-  expect(file.home.slice(98, 102)).toEqual(Uint8Array.of(HOME, HOME, 0, 0))
-  expect(file.home.slice(at, at + 4)).toEqual(filled(4, NEW))
+  expect(sizeOf(homes)).toBe(PART)
+  expect(file.home.slice(at - 1, at + 5)).toEqual(Uint8Array.of(HOME, NEW, NEW, NEW, NEW, HOME))
   homes.over()
 })
 
