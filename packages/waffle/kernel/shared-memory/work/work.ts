@@ -36,6 +36,16 @@ const heldBuffer = (buffer: SharedArrayBuffer, brings: bigint): HeldPart => ({
   },
 })
 
+/** Runs an operation, and answers whether it had to wait. */
+function* waited(operation: Steps<void>): Steps<boolean> {
+  let hasWaited = false
+  for (let step = operation.next(); !step.done; step = operation.next()) {
+    hasWaited = true
+    yield step.value
+  }
+  return hasWaited
+}
+
 class MappingWork {
   private readonly calls: MappingCalls
   private readonly pages: PartPages
@@ -50,7 +60,7 @@ class MappingWork {
       case Work.Prepare:
         return yield* this.prepare(caller, first, bytes, (prot & WRITE) !== 0)
       case Work.Exchange:
-        return yield* this.publish()
+        return yield* this.publishLast()
       case Work.Sync:
         return yield* this.sync(caller, first, bytes)
       case Work.Wait:
@@ -178,6 +188,16 @@ class MappingWork {
     const thread = yield* this.host.thread()
     if (typeof thread === "number") return thread
     yield* thread.before()
+    return 0
+  }
+
+  /** The program loses the mapping or its right to write there next, and siblings store on during a
+   * wait. So this ends with an exchange that has not waited. */
+  private *publishLast(): Steps<number> {
+    const thread = yield* this.host.thread()
+    if (typeof thread === "number") return thread
+    let hasWaited = true
+    while (hasWaited) hasWaited = yield* waited(thread.before())
     return 0
   }
 

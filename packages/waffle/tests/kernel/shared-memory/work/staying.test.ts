@@ -126,7 +126,8 @@ const askFor: Readonly<Record<string, Waiting>> = {
   "a new mapping": newMapping,
   "an exchange": {
     does: ["before"],
-    again: [],
+    // Nothing may wait between the last exchange and the end of the mapping.
+    again: ["before"],
     async ask(scene) {
       const { a, sibling, fd } = scene
       system.heldFor = a.world

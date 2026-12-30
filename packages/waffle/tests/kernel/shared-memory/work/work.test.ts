@@ -229,8 +229,11 @@ inRust("an unmap waits for a sibling that has won Busy after the last exchange",
   expect(await a.request({ ...fresh, fd: a.open(PATH) })).toBe(0)
   const [map] = a.maps
   const part = partOf(a, map!)
+  let hasMissed = false
   a.before = function* () {
+    if (hasMissed) return
     yield { turn: true }
+    hasMissed = true
     b.busy(part, Busy.Take)
   }
   a.sleeps = 0

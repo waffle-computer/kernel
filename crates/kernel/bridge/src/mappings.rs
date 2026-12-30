@@ -53,9 +53,15 @@ struct Change {
 }
 
 impl Change {
+    /// `before` is done before every try, so that no wait comes between the two.
     #[inline(always)]
-    fn finish(self, commit: bool) -> Result<u32, Failure> {
+    fn finish(
+        self,
+        commit: bool,
+        before: impl Fn() -> Result<(), Failure>,
+    ) -> Result<u32, Failure> {
         loop {
+            before()?;
             let result = once_free(|| {
                 mapping_finish(
                     caller(),
@@ -75,17 +81,33 @@ impl Change {
         }
     }
 
+    /// Whether the program loses the mapping, or finds it in another place.
+    #[inline(always)]
+    fn moves(self) -> bool {
+        matches!(self.op, Operation::Remap | Operation::Unmap)
+    }
+
     #[inline(always)]
     fn run(self, bytes: u32) -> Result<u32, Failure> {
-        let work = match self.op {
-            Operation::Map | Operation::Remap | Operation::Protect => Work::Prepare,
-            Operation::Sync => Work::Sync,
-            Operation::Unmap => Work::Exchange,
+        let done = |work| {
+            let status = mapping_work(caller(), work, self.first, bytes, self.prot);
+            Failure::from_wait(status)
         };
-        let status = mapping_work(caller(), work, self.first, bytes, self.prot);
-        let answer = Failure::from_wait(status).and_then(|()| self.finish(true));
+        let prepared = match self.op {
+            Operation::Map | Operation::Remap | Operation::Protect => done(Work::Prepare),
+            Operation::Sync => done(Work::Sync),
+            Operation::Unmap => Ok(()),
+        };
+        // A sibling can store there for as long as the preparation or a try waits.
+        let exchange = || {
+            if self.moves() {
+                return done(Work::Exchange);
+            }
+            Ok(())
+        };
+        let answer = prepared.and_then(|()| self.finish(true, exchange));
         if answer.is_err() {
-            self.finish(false)?;
+            self.finish(false, || Ok(()))?;
         }
         if answer.is_err() || matches!(self.op, Operation::Unmap | Operation::Remap) {
             // Retirement owns any deferred save. The guest must never retry
