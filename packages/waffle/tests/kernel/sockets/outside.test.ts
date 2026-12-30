@@ -22,8 +22,14 @@ import { BYTES_AT_ONCE, type PageCore } from "../../../kernel/core/page.ts"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { listeningIn } from "../../../kernel/sockets/listening.ts"
+import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
+import { SocketsInTypeScript } from "../../../kernel/sockets/in-typescript.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
-import { PAGE_DATAGRAM_BYTES, type Server } from "../../../kernel/sockets/tables.ts"
+import {
+  PAGE_DATAGRAM_BYTES,
+  type PageSockets,
+  type Server,
+} from "../../../kernel/sockets/tables.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
@@ -291,6 +297,41 @@ test("a gateway whose name server could not be loaded fails, and the next one lo
   expect(await outside.gateway(way)).toBeGreaterThan(0)
   expect(await outside.gateway(way)).toBeGreaterThan(0)
   expect(loads).toBe(2)
+  await outside.stop()
+})
+
+/** As when no port is free. */
+function refuseGateways() {
+  const calls: PageSockets = isInRust() ? SocketsInRust.prototype : SocketsInTypeScript.prototype
+  return spyOn(calls, "openGateway").mockReturnValue(-NetErrno.ADDRINUSE)
+}
+const nobody = { connect: () => Promise.reject(new Error("nobody connects")) }
+test("a gateway that the kernel refuses gives its socket back, and the next one works", async () => {
+  const { page, core } = newPage(at)
+  const outside = await Outside.start(page, { core })
+  const before = countsOf(page)
+  const refused = refuseGateways()
+  await expect(outside.gateway(nobody)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
+  refused.mockRestore()
+  expect(countsOf(page)).toEqual(before)
+  const number = await outside.gateway(nobody)
+  expect(number).toBeGreaterThan(0)
+  await outside.closeGateway(number)
+  await outside.closeGateway(number)
+  expect(countsOf(page)).toEqual(before)
+  await outside.stop()
+})
+test("whoever asks for a gateway hears why there is none, also when its socket can't be closed", async () => {
+  const { page, core } = newPage(at)
+  const outside = await Outside.start(page, { core })
+  const refused = refuseGateways()
+  const close = spyOn(page, "close").mockImplementation(() => {
+    throw new Error("cannot close")
+  })
+  await expect(outside.gateway(nobody)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
+  expect(close).toHaveBeenCalledTimes(1)
+  close.mockRestore()
+  refused.mockRestore()
   await outside.stop()
 })
 
