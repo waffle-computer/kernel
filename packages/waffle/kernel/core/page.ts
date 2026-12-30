@@ -140,6 +140,7 @@ export interface PageCalls {
     poll_oneoff(asked: number, told: number, count: number, out: number): number
     fd_close(fd: number): number
     fd_read(fd: number, pieces: number, count: number, out: number): number
+    fd_allocate(fd: number, from: bigint, bytes: bigint): number
     fd_seek(fd: number, offset: bigint, whence: number, out: number): number
     fd_readdir(fd: number, to: number, room: number, cookie: bigint, out: number): number
     path_readlink(

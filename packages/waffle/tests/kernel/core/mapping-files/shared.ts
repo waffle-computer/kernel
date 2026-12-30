@@ -106,6 +106,20 @@ export class Shared {
   }
 }
 
+/** Another file, which takes the pages that nobody has. */
+export class Crowd {
+  private readonly fd: number
+  private bytes = 0
+  constructor(private readonly h: Hand) {
+    this.fd = h.open("/open/crowd", CREATE)
+    assert.ok(this.fd > 0)
+  }
+  fill(): void {
+    while (writeAt(this.h, this.fd, this.bytes, fillText(this.h, "crowd")) === 0) this.bytes += PAGE
+    assert.ok(this.bytes > 0)
+  }
+}
+
 /** The Worker of the program that has mapped the file. */
 export class Program extends Shared {
   readonly core = this.file.program.core

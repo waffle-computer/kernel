@@ -13,6 +13,8 @@ import {
   ROOT_INO,
   type Stat,
 } from "../core-ts/files/src/store.ts"
+import { PAGE } from "../core-ts/files/src/shared/layout.ts"
+import { stepPages } from "../core-ts/files/src/shared/shared-store.ts"
 import type { Filling } from "../core-ts/combined/unfinished.ts"
 import { AREA } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
@@ -381,6 +383,22 @@ export class FilesInRust {
       if (count !== undefined) return count
     }
     return core.write(slot, fd, from.subarray(0, AREA.STAGE_BYTES), place, beside)
+  }
+  /**
+   * Takes what the holes in `bytes` of an open file from `from` on need, and leaves its contents as they are. Answers for how many
+   * bytes. These are all, or without room none. With `seen` only while the file is still as it was then. That is one step of the
+   * kernel, because each step changes the time of the file, so it can be for fewer.
+   */
+  reserve(handle: number, from: number, bytes: number, seen?: Stat): number | undefined {
+    const own = this.opened.get(handle)
+    if (!own) return undefined
+    const count = seen ? Math.min(bytes, stepPages(this.core.kernel.at) * PAGE) : bytes
+    const errno = this.ended(
+      whileAs(seen),
+      ({ wasi_snapshot_preview1: wasi }) => wasi.fd_allocate(own.fd, BigInt(from), BigInt(count)),
+      own.slot,
+    )
+    return errno === 0 ? count : errno
   }
   /** As `Files.seek`, for a handle of `open` here. */
   seek(handle: number, offset: number, whence: number): number | undefined {

@@ -61,6 +61,10 @@ export class PageFiles extends Files {
   isComputed(row: number): boolean {
     return this.inRust?.rows.isComputed(row) ?? this.paths.isComputed(row)
   }
+  /** Whether programs may have mapped the open file, see `PageFileRows`. */
+  mayBeMapped(handle: number): boolean {
+    return this.inRust?.rows.mayBeMapped(this.inoOf(handle)) ?? false
+  }
   override isElsewhere(row: number): boolean {
     return this.inRust ? this.inRust.rows.sourceSlot(row) !== 0 : super.isElsewhere(row)
   }
