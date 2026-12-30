@@ -72,6 +72,8 @@ export interface MediaCodecSlot {
   needsKeyFrame: boolean
   /** The last input got `EAGAIN`, and the program doesn't know yet that there is room again. */
   inputRefused: boolean
+  /** Size of the smallest upload that got `EAGAIN` since the last notice, or 0. */
+  refusedUploadBytes: number
   readonly maxHeldOutputs: number
   readonly maxInFlight: number
   nextOutputId: number
@@ -142,6 +144,8 @@ export class MediaSlotTable {
   readonly #slotsByConn = new Map<string, Map<number, MediaCodecSlot>>()
   readonly #nextCodecIdByConn = new Map<string, number>()
   readonly #pendingProbesByConn = new Map<string, number>()
+  /** Connections whose last probe got `EAGAIN` and that don't know yet that there is room again. */
+  readonly #probeRefused = new Set<string>()
   #totalCodecs = 0
   #totalPendingProbes = 0
 
@@ -177,13 +181,25 @@ export class MediaSlotTable {
     return this.connectionCodecCount(connectionKey) < this.maxCodecsPerConnection
   }
 
-  tryBeginProbe(connectionKey: string): boolean {
+  #hasProbeRoom(connectionKey: string): boolean {
     if (this.#totalPendingProbes >= this.maxPendingProbesRuntime) return false
-    const current = this.#pendingProbesByConn.get(connectionKey) ?? 0
-    if (current >= this.maxPendingProbesPerConnection) return false
+    return this.connectionPendingProbes(connectionKey) < this.maxPendingProbesPerConnection
+  }
+
+  tryBeginProbe(connectionKey: string): boolean {
+    if (!this.#hasProbeRoom(connectionKey)) {
+      this.#probeRefused.add(connectionKey)
+      return false
+    }
+    const current = this.connectionPendingProbes(connectionKey)
     this.#pendingProbesByConn.set(connectionKey, current + 1)
     this.#totalPendingProbes++
     return true
+  }
+
+  /** True once after refused probes, as soon as the connection can start one. */
+  takeProbeReady(connectionKey: string): boolean {
+    return this.#hasProbeRoom(connectionKey) && this.#probeRefused.delete(connectionKey)
   }
 
   endProbe(connectionKey: string): void {
@@ -233,6 +249,7 @@ export class MediaSlotTable {
       instance: undefined,
       needsKeyFrame: kind === MediaCodecKind.VIDEO_DECODER,
       inputRefused: false,
+      refusedUploadBytes: 0,
       maxHeldOutputs,
       maxInFlight,
       nextOutputId: 1,
@@ -313,11 +330,20 @@ export class MediaSlotTable {
     return { ok: true }
   }
 
-  /** True once for each refused input, as soon as the codec can take it. */
+  /** Remembers an upload that found the shared memory full, so that the program hears of room. */
+  refuseUpload(slot: MediaCodecSlot, bytes: number): void {
+    slot.refusedUploadBytes = Math.min(slot.refusedUploadBytes || bytes, bytes)
+  }
+
+  /** True once after refused inputs or uploads, as soon as the codec can take one of them. */
   takeInputReady(slot: MediaCodecSlot, availableStagingBytes: number): boolean {
-    if (!slot.inputRefused || slot.state !== MediaCodecState.CONFIGURED) return false
-    slot.inputRefused = !hasInputRoom(slot, availableStagingBytes)
-    return !slot.inputRefused
+    if (slot.state !== MediaCodecState.CONFIGURED) return false
+    const inputReady = slot.inputRefused && hasInputRoom(slot, availableStagingBytes)
+    const uploadReady =
+      slot.refusedUploadBytes > 0 && slot.refusedUploadBytes <= availableStagingBytes
+    if (inputReady) slot.inputRefused = false
+    if (uploadReady) slot.refusedUploadBytes = 0
+    return inputReady || uploadReady
   }
 
   /** Whether the decoder may have one more output of this cost open. */
@@ -448,6 +474,7 @@ export class MediaSlotTable {
     slot.state = MediaCodecState.UNCONFIGURED
     slot.needsKeyFrame = slot.kind === MediaCodecKind.VIDEO_DECODER
     slot.inputRefused = false
+    slot.refusedUploadBytes = 0
     this.closeAllUnpinnedOutputs(slot)
     this.dropQueuedEncoded(slot)
 
@@ -505,6 +532,7 @@ export class MediaSlotTable {
   ): void {
     const slots = this.connectionSlots(connectionKey)
     for (const slot of slots) this.closeSlot(slot, invalidateReadyRange)
+    this.#probeRefused.delete(connectionKey)
     const probes = this.#pendingProbesByConn.get(connectionKey) ?? 0
     if (probes > 0) {
       this.#pendingProbesByConn.delete(connectionKey)
