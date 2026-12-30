@@ -1,6 +1,7 @@
 /** Whether a program that connects to a service of the page may use the graphics card, on real tables. A test plays the programs. */
 import { afterAll, afterEach, expect, type Mock, spyOn, test } from "bun:test"
 import { createDisplayOwner, type GraphicsSession } from "../../../browser/display/owner.ts"
+import { ENODEV } from "../../../kernel/abi/wire.ts"
 import { Ask, type Image, Tell } from "../../../kernel/graphics/messages.ts"
 import { GraphicsDesk } from "../../../kernel/page/api/windows/desk.ts"
 import { Directories } from "../../../kernel/page/own/directories.ts"
@@ -16,7 +17,7 @@ import {
   mockDomEnvironment,
 } from "../../fixtures/display/mock-display.ts"
 import * as gpu from "../../../browser/gpu/service.ts"
-import { appOf, Domain, G, NONE, P, ProcState, Task } from "../core.ts"
+import { appOf, Domain, G, KernelRows, NONE, P, ProcState, Task } from "../core.ts"
 import { unix } from "../core/socket-steps.ts"
 import { machineOf } from "../page/api/life/machine.ts"
 import { endProcess, setProcessWord } from "../processes.ts"
@@ -87,8 +88,12 @@ async function world() {
   const taskOf = (pid: number): Task => new Task(kernel.find(pid), pid)
   /** The next program of a process begins, as in the Worker that has read it. */
   const execute = ({ slot }: Task): void => other.prepareExec(slot)
-  const start = async (session?: GraphicsSession): Promise<Started> => {
-    const program = (await process.start(PLAN, signal))!
+  const start = async (session?: GraphicsSession): Promise<Started> =>
+    begun((await process.start(PLAN, signal))!, session)
+  /** Process number 1, as `boot` starts it. */
+  const boot = async (session: GraphicsSession): Promise<Started> =>
+    begun((await process.startFirst(PLAN, () => {}))!, session)
+  const begun = (program: Program, session?: GraphicsSession): Started => {
     if (session) desk.allow(session, program)
     const task = taskOf(program.pid)
     setProcessWord(kernel, task.slot, P.Worker, WORKER)
@@ -113,6 +118,7 @@ async function world() {
   const imageOf = ({ slot, pid }: Task): Image => ({ pid, image: kernel.proc(slot, P.Executed) })
   return {
     beside,
+    boot,
     connect,
     desk,
     end,
@@ -257,6 +263,72 @@ test("the next process with the same number has nothing to do with the one that 
   expect(desk.isEligible(who)).toBe(false)
   connect(third.task)
   expect(desk.isEligible(await peer())).toBe(true)
+})
+
+/** What the app gets that has the number of an ended one: nothing, a session of its own, or the session that the ended one had too. */
+const NextSession = { NONE: "no", OWN: "its own", SAME: "the same" } as const
+/** Whether the page has heard that the last process of the old app is gone. */
+const Cleanup = { ORDINARY: "in time", DELAYED: "late" } as const
+for (const cleanup of Object.values(Cleanup))
+  for (const given of Object.values(NextSession))
+    test(`an app with ${given} session gets the number of an ended one, which the page hears ${cleanup}`, async () => {
+      const { beside, connect, desk, end, execute, kernel, newSession, open, peer, start } =
+        await world()
+      const first = newSession()
+      const old = await start(first)
+      const child = beside.fork(old.task)
+      execute(child)
+      end(old.task)
+      await old.program.over
+      connect(child)
+      expect(desk.isEligible(await peer())).toBe(true)
+      end(child)
+      if (cleanup === Cleanup.ORDINARY) await old.program.left
+      // The numbers have begun again, and the core looks for one that nobody has.
+      Atomics.store(kernel.words, G.PidsAgain, 1)
+      Atomics.store(kernel.words, G.NextPid, old.task.pid)
+      const sessions = {
+        [NextSession.NONE]: () => undefined,
+        [NextSession.OWN]: newSession,
+        [NextSession.SAME]: () => first,
+      }
+      const session = sessions[given]()
+      const next = await start(session)
+      expect(next.task.pid).toBe(old.task.pid)
+      const has = session !== undefined
+      connect(next.task)
+      const who = await peer()
+      expect(desk.isEligible(who)).toBe(has)
+      await old.program.left
+      // Whatever still follows from the end of the old one.
+      await Bun.sleep(1)
+      expect(desk.isEligible(who)).toBe(has)
+      if (given === NextSession.OWN) first.revoke()
+      expect(desk.isEligible(who)).toBe(has)
+      const opened = open(next.task)
+      expect(typeof opened === "object" ? true : opened).toBe(has || -ENODEV)
+      end(next.task)
+      await next.program.left
+      expect(desk.isEligible(who)).toBe(false)
+    })
+
+test("process number 1 may use the card until it ends, and no other program gets its number", async () => {
+  const { boot, connect, desk, end, kernel, newSession, peer, start } = await world()
+  const first = await boot(newSession())
+  expect([first.task.pid, kernel.words[G.PidsAgain]]).toEqual([1, 1])
+  connect(first.task)
+  const who = await peer()
+  expect(desk.isEligible(who)).toBe(true)
+  Atomics.store(kernel.words, G.NextPid, KernelRows.LAST_PID)
+  const last = await start()
+  const again = await start()
+  expect(last.task.pid).toBe(KernelRows.LAST_PID)
+  expect(again.task.pid).toBeGreaterThan(1)
+  connect(again.task)
+  expect(desk.isEligible(await peer())).toBe(false)
+  expect(desk.isEligible(who)).toBe(true)
+  end(first.task)
+  expect(desk.isEligible(who)).toBe(false)
 })
 
 /** Runs `act` right before the page's read number `step` in `look`. Answers what `look` says, and whether it came so far. */
