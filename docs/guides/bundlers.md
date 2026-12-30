@@ -1,6 +1,6 @@
 # Bundlers and production headers
 
-The runtime has files of its own: its Workers, and `wafflify.wasm` for `fork`. A Vite app needs only `waffle()` from `@waffle-os/runtime/vite`, which also sends the isolation headers in dev and preview. With another build tool, see [which files you have to serve](#without-vite). In production, your own server sends the headers.
+The runtime loads its Workers and Wasm modules from your server. A Vite app needs only `waffle()` from `@waffle-os/runtime/vite`, which also sends the isolation headers in dev and preview. With another build tool, see [which files you have to serve](#without-vite). In production, your own server sends the headers.
 
 ## Production isolation headers
 
@@ -39,7 +39,7 @@ if (
 
 ## Without Vite
 
-`createRuntime()` starts its Workers as `new Worker(new URL("…", import.meta.url), { type: "module" })` and finds `wafflify.wasm` with `new URL("…", import.meta.url)`. A bundler that knows both forms, also for TypeScript inside `node_modules`, makes these files itself. You then set no option and copy nothing. This is tested with Vite only.
+`createRuntime()` starts its Workers as `new Worker(new URL("…", import.meta.url), { type: "module" })` and finds its Wasm modules with `new URL("…", import.meta.url)`. A bundler that knows both forms, also for TypeScript inside `node_modules`, makes these files itself. You then set no option and copy nothing. This is tested with Vite only.
 
 `Bun.build` and `esbuild` leave the addresses as they are, so the page would ask for files that nobody has made. Make the files yourself, put them in one folder, and name it:
 
@@ -49,6 +49,8 @@ const runtime = createRuntime({ files: "./runtime/" });
 
 | File in the folder | Made from, in `@waffle-os/runtime` | Loaded |
 | --- | --- | --- |
+| `kernel.wasm` | `kernel/core/kernel.wasm`, unchanged | At every start. The page shares the compiled module with its Workers. |
+| `kernel-lanes.wasm` | `kernel/core/kernel-lanes.wasm`, unchanged | For the first program that runs JavaScript in its Worker |
 | `worker.js` | `kernel/worker/worker.ts` | At every start. It runs programs. |
 | `disk-worker.js` | `kernel/page/disk-worker.ts` | At a start with saved files, or when files in memory need more room |
 | `admission-worker.js` | `kernel/worker/admission/worker.ts` | For the first large program that no build has prepared |
@@ -70,6 +72,7 @@ bun build $from/kernel/worker/admission/worker.ts --outfile $to/admission-worker
 bun build $from/kernel/lane/worker.ts --outfile $to/lane-worker.js --target browser --minify
 bun build $from/kernel/lane/runner.ts --outfile $to/runner.js --target browser --minify
 bun build $from/browser/display/worker-entry.ts --outfile $to/display-worker.js --target browser --minify
+cp $from/kernel/core/kernel.wasm $from/kernel/core/kernel-lanes.wasm $to/
 cp $from/interrupt/wafflify.wasm $to/
 mkdir -p $to/programs
 echo '{ "programs": [] }' > $to/programs/manifest.json
@@ -85,9 +88,11 @@ echo '{ "programs": [] }' > $to/programs/manifest.json
 
 On [Node and Bun](node-host.md), leave out `files` and `workers`.
 
-Serve the output with the [isolation headers](#production-isolation-headers). Some servers skip compression for `.wasm` files. Enable gzip or Brotli for `application/wasm` and check the `Content-Encoding` response header for `wafflify.wasm`.
+Serve the output with the [isolation headers](#production-isolation-headers). Some servers skip compression for `.wasm` files. Enable gzip or Brotli for `application/wasm` and check the `Content-Encoding` response header for `kernel.wasm`, which every start loads.
 
 ### When a file is missing
+
+If `kernel.wasm` is missing or comes from another version of the package, the start fails with a `RuntimeFileError` that has the file's address in `url`. After you put the right file there, call `createRuntime()` again. A missing `kernel-lanes.wasm` shows only when a program with an adapter starts: that program can't run, [`onError`](../runtime-startup.md#files-that-fail-to-load-later) gets the same kind of error, and other programs go on.
 
 If the program Worker's or the disk Worker's file is missing, the start fails: `filesystem.ready()` and every other call reject with `cannot load`, and the address. Many servers answer an unknown address with the app's page, and the browser refuses to run that as a Worker. The error is the same. [Troubleshooting](../troubleshooting.md#cannot-load-and-the-address-of-a-worker) says what to do. A missing `wafflify.wasm` shows only when [a program forks](../troubleshooting.md#cannot-fork-or-fork-fails-with-eio).
 

@@ -229,8 +229,8 @@ export class RustCore extends HostCalls {
       ...sim,
     }).exports
     // One from another build, such as an old one in a cache, would write into the wrong words.
-    if (this.atOnce.version() !== TABLES_VERSION)
-      throw new Error("the kernel's module was built for other tables")
+    if (this.atOnce.version?.() !== TABLES_VERSION)
+      throw new WebAssembly.LinkError("the kernel's module was built for other tables")
   }
   /** The page and programs use the bridge. The disk Worker only calls the kernel. */
   get offered(): readonly Offered[] {

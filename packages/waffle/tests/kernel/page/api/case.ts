@@ -17,8 +17,6 @@ const decoder = new TextDecoder()
 /** Why a case is known to fail. The suite fails as soon as it is right. */
 export interface Fails {
   readonly fails?: string
-  /** Only with the core in TypeScript: a fault that is repaired in Rust alone. */
-  readonly failsInTypeScript?: string
 }
 type Counts = ReturnType<typeof countsOf>
 /** With a line for each process and Worker, because what stays behind may do so only once in a thousand times. */

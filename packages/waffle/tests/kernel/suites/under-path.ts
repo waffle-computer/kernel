@@ -5,14 +5,14 @@
 import { join } from "node:path"
 import type { RuntimeOptions } from "../../../runtime.ts"
 import type { PackageOps } from "../hosts/package-page.ts"
+import { oldKernel } from "../page/old-kernel.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
 import { planned } from "../runner/plan.ts"
 import { programFile, receiptOf } from "../runner/programs.ts"
-import { CORE_PLACE, coreOfSite, Site, WITH_RUST } from "../runner/sites.ts"
-import { isInRust } from "../core/files.ts"
-import { CORE_FILE } from "../../../kernel/core/source.ts"
+import { Site } from "../runner/sites.ts"
+import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
@@ -26,7 +26,8 @@ const CLASSIC_SITE = "classic-page"
 const FILES = "./runtime/"
 const TOOLS = "./tools/"
 const RUNTIME = FILES.slice(2)
-const MODULE = `${RUNTIME}${CORE_PLACE.slice(1)}/${CORE_FILE}`
+const MODULE = `${RUNTIME}${CORE_FILE}`
+const LANE_MODULE = `${RUNTIME}${LANES_FILE}`
 const PLACES_OF_PROGRAMS = [`${RUNTIME}programs/`, TOOLS.slice(2)]
 const PLAIN = "/usr/bin/plain"
 const PLAIN_FILE = `${TOOLS}plain.wasm`
@@ -52,12 +53,25 @@ const LARGE = [
 ].join("; ")
 const SAVED: RuntimeOptions = { filesystem: { storage: "opfs", name: "under-path" } }
 
-/** What the page has asked for, as seen from its folder, and everywhere else in the site. */
+/** What a server gives in the place of a file until it is repaired. */
+interface Wrong {
+  readonly file: string
+  readonly answer: () => Response | Promise<Response>
+  /** What the page says of it, after the address. */
+  readonly says: string
+}
+/** What the page has got, as seen from its folder, and everywhere else in the site. */
 class Asked {
-  readonly here = new Set<string>()
+  readonly here: string[] = []
   readonly elsewhere: string[] = []
+  /** A page may ask again within one start, so this stays until that start has ended. */
+  wrong: Wrong | undefined
+  timesOf(file: string): number {
+    return this.here.filter((name) => name === file).length
+  }
   clear(): void {
-    this.here.clear()
+    this.wrong = undefined
+    this.here.length = 0
     this.elsewhere.length = 0
   }
 }
@@ -83,7 +97,8 @@ const siteUnder =
       asked.elsewhere.push(path)
       return new Response("", { status: NOT_FOUND })
     }
-    asked.here.add(name)
+    if (asked.wrong?.file === name) return asked.wrong.answer()
+    asked.here.push(name)
     const file = Bun.file(place)
     return typed(file, file.type)
   }
@@ -111,8 +126,34 @@ interface Case {
   /** What the runtime has to load for it, beside what every start needs. */
   readonly loads: readonly string[]
   readonly out: string
-  work(page: TestPage, run: TestRun): Promise<{ readonly out: string; readonly err: string }>
+  /** The start before this one gets it, and fails. */
+  readonly wrong?: Wrong
+  work(
+    page: TestPage,
+    run: TestRun,
+    asked: Asked,
+  ): Promise<{ readonly out: string; readonly err: string }>
 }
+const REFUSED = `the server refused it (HTTP ${NOT_FOUND})`
+const OTHER_VERSION = "the server has no script for it that this page can use"
+const lost = (): Response => new Response("", { status: NOT_FOUND })
+/** Many servers answer an unknown address with the app's page. */
+const appPage = (): Response => typed(HTML[Form.Module], "text/html")
+const inShell = (page: TestPage) => ask(page, "run", SHELL, "-c", "echo again")
+const LANES = [
+  LANE_MODULE,
+  "runtime/lane-worker.js",
+  "runtime/runner.js",
+  "tools/jsguest.wasm",
+  ADAPTER,
+]
+async function addPrinter(page: TestPage, { plan }: TestRun): Promise<void> {
+  const prepared = await receiptOf("jsguest", plan)
+  const files = { adapter: `./${ADAPTER}`, file: `${TOOLS}jsguest.wasm` }
+  await ask(page, "adapt", PRINTER, { ...files, prepared })
+}
+const saysOf = ({ url }: TestPage, file: string, says: string): string =>
+  `Could not load ${new URL(PAGE.slice(1) + file, url).href}: ${says}`
 const CASES: readonly Case[] = [
   {
     name: "a fork",
@@ -140,12 +181,25 @@ const CASES: readonly Case[] = [
   },
   {
     name: "a program with JavaScript of its own",
-    loads: ["runtime/lane-worker.js", "runtime/runner.js", "tools/jsguest.wasm", ADAPTER],
+    loads: LANES,
     out: "adapter: here\n",
-    async work(page, { plan }) {
-      const prepared = await receiptOf("jsguest", plan)
-      const files = { adapter: `./${ADAPTER}`, file: `${TOOLS}jsguest.wasm` }
-      await ask(page, "adapt", PRINTER, { ...files, prepared })
+    async work(page, run) {
+      await addPrinter(page, run)
+      return ask(page, "run", PRINTER, "-e", "here")
+    },
+  },
+  {
+    name: "a program with JavaScript of its own, after the server had lost the kernel's part for it",
+    loads: LANES,
+    out: "adapter: here\n",
+    async work(page, run, asked) {
+      await addPrinter(page, run)
+      asked.wrong = { file: LANE_MODULE, answer: lost, says: REFUSED }
+      const first = await ask(page, "run", PRINTER, "-e", "early")
+      const heard = String(await ask(page, "heard"))
+      if (first.out !== "" || !heard.includes(saysOf(page, LANE_MODULE, REFUSED)))
+        return { out: first.out, err: `the app heard ${heard}` }
+      asked.wrong = undefined
       return ask(page, "run", PRINTER, "-e", "here")
     },
   },
@@ -155,6 +209,45 @@ const CASES: readonly Case[] = [
     loads: ["runtime/disk-worker.js"],
     out: "kept\n",
     work: (page) => ask(page, "run", SHELL, "-c", "echo kept >/work/file; cat /work/file"),
+  },
+  {
+    name: "kept files in the next runtime",
+    options: SAVED,
+    loads: ["runtime/disk-worker.js"],
+    out: "kept\n",
+    async work(page, _run, asked) {
+      await ask(page, "run", SHELL, "-c", "echo kept >/work/next")
+      asked.clear()
+      const why = await ask(page, "start", { ...SAVED, files: FILES })
+      if (why !== undefined) return { out: "", err: why }
+      return ask(page, "run", SHELL, "-c", "cat /work/next")
+    },
+  },
+  {
+    name: "a start after the kernel was missing",
+    wrong: { file: MODULE, answer: lost, says: REFUSED },
+    loads: [],
+    out: "again\n",
+    work: inShell,
+  },
+  {
+    name: "a start after the server gave its page instead of the kernel",
+    wrong: { file: MODULE, answer: appPage, says: OTHER_VERSION },
+    loads: [],
+    out: "again\n",
+    work: inShell,
+  },
+  {
+    name: "a start with kept files after a kernel for other tables",
+    options: SAVED,
+    wrong: {
+      file: MODULE,
+      answer: async () => typed(await oldKernel(), "application/wasm"),
+      says: OTHER_VERSION,
+    },
+    loads: ["runtime/disk-worker.js"],
+    out: "again\n",
+    work: inShell,
   },
 ]
 async function underPath(run: TestRun): Promise<void> {
@@ -166,15 +259,25 @@ async function underPath(run: TestRun): Promise<void> {
     path: PAGE,
     respond: siteUnder(run, asked),
   })
-  for (const { name, options, loads, out, work } of chosen) {
+  for (const { name, options, loads, out, wrong, work } of chosen) {
+    const start = () => ask(page, "start", { ...options, files: FILES })
     const startAndWork = async (): Promise<string | undefined> => {
       asked.clear()
-      const why = await ask(page, "start", { ...options, files: FILES })
+      if (wrong) {
+        asked.wrong = wrong
+        const said = (await start()) ?? ""
+        if (!said.includes(saysOf(page, wrong.file, wrong.says))) return `the start said ${said}`
+        asked.clear()
+      }
+      const why = await start()
       if (why !== undefined) return why
-      const got = await work(page, run)
-      const needed = isInRust() ? loads.concat(MODULE) : loads
-      const missing = needed.filter((file) => !asked.here.has(file))
-      return unlike([got.out, got.err, missing, asked.elsewhere], [out, "", [], []])
+      const got = await work(page, run, asked)
+      const missing = loads.filter((file) => !asked.here.includes(file))
+      const times = [MODULE, LANE_MODULE].map((file) => asked.timesOf(file))
+      const wanted = [MODULE, LANE_MODULE].map((file) =>
+        Number(file === MODULE || loads.includes(file)),
+      )
+      return unlike([got.out, got.err, missing, times, asked.elsewhere], [out, "", [], wanted, []])
     }
     await run.test(name, startAndWork, { limitMs: LIMIT_MS, recover: () => page.reload() })
   }
@@ -185,8 +288,7 @@ async function buildClassic(folder: string): Promise<void> {
     entrypoints: [join(import.meta.dir, "../hosts/package-page.ts")],
     target: "browser",
     format: "iife",
-    define: { ...AS_IN_CLASSIC, ...(isInRust() && WITH_RUST) },
-    plugins: isInRust() ? [coreOfSite] : [],
+    define: AS_IN_CLASSIC,
   })
   await Bun.write(join(folder, CLASSIC_SITE, SCRIPT), outputs[0]!)
 }

@@ -1,5 +1,6 @@
 /** Where the runtime's own files come from: from the app's bundler, or from one folder, under these names. */
 import type { WorkerSource } from "../../browser/worker/source.ts"
+import { CORE_FILE, LANES_FILE } from "../core/source.ts"
 import { BUNDLED } from "./bundled.ts"
 
 const PROGRAM = "worker.js"
@@ -27,8 +28,9 @@ export interface Sources extends WorkerSources {
   readonly admission: string | undefined
   /** Makes what forked processes go on in, for programs that the build has not prepared. */
   readonly forkTool: () => string
-  /** The core in Rust, for a page that asks for it. */
-  readonly core: (() => string) | undefined
+  /** The kernel and the part loaded with the first lane. */
+  readonly core: () => string
+  readonly laneCore: () => string
   /** Says which programs the system has. Their files lie beside it. */
   readonly manifest: string | undefined
 }
@@ -61,7 +63,8 @@ function filesIn(folder: URL): Sources {
     display: file(DISPLAY),
     admission: file(ADMISSION),
     forkTool: () => file(FORK_TOOL),
-    core: undefined,
+    core: () => file(CORE_FILE),
+    laneCore: () => file(LANES_FILE),
     manifest: file(MANIFEST),
   }
 }
