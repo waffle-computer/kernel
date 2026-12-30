@@ -136,7 +136,8 @@ export class Watch {
   readonly urls: string[] = []
   /** Those that nobody has ended, with the same. */
   readonly workers = new Map<Worker, string>()
-  readonly timers = new Set<unknown>()
+  /** Those that are still set, with where that was. */
+  readonly timers = new Map<unknown, string>()
   private readonly before = { Worker, setTimeout, clearTimeout, setInterval, clearInterval }
 
   constructor() {
@@ -159,12 +160,12 @@ export class Watch {
         timers.delete(id)
         work()
       }, ms)
-      timers.add(id)
+      timers.set(id, whereNow())
       return id
     }
     const often = (work: () => void, ms?: number): unknown => {
       const id: unknown = setInterval(work, ms)
-      timers.add(id)
+      timers.set(id, whereNow())
       return id
     }
     const stop = (id: unknown): void => {
@@ -183,6 +184,9 @@ export class Watch {
     Object.assign(globalThis, this.before)
   }
 }
+
+/** The callers of whoever sets a timer, for a failure to name it. */
+const whereNow = (): string => new Error("set here").stack ?? ""
 
 /** What the page's Workers tell it of programs in files that they have compiled: the keys of those files, and `first` for the first one. */
 function compiledFiles() {
