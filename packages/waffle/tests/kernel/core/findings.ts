@@ -18,16 +18,22 @@ function shown(value: unknown): string {
   const start = JSON.stringify(value.slice(0, MOST_SHOWN))
   return value.length > MOST_SHOWN ? `${start}, ${value.length} letters in all,` : start
 }
+/** Where Rust doesn't do what Linux does yet. */
+export interface Gap {
+  readonly onLinux: unknown
+  readonly inRust: unknown
+  readonly why: string
+}
 /** What a case found. */
 export class Findings {
   readonly wrong: string[] = []
   equal(what: string, got: unknown, want: unknown): void {
     if (got !== want) this.wrong.push(`${what}: ${shown(got)} instead of ${shown(want)}`)
   }
-  /** Linux answers this, and Rust something else, and `why`. It fails when both are the same, so that the reason goes away. */
-  notYet(what: string, got: unknown, onLinux: unknown, why: string): void {
-    if (got === onLinux)
-      this.wrong.push(`${what}: as on Linux now, so it is no longer true that ${why}`)
+  /** No other wrong answer passes for the one that is known. The right one doesn't either, so that the reason goes away then. */
+  notYet(what: string, got: unknown, { onLinux, inRust, why }: Gap): void {
+    if (got !== onLinux) return this.equal(what, got, inRust)
+    this.wrong.push(`${what}: as on Linux now, so it is no longer true that ${why}`)
   }
   isTrue(what: string, holds: boolean): void {
     if (!holds) this.wrong.push(what)

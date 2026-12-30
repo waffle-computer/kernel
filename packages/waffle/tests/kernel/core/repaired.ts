@@ -583,15 +583,13 @@ const cases: Cases = {
     const atWrite = program.news(fd)
     f.equal("the file closes", program.close(file), 0)
     const atEnd = program.news(fd)
-    const told = [atClose, atWrite, atEnd].filter((news) => typeof news === "string")
-    const others = told.flatMap((news) => news.split(", ")).filter((one) => !one.startsWith("2:"))
-    f.equal("what others are told", others.join(", "), "")
     // On Linux the open file keeps the directory that it was opened in, so the watch hears of it until that file closes.
     const why =
       "a removed directory ends with its own last descriptor, and not with that of a file in it"
-    f.notYet("the directory closes", atClose, Errno.AGAIN, why)
-    f.notYet("a write after that", atWrite, "2:2 file", why)
-    f.notYet("the file closes", atEnd, `2:${Bit.IGNORED.toString(16)}`, why)
+    const [nothing, ends] = [Errno.AGAIN, `2:${Bit.IGNORED.toString(16)}`]
+    f.notYet("the directory closes", atClose, { onLinux: nothing, inRust: ends, why })
+    f.notYet("a write after that", atWrite, { onLinux: "2:2 file", inRust: nothing, why })
+    f.notYet("the file closes", atEnd, { onLinux: ends, inRust: nothing, why })
     f.equal("what is wrong", auditWatches(h.world.kernel).join("; "), "")
     f.isWhole(h)
   },
