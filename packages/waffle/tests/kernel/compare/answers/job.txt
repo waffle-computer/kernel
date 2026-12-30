@@ -403,7 +403,7 @@ how long a program has run, and how much memory it has
 a thread falls asleep, is woken and goes on
   answers true,false,false
   wakes root
-  no Linux has checked this: `world.kernel.fallsAsleep`
+  no Linux has checked this: `world.wakes`
 
 a Worker that has nothing to do, and has
   answers 1,-1,2,3

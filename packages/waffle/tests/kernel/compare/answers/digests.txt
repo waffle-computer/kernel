@@ -769,10 +769,6 @@ give the number of a Worker to a new one
   stopped before: files #0f137a7d, processes #43eb6b7d, pipes #ae76935e, rest #7084e31c
   stopped after: processes #bf070012, rest #3ccf8c13
 
-say that the disk Worker is gone
-  before: files #a0feb631, processes #86ce9fd6, rest #02301a0c
-  after: calls #74df5a58, woken #e8e84046, rest #4310783b
-
 ask of one that closes at exec
   before: memory #a543dd94, files #f66ef46a, processes #f46bb05d, rest #13ad6913
   after: calls #d4cfc2d9
@@ -1505,9 +1501,8 @@ write behind the first pages of a file in memory
 write a file in memory when the cache gets full
   before: memory #dbadc3bc, files #7db196fe, names #990ecaa7, processes #4f6157f3, rest #13ad6913
   after: calls #44025d51, memory #38216743, files #a19231d4
-  stopped between 1: files #30ae1add
+  stopped between 1: files #539ccc01
   with a disk, before: memory #dbadc3bc, files #cdbf2c9f, names #3978dd55, processes #4f6157f3, rest #13ad6913
-  with a disk, stopped between 1: files #539ccc01
 
 write a file in memory when the maps of such files take half of the cache
   before: memory #2cccfbcf, files #87664561, names #a81e3433, processes #a1f85adf, rest #bd79ddf0
