@@ -1,6 +1,7 @@
 import { type Databases, isThere } from "../database.ts"
 import { LIMIT_MS, patiently } from "../patience.ts"
 import { doubtFile } from "./disk-hold.ts"
+import { isPageLife } from "./page-life.ts"
 import { openSign, readSign, type Sign, SITE_SIGN, youthLeft } from "./site-sign.ts"
 import { ASK_AGAIN_MS, askForStopped } from "./stopped-lock.ts"
 import {
@@ -43,6 +44,8 @@ const LOOK_COUNTS_MS = 500
 const TAKING_MS = 1000
 /** A page gives back within milliseconds what it has taken, unless the browser has stopped it. */
 const STOPPED_MS = 500
+/** So long the disk Worker of a page that is gone may go on. That is as long as a page gives one that it has ended itself. */
+const LEFT_MS = 1000
 type AllLocks = Pick<LockManager, "query" | "request">
 const eitherOf = (own: AbortSignal, given: AbortSignal | undefined): AbortSignal =>
   given ? AbortSignal.any([own, given]) : own
@@ -99,6 +102,7 @@ async function holdUnlessTaken(
       (isGiven) => isGiven && freeFromStopped(volume, eitherOf(waiting.signal, unwanted), locks),
     )
     .catch(() => undefined)
+  void freeFromLeft(volume, eitherOf(waiting.signal, unwanted), locks).catch(() => undefined)
   let isMine = true
   const lose = (): void => void (isMine = false)
   let endVolume: GiveBack | undefined
@@ -217,6 +221,48 @@ async function freeFromStopped(volume: string, over: AbortSignal, locks: AllLock
   if (!isPage(await locksBeside(locks, volumeLock(volume))) || over.aborted) return
   // The stopped page has this one too.
   await locks.request(takingLock(volume), { steal: true }, () => takeFrom(volume, isPage, locks))
+}
+/** The page that has started the disk Worker with these locks. */
+const pageOf = (names: readonly string[]): string | undefined =>
+  names
+    .filter((name) => name.startsWith(LIFE))
+    .map((name) => name.slice(LIFE.length))
+    .find(isPageLife)
+/**
+ * For a disk Worker in line. A page takes the volume from its own disk Worker when the browser doesn't end that one, see `freeVolume`.
+ * One that was closed or loaded again can't, and its Worker can have all its locks for good. So whoever waits does it in its place.
+ *
+ * It asks who has the volume once for each owner, see `hasVolumeOwner`. From then on it waits for that page's end.
+ */
+async function freeFromLeft(volume: string, over: AbortSignal, locks: AllLocks): Promise<void> {
+  for (;;) {
+    await pause(STOPPED_MS)
+    if (over.aborted) return
+    const names = await insist(() => locksBeside(locks, volumeLock(volume)), over)
+    const page = pageOf(names)
+    const turn = names.find((name) => name.startsWith(TURN))
+    if (page === undefined || turn === undefined) {
+      await pause(ASK_AGAIN_MS)
+      continue
+    }
+    const life = lifeLock(page)
+    await whenOneReleased(locks, [turn, life, page], over)
+    await pause(LEFT_MS)
+    // A page that the browser took its lock from has it back by now.
+    if (over.aborted || (await isTaken(locks, page))) continue
+    const isMeant = (held: readonly string[]): boolean => held.includes(life)
+    await locks.request(takingLock(volume), { signal: over }, () =>
+      takeFrom(volume, isMeant, locks),
+    )
+  }
+}
+/** Whether only a disk Worker has the volume, and its page is gone. Then no person can close anything that would free it. */
+export async function isVolumeLeft(
+  volume: string,
+  locks: AllLocks = navigator.locks,
+): Promise<boolean> {
+  const page = pageOf(await insist(() => locksBeside(locks, volumeLock(volume))))
+  return page !== undefined && !(await isTaken(locks, page))
 }
 /** `isMeant` hears which locks the volume's holder has. */
 async function takeFrom(

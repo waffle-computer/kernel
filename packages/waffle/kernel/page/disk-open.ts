@@ -9,7 +9,7 @@ import {
   stopIfCleared,
 } from "../../store/disk/disk-file.ts"
 import { MountOver } from "../../store/disk/disk-loop.ts"
-import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
+import { holdVolume, isVolumeLeft, isVolumeTaken } from "../../store/disk/disk-watch.ts"
 import type { Folder } from "../../store/older-workspace.ts"
 import { SiteSign } from "../../store/disk/site-sign.ts"
 import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
@@ -31,6 +31,8 @@ import {
 /** A page that comes back waits so long for one that is hidden in the same moment and lets go. */
 const RETURN_MS = 1000
 const HANDOFF_LOOK_MS = 20
+/** Within this a volume is free whose owner's page is gone, also when the browser doesn't end that one's disk Worker. */
+const LEFT_MS = 2000
 /** What browsers say of a file that another handle has open. WebKit has only the second one for that. */
 const HELD: readonly string[] = ["NoModificationAllowedError", "InvalidStateError"]
 /** So long a browser may need when its process for storage is starting again. */
@@ -42,6 +44,8 @@ export interface VolumeLock {
   take(late: AbortSignal, unwanted?: AbortSignal): Promise<GiveBack>
   /** Whether anybody has it. */
   isTaken(): Promise<boolean>
+  /** Whether the page of whoever has it is gone. */
+  isLeft(): Promise<boolean>
   /** Something that the browser answers after it has given out what was free. */
   answered(): Promise<unknown>
 }
@@ -55,6 +59,7 @@ export const lockOf = (
 ): VolumeLock => ({
   take: (late, unwanted) => holdVolume(name, unwanted, locks, late),
   isTaken: () => isVolumeTaken(name, locks),
+  isLeft: () => isVolumeLeft(name, locks),
   answered: () => answered(locks).then(() => answered(locks)),
 })
 
@@ -84,6 +89,9 @@ export async function takeVolume(
   }
   // The time is also over when the browser had stopped this page for a while.
   if (!(await lock.isTaken())) return takeVolume(lock, patience, tellStage, unwanted)
+  // Nobody has the workspace open any more.
+  if (reloadGraceMs < LEFT_MS && (await lock.isLeft()))
+    return takeVolume(lock, { onBusy, reloadGraceMs: LEFT_MS }, tellStage, unwanted)
   throw new DiskRefusal({
     code: Code.WorkspaceBusy,
     message: "Workspace is open in another owner",

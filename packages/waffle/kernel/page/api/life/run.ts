@@ -5,6 +5,7 @@ import {
   type RuntimeReservations,
 } from "../../../../memory/reservations.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
+import { newPageLife } from "../../../../store/disk/page-life.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-stage.ts"
 import { CountedMemory } from "../../memory/counted-memory.ts"
@@ -66,7 +67,7 @@ export function live(
   }
   const lastCalls = new LastCalls(plan.shutdownTimeoutMs, ending.signal, waited.signal)
   const life: Life = {
-    name: `page-${crypto.randomUUID()}`,
+    name: newPageLife(),
     plan,
     ownership: new Ownership(),
     ...stagesOf(plan.onStartupStage, ending.signal),

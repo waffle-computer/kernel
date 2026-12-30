@@ -23,7 +23,10 @@ import {
 } from "../../../../store/disk/disk-file.ts"
 import { MountOver } from "../../../../store/disk/disk-loop.ts"
 import type { Databases } from "../../../../store/database.ts"
+import { lifeLock } from "../../../../store/disk/disk-watch.ts"
+import { newPageLife } from "../../../../store/disk/page-life.ts"
 import { type Sign, type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
+import { holdLock } from "../../../../store/disk/web-locks.ts"
 import { keepForGoingBack } from "../../../store/disk/kept-pages.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { FileState } from "../../../../kernel/tables/store.ts"
@@ -57,6 +60,7 @@ function lockThatIsTaken(isTaken = true): VolumeLock & { release(): void } {
       return free.promise
     },
     isTaken: () => Promise.resolve(isTaken),
+    isLeft: () => Promise.resolve(false),
     answered: () => Bun.sleep(0),
     release: () => free.resolve(giveBack),
   }
@@ -82,6 +86,23 @@ test("the browser's locks say at once that a volume is free, or that somebody ha
   )()
   expect([told, locks.heldNames()]).toEqual([["lock-waiting"], []])
 })
+test.each([{ gone: ["disk", "owner"] }, { gone: ["owner"] }])(
+  "a volume is not busy once its page is gone, also when the browser never ends that one's disk Worker: $gone",
+  async ({ gone }) => {
+    const locks = new FakeLocks()
+    const page = newPageLife()
+    await holdLock(locks.manager("owner"), page)
+    await holdLock(locks.manager("disk"), lifeLock(page))
+    const patience = { onBusy: Busy.Error, reloadGraceMs: 0 }
+    const taking = (name: string) =>
+      takeVolume(lockOf(VOLUME, locks.manager(name)), patience, () => {})
+    await taking("disk")
+    expect(await codeOf(taking("next"))).toBe("WORKSPACE_BUSY")
+    for (const name of gone) locks.exit(name)
+    await taking("next")
+    expect(locks.holder(LOCK)).toBe("next")
+  },
+)
 test("two that wait both get the volume of a kept page that ends when the second one comes", async () => {
   const locks = new FakeLocks()
   const taking = (page: string) =>

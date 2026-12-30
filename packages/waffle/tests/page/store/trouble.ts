@@ -95,6 +95,8 @@ export const Deed = {
   /** Has the volume's lock until `UNLOCK`. */
   LOCK: "lock",
   UNLOCK: "unlock",
+  /** Has all locks of a disk Worker with the volume whose page is gone, for good. Chromium can leave one like that after a clear. */
+  LEAVE: "leave",
   /** Deletes the volume's file, as a person can in the browser's tools. */
   DELETE: "delete",
   /** Remembers a directory, for `BREAK`. */

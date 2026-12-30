@@ -200,4 +200,19 @@ const notCleared: PageCase = {
   },
 }
 
-export const SILENT_CASES: readonly PageCase[] = inClose.concat(notCleared)
+/** A Worker of another page plays the one that is left. In a browser no page can make one, only a clear at the wrong moment does. */
+const left: PageCase = {
+  name: "a page gets its volume although the disk Worker of a page that is gone still has all its locks",
+  async work(t, volume) {
+    const old = await withVolume(t, volume)
+    await old.call("order", Deed.LEAVE, volume)
+    const page = await openPage(t)
+    const failed = await page.call("start", volume)
+    t.check("it starts", failed === null, failed)
+    t.check("it has its files", await isKept(page), await page.call("look", FILE))
+    await stopped(page)
+    await Promise.all([old.close(), page.close()])
+  },
+}
+
+export const SILENT_CASES: readonly PageCase[] = inClose.concat(notCleared, left)

@@ -3,6 +3,9 @@
 import { checksum } from "../../../store/log/checksum.ts"
 import { PAGE } from "../../../kernel/tables/store.ts"
 import { R } from "../../../store/disk/root.ts"
+import { holdVolume, lifeLock } from "../../../store/disk/disk-watch.ts"
+import { newPageLife } from "../../../store/disk/page-life.ts"
+import { holdLock } from "../../../store/disk/web-locks.ts"
 import { Deed, type Order } from "./trouble.ts"
 
 const SUM_SEED = 1
@@ -90,6 +93,10 @@ const deeds: Readonly<Record<Deed, (volume: string) => Promise<unknown>>> = {
   [Deed.RELEASE]: async () => void held?.close(),
   [Deed.LOCK]: lock,
   [Deed.UNLOCK]: async () => unlock?.(),
+  [Deed.LEAVE]: async (volume) => {
+    await holdLock(navigator.locks, lifeLock(newPageLife()))
+    await holdVolume(volume)
+  },
   [Deed.DELETE]: async (volume) => {
     const root = await navigator.storage.getDirectory()
     for (const name of await namesOf(volume)) await root.removeEntry(name)

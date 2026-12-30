@@ -10,10 +10,12 @@ import {
   freeVolume,
   hasVolumeOwner,
   holdVolume,
+  isVolumeLeft,
   isVolumeTaken,
   lifeLock,
   VolumeLine,
 } from "../../../store/disk/disk-watch.ts"
+import { newPageLife } from "../../../store/disk/page-life.ts"
 import { holdStopped } from "../../../store/disk/stopped-lock.ts"
 import { holdLock, whenReleased } from "../../../store/disk/web-locks.ts"
 import { HeldTasks } from "../../fixtures/held-tasks.ts"
@@ -566,4 +568,66 @@ test("a page that loses its time while it takes the volume from its disk Worker 
   expect(locks.heldNames().toSorted()).toEqual([lifeLock(LIFE), OWNER, `taking:${VOLUME}`])
   goOn.resolve()
   await freeing
+})
+
+/** The volume's owner is the disk Worker "disk" of the page "owner". */
+async function siteWithPage(): Promise<{ locks: FakeLocks; page: string }> {
+  const locks = new FakeLocks()
+  const page = newPageLife()
+  await holdLock(locks.manager("owner"), page)
+  await holdLock(locks.manager("disk"), lifeLock(page))
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  return { locks, page }
+}
+/** Longer than a disk Worker waits before it takes a volume whose page is gone. */
+const FREED_MS = 2000
+test("a disk Worker in line gets the volume of one that the browser never ends once that one's page is gone", async () => {
+  const { locks, page } = await siteWithPage()
+  // The page was loaded again before the next one asks.
+  locks.exit("owner")
+  expect(await isVolumeLeft(VOLUME, locks.manager("next"))).toBe(true)
+  const giveBack = await holdVolume(VOLUME, undefined, locks.manager("next"))
+  expect(locks.holder(LOCK)).toBe("next")
+  // The old one keeps the other two. Only its turn is over, so pages hear that it has the volume no more.
+  expect([locks.holder(OWNER), locks.holder(lifeLock(page))]).toEqual(["disk", "disk"])
+  await giveBack()
+  expect(locks.heldNames().toSorted()).toEqual([lifeLock(page), OWNER])
+})
+test("a disk Worker in line takes nothing while the owner's page is there, asks who that is only once, and hears when it is gone", async () => {
+  const { locks } = await siteWithPage()
+  const next = holdVolume(VOLUME, undefined, locks.manager("next"))
+  await Bun.sleep(FREED_MS)
+  expect([locks.holder(LOCK), locks.queries]).toEqual(["disk", 1])
+  expect(await isVolumeLeft(VOLUME, locks.manager("next"))).toBe(false)
+  locks.exit("owner")
+  await next
+  expect(locks.holder(LOCK)).toBe("next")
+})
+test("a page that has its lock back in a moment keeps its volume", async () => {
+  const { locks, page } = await siteWithPage()
+  const over = new AbortController()
+  const next = holdVolume(VOLUME, over.signal, locks.manager("next"))
+  await Bun.sleep(LOOKED_MS)
+  // The browser takes it away, and the page asks for it again.
+  await locks.manager("other").request(page, { steal: true }, () => undefined)
+  await holdLock(locks.manager("owner"), page)
+  await Bun.sleep(FREED_MS)
+  expect(locks.holder(LOCK)).toBe("disk")
+  over.abort(new Error("no longer wanted"))
+  await expect(next).rejects.toThrow("no longer wanted")
+  await settled()
+  expect(locks.entries("next")).toBe(0)
+})
+test("of two disk Workers in line behind one whose page is gone, the first gets the volume and keeps it", async () => {
+  const { locks } = await siteWithPage()
+  const first = holdVolume(VOLUME, undefined, locks.manager("first"))
+  await locks.whenQueued(LOCK)
+  const second = holdVolume(VOLUME, undefined, locks.manager("second"))
+  locks.exit("owner")
+  const giveBack = await first
+  await Bun.sleep(FREED_MS)
+  expect(locks.holder(LOCK)).toBe("first")
+  await giveBack()
+  await second
+  expect(locks.holder(LOCK)).toBe("second")
 })

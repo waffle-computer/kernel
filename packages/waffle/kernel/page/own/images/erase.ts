@@ -1,6 +1,7 @@
 /** Erases a volume that nobody can open any more, in a disk Worker that does nothing else. */
 import type { RuntimeOptions } from "../../../../runtime.ts"
 import { watchSign } from "../../../../store/disk/disk-watch.ts"
+import { newPageLife } from "../../../../store/disk/page-life.ts"
 import { FIRST_LOOK_MS, type Sign } from "../../../../store/disk/site-sign.ts"
 import { KeptLock } from "../../../../store/disk/web-locks.ts"
 import { within } from "../../../../store/patience.ts"
@@ -27,7 +28,7 @@ export async function eraseCorrupt(
   if (!hasVolumes()) throw new VfsErrnoError(Errno.ENOTSUP, "This page has no OPFS volumes")
   // Damage in a folder that this page puts nothing into doesn't stop its starts.
   const rows = await loading((load) => programRows(load, manifest))
-  const pageLock = new KeptLock(navigator.locks, `page-${crypto.randomUUID()}`)
+  const pageLock = new KeptLock(navigator.locks, newPageLife())
   const setup: EraseSetup = {
     erase: true,
     name: file,
