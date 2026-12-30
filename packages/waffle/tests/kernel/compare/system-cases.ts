@@ -18,9 +18,8 @@ import {
   WORKER_BASE,
   WorkerState,
 } from "../../../kernel/tables/layout.ts"
-import { hasBegun } from "../core.ts"
 import { isBeginning } from "../../../kernel/tables/apps.ts"
-import { comparisonKernel, completed } from "../host-reply.ts"
+import { completed, selectedCore } from "../host-reply.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
 import { makeTerminal } from "../core/page-terminals.ts"
 import { newWorker, OTHER } from "../world.ts"
@@ -220,9 +219,7 @@ const APP = { pid: 0 }
 const withApp = (p: Program): void => void (APP.pid = app(p))
 /** The program that the page has started runs from now on. */
 function begins({ kernel }: Program, slot: number): void {
-  const { core } = kernel
-  if (!core) return hasBegun(comparisonKernel(kernel), slot)
-  completed(core.hasBegun(slot), "say that the app has begun")
+  completed(selectedCore(kernel).hasBegun(slot), "say that the app has begun")
   if (isBeginning(kernel, slot)) throw new Error(`the app in slot ${slot} has not begun`)
 }
 const APPS: Cases = {

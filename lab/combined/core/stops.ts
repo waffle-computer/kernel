@@ -34,8 +34,6 @@ export interface Stop {
   afterStop?(judge: World, before: Tables): readonly string[]
   /** It is several changes, each whole in itself. Then the tables only have to be right. */
   readonly several?: boolean
-  /** It changes nothing in the tables, or in no step. So in TypeScript there may be nothing to stop at. */
-  readonly quiet?: boolean
   /** Why there is nothing to stop at. Without it a call that is never stopped is wrong. */
   readonly neverStops?: string
   /** Within one page a write changes the bytes in place, so of a write that was cut short some bytes may be there. */
@@ -197,8 +195,8 @@ const stops: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.five.close(1),
     several: true,
   },
-  stat: { call: (h) => h.as(GROUP).stat("/homel/file"), quiet: true },
-  "stat in vain": { call: (h) => h.as(STRANGER).stat("/homel/file"), quiet: true },
+  stat: { call: (h) => h.as(GROUP).stat("/homel/file") },
+  "stat in vain": { call: (h) => h.as(STRANGER).stat("/homel/file") },
   "block a signal": { call: (h) => h.mask(0, 2n) },
   "let one signal in and block another": {
     prepare: (h) => void h.mask(0, 2n),

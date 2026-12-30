@@ -174,13 +174,11 @@ export const watchStops: Readonly<Record<string, Stop>> = {
       const answer = program.read(FIRST)
       if (coreOf(h)) sleeps(answer)
     },
-    quiet: true,
   },
   // TypeScript has one change for the descriptor and this.
   "let the page have a watcher": {
     prepare: (h) => void watching(h, ALL_CHANGES, "/open"),
     call: (h) => coreOf(h)?.watchForPage(h.task.slot, FIRST),
-    quiet: true,
   },
   "close an inotify with watches and news": {
     prepare: (h) => {

@@ -242,7 +242,7 @@ class Cold {
     const kept = h.world.kernel.words[PROC_BASE + h.task.slot * P.WORDS + P.Uses]
     f.equal(`${what}: the open file that it still keeps`, kept, 0)
   }
-  /** The same with nothing in memory that can leave it. The call has to wait for that, and has to be made in Rust all the same. */
+  /** The same with nothing in memory that can leave it. The call has to wait for that. */
   cold(what: string, call: (h: Hand) => number, want: number, park?: () => void): void {
     const { f, h } = this
     const { core } = h.world.kernel
@@ -250,12 +250,10 @@ class Cold {
     if (core instanceof CheckedCore) core.tally.clear()
     this.gives(what, call, want, park)
     f.isTrue(`${what}: it waited for nothing`, this.parks > 0)
-    // TypeScript takes that away when the program makes its next call.
-    if (chosen !== Core.TYPESCRIPT)
-      f.equal(`${what}: the question that is left`, this.words[this.question + LoadField.STATE], 0)
+    f.equal(`${what}: the question that is left`, this.words[this.question + LoadField.STATE], 0)
     if (!(core instanceof CheckedCore)) return
     const missed = Object.entries(core.tally.calls).filter(([, { missed }]) => missed > 0)
-    f.equal(`${what}: went on in TypeScript`, missed.map(([name]) => name).join(), "")
+    f.equal(`${what}: what the module did not make`, missed.map(([name]) => name).join(), "")
   }
 }
 
@@ -1852,7 +1850,7 @@ const cases: Cases = {
       cold.gives(what, forChild(f, child, action), want, park)
       f.isTrue(`${what}: it waited for nothing`, cold.parks > 0)
       const left = cold.words[cold.question + LoadField.STATE]
-      if (chosen !== Core.TYPESCRIPT) f.equal(`${what}: the question that is left`, left, 0)
+      f.equal(`${what}: the question that is left`, left, 0)
       if (there !== undefined) f.equal(`${what}: which one`, given(cold, child, action), at(there))
     }
     const at = (path: string): string => whereIs(cold, h.task, (h) => stat(h, path))
@@ -1904,33 +1902,8 @@ const cases: Cases = {
     f.isWhole(h)
   },
 }
-/** What TypeScript gets wrong. That core is a copy that goes when the last call is in Rust, so it stays as it is. */
-const ONLY_IN_RUST: ReadonlySet<string> = new Set([
-  // TypeScript still requests a save after a permanent failure if the volume has changed.
-  "a hidden page gets EIO without another save after the store has failed",
-  // Only the timed Rust core can pause between the steps of a truncate.
-  "a file stays in memory while it is cut by its name, even across a rename",
-  // TypeScript keeps asking for one end after the other under pressure.
-  "a write to a crowded memory volume leaves its position alone until both ends are here",
-  // The one in TypeScript ends with a part after so many waits.
-  "one write and one read of more than memory holds go on until all is done",
-  "a long read asks the disk no more often than it has to",
-  "a read ends when there is room for hardly any page, and the full disk takes nothing",
-  "a write ends when there is room for hardly any page, and the full disk takes nothing",
-  "a long write from the middle of a page takes the pages that are left",
-  // The one in TypeScript gives only the error, and leaves the position where it was. So nothing is lost.
-  "a read of a shared open file gets what comes before a page that the disk cannot bring",
-  "after any number of renames on a full disk, a file in a directory that has left memory can be deleted",
-  "a write that finds no room does not wait for what it has changed itself",
-  // TypeScript drops an old answer when a program begins, which nobody does here. It takes the number 0 for nothing.
-  "a thread gets no answer that was for the one that had its number before",
-  "a write that waited for a save still ignores the previous thread's disk error",
-  "a save is waited for whose number would say that there is nothing to save",
-])
 /** The build that a page gets doesn't tell its steps. */
-const isLeftOut = (name: string): boolean =>
-  (name.includes("at any step") && chosen === Core.RUST) ||
-  (ONLY_IN_RUST.has(name) && chosen === Core.TYPESCRIPT)
+const isLeftOut = (name: string): boolean => name.includes("at any step") && chosen === Core.RUST
 
 stopClock()
 await chooseCore(chosen, coreFile)

@@ -48,7 +48,7 @@ function pairWithChild(h: Hand): Task {
 }
 const socket = (h: Hand, type: number = SocketType.STREAM, domain = Domain.INET4): number =>
   net(h, "socket", domain, type, 0, RESULT)
-/** Descriptor 0 listens, and one connection can wait. TypeScript takes as many as were asked for, and Rust one more. */
+/** Descriptor 0 listens, and one connection can wait. As on Linux, one more than was asked for. */
 function listens(h: Hand, address = HERE): void {
   socket(h, SocketType.STREAM, address[0])
   netWith(h, "bind", 0, address)
@@ -431,12 +431,10 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     call: (h) => net(h, "shutdown", 1, Shut.READ),
     wakes: true,
   },
-  // TypeScript refuses to shut a listener down, so there nothing changes.
   "shut down a listener that has three connections": {
     prepare: crowded,
     call: (h) => net(h, "shutdown", 0, Shut.READ),
     wakes: true,
-    quiet: true,
   },
   "shut down a local listener for somebody who accepts": {
     prepare: (h) => {
@@ -446,7 +444,6 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (h) => net(h, "shutdown", 0, Shut.READ),
     wakes: true,
-    quiet: true,
   },
   "send a datagram to nobody, for somebody who waits for one": {
     prepare: (h) => {
@@ -515,11 +512,3 @@ export const SOCKET_ENDS: Readonly<Record<string, SocketEnd>> = {
     call: (h) => net(h, "recv", 0, BUFFER, LARGE, Message.PEEK, RESULT),
   },
 }
-/** In TypeScript the thread keeps its open file in a change of its own, before the one that puts it on the list. */
-export const SOCKETS_KEEP_FIRST: readonly string[] = [
-  "write to a socket that is full, in a thread",
-  "read of a socket in a thread that has to wait",
-  "look into a socket in a thread that has to wait",
-]
-/** TypeScript refuses these, so there they change nothing. */
-export const SOCKETS_ONLY_IN_RUST: readonly string[] = ["connect to nobody"]
