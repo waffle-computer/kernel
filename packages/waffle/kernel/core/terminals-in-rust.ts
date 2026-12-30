@@ -2,7 +2,7 @@
 import type { TableOwner } from "./host/table-owner.ts"
 import { Errno } from "../tables/layout.ts"
 import { PtyFlag } from "../tables/termios.ts"
-import { KernelError } from "../page/own/kernel-error.ts"
+import { KernelError } from "../tables/kernel-error.ts"
 import { BYTES_AT_ONCE, type PageCore, retryIfHeld } from "./page.ts"
 import type { RustCore } from "./core.ts"
 import { Answer } from "./shared-numbers.ts"

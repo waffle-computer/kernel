@@ -5,7 +5,7 @@ import type { UnderLock } from "../../tables/lock.ts"
 import { addedTo } from "../../core-install.ts"
 import { type Screen, Screens } from "../../terminals/screen.ts"
 import type { Input } from "../../terminals/typed.ts"
-import { KernelError } from "./kernel-error.ts"
+import { KernelError } from "../../tables/kernel-error.ts"
 import { LOCK_LIMIT_MS } from "./lock-limit.ts"
 import type { Notices } from "./notices.ts"
 

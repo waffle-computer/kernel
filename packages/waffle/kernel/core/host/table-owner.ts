@@ -1,5 +1,5 @@
 /** One participant in the shared tables. A lock belongs to a particular life of its Worker number. */
-import { KernelError } from "../../page/own/kernel-error.ts"
+import { KernelError } from "../../tables/kernel-error.ts"
 import { BrokenTables } from "../broken-tables.ts"
 import type { HostCalls } from "../host-calls.ts"
 import { BrokenWord } from "../shared-numbers.ts"
