@@ -3,7 +3,6 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { expect, test } from "bun:test"
-import { defineProgramPackage, installPrograms } from "../../packages/waffle/programs/index.ts"
 import { runOwned, startOwned } from "../../packages/waffle/scripts/owned-command.ts"
 import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
 import { COMMAND_CAP_MS, MINUTE_MS, TEST_CAP_MS, testDeadline } from "./caps.ts"
@@ -48,21 +47,33 @@ async function checkNative(directory: string, signal: AbortSignal) {
 }
 
 async function checkWaffle(bytes: Uint8Array<ArrayBuffer>) {
-  await withCommand(command, bytes, async (runtime) => {
-    // popen's shell: the runtime has none, so the crate answers `sh -c` itself.
-    await installPrograms(runtime, [
-      defineProgramPackage({
-        name: "rust-shell",
-        programs: [{ path: POPEN_SHELL, source: async () => bytes }],
-      }),
-    ])
-    for (const mode of modes) {
-      const result = await runtime.run(command, [mode], { cwd: "/work", deadlineMs: MINUTE_MS })
-      expect(decoder.decode(result.stderr.bytes)).toBe("")
-      expect(result.exit).toMatchObject({ kind: "exited", code: 0 })
-      expect(decoder.decode(result.stdout.bytes)).toBe(rustParityExpected(mode))
-    }
-  })
+  // The crate answers popen's `sh -c` itself under the shell alias.
+  const results = await withCommand(
+    command,
+    bytes,
+    async (runtime) => {
+      const actual = []
+      for (const mode of modes) {
+        const result = await runtime.run(command, [mode], { cwd: "/work", deadlineMs: MINUTE_MS })
+        actual.push({
+          mode,
+          exit: result.exit,
+          stderr: decoder.decode(result.stderr.bytes),
+          stdout: decoder.decode(result.stdout.bytes),
+        })
+      }
+      return actual
+    },
+    [POPEN_SHELL],
+  )
+  expect(results).toEqual(
+    modes.map((mode) => ({
+      mode,
+      exit: { kind: "exited", code: 0, status: 0 },
+      stderr: "",
+      stdout: rustParityExpected(mode),
+    })),
+  )
 }
 
 test.skipIf(process.platform !== "linux")(
