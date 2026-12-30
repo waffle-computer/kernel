@@ -35,7 +35,7 @@ The kernel does not have these imports yet. A call of one answers `ENOSYS`, nega
 and the sections below that describe them say how they will behave.
 
 - Not built yet in `runtime_proc`: `spawn_error`, `fork_begin`, `fork_restore`, `fork_exit`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `children_cpu_time`, `sigqueue`, `default_signal`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`
-- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `memfd_create`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
+- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `memfd_create`, `mmap_shared`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
 - Not built yet in `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 
 `__waffle_wait32` and `__waffle_wait64` stand in a prepared program for the instructions
@@ -3515,8 +3515,8 @@ runtime_fs.getcwd(buf_ptr: u32, capacity: u32, used_ptr: u32) -> errno
 runtime_fs.memfd_create(name_ptr: u32, name_len: u32, flags: u32, out_fd_ptr: u32) -> errno
 runtime_fs.fd_get_seals(fd: u32, out_seals_ptr: u32) -> errno
 runtime_fs.fd_add_seals(fd: u32, seals: u32) -> errno
-runtime_fs.mmap_shared_attach(fd: u32, addr: u32, length: u32, offset: u64, out_id_ptr: u32) -> errno
-runtime_fs.mmap_shared_detach(mapping_id: u32) -> errno
+runtime_fs.mmap_shared(op: i32, fd: i32, offset: i64, length: u32, prot: u32, old: u32,
+  old_length: u32, copy: u32, twin: u32, capacity: u32, out: u32) -> errno
 ```
 
 The five `sem_*` imports are in [Named semaphores](#named-semaphores).
@@ -3881,12 +3881,12 @@ for `EBADF` or `ENOTDIR` and checks its `RIGHT_PATH_FILESTAT_GET`. The stock hos
   `F_SEAL_GROW` (`4`), `F_SEAL_WRITE` (`8`), `F_SEAL_FUTURE_WRITE` (`16`) or `F_SEAL_EXEC` (`32`).
   It returns `EINVAL` for non-sealable files or unknown bits, `EPERM` when the descriptor is not
   writable or `F_SEAL_SEAL` is already set, and `EBUSY` when adding `F_SEAL_WRITE` (explicitly or
-  via `F_SEAL_EXEC` on an executable inode) while a writable `MAP_SHARED` mapping is active or a
-  process has the file open as a [named semaphore](#named-semaphores).
+  via `F_SEAL_EXEC` on an executable inode) while a `MAP_SHARED` mapping
+  can be made writable, even if it is read-only now, or a process has the file open as a [named semaphore](#named-semaphores).
   `F_SEAL_SHRINK` blocks shrinking truncates, `F_SEAL_GROW` blocks writes and truncates that
   increase file size. Both `F_SEAL_WRITE` and `F_SEAL_FUTURE_WRITE` block writes and new writable
   `MAP_SHARED` mappings. Neither seal alone prevents `ftruncate` or `posix_fallocate`.
-  With `F_SEAL_FUTURE_WRITE`, existing writable mappings can keep writing until detached.
+  With `F_SEAL_FUTURE_WRITE`, existing writable mappings can keep writing until unmapped.
   `F_SEAL_EXEC` blocks `chmod`/`fchmod` changes to any `0111` execute mode bit (`EPERM`) while
   implicitly adding `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_FUTURE_WRITE` when
   applied to an inode that still has any `0111` bit set.
@@ -3896,23 +3896,50 @@ for `EBADF` or `ENOTDIR` and checks its `RIGHT_PATH_FILESTAT_GET`. The stock hos
   read-only at offset `0`, and closes the writable construction handle. The returned handle can
   be transferred over `SCM_RIGHTS` like `openFile` and is released on `release(handle)` or
   `listener.close()`.
-- `runtime_fs.mmap_shared_attach(fd, addr, length, offset, out_id_ptr) -> errno` attaches a single
-  active writable `MAP_SHARED` extent inside a shared-memory guest's linear memory (`env.memory`)
-  to a regular tmpfs or memfd inode. `fd` must carry both read and write rights
-  (`RIGHT_FD_READ | RIGHT_FD_WRITE`); descriptors missing either right (such as `O_RDONLY` or
-  `O_WRONLY`) fail with `EACCES`. `offset` must be `0`, `length > 0`, and both `addr`
-  and `length` must be 65,536-byte aligned within guest linear memory. It reserves tmpfs copy-out
-  space before switching authority, copies existing file bytes into `addr` and zeroes any tail.
-  Re-attaching from the same producer with `length >= old_length` performs atomic copy-on-grow
-  (draining active pins, reserving old and new ranges concurrently, copying the live prefix and
-  any tmpfs tail, marking the old id superseded, and leaving the old mapping untouched on failure).
-  Concurrent independent aliases from another producer fail with `ENOTSUP`. A file that a process
-  has open as a [named semaphore](#named-semaphores) fails with `EBUSY`.
-- `runtime_fs.mmap_shared_detach(mapping_id) -> errno` retires a superseded handle without writing
-  back, or fences new reads, drains pins, copies live bytes (`min(file_size, mapped_length)`) back
-  into ordinary tmpfs and detaches the active extent. On the producer's last active unmap, or on
-  producer retirement after its Workers stop, `waffle-fs` drops its `WebAssembly.Memory` reference
-  and acknowledges detach to the page's shared-memory ledger.
+
+#### Shared mappings
+
+`runtime_fs.mmap_shared` serves both read-only and writable `MAP_SHARED` requests.
+The guest imports shared `env.memory` even when it has no pthread entry. A private
+linear memory gets `ENOTSUP`. Libc handles `MAP_PRIVATE` locally. For an anonymous
+shared mapping it creates a memfd, sizes it, maps it and closes the descriptor.
+
+Lengths are positive multiples of 64 KiB after libc rounds them up. The file offset
+is a nonnegative multiple of 64 KiB. Protection bits are read (`1`) and write (`2`).
+Zero and other bits are invalid. A mapping needs a readable regular file. A writable
+mapping also needs write access and must respect the file's seals.
+
+| `op` | Request |
+| --- | --- |
+| `1` Map | `fd`, `offset`, `length` and `prot` describe the new mapping. Both old fields are zero. |
+| `2` Remap | `length` is the new size. `prot` keeps the current access. A failure leaves the old mapping intact. |
+| `3` Protect | `length` equals `old_length`. The new `prot` applies to all aliases of the allocation. |
+| `4` Unmap | Release one reference. Libc tracks partial unmaps until no part of the request remains. |
+| `5` Sync | Exchange changes and flush the covered parts of the file. Libc checks the `msync` flags. |
+
+After Map, calls identify the request by its returned address in `old` and its
+original rounded size in `old_length`. They pass `fd = -1` and `offset = 0`.
+The file and permission to upgrade survive descriptor close. Unmap and Sync take
+one call with `length`, `prot`, `copy`, `twin` and `capacity` all zero.
+
+On success, `out` receives five consecutive little-endian u32 words, in order.
+`bytes` covers all file parts that intersect the request. `bias` is the byte
+offset of the request within that allocation. `base` is the guest copy's base
+address. `shadow` is the base of its twin, the last exchanged contents, or zero
+if it has none. Only `released = 1` lets libc free the old allocation and its twin.
+
+Map, Remap and Protect first query with `copy = twin = capacity = 0`. This reserves
+nothing. Libc reuses the returned addresses and allocates a 64 KiB aligned copy
+if `base` is zero. A writable request also needs an aligned twin if `shadow` is
+zero. Libc repeats the request with the addresses and `capacity = bytes`.
+On `EAGAIN` it drops its new buffers and queries again. On success it keeps
+the returned buffers, frees unused proposals and uses `base + bias` as the
+address. Repeated mappings can share the same allocation.
+
+The file holds the shared bytes. [Store notes](#store-notes-for-shared-mappings)
+track changes to each guest copy. Calls, barriers and mapped atomic instructions
+exchange changes with the file. Read-only copies receive changes without publishing
+stores. Separate copies need synchronization to observe each other's changes.
 
 ## Threaded program imports
 

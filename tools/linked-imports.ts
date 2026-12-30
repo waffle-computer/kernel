@@ -66,7 +66,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["posix-modes"],
     {
       runtime_fs:
-        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd memfd_create mmap_shared_attach mmap_shared_detach path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode path_truncate sem_attach sem_detach sem_getvalue sem_post sem_wait sync umask",
+        "chdir cwd_route fchdir fd_add_seals fd_filestat_ext fd_filestat_set_mode fd_get_seals getcwd memfd_create mmap_shared path_access path_create_directory_mode path_filestat_ext path_filestat_set_mode path_mkfifo path_open_mode path_truncate sem_attach sem_detach sem_getvalue sem_post sem_wait sync umask",
       runtime_net: "bind socket",
       runtime_proc:
         "claim_signal clock_nanosleep exec fd_cloexec fd_dup job_of process_id signal signal_mask spawn tty_ioctl tty_openpt wait_job",
@@ -78,7 +78,7 @@ const kernelContracts: readonly LinkedImportContract[] = [
     ["libc-mmap-shared"],
     {
       runtime_fs:
-        "cwd_route fd_add_seals fd_get_seals getcwd memfd_create mmap_shared_attach mmap_shared_detach nprocessors path_open_mode",
+        "cwd_route fd_add_seals fd_get_seals getcwd memfd_create mmap_shared nprocessors path_open_mode",
       runtime_proc: "fd_cloexec fd_dup prlimit process_id signal",
       wasi_snapshot_preview1:
         "clock_time_get fd_close fd_fdstat_get fd_fdstat_set_flags fd_filestat_set_size fd_pread fd_prestat_dir_name fd_prestat_get fd_seek fd_write path_open path_unlink_file proc_exit sched_yield",
