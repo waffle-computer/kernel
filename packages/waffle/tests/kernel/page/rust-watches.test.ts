@@ -3,13 +3,11 @@ import { tryCreateHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { PathRows } from "../core/path-rows.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
-import { PageInRust } from "../core.ts"
+import { CombinedCalls, PageInRust } from "../core.ts"
 import { Errno, G, NONE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { ModeFlag } from "../../../kernel/tables/store.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
-import { addConsole } from "../../../kernel/devices/console.ts"
-import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { openSync } from "node:fs"
 import { computer } from "../../../kernel/node/folder/computer.ts"
 import { PAGE_TURN } from "../../../kernel/node/folder/for-threads.ts"
@@ -129,9 +127,9 @@ inRust("terminal creation cannot switch cores on a missing instance", async () =
 inRust("the host installs no second open or stat for the console", () => {
   const { calls } = pageStore().beside.world
   expect(calls.kernel.core).toBeDefined()
-  addConsole(calls)
-  expect(calls.devices.has(CONSOLE)).toBe(false)
-  expect(calls.deviceStats.has(CONSOLE)).toBe(false)
+  expect(calls).not.toBeInstanceOf(CombinedCalls)
+  expect("devices" in calls).toBe(false)
+  expect("deviceStats" in calls).toBe(false)
 })
 
 const actions = {

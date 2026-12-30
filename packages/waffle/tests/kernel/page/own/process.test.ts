@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { Program, StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
 import { Errno, exited, G, NONE, P, PIPE_BUF, PROC_BASE } from "../../../../kernel/tables/layout.ts"
+import type { Scheduler } from "../../../../kernel/core/host/scheduler.ts"
 import { Kernel } from "../../core.ts"
 import { LockKeeper } from "../../lock-keeper.ts"
 import { workerOn } from "../beside.ts"
@@ -31,7 +32,7 @@ const never = new AbortController().signal
 const goesOn = (): void => {}
 
 let page: OwnPage
-let other: Kernel
+let other: Scheduler
 let lock: LockKeeper
 beforeEach(async () => {
   page = await openPage()
