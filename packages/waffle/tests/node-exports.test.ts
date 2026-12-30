@@ -92,7 +92,7 @@ test.each(["bun", "node"])(
         return read(url, ...options)
       }
       const compile = WebAssembly.compile
-      const broken = new Error("could not compile")
+      const broken = new WebAssembly.CompileError("could not compile")
       let attempts = 0
       let cores = 0
       WebAssembly.compile = async bytes => {
