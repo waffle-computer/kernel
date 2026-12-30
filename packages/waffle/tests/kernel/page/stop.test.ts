@@ -325,7 +325,7 @@ async function stopStuck(
     const mounted = Promise.withResolvers<unknown>()
     disk.onmessage = mounted.resolve
     disk.onerror = mounted.reject
-    disk.postMessage({ memory, at, isFull } satisfies StuckDisk)
+    disk.postMessage({ ...tables, at, isFull } satisfies StuckDisk)
     await mounted.promise
     const beside = new Beside(memory, at)
     beside.root.put("/last", ONE)
