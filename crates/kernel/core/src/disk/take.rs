@@ -17,9 +17,10 @@ use crate::entries::free_entry;
 use crate::names::free_inode;
 use crate::pages::release_page;
 use abi::Answer;
-use abi::layout::{dentry_flag, page_state, store};
+use abi::layout::{broken, dentry_flag, page_state, store};
 use ground::edit::{Edit, Part, edit_part};
 use ground::ids::{EntryId, InodeId, PageId};
+use ground::tables::global;
 use ground::tables::store::{Mode, head};
 use ground::word::Named;
 
@@ -34,6 +35,10 @@ const PAGES_AT_ONCE: i32 = 64;
 pub extern "C" fn take_changed(caller: u32, part: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit_part(&mut outside, me, part >= PARTS, |edit| {
+        // Somebody has found the tables broken. What they say goes to no disk, and the save ends as one that was cut off.
+        if !global::broken().is(broken::NONE) {
+            ground::trap();
+        }
         let sheet = Sheet::new(edit);
         if !has_something() {
             // What an earlier part has said about that stays.
@@ -78,7 +83,7 @@ fn next_changed() -> Option<Changed> {
 fn take_name(sheet: Sheet, edit: Edit, entry: EntryId) -> bool {
     let row = entry.row();
     let Some(parent) = row.parent().get() else {
-        ground::trap();
+        ground::broken(ground::Place::DirtyEntryWithoutParent, entry.number());
     };
     let length = row.length().get();
     let is_gone = length & dentry_flag::GONE as u32 != 0;

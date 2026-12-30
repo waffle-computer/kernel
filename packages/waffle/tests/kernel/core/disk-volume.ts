@@ -43,6 +43,8 @@ export class Interrupted extends DiskCore {
   /** Whether the lock is still this Worker's when a part is done. */
   readonly kept: boolean[] = []
   between: ((parts: number) => void) | undefined
+  /** After the last part of a save. */
+  after: (() => void) | undefined
   /** The pages that the last save had to write. */
   written: readonly number[] = []
   constructor(private readonly own: RustCore) {
@@ -53,7 +55,8 @@ export class Interrupted extends DiskCore {
     this.parts++
     const isKept = this.own.around.mutex.holder === this.own.worker + 1
     this.kept.push(isKept)
-    if (!part.isLast && !isKept) this.between?.(this.parts)
+    if (part.isLast) this.after?.()
+    else if (!isKept) this.between?.(this.parts)
     return part
   }
   override frozen(): ReturnType<DiskCore["frozen"]> {

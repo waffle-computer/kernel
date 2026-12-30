@@ -7,7 +7,7 @@
 use crate::messages;
 use crate::program::{Lent, Pieces, Shown, Span};
 use crate::saves::errno_of_saving;
-use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
+use crate::turns::{Call, Done, begins_anew, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries, let_go_of_files};
 use crate::{Here, again, errno_of, host, once_free, once_free_long};
 use abi::layout::{Errno, area, kernel as limits, moved, step, wire};
@@ -647,10 +647,13 @@ fn write_long(
 ) -> (Moved, Option<Taken>) {
     let (mut done, mut has_to_save) = (0, false);
     let mut taken = None;
+    // `step::AGAIN` once a step has begun anew. The call may not have waited, so `tries` doesn't say that by itself.
+    let mut kept = 0;
     let end = loop {
         let wanted = total - done;
         let at = place.map_or(AT_POSITION, |from| from + done as f64);
-        let room = match tries.after(kernel::take_pages(caller(), fd, at, wanted, tries.how())) {
+        let how = tries.how() | kept;
+        let room = match tries.after(kernel::take_pages(caller(), fd, at, wanted, how)) {
             Tried::Done(room) => room,
             Tried::Again => continue,
             Tried::Failed(failure) => break Some(Err(failure)),
@@ -671,7 +674,10 @@ fn write_long(
         has_to_save |= gone & TO_SAVE != 0;
         let gone = gone & !TO_SAVE;
         if gone == 0 {
-            // While it waited for the disk, the pages went to others.
+            // The pages went to others while it waited for the disk, or somebody has set `O_APPEND` and the copy doesn't fit there.
+            // Both halves have to look at the same file next time, also when another one is at the descriptor by then.
+            kept = step::AGAIN;
+            begins_anew(poured);
             continue;
         }
         if gone == poured {

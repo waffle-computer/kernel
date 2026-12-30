@@ -2,7 +2,19 @@
 import { demandWorker, setSpare } from "../worker-jobs.ts"
 import { diskLost } from "../audit/handles.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import { Durable, formatFiles, Head, HOME, kernelLayout, PAGE, ROOT_INO } from "../core.ts"
+import {
+  DISK_OWNER,
+  Durable,
+  formatFiles,
+  Head,
+  HOME,
+  type KernelLayout,
+  kernelLayout,
+  loseDisk,
+  PAGE,
+  ROOT_INO,
+} from "../core.ts"
+import { isInRust } from "../core/files.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
@@ -14,6 +26,7 @@ import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
 import { memoryFor as memoryOf } from "./api/memory.ts"
+import { BROKEN, noteBroken, uncaughtIn } from "./broken-note.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { besideOf, chosenCore, workerOf } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
@@ -47,18 +60,20 @@ const PAGES = 512
 const ENDED = "the disk Worker has ended"
 
 /** A start that waits for its first program Worker, which says nothing. */
-async function waitingStart(warm?: number) {
+async function waitingStart(options: SystemOptions = {}, durable = Durable.NO) {
   const locks = new PlayedLocks()
   const life = Promise.withResolvers<void>()
   let words: Int32Array = new Int32Array()
+  let at: KernelLayout = kernelLayout({})
   const booting = System.boot({
     ...chosenCore,
     volume: "one",
-    warm,
+    ...options,
     locks,
     startDisk: async (setup) => {
-      formatFiles(setup.memory, setup.at, Durable.NO)
-      words = new Int32Array(setup.memory, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
+      ;({ at } = setup)
+      formatFiles(setup.memory, at, durable)
+      words = new Int32Array(setup.memory, at.base * Int32Array.BYTES_PER_ELEMENT)
       void locks.request(lifeLock(setup.life), {}, () => life.promise)
       return new PlayedWorker() as unknown as Worker
     },
@@ -69,7 +84,7 @@ async function waitingStart(warm?: number) {
   )
   while (workers.length === 0) await Bun.sleep(1)
   expect(await Promise.race([answer, Bun.sleep(QUIET_MS)])).toBeUndefined()
-  return { answer, words, endDisk: life.resolve }
+  return { answer, words, at, endDisk: life.resolve }
 }
 
 test("a start whose first Worker never speaks ends with its disk Worker, and nothing of it is left", async () => {
@@ -80,7 +95,7 @@ test("a start whose first Worker never speaks ends with its disk Worker, and not
 })
 
 test("a system that was given up in its start starts no other Worker", async () => {
-  const { answer, endDisk } = await waitingStart(2)
+  const { answer, endDisk } = await waitingStart({ warm: 2 })
   endDisk()
   expect(await answer).toBe(ENDED)
   // Its word was on the way when it was ended.
@@ -99,6 +114,41 @@ test(
     expect(workers.map(({ isEnded }) => isEnded)).toEqual([true])
   },
   PATIENT_MS,
+)
+
+/** Who waits for the disk Worker tells of its loss, and so does the start that fails. */
+const TELLERS = 2
+test.skipIf(!isInRust()).each([
+  { when: "right after that was told", isAtOnce: true, reason: BROKEN },
+  { when: "while its end waits for the lock", isAtOnce: false, reason: ENDED },
+])(
+  "a start has lost its disk Worker, and a broken table is found $when: the app hears that once, and nobody else does",
+  async ({ isAtOnce, reason }) => {
+    const told: string[] = []
+    let losses = 0
+    const note = (): void => noteBroken({ words: new Int32Array(words.buffer) })
+    const { answer, words, at, endDisk } = await waitingStart(
+      {
+        onError: (error) => told.push(String(error)),
+        onLost: () => void (++losses === TELLERS && isAtOnce && note()),
+      },
+      Durable.DISK,
+    )
+    Atomics.store(words, Head.LOCK, STUCK)
+    // Its last breath.
+    loseDisk(words, at, DISK_OWNER + 1)
+    const uncaught = await uncaughtIn(async () => {
+      endDisk()
+      await Bun.sleep(QUIET_MS)
+      if (!isAtOnce) note()
+      expect(await answer).toBe(reason)
+    })
+    expect({ uncaught, told, losses }).toEqual({
+      uncaught: [],
+      told: [`Error: ${BROKEN}`],
+      losses: TELLERS,
+    })
+  },
 )
 
 /** A page without a volume that needs its disk Worker, which has not answered yet. */
