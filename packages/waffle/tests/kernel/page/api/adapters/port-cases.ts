@@ -1,5 +1,6 @@
 /** Ports between a page and its programs, in a real browser. The other ends are in the hands of the programs' scripts. */
 import { startWith } from "../../../../../kernel/page/api/start.ts"
+import { coreIn } from "../../../../../kernel/page/system.ts"
 import { startSystem } from "../../../../../kernel/page/own/machine.ts"
 import type { ConnectedProgram } from "../../../../../kernel/page/types/programs.ts"
 import type { Locks } from "../../../../../store/disk/web-locks.ts"
@@ -168,8 +169,15 @@ class Thefts {
     },
   }
   readonly start = startWith(async () => ({
-    startMachine: ({ workers }, ...rest) =>
-      startSystem({ sources: workers, locks: this.locks }, ...rest),
+    startMachine: (_, onError, life, supplies) => {
+      const { sources } = life.plan
+      return startSystem(
+        { sources, core: coreIn(sources), locks: this.locks },
+        onError,
+        life,
+        supplies,
+      )
+    },
   }))
   /** So many Workers have looked in vain. */
   get looked(): number {

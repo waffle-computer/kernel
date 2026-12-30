@@ -6,11 +6,15 @@ import {
 } from "../../../core/control/runtime-file-error.ts"
 import type { Life, StartMachine } from "../../../kernel/page/api/page.ts"
 import { startWith } from "../../../kernel/page/api/start.ts"
+import { BRIDGE_SECTION } from "../../../kernel/abi/module-shape.ts"
+import { coreIn, System } from "../../../kernel/page/system.ts"
+import { withSection } from "../../../scripts/kernel-module.ts"
 import { fetchModule } from "../../../kernel/page/first-core.ts"
 import { programRows } from "../../../kernel/page/program-rows.ts"
 import { FirstFiles, loading } from "../../../kernel/page/runtime-files.ts"
 import { sourcesOf } from "../../../kernel/page/sources.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
+import { oldKernel } from "./old-kernel.ts"
 import { PlayedWorker } from "./played.ts"
 
 const MANIFEST = "https://example.test/programs/manifest.json"
@@ -66,7 +70,7 @@ const failureOf = async (promise: Promise<unknown>): Promise<unknown> =>
 
 /** As much of a life as the first files need. */
 function lifeWith(
-  core: (() => string) | undefined,
+  core: () => string,
   signal = new AbortController().signal,
   manifest?: string,
 ): Life {
@@ -126,10 +130,23 @@ test("a page without a list still asks for the core before its scripts arrive", 
   expect(module).toBeInstanceOf(WebAssembly.Module)
   expect(asked).toHaveLength(1)
 })
-test("a page with neither a list nor a core file asks for nothing", async () => {
-  await starting(async () => ({ startMachine: async () => undefined! }), lifeWith(undefined))
-  expect(sourcesOf().core).toBeUndefined()
-  expect(asked).toEqual([])
+/** A bridge whose memory would begin far behind its end. */
+const FAR = Uint8Array.of(0xff, 0xff, ...MODULE)
+const withBridge = (bridge: Uint8Array<ArrayBuffer>): Response =>
+  new Response(new Uint8Array(withSection(MODULE, BRIDGE_SECTION, bridge)))
+test.each([
+  ["missing", () => new Response("", { status: 404 }), Failure.REFUSED],
+  ["unrelated", served, Failure.OTHER_VERSION],
+  ["for other tables", async () => new Response(await oldKernel()), Failure.OTHER_VERSION],
+  ["without the place in its bridge", () => withBridge(Uint8Array.of(0)), Failure.OTHER_VERSION],
+  ["with a place outside its bridge", () => withBridge(FAR), Failure.OTHER_VERSION],
+] as const)("a kernel that is %s ends the start with its address", async (_, reply, reason) => {
+  const sources = { ...sourcesOf(), core: () => ADDRESS }
+  const start = System.boot({ sources, core: coreIn(sources) })
+  expect(asked.map(({ address }) => address)).toEqual([ADDRESS])
+  asked[0]!.answer.resolve(await reply())
+  await expect(start).rejects.toMatchObject({ name: "RuntimeFileError", url: ADDRESS, reason })
+  expect(asked).toHaveLength(1)
 })
 test("a start that fails, or that nobody waits for, stops the request", async () => {
   const failing = starting(

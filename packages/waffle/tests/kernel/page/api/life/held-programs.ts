@@ -1,7 +1,6 @@
 /** Hold the program image while the page and its disk Worker finish the work that can precede it. */
 import { CORE_FILE } from "../../../../../kernel/core/source.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
-import { pageCore } from "../../../hosts/page-core.ts"
 
 const PREPARED = "preparation complete"
 
@@ -37,7 +36,7 @@ export function holdPrograms(options: RuntimeOptions, onDrop?: () => void) {
   const asked = Promise.withResolvers<void>()
   const resume = Promise.withResolvers<void>()
   const linked = Promise.withResolvers<void>()
-  const needsDisk = pageCore.core && options.filesystem?.storage === "opfs"
+  const needsDisk = options.filesystem?.storage === "opfs"
   const watch = needsDisk ? watchDisk(linked.resolve, onDrop) : undefined
   const late = (...given: Parameters<typeof fetch>): Promise<Response> => {
     const [source] = given

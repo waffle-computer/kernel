@@ -77,6 +77,6 @@ const IN_BUN: Reasons = {
 export function knownFor({ engine, kernel }: Plan, name: string): string | undefined {
   const known = KNOWN[kernel][name]
   if (known !== undefined || kernel === Kernel.Today) return known
-  const inTypeScript = isInRust() ? undefined : IN_TYPESCRIPT[name]
+  const inTypeScript = engine === Engine.Bun && !isInRust() ? IN_TYPESCRIPT[name] : undefined
   return inTypeScript ?? (engine === Engine.Bun ? IN_BUN[name] : undefined)
 }

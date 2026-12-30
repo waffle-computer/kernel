@@ -112,10 +112,9 @@ async function locksNow() {
 
 const pageCases = {
   list: () =>
-    Array.from(all, ([name, { fails, failsInTypeScript, isLarge = false, limitMs }]) => ({
+    Array.from(all, ([name, { fails, isLarge = false, limitMs }]) => ({
       name,
       fails,
-      failsInTypeScript,
       isLarge,
       limitMs,
     })),
