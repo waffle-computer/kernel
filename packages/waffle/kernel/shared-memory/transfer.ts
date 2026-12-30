@@ -1,5 +1,6 @@
 import { AREA } from "../core/area.ts"
 import { Answer } from "../core/shared-numbers.ts"
+import { dataBytes } from "./home.ts"
 import { StoreNotes } from "./exchange/contract.ts"
 import type { HeldPart } from "./exchange/exchange.ts"
 
@@ -10,7 +11,6 @@ const TRANSFER = MAPPING + 1
 const OFFSET = AREA.OUT + Uint32Array.BYTES_PER_ELEMENT
 const ZEROS = OFFSET + Uint32Array.BYTES_PER_ELEMENT
 const BYTES = ZEROS + Uint32Array.BYTES_PER_ELEMENT
-const FILE_NOTE = BigUint64Array.BYTES_PER_ELEMENT
 
 /** Consume the result of exactly one file call before the stage is reused. */
 export class FileTransfer {
@@ -36,9 +36,8 @@ export class FileTransfer {
     const zeros = area.getUint32(ZEROS, true)
     const bytes = area.getUint32(BYTES, true)
     const end = start + zeros + bytes
-    const pieces = file.buffer.byteLength / (StoreNotes.piece + FILE_NOTE)
-    const size = pieces * StoreNotes.piece
-    if (!Number.isInteger(pieces) || end > size || bytes > stage.length || (!write && zeros))
+    const size = dataBytes(file.buffer)
+    if (end > size || bytes > stage.length || (!write && zeros))
       throw new RangeError("Invalid shared file transfer")
     if (end === start) return
     if (!write) {

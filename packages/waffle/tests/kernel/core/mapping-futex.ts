@@ -1,5 +1,6 @@
 /** Two Workers, separate program memories and a shared file. Run with LAB_CORE=rust or rust-checked. */
 import { strictEqual as equal, ok } from "node:assert"
+import { futexWord } from "../../../kernel/shared-memory/home.ts"
 import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
@@ -96,7 +97,7 @@ function scene() {
     second.fill(0)
     part[Part.Maps] = 0
   }
-  const home = new SharedArrayBuffer(PAGE)
+  const home = new SharedArrayBuffer(PAGE + PIECES * BigUint64Array.BYTES_PER_ELEMENT)
   const [calls, caller] = workers.by(A)
   const [peer, there] = workers.by(B)
   function enter(slot: number, at: number, expected: number) {
@@ -159,9 +160,7 @@ function program(
     equal(workers.of(A, P.Futex), Futex.Waiting)
     loads.push(width)
     beforeLoad()
-    if (width === WORD_BYTES) return BigInt(Atomics.load(new Uint32Array(home), offset / width))
-    equal(width, BigUint64Array.BYTES_PER_ELEMENT)
-    return Atomics.load(new BigUint64Array(home), offset / width)
+    return futexWord(home, offset, width)
   }
   const broken = newBroken()
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, 1000)
