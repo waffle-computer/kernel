@@ -1,7 +1,7 @@
 import { Errno } from "../../kernel/tables/files.ts"
 import { type Copy, isDirty } from "../../kernel/tables/disk.ts"
 import { checksum } from "../log/checksum.ts"
-import { failForGood, SharedLock, type PageLoader } from "../../kernel/core.ts"
+import { SharedLock, type PageLoader } from "../../kernel/core.ts"
 import {
   Head,
   type Layout,
@@ -13,7 +13,7 @@ import {
 import { PlacedRun, Words } from "../log/records.ts"
 import { putNs } from "../time.ts"
 import { Aside } from "./aside.ts"
-import { Answers } from "./answers.ts"
+import { Answers, failForGood } from "./answers.ts"
 import { HandleLost, isMissing } from "./disk-file.ts"
 import { DiskLoads } from "./disk-loads.ts"
 import { APART, isThereFrom } from "./flushes.ts"
