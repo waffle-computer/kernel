@@ -116,6 +116,11 @@ class Scene {
     h.world.by.seek(h.task, kept, 0, Whence.SET)
     cold.leave()
   }
+  /** Nobody asks any more, and the last call may have left the page with the disk. */
+  isWhole(f: Findings): void {
+    this.cold.comeBack()
+    f.isWhole(this.h)
+  }
 }
 
 /** How a call ends when it stops everybody: with the place that says it. */
@@ -148,66 +153,126 @@ function swapAtEachStep(f: Findings, name: string, call: Call, what: string): vo
 
 // The thread that changes the descriptor
 
+/** What the two threads tell each other while neither of them gives way. */
+const Race = {
+  /** How many changes the other thread may make in all, or `STOP`. */
+  ALLOWED: 0,
+  MADE: 1,
+  WORDS: 2,
+} as const
+const [STOP, ANY] = [-1, 2 ** 31 - 1]
+/** The last message of a thread that has stopped because it had to. Each other message says what went wrong. */
+const OVER = "over"
+
 interface Setup {
   readonly tables: Tables
   readonly at: KernelLayout
   readonly task: Pick<Task, "slot" | "pid" | "home" | "thread">
   /** These two take turns at the descriptor `own`. */
-  readonly takeTurns: readonly number[]
+  readonly takeTurns: readonly [number, number]
   readonly own: number
-  /** One word that is no longer 0 when the thread has to stop. */
-  readonly stop: Int32Array
+  readonly words: Int32Array
 }
-async function changeDescriptor({ tables, at, task, takeTurns, own, stop }: Setup): Promise<void> {
+async function changeDescriptor(setup: Setup): Promise<void> {
+  const { tables, at, task, takeTurns, own, words } = setup
   const memory = tables.tables.buffer as unknown as SharedArrayBuffer
   await chooseCore(process.env.LAB_CORE, coreFile)
   memories.set(memory, tables)
   const helper = makeTask(task.slot, task.pid, task.home, task.thread)
   const { by } = newWorker(memory, at, OTHER, [helper])
-  postMessage("ready")
-  while (Atomics.load(stop, 0) === 0)
-    for (const fd of takeTurns) by.dup(helper, fd, own, true, false)
-  postMessage("over")
+  for (let made = 0; ; made++) {
+    Atomics.wait(words, Race.ALLOWED, made)
+    if (Atomics.load(words, Race.ALLOWED) === STOP) break
+    const fd = by.dup(helper, takeTurns[made % 2]!, own, true, false)
+    if (fd !== own) throw new Error(`change ${made + 1} answers ${fd}`)
+    Atomics.store(words, Race.MADE, made + 1)
+  }
+  postMessage(OVER)
 }
-const hear = (worker: Worker): Promise<unknown> =>
-  new Promise((resolve, reject) => {
-    worker.addEventListener("message", ({ data }) => resolve(data), { once: true })
-    worker.addEventListener("error", ({ message }) => reject(new Error(message)), { once: true })
-  })
-/** Both answers have to come so often. */
+/** Real time, much longer than a case needs. The suite ends all cases together after five minutes. */
+const LONGEST_MS = 60_000
+/** The other thread as the test sees it. A test that waits for it hears when it fails, and also when it says nothing any more. */
+class Changer {
+  private readonly words = new Int32Array(new SharedArrayBuffer(Race.WORDS * WORD_BYTES))
+  private readonly worker = new Worker(import.meta.url)
+  private readonly deadline = performance.now() + LONGEST_MS
+  private said?: string
+  constructor({ h, own, kept, other, helper }: Scene) {
+    const { kernel, at } = h.world
+    const { slot, pid, home, thread } = helper
+    this.worker.addEventListener("message", ({ data }) => void (this.said = data))
+    this.worker.addEventListener("error", ({ message }) => void (this.said = message))
+    const setup: Setup = {
+      tables: memories.get(kernel.memory)!,
+      at,
+      task: { slot, pid, home, thread },
+      takeTurns: [other, kept],
+      own,
+      words: this.words,
+    }
+    this.worker.postMessage(setup)
+  }
+  get made(): number {
+    return Atomics.load(this.words, Race.MADE)
+  }
+  allow(changes: number): void {
+    Atomics.store(this.words, Race.ALLOWED, changes)
+    Atomics.notify(this.words, Race.ALLOWED)
+  }
+  /** Lets a message come in. */
+  async listen(): Promise<void> {
+    await Bun.sleep(0)
+    if (this.said && this.said !== OVER) throw new Error(`the other thread failed: ${this.said}`)
+    if (performance.now() > this.deadline) throw new Error("the time is over")
+  }
+  async makes(changes: number): Promise<void> {
+    this.allow(changes)
+    while (this.made < changes) await this.listen()
+  }
+  async stop(): Promise<void> {
+    this.allow(STOP)
+    while (this.said !== OVER) await this.listen()
+  }
+  async end(): Promise<void> {
+    await this.worker.terminate()
+  }
+}
+/** So many calls have to be under way while the descriptor changes. */
 const OFTEN = 200
+/** First the other thread makes one change at a time, so that both answers come. Then it doesn't wait for the calls any more. */
 async function besideThread(f: Findings, call: Call): Promise<void> {
   const scene = new Scene(OTHERS["a link, by its name only"]!)
-  const { h, own, kept, other, helper } = scene
-  const { kernel, at } = h.world
-  const { slot, pid, home, thread } = helper
-  const right = scene.answersFor(call)
-  const seen = new Map(right.map((answer) => [answer, 0]))
-  const stop = new Int32Array(new SharedArrayBuffer(WORD_BYTES))
-  const setup: Setup = {
-    tables: memories.get(kernel.memory)!,
-    at,
-    task: { slot, pid, home, thread },
-    takeTurns: [other, kept],
-    own,
-    stop,
-  }
-  const worker = new Worker(import.meta.url)
-  worker.postMessage(setup)
-  await hear(worker)
-  let wrong: string | undefined
-  while (!wrong && Array.from(seen.values()).some((times) => times < OFTEN)) {
+  const [ofOwn, ofOther] = scene.answersFor(call)
+  const seen = new Map([ofOther, ofOwn].map((answer) => [answer, 0]))
+  const ask = (): string => {
     scene.again()
-    const answer = outcome(scene, () => scene.answerOf(call, own))
-    if (seen.has(answer)) seen.set(answer, seen.get(answer)! + 1)
-    else wrong = answer
+    const answer = outcome(scene, () => scene.answerOf(call, scene.own))
+    if (!seen.has(answer)) throw new Error(answer)
+    seen.set(answer, seen.get(answer)! + 1)
+    return answer
   }
-  const isOver = hear(worker)
-  Atomics.store(stop, 0, 1)
-  if (wrong) f.wrong.push(`${wrong} after ${Array.from(seen.values()).join(" and ")} right answers`)
-  else await isOver
-  await worker.terminate()
-  if (!wrong) f.isWhole(h)
+  const changer = new Changer(scene)
+  let crossed = 0
+  try {
+    await changer.makes(1)
+    f.equal("with the link", ask(), ofOther)
+    await changer.makes(2)
+    f.equal("with the file again", ask(), ofOwn)
+    changer.allow(ANY)
+    while (crossed < OFTEN) {
+      const { made } = changer
+      ask()
+      if (changer.made > made) crossed++
+      await changer.listen()
+    }
+    await changer.stop()
+    scene.isWhole(f)
+  } catch (error) {
+    const counts = Array.from(seen, ([answer, times]) => `${times} times ${answer}`).join("; ")
+    f.wrong.push(`${error}. ${changer.made} changes, ${crossed} calls beside one. ${counts}`)
+  } finally {
+    await changer.end()
+  }
 }
 
 async function main(): Promise<never> {
@@ -224,4 +289,6 @@ async function main(): Promise<never> {
   return runCases(cases, () => false)
 }
 if (Bun.isMainThread) await main()
-addEventListener("message", ({ data }: MessageEvent<Setup>) => void changeDescriptor(data))
+addEventListener("message", ({ data }: MessageEvent<Setup>) => {
+  changeDescriptor(data).catch((error) => postMessage(String(error)))
+})
