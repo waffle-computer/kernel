@@ -7,8 +7,9 @@ import { END, Head, InodeField, Kernel, ModeFlag, type RustCore } from "../../co
 import { CREATE } from "../disk-volume.ts"
 import { fileRow } from "../findings.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
-import { PAGE } from "../mapping-fixture.ts"
+import { PAGE, partAt } from "../mapping-fixture.ts"
 import { resize } from "../programs.ts"
+import { MemoryPart } from "../../../../kernel/core/regions.ts"
 import { nsAt } from "../../../../store/time.ts"
 
 export const SET_USER = 0o4000
@@ -62,10 +63,23 @@ export class Mapped extends File {
       isOfImage: (store[row + MODE]! & ModeFlag.OF_IMAGE) !== 0,
       mode: store[row + MODE]! & (SET_USER | PROGRAM),
       isDirty: store[row + InodeField.DIRTY] !== 0,
+      firstDirty: store[Head.DIRTY_INODES],
       isOpen: (store[row + SEQ]! & 1) !== 0,
     }
   }
-  /** The disk Worker has saved the inode. */
+  /** A word of the part's row, among all words of the kernel. */
+  wordOf(field: MemoryPart): number {
+    return partAt(this.part) + field
+  }
+  /** The inode's first word, among all words of the kernel. */
+  get inodeAt(): number {
+    return this.h.world.at.base + this.row
+  }
+  /** What Busy says: 0, or one more than the Worker's number. */
+  get holder(): number {
+    return Atomics.load(this.h.world.words, this.wordOf(MemoryPart.Busy))
+  }
+  /** The disk Worker has saved every inode. */
   settle(): void {
     this.store[this.row + InodeField.DIRTY] = 0
     this.store[Head.DIRTY_INODES] = END

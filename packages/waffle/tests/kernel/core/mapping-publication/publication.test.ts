@@ -6,7 +6,7 @@ import { Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Busy, MapFlag } from "../../../../kernel/shared-memory/calls.ts"
 import { atomicInstruction } from "../../../../kernel/shared-memory/exchange/atomic.ts"
 import { Change, type Publication } from "../../../../kernel/shared-memory/publication.ts"
-import { LockTaken } from "../../core.ts"
+import { END, LockTaken } from "../../core.ts"
 import { Core } from "../builds.ts"
 import { Operation, PROT } from "../mapping-fixture.ts"
 import { chooseForFile } from "../../scene.ts"
@@ -65,28 +65,39 @@ inRust("the inode of a stored file waits for the disk Worker after that", () => 
   expect(file.facts().isDirty).toBe(false)
   file.hold(Change.Program, (held) => held.raise())
   expect(file.facts().isDirty).toBe(true)
+  expect(file.facts().firstDirty).not.toBe(END)
 })
 
 inRust("an exchange without a new byte and a read leave the file as it was", () => {
-  const file = new Mapped()
+  // Only an inode that the disk keeps can become dirty at all.
+  const file = new Mapped(PROGRAM, true)
+  file.settle()
   const { run, map, data } = scene()
   const before = file.facts()
+  const isClean = (): void => {
+    expect(file.facts()).toEqual(before)
+    expect(file.facts()).toMatchObject({ isDirty: false, firstDirty: END })
+  }
+  isClean()
   // A note without another byte, as after a store of what is there already.
   data[copy + 9] = 0
   run.note(copy, PIECE)
   expect(run.hasStores(map)).toBe(true)
   file.hold(Change.Program, (held) => expect(run.exchange(map, held)).toBe(before.brings))
+  isClean()
   file.home[3] = 21
   file.hold(Change.Program, (held) => {
     data[copy] = 1
     expect(run.exchange({ ...map, twin: 0 }, held)).toBe(before.brings)
   })
+  isClean()
   const { program, fd } = file
   const load = atomicInstruction(AtomicOp.Load, copy + PIECE, 0n, 0n)
   file.hold(Change.Program, (held) => {
     data[copy] = 0
     expect(run.exchange(map, held, load.onFile(held.buffer)).seen).toBe(before.brings)
   })
+  isClean()
   const read = () => callsOf(program).read_at(program.caller, fd, 0, 8, Step.WHOLE)
   expect(file.transfer().needed(answerOf(read()))).toBe(file.part)
   file.hold(Change.File, (held) => {
@@ -95,7 +106,7 @@ inRust("an exchange without a new byte and a read leave the file as it was", () 
     file.transfer().finish(answerOf(reply), file.part, held, false)
   })
   expect(program.core.stage[3]).toBe(21)
-  expect(file.facts()).toEqual(before)
+  isClean()
   expect(file.marks.every((mark) => mark === 0n)).toBe(true)
 })
 
