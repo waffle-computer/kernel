@@ -998,7 +998,8 @@ test("a read that began before its microphone went away gets only that microphon
     generation: 1,
   })
   await waitUntil(() => harness.engine()!.attachedCaptureCount === 1)
-  await Bun.sleep(50)
+  // The page waits here only after it tried to reuse the slot and found the read.
+  await waitUntil(() => Atomics.notify(ringA.header, AudioHeaderWord.CLOSE_WAKE) === 1)
   expect(stateOfA()).toBe(AudioSlotState.CLOSING)
   expect(readPinned(ringA, 256)).toEqual({ count: 128, samples: Array(128).fill(0.25) })
   expect(readPinned(ringA, 256).count).toBe(AUDIO_ERRNO.AGAIN)
