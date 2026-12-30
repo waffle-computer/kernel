@@ -47,9 +47,13 @@ function processes({ page }: PageStore): Int32Array {
 
 /** The core of one owner, and what happens at the lock while it makes a call. */
 class Watched {
+/** What the lock said when somebody was woken who waits for it, and how many could be. */
+interface Wake {
+  readonly word: number
+  readonly count: number
+}
   readonly core: CheckedCore
-  /** What the lock said each time that somebody was woken who waits for it. */
-  readonly wakes: number[] = []
+  readonly wakes: Wake[] = []
   /** Everybody who had it. */
   readonly holders = new Set<number>()
   hasMet = false
@@ -71,7 +75,7 @@ class Watched {
         if (address === lock) this.look()
       },
       notify: (site, address, count) => {
-        if (address === lock) this.wakes.push(words[Head.LOCK]!)
+        if (address === lock) this.wakes.push({ word: words[Head.LOCK]!, count })
         return sim.notify(site, address, count)
       },
     })
@@ -187,7 +191,7 @@ inRust.each([
         if (noteWaiter(words) !== FREE) noted++
       })
       expect(watched.core.takeOver(number)).toBe(1)
-      expect(watched.wakes).toEqual([FREE])
+      expect(watched.wakes).toEqual([{ word: FREE, count: 1 }])
       expect([words[Head.LOCK]!, page.words[G.Blocks]!]).toEqual([FREE, before])
       page.core = core!.needed
       const undertaker = new Undertaker(page)
