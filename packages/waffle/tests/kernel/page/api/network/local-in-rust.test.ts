@@ -39,7 +39,9 @@ async function world() {
   const directories = new Directories(files)
   const outside = await Outside.start(kernel, { core })
   ends.push(() => outside.stop())
-  const local = new LocalListeners(outside, files, () => Promise.resolve(directories))
+  const local = new LocalListeners(outside, files, () => Promise.resolve(directories), {
+    isEligible: () => false,
+  })
   const directory = await directories.hold(FOLDER)
   const listen = (credentials = ROOT): Promise<RuntimeLocalListener> =>
     local.listen({ directory, name: "service", credentials })

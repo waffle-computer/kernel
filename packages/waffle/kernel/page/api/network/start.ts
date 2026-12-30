@@ -7,6 +7,7 @@ import type { RuntimeNetwork } from "../../types/network.ts"
 import type { Page, Started } from "../page.ts"
 import { LocalListeners } from "./local.ts"
 import { lookupIn } from "./lookup.ts"
+import type { GraphicsPrograms } from "../windows.ts"
 import type { OpenGateway } from "./way-out.ts"
 
 export interface RunningNetwork {
@@ -18,6 +19,7 @@ export interface RunningNetwork {
 export async function startNetwork(
   { core, kernel, files, notices }: Started,
   { directories, ending, later }: Page,
+  graphics: Pick<GraphicsPrograms, "isEligible">,
 ): Promise<RunningNetwork> {
   // At the end it waits for the kernel's lock no longer than the files do.
   const patience = (): (() => boolean) => {
@@ -25,7 +27,7 @@ export async function startNetwork(
     return () => isTooLate(false)
   }
   const outside = await Outside.start(kernel, { patience, core })
-  const local = new LocalListeners(outside, files, directories)
+  const local = new LocalListeners(outside, files, directories, graphics)
   const runtimeId = crypto.randomUUID()
   const servers = new ServerList(runtimeId, kernel, outside, notices)
   ending.signal.addEventListener("abort", () => servers.end(), { once: true })

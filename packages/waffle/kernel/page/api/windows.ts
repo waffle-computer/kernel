@@ -1,6 +1,7 @@
 /** Windows and the graphics card, and pixels that the page copies out of a program's shared memory. */
 import type { GraphicsSession } from "../../../browser/display/owner.ts"
 import type { Runtime } from "../../../runtime.ts"
+import type { Image } from "../../graphics/messages.ts"
 import type { Program } from "../own/process.ts"
 import { loading } from "../runtime-files.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
@@ -19,6 +20,8 @@ export interface GraphicsPrograms {
   /** Throws for a session of another display, and for one that has ended. */
   check(session: GraphicsSession): void
   allow(session: GraphicsSession, program: Program): void
+  /** Whether the program that has connected to a service of the page still runs, and may use the graphics card. */
+  isEligible(peer: Image): boolean
 }
 export interface Windows {
   readonly api: WindowsApi
@@ -48,6 +51,8 @@ export function windowsOf(page: Page, load: LoadDisplay = loadDisplay): Windows 
         opened.check(session)
       },
       allow: (session, program) => opened?.allow(session, program),
+      // A page that has opened no display has given no program the right to it.
+      isEligible: (peer) => opened?.isEligible(peer) ?? false,
     },
   }
 }

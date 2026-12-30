@@ -9,6 +9,7 @@ import { SocketFileInTypeScript } from "../../own/network/socket-file-in-typescr
 import type { PageFiles } from "../../page-files.ts"
 import type { LocalBind, RuntimeLocalListener } from "../../types/network.ts"
 import { notBuiltLater } from "../not-built.ts"
+import type { GraphicsPrograms } from "../windows.ts"
 import { socketPlace } from "./input.ts"
 
 /** So many programs may wait for the page, which can be busy. One that doesn't want to wait is told to try again only then. */
@@ -27,6 +28,7 @@ export class LocalListeners {
     private readonly outside: Outside,
     private readonly files: PageFiles,
     private readonly directories: () => Promise<Directories>,
+    private readonly graphics: Pick<GraphicsPrograms, "isEligible">,
   ) {}
 
   async listen(bind: LocalBind): Promise<RuntimeLocalListener> {
@@ -60,7 +62,7 @@ export class LocalListeners {
       const close = (): Promise<void> => (closing ??= end().finally(gone))
       // Nobody else can use this listener any more, and its name would stay taken.
       const lost = (): void => void close().catch(reportLater)
-      const service = new LocalService(outside, listener, lost)
+      const service = new LocalService(outside, listener, this.graphics, lost)
       const end = async (): Promise<void> => {
         try {
           await service.close()

@@ -7,6 +7,7 @@ import { EAGAIN, EBADF, ECANCELED, EINVAL, EIO, ENOTSUP } from "../../../../core
 import { MessageChannelConstructor } from "../../../../proc/intrinsics/channels.ts"
 import { type Connection, type Outside, SocketError } from "../../../sockets/outside.ts"
 import { LocalOp, type LocalSocketEvent, type LocalSocketRequest } from "../../types/network.ts"
+import type { Image } from "../../../graphics/messages.ts"
 import { reportLater } from "../callbacks.ts"
 
 /** The most that one request may bring or take. */
@@ -39,6 +40,7 @@ export class LocalService {
   constructor(
     private readonly outside: Outside,
     private readonly listener: Connection,
+    private readonly graphics: { isEligible(peer: Image): boolean },
     /** The service has closed its end of the port, or its Worker is gone. Not every browser says so. */
     private readonly lost: () => void,
   ) {
@@ -73,7 +75,9 @@ export class LocalService {
     if (!peer) return
     const { image, ...credentials } = peer
     const accepted = { op: LocalOp.Accepted, client: number, credentials } as const
-    this.post(image === 0 ? accepted : { ...accepted, generation: image })
+    if (image === 0) return this.post(accepted)
+    const graphicsEligible = this.graphics.isEligible(peer)
+    this.post({ ...accepted, generation: image, graphicsEligible })
   }
   private async dismiss(client: Client): Promise<void> {
     client.isClosed = true

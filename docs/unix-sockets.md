@@ -46,8 +46,17 @@ worker.postMessage({ port: listener.port }, [listener.port])
 await listener.close()
 ```
 
-The port emits `accepted` with a client number and credentials. A request
-names the client and has a unique numeric ID. The reply echoes the ID and
+The port emits `accepted` with a client number and credentials. The socket
+records the connecting image's `generation` at connect time. It matches
+`DisplayGpuClient.generation` and stays with an inherited socket across `exec`.
+The first image of a process has generation 1, and each `exec` adds one.
+
+When the page accepts the connection, it sets `graphicsEligible` to true if that
+same image is still running with an active graphics session grant. Closing a GPU
+connection keeps the grant. Exit, `exec` or revocation before acceptance makes
+the answer false. A fork child has neither field until it calls `exec`.
+
+A request names the client and has a unique numeric ID. The reply echoes the ID and
 gives a WASI errno. Send a `Uint8Array` of 1 to 65,536 bytes with `send`.
 Advance by the count returned. For `receive`, give a length in the same range and set
 the descriptor capacity to zero. Empty data means EOF. Close the client
