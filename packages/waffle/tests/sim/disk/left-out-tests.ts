@@ -5,6 +5,7 @@ import { leftOutAtTheEndOnLooseDisk, leftOutOnLooseDisk } from "./cases.ts"
 import { Survival } from "./medium.ts"
 import { doubtfulCommitSettles, savesTooEarly, shorterBeforeRecord } from "./mutants.ts"
 import { fates } from "./order.ts"
+import { turnsOf } from "./trace.ts"
 import type { DiskSuite } from "./suite.ts"
 
 /** The first save after a block had to be left out. The disk loses all flushes that can be missing, and one is on its way. */
@@ -20,7 +21,9 @@ const LOST = [Survival.NONE, 0] as const
 async function play({ suite, input, arrives, fault }: FirstSave, name?: string) {
   const subject = await prepareSubject({ ...suite, mutants: [fault] }, name)
   const decisions = fates(LOST, LOST, LOST, LOST, arrives)
-  return (await runCase(subject, { seed: 0n, input, decisions })).violation
+  const report = await runCase(subject, { seed: 0n, input, decisions })
+  if (!name) expect(turnsOf(report).filter(({ missed }) => missed > 0)).toEqual([])
+  return report.violation
 }
 
 export function testLeftOut(orderSuite: DiskSuite, shortSuite: DiskSuite): void {

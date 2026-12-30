@@ -1,10 +1,12 @@
 import { OpenFlag } from "../../../../kernel/tables/files.ts"
-import { PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
+import { Head, PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
 import { R, readRoot } from "../../../../store/disk/root.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
 import type { MemoryFile } from "../../../store/memory-file.ts"
 import { isContents, Recorder, type Write } from "../../../store/recorder.ts"
+import { FixedCheck } from "./checks.ts"
+import { fails } from "./referee.ts"
 import { Gap } from "./left-out-input.ts"
 import { mounted, type Mounted, type SearchStore } from "./mounted.ts"
 
@@ -16,7 +18,15 @@ const SETTLED = 2 * APART + 1
 /** One tab whose syncs are answered. */
 export function tabOn(file: DiskFile, sizes: StoreSizes = SIZES): Mounted {
   const tab = mounted(file, sizes)
-  tab.store.onSync = () => tab.disk.commit()
+  tab.store.onSync = () => {
+    const { w } = tab.store
+    const wanted = Atomics.load(w, Head.SYNC_WANT)
+    const result = tab.disk.commit()
+    // The synchronous disk must answer before the program can collect the receipt.
+    if (Atomics.load(w, Head.SYNC_DONE) - wanted < 0)
+      fails(FixedCheck.SOON, "a commit returned without answering its sync")
+    return result
+  }
   return tab
 }
 /** As the disk Worker's loop makes them while nobody needs it. */
