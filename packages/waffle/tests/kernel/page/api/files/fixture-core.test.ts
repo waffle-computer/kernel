@@ -113,7 +113,9 @@ test("a failed disk wakes the caller waiting for a commit", async () => {
     throw new Error("disk failed")
   })
   try {
-    await expect(fs.sync()).rejects.toMatchObject({ code: VfsErrorCode.OwnerLost })
+    // `rejects` would block this thread, and then the test's own time limit too.
+    const error = await fs.sync().catch((reason: unknown) => reason)
+    expect(error).toMatchObject({ code: VfsErrorCode.OwnerLost })
   } finally {
     commit.mockRestore()
     await fs.dispose()

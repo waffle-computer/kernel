@@ -93,8 +93,16 @@ test.each(["bun", "node"])(
       }
       const compile = WebAssembly.compile
       const broken = new WebAssembly.CompileError("could not compile")
+      const foreign = new WebAssembly.LinkError("could not link")
       let attempts = 0
       let cores = 0
+      let links = 0
+      WebAssembly.Instance = new Proxy(WebAssembly.Instance, {
+        construct(target, given) {
+          if (++links === 1) throw foreign
+          return Reflect.construct(target, given)
+        },
+      })
       WebAssembly.compile = async bytes => {
         if (++attempts === 1) throw broken
         const module = await compile(bytes)
@@ -104,8 +112,9 @@ test.each(["bun", "node"])(
       const { createTestFilesystem } = await import("@waffle-os/runtime/testing/filesystem")
       assert.deepEqual(loaded, [])
       assert.equal(attempts, 0)
-      await assert.rejects(createTestFilesystem(), error =>
-        error.cause === broken && error.url.endsWith("/kernel/core/kernel.wasm"))
+      for (const cause of [broken, foreign])
+        await assert.rejects(createTestFilesystem(), error =>
+          error.cause === cause && error.url.endsWith("/kernel/core/kernel.wasm"))
       const entry = import.meta.resolve("@waffle-os/runtime/testing/filesystem")
       assert.ok(entry.endsWith("${suffix}"), entry)
       await Promise.all(["memory", "disk"].map(async storage => {
@@ -120,9 +129,10 @@ test.each(["bun", "node"])(
           await fs.dispose()
         }
       }))
-      assert.equal(cores, 1)
+      // The one that did not link is compiled again, and both filesystems share that.
+      assert.equal(cores, 2)
       const core = new URL("../kernel/core/kernel.wasm", entry).href
-      assert.deepEqual(loaded, [core, core])
+      assert.deepEqual(loaded, [core, core, core])
       console.log("done")`
     const flags = host === "node" ? ["--input-type=module"] : []
     const result = execFileSync(host, flags.concat("--eval", script), {
