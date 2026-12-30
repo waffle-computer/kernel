@@ -14,6 +14,8 @@ export interface DiskStart extends Pick<DiskHooks, "source" | "onSent" | "onGoAh
   readonly onError?: (error: unknown) => void
   readonly signal?: AbortSignal
   readonly locks?: Locks
+  /** For somebody who has a request about the Worker's lock already. */
+  readonly whenGone?: DiskHooks["whenGone"] | undefined
 }
 /** Resolves when the volume is mounted, or erased, or when a Worker keeps files in its memory. */
 export async function startOwnDisk(
@@ -37,10 +39,10 @@ async function tryStart(
   startLimit: StartLimit,
 ): Promise<OwnDisk | undefined> {
   const { changes } = pageLock
-  const whenGone = (over: AbortSignal): Promise<void> =>
+  const ask = (over: AbortSignal): Promise<void> =>
     whenReleased(locks ?? navigator.locks, lifeLock(setup.life), over)
   try {
-    const { source, makeWorker, signal, onSent, onGoAhead } = options
+    const { source, makeWorker, signal, onSent, onGoAhead, whenGone = ask } = options
     const hooks = {
       source,
       makeWorker,
