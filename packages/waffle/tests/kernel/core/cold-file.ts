@@ -16,7 +16,7 @@ export class ColdFile {
   ) {
     const { words, at } = h.world
     this.w = words.subarray(at.base)
-    this.page = at.inode + h.look(path).ino * InodeField.WORDS + InodeField.DIRECT + index
+    this.page = at.inode + h.world.rowOf(path) * InodeField.WORDS + InodeField.DIRECT + index
     this.question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
     this.kept = this.w[this.page]!
     this.w[this.page] = COLD_MAP

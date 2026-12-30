@@ -1,4 +1,5 @@
 import type { GuestImport } from "../abi/imports.ts"
+import { Ioctl, TermiosWord } from "../tables/termios.ts"
 
 /**
  * What each import does with the program's memory, so that the lane can copy just that. A mark for each argument, or for two:
@@ -128,7 +129,7 @@ const PROC: Readonly<Record<string, string>> = {
   thread_id: "",
   thread_id_of: "i",
   thread_kill: "i i",
-  // The commands of docs/host-abi.md take at most a `termios` of 60 bytes.
+  // At most so much. The request says what the last one is, see `REQUEST_BYTES`, so it has code of its own at the program's end.
   tty_ioctl: "i i *60",
   waitid: "i i i *32",
   exec_access: "s s",
@@ -168,6 +169,28 @@ const GPU: Readonly<Record<string, string>> = {
   payload: "i i i i",
   close: "i",
 }
+const WORD_BYTES = 4
+const TERMIOS_BYTES = TermiosWord.WORDS * WORD_BYTES
+const WINSIZE_BYTES = 8
+/**
+ * How many bytes the last argument of `tty_ioctl` points to. With every other request it is a number, such as the flags of
+ * TIOCGPTPEER, and the kernel has to get that as it is.
+ */
+export const REQUEST_BYTES: ReadonlyMap<Ioctl, number> = new Map([
+  [Ioctl.TCGETS, TERMIOS_BYTES],
+  [Ioctl.TCSETS, TERMIOS_BYTES],
+  [Ioctl.TCSETSW, TERMIOS_BYTES],
+  [Ioctl.TCSETSF, TERMIOS_BYTES],
+  [Ioctl.TIOCGWINSZ, WINSIZE_BYTES],
+  [Ioctl.TIOCSWINSZ, WINSIZE_BYTES],
+  [Ioctl.TIOCGPGRP, WORD_BYTES],
+  [Ioctl.TIOCSPGRP, WORD_BYTES],
+  [Ioctl.TIOCGSID, WORD_BYTES],
+  [Ioctl.TIOCGPTN, WORD_BYTES],
+  [Ioctl.TIOCSPTLCK, WORD_BYTES],
+  [Ioctl.TIOCGPTLCK, WORD_BYTES],
+  [Ioctl.FIONREAD, WORD_BYTES],
+])
 /** It answers a positive errno, and the others of its module a negative one. */
 const POSITIVE = "runtime_proc.children_cpu_time"
 /** They answer a negative errno, as nearly all of `runtime_proc` does, and the others of their module a positive one. */

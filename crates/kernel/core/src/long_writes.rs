@@ -8,7 +8,7 @@
 //!
 //! Where the bytes begin on their first page is a guess until then. When it was wrong, they are moved along, many of them without
 //! the lock.
-use crate::calls::{Caller, begin};
+use crate::calls::{Caller, begin, handle_of, inode_at};
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, has_disk_worker, is_kept, lacks_room, no_room, touch_file};
 use crate::lent::give_block_back;
@@ -25,15 +25,15 @@ use crate::writes::{
     wait_to_write,
 };
 use abi::layout::{Errno, FileKind, page_state, store, told};
-use abi::{Answer, Refusal, Reply, Stop};
+use abi::{Answer, LongAnswer, Refusal, Reply, Stop};
 use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
 use ground::held_pages::{
     HeldPage, Unused, Wanted, first_held, has_held, hold, hold_none, my_first,
 };
 use ground::host;
-use ground::ids::{HandleId, InodeId, Owner, PageId};
-use ground::lock::{Locked, Outside};
+use ground::ids::{HandleId, InodeId, Node, Owner, PageId};
+use ground::lock::{self, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::Area;
 use ground::tables::store::{PAGE_BYTES, Place, head, page_count};
@@ -62,7 +62,7 @@ fn take(
     give_back(outside, me.worker)?;
     let taken = with_room::<false, _, _>(outside, me.worker, |edit| {
         let file = opened(me, fd, step)?;
-        let Target { handle, inode, .. } = target_of(me, fd, step)?;
+        let Target { handle, inode, .. } = target_of(Some(edit.quiet()), me, fd, step)?;
         let volume = inode.row().volume().get();
         if lacks_room(volume) {
             return Err(no_room(edit, volume, 0));
@@ -109,7 +109,7 @@ fn take(
         let (first, count) = take_empty(edit, volume, wanted)
             .ok_or_else(|| no_room(edit, volume, wanted.left + wanted.least))?;
         let bytes = bytes.min((count - spare) * PAGE_BYTES - from);
-        after(first, spare)?.begin_copy(me.area(), spare * PAGE_BYTES + from);
+        after(first, spare).begin_copy(me.area(), spare * PAGE_BYTES + from);
         keep(*edit, me, file, step);
         Ok(bytes)
     });
@@ -149,14 +149,20 @@ pub fn most_pages() -> u32 {
 const MOVES: u32 = 2;
 /// So many bytes are moved with the lock at once. That takes about as long as putting 4 MiB of pages into a file.
 const MOVED_WITH_LOCK: u32 = 64 * PAGE_BYTES;
-/// The page that comes `count` pages later.
+/// The page that comes `count` pages later. Nobody else changes the pages of this Worker, with the lock or without it, and there are
+/// as many as it took.
 #[inline(always)]
-fn after(first: HeldPage, count: u32) -> Result<HeldPage, Refusal> {
+fn after(first: HeldPage, count: u32) -> HeldPage {
     let mut page = first;
     for _ in 0..count {
-        page = page.next().ok_or(Refusal::NotHere)?;
+        page = page.next().unwrap_or_else(|| too_few_held());
     }
-    Ok(page)
+    page
+}
+#[cold]
+#[inline(never)]
+fn too_few_held() -> ! {
+    ground::broken(ground::Place::HeldPagesMissing, 0)
 }
 /// With a disk Worker, a write spanning up to `small_step()` pages is one change.
 /// Append and shared-position writes use two of those pages for moving the copy,
@@ -203,7 +209,7 @@ fn write(
             let Some(first) = first_held(*edit, me.worker) else {
                 return Ok(Written::All(0));
             };
-            let target = target_of(me, fd, step)?;
+            let target = target_of(Some(edit.quiet()), me, fd, step)?;
             let write = Write {
                 spot,
                 wanted,
@@ -319,7 +325,7 @@ impl Write {
         {
             unused.add(*edit, page);
         }
-        let mut hanging = Hanging::from(after(first, spare)?, unused);
+        let mut hanging = Hanging::from(after(first, spare), unused);
         let part = Part {
             inode,
             volume,
@@ -367,6 +373,43 @@ impl Write {
     }
 }
 
+/// The open file that `fd` stands for, for [`leave_written`]: the numbers of its row and of its file. A write of several steps asks for
+/// it after the first one. A handler may put something else at the descriptor later, and another descriptor or process may have the
+/// same open file.
+#[unsafe(no_mangle)]
+pub extern "C" fn written(caller: u32, fd: i32, how: u32) -> LongAnswer {
+    let me = Caller::of(caller);
+    opened(me, fd, Step(how))
+        .and_then(|file| {
+            let handle = handle_of(None, file.row())?;
+            let inode = inode_at(None, handle)?;
+            Ok((inode.number() as u64) << u32::BITS | handle.number() as u64)
+        })
+        .into()
+}
+/// As [`leave_position`](crate::reads::leave_position) for the open file that [`written`] has named, whatever is at the descriptor by
+/// now. When it has been closed there is no position to give back.
+#[unsafe(no_mangle)]
+pub extern "C" fn leave_written(caller: u32, opened: u64, whole: f64, end: f64) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let inode = InodeId::from_word((opened >> u32::BITS) as i32);
+    let handle = HandleId::from_word(opened as i32);
+    lock::with(&mut outside, me.worker, |locked| {
+        // A row that nobody uses has no file, so a missing number must not count as the same.
+        let node = inode.map(Node::Stored);
+        let is_open = |handle: &HandleId| node.is_some() && handle.row().node().is(node);
+        let Some(handle) = handle.filter(is_open) else {
+            return Ok(());
+        };
+        let position = handle.row().position();
+        if position.get() == whole {
+            locked.set(position, end);
+        }
+        Ok(())
+    })
+    .into()
+}
+
 /// The same as [`move_to`] without the lock. Nobody else looks at these pages, or gives them to anybody, as long as this Worker
 /// lives. Without the room for that they stay where they are, and the next try says so.
 #[inline(always)]
@@ -389,7 +432,7 @@ fn move_to(first: HeldPage, area: &Area, from: u32) -> Result<bool, Refusal> {
         return Ok(false);
     };
     move_left(
-        after(first, start / PAGE_BYTES)?,
+        after(first, start / PAGE_BYTES),
         by,
         from + area.copied().get(),
     );
@@ -531,7 +574,7 @@ impl Hanging {
         if old == Place::Hole && self.room <= self.counted(part.volume) {
             return Err(self.no_page_more(edit, part, index));
         }
-        let held = self.next.ok_or(Refusal::NotHere)?;
+        let held = self.next.unwrap_or_else(|| too_few_held());
         self.next = held.next();
         part.keep_rest(index, held.bytes(), old)?;
         let is_kept = is_kept(part.volume);

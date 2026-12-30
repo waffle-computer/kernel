@@ -10,8 +10,8 @@ use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, begins_anew, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries, let_go_of_files};
 use crate::{Here, again, errno_of, host, once_free, once_free_long};
-use abi::layout::{Errno, area, kernel as limits, moved, step, wire};
-use abi::{Answer, Reply, TO_SAVE};
+use abi::layout::{Errno, answer, area, kernel as limits, moved, step, wire};
+use abi::{Answer, IS_FILE, Reply, TO_SAVE};
 
 #[cfg(not(feature = "lane"))]
 mod transfers;
@@ -43,6 +43,8 @@ mod kernel {
         pub safe fn rest(caller: u32) -> LongAnswer;
         pub safe fn rest_at(caller: u32) -> f64;
         pub safe fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how: u32) -> Answer;
+        pub safe fn written(caller: u32, fd: i32, how: u32) -> LongAnswer;
+        pub safe fn leave_written(caller: u32, opened: u64, whole: f64, end: f64) -> Answer;
         pub safe fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn take_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn write_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
@@ -319,6 +321,8 @@ fn read_nothing(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
 struct Taken {
     at: f64,
     bytes: u32,
+    /// The open file of a write. It keeps no hold on that while a handler runs, which may put something else at the descriptor.
+    written: Option<u64>,
 }
 impl Taken {
     /// What the first step has taken that was answered like this. Nothing when it was no file that it read.
@@ -348,7 +352,10 @@ impl Taken {
         let whole = self.at + self.bytes as f64;
         let end = self.at + bytes as f64;
         // Where the file is gone, there is no position either.
-        let _ = once_free(|| kernel::leave_position(caller(), fd, whole, end, how));
+        let _ = once_free(|| match self.written {
+            Some(opened) => kernel::leave_written(caller(), opened, whole, end),
+            None => kernel::leave_position(caller(), fd, whole, end, how),
+        });
     }
 }
 #[unsafe(export_name = "wasi_snapshot_preview1.fd_pread")]
@@ -539,6 +546,17 @@ fn taken_with(moved: u32) -> Option<Taken> {
     Some(Taken {
         at: kernel::rest_at(caller()) - moved as f64,
         bytes: moved + rest as u32,
+        written: None,
+    })
+}
+/// The same for a write to `fd`, whose first half has kept the open file.
+#[inline(always)]
+fn written_with(fd: i32, moved: u32) -> Option<Taken> {
+    let taken = taken_with(moved)?;
+    let written = once_free_long(|| kernel::written(caller(), fd, step::AGAIN));
+    Some(Taken {
+        written: written.and_then(Result::ok),
+        ..taken
     })
 }
 
@@ -598,18 +616,32 @@ pub extern "C" fn fd_pwrite(fd: i32, pieces: u32, count: u32, position: i64, out
 /// All steps of a write that does not go by the position of the open file.
 #[inline(always)]
 fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> Moved {
-    if total > area::STAGE_BYTES {
-        let (moved, _) = write_long(tries, fd, Some(from), list, total);
-        if moved.has_begun() {
+    loop {
+        if total > area::STAGE_BYTES {
+            let (moved, _) = write_long(tries, fd, Some(from), list, total);
+            if moved.has_begun() {
+                return moved;
+            }
+        }
+        let mut is_file = false;
+        let moved = write_pieces(tries, None, list, total, |done, wanted, how| {
+            let place = from + done as f64;
+            let reply = kernel::write(caller(), fd, place, wanted, how);
+            is_file = is_file_by_now(reply);
+            crate::onward::on_file(fd, reply)
+        });
+        if !is_file {
             return moved;
         }
+        begins_anew(area::STAGE_BYTES);
     }
-    write_pieces(tries, None, list, total, |done, wanted, how| {
-        crate::onward::on_file(
-            fd,
-            kernel::write(caller(), fd, from + done as f64, wanted, how),
-        )
-    })
+}
+/// [`write_long`] has found no file, and this step after it has. Another thread has put that there in between, or a handler while
+/// the call waited, and so far nothing is written. The call begins anew, and all of it goes to what is there then.
+#[inline(always)]
+fn is_file_by_now(step: Reply) -> bool {
+    let (said, beside) = step.words();
+    said.number() == answer::NOT_HERE && beside == IS_FILE
 }
 #[inline(always)]
 fn write_nothing(tries: &mut Tries, fd: i32, place: f64, count: u32) -> Moved {
@@ -630,20 +662,28 @@ fn write_at_position(
     pieces: Pieces,
     total: u32,
 ) -> (Moved, Option<Taken>) {
-    if total > area::STAGE_BYTES {
-        let (moved, taken) = write_long(tries, fd, None, pieces, total);
-        if moved.has_begun() {
-            return (moved, taken);
-        }
-    }
     let stream = Some(Stream {
         fd,
         is_socket: false,
     });
-    let moved = write_pieces(tries, stream, pieces, total, |_, wanted, how| {
-        crate::onward::on_file(fd, kernel::write(caller(), fd, AT_POSITION, wanted, how))
-    });
-    (moved, None)
+    loop {
+        if total > area::STAGE_BYTES {
+            let (moved, taken) = write_long(tries, fd, None, pieces, total);
+            if moved.has_begun() {
+                return (moved, taken);
+            }
+        }
+        let mut is_file = false;
+        let moved = write_pieces(tries, stream, pieces, total, |_, wanted, how| {
+            let reply = kernel::write(caller(), fd, AT_POSITION, wanted, how);
+            is_file = is_file_by_now(reply);
+            crate::onward::on_file(fd, reply)
+        });
+        if !is_file {
+            return (moved, None);
+        }
+        begins_anew(area::STAGE_BYTES);
+    }
 }
 
 /// More bytes than the stage holds, into a file. The kernel takes pages, JavaScript copies the bytes into them while nobody has the
@@ -701,7 +741,7 @@ fn write_long(
         let is_first = done == 0 && place.is_none();
         if is_first
             && gone < total
-            && let Some(all) = taken_with(gone)
+            && let Some(all) = written_with(fd, gone)
         {
             place = Some(all.at);
             total = all.bytes;
@@ -717,6 +757,12 @@ fn write_long(
         bytes: done,
         end,
         has_to_save,
+    };
+    // A handler has put something else at the descriptor, and it is no file. The rest has nowhere to go then.
+    let moved = if done > 0 {
+        moved.over_with_a_part()
+    } else {
+        moved
     };
     (moved, taken)
 }
@@ -748,7 +794,7 @@ pub fn write_pieces(
     stream: Option<Stream>,
     mut pieces: Pieces,
     total: u32,
-    make: impl Fn(u32, u32, u32) -> Reply,
+    mut make: impl FnMut(u32, u32, u32) -> Reply,
 ) -> Moved {
     let (mut done, mut has_to_save) = (tries.paid(), false);
     pieces.skip(done);
@@ -789,7 +835,12 @@ pub fn write_pieces(
         let mut ahead = pieces;
         let (staged, first) = ahead.gather_from_first(left.min(area::STAGE_BYTES));
         if staged == 0 && total > 0 {
-            break if done == 0 { None } else { Some(Ok(())) };
+            // Another thread has changed the list since it was looked at.
+            break Some(if done == 0 {
+                Err(Errno::EFAULT.into())
+            } else {
+                Ok(())
+            });
         }
         let wanted = if staged == area::STAGE_BYTES {
             left

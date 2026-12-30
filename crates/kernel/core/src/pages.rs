@@ -46,26 +46,26 @@ pub fn pages_of(size: f64) -> u32 {
 
 /// Why a step has brought nothing.
 #[derive(Clone, Copy)]
-pub enum Halt {
+pub enum Halt<Retry = core::convert::Infallible> {
     Refused(Refusal),
     /// Somebody was changing the file. Look again.
-    Torn,
+    Torn(Retry),
     /// This page of the file is only on disk.
     Cold(u32),
 }
-impl From<Refusal> for Halt {
+impl<Retry: Copy> From<Refusal> for Halt<Retry> {
     #[inline(always)]
-    fn from(refusal: Refusal) -> Halt {
+    fn from(refusal: Refusal) -> Self {
         Halt::Refused(refusal)
     }
 }
-impl From<Errno> for Halt {
+impl<Retry: Copy> From<Errno> for Halt<Retry> {
     #[inline(always)]
-    fn from(errno: Errno) -> Halt {
+    fn from(errno: Errno) -> Self {
         Halt::Refused(errno.into())
     }
 }
-impl ground::lock::Ending for Halt {
+impl<Retry: Copy> ground::lock::Ending for Halt<Retry> {
     #[inline(always)]
     fn takes_back(self) -> bool {
         true
@@ -560,6 +560,30 @@ fn find_page_to_write(
         dirty_page(edit, page);
         return Ok(page);
     }
+    replace_page(edit, inode, index, word, old, extent, spared).map_err(Halt::from)
+}
+/// A full replacement of page zero uses a direct word and needs no old contents, even on disk.
+#[inline(always)]
+pub fn replace_first(edit: Edit, inode: InodeId) -> Result<(PageId, Place), Refusal> {
+    const WHOLE: Extent = Extent {
+        is_alone: false,
+        keeps_some: false,
+    };
+    let word = inode.row().direct().at(0);
+    let old = word.get();
+    let page = replace_page(edit, inode, 0, word, old, WHOLE, Spared::NONE)?;
+    Ok((page, old))
+}
+#[inline(always)]
+fn replace_page(
+    edit: Edit,
+    inode: InodeId,
+    index: u32,
+    word: &Word<Place>,
+    old: Place,
+    extent: Extent,
+    spared: Spared,
+) -> Result<PageId, Refusal> {
     let page = new_page(edit, inode, index as i32, old != Place::Hole, spared).unpack()?;
     if old == Place::OnDisk {
         lose_place(edit, inode.row().volume().get());
@@ -664,10 +688,9 @@ pub fn lose_place(edit: Edit, volume: i32) {
 /// can remove a reservation beyond EOF. Inlining the map walk into
 /// last-close cleanup makes rename spill to the Wasm memory stack.
 #[inline(never)]
-pub fn cut_pages(edit: Edit, inode: InodeId, old: f64, size: f64) -> u32 {
+pub fn cut_pages(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
     let row = inode.row();
-    let keep = pages_of(size);
-    let end = allocated_end(row, pages_of(old));
+    let end = allocated_end(row, end);
     // drop_maps can discard a saved leaf beyond EOF that allocated_end
     // cannot see, even when the file stays the same size or grows.
     edit.add(inode.losses(), 1);
@@ -677,6 +700,17 @@ pub fn cut_pages(edit: Edit, inode: InodeId, old: f64, size: f64) -> u32 {
     }
     drop_maps(edit, inode, left);
     left
+}
+/// Behind the last page that the map of a file can name, as far as it goes now. Its size says less when it isn't that of these pages.
+#[inline(always)]
+pub fn most_named(row: &Inode) -> u32 {
+    if row.double().get() != Place::Hole {
+        return pages_of(LARGEST);
+    }
+    if row.indirect().get() != Place::Hole {
+        return DIRECT + PAGE_WORDS;
+    }
+    DIRECT
 }
 /// A stopped allocation can leave zero pages in a map beyond EOF. Look
 /// at most at the outer map and its last resident leaf. Do not spend a

@@ -53,7 +53,7 @@ pub extern "C" fn chdir_staged(caller: u32, bytes: u32) -> Answer {
 pub extern "C" fn fchdir(caller: u32, fd: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
-        let node = node_of(me.directory(fd).ok_or(Errno::EBADF)?)?;
+        let node = node_of(Some(edit.quiet()), me.directory(fd).ok_or(Errno::EBADF)?)?;
         work_in(edit, me, node)
     })
     .into()

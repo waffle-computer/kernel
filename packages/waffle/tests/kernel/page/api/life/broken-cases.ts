@@ -67,7 +67,7 @@ function breakSave(files: Files, entry: number): string {
   w[entry + D.PARENT] = 0
   w[entry + D.DIRTY] = w[Head.DIRTY_DENTRIES]!
   w[Head.DIRTY_DENTRIES] = row
-  return `Broken kernel table: dirty entry without parent at row ${row}`
+  return `Broken kernel table: entry without parent at row ${row}`
 }
 /** The same for each finder. */
 function breakRow(files: Files, finder: Finder): string {

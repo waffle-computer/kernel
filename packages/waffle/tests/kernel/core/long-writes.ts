@@ -8,7 +8,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair } from "../../../../../lab/combined/core/stops.ts"
 import { GONE as LEFT } from "../../../kernel/abi/calls.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { FdFlag, Open, Signal, Whence } from "../../../kernel/abi/wire.ts"
+import { FdFlag, Open, Signal, SignalMode, Whence } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { DiskCore } from "../../../kernel/core/disk/disk.ts"
 import type { Copy } from "../../../kernel/tables/disk.ts"
@@ -44,6 +44,7 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
+import { HostSignals } from "../host-signals.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { CheckedCore, TimedCore } from "./checked.ts"
@@ -71,6 +72,10 @@ const MOST_SIZE = 200_000
 const MOST_TOLD = 12
 /** With as few pages as here, one step of a write has no more. */
 const STEP = 16 * PAGE
+/** Three of those, the last one not whole. */
+const PARTS_LENGTH = 160_000
+/** What the dispatcher of a program says after a handler with `SA_RESTART`. */
+const RAN_AND_RESTARTS = 1 | 2
 const [OLD, NEW, THEIRS, GONE] = [0x4f, 0x4e, 0x54, 0xee] as const
 
 /**
@@ -451,6 +456,57 @@ function soil({ h, one }: Pick<Team, "h" | "one">, bytes = 2 * STEP): void {
   one.write(fd)
   h.world.five.close(fd)
   h.world.by.unlink(h.task, AT_CWD, "/open/gone")
+}
+
+/**
+ * A write whose handler puts `what` at the descriptor once `steps` of it are in the file. The disk is full then, and stays so when the
+ * signal ends the first wait. So the call has to wait once more, and its handler comes before that.
+ */
+function endWithPart(f: Findings, way: Way, what: "a pipe" | "nothing", steps: number): void {
+  const where = `${way}, ${what} after ${steps} steps`
+  const h = new Hand(true)
+  const { by, kernel, signals, store: w, wakes } = h.world
+  const writer = new Program(h)
+  const fd = h.open(PATH, { flags: Open.CREAT, write: true, appends: way === Way.END })
+  const twin = by.dup(h.task, fd, 0, false, false)
+  const [reader, pipe] = by.pipe(h.task)
+  by.setFlags(h.task, reader, FdFlag.NONBLOCK)
+  writer.fill(NEW, PARTS_LENGTH)
+  writer.list([BUFFER, PARTS_LENGTH])
+  by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
+  let handled = 0
+  writer.place.seat.dispatch = () => {
+    if (signals.claimSignal(h.task.slot) !== Signal.INT) return 0
+    handled++
+    w[Head.FULL] = 0
+    w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+    wakes.diskAnswered()
+    if (what === "nothing") by.close(h.task, fd)
+    else f.equal(`${where}: the dup`, by.dup(h.task, pipe, fd, true, false), fd)
+    return RAN_AND_RESTARTS
+  }
+  const waits = onWaits(writer, () => void new HostSignals(kernel).kill(h.task.pid, Signal.INT))
+  let errno: number | undefined
+  const write = (): void => {
+    errno = way === Way.PLACE ? writer.writeAt(fd, 0) : writer.write(fd)
+  }
+  const fillDisk = (): void => {
+    w[Head.FULL] = Errno.NOSPC
+    w[Head.FULL_AT] = w[Head.CHANGES]! - 1
+  }
+  inTheMiddleOf(write, fillDisk, steps + 1)
+  const part = steps * STEP
+  f.equal(`${where}: handlers and waits`, [handled, waits()].join(), "1,1")
+  f.equal(`${where}: the write`, errno, 0)
+  f.equal(`${where}: its count`, writer.moved, part)
+  f.equal(`${where}: the size`, h.look(PATH).size, part)
+  const position = by.seek(h.task, twin, 0, Whence.CUR)
+  f.equal(`${where}: the position`, position, way === Way.PLACE ? 0 : part)
+  const inPipe = by.read(h.task, reader, new Uint8Array(1))
+  f.equal(`${where}: a read of the pipe`, inPipe, -Errno.AGAIN)
+  f.equal(`${where}: pages still held`, heldBy(h, WORKER), 0)
+  f.isWhole(h)
+  isInRust(f, h, way === Way.PLACE ? "fd_pwrite" : "fd_write")
 }
 
 const cases: Cases = {
@@ -875,6 +931,13 @@ const cases: Cases = {
       isInRust(f, h, positioned ? "fd_pwrite" : "fd_write")
       f.isWhole(h)
     }
+  },
+  "a handler replaces the descriptor when a part is in the file, and the program hears of the part"(
+    f,
+  ) {
+    for (const way of [Way.POSITION, Way.END, Way.PLACE])
+      for (const what of ["a pipe", "nothing"] as const)
+        for (const steps of [1, 2]) endWithPart(f, way, what, steps)
   },
   "another thread makes the list shorter in the middle, and nothing of old pages comes into the file"(
     f,

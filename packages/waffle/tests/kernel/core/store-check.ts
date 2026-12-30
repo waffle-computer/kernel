@@ -170,7 +170,7 @@ const FILLS_BYTES: Reasons = {
   "terminals::line::finish_line": "where a line ends that nobody knows of yet",
   "terminals::master::write": "room for typed bytes that the row does not count yet",
   "pages::made_within": "a page that no file names yet",
-  "pages::find_page_to_write": "the same",
+  "pages::replace_page": "the same",
   "making::fill": "the same",
   "disk::cache::put_map": "the same",
   "writes::copy_in":

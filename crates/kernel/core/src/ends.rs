@@ -47,6 +47,10 @@ use ground::word::{OrZero, Word};
 pub extern "C" fn end(caller: u32, status: i32, now: Moment) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        // A second exit names a vacant slot. Only a live thread must belong to its process.
+        if me.thread.state().is(ProcessState::Free) {
+            ground::trap();
+        }
         leave(locked, me.slot, Status::from_number(status), now);
         Ok::<_, Refusal>(me.process.state().is(ProcessState::Ready))
     })
@@ -122,12 +126,12 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
         | Behind::Fifo => {}
         // What stands for the folder in the tables goes. The host has the file itself, and its row is not free before it has heard.
         Behind::Folder => {
-            release_handle(me, row.handle().get());
+            release_handle(me, row.open_handle(me.quiet()));
             lock::tell_later(me, file);
             return me.fill(global::file_hint(), file);
         }
         // The first has gone above, and nobody has an open file of a kind that there isn't.
-        Behind::Store | Behind::Elsewhere => ground::trap(),
+        Behind::Store | Behind::Elsewhere => row.broken(ground::Place::InvalidOpenFileKind),
     }
     me.set_hot(row.kind(), FileKind::Free);
     match behind {
@@ -135,7 +139,7 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
         Behind::Socket => sockets::close(me, row.socket().get()),
         Behind::Fifo => {
             fifos::closed(me, file);
-            release_handle(me, row.name().get());
+            release_handle(me, row.fifo_name(me.quiet()));
         }
         Behind::Tty => terminals::close_slave(me, row.terminal().get()),
         Behind::Master => terminals::close_master(me, row.terminal().get()),
@@ -198,7 +202,7 @@ fn drop_last(me: Locked, file: FileId) {
         me.set(block.owner(), None);
         me.add(global::blocks(), -1);
     }
-    release_handle(me, row.handle().get());
+    release_handle(me, row.open_handle(me.quiet()));
     // An orphan has had none.
     me.set(row.refs(), 0);
     me.set(row.kind(), FileKind::Free);
@@ -206,10 +210,7 @@ fn drop_last(me: Locked, file: FileId) {
 }
 /// The store forgets an open file that has more to give back than its handle. No inode counts how often one of `/proc` is open.
 #[inline(never)]
-pub fn release_handle(me: Locked, handle: Option<HandleId>) {
-    let Some(handle) = handle else {
-        ground::trap();
-    };
+pub fn release_handle(me: Locked, handle: HandleId) {
     let opened = handle.row().node();
     if let Some(Node::Stored(inode)) = opened.get() {
         notices::tell_closing(me, handle, inode);
@@ -249,13 +250,19 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     stop_waiting(me, row);
     me.set(row.active(), false);
     pass_on(me, home, SignalSet::ALL.without(row.blocked().get()));
+    let still = process.still();
+    // A `fork` may be waiting until this one runs no more, or until it lets the others go on.
+    let is_held = !still.is(None);
+    // Its Worker may have ended while it held the others. Nobody else would let them go, nor those of a program that follows.
+    if still.is(Some(slot)) {
+        me.set(still, None);
+    }
     if slot == home {
         leave_first(me, row, status);
     } else {
         drop_thread(me, slot);
     }
-    // A `fork` may be waiting until this one runs no more.
-    if !process.still().is(None) {
+    if is_held {
         wake_threads(me, home);
     }
     finish_or_go_on(me, home, now);
@@ -340,7 +347,7 @@ fn drop_thread(me: Locked, slot: Slot) {
     let Some(before) =
         threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)))
     else {
-        ground::trap();
+        ground::broken(ground::Place::ThreadOutsideItsProcess, slot.index());
     };
     me.set(before.row().next_thread(), row.next_thread().get());
     me.add(process.threads(), -1);
@@ -495,14 +502,17 @@ fn tell_parent_of_end(me: Locked, slot: Slot) {
     me.set(above.child_pid(), row.pid().get());
     me.set(above.child_status(), row.status().get());
     me.set(row.worker(), Lives::Nowhere);
-    let is_unwanted = above.no_child_wait().get() || above.ignored().get().has(Signal::CHLD);
-    if is_unwanted {
+    let is_ignored = above.ignored().get().has(Signal::CHLD);
+    if is_ignored || above.no_child_wait().get() {
         vacate(me, slot);
     } else {
         me.set(row.state(), ProcessState::Zombie);
         tell_of_life(me, row.pid().get(), Life::Ended);
     }
-    send(me, parent, Signal::CHLD);
+    // As on Linux, not even one that blocks it finds it waiting then.
+    if !is_ignored {
+        send(me, parent, Signal::CHLD);
+    }
     wake_threads(me, parent);
 }
 /// Who gets the children of `slot`, which is over: process number 1, if it still runs.

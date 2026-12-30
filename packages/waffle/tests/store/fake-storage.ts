@@ -1,9 +1,42 @@
 import type { Directory, DiskFile, SiteStorage } from "../../store/disk/disk-file.ts"
+import type { Folder } from "../../store/older-workspace.ts"
 import { MemoryFile } from "./memory-file.ts"
+
+/** What is in a folder: files have only a name. */
+export interface Tree {
+  readonly [name: string]: Tree | typeof FILE
+}
+export const FILE = "file"
+/** One of which every call is noted in `asked`. */
+class FakeFolder implements Folder {
+  constructor(
+    private readonly tree: Tree,
+    private readonly ask: (what: string) => void,
+    private readonly path: string,
+  ) {}
+  async *keys(): AsyncIterable<string> {
+    this.ask(`list ${this.path}`)
+    yield* Object.keys(this.tree)
+  }
+  async getDirectoryHandle(name: string): Promise<Folder> {
+    const path = `${this.path}/${name}`
+    this.ask(`look for ${path}`)
+    // As Chromium does.
+    if (name.includes("/")) throw new TypeError("Name is not allowed.")
+    const found = this.tree[name]
+    if (found === undefined) throw new DOMException("no such folder", "NotFoundError")
+    if (found === FILE) throw new DOMException("this is a file", "TypeMismatchError")
+    return new FakeFolder(found, this.ask, path)
+  }
+}
 
 /** A site's storage of which every call is noted. The browser's process behind it can restart, and the site can be cleared. */
 export class FakeStorage implements SiteStorage {
   files = new Map<string, MemoryFile>()
+  /** Beside the files. */
+  folders: Tree = {}
+  /** Comes before the answer to each call about them. */
+  onFolder = (_what: string): void => {}
   readonly calls: string[] = []
   /** Handles of an earlier run have ended. */
   run = 0
@@ -87,6 +120,15 @@ class FakeDirectory implements Directory {
   async *keys(): AsyncIterable<string> {
     this.storage.calls.push("keys")
     yield* this.storage.files.keys()
+    yield* Object.keys(this.storage.folders)
+  }
+  getDirectoryHandle(name: string): Promise<Folder> {
+    const { storage } = this
+    const ask = (what: string): void => {
+      storage.calls.push(what)
+      storage.onFolder(what)
+    }
+    return new FakeFolder(storage.folders, ask, "").getDirectoryHandle(name)
   }
   async getFileHandle(name: string, { create = false } = {}): Promise<unknown> {
     this.storage.calls.push(create ? "create" : "look")

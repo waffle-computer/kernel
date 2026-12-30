@@ -24,6 +24,7 @@ import memoryFiles from "../suites/memory-files.ts"
 import noMemory from "../../page/processes/no-memory.ts"
 import pageCalls from "../suites/page-calls.ts"
 import pageLife from "../suites/page-life.ts"
+import olderWorkspace from "../suites/older-workspace.ts"
 import onLinux from "../suites/on-linux.ts"
 import packaged from "../suites/package.ts"
 import pagePlaces from "../../page/page-life/places.ts"
@@ -63,6 +64,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   kills,
   crash,
   "page-store": pageStore,
+  "older-workspace": olderWorkspace,
   abuse,
   "broken-call": brokenCall,
   hostile,

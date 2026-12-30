@@ -16,7 +16,7 @@ use crate::room::{before_reuse, with_room};
 use crate::sockets::unix_socket;
 use crate::stat::Question;
 use crate::terminals::{self, TerminalName};
-use crate::writes::empty;
+use crate::writes::{empty, empty_far};
 use abi::layout::{
     Device, Errno, FileKind, FileType, Wants, access, fd_flag, kept_rows, may, open,
     open_flag as flag, store,
@@ -246,7 +246,11 @@ impl Opening {
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     is_emptied = true;
                     crate::memory_files::seals::allow_size(edit.quiet(), inode, 0.0)?;
-                    left = empty(edit, inode, ms, Some(me.process));
+                    if me.worker == Owner::PAGE {
+                        empty_far(edit, inode, ms, Some(me.process));
+                    } else {
+                        left = empty(edit, inode, ms, Some(me.process));
+                    }
                 }
                 (inode, name)
             }
@@ -569,7 +573,7 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
         if wanted.has(flag::EXCL) {
             return Err(Errno::EEXIST.into());
         }
-        let inode = entry.row().child().get().ok_or(Refusal::NotHere)?;
+        let inode = crate::leaf::child_of(entry);
         let mode = inode.row().mode().get();
         if mode.is(FileType::Dir) {
             return Err(Errno::EISDIR.into());
@@ -859,7 +863,7 @@ impl Dropped {
     /// `NotHere` for what takes more: the last one of a pipe or a terminal may have to wake others, an unlinked file has pages to
     /// free, and one without a name in memory goes back to the disk Worker. Whoever calls this has seen to the locks of the file.
     #[inline(always)]
-    pub fn of(_: Quiet, file: FileId) -> Result<Dropped, Refusal> {
+    pub fn of(quiet: Quiet, file: FileId) -> Result<Dropped, Refusal> {
         let row = file.row();
         if row.refs().get() > 1 {
             // Those that are left may all be messages, and `ends::drop_file` looks for that.
@@ -871,9 +875,9 @@ impl Dropped {
         if !is_stored(row.kind().get()) || !row.watches().is(0) {
             return Err(Refusal::NotHere);
         }
-        let handle = row.handle().get().ok_or(Refusal::NotHere)?;
+        let handle = row.open_handle(quiet);
         // One of `/proc` has no inode to count in, see `ends::drop_last`.
-        let Some(Node::Stored(inode)) = handle.row().node().get() else {
+        let Node::Stored(inode) = handle.open_node(quiet) else {
             return Err(Refusal::NotHere);
         };
         if inode.row().opens().is(1) && is_leaving(inode.row()) {

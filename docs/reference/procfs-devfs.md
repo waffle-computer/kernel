@@ -112,8 +112,8 @@ are estimates based on guest activity and reservations.
   Reading it updates the one-, five- and fifteen-minute averages for
   whole five-second intervals. In `/proc/stat`, `procs_running` and
   `procs_blocked` are placeholders set to 1 and 0.
-- `/proc/meminfo` reports the kernel's shared memory size for `MemTotal`,
-  `MemFree` and `MemAvailable`. These fields cannot tell you how much
+- `/proc/meminfo` reports 4 GiB for `MemTotal`, `MemFree` and `MemAvailable`,
+  the same as `sysinfo`. These fields cannot tell you how much
   memory the browser has left. For the page's reservations, use
   [`runtime.sharedMemory.snapshot()`](../shared-memory.md#inspect-the-page).
 - For `/proc/cpuinfo`, the filesystem kernel reads `navigator.hardwareConcurrency` once at startup in both

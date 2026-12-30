@@ -45,7 +45,8 @@ pub fn settled(
     }
     question.lay_out();
     if is_rooted {
-        return rooted(area, asked, question, is_aside);
+        let (_, question) = rooted(quiet, area, asked, question, is_aside)?;
+        return Ok(question);
     }
     let looks = question.thread.home().get();
     look(quiet, area, asked, looks, question.start, question.bytes).unpack()?;
@@ -66,10 +67,11 @@ fn look(
     bytes: u32,
 ) -> Packed<Result<(), Refusal>> {
     let leaf = Leaf::at(quiet, area, looks, Who::ROOT, start, bytes);
-    Packed::new(may_go_on(area, asked, leaf, start, bytes))
+    Packed::new(may_go_on(quiet, area, asked, leaf, start, bytes))
 }
 #[inline(always)]
 fn may_go_on(
+    quiet: Quiet,
     area: &'static Area,
     asked: &'static Asked,
     leaf: Result<Leaf, Refusal>,
@@ -98,7 +100,7 @@ fn may_go_on(
             Err(Errno::EPERM.into())
         };
     };
-    let found = found_at(area, parent, leaf.last)?;
+    let found = found_at(quiet, area, parent, leaf.last)?;
     expect(asked, found)?;
     if is_as_it_says || is_root_at(area, start, bytes, parent, found, acts)? {
         return Ok(());
@@ -107,11 +109,16 @@ fn may_go_on(
 }
 /// What has the last name of the path, if anything does. A link stands for itself.
 #[inline(always)]
-fn found_at(area: &Area, parent: InodeId, last: Last) -> Result<Option<InodeId>, Refusal> {
+fn found_at(
+    quiet: Quiet,
+    area: &Area,
+    parent: InodeId,
+    last: Last,
+) -> Result<Option<InodeId>, Refusal> {
     match last {
         Last::Nothing => Ok(Some(InodeId::ROOT)),
         Last::Here => Ok(Some(parent)),
-        Last::Above => above(parent, parent.row())
+        Last::Above => above(Some(quiet), parent)
             .map(Some)
             .map_err(Miss::when_quiet),
         Last::Name(name) => child_with(area, parent, name),

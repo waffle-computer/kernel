@@ -20,7 +20,7 @@ import { TYPE_SHIFT } from "../../../store/log/records.ts"
 import { volumeIn, volumesOf, mountRow, hasOwnRoom } from "../../../kernel/tables/mounts.ts"
 import type { Say, Tables } from "./tables.ts"
 import type { Lists } from "./lists.ts"
-import { countOfMemory, type Tree } from "./names.ts"
+import { countOfMemory, hasFormerPages, type Tree } from "./names.ts"
 
 function openCounts({ w, at }: Tables, { freeHandles }: Lists, say: Say) {
   const opens = new Map<number, number>()
@@ -136,7 +136,7 @@ export function checkInodes(store: Tables, lists: Lists, tree: Tree, say: Say) {
       say(`page ${page} of ${ino} is dropped`)
   }
   const checkMap = (ino: number, r: number): void => {
-    const pages = Math.ceil(f[(r + I.SIZE) >> 1]! / PAGE)
+    const pages = hasFormerPages(store, ino) ? Infinity : Math.ceil(f[(r + I.SIZE) >> 1]! / PAGE)
     for (let i = 0; i < DIRECT_PAGES; i++) {
       if (i >= pages && w[r + I.DIRECT + i] !== 0) say(`inode ${ino} has page ${i} past its end`)
       own(w[r + I.DIRECT + i]!, ino, i)

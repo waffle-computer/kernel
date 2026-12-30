@@ -422,7 +422,7 @@ fn add(
         .map(LockId::row)
         .find(|row| row.kind().is(None));
     let Some(row) = free else {
-        ground::trap();
+        ground::broken(ground::Place::FreeRowsMissing, 0);
     };
     let mut notes = me.notes();
     let kinds = notes.note_hot(row.kind());
