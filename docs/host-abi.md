@@ -124,8 +124,9 @@ One chunk of sound can give many outputs: WebKit on Apple systems cuts mono soun
 2048 samples, so 256 KiB of 16-bit mono PCM becomes 64 outputs. All of them are delivered.
 
 A FLAC or Vorbis decoder uses the sample rate and channels in `description`, whatever the
-configuration says. A `description` that is missing, short or wrong gives `-ENOTSUP`, and so does an
-AAC configuration with more samples per second than 32 channels at 96 kHz.
+configuration says. A `description` that is missing, short or wrong gives `-ENOTSUP`. An AAC decoder
+keeps its configuration, because HE-AAC may double the rate and the channels. It gives `-ENOTSUP` if
+the configured rate times the channels is more than 128 times the rate in `description`.
 
 One video decoder can have at most 48 frames open, and one sound decoder about 34 MiB of decoded
 sound, where an output counts as at least 4 KiB. A program that stops at `-EAGAIN` and sends the

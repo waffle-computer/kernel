@@ -256,16 +256,41 @@ for (const [name, codec, description] of [
   })
 }
 
-test("an AAC configuration that no stream can have is refused, and the largest real one works", async () => {
-  const program = await openSoundDecoders("pcm-s16")
-  const open = async (sampleRate: number, numberOfChannels: number) =>
-    (
-      await program.call(MediaCommandOpcode.CODEC_OPEN, {
-        kind: MediaCodecKind.AUDIO_DECODER,
-        config: { codec: "mp4a.40.2", sampleRate, numberOfChannels },
+/** An AudioSpecificConfig for AAC-LC with a rate of `hertz` written out. */
+const aacWithRate = (hertz: number) =>
+  BigInt(`0b000101111${hertz.toString(2).padStart(24, "0")}0001000`)
+    .toString(16)
+    .padStart(10, "0")
+
+for (const [name, description, sampleRate, numberOfChannels, status] of [
+  ["AAC of 8 kHz as 96 kHz in 8 channels", "1588", 96_000, 8, 0],
+  ["AAC of 8 kHz as 768 kHz in 8 channels", "1588", 768_000, 8, MEDIA_ERRNO.notsup],
+  ["AAC of 37.8 kHz as it is", aacWithRate(37_800), 37_800, 1, 0],
+  // WebKit on macOS gives 10 seconds for each packet of this.
+  ["AAC of 100 Hz as 96 kHz in 8 channels", aacWithRate(100), 96_000, 8, MEDIA_ERRNO.notsup],
+  ["HE-AAC v2 of 24 kHz as 48 kHz in stereo", "eb098800", 48_000, 2, 0],
+  ["xHE-AAC of 48 kHz as it is", "f946232110c000", 48_000, 1, 0],
+  ["xHE-AAC that hides 100 Hz", "f9463f00006400", 96_000, 8, MEDIA_ERRNO.notsup],
+  ["AAC with half a header", "15", 48_000, 1, MEDIA_ERRNO.notsup],
+  ["AAC without a header", undefined, 48_000, 2, 0],
+] as const) {
+  test(`${name} is ${status === 0 ? "decoded" : "refused"}`, async () => {
+    const program = await openSoundDecoders("pcm-s16")
+    const { answer } = await program.call(MediaCommandOpcode.CODEC_OPEN, {
+      kind: MediaCodecKind.AUDIO_DECODER,
+      config: {
+        codec: "mp4a.40.2",
+        sampleRate,
+        numberOfChannels,
+        descriptionBase64: description && base64(description),
+      },
+    })
+    expect(answer.status).toBe(status)
+    if (status === 0)
+      expect(program.codecs.audioDecoders[2]!.configuredConfig).toMatchObject({
+        sampleRate,
+        numberOfChannels,
       })
-    ).answer.status
-  expect(await open(768_000, 8)).toBe(MEDIA_ERRNO.notsup)
-  expect(await open(96_000, 32)).toBe(0)
-  await program.owner.dispose()
-})
+    await program.owner.dispose()
+  })
+}
