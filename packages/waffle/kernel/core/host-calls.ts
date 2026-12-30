@@ -366,6 +366,8 @@ export class InvalidCaller extends RangeError {}
 export abstract class HostCalls {
   abstract readonly kernel: WebAssembly.Exports
   abstract readonly worker: number
+  /** Serve pending terminal notes after a host-side unlock. */
+  abstract lookAfter(): void
   /** The memory with the tables. */
   protected abstract readonly words: Int32Array
   /** Where this Worker's calls put bytes on their way between a program and the tables. */

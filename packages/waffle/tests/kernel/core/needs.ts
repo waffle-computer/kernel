@@ -348,6 +348,9 @@ function callWith(
 
 /** The calls of a host, with a core that needs the disk for each of them. */
 class Needy extends HostCalls {
+  lookAfter(): never {
+    throw new Error("unexpected terminal work in a disk request")
+  }
   readonly kernel = {
     create_host: () => Answer.NEEDS,
     wait_into: () => 0,
