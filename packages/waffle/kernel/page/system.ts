@@ -622,7 +622,7 @@ export class System {
       pageLock: life,
       memoryPages,
       bell,
-      core: options.host?.core,
+      core: diskCore(options),
     }
     let hasBegun = false
     const onGoAhead = (): void => void (hasBegun = true)
@@ -1350,6 +1350,11 @@ interface OpenFiles {
   readonly own?: OwnDisk
   readonly brought?: Worker
 }
+/** The disk Worker changes the tables with the modules that the page has compiled for them. */
+function diskCore({ host }: FullOptions): CoreModules {
+  if (!host?.core) throw new Error("A disk Worker needs the kernel's modules")
+  return host.core
+}
 /** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
 async function openFiles(
   memory: SharedArrayBuffer,
@@ -1375,7 +1380,7 @@ async function openFiles(
     checkpointAt,
     memoryPages,
     bell,
-    core: options.host?.core,
+    core: diskCore(options),
     programs: oneInEach(entries.flatMap(({ paths }) => paths)),
   }
   if (options.startDisk) return { brought: await options.startDisk(setup) }
