@@ -5,7 +5,6 @@
  *
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/lane-calls.ts [CASE...]`
  */
-import { GONE } from "../../../kernel/abi/calls.ts"
 import { endLeft, NO_RESTART } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import {
@@ -1138,7 +1137,6 @@ const cases: Cases = {
       const other = secondThread(h)
       f.equal(`${what}: mkdir`, first.makeDirectory("/open/cold"), 0)
       const isThere = forgetNames(h, "/open/cold")
-      const { ino } = h.look("/open")
       f.equal(`${what}: chdir`, world.by.chdir(task, "/open"), 0)
       const opening = first.open("cold/new", RIGHT_READ, Open.CREAT)
       f.isTrue(`${what}: it waits for the names`, typeof opening !== "number")
@@ -1150,7 +1148,15 @@ const cases: Cases = {
       f.equal(`${what}: what it answers`, await lanes.through(opening), goesOn ? ENOSYS : 0)
       putBack?.()
       f.equal(`${what}: calls there`, lanes.missed.join(), goesOn ? OPEN : "")
-      if (goesOn) f.equal("where TypeScript begins", world.calls.cwd(task), ino)
+      if (goesOn) {
+        // What the call has kept, as the host hears of it.
+        const [start] = task.uses
+        if (!start) throw new Error("the call has kept no directory")
+        const { store: w, at } = world
+        const handle = world.kernel.fileWord(start.file, F.Target)
+        const place = at.handle + handle * HandleField.WORDS + HandleField.INODE
+        f.equal("where TypeScript begins", w[place], world.rowOf("/open"))
+      }
       world.calls.letGo(task, 0)
       f.equal(`${what}: a kept file`, world.kernel.proc(task.slot, P.Uses), 0)
       f.equal(`${what}: the file`, h.stat("/open/cold/new"), 0)
@@ -1252,9 +1258,10 @@ const cases: Cases = {
     makeFarApart(lanes.h, LONG)
     f.equal("another open", await first.open("/open/b", RIGHT_READ), 0)
     const before = first.out
-    const waitEntries = busyAt(lanes, "truncate")
+    const waits = busyAt(lanes, "truncate")
     f.equal("open", await lanes.through(first.open(LONG, RIGHT_WRITE, Open.TRUNC)), 0)
-    f.isTrue("the open entered the lock wait", waitEntries() > 0)
+    // The open itself makes the first cut. One more is left.
+    f.equal("cuts after the open that waited for the lock", waits(), 1)
     f.equal("the descriptor", first.out, before + 1)
     f.equal("the size", lanes.h.look(LONG).size, 0)
     f.equal("calls in TypeScript", lanes.missed.join(), "")
@@ -1271,11 +1278,10 @@ const cases: Cases = {
     // Both cuts get the time before each try. JavaScript cannot wrap truncate_at, which takes vectors.
     const { core } = lanes.h.world.kernel
     if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
-    const { disturb, waitEntries } = busyEveryOtherTry(lanes)
     for (const [name, cut] of Object.entries(calls)) {
       makeFarApart(lanes.h, LONG)
       f.equal("open", await first.open(LONG, RIGHT_WRITE), 0)
-      const before = waitEntries()
+      const { disturb, waits } = busyEveryOtherTry(lanes)
       let tries = 0
       core.beforeTime = () => {
         tries++
@@ -1283,8 +1289,8 @@ const cases: Cases = {
       }
       f.equal(name, await lanes.through(cut()), 0)
       core.beforeTime = undefined
-      f.isTrue(`${name} entered the lock wait`, waitEntries() > before)
-      f.isTrue(`${name} did not retry both steps`, tries >= 4)
+      f.equal(`${name}: steps that waited for the lock`, waits(), 2)
+      f.equal(`${name}: each of them was tried again`, tries, 4)
       f.equal(`${name}: the size`, lanes.h.look(LONG).size, PAGE)
     }
     f.equal("calls in TypeScript", lanes.missed.join(), "")
@@ -1345,7 +1351,7 @@ const cases: Cases = {
       thrown = error
     }
     f.isTrue("the signal ends the program", thrown === LEAVE)
-    f.equal("a call after that", lanes.h.world.calls.tick(first.seat.proc) === GONE, false)
+    f.equal("a call of the other one after that", first.now(PROC, "getpid"), first.pid)
     f.isWhole(lanes.h)
   },
   async "a lock on a file is there when its holder lets go"(f) {
