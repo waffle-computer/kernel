@@ -668,9 +668,9 @@ pub fn cut_pages(edit: Edit, inode: InodeId, old: f64, size: f64) -> u32 {
     let row = inode.row();
     let keep = pages_of(size);
     let end = allocated_end(row, pages_of(old));
-    if size < old || end > keep {
-        edit.add(inode.losses(), 1);
-    }
+    // drop_maps can discard a saved leaf beyond EOF that allocated_end
+    // cannot see, even when the file stays the same size or grows.
+    edit.add(inode.losses(), 1);
     let left = free_down(edit, inode, end, keep);
     if left < row.cut().get() && is_kept(row.volume().get()) {
         edit.set(row.cut(), left);
