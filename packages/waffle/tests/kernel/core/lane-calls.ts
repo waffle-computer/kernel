@@ -65,7 +65,6 @@ import { putQuestions, toRead } from "./polling.ts"
 import { Program } from "./program.ts"
 import { makeFarApart, moved, socketPair } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
-import "./sockets.ts"
 import { chooseCore } from "./version.ts"
 import { raw } from "./with-terminals.ts"
 import {

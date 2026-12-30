@@ -1,9 +1,7 @@
 /** The page of the prototype, with terminals. */
-import { inTypeScript } from "../../packages/waffle/kernel/page/own/page-in-typescript.ts"
-import { addedTo } from "../../packages/waffle/kernel/core-install.ts"
 import { current, ops, type System } from "../combined/page.ts"
 import type { ExitStatus, Result } from "../combined/driver.ts"
-import { newStat, ROOT_INO } from "../../packages/waffle/kernel/tables/files.ts"
+import { newStat } from "../../packages/waffle/kernel/tables/files.ts"
 import { W, WORKER_BASE } from "../../packages/waffle/kernel/tables/layout.ts"
 import { ownFacts } from "../../packages/waffle/tests/kernel/core/page-facts.ts"
 import { fileChecks } from "./file-checks.ts"
@@ -34,7 +32,7 @@ export function screens(): Screens {
     system.watches,
     system.core?.watches,
   )
-  known = new Screens(system.core?.terminals ?? addedTo(inTypeScript(system.kernel)).terminals)
+  known = new Screens(system.core!.terminals)
   named.set(known, addNameFiles(new AsRoot(system.files)))
   screensOf.set(system, known)
   return known
@@ -42,9 +40,8 @@ export function screens(): Screens {
 async function told(files: System["files"], path: string, follow: boolean): Promise<string> {
   const into = newStat()
   const errno = await files.patient(() => {
-    if (files.inRust) return files.inRust.sure(files.inRust.stat(path, follow, into))
-    files.actFor(0, 0)
-    return files.stat(ROOT_INO, path, follow, into)
+    const rust = files.inRust!
+    return rust.sure(rust.stat(path, follow, into))
   })
   return errno < 0 ? `errno ${-errno}` : ownFacts(into)
 }
@@ -77,7 +74,7 @@ export const place: Place = {
     await place.sh("mkdir -p /tmp/asked/busy && echo data >/tmp/asked/file")
     const system = current()
     await system.call("makeLinks", [])
-    return fileChecks(system.files, system.files.inRust !== undefined)
+    return fileChecks(system.files)
   },
   async facts(path, follow) {
     const system = current()
@@ -95,10 +92,7 @@ async function through(
   held: Held,
   words: readonly string[],
 ): Promise<Awaited<ReturnType<Place["open"]>>> {
-  const { worker } = held
-  const gateway = await (worker === undefined
-    ? gatewayThrough(current().kernel, held, current().core)
-    : current().call<number>("holdOutside", [held], undefined, worker))
+  const gateway = await gatewayThrough(current().kernel, held, current().core)
   return place.open([GUEST, ...words], ENV, gateway)
 }
 async function untilOver({
@@ -170,13 +164,6 @@ Object.assign(ops, {
   },
   sharedBytes: async () => current().memory.byteLength,
   isOpen: async () => void (await opened),
-  /** The same, and then the Worker ends that holds the connection. */
-  async lose(held: Held, words: readonly string[]): Promise<string> {
-    const program = await through(held, words)
-    await program.talk.see("open\r\n")
-    await current().kill(held.worker!, false)
-    return (await untilOver(program)).replace("open\r\n", "").replace("outside: right\r\n", "")
-  },
   audits: async (): Promise<string[]> =>
     (await auditSystem(current())).concat(await current().call<string[]>("terminalAudit", [])),
 })

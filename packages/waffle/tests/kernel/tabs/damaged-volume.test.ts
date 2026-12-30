@@ -56,7 +56,7 @@ async function start(volume: PlayedVolume) {
   const { news } = await answer(disk, { lineUp: LINE }, isNews(DiskNews.MINE, DiskNews.FAILED))
   expect(news).toBe(DiskNews.MINE)
   const tables = memoryFor(AT)
-  const { memory } = tables
+  const { memory, core } = tables
   const mount: DiskSetup = {
     version: TABLES_VERSION,
     memory,
@@ -66,6 +66,7 @@ async function start(volume: PlayedVolume) {
     pageLock: PAGE_LOCK,
     memoryPages: AT.pages,
     programs: programsOf(IMAGE),
+    core,
   }
   const mounted = await answer(disk, { mount }, isNews(DiskNews.MOUNTED, DiskNews.FAILED))
   const started = mounted.news === DiskNews.MOUNTED ? await said(install(tables, IMAGE)) : undefined

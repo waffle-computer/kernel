@@ -21,7 +21,6 @@ import { BUFFER, OUT } from "./program.ts"
 import { inet, putAddress, RESULT, type SocketName, unix } from "./socket-steps.ts"
 import { chooseCore } from "./version.ts"
 import { WatchProgram } from "./watching-program.ts"
-import "./sockets.ts"
 import "./with-terminals.ts"
 
 /** No program here has that much memory. */

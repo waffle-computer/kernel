@@ -79,8 +79,7 @@ export class Model {
   readonly root: Node
   /** Of the last change. No two have the same, even within one millisecond of `now`. */
   private time: bigint
-  /** With `isRepaired`, file calls and signal dispositions follow the corrected Linux behaviour. */
-  constructor(private readonly now: () => number, public isRepaired = false) {
+  constructor(private readonly now: () => number) {
     this.time = BigInt(now()) * NS_PER_MS
     this.root = this.node(FileType.DIR, 0o755, SYSTEM)
     this.root.parent = this.root
@@ -184,7 +183,7 @@ export class Model {
     return node
   }
   private base(p: Process, dirfd: number, path: string): Node | Failed {
-    if (path === "" && this.isRepaired) return -ENOENT
+    if (path === "") return -ENOENT
     if (path.startsWith("/")) return this.root
     if (dirfd === AT_CWD) return p.cwd
     return p.fds[dirfd]?.file.node ?? -EBADF
@@ -196,7 +195,7 @@ export class Model {
     if (failed(found)) return found
     const isPathOnly = (flags & Open.PATH) !== 0
     const isNoDirectory = found.type !== FileType.DIR && (flags & Open.DIRECTORY) !== 0
-    if (isNoDirectory && this.isRepaired) return -ENOTDIR
+    if (isNoDirectory) return -ENOTDIR
     if (found.type === FileType.LINK && !isPathOnly) return -LOOP
     if (isNoDirectory) return -ENOTDIR
     const changes = !isPathOnly && ((access & Access.WRITE) !== 0 || (flags & Open.TRUNC) !== 0)
@@ -206,7 +205,7 @@ export class Model {
     // The contents of such a file come before the first change, and that they come is none.
     if (changes) found.source = undefined
     // An empty file gets new times too.
-    const isAnew = this.isRepaired && !isNew && found.type === FileType.FILE
+    const isAnew = !isNew && found.type === FileType.FILE
     if ((flags & Open.TRUNC) !== 0 && (found.size > 0 || isAnew)) {
       this.change()
       found.size = 0
@@ -215,16 +214,16 @@ export class Model {
     }
     return found
   }
-  /** The links that lead from one last name to the next are counted here. TypeScript counts those among the directories of each path by themselves. */
+  /** The links that lead from one last name to the next are counted here. */
   private made(from: Node, path: string, flags: number, follow: boolean, mode: number, way: { readonly person: Person; links: number }): [Node | Failed, boolean] {
     if ((flags & Open.DIRECTORY) !== 0) return [-EINVAL, false]
-    const leaf = this.leaf(from, path, this.isRepaired ? way : { person: way.person, links: 0 }, this.isRepaired)
+    const leaf = this.leaf(from, path, way, true)
     if (failed(leaf)) return [leaf, false]
     const isNoName = ["", ".", ".."].includes(leaf.name)
-    if (isNoName && this.isRepaired && (flags & Open.EXCL) !== 0) return [-EXIST, false]
+    if (isNoName && (flags & Open.EXCL) !== 0) return [-EXIST, false]
     if (isNoName || leaf.hasSlash) return [-EISDIR, false]
     const there = leaf.directory.names.get(leaf.name)
-    const permissions = this.isRepaired ? 0o7777 : 0o777
+    const permissions = 0o7777
     if (!there) return [this.add(way.person, leaf, () => this.node(FileType.FILE, mode & permissions, way.person)), true]
     if ((flags & Open.EXCL) !== 0) return [-EXIST, false]
     if (there.type === FileType.DIR) return [-EISDIR, false]
@@ -241,7 +240,7 @@ export class Model {
   }
   /** `open` doesn't make directories. */
   refusesFlags(oflags: number): boolean {
-    return this.isRepaired && (oflags & (Open.CREAT | Open.DIRECTORY | Open.PATH)) === (Open.CREAT | Open.DIRECTORY)
+    return (oflags & (Open.CREAT | Open.DIRECTORY | Open.PATH)) === (Open.CREAT | Open.DIRECTORY)
   }
   open(p: Process, dirfd: number, path: string, dirflags: number, oflags: number, rights: number, fdflags: number, mode: number): number {
     if (this.refusesFlags(oflags)) return -EINVAL
@@ -378,7 +377,7 @@ export class Model {
     if (!node) return -ENOENT
     const isDirectory = node.type === FileType.DIR
     // Only a directory has such a name, and this call removes none.
-    if (this.isRepaired && leaf.hasSlash && !directory) return isDirectory ? -EISDIR : -ENOTDIR
+    if (leaf.hasSlash && !directory) return isDirectory ? -EISDIR : -ENOTDIR
     if (!this.may(p, leaf.directory, May.WRITE | May.SEARCH)) return -EACCES
     if (isDirectory !== directory) return isDirectory ? -EISDIR : -ENOTDIR
     if (node.names.size > 0) return -NOTEMPTY
@@ -399,11 +398,11 @@ export class Model {
   rename(p: Process, dirfd: number, path: string, to: string): number {
     const [from, target] = [this.base(p, dirfd, path), this.base(p, AT_CWD, to)]
     if (failed(from)) return from
-    const old = this.isRepaired ? this.wayTo(from, path, { person: p, links: 0 }) : this.leaf(from, path, { person: p, links: 0 })
+    const old = this.wayTo(from, path, { person: p, links: 0 })
     if (failed(old)) return old
     if (failed(target)) return target
     // As on Linux, the way to both names comes before the names.
-    const next = this.isRepaired ? this.wayTo(target, to, { person: p, links: 0 }) : this.leaf(target, to, { person: p, links: 0 })
+    const next = this.wayTo(target, to, { person: p, links: 0 })
     if (failed(next)) return next
     if ([old.name, next.name].some((name) => ["", ".", ".."].includes(name))) return -BUSY
     if (isTooLong(old)) return -ENAMETOOLONG
@@ -412,7 +411,7 @@ export class Model {
     if (isTooLong(next)) return -ENAMETOOLONG
     const isDirectory = node.type === FileType.DIR
     const over = next.directory.names.get(next.name)
-    const refused = this.isRepaired ? this.refusesMove(p, old, next, node, over) : this.refusesMoveInTypeScript(p, old, next, node, over)
+    const refused = this.refusesMove(p, old, next, node, over)
     if (refused !== undefined) return refused
     this.change()
     old.directory.names.delete(old.name)
@@ -443,17 +442,6 @@ export class Model {
     // A directory changes itself when it gets another one above it.
     if (isDirectory && old.directory !== next.directory && !this.may(p, node, May.WRITE)) return -EACCES
     return over && over.names.size > 0 ? -NOTEMPTY : undefined
-  }
-  private refusesMoveInTypeScript(p: Process, old: Leaf, next: Leaf, node: Node, over: Node | undefined): number | undefined {
-    const isDirectory = node.type === FileType.DIR
-    if (isDirectory && this.isWithin(next.directory, node)) return -EINVAL
-    if (over === node) return 0
-    const overIsDirectory = over?.type === FileType.DIR
-    if (over && overIsDirectory !== isDirectory) return overIsDirectory ? -EISDIR : -ENOTDIR
-    if (over && over.names.size > 0) return -NOTEMPTY
-    if (!this.may(p, old.directory, May.WRITE | May.SEARCH)) return -EACCES
-    if (next.directory.nlink === 0) return -ENOENT
-    return this.may(p, next.directory, May.WRITE | May.SEARCH) ? undefined : -EACCES
   }
   private isWithin(place: Node, directory: Node): boolean {
     for (let at = place; at !== this.root; at = at.parent!) if (at === directory) return true
@@ -516,7 +504,7 @@ export class Model {
     if (how === Disposition.Ignore) p.ignored.add(signal)
     // Changing the action to ignore drops an already pending signal even while it is blocked.
     const discarded = how === Disposition.Ignore || (how === Disposition.Default && DISCARDED.includes(signal))
-    if (this.isRepaired && discarded) p.pending.delete(signal)
+    if (discarded) p.pending.delete(signal)
     this.settle(p)
     return p.end === 0 ? 0 : GONE
   }
@@ -537,8 +525,7 @@ export class Model {
   }
   private readonly asRoot = () => ({ person: SYSTEM, links: 0 })
   /**
-   * Each directory that is missing belongs to whoever has the one above, but right below `/` to root. TypeScript goes on as whoever has
-   * the last one, so it may not get far.
+   * Each directory that is missing belongs to whoever has the one above, but right below `/` to root.
    */
   private makeDirectories(path: string): number {
     let above = this.root
@@ -549,13 +536,12 @@ export class Model {
       const isMissing = !["", ".", ".."].includes(name) && above.type === FileType.DIR && !above.names.has(name)
       const place = isMissing ? this.leaf(this.root, part, { person, links: 0 }) : undefined
       if (place !== undefined && failed(place)) return place
-      const owner = this.isRepaired && above !== this.root ? above : person
+      const owner = above !== this.root ? above : person
       const made = place ? this.add(person, place, () => this.node(FileType.DIR, 0o755, owner)) : above
       if (failed(made)) return made
       const next = this.walk(this.root, part, true, { person, links: 0 })
       if (failed(next)) return next
       above = next
-      if (!this.isRepaired) person = { uid: next.uid, gid: next.gid }
     }
     return 0
   }

@@ -1,4 +1,4 @@
-/** Main's relay client, as it is, on this side of the connections. The page and a Worker can hold them alike. */
+/** Main's relay client, as it is, on this side of the connections. The page holds them. */
 import { createRelayConnect } from "../../packages/waffle-relay/src/tcp-client.ts"
 import type { PageOwner, PageInRust } from "../../packages/waffle/kernel/core/page-in-rust.ts"
 import { byName } from "./far.ts"
@@ -7,8 +7,6 @@ import { Outside } from "./outside.ts"
 export interface Held {
   readonly endpoint: string
   readonly token: string
-  /** The number of the Worker that holds them, or none for the page. */
-  readonly worker?: number | undefined
 }
 const gateways = new Map<string, Promise<number>>()
 

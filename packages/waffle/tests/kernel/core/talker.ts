@@ -20,7 +20,6 @@ import {
   type SocketName,
   VALUE,
 } from "./socket-steps.ts"
-import "./sockets.ts"
 
 const LITTLE = 100
 

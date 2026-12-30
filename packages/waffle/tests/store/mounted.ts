@@ -47,10 +47,12 @@ export function mounted(
 export function looksWith(sizes: Sizes, emptied?: Emptied): (file: DiskFile) => Volume {
   const at = layoutFor(sizes)
   const memory = tablesFor(at)
+  const { make } = diskSide(memory, at)
   const bytes = new Uint8Array(memory)
+  const first = bytes.slice()
   return (file) => {
-    bytes.fill(0)
-    return openVolume(memory, at, DISK, file, undefined, emptied).volume
+    bytes.set(first)
+    return openVolume(memory, at, DISK, file, undefined, emptied, make).volume
   }
 }
 /** What can still be read of a damaged volume. */

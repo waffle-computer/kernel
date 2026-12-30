@@ -2,30 +2,15 @@
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { codeOf, startErrnoOf, valueOf } from "../../../kernel/abi/child-status.ts"
 import { ChildCode } from "../../../kernel/abi/wire.ts"
-import {
-  CombinedCalls,
-  type PipePair,
-  type RustCore,
-  type Terminals,
-} from "../../../kernel/core.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
+import { type PipePair, type RustCore, type Terminals } from "../../../kernel/core.ts"
 import { required } from "../../../kernel/core/host/worker-in-rust.ts"
+import { selectedCore } from "../host-reply.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
 import { Notices } from "../../../kernel/page/own/notices.ts"
-import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
-import {
-  Access,
-  Errno,
-  F,
-  FD_CLOEXEC,
-  FD_PREOPEN,
-  FILE_ACCESS,
-  P,
-  USER,
-} from "../../../kernel/tables/layout.ts"
+import { Access, Errno, FD_CLOEXEC, FILE_ACCESS, P, USER } from "../../../kernel/tables/layout.ts"
 import { WaitEvent, WaitFor, WaitHow } from "../../../kernel/tables/process.ts"
 import { type Screen, Screens } from "../../../kernel/terminals/screen.ts"
 import { Typed } from "../../../kernel/terminals/typed.ts"
@@ -33,7 +18,7 @@ import { packStart, type StartRequest } from "../../../kernel/worker/start-reque
 import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
-import { comparisonKernel, createHost, endProcess, ProcessCalls, startFor } from "../processes.ts"
+import { createHost, endProcess, ProcessCalls, startFor } from "../processes.ts"
 
 export type Sink = (bytes: Uint8Array) => void
 export interface Launch {
@@ -85,7 +70,6 @@ export const ENV = {
 export const DASH = "/usr/bin/dash"
 const SIGNALLED = 128
 const CHUNK = 65536
-const ROOT_FD = 3
 const READ_AND_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
 const WAIT_FOR_EXIT = WaitEvent.Ended << WaitHow.EVENTS_SHIFT
 const READ_ONLY = { flags: 0, access: Access.Read, follow: true, fdFlags: 0, mode: 0 }
@@ -103,7 +87,6 @@ function checked(n: number, what: string): number {
 /** One parent per command, including concurrent shells. Ending it also closes gifts left by an interrupted start. */
 export class Driver {
   private readonly task: Task
-  private readonly out = new Int32Array(2)
   private readonly kernel
   private readonly slot
   private readonly pipes
@@ -113,38 +96,25 @@ export class Driver {
     private readonly runner: Runner,
     user = USER,
   ) {
-    const {
-      calls: { kernel },
-      core,
-    } = runner
+    const { kernel } = runner.calls
     this.kernel = kernel
     this.processes = new ProcessCalls(kernel)
     const slot = createHost(kernel, user, user)
     this.slot = slot
     this.task = makeTask(slot, kernel.proc(slot, P.Pid))
     this.task.outside = true
-    if (core)
-      this.pipes = new PipesInRust(
-        { ready: core, view: new DataView(kernel.memory), bytes: kernel.bytes },
-        slot,
-      )
+    this.pipes = new PipesInRust(
+      {
+        ready: selectedCore(runner),
+        view: new DataView(kernel.memory),
+        bytes: kernel.bytes,
+      },
+      slot,
+    )
   }
 
   async settle(): Promise<void> {
-    const { core, calls } = this.runner
-    const { slot } = this
-    if (core) return void checked(required(core.settleIn(slot)), "/")
-    if (!(calls instanceof CombinedCalls)) throw new Error("no core to open the root")
-    const { files } = calls
-    checked(await files.patient(() => calls.enter(slot, ROOT_INO, "/")), "/")
-    for (let fd = 0; fd <= ROOT_FD; fd++) {
-      const flags = fd === ROOT_FD ? FD_PREOPEN : 0
-      const opened = await files.patient(() =>
-        calls.openIn(this.task, ROOT_INO, "/", true, 0, Access.Read, 0, 0, flags),
-      )
-      if (checked(opened, "/") !== fd) throw new Error("wrong root descriptor")
-    }
-    for (let fd = 0; fd < ROOT_FD; fd++) this.close(fd)
+    checked(required(selectedCore(this.runner).settleIn(this.slot)), "/")
   }
 
   start(
@@ -170,12 +140,9 @@ export class Driver {
     return pid
   }
 
-  terminal(rows: number, columns: number, comparison?: Terminals) {
-    const { core } = this.runner
+  terminal(rows: number, columns: number) {
     const { kernel, slot } = this
-    const tables = core
-      ? new TerminalsInRust({ kernel, forNotes: core })
-      : (comparison ?? addedTo(comparisonKernel(kernel)).terminals)
+    const tables = new TerminalsInRust({ kernel, forNotes: selectedCore(this.runner) })
     const terminal = checked(makeTerminal(tables, rows, columns), "no terminal")
     try {
       const fd = checked(openSide(tables, slot, terminal), "no terminal descriptor")
@@ -195,15 +162,9 @@ export class Driver {
   }
 
   private status(pid: number): ExitStatus | undefined {
-    const { core } = this.runner
-    const { slot, out } = this
-    if (!core) {
-      const answer = comparisonKernel(this.kernel).wait(slot, WaitFor.Pid, pid, true, out)
-      if (answer === BLOCK) return
-      checked(answer, "wait")
-      return exit(pid, out[0]!, out[1]!)
-    }
-    const { answer, value, status } = required(core.wait(slot, WaitFor.Pid, pid, WAIT_FOR_EXIT))
+    const { answer, value, status } = required(
+      selectedCore(this.runner).wait(this.slot, WaitFor.Pid, pid, WAIT_FOR_EXIT),
+    )
     if (answer === Answer.NOT_YET) return
     checked(answer, "wait")
     return exit(pid, value, status)
@@ -255,10 +216,8 @@ export class Driver {
   }
 
   private writer(fd: number): (bytes: Uint8Array) => number {
-    const { pipes, kernel, slot } = this
-    if (pipes) return (bytes) => required(pipes.write(fd, bytes))
-    const pipe = kernel.fileWord(kernel.file(slot, fd), F.Target)
-    return (bytes) => comparisonKernel(kernel).writePipe(slot, pipe, false, bytes)
+    const { pipes } = this
+    return (bytes) => required(pipes.write(fd, bytes))
   }
 
   private feeder(fd: number, bytes: Uint8Array): () => boolean {
@@ -277,15 +236,8 @@ export class Driver {
   }
 
   private stream(fd: number, sink: Sink): Stream {
-    const { kernel, slot, pipes } = this
-    if (pipes) return { open: true, sink, read: () => required(pipes.read(fd, CHUNK)) }
-    const pipe = kernel.fileWord(kernel.file(slot, fd), F.Target)
-    const buffer = new Uint8Array(CHUNK)
-    const read = () => {
-      const n = comparisonKernel(kernel).readPipe(slot, pipe, false, buffer)
-      return n > 0 ? buffer.slice(0, n) : n
-    }
-    return { open: true, sink, read }
+    const { pipes } = this
+    return { open: true, sink, read: () => required(pipes.read(fd, CHUNK)) }
   }
 
   private taker(streams: readonly Stream[]): () => void {
