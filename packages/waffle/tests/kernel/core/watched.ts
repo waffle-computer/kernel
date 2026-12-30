@@ -26,7 +26,6 @@ import { LockKeeper } from "../lock-keeper.ts"
 import { AT_CWD, LONG, OTHER, USERS, type World } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
 import { FOLDER, mountOutside } from "./outside.ts"
@@ -68,7 +67,6 @@ const CALLS = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch", "fd_rea
 
 function programOf(): readonly [h: Hand, program: WatchProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   return [h, new WatchProgram(h)]
 }
 /** The page owns a separate descriptor. Its first wake starts a batch of records. */

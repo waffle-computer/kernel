@@ -21,7 +21,6 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import type { RustCore } from "../../../kernel/core.ts"
 import { adapt } from "../check.ts"
-import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"

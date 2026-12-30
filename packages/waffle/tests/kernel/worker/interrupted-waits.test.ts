@@ -11,7 +11,6 @@ import { WaitResult } from "../../../kernel/tables/process.ts"
 import { sharedNow, setShared, toShared } from "../../../store/clock.ts"
 import { CheckedCore, TimedCore } from "../core/checked.ts"
 import { EventProgram, inMs } from "../core/eventful-program.ts"
-import { eventsOf } from "../core/eventful.ts"
 import { Findings, isInRust as neededNoTypeScript } from "../core/findings.ts"
 import { ELSEWHERE, Page, PATH, RAN, USR1 } from "../core/late-page.ts"
 import { BUFFER, Program, threadsMemory } from "../core/program.ts"
@@ -398,7 +397,6 @@ afterEach(() => setShared(began))
 
 function ticking(): { readonly h: Hand; readonly program: EventProgram; readonly timer: number } {
   const h = newHand()
-  eventsOf(h.world)
   const program = new EventProgram(h)
   return { h, program, timer: program.timerfd(Clock.MONOTONIC)! }
 }

@@ -27,7 +27,6 @@ import { LockKeeper } from "../lock-keeper.ts"
 import { newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
@@ -65,7 +64,6 @@ const CALLS = ["epoll_create1", "epoll_ctl", "epoll_pwait"] as const
 
 function programOf(): readonly [h: Hand, program: EventProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   return [h, new EventProgram(h)]
 }
 function isGood(f: Findings, h: Hand): void {

@@ -98,7 +98,6 @@ import {
   worldOn,
 } from "../world.ts"
 import { works } from "./event-stops.ts"
-import "./eventful.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { TimedCore } from "./checked.ts"
 import { coreFile } from "./files.ts"

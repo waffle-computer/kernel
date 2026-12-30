@@ -1,11 +1,11 @@
 /** What the page does for files and names that come later. */
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Places } from "../../../kernel/page/own/late/places.ts"
 import type { PendingFile } from "../../../kernel/page/types/pending.ts"
 import type { RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { ActsAs, KernelRows, Questions } from "../core.ts"
+import { ActsAs, KernelRows } from "../core.ts"
 import {
   OpenFlag,
   Errno as StoreErrno,
@@ -43,7 +43,6 @@ async function withLate(): Promise<Reader & { readonly root: RootedFilesystem }>
 test("the page makes late files and names, fills them, and gives up the ones that go away", async () => {
   const { filesystem, program, root } = await withLate()
   await root.createPending("emptied", await optionsFor(TEXT, FOR_ALL))
-  const answers = spyOn(Questions.prototype, "answer")
   const asked: string[] = []
   const load = async (path: string): Promise<void> => {
     asked.push(path)
@@ -68,9 +67,6 @@ test("the page makes late files and names, fills them, and gives up the ones tha
   expect(await program("empty", "/lib/emptied")).toBe("")
   expect(await reading).toBe("")
   await soon(() => isStopped)
-  const answered = answers.mock.calls.length
-  answers.mockRestore()
-  expect(answered).toBe(0)
 })
 
 async function fillTable({ filesystem, pageFiles }: Reader, held: number[]): Promise<void> {

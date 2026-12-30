@@ -6,7 +6,6 @@ import { causeOf, clearSeat, parkPlacement } from "../../../kernel/abi/placement
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
-import { correctBlocks } from "../blocks.ts"
 import type { ChildStart } from "../../../kernel/tables/process.ts"
 import { P } from "../../../kernel/tables/layout.ts"
 import { RustCore } from "../core.ts"
@@ -159,9 +158,7 @@ export class Program<In extends InWorld = World> {
       ...args: readonly (number | bigint)[]
     ) => number
     try {
-      const result = this.withCause(place, () => call(...args))
-      if (!this.kernel.core) correctBlocks(this.world.files, this.memory, name, args, result)
-      return result
+      return this.withCause(place, () => call(...args))
     } catch (error) {
       if (error instanceof StillWaits) {
         error.over()
@@ -350,7 +347,7 @@ export class Program<In extends InWorld = World> {
     }
     const placement = parkPlacement(calls, whileWaiting ?? stop)
     const { core } = kernel
-    if (core && !(core instanceof RustCore)) throw new Error("missing program bridge")
+    if (!(core instanceof RustCore)) throw new Error("missing program bridge")
     const place: Place = makePlace(
       // Only a program that has this one has threads, and its calls hold the files that they use.
       { wanted: [{ module, name }].concat(this.isShared || threaded ? THREADS : []) },

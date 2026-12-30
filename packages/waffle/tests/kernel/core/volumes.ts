@@ -88,11 +88,6 @@ class Scene {
       result: `${kind} ${answer}`,
       words: changes(before, live),
     })
-    this.answers.compare(
-      live,
-      (other) => observe(options ? other.mount(world, path, options) : other.unmount(world, path)),
-      before,
-    )
     const seenBefore = PLACES.includes(path) ? this.sees(path) : undefined
     const got = act()
     const result = observe(got)

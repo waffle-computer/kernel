@@ -14,7 +14,6 @@ import {
 import { BLOCK_BYTES } from "../../../kernel/tables/layout.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { eventsOf, telling } from "./eventful.ts"
 import { sleeps, works } from "./event-stops.ts"
 import { BUFFER } from "./program.ts"
 import {
@@ -44,7 +43,6 @@ const PER_BLOCK = Math.floor((BLOCK_BYTES - BLOCK_HEAD_BYTES) / SHORT_RECORD)
 
 /** A program of the calling process, or of a child of it. */
 function programOf(h: Hand, isOther = false): WatchProgram {
-  eventsOf(h.world)
   const program = new WatchProgram(h)
   if (isOther) program.by = childOf(h, h.task)
   return program
@@ -192,7 +190,7 @@ export const watchStops: Readonly<Record<string, Stop>> = {
   },
   "open a file that is watched": {
     prepare: (h) => void watching(h, ALL_CHANGES, "/open", "/open/a", "/"),
-    call: (h) => works(telling(h).open("/open/a")),
+    call: (h) => works(h.open("/open/a")),
   },
   "make a file where somebody watches": {
     prepare: (h) => {
@@ -200,58 +198,58 @@ export const watchStops: Readonly<Record<string, Stop>> = {
       works(program.epoll(), program.watch(SECOND, FIRST))
       sleeps(programOf(h, true).wait(SECOND, -1))
     },
-    call: (h) => works(telling(h).open("/open/one", { flags: Open.CREAT, write: true })),
+    call: (h) => works(h.open("/open/one", { flags: Open.CREAT, write: true })),
     wakes: true,
   },
   "empty a file that is watched": {
     prepare: (h) => void watching(h, ALL_CHANGES, "/open", "/open/a"),
-    call: (h) => works(telling(h).open("/open/a", { flags: Open.TRUNC, write: true })),
+    call: (h) => works(h.open("/open/a", { flags: Open.TRUNC, write: true })),
   },
   "write a file that is watched": {
     prepare: (h) => {
       works(watching(h, ALL_CHANGES, "/open", "/open/a") && h.open("/open/a", { write: true }))
     },
-    call: (h) => works(-fill(telling(h), SECOND, 20)),
+    call: (h) => works(-fill(h, SECOND, 20)),
     inPlace: true,
   },
   "read a file that is watched at a place": {
     prepare: openWatched,
-    call: (h) => works(-readAt(telling(h), SECOND, 3, 20)),
+    call: (h) => works(-readAt(h, SECOND, 3, 20)),
   },
   "chmod a file that is watched": {
     prepare: (h) => void watching(h, ALL_CHANGES, "/etc", "/etc/passwd"),
-    call: (h) => works(-chmod(telling(h), "/l2", 0o600)),
+    call: (h) => works(-chmod(h, "/l2", 0o600)),
   },
   "fchmod a file that is watched": {
     prepare: openWatched,
-    call: (h) => works(-fchmod(telling(h), SECOND, 0o600)),
+    call: (h) => works(-fchmod(h, SECOND, 0o600)),
   },
   "set the times of a file that is watched": {
     prepare: openWatched,
-    call: (h) => works(-setTimes(telling(h), "/open/a")),
+    call: (h) => works(-setTimes(h, "/open/a")),
   },
   "set the times of an open file that is watched": {
     prepare: openWatched,
-    call: (h) => works(-setTimesOpen(telling(h), SECOND)),
+    call: (h) => works(-setTimesOpen(h, SECOND)),
   },
   "cut a file that is watched": {
     prepare: openWatched,
-    call: (h) => works(-truncate(telling(h), "/open/a", 1)),
+    call: (h) => works(-truncate(h, "/open/a", 1)),
   },
   "cut an open file that is watched": {
     prepare: openWatched,
-    call: (h) => works(-resize(telling(h), SECOND, 1)),
+    call: (h) => works(-resize(h, SECOND, 1)),
   },
   "unlink a file that is open where somebody watches": {
     prepare: (h) => works(watching(h, ALL_CHANGES, "/open") && h.open("/open/a")),
-    call: (h) => works(-unlink(telling(h), "/open/a")),
+    call: (h) => works(-unlink(h, "/open/a")),
   },
   "write a file that has no name any more": {
     prepare: (h) => {
       works(watching(h, ALL_CHANGES, "/open") && h.open("/open/a", { write: true }))
-      works(-unlink(telling(h), "/open/a"))
+      works(-unlink(h, "/open/a"))
     },
-    call: (h) => works(-fill(telling(h), SECOND, 20)),
+    call: (h) => works(-fill(h, SECOND, 20)),
     inPlace: true,
   },
   "close a file that is watched": {
@@ -269,33 +267,33 @@ export const watchStops: Readonly<Record<string, Stop>> = {
   },
   "mkdir where somebody watches": {
     prepare: (h) => void watching(h, ALL_CHANGES, "/open"),
-    call: (h) => works(-mkdir(telling(h), "/open/more")),
+    call: (h) => works(-mkdir(h, "/open/more")),
   },
   "link a file that is watched": {
     prepare: (h) => void watching(h, ALL_CHANGES, "/open", "/open/a"),
-    call: (h) => works(-link(telling(h), "/open/a", "/open/d/a2")),
+    call: (h) => works(-link(h, "/open/a", "/open/d/a2")),
   },
   "rename a file that is watched onto another one": {
     prepare: (h) => {
       const program = watching(h, ALL_CHANGES, "/open", "/open/a", "/open/b")
       works(program.inotify(), program.observe(SECOND, "/open/b", ALL_CHANGES))
     },
-    call: (h) => works(-rename(telling(h), "/open/a", "/open/b")),
+    call: (h) => works(-rename(h, "/open/a", "/open/b")),
   },
   "unlink a file that is watched": {
     prepare: (h) => {
       const program = watching(h, ALL_CHANGES, "/open", "/open/a", "/open/b")
       works(program.inotify(), program.observe(SECOND, "/open/a", ALL_CHANGES))
     },
-    call: (h) => works(-unlink(telling(h), "/open/a")),
+    call: (h) => works(-unlink(h, "/open/a")),
   },
   "unlink the only file that is watched": {
     prepare: (h) => void watching(h, ALL_CHANGES, "/open/a"),
-    call: (h) => works(-unlink(telling(h), "/open/a")),
+    call: (h) => works(-unlink(h, "/open/a")),
   },
   "rmdir of a directory that is watched": {
     prepare: (h) => void watching(h, ALL_CHANGES, "/open", "/open/d"),
-    call: (h) => works(-rmdir(telling(h), "/open/d")),
+    call: (h) => works(-rmdir(h, "/open/d")),
   },
 }
 /** The process has the last descriptors of two files, and its child watches them. */

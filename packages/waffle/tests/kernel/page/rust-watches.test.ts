@@ -3,7 +3,7 @@ import { tryCreateHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { PathRows } from "../core/path-rows.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
-import { CombinedCalls, PageInRust } from "../core.ts"
+import { PageInRust } from "../core.ts"
 import { Errno, G, NONE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { ModeFlag } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../scene.ts"
@@ -125,7 +125,6 @@ test("terminal creation cannot switch cores on a missing instance", async () => 
 test("the host installs no second open or stat for the console", () => {
   const { calls } = pageStore().beside.world
   expect(calls.kernel.core).toBeDefined()
-  expect(calls).not.toBeInstanceOf(CombinedCalls)
   expect("devices" in calls).toBe(false)
   expect("deviceStats" in calls).toBe(false)
 })

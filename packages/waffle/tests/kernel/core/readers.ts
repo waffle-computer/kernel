@@ -5,15 +5,13 @@
  *
  * Then the Worker ends at that step. While another one takes the change back, a third one asks for the names. What it was told must
  * be as before the change, also afterwards. `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/readers.ts [CHANGE...]`.
- * With `LAB_CORE=typescript` TypeScript makes the change. Each time it is taken back in Rust, and once more in TypeScript,
- * because the Worker that comes next may have either.
+ * Each time the change is taken back in Rust, and once more by the host, which does that for a Worker whose own call was cut off.
  */
 import { Doomed, inRust, inTypeScript, type TakeOver } from "./lost.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
-import { newTables } from "../../../kernel/core/tables.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Head, InodeField as I } from "../../../kernel/tables/store.ts"
@@ -32,7 +30,7 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
-import { AREAS, Core, coreNamed } from "./builds.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import {
   chmod,
@@ -46,7 +44,7 @@ import {
   symlink,
   unlink,
 } from "./programs.ts"
-import { chooseCore, memories } from "./version.ts"
+import { chooseCore } from "./version.ts"
 
 const [ROOT, OWNER] = [0, 1]
 const [TAKER, STRANGE, KNOWING, LAST] = [OTHER + 1, OTHER + 2, OTHER + 3, OTHER + 4] as const
@@ -76,23 +74,12 @@ const FSTAT = "fd_filestat_ext"
 const seen = new WebAssembly.Memory({ initial: 1, maximum: 1 })
 const THEN = 1_700_000_000_000
 const chosen = coreNamed(process.env.LAB_CORE)
-/** TypeScript frees a file in a change of its own, after the one that takes its last name away. That one stays when this one is taken back. */
-const FREES_LATER = chosen === Core.TYPESCRIPT
 
 stopClock()
 await chooseCore(chosen, coreFile)
 /** Whoever makes the change stops at every step. The others have the build that a page loads, which is much faster. */
 const stepped = { ...answering }
 if (chosen === Core.CHECKED) await chooseCore(Core.RUST, coreFile)
-else {
-  // The module for the repair needs a memory of Wasm.
-  answering.tables = (at) => {
-    const tables = newTables(at, AREAS)
-    const words = tables.tables.buffer as never
-    memories.set(words, tables)
-    return words
-  }
-}
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
   const known = places.get(world)
@@ -103,7 +90,7 @@ function placeOf(world: World): Place {
   })
   const wanted = [{ module: "runtime_fs", name: FSTAT }]
   const { core } = kernel
-  if (core && !(core instanceof RustCore)) throw new Error("missing reader bridge")
+  if (!(core instanceof RustCore)) throw new Error("missing reader bridge")
   const place = makePlace({ wanted }, calls, placement, core, seen)
   place.guest.bind(seen)
   places.set(world, place)
@@ -261,8 +248,7 @@ class Trial {
     if (count <= 0) return true
     result.undone++
     const now = last.join()
-    if (now !== old && !(FREES_LATER && now === this.fresh.join()))
-      wrong.push(`step ${stop}: a new Worker sees the change`)
+    if (now !== old) wrong.push(`step ${stop}: a new Worker sees the change`)
     const torn = looks.filter((look) => look !== now).length
     if (torn > 0) wrong.push(`step ${stop}: ${torn} looks during the repair saw something else`)
     if (view(reader).join() !== now)

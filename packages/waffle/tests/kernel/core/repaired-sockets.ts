@@ -12,7 +12,6 @@ import { Ready } from "../../../kernel/tables/process.ts"
 import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
 import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Errno, Signal } from "../../../kernel/tables/layout.ts"
-import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram } from "./eventful-program.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { forEnd, forErrors, toRead, toWrite } from "./polling.ts"
@@ -65,7 +64,6 @@ class Watcher {
   constructor({ f, h }: Talker) {
     this.f = f
     this.h = h
-    eventsOf(h.world)
     this.program = new EventProgram(h)
     this.epoll = this.program.epoll()!
   }

@@ -42,11 +42,8 @@ import { callerOf, type Made, type Turns } from "./caller.ts"
 import "./with-terminals.ts"
 import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
 import { EVENT_CALLS, eventCosts } from "./event-costs.ts"
-import { eventsOf } from "./eventful.ts"
 import { Rounds } from "./rounds.ts"
 import { madeInRust } from "./version.ts"
-// For `sigtimedwait` in TypeScript.
-import "./timers.ts"
 
 const [WASI, FS, PROC] = ["wasi_snapshot_preview1", "runtime_fs", "runtime_proc"] as const
 const WANTED = [
@@ -132,7 +129,7 @@ export class Program {
       },
       calls,
       parkPlacement(calls as Calls<Task>, onPark),
-      calls.kernel.core as RustCore | undefined,
+      calls.core,
       shared,
     )
     this.memory = this.place.memory!
@@ -538,7 +535,6 @@ function threadAndEnd(kernel: WorkerKernel, home: number): () => number {
 const [BLOCK, UNBLOCK] = [0, 1] as const
 /** The same for the calls that wait for several files. Their pipe is another one, because each write to it tells an `epoll`. */
 function eventCostsOf(calls: WorkerCalls): Costs {
-  eventsOf({ kernel: calls.kernel, calls })
   const task = worldOf(calls).tasks[0]!
   let wake = (): void => {}
   const program = new Program(calls, task, () => wake())

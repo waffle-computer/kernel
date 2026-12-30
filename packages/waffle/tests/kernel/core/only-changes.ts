@@ -14,7 +14,6 @@ import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { comesDue, EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
@@ -32,7 +31,6 @@ const ALWAYS = { first: 1n, period: 1n }
 
 function programOf(): readonly [h: Hand, program: EventProgram, other: EventProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   const other = new EventProgram(h)
   other.by = secondThread(h)
   h.task.threaded = true

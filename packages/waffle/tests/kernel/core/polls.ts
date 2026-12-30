@@ -15,7 +15,6 @@ import { selectedCore } from "../host-reply.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, holdsTime, isInRust, onWaits, runCases } from "./findings.ts"
@@ -91,7 +90,6 @@ const cases: Readonly<Record<string, Case>> = {
   "only the first request for readable data wakes a deferred pipe source"(f) {
     const h = new Hand(false)
     const { kernel, by } = h.world
-    eventsOf(h.world)
     const program = new EventProgram(h)
     const [read, poll, watch, count, writer] = [0, 2, 4, 6, 7]
     const source = h.task.slot
@@ -327,7 +325,6 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "both sides of a socket end the wait of a poll"(f) {
     const h = new Hand(false)
-    eventsOf(h.world)
     const [program, other] = [new Program(h), new Program(h)]
     socketPair(h, true)
     const [here, there] = [0, 1]

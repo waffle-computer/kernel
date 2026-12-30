@@ -11,20 +11,22 @@ import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
 import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
-import type { Binding, WorkerKernel } from "../../kernel/worker/task/binding.ts"
-import { Stops } from "./selected-world.ts"
+import type { Binding } from "../../kernel/worker/task/binding.ts"
+import type { RustCalls } from "../../kernel/core/host/rust-calls.ts"
+import type { WorkerFiles } from "../../kernel/core/host/worker-files.ts"
+import type { WorkerInRust } from "../../kernel/core/host/worker-in-rust.ts"
+import { fiveInRust, Stops } from "./selected-world.ts"
 import {
   answering,
   choiceFor,
   diskWorker,
-  makeOrders,
-  requireChoice,
+  madeInRust,
   workerFor,
 } from "./core/version.ts"
 import { check } from "./audit/store.ts"
 import { beganIn, type KernelLayout, type Sizes, kernelLayout } from "../../kernel/tables/memory.ts"
 import { bucketOf } from "../../kernel/tables/name-hash.ts"
-import { type CombinedCalls, type Files, type Kernel, formatFiles } from "./core.ts"
+import { formatFiles } from "./core.ts"
 import {
   DentryField as D,
   DentryFlag,
@@ -94,9 +96,9 @@ const FEW_PROCESSES = 64
 interface Parts {
   readonly seat: Seat<Task>
   readonly guest: Guest
-  readonly calls: CombinedCalls
-  readonly kernel: Kernel
-  readonly files: Files
+  readonly calls: RustCalls
+  readonly kernel: WorkerInRust
+  readonly files: WorkerFiles
   readonly tasks: Task[]
   readonly five: FiveCalls
   /** It makes one call and ends. */
@@ -108,13 +110,13 @@ interface Parts {
 /** A host may take over this seat without relinking its core or opening a second disk queue. */
 interface BoundSeat {
   readonly binding: Binding
-  readonly calls: CombinedCalls
+  readonly calls: RustCalls
   readonly stops: Stops
 }
-const seats = new WeakMap<Kernel, BoundSeat>()
-/** What a test adds to each Worker on Rust. The comparison kernel has `modules` for that. */
-export const inWorkers: ((kernel: WorkerKernel) => void)[] = []
-function boundSeat(kernel: Kernel): BoundSeat {
+const seats = new WeakMap<WorkerInRust, BoundSeat>()
+/** What a test adds to each Worker. */
+export const inWorkers: ((kernel: WorkerInRust) => void)[] = []
+function boundSeat(kernel: WorkerInRust): BoundSeat {
   const found = seats.get(kernel)
   if (!found) throw new Error("this Worker has no fixture seat")
   return found
@@ -125,9 +127,9 @@ export class World implements Parts {
   readonly seat: Seat<Task>
   readonly guest: Guest
   /** Only for the host of a program. A test takes `by` or `root` to change something. */
-  readonly calls: CombinedCalls
-  readonly kernel: Kernel
-  readonly files: Files
+  readonly calls: RustCalls
+  readonly kernel: WorkerInRust
+  readonly files: WorkerFiles
   readonly tasks: Task[]
   readonly five: FiveCalls
   readonly isForOneCall: boolean
@@ -193,8 +195,8 @@ export class World implements Parts {
       return new World(parts)
     // Guest imports register cleanup on their seat. Another binding must never run this one's notes.
     const seat = more.seat ?? { ...newSeat(this.seat.proc), dispatch: this.seat.dispatch }
-    const five = more.five ?? choiceFor(kernel.memory).five(calls, seat, guest)
-    return new World({ ...parts, kernel, files, seat, five, maker: makeOrders(calls) })
+    const five = more.five ?? fiveInRust(calls, seat, guest)
+    return new World({ ...parts, kernel, files, seat, five, maker: makerOf(calls) })
   }
   /** The row of the file at this path, or of one that `stat` has told about. Programs only see its number. */
   rowOf(file: string | Pick<Seen, "dev" | "ino">): number {
@@ -247,7 +249,6 @@ export function stopClock(): () => void {
  * `like` answers there, or without it the one that is chosen now.
  */
 export function tablesFor(at: KernelLayout, like?: SharedArrayBuffer): SharedArrayBuffer {
-  if (!like) requireChoice()
   const choice = like ? choiceFor(like) : answering
   const memory = choice.tables(at)
   choiceFor(memory, choice)
@@ -256,6 +257,10 @@ export function tablesFor(at: KernelLayout, like?: SharedArrayBuffer): SharedArr
 }
 
 type Maker = (order: Order) => number
+const makerOf =
+  ({ core }: RustCalls): Maker =>
+  (order) =>
+    madeInRust(core, order)
 export const idle: Lifecycle = {
   exec: () => 0,
   spawn: () => 0,
@@ -344,9 +349,8 @@ export function newWorkerWith(
 ): World {
   const stops = new Stops()
   const binding = workerFor({ memory, at, worker, bell, step, stops }, selected)
-  // Temporary while fixture callers still declare the comparison types. Remove when all use the selected Worker.
-  const calls = binding.calls(image, lifecycle, step) as CombinedCalls
-  binding.core?.readFrom(image)
+  const calls = binding.calls(image, lifecycle)
+  binding.core.readFrom(image)
   const { kernel, files } = calls
   seats.set(kernel, { binding, calls, stops })
   for (const add of inWorkers) add(kernel)
@@ -360,10 +364,10 @@ export function newWorkerWith(
     kernel,
     files,
     tasks,
-    five: selected.five(calls, seat, guest, step),
+    five: fiveInRust(calls, seat, guest),
     isForOneCall: step !== undefined,
     stops,
-    maker: makeOrders(calls),
+    maker: makerOf(calls),
   })
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
@@ -550,11 +554,11 @@ export const FURNITURE: readonly Order[] = [
 
 /** What there is to look at in a world or in the host of a Worker. */
 interface Audited {
-  readonly kernel: Kernel
-  readonly files: Files
+  readonly kernel: WorkerInRust
+  readonly files: WorkerFiles
 }
 /** After recovering the lock, the host ends the program that was interrupted between steps of a truncate. */
-export function endInterruptedCut(kernel: Kernel, slot: number): void {
+export function endInterruptedCut(kernel: WorkerInRust, slot: number): void {
   if (kernel.proc(slot, P.Cuts) !== 0) endProcess(kernel, slot, 0)
 }
 

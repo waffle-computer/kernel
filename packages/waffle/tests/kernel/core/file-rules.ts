@@ -16,7 +16,6 @@ import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { clock, stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
-import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { ColdFile } from "./cold-file.ts"
 import { type Cases, type Findings, hearOf, isInRust, runCases, setFileWord } from "./findings.ts"
@@ -106,7 +105,6 @@ function timesOf(h: Hand, path: string): { modified: bigint; changed: bigint; co
 }
 /** A program watches everything in this directory, as an editor does. */
 function watchAll(h: Hand, path: string): void {
-  eventsOf(h.world)
   const watcher = new WatchProgram(h)
   watcher.observe(watcher.inotify(Flag.NONBLOCK)!, path, ALL_CHANGES | Bit.RECURSIVE)
 }
@@ -1022,7 +1020,6 @@ const cases: Cases = {
   "whoever watches files hears of every call that changes one"(f) {
     const h = new Hand(false)
     const { five } = h.world
-    eventsOf(h.world)
     const watcher = new WatchProgram(h)
     const news = watcher.inotify(Flag.NONBLOCK)!
     /** All that was told since the last look. */

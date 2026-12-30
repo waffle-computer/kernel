@@ -1,14 +1,14 @@
 import { LANES } from "../../kernel/tables/layout.ts"
 import { isDirty } from "../../kernel/tables/disk.ts"
 import { LockKeeper, type Tables } from "./lock-keeper.ts"
-import type { Files } from "./core.ts"
+import type { WorkerFiles } from "../../kernel/core/host/worker-files.ts"
 import { checkHeld } from "./audit/store.ts"
 
 const LOCK_MS = 5000
 
 /** What is wrong with the store itself, asked by a page while the disk Worker goes on with its work. */
 export async function auditStore(
-  files: Pick<Files, "memory" | "at" | "w" | "lock">,
+  files: Pick<WorkerFiles, "memory" | "at" | "w" | "lock">,
   limitMs = LOCK_MS,
 ): Promise<string[]> {
   const { lock } = files

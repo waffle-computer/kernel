@@ -36,7 +36,6 @@ import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
@@ -105,7 +104,6 @@ function twoThreads(h: Hand, ...held: readonly number[]): Task {
 /** A process that watches files. */
 function watching(): readonly [h: Hand, program: WatchProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   return [h, new WatchProgram(h)]
 }
 /** Does something as another process. */
@@ -440,7 +438,6 @@ const cases: Cases = {
   "a signalfd has a thread's own signal before one of the process, and tells who sent it"(f) {
     const h = new Hand(false)
     const { task, world } = h
-    eventsOf(world)
     const program = new EventProgram(h)
     const both = [Signal.INT, Signal.TERM]
     world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...both))
@@ -861,7 +858,6 @@ const cases: Cases = {
     for (const isWatched of [false, true]) {
       const n = new Named(f, false)
       const { h } = n
-      eventsOf(h.world)
       const program = new WatchProgram(h)
       const says = (what: string, fd: number, name: string): void =>
         f.equal(what, program.readlink(linkOf(fd)), name)

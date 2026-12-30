@@ -22,7 +22,6 @@ import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Errno, F, P } from "../../../kernel/tables/layout.ts"
 import { clock, stopClock } from "../world.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
 import { GROUP, nameOf, OTHERS, Piped, USER } from "./piped.ts"
@@ -359,7 +358,6 @@ const cases: Readonly<Record<string, Case>> = {
     const all = new Itself(f)
     const { h, program, reads } = all
     const { words, at } = h.world
-    eventsOf(h.world)
     const fd = program.inotify(Flag.NONBLOCK)!
     const paths = ["/proc/self/status", "/proc/self", nameOf(reads)]
     const numbers = [1, 2, 3]

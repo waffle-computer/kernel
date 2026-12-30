@@ -10,7 +10,6 @@ import {
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Head, InodeField, ON_DISK, PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
-import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {
   allSaved,
@@ -236,7 +235,7 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "change a mode that somebody watches": {
     prepare: (p) => observe(p, "/open/a"),
-    call: (p) => chmod(telling(p), "/open/a", 0o600),
+    call: (p) => chmod(p, "/open/a", 0o600),
   },
   "change the mode of an open file": {
     prepare: (p) => open(p.as(OWNER), "/home/u/file"),
@@ -288,7 +287,7 @@ export const ATTRIBUTE_CASES: Cases = {
   "set the times of nothing": { call: (p) => times(p, "/open/none", BOTH) },
   "set the times of a file that somebody watches": {
     prepare: (p) => observe(p, "/open/a"),
-    call: (p) => times(telling(p), "/open/a", BOTH),
+    call: (p) => times(p, "/open/a", BOTH),
   },
   "set the times of an open file": {
     prepare: (p) => open(p, "/home/u/file"),
@@ -509,7 +508,7 @@ export const ATTRIBUTE_CASES: Cases = {
   },
   "cut a file by its name that somebody watches": {
     prepare: (p) => observe(p, "/open/a"),
-    call: (p) => truncate(telling(p), "/open/a", 7),
+    call: (p) => truncate(p, "/open/a", 7),
   },
   "cut a file by its name": { call: (p) => truncate(p.as(OWNER), "/homel/file", 4097) },
   "make a file longer by its name": { call: (p) => truncate(p, "/open/b", 100_000) },

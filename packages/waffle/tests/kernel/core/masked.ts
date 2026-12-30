@@ -9,7 +9,6 @@ import { MaskChange } from "../../../kernel/tables/process.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import {
@@ -50,7 +49,6 @@ function polls(): Waiter {
 }
 function epolls(): Waiter {
   const h = new Hand(false)
-  eventsOf(h.world)
   const program = new EventProgram(h)
   program.pipe()
   const epoll = program.epoll()!

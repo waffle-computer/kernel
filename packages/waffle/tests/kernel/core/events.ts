@@ -14,7 +14,6 @@ import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
-import { eventsOf } from "./eventful.ts"
 import { comesDue, EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
@@ -43,7 +42,6 @@ const CALLS = [
 ] as const
 function programOf(): readonly [h: Hand, program: EventProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   return [h, new EventProgram(h)]
 }
 const send = (h: Hand, signal: Signal): void => void h.world.signals.kill(h.task.pid, signal)

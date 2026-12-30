@@ -3,7 +3,6 @@ import { Ready } from "../../../kernel/tables/process.ts"
 import { type Ctl, EVENT_BYTES } from "../../../kernel/tables/events.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Ended, Program } from "../compare/program.ts"
-import "./eventful.ts"
 
 const MOST_EVENTS = 8
 /** Where the number of a watch is in its record. In front of it are the events. */

@@ -5,11 +5,9 @@ import type { Scheduler } from "../../kernel/core/host/scheduler.ts"
 import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
 import { Over } from "../../kernel/tables/apps.ts"
 import { G, NONE, P, PROC_BASE, ProcState, ROOT_UID } from "../../kernel/tables/layout.ts"
-import { comparisonKernel, completed, selectedCore } from "./host-reply.ts"
+import { completed, selectedCore } from "./host-reply.ts"
 import { WorkerJobs } from "./worker-jobs.ts"
 import { required, StartingInRust } from "../../kernel/core/starting-in-rust.ts"
-
-export { comparisonKernel }
 
 /** A small kernel starts synchronously. A real page keeps the request until the lock is free. */
 export function startFor(

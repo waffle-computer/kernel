@@ -174,7 +174,6 @@ import { Image, programOf, standsFor } from "./image.ts"
 import { MASTER, terminal, TERMINAL_ENDS, TERMINAL_STOPS } from "./terminals.ts"
 import { hasDeleted, hasLongDeleted, LAST_CLOSES } from "./last-close.ts"
 import { HOST_STOPS, setAlarmOf } from "./stopped-hosts.ts"
-import { eventsOf } from "./eventful.ts"
 import { SOCKET_ENDS, SOCKET_STOPS } from "./stopped-sockets.ts"
 import { askDisk, DiskLoss, readsFromDisk } from "./disk-loss.ts"
 import { DISK_STOPS } from "./stopped-disk.ts"
@@ -722,7 +721,6 @@ const single: Readonly<Record<string, Stop>> = {
       going(h, () => watching.sleepOn(outer), child(h))
     },
     call: (h) => {
-      eventsOf(h.world)
       write(h, 1, 100)
     },
     wakes: true,
@@ -739,7 +737,6 @@ const single: Readonly<Record<string, Stop>> = {
       }
     },
     call: (h) => {
-      eventsOf(h.world)
       read(h, 0, 5000)
     },
     wakes: true,
@@ -755,7 +752,6 @@ const single: Readonly<Record<string, Stop>> = {
       timing.set(timer, -1, LONG_MS)
     },
     call: (h) => {
-      eventsOf(h.world)
       read(h, 0, TIMER_BYTES)
     },
     wakes: true,
@@ -767,7 +763,6 @@ const single: Readonly<Record<string, Stop>> = {
       thread(h, true)
     },
     call: (h) => {
-      eventsOf(h.world)
       waits(() => read(h, 0, TIMER_BYTES))
     },
   },
@@ -791,7 +786,6 @@ const single: Readonly<Record<string, Stop>> = {
       watching.control(watching.create(), Ctl.ADD, 0)
     },
     call: (h) => {
-      eventsOf(h.world)
       // An `eventfd`, a `signalfd`, a `timerfd` and an epoll.
       const others = [4, 5, 6, 7].map(toRead)
       waits(() => poll(h, toRead(0), toWrite(3), ...others))
@@ -806,7 +800,6 @@ const single: Readonly<Record<string, Stop>> = {
       timing.set(timer, -1, LONG_MS)
     },
     call: (h) => {
-      eventsOf(h.world)
       poll(h, toRead(0))
     },
     wakes: true,
@@ -821,7 +814,6 @@ const single: Readonly<Record<string, Stop>> = {
       h.world.signals.kill(pid, Signal.INT)
     },
     call: (h) => {
-      eventsOf(h.world)
       poll(h, toRead(1))
     },
   },
@@ -1933,7 +1925,6 @@ interface End {
 }
 const STATUS = 5 << 8
 function watchesFour(h: Hand): void {
-  eventsOf(h.world)
   const program = new WatchProgram(h)
   if (program.inotify() !== 0) throw new Error("inotify")
   for (const path of ["/open", "/etc", "/open/b", "/home/u/file"])
@@ -2161,7 +2152,6 @@ const ends: Readonly<Record<string, End>> = {
       h.addProc()
       h.open("/open/a")
       h.unlink("/open/a")
-      eventsOf(h.world)
       const program = new WatchProgram(h)
       if (program.inotify() !== 1) throw new Error("inotify")
       if (program.observe(1, "/proc/self/status", 1) !== 1) throw new Error("no watch")
@@ -2417,7 +2407,6 @@ async function tryEnd(
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const judge = newWorker(memory, at, OTHER, tasks)
-  eventsOf(judge)
   let left = Infinity
   const relic = copyOf(before)
   let isLeft = false
@@ -2432,7 +2421,6 @@ async function tryEnd(
     left = Infinity
     isLeft = false
     const doomed = newWorker(memory, at, WORKER, tasks, step)
-    eventsOf(doomed)
     left = steps
     try {
       if (call) await call(as(hand.with(doomed), me))
@@ -2491,7 +2479,6 @@ async function tryEnd(
 const undo = repair.with
 repair.with = (judge, gone) => {
   undo(judge, gone)
-  eventsOf(judge)
   takeBlockBack(judge)
 }
 /** How the kernel names a Worker that has a block, behind the processes and the pipes. */

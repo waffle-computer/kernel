@@ -3,7 +3,6 @@ import { Clock } from "../../../kernel/abi/wire.ts"
 import { sharedNow } from "../../../store/clock.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Flag, TimerFlag } from "../../../kernel/tables/events.ts"
-import "./eventful.ts"
 
 const NS_PER_MS = 1_000_000
 const NS_PER_SECOND = 1_000_000_000n

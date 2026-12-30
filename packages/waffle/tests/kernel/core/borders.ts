@@ -81,7 +81,6 @@ import { FIFO, makeFifo } from "./added.ts"
 import { CheckedCore, TimedCore } from "./checked.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
-import { eventsOf } from "./eventful.ts"
 import { ColdFile } from "./cold-file.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { Image, programOf } from "./image.ts"
@@ -1494,7 +1493,6 @@ const cases: Readonly<Record<string, Case>> = {
     for (const when of [0, 2]) {
       const h = new Hand(false)
       const { five } = h.world
-      eventsOf(h.world)
       five.close(longFile(f, h, "/open/own"))
       const watcher = new WatchProgram(h)
       const news = watcher.inotify(Flag.NONBLOCK)!

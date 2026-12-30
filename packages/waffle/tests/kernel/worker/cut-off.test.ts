@@ -6,10 +6,10 @@ import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { afterSteps, CombinedCalls, Mishap } from "../core.ts"
+import { afterSteps, Mishap } from "../core.ts"
 import { Job, NONE, P, ProcState, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
-import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased as test } from "../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost, sceneOf } from "../scene.ts"
@@ -340,10 +340,9 @@ const BREAKS: Readonly<Record<string, (host: SuspendHost, fault: () => never) =>
   },
   "it goes to its directory": (host, fault) => whenItMoves(host, fault),
 }
-/** As a call has it in the middle of a change. In TypeScript the store has begun one too. Answers whether this Worker has the lock. */
-function takeLock({ calls, kernel }: SuspendHost): boolean {
-  if (calls instanceof CombinedCalls) calls.files.begin()
-  else kernel.take()
+/** As a call has it in the middle of a change. Answers whether this Worker has the lock. */
+function takeLock({ kernel }: SuspendHost): boolean {
+  kernel.take()
   return kernel.mutex.held()
 }
 for (const [name, breakIn] of Object.entries(BREAKS))
@@ -375,7 +374,7 @@ for (const [name, breakIn] of Object.entries(BREAKS))
   })
 
 /** Where the end of a child that can't start breaks down: before anything has happened, in the middle, and at the last step. */
-const UNFINISHED: Readonly<Record<string, (kernel: WorkerKernel, fault: () => never) => void>> = {
+const UNFINISHED: Readonly<Record<string, (kernel: WorkerInRust, fault: () => never) => void>> = {
   "it leaves its parent": ({ changes }, fault) => {
     const { forgetChild } = changes
     changes.forgetChild = () => {

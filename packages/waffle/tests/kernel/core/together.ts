@@ -73,7 +73,6 @@ import {
 } from "../world.ts"
 import { auditAdded, makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
-import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
 import { watchStep } from "./watch-step.ts"
 import { MAX_WATCHES, Watch, WATCH_BASE } from "../../../kernel/tables/rows.ts"
@@ -277,7 +276,6 @@ export class Side {
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
     const lifecycle: Lifecycle = { ...idle, tick: (p) => this.tick(world, p) }
     const world = newWorkerWith(unused, memory, at, worker, [], undefined, lifecycle)
-    eventsOf(world)
     world.kernel.onWake = (slot) => void this.woken.add(slot)
     // Threads and forks that this Worker may take.
     for (const kind of [Job.Thread, Job.Resume]) world.jobs.addModule(0, kind)

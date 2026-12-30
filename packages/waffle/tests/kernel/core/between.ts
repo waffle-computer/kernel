@@ -20,7 +20,6 @@ import { broken, newProgramMemory, newWorker, newWorkerWith, OTHER, WORKER } fro
 import { makeFifo } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
 import { coldWrites } from "./cold-writes.ts"
-import { telling } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { fileLookups } from "./file-lookups.ts"
 import { ColdFile } from "./cold-file.ts"
@@ -752,7 +751,7 @@ function preadWhileRestricted(pathOnly: boolean, wanted: number, bad: string[]):
 function addWhileReplaced(bad: string[]): string {
   const name = "write two numbers while another thread puts a file there"
   const NUMBER_BYTES = 8
-  const h = telling(new Hand(false))
+  const h = new Hand(false)
   const first = new EventProgram(h)
   if (first.eventfd(0, Flag.NONBLOCK) !== OWN || first.dup(OWN, NEXT) !== NEXT)
     throw new Error("there is no counter")
@@ -762,7 +761,7 @@ function addWhileReplaced(bad: string[]): string {
     putAt(other, helper, file, OWN)
   }
   return atEachStep(name, h, OWN, act, (step, position) => {
-    const program = new EventProgram(telling(h))
+    const program = new EventProgram(h)
     program.view.setBigUint64(BUFFER, 1n, true)
     program.view.setBigUint64(BUFFER + NUMBER_BYTES, 2n, true)
     program.list([BUFFER, NUMBER_BYTES], [BUFFER + NUMBER_BYTES, NUMBER_BYTES])

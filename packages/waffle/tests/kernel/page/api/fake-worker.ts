@@ -20,7 +20,8 @@ import { Durable } from "../../../../kernel/tables/store.ts"
 import { Errno, exited, NONE, P, signaled } from "../../../../kernel/tables/layout.ts"
 import { expectProgramClosed } from "../../program-files.ts"
 import { programsFor } from "../../../../kernel/worker/starting.ts"
-import { formatFiles, type Kernel } from "../../core.ts"
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
+import { formatFiles } from "../../core.ts"
 import { completed, selectedCore } from "../../host-reply.ts"
 import { isBeginning } from "../../../../kernel/tables/apps.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
@@ -74,7 +75,7 @@ class FakeWorker {
   forkAnswer: number | undefined
   /** Puts the contents into a file that waits for them. A real Worker asks the page for that. */
   bring: Machine["bring"] = () => Promise.resolve(-Errno.IO)
-  private readonly kernel: Kernel
+  private readonly kernel: WorkerInRust
   private readonly files: ReturnType<typeof programsFor>
   private constructor(
     private readonly world: World,
@@ -284,7 +285,7 @@ export interface Made {
   /** Other programs, and root. */
   readonly beside: Beside
   /** The tables as the programs see them. */
-  readonly worker: Kernel
+  readonly worker: WorkerInRust
   /** What the Workers would know about programs. */
   readonly image: SystemImage
   /** Paths of the programs that the page wanted compiled before anybody started them. */

@@ -24,7 +24,6 @@ import { AT_CWD, stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
-import { eventsOf } from "./eventful.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
@@ -74,7 +73,6 @@ interface Wrong {
 /** A small kernel whose programs can make the calls for events too. */
 function eventful(): Hand {
   const h = new Hand(false)
-  eventsOf(h.world)
   return h
 }
 /** The descriptors that the calls get. */

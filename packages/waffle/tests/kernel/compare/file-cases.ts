@@ -14,7 +14,6 @@ import {
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
-import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {
   childOf,
@@ -221,11 +220,11 @@ export const FILE_CASES: Cases = {
   },
   "open a file that somebody watches": {
     prepare: (p) => observe(p, "/open"),
-    call: (p) => open(telling(p), "/open/a"),
+    call: (p) => open(p, "/open/a"),
   },
   "make a file where somebody watches": {
     prepare: (p) => observe(p, "/open"),
-    call: (p) => open(telling(p), "/open/more", CREATE),
+    call: (p) => open(p, "/open/more", CREATE),
   },
   "close the last of a file that somebody watches": {
     isInPieces: true,
@@ -233,7 +232,7 @@ export const FILE_CASES: Cases = {
       open(p, "/open/a")
       observe(p, "/open")
     },
-    call: (p) => close(telling(p), 0),
+    call: (p) => close(p, 0),
   },
   "copy a file onto the last of another that somebody watches": {
     isInPieces: true,
@@ -242,7 +241,7 @@ export const FILE_CASES: Cases = {
       open(p, "/etc")
       observe(p, "/open")
     },
-    call: (p) => dup2(telling(p), 1, 0),
+    call: (p) => dup2(p, 1, 0),
   },
   "close the end of a pipe": {
     isInPieces: true,
@@ -427,7 +426,7 @@ export const FILE_CASES: Cases = {
       open(p, "/open/a", { rights: READ_WRITE })
       observe(p, "/open/a")
     },
-    call: (p) => telling(p).write(0, 5000),
+    call: (p) => p.write(0, 5000),
   },
   "write a file that is only read": {
     prepare: (p) => open(p, "/open/a"),
