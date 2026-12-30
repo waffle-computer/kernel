@@ -94,15 +94,18 @@ Keep only the versions in your lockfile.
 
 ```sh
 cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
-for dep in getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3 filetime@0.2.29; do
-  cargo +nightly-2026-09-15 update --config "$cfg" -p "$dep" --precise "${dep#*@}"
+cargo +nightly-2026-09-15 fetch --locked
+for dep in filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3; do
+  cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
 done
 cargo +nightly-2026-09-15 build --locked --config "$cfg"
 cargo waffle build --locked --config "$cfg"
 ```
 
-Check the patched versions in `Cargo.lock` for the `+waffle.` revision
-and commit the lockfile. Pass the same `--config` to host and guest Cargo
+Check the selected packages in `Cargo.lock` for the same `+waffle.` revision
+and commit the lockfile. Cargo may list other versions under `[[patch.unused]]`.
+If a required patch appears there, check the package specification and
+version constraint before building. Pass the same `--config` to host and guest Cargo
 commands. Each checkout stages its own sources without editing the registry
 cache. Once the inputs are cached, use `ports.ts --offline` and build with
 `--frozen`.
