@@ -42,6 +42,7 @@ const ASKS_FOR_STEPS = `${PACKAGE}/tests/kernel/core/stepped.ts`
 const ONLY_WHERE_THERE: readonly string[] = [
   `${PACKAGE}/tests/kernel/page/image-renewal.test.ts`,
   `${PACKAGE}/tests/kernel/page/lock-recovery.test.ts`,
+  `${PACKAGE}/tests/kernel/worker/interrupted-open.test.ts`,
   `${PACKAGE}/tests/kernel/worker/interrupted-terminal.test.ts`,
 ]
 const OPENS =

@@ -1957,7 +1957,8 @@ test("the checked core gets every test file with steps that the packaged core le
   const given = Array.from(run.matchAll(/\.\/(tests\/\S+)/g), (match) => match[1]!)
   for (const path of given) expect(existsSync(join(runtimeSource, path)), path).toBe(true)
   // How a file says that it needs a build with steps, or makes one itself.
-  const needsSteps = /\btestSteps\b|\bbuildWithSteps\b|\bCore\.(?:CHECKED|LOADS)\b|[!=]== Core\.RUST\b/
+  const needsSteps =
+    /\btestSteps\b|\bbuildWithSteps\b|\bCore\.(?:CHECKED|LOADS)\b|[!=]== Core\.RUST\b/
   const stepped = Array.from(new Glob("tests/**/*.test.ts").scanSync(runtimeSource)).filter(
     (path) => needsSteps.test(readFileSync(join(runtimeSource, path), "utf8")),
   )
