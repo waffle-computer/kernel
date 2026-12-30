@@ -1,7 +1,7 @@
 /**
  * Each call with the arguments that a program gives it, each at a place of its own. What it is given to read, it reads once, and it
- * answers the same when a second thread changes all that has been read. Lists, polls, waits for a word and long paths look twice, and each of
- * them has a test of its own.
+ * answers the same when a second thread changes all that has been read. Lists, polls and waits for a word look twice, and each of them has a
+ * test of its own.
  */
 import { afterAll, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
@@ -14,7 +14,6 @@ import {
   Clock,
   EFAULT,
   EINVAL,
-  ENOSYS,
   KERNEL_RELEASE,
   Resource,
   RIGHT_READ,
@@ -686,8 +685,7 @@ inRust("a list that changes after the first look is refused, and no byte finds a
     // All of the list was read, or it would be among what was not.
     expect({ name, answer, repeated, unread, readOutputs, touched }).toEqual({
       name,
-      // A small write takes this for a call that it does not have.
-      answer: right.by === "kernel.write" ? ENOSYS : EFAULT,
+      answer: EFAULT,
       repeated: [],
       unread: name.endsWith("write") ? ["one", "two"] : [],
       readOutputs: [],
@@ -766,15 +764,31 @@ inRust("two arguments at one place are read once for each", () => {
   expect(answer).toBe(0)
   expect(reached).toContain("kernel.rename")
 })
-/** All of it goes over the stage, and its start in registers after that. From the registers the kernel takes whether it is absolute. */
-inRust("the start of a path over 64 bytes is read twice", () => {
-  const scene = new Scene({ changes: false })
-  const [at, bytes] = path(scene, `/open/${"../open/".repeat(20)}a`)
-  const asked = [AT_CWD, FOLLOW, at, bytes, scene.out("result", STAT_BYTES), STAT_BYTES]
-  const { answer, repeated, unread } = scene.reads.look(`${FS}.path_filestat_ext`, asked)
-  expect([answer, unread]).toEqual([0, []])
-  expect(repeated.map((one) => one.at - at)).toEqual(Array.from({ length: 64 }, (_, i) => i))
-  expect(repeated[0]).toMatchObject({ part: "path", times: 2, by: [By.MODULE, By.MODULE] })
+/** Its first byte is a slash after the first look, or is none any more. */
+const TURNED = String.fromCharCode("/".charCodeAt(0) ^ 0xff)
+inRust("a path over 64 bytes starts where its only look says", () => {
+  for (const [first, back] of [
+    [`/open/${TURNED}`, "../../open"],
+    [TURNED, ".."],
+  ] as const) {
+    const scene = new Scene({ changes: true })
+    const made = scene.reads.look(`${WASI}.path_create_directory`, [
+      AT_CWD,
+      ...path(scene, `/open/${TURNED}`),
+    ])
+    const moved = scene.reads.look(`${FS}.chdir`, scene.args.text("folder", "/open"))
+    expect([made.answer, moved.answer]).toEqual([0, 0])
+    const long = `${first}/${`${back}/${TURNED}/`.repeat(20)}../a`
+    const asked = [
+      AT_CWD,
+      FOLLOW,
+      ...path(scene, long),
+      scene.out("result", STAT_BYTES),
+      STAT_BYTES,
+    ]
+    const { answer, repeated, unread } = scene.reads.look(`${FS}.path_filestat_ext`, asked)
+    expect([long.slice(0, 7), answer, repeated, unread]).toEqual([long.slice(0, 7), 0, [], []])
+  }
 })
 inRust("after a wait a call reads the rest of its list, and all of its questions again", () => {
   const scene = new Scene({ changes: false })

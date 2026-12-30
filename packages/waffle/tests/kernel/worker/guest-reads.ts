@@ -529,10 +529,7 @@ export class Arguments {
     this.bytes.set(bytes, at)
     return at
   }
-  /**
-   * A path. A call may read 64 bytes from its start whatever its length, so those are all its own. It reads them twice when
-   * the path is longer, and that counts as repeated.
-   */
+  /** A path. A call may read 64 bytes from its start whatever its length, so those are all its own. */
   text(name: string, text: string): [at: number, bytes: number] {
     const bytes = new Uint8Array(text.length)
     writeByteString(text, bytes, 0)

@@ -1,15 +1,15 @@
 /**
- * The page brings a program of the system image up to date while others use the same path. A long one takes several steps, and
- * meanwhile somebody may rename it, install a third version, write a file of their own or bring the bytes of a page. Afterwards the
- * path has one whole file, whose number, source, length and bytes belong together, and so it is after a stop at any step once the
- * order comes again.
+ * The page brings a program of the system image up to date while others use the same path. However long it is, that is one step for
+ * everybody else. Before or after it somebody may rename it, install a third version, write a file of their own or bring the bytes
+ * of a page. Afterwards the path has one whole file, whose number, source, length and bytes belong together, and so it is after a
+ * stop at any step once the order comes again.
  */
 import { afterAll, expect, test } from "bun:test"
 import { RustCore } from "../../../kernel/core/core.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { Access, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
-import { Errno, OpenFlag } from "../../../kernel/tables/files.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { Head, PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { handlesOf } from "../audit/handles.ts"
@@ -98,7 +98,6 @@ function seen({ page, world }: Pick<Scene, "page" | "world">, path: string): See
   const from = aux === 0 ? NO_SOURCE : image.find(source)
   return { ino, source: from, size, bytes: whoseBytes(world.root.read(path)) }
 }
-const isThere = ({ root }: World, path: string): boolean => typeof root.stat(path) !== "number"
 
 /** The page puts the new version there. `act` runs before step `at` of that, or after all when there are fewer. Answers the steps. */
 function renew({ page }: Scene, at: number, act: () => void): number {
@@ -127,7 +126,8 @@ function atEachStep(
   look: (scene: Scene, at: number, steps: number) => void,
 ): void {
   const steps = renew(newScene(), 0, () => {})
-  expect(steps).toBeGreaterThan(1)
+  // Nobody gets the lock before the last page of the old version is gone.
+  expect(steps).toBe(1)
   for (let at = 0; at <= steps; at++) {
     const scene = newScene()
     let acted = 0
@@ -176,7 +176,7 @@ testInRust("a user writes the file between two steps: that stays, without a sour
         { ino: scene.ino, source: NO_SOURCE, size: WRITTEN.length, bytes: USERS },
       ]),
   )
-  expect(written.length).toBeGreaterThan(2)
+  expect(written).toEqual([0, 1])
 })
 
 testInRust(
@@ -198,48 +198,27 @@ testInRust(
         // With all its bytes in the store it no longer needs a source.
         const source = at >= steps ? NO_SOURCE : NEW
         expect([at, seen(scene, TOOL)]).toEqual([at, { ...wholeOf(scene.ino, NEW), source }])
-        // While the bytes of the old one go, it takes none of the new one.
-        const isRenewing = at > 0 && at < steps
-        expect([at, answers.at(-1)]).toEqual([at, isRenewing ? -Errno.IO : 0])
+        expect([at, answers.at(-1)]).toEqual([at, 0])
       },
     )
   },
 )
 
-/** Renames the old file before this step. Answers what is there afterwards. */
-function renamedBefore(at: (steps: number) => number) {
-  const steps = renew(newScene(), 0, () => {})
-  const scene = newScene()
-  renew(scene, at(steps), () => scene.other.root.rename(TOOL, MOVED))
-  expect(broken(scene.world)).toEqual([])
-  return scene
-}
-testInRust(
-  "a rename before the first step: the old file is whole, and the path has a new one",
-  () => {
-    const scene = renamedBefore(() => 0)
-    expect(seen(scene, MOVED)).toEqual(oldOf(scene.ino))
-    const { ino } = scene.world.root.look(TOOL)
-    expect(ino).not.toBe(scene.ino)
-    expect(seen(scene, TOOL)).toEqual(wholeOf(ino, NEW))
-  },
-)
-testInRust("a rename after the last step moves the new version", () => {
-  const scene = renamedBefore((steps) => steps)
-  expect(seen(scene, MOVED)).toEqual(wholeOf(scene.ino, NEW))
-  expect(isThere(scene.world, TOOL)).toBe(false)
-})
-testInRust("a rename between two steps: the path has the whole new version", () => {
-  const scene = renamedBefore(() => 1)
-  const { ino } = scene.world.root.look(TOOL)
-  expect(ino).not.toBe(scene.ino)
-  expect(seen(scene, TOOL)).toEqual(wholeOf(ino, NEW))
-})
-// Each step looks for the file by its path again. The renamed one stays half renewed: the source of the new one, and other bytes.
-const failsInRust = core === Core.TYPESCRIPT ? test.skip : test.failing
-failsInRust("a rename between two steps: the renamed file is one whole version", () => {
-  const scene = renamedBefore(() => 1)
-  expect([oldOf(scene.ino), wholeOf(scene.ino, NEW)]).toContainEqual(seen(scene, MOVED))
+testInRust("a rename before or after it: the moved file is one whole version", () => {
+  atEachStep(
+    ({ other }) => expect(other.root.rename(TOOL, MOVED)).toBe(0),
+    (scene, at, steps) => {
+      const { ino, world } = scene
+      const isAfter = at >= steps
+      expect([at, seen(scene, MOVED)]).toEqual([at, isAfter ? wholeOf(ino, NEW) : oldOf(ino)])
+      expect([at, world.root.isThere(TOOL)]).toEqual([at, !isAfter])
+      if (isAfter) return
+      // The order goes by the path, which has a new file then.
+      const made = world.root.look(TOOL).ino
+      expect(made).not.toBe(ino)
+      expect(seen(scene, TOOL)).toEqual(wholeOf(made, NEW))
+    },
+  )
 })
 
 class Ended extends Error {}
