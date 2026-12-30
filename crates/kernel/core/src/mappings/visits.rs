@@ -6,7 +6,7 @@ use crate::calls::{Caller, begin};
 use crate::memory_files::seals;
 use crate::needs::Need;
 use crate::pages::{Halt, page_index, page_offset};
-use crate::reads::Reader;
+use crate::reads::{Reader, need_from};
 use abi::layout::{Errno, FileKind};
 use abi::mappings::Visit;
 use abi::{Answer, Refusal, Small};
@@ -97,17 +97,38 @@ fn visit(
     if !write {
         reader
             .copy(stage.part(DATA, count), from, count)
-            .map_err(|halt| missing(me, reader.inode, halt))?;
+            .map_err(|halt| missing(quiet, me, reader.inode, halt, pos, length))?;
     }
     stage.put_long(0, u64::from(count));
     Ok(VisitPart(None))
 }
 
 #[inline(always)]
-fn missing(me: Caller, inode: InodeId, halt: Halt) -> Refusal {
+fn missing(quiet: Quiet, me: Caller, inode: InodeId, halt: Halt, pos: u64, length: u32) -> Refusal {
     match halt {
-        Halt::Cold(index) => Need::Page(inode, index).note(me.area()),
+        Halt::Cold(index) => {
+            Need::Page(inode, index).note(me.area());
+            widen(quiet, me.number(), pos, length);
+            Refusal::Needs
+        }
         Halt::Refused(refusal) => refusal,
         Halt::Torn => Refusal::Busy,
     }
+}
+/// A visit shows one page, but whoever visits wants all `length` bytes from `pos` on. So the disk hears at once of all pages up to the
+/// first mapped part. This takes the page from the note, because with more to hand over the visit would need a stack.
+#[inline(never)]
+fn widen(quiet: Quiet, caller: u32, pos: u64, length: u32) {
+    let area = Caller::of(caller).area();
+    let Some(inode) = area.need_of().get() else {
+        return;
+    };
+    let index = area.need_first().get() as u32;
+    let end = (inode.row().size().get() as u64).min(pos + u64::from(length));
+    // A broken list of parts leaves the one page. The next look at the file says what is wrong.
+    let Ok(part) = access::first(quiet, inode, pos, end) else {
+        return;
+    };
+    let ordinary = part.map_or(end, |part| part.start) - pos;
+    let _ = need_from(inode, index, pos as f64, ordinary as u32).note(area);
 }

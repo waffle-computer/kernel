@@ -17,9 +17,22 @@ import { Head, PAGE_WORDS, STEP_LOOKS } from "../../core.ts"
 import { chooseForFile } from "../../scene.ts"
 import { TOOL } from "../../world.ts"
 import { Core } from "../builds.ts"
+import { CREATE, Volume } from "../disk-volume.ts"
 import { File, heldOff, PATH, PIECE } from "../mapping-pages/file.ts"
 import { bytesOf, fillText, readAt, resize, writeAt } from "../programs.ts"
-import { coldFile, HOME, LATER, longFile, PAGE, PART, Program, REST, SIZE, tick } from "./shared.ts"
+import {
+  coldFile,
+  evict,
+  HOME,
+  LATER,
+  longFile,
+  PAGE,
+  PART,
+  Program,
+  REST,
+  SIZE,
+  tick,
+} from "./shared.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
@@ -90,6 +103,28 @@ inRust("taking a part changes no byte of the stage and no need, whatever it answ
   expect(needs.map((at) => area.getInt32(at, true))).toEqual(seen)
   expect(Array.from(core.stage)).toEqual(Array.from(input))
   file.free()
+})
+
+inRust("a visit asks at once for all the ordinary pages that it wants before a mapped part", () => {
+  const pages = PART / PAGE
+  const volume = new Volume()
+  const { h } = volume
+  const fd = h.open(PATH, CREATE)
+  for (let at = 0; at < 3 * PART; at += PAGE)
+    expect(writeAt(h, fd, at, fillText(h, "cold"))).toBe(0)
+  expect(volume.disk.commit()).toBe(0)
+  evict(volume)
+  const p = new Program(new File(h, fd, PART, PART))
+  const asks = (at: number, bytes: number): number[] => {
+    expect(p.calls.mapping_visit(p.caller, fd, BigInt(at), bytes, false)).toBe(Answer.NEEDS)
+    return [AREA.NEED_FIRST, AREA.NEED_COUNT].map((word) => p.area.getInt32(word, true))
+  }
+  expect(asks(0, 256 * 1024)).toEqual([0, pages])
+  expect(asks(PAGE + 10, 2 * PAGE)).toEqual([1, 3])
+  expect(asks(PART - 1, PAGE)).toEqual([pages - 1, 1])
+  expect(asks(2 * PART, 256 * 1024)).toEqual([2 * pages, pages])
+  expect(p.calls.mapping_visit(p.caller, fd, BigInt(PART), 1, false)).toBe(p.file.part)
+  p.file.free()
 })
 
 inRust("a part that is still being filled is not taken", () => {

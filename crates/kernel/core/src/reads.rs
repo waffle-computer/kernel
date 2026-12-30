@@ -402,12 +402,7 @@ pub fn read_behind(
                 if page > page_index(position) {
                     return Ok((page as f64 * PAGE_BYTES as f64 - position) as u32);
                 }
-                // Under pressure, reading ahead can evict the page we asked for.
-                if head().pages_left().get() < (page_count() >> 2) as i32 {
-                    return Err(Need::Page(reader.inode, page).note(me.area()));
-                }
-                let count = pages_from(page, position, bytes);
-                return Err(Need::Pages(reader.inode, page, count).note(me.area()));
+                return Err(need_from(reader.inode, page, position, bytes).note(me.area()));
             }
         }
     }
@@ -682,6 +677,15 @@ impl Wanted {
             })
         }))
     }
+}
+/// What a read of `bytes` from `position` on needs, when the page `first` is the first one that is not here.
+#[inline(always)]
+pub(crate) fn need_from(inode: InodeId, first: u32, position: f64, bytes: u32) -> Need {
+    // Under pressure, reading ahead can evict the page we asked for.
+    if head().pages_left().get() < (page_count() >> 2) as i32 {
+        return Need::Page(inode, first);
+    }
+    Need::Pages(inode, first, pages_from(first, position, bytes))
 }
 /// On so many pages is what a read of `bytes` from `position` on wants, from the page `first` on.
 #[inline(always)]

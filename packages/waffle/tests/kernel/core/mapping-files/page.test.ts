@@ -20,7 +20,19 @@ import { CREATE, Volume } from "../disk-volume.ts"
 import { File, heldOff, PATH } from "../mapping-pages/file.ts"
 import { coreOf, pageBeside, pageProcess } from "../page-world.ts"
 import { bytesOf, fillText, readAt, resize, writeAt } from "../programs.ts"
-import { coldFile, coldPages, HOME, LATER, PAGE, PART, REST, Shared, SIZE, tick } from "./shared.ts"
+import {
+  coldFile,
+  coldPages,
+  evict,
+  HOME,
+  LATER,
+  PAGE,
+  PART,
+  REST,
+  Shared,
+  SIZE,
+  tick,
+} from "./shared.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
@@ -532,6 +544,30 @@ inRust("one visit can bring more pages from the disk than one call may ask for",
   expect(shown).toEqual([text("cold")])
   file.free()
 })
+
+inRust(
+  "visits of a long cold file ask the disk once for each run of pages that lie together there",
+  async () => {
+    const volume = new Volume()
+    const { h } = volume
+    const fd = h.open(PATH, CREATE)
+    const last = 5 * PART - PAGE
+    for (let at = 0; at <= last; at += PAGE) expect(writeAt(h, fd, at, fillText(h, "cold"))).toBe(0)
+    expect(volume.disk.commit()).toBe(0)
+    evict(volume)
+    const p = new PageSide(new File(h, fd))
+    p.serveDisk(volume)
+    const size = last + "cold".length
+    for (let at = PART; at < size; at += PAGE) {
+      const seen = await p.visit(at, size - at)
+      expect(seen.size).toBe(size)
+      expect(seen.shown[0]!.slice(0, 4)).toEqual(text("cold"))
+    }
+    // This one lies in two runs. Without that, each of the 64 pages would be a question of its own.
+    expect(p.turns).toBeLessThanOrEqual(2)
+    p.file.free()
+  },
+)
 
 inRust("a lost disk fails only the visits that need it", async () => {
   const { file, volume } = coldFile()
