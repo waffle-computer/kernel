@@ -10,6 +10,7 @@ import { DISK_OWNER, G, P, PROC_BASE, ProcState, ROOT_UID } from "../../../kerne
 import { LockTaken, noteWaiter, unlessTaken } from "../../../kernel/tables/lock.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { Head, IS_RETIRED, LOCK_OWNER } from "../../../kernel/tables/store.ts"
+import { NO_THREAD, Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { auditFiles } from "../audit/files.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { Core } from "../core/builds.ts"
@@ -17,7 +18,7 @@ import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
 import { transparent } from "../core/sim.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
-import { chooseForFile } from "../scene.ts"
+import { chooseForFile, openFiles } from "../scene.ts"
 import { GONE, OTHER } from "../world.ts"
 import { pageStore, type PageStore } from "./page-store.ts"
 
@@ -31,6 +32,8 @@ const paused =
 const FREE = 0
 const HALF_MADE = 77
 const TURNS = 6
+const TOOL = "/tool"
+const EXECUTABLE = 0o755
 
 const nothing = (): void => {}
 const audit = ({ page, files }: PageStore): string[] =>
@@ -301,6 +304,32 @@ inRust(
     expect(ends.refused).toBeGreaterThan(0)
     expect(ends.waited).toBeGreaterThan(0)
     expect(ends.whole).toBe(ends.waited + 1)
+  },
+)
+
+inRust(
+  "a Worker is told to stop while it waits for the lock without sleeping: it stops waiting, and changes nothing",
+  async () => {
+    const store = pageStore()
+    const { page, beside } = store
+    beside.root.put(TOOL, new Uint8Array(1), EXECUTABLE)
+    const before = openFiles(beside.world)
+    const worker = new TableOwner(page.memory, page.at, GONE)
+    const { core } = new Watched(store, worker)
+    const file = core.openProgram(NO_THREAD, TOOL, new Unfinished(NO_THREAD))
+    if (typeof file !== "object") throw new Error(`open failed: ${file}`)
+    const rival = new Rival(store)
+    expect(rival.begin()).toBe(true)
+    const waited = core.forgetAhead(file.handle, worker.mutex)
+    rival.finish()
+    stopWithTheLock(store)
+    expect(rival.begin()).toBe(true)
+    await waited
+    rival.finish()
+    expect(openFiles(beside.world)).toBe(before + 1)
+    await new Undertaker(page).find({ number: GONE, gone: Promise.resolve() })
+    expect(openFiles(beside.world)).toBe(before)
+    expect(audit(store)).toEqual([])
   },
 )
 
