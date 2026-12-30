@@ -87,3 +87,25 @@ inRust("a refused group signal cannot go to the other host", () => {
     refused.mockRestore()
   }
 })
+
+test("a saved wait restores the original mask and keeps thread signals separate", () => {
+  const { kernel, seat, by, signals } = makeWorld()
+  const { slot } = seat.proc
+  const thread = kernel.proc(slot, P.Thread)
+  const held = 1 << Signal.INT
+  by.setSignal(seat.proc, Signal.INT, SignalMode.HANDLE)
+  signals.changeMask(slot, MaskChange.Set, held)
+  signals.suspend(slot, 0)
+  expect(kernel.proc(slot, P.SavedMask)).toBe(held)
+  expect(kernel.proc(slot, P.Blocked)).toBe(0)
+  signals.setSuspended(slot, false, 0)
+  expect(kernel.proc(slot, P.Suspended)).toBe(0)
+  signals.setSuspended(slot, true, held)
+  signals.endSuspend(slot)
+  expect(kernel.proc(slot, P.Blocked)).toBe(held)
+  signals.tell(slot, thread, Signal.INT)
+  expect(signals.takeClaim(slot)).toBeUndefined()
+  signals.changeMask(slot, MaskChange.Unblock, held)
+  expect(signals.takeClaim(slot)).toEqual({ signal: Signal.INT, isFromThread: true })
+  expect(signals.takeClaim(slot)).toBeUndefined()
+})

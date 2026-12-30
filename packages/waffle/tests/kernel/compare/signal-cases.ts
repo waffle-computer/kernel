@@ -1,5 +1,5 @@
 /** What a Worker asks the kernel around a wait or a handler: other masks, parts that nothing may cut short, and the next signal. */
-import { HostSignals } from "../host-signals.ts"
+import { fromTables } from "../../../kernel/abi/process.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import type { AlarmSetting } from "../../../kernel/tables/alarms.ts"
@@ -20,7 +20,7 @@ const change = (p: Program, how: MaskChange, ...some: readonly number[]): void =
   p.world.signals.changeMask(p.task.slot, how, bits(...some))
 /** Its answer is a wake word, which the versions need not have in common. */
 function suspend(p: Program, ...some: readonly number[]): void {
-  p.kernel.suspend(p.task.slot, bits(...some))
+  p.world.signals.suspend(p.task.slot, bits(...some))
 }
 
 const MASKS: Cases = {
@@ -79,7 +79,7 @@ const WAITS: Cases = {
   "wait with another mask": { call: (p) => suspend(p, Signal.INT, Signal.KILL) },
   "wait with the own mask": {
     prepare: (p) => mask(p, MaskChange.Block, Signal.INT),
-    call: (p) => void p.kernel.suspend(p.task.slot, undefined),
+    call: (p) => void p.world.signals.suspend(p.task.slot, undefined),
   },
   "wait with a mask that lets a signal in": {
     prepare: (p) => {
@@ -105,22 +105,22 @@ const WAITS: Cases = {
       mask(p, MaskChange.Block, Signal.TERM)
       suspend(p, Signal.INT)
     },
-    call: (p) => p.kernel.endSuspend(p.task.slot),
+    call: (p) => p.world.signals.endSuspend(p.task.slot),
   },
   "take the own mask back, and let a signal in": {
     prepare: (p) => {
       suspend(p, Signal.INT)
       kill(p, Signal.INT)
     },
-    call: (p) => p.kernel.endSuspend(p.task.slot),
+    call: (p) => p.world.signals.endSuspend(p.task.slot),
   },
-  "take the own mask back without a wait": { call: (p) => p.kernel.endSuspend(p.task.slot) },
+  "take the own mask back without a wait": { call: (p) => p.world.signals.endSuspend(p.task.slot) },
   "put a wait aside for a handler": {
     prepare: (p) => suspend(p, Signal.INT),
-    call: (p) => p.kernel.setSuspended(p.task.slot, 0, 0),
+    call: (p) => p.world.signals.setSuspended(p.task.slot, false, 0),
   },
   "go on with a wait after a handler": {
-    call: (p) => p.kernel.setSuspended(p.task.slot, 1, bits(Signal.TERM)),
+    call: (p) => p.world.signals.setSuspended(p.task.slot, true, bits(Signal.TERM)),
   },
 }
 
@@ -150,12 +150,12 @@ const PARTS: Cases = {
 }
 
 /** The next signals of the caller, until there is none. */
-function claimed({ kernel, task }: Program): string {
+function claimed({ world: { signals }, task }: Program): string {
   const said: string[] = []
   for (
-    let next = new HostSignals(kernel).takeClaim(task.slot);
+    let next = signals.takeClaim(task.slot);
     next;
-    next = new HostSignals(kernel).takeClaim(task.slot)
+    next = signals.takeClaim(task.slot)
   )
     said.push(`${next.signal}${next.isFromThread ? " from a thread" : ""}`)
   return said.join() || "none"
@@ -171,10 +171,10 @@ function goesOn(p: Program): void {
 }
 /** It has taken a signal that was sent to its process, and its handler has not begun. */
 function taken(p: Program, signal: number = Signal.INT): void {
-  const { kernel, task } = p
-  handled(p, signal)
-  kernel.tell(task.slot, 1, signal)
-  if (new HostSignals(kernel).claimSignal(task.slot) !== signal)
+  const { world: { signals }, task } = p
+  handled(p, fromTables(signal))
+  signals.tell(task.slot, 1, signal)
+  if (signals.claimSignal(task.slot) !== signal)
     throw new Error("it has taken nothing")
 }
 const CLAIMS: Cases = {

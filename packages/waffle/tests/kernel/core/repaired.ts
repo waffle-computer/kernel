@@ -283,8 +283,8 @@ const cases: Cases = {
     kill(h, task.pid, Signal.INT)
     takes("a signal to its process", Signal.INT, 0, 0, 0)
     world.signals.kill(task.pid, Signal.INT)
-    takes("one that TypeScript sends", Signal.INT, 0, 0, 0)
-    kernel.tell(task.slot, FIRST_THREAD, Signal.PIPE)
+    takes("one that the host sends", Signal.INT, 0, 0, 0)
+    world.signals.tell(task.slot, FIRST_THREAD, Signal.PIPE)
     takes("the signal for a pipe that nobody reads", Signal.PIPE, 0, 0, 0)
     f.isWhole(h)
   },

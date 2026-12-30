@@ -443,7 +443,7 @@ const EXEC: Cases = {
       const { slot, pid, home } = second(p)
       thread(p, false)
       as(p, makeTask(slot, pid, home), () => mask(p, MaskChange.Block, Signal.INT))
-      p.kernel.tell(p.task.slot, 2, Signal.INT)
+      p.world.signals.tell(p.task.slot, 2, Signal.INT)
     },
     call: (p) => p.world.programs.replace(p.kernel.threadOf(p.task.slot, 2), START, NEXT, OTHER),
   },

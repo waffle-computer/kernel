@@ -132,17 +132,17 @@ const MASKS: Readonly<Record<string, Stop>> = {
     prepare: isSignaled,
     call: (h) => h.world.signals.changeMask(h.task.slot, MaskChange.Block, HELD),
   },
-  "wait with another mask": { call: (h) => h.world.kernel.suspend(h.task.slot, HELD) },
+  "wait with another mask": { call: (h) => h.world.signals.suspend(h.task.slot, HELD) },
   "take the own mask back": {
     prepare: (h) => {
       h.world.signals.changeMask(h.task.slot, MaskChange.Set, OTHERS)
-      h.world.kernel.suspend(h.task.slot, HELD)
+      h.world.signals.suspend(h.task.slot, HELD)
     },
-    call: (h) => h.world.kernel.endSuspend(h.task.slot),
+    call: (h) => h.world.signals.endSuspend(h.task.slot),
   },
   "put a wait aside for a handler": {
-    prepare: (h) => void h.world.kernel.suspend(h.task.slot, HELD),
-    call: (h) => h.world.kernel.setSuspended(h.task.slot, 0, HELD),
+    prepare: (h) => void h.world.signals.suspend(h.task.slot, HELD),
+    call: (h) => h.world.signals.setSuspended(h.task.slot, false, HELD),
   },
   "begin a part that no signal cuts short": {
     call: (h) => h.world.signals.critical(h.task.slot, true),
