@@ -730,7 +730,7 @@ export class System {
       this.holdsTables(lockName)
       isReady = await this.whenReady(remote, limit)
       if (isReady) {
-        if (this.remotes.get(number) === remote) this.welcome(remote)
+        if (!this.stopped && this.remotes.get(number) === remote) this.welcome(remote)
         return true
       }
       await excuse(pageLock, changes)
