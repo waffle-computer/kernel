@@ -82,7 +82,7 @@ export class Runners {
       // It was ended meanwhile, and its number may belong to another one.
       if (running && this.running.get(number) !== running) return
       tell()
-      // One that has lived is lost only once its lock is free. It runs no more by then, and what it asked last still counts.
+      // One that has lived is lost once its lock is free. The page hasn't ended it, so what its program asked last still counts.
       if (running?.hasLived) this.forget(number)
       else this.end(number)
       onLost({ lost: number, hasLived: running?.hasLived ?? false })
@@ -225,11 +225,11 @@ export class Runners {
     }
     this.processes.kill(process)
   }
-  /** The page ends this one, whatever it does. */
+  /** The page ends this one, whatever it does, and nobody hears what it asked last. */
   end(number: number): void {
     const words = this.forget(number)?.words
     if (!words) return
-    // WebKit keeps a Worker that sleeps, and perhaps nobody answers its call any more. See `Turn` for why only this may do so.
+    // WebKit keeps a Worker that sleeps, and perhaps nobody answers its call any more. Only here does the page do this, see `Turn`.
     words[L.Reply] = Reply.Gone
     Atomics.store(words, L.Turn, Turn.Program)
     Atomics.notify(words, L.Turn)

@@ -151,7 +151,7 @@ class Runner {
   /** The number of the one that its program has or will have. Its Worker loads no other, because each can change the realm. */
   adapter = NO_ADAPTER
   seat: Seat<Task> | undefined
-  /** It has called `proc_exit`, and a handler that was due runs first, or it can't run its program after `exec`, and writes why. */
+  /** It has called `proc_exit`, which a signal handler can still come before, or can't run its program after `exec`, and writes why. */
   said: Said | undefined
   /** Its program counts as running, so a stop is only reported once this Worker takes that back. */
   runs = false
@@ -420,9 +420,9 @@ export class LaneHost extends Host {
     else this.leave(runner, LEAVE)
   }
   /**
-   * The status that a lost program has given itself, if it has. It may have asked for its end right before its Worker was gone, and
-   * then that is in its lane, whether this Worker has seen it or not. Only the program itself could still run a signal handler before
-   * that, and nobody can let a stopped one go on, so neither holds it back.
+   * The status that a lost program has given itself, if it has. It may have asked for its end right before its Worker was gone. That
+   * is still in its lane, or this Worker has seen it already. Nothing holds it back any more: a signal handler that is due could only
+   * run in the lost Worker, and a stop holds only what could go on.
    */
   private lastWord(runner: Runner, p: Task): number | undefined {
     const { words, served, said, began } = runner
