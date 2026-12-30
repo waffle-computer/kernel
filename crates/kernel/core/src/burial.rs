@@ -64,7 +64,7 @@ pub unsafe extern "C" fn take_over(caller: u32, gone: u32) -> i32 {
 pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
     for_everybody(caller, |locked| {
-        close_orphans(locked, gone);
+        close_orphans(locked, Some(InFolder::told_by(gone.into())));
         terminals::recover_page(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
         end_programs(locked, gone, false, now);
@@ -187,32 +187,19 @@ fn release_rows(me: Locked, gone: WorkerId, now: Moment) {
         let_go(me, slot, now);
     }
 }
-/// Open files that nobody has.
-fn orphans() -> impl Iterator<Item = FileId> {
-    FileId::first(FileId::MOST).filter(|file| file.row().refs().is(0))
-}
-/// Orphans that a Worker was still closing.
+/// Open files that nobody has, and that somebody was still closing.
 ///
-/// Some in a folder of the computer are closed already, and only the host has to hear so. It hears from this Worker of those that the one
-/// that is gone has closed, and that one may have told it before.
-fn close_orphans(me: Locked, gone: WorkerId) {
-    let theirs = InFolder::told_by(gone.into());
-    for file in orphans() {
-        let row = file.row();
-        if row.kind().is(FileKind::Folder) && row.in_folder().is(theirs) {
-            lock::tell_later(me, file);
-            me.savepoint();
-        }
-    }
-    close_unfinished(me);
-}
-/// The others. Of a file in a folder that is closed already the host hears from whoever has closed it. That one lives, or `bury` comes
-/// for it, and it needs no lock to make such a row free. So this looks only once at what kind of file it is.
-fn close_unfinished(me: Locked) {
-    for file in orphans() {
+/// Some in a folder of the computer are closed already, and only the host has to hear so. Of those in `theirs`, which a Worker had closed
+/// that is gone, it hears from this one, and it may have heard before. Of the others it hears from whoever has closed them. That one
+/// lives, or `bury` comes for it, and it needs no lock to make such a row free. So this looks only once at what kind of file it is.
+fn close_orphans(me: Locked, theirs: Option<InFolder>) {
+    for file in FileId::first(FileId::MOST).filter(|file| file.row().refs().is(0)) {
         let row = file.row();
         match row.kind().get() {
             Some(FileKind::Free) => continue,
+            Some(FileKind::Folder) if theirs.is_some_and(|theirs| row.in_folder().is(theirs)) => {
+                lock::tell_later(me, file);
+            }
             Some(FileKind::Folder) if row.in_folder().get().is_untold() => continue,
             _ => close_orphan(me, file),
         }
@@ -223,7 +210,7 @@ fn close_unfinished(me: Locked) {
 /// holder, or a process its descriptor, and not all that goes with it is gone.
 #[unsafe(no_mangle)]
 fn finish_interrupted(me: Locked, _: Owner) {
-    close_unfinished(me);
+    close_orphans(me, None);
     for slot in Slot::first(Slot::count()) {
         let row = slot.row();
         if !row.closing().is(None) {
