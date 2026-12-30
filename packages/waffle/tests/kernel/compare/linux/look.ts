@@ -1,13 +1,17 @@
 /** What there is to see of a system on real Linux, with the names that `../look/` has for the same. */
+import { setImmediate } from "node:timers/promises"
 import { bytesIn, digest, shortened } from "../look/bytes.ts"
 import type { Look, Said } from "../look/look.ts"
 import { ending, octal, signalName, signalsIn } from "../look/words.ts"
-import { LIBC_CANCEL, MAX_SIGNAL, PAGE, Signal, type Task } from "../../core.ts"
+import { LIBC_CANCEL } from "../../../../kernel/abi/process.ts"
+import { MAX_SIGNAL, Signal } from "../../../../kernel/tables/layout.ts"
+import { PAGE } from "../../../../kernel/tables/store.ts"
+import type { Task } from "../../../../kernel/worker/task/task.ts"
 import { endOf } from "./calls.ts"
 import { namesIn, timeIn } from "./results.ts"
 import { At, O, Seek, Stat, Sys } from "./numbers.ts"
 import { MOST, type Observer } from "./observer.ts"
-import { type Caller, OBSERVER, type Sandbox } from "./sandbox.ts"
+import { type Caller, OBSERVER, REPLY_LIMIT_MS, type Sandbox, State } from "./sandbox.ts"
 import { callerOf, type LinuxSystem } from "./system.ts"
 
 const Type = {
@@ -135,6 +139,28 @@ export class LinuxFiles {
 interface Status {
   readonly [name: string]: string
 }
+const KILL = 1n << BigInt(Signal.KILL - 1)
+
+/** A caller between requests sleeps in its FIFO unless stopped or in a waiting call.
+ * Linux complete_signal marks each thread with KILL for a fatal group exit. It can
+ * clear that bit before the parent can learn the actual signal with waitid. */
+export async function settledStatus(sandbox: Pick<Sandbox, "proc">, pid: number) {
+  const deadline = performance.now() + REPLY_LIMIT_MS
+  let exiting = false
+  for (;;) {
+    const status = linesOf(sandbox.proc(pid, "status"))
+    const state = status.State![0]
+    if (state === State.ZOMBIE || state === State.DEAD) return { status, isOver: true }
+    const pending = BigInt(`0x${status.SigPnd}`) | BigInt(`0x${status.ShdPnd}`)
+    if ((pending & KILL) !== 0n) exiting = true
+    const asleep = state === State.ASLEEP && (pending & ~BigInt(`0x${status.SigBlk}`)) === 0n
+    if (!exiting && (asleep || state === State.STOPPED)) return { status, isOver: false }
+    if (performance.now() >= deadline)
+      throw new Error(`Linux process ${pid} did not settle: ${status.State}`)
+    await setImmediate()
+  }
+}
+
 const SIGNAL_LINES = [
   ["pending", "SigPnd"],
   ["shared", "ShdPnd"],
@@ -181,12 +207,18 @@ class LinuxProcesses {
     private readonly observer: Observer,
     private readonly files: LinuxFiles,
     private readonly names: ReadonlyMap<Task, string>,
-  ) {
-    for (const [task, name] of names) if (this.isThere(task)) this.all.set(name, this.about(task))
-    for (const [{ pid }, name] of names)
-      if (this.all.has(name) && !this.sandbox.isOver(pid))
-        for (const fd of sandbox.descriptorsOf(pid))
-          this.all.set(`${name} fd ${fd}`, this.file(pid, fd, `${name} fd ${fd}`))
+  ) {}
+  async read(): Promise<void> {
+    const live = new Map<number, string>()
+    for (const [task, name] of this.names) {
+      if (!this.isThere(task)) continue
+      const { status, isOver } = await settledStatus(this.sandbox, task.pid)
+      this.all.set(name, this.about(task, status, isOver))
+      if (!isOver) live.set(task.pid, name)
+    }
+    for (const [pid, name] of live)
+      for (const fd of this.sandbox.descriptorsOf(pid))
+        this.all.set(`${name} fd ${fd}`, this.file(pid, fd, `${name} fd ${fd}`))
   }
   private isThere({ pid }: Task): boolean {
     try {
@@ -196,11 +228,9 @@ class LinuxProcesses {
       return false
     }
   }
-  private about(task: Task): Said {
+  private about(task: Task, status: Status, isOver: boolean): Said {
     const caller = callerOf(task)
     const { pid } = caller
-    const status = linesOf(this.sandbox.proc(pid, "status"))
-    const isOver = this.sandbox.isOver(pid)
     const said: Record<string, string> = {
       state: isOver ? `over with ${ending(this.endOf(pid, Number(status.PPid)), nameOf)}` : "runs",
       group: insideOf(status.NSpgid!),
@@ -273,11 +303,12 @@ function accessIn(flags: number): string {
   return ["reading", "writing", "reading and writing", "nothing"][flags & ACCESS]!
 }
 
-export function lookAt(
+export async function lookAt(
   { sandbox, observer, moments }: LinuxSystem,
   names: ReadonlyMap<Task, string>,
-): { look: Look; files: LinuxFiles } {
+): Promise<{ look: Look; files: LinuxFiles }> {
   const files = new LinuxFiles(observer, moments)
   const processes = new LinuxProcesses(sandbox, observer, files, names)
+  await processes.read()
   return { look: new Map(Array.from(files.all).concat(Array.from(processes.all))), files }
 }

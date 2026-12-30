@@ -10,7 +10,7 @@ import {
   MOST_TIMES,
 } from "../../../../kernel/core/memory-groups.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
-import { P, ProcState } from "../../core.ts"
+import { P, ProcState } from "../../../../kernel/tables/layout.ts"
 import { FAR, group, ONE, TWO, WORD } from "./cases.ts"
 import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
 import { brokenTable, memberAt, rowsOf, rowWord, slots } from "./table.ts"

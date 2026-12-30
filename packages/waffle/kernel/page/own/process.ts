@@ -5,31 +5,35 @@
  */
 import { packStart, type StartRequest } from "../../worker/start-request.ts"
 import {
-  Access,
+  BrokenTable,
   appCount,
   CombinedCalls,
   endApp,
+  type Kernel,
+  type PageInRust,
+  type PipePair,
+  type ProcessInRust,
+  startLocked,
+  unlessTold,
+} from "../../core.ts"
+import {
+  Access,
   Errno,
   F,
   FD_PREOPEN,
   I,
-  type Kernel,
-  type Lifecycle,
   MAX_SIGNAL,
   NONE,
   P,
-  type PageInRust,
   PIPE_BASE,
-  type PipePair,
-  type ProcessInRust,
   PROC_BASE,
-  ROOT_INO,
-  startLocked,
-  type UnderLock,
   USER,
-  WaitFor,
   WOULD_BLOCK,
-} from "../../core.ts"
+} from "../../tables/layout.ts"
+import type { Lifecycle } from "../../worker/task/spawn.ts"
+import { ROOT_INO } from "../../tables/files.ts"
+import type { UnderLock } from "../../tables/lock.ts"
+import { WaitFor } from "../../tables/process.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { PageFiles } from "../page-files.ts"
 import { KernelError } from "./kernel-error.ts"
@@ -143,7 +147,7 @@ export class PageProcess {
     const rust = typeof made === "number" ? undefined : made
     if (slot < 0) throw new KernelError(-slot, "no room for the page's process")
     const process = new PageProcess(kernel, files, slot, rust, notices, ending, core)
-    const stop = (): void => void process.stop()
+    const stop = (): void => void process.stop().catch(unlessTold)
     signal.addEventListener("abort", stop)
     try {
       await process.settleIn(image)
@@ -181,8 +185,10 @@ export class PageProcess {
     this.isStopped = true
     this.leave()
     this.goOn()
-    this.giveUp(isOver())
     const { kernel, slot, rust } = this
+    const broken = kernel.broken.found()
+    this.giveUp(broken ?? isOver())
+    if (broken) return
     // When somebody keeps the lock, the system ends without this too.
     await kernel.whenFree(() => (rust ? rust.end() : kernel.end(slot, 0)), LOCK_LIMIT_MS)
   }
@@ -267,6 +273,8 @@ export class PageProcess {
   /** Kills all programs of the system, whoever started them. */
   async endPrograms(): Promise<void> {
     const { kernel, rust } = this
+    const broken = kernel.broken.found()
+    if (broken) return this.forgetPrograms(broken)
     const isDone = await kernel.whenFree(() => {
       if (rust) rust.endPrograms()
       else kernel.endEverybody()
@@ -274,14 +282,22 @@ export class PageProcess {
     }, LOCK_LIMIT_MS)
     if (!isDone) throw isKept()
   }
+  /** They have ended with their Workers, and no table says how. Whoever waits for one, or for a pipe, hears why. */
+  private forgetPrograms(why: Error): void {
+    this.giveUp(why)
+    this.goOn()
+  }
 
   // Pipes
 
-  /** So many pipes, all or none. */
-  async pipes(count: number): Promise<readonly PipePair[]> {
+  /** So many pipes, all or none. For deferred input the first pair carries stdin. */
+  async pipes(count: number, deferred = false): Promise<readonly PipePair[]> {
     const { kernel, slot, rust } = this
-    const pairs = await this.call(() => (rust ? rust.makePipes(count) : kernel.pipes(slot, count)))
+    const pairs = await this.call(() =>
+      rust ? rust.makePipes(count, deferred) : kernel.pipes(slot, count),
+    )
     if (typeof pairs === "number") throw new KernelError(-pairs, "no pipe")
+    if (!rust && deferred && pairs[0]) await this.deferInput(pairs[0][0])
     return pairs
   }
   /**
@@ -335,7 +351,7 @@ export class PageProcess {
     await this.until(() => (isEnough() ? 0 : this.readersGone(fd, false)))
   }
   /** Arm the source before the program gets its end, so even its first poll can open it. */
-  async deferInput(fd: number): Promise<void> {
+  private async deferInput(fd: number): Promise<void> {
     const { kernel, slot } = this
     await this.call(() =>
       kernel.update(() => {
@@ -347,12 +363,16 @@ export class PageProcess {
   }
   /** The first request for input, or false when the pipe closes unused. */
   async whenReading(fd: number, closed: () => boolean): Promise<boolean> {
-    const answer = await this.until(() => this.kernel.update(() => this.inputWanted(fd, closed)))
+    const { kernel, rust } = this
+    const answer = await this.until(() => {
+      // Check again on every retry. After close the descriptor may belong to another command.
+      if (closed()) return false
+      return rust ? rust.inputWanted(fd) : kernel.update(() => this.inputWanted(fd))
+    })
     return answer === true
   }
 
-  private inputWanted(fd: number, closed: () => boolean): boolean | number {
-    if (closed()) return false
+  private inputWanted(fd: number): boolean | number {
     const pipe = this.pipeOf(fd)
     if (pipe === NONE) return false
     const row = PIPE_BASE + pipe * I.WORDS
@@ -424,6 +444,7 @@ export class PageProcess {
     for (;;) {
       const seen = Atomics.load(this.words, this.wakeAt)
       const { wakes } = this
+      this.kernel.broken.mustBeWhole()
       const result = await this.call(work)
       if (result !== WOULD_BLOCK) return result
       // `goOn` wakes those who wait already, and may have been called since the look.
@@ -444,6 +465,7 @@ export class PageProcess {
     this.collect().catch((error: unknown) => {
       // The end came while it waited for the lock.
       if (this.isStopped) return
+      if (error instanceof BrokenTable) return this.forgetPrograms(error)
       if (this.rust && error instanceof KernelError) return this.giveUp(error)
       throw error
     })

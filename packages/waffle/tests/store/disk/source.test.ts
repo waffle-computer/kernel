@@ -1,21 +1,19 @@
 import { expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
+import { HAS_SOURCE, Head, layoutOf, type Sizes } from "../../../kernel/tables/store.ts"
+import { SharedStore } from "../../kernel/core.ts"
 import {
-  HAS_SOURCE,
-  Head,
-  layoutOf,
-  type StoreSizes as Sizes,
-  SharedStore,
-  StoreErrno as Errno,
+  Errno,
   newStat,
   OpenFlag,
   ROOT_INO,
   SOURCE_WORDS,
-  type StoreStat as Stat,
-} from "../../kernel/core.ts"
+  type Stat,
+} from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { Item } from "../../../store/disk/items.ts"
+import { inTypeScript } from "../../../store/disk/helpers.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
@@ -221,6 +219,7 @@ test("a file that does not say what its contents are is damage, and one that say
     at,
     9,
     first.file.crashed(() => false),
+    inTypeScript,
   )
   const left = new SharedStore(memory, at, 1)
   left.loader = rescued.disk.loader

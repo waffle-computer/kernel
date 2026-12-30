@@ -2,20 +2,11 @@
  * The disk Worker of a mounted volume, in one Worker with its programs. Only this file knows how that part gets to the tables and
  * hears that it has given the lock back.
  */
-import {
-  DISK_OWNER,
-  DiskHold,
-  END,
-  eachRecord,
-  FileState,
-  FileType,
-  Head,
-  Saved,
-  SavedName,
-  SharedLock,
-  TYPE_SHIFT,
-  USER,
-} from "../../kernel/core.ts"
+import { DISK_OWNER, USER } from "../../../kernel/tables/layout.ts"
+import { DiskHold, END, FileState, Head } from "../../../kernel/tables/store.ts"
+import { eachRecord, Saved, SavedName, TYPE_SHIFT } from "../../../store/log/records.ts"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { SharedLock } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { fileState, forgetLoss, letGo, lostSince, takeBack } from "../../../store/disk/disk-hold.ts"
@@ -91,9 +82,10 @@ function open(
   make: MakeHelpers,
   { file, isRescue, isLater }: MountOptions,
 ): Opened {
-  if (isLater) return { disk: rescueLater(memory, at, DISK, file)!.disk, saysAllIsThere: true }
+  if (isLater)
+    return { disk: rescueLater(memory, at, DISK, file, make)!.disk, saysAllIsThere: true }
   if (isRescue) {
-    const { disk, missing } = rescueVolume(memory, at, DISK, file)
+    const { disk, missing } = rescueVolume(memory, at, DISK, file, make)
     return { disk, saysAllIsThere: missing.nodes === 0 && !missing.isLogCut }
   }
   const emptied = oldFiles > 0 ? EMPTIED : undefined

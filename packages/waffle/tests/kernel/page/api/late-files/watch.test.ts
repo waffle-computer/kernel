@@ -4,7 +4,7 @@ import type {
   FilesystemWatchHandle,
   FilesystemWatchOptions,
 } from "../../../../../kernel/page/types/files.ts"
-import { nextTurn } from "../../../core.ts"
+import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { WatchesInRust } from "../../../../../kernel/core/watches-in-rust.ts"
 import { Disk, type FileRuntime } from "../files/file-runtime.ts"

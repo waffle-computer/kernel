@@ -5,7 +5,12 @@ import { Places } from "../../../kernel/page/own/late/places.ts"
 import type { PendingFile } from "../../../kernel/page/types/pending.ts"
 import type { RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { ActsAs, KernelRows, OpenFlag, Questions, StoreErrno, type StoreStat } from "../core.ts"
+import { ActsAs, KernelRows, Questions } from "../core.ts"
+import {
+  OpenFlag,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { errnoOf } from "./api/files/file-runtime.ts"

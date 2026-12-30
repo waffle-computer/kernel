@@ -1,4 +1,9 @@
-import { FIRST_PROCESS_LOAD, kernelLayout, layoutOf, type KernelLayout } from "../../kernel/core.ts"
+import {
+  FIRST_PROCESS_LOAD,
+  kernelLayout,
+  type KernelLayout,
+} from "../../../kernel/tables/memory.ts"
+import { layoutOf } from "../../../kernel/tables/store.ts"
 
 const INODES = 128
 /** What a symbolic link says takes many of these. */

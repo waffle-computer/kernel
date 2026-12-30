@@ -1,22 +1,19 @@
 import {
   Durable,
-  ROOT_INO,
-  ROOT_MODE,
-  checksum,
   FIRST_VOLUME,
-  formatFiles,
   Head,
   type Layout,
   MEMORY_SHARE,
   MountField,
   PAGE,
   PAGE_WORDS,
-  mountRow,
-  putRoot,
-  TIME_WORDS,
-  Words,
   SYSTEM_PAGES,
-} from "../../kernel/core.ts"
+} from "../../kernel/tables/store.ts"
+import { ROOT_INO } from "../../kernel/tables/files.ts"
+import { ROOT_MODE, formatFiles, putRoot } from "../../kernel/core.ts"
+import { checksum } from "../log/checksum.ts"
+import { mountRow } from "../../kernel/tables/mounts.ts"
+import { TIME_WORDS, Words } from "../log/records.ts"
 import { BlockSet } from "./block-set.ts"
 import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"

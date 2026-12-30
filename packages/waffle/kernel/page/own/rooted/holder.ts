@@ -1,14 +1,8 @@
 /** The process that has the page's files with locks. The kernel gives locks to descriptors and lets processes wait for them. */
 import { type ErrnoCode, Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
-import {
-  Errno as KernelErrno,
-  type Kernel,
-  LockErrno,
-  P,
-  PROC_BASE,
-  type RangeRequest,
-  WOULD_BLOCK,
-} from "../../../core.ts"
+import { Errno as KernelErrno, P, PROC_BASE, WOULD_BLOCK } from "../../../tables/layout.ts"
+import type { Kernel, RangeRequest } from "../../../core.ts"
+import { LockErrno } from "../../../tables/file-locks.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { Notices } from "../notices.ts"
 import type { OpenedFile } from "./opened.ts"

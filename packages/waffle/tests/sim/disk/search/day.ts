@@ -1,10 +1,6 @@
-import {
-  Head,
-  type PageLoader,
-  type SharedStore,
-  StoreErrno as Errno,
-  type StoreSizes,
-} from "../../../kernel/core.ts"
+import { Head, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
+import type { PageLoader, SharedStore } from "../../../kernel/core.ts"
+import { Errno } from "../../../../kernel/tables/files.ts"
 import { isLetGo } from "../../../../store/disk/disk-hold.ts"
 import { type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
 import { FixedCheck } from "./checks.ts"

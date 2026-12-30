@@ -1,6 +1,7 @@
 /** Several file systems in one tree: `/dev`, `/proc`, and one in memory that a case mounts itself. Run by `check.ts` and in browsers. */
 import type { Result } from "../combined/driver.ts"
-import { type MountOptions, StoreErrno as Errno } from "../../packages/waffle/kernel/core.ts"
+import type { MountOptions } from "../../packages/waffle/kernel/tables/mounts.ts"
+import { Errno } from "../../packages/waffle/kernel/tables/files.ts"
 import { type Machine, pause } from "./cases.ts"
 
 /** The steps of a case. Each notes what is wrong and goes on. */

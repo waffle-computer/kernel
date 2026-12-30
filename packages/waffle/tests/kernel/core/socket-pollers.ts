@@ -1,6 +1,9 @@
 /** Processes in different words of each wait mask, polling the same open files. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { I, KernelRows, NetErrno, P, PIPE_BASE, Socket } from "../core.ts"
+import { KernelRows } from "../core.ts"
+import { I, P, PIPE_BASE } from "../../../kernel/tables/layout.ts"
+import { Socket } from "../../../kernel/tables/rows.ts"
+import { NetErrno } from "../../../kernel/tables/sockets.ts"
 import { makeWorld } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import { socketWord } from "./gateways.ts"

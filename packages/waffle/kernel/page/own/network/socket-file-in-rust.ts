@@ -1,12 +1,7 @@
 /** With the core in Rust, one call makes the file and gives the socket its name. */
-import {
-  ActsAs,
-  FIRST_VOLUME,
-  OpenFlag,
-  type PageFilesInRust,
-  StoreErrno,
-  type StoreStat,
-} from "../../../core.ts"
+import { ActsAs, type PageFilesInRust } from "../../../core.ts"
+import { FIRST_VOLUME } from "../../../tables/store.ts"
+import { OpenFlag, Errno as StoreErrno, type Stat as StoreStat } from "../../../tables/files.ts"
 import type { Connection, Outside } from "../../../sockets/outside.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { Directories } from "../directories.ts"

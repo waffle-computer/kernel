@@ -1,6 +1,7 @@
 /** The lock of the core in TypeScript can't be used wrongly without a word: whoever does is found, or refused. */
 import { afterAll, expect, test } from "bun:test"
-import { G, Kernel } from "../core.ts"
+import { G } from "../../../kernel/tables/layout.ts"
+import { Kernel } from "../core.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { pageStore } from "./page-store.ts"

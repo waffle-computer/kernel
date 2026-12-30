@@ -17,19 +17,16 @@ import {
   MountField,
   PAGE,
   ROOM_TRIES,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
+  DIRECT_PAGES as DIRECT,
+  Head,
+} from "../../../kernel/tables/store.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import {
-  DIRECT_PAGES as DIRECT,
-  Errno,
-  F,
-  FIRST_PROCESS_LOAD,
-  Head,
-  mountRow,
-  OpenFlag,
-} from "../core.ts"
+import { Errno, F } from "../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { newWorker, OTHER, stopClock, WORKER, worldOn } from "../world.ts"

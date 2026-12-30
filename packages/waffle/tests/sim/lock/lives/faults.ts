@@ -66,8 +66,8 @@ export const faults = [
     "number-without-its-count",
     ALONE,
     LAYOUT,
-    "=> ((life >>> 1) << TURN_SHIFT | number) & LOCK_OWNER",
-    "=> (life & 0) | number",
+    "(((life >>> 1) << TURN_SHIFT) | number) & LOCK_OWNER",
+    "(life & 0) | number",
   ),
   fault(
     "system-given-up-without-the-lock",
@@ -139,9 +139,9 @@ export const faults = [
   fault(
     "others-who-sleep-forgotten",
     WOKEN,
-    LOCK,
-    "if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine | LOCK_WAITERS) !== seen)",
-    "if (Atomics.compareExchange(w, Head.LOCK, seen, this.mine) !== seen)",
+    Source.WAIT,
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, worker.mine | LOCK_WAITERS) !== seen)",
+    "if (Atomics.compareExchange(w, Head.LOCK, seen, worker.mine) !== seen)",
   ),
   // Beside the exception for whoever was told to stop and sleeps on without waking the next one.
   fault(

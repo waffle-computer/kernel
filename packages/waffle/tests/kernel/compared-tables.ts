@@ -2,16 +2,23 @@
 import {
   COMPUTED,
   DentryField as D,
-  FileType,
-  HandleField as H,
   Head,
   InodeField as I,
   type Layout,
   PAGE_WORDS,
   PageField,
   PageState,
+} from "../../kernel/tables/store.ts"
+import { FileType } from "../../kernel/tables/files.ts"
+import {
+  HandleField as H,
+  MAX_FILES,
+  ModuleRows as features,
+  SOCKET_BASE,
+  TERMINAL_BASE,
+} from "./core.ts"
+import {
   BLOCK_BYTES,
-  Kind,
   COMMAND_BASE,
   COMMAND_WORDS,
   F,
@@ -19,26 +26,22 @@ import {
   FileKind,
   G,
   I as Pipe,
-  MAX_FILES,
-  MAX_SOCKETS,
   MAX_TERMINALS,
-  ModuleRows as features,
   MOST_PROCS,
   P,
   PIPE_BASE,
   PROC_BASE,
   ProcState,
-  Socket,
-  SOCKET_BASE,
-  SocketState,
   T,
-  TERMINAL_BASE,
-  TerminalRow,
   WORD_BYTES,
   WORKER_BASE,
-  STARTED_FIELDS,
-  type KernelLayout,
-} from "./core.ts"
+} from "../../kernel/tables/layout.ts"
+import { Kind } from "../../kernel/tables/kinds.ts"
+import { MAX_SOCKETS, Socket } from "../../kernel/tables/rows.ts"
+import { SocketState } from "../../kernel/tables/sockets.ts"
+import { Y as TerminalRow } from "../../kernel/tables/terminal.ts"
+import { STARTED_FIELDS } from "../../kernel/tables/commands.ts"
+import type { KernelLayout } from "../../kernel/tables/memory.ts"
 import type { World } from "./world.ts"
 
 const { Fifo, FIFO_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } = features

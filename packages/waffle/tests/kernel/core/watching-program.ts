@@ -1,5 +1,5 @@
 /** A program that watches files with `inotify`. */
-import { Event, EVENT_BYTES } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { Event, EVENT_BYTES } from "../../../kernel/tables/watches.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { BUFFER, FS } from "./program.ts"
 

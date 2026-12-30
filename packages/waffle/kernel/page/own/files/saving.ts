@@ -1,7 +1,9 @@
 /** What the disk has of the page's files. */
 import { isClosed } from "../../../../store/disk/disk-hold.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
-import { FIRST_VOLUME, Head, StoreErrno, volumesOf } from "../../../core.ts"
+import { FIRST_VOLUME, Head } from "../../../tables/store.ts"
+import { Errno as StoreErrno } from "../../../tables/files.ts"
+import { volumesOf } from "../../../tables/mounts.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { canceled } from "../last-calls.ts"
 import type { Notices } from "../notices.ts"
@@ -52,7 +54,10 @@ export class Saving {
       const isTooLate = files.lastCalls.waiting(w)
       for (;;) {
         const seen = Atomics.load(w, Head.SYNC_DONE)
-        if (files.isLost) throw failure(StoreErrno.IO, "/")
+        const { isLost } = files
+        // Nobody answers any more once a table is broken. That is noted before the disk is lost, so this looks for it after that.
+        files.mustBeWhole()
+        if (isLost) throw failure(StoreErrno.IO, "/")
         if (((seen - ticket) | 0) >= 0) break
         if (isTooLate(true)) throw canceled()
         await changeOrLook(w, Head.SYNC_DONE, seen, LOOK_MS)

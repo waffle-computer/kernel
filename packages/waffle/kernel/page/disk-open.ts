@@ -15,7 +15,7 @@ import { answered, type GiveBack } from "../../store/disk/web-locks.ts"
 import { patiently } from "../../store/patience.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
-import { FileState } from "../core.ts"
+import { FileState } from "../tables/store.ts"
 import { Busy, type Patience, type TellStage } from "./disk-messages.ts"
 import {
   DENIED,

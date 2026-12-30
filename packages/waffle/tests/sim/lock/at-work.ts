@@ -1,5 +1,5 @@
 /** Whether the word that says who is at work fits to the word of the lock. The kernel itself looks at that only when somebody begins. */
-import { LOCK_OWNER } from "../../kernel/core.ts"
+import { LOCK_OWNER } from "../../../kernel/tables/store.ts"
 import type { Note, Rules } from "../threads.ts"
 import type { Owners } from "./owners.ts"
 import { LockProperty } from "./properties.ts"

@@ -1,5 +1,5 @@
 /** `ioctl` for terminals on real Linux. */
-import { CC_BYTE, Iflag, Ioctl, PtyFlag, TermiosWord } from "../../core.ts"
+import { CC_BYTE, Iflag, Ioctl, PtyFlag, TermiosWord } from "../../../../kernel/tables/termios.ts"
 import { type Call, NotOnLinux, NOWHERE } from "./call.ts"
 import { O, Sys } from "./numbers.ts"
 import { TERMINALS } from "./sandbox.ts"

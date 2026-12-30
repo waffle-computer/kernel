@@ -4,7 +4,8 @@
  * them, and waits.
  */
 import type { SocketLook } from "../core/host-calls.ts"
-import type { Ctl, Domain, Shut, SocketType } from "../core.ts"
+import type { Ctl } from "../tables/events.ts"
+import type { Domain, Shut, SocketType } from "../tables/sockets.ts"
 import type { Listening } from "./listening.ts"
 
 /** One page datagram fits in the 8,192-byte stage. The page's DNS server needs at most 4,096 bytes. */

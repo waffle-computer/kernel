@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { WaitFor } from "../../../kernel/core.ts"
+import { WaitFor } from "../../../../kernel/tables/process.ts"
 import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { PartProperty } from "../rules.ts"

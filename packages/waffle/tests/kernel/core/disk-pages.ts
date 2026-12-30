@@ -3,8 +3,14 @@
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/disk-pages.ts [CASE...]`
  */
 import { Making } from "../../../kernel/core/making.ts"
-import { NO_CUT } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { DIRECT_PAGES, Head, InodeField, PAGE_WORDS, PageField } from "../core.ts"
+import {
+  NO_CUT,
+  DIRECT_PAGES,
+  Head,
+  InodeField,
+  PAGE_WORDS,
+  PageField,
+} from "../../../kernel/tables/store.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"

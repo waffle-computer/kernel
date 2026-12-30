@@ -8,19 +8,18 @@ import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { check as checkFiles } from "../../../kernel/audit/store.ts"
+import { Condemned } from "../../../../kernel/tables/process.ts"
 import {
-  Condemned,
   DISK_OWNER,
-  Files,
-  Head,
-  Kernel,
   MAX_WORKERS,
-  nextTurn,
   PAGE_OWNER,
   W,
   WORD_BYTES,
   WORKER_BASE,
-} from "../../../kernel/core.ts"
+} from "../../../../kernel/tables/layout.ts"
+import { Files, Kernel } from "../../../kernel/core.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
+import { nextTurn } from "../../../../kernel/tables/sleep.ts"
 import { hostOf } from "../../parts/host.ts"
 import {
   freeDeleted,
@@ -300,7 +299,6 @@ function save(context: Context<LivesPlan>): void {
   for (let i = 0; i < times; i++) {
     if (pair) pair.changeNames()
     else changeNames(files, context)
-    lock.stepAside()
     rest(restMs)
   }
 }

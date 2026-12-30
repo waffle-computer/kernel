@@ -1,4 +1,5 @@
 /** A runtime on real tables, whose Worker is played by this thread. Its programs are functions. */
+import { makeTask, type Task } from "../../../../kernel/worker/task/task.ts"
 import { endProcess, forkProcess } from "../../processes.ts"
 import { fillOnPage } from "../../../../kernel/page/own/fill-on-page.ts"
 import { unpackStart } from "../../../../kernel/worker/start-request.ts"
@@ -11,29 +12,18 @@ import type { PageAdapter } from "../../../../kernel/lane/adapters.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { PageView } from "../../../../kernel/page/api/life/parking.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
+import { brokenTable } from "../../../../kernel/page/own/broken-table.ts"
 import { Making, type Order } from "../../../../kernel/core/making.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
-import {
-  Durable,
-  Errno,
-  exited,
-  formatFiles,
-  hasBegun,
-  Kernel,
-  type KernelLayout,
-  kernelLayout,
-  NONE,
-  notStarted,
-  P,
-  PAGE_OWNER,
-  ProgramFiles,
-  signaled,
-  Task,
-  Unfinished,
-} from "../../core.ts"
+import { Durable } from "../../../../kernel/tables/store.ts"
+import { Errno, exited, NONE, P, PAGE_OWNER, signaled } from "../../../../kernel/tables/layout.ts"
+import { formatFiles, hasBegun, Kernel, ProgramFiles } from "../../core.ts"
+import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
+import { notStarted } from "../../../../kernel/abi/child-status.ts"
+import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
 import { OwnerLossReason } from "../../../../vfs/runtime-error.ts"
 import type { World } from "../../world.ts"
 import { askThrough, Beside, isLeaving, isWaiting, Someone, workerOn } from "../beside.ts"
@@ -124,7 +114,7 @@ class FakeWorker {
     })
   }
   private taskOf(slot: number): Task {
-    return new Task(slot, this.kernel.proc(slot, P.Pid))
+    return makeTask(slot, this.kernel.proc(slot, P.Pid))
   }
   /** Does `work` again while it has to wait. A program that hasn't begun yet learns first why it can't start, and then that it was killed. */
   private async again<T>(work: () => T, check = (): void => this.checkOver()): Promise<T> {
@@ -347,8 +337,9 @@ export function makeRuntime(
   const files = new PageFiles(memory, at, lastCalls, core?.files)
   const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
-  // As in `System`: a page may not sleep.
+  // As in `System`: a page may not sleep, and it says which table is broken.
   kernel.mutex.mayPark = false
+  kernel.broken.errorOf = brokenTable
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const worker = FakeWorker.start(own, { ...programs, ...later })
   const sent: number[] = []

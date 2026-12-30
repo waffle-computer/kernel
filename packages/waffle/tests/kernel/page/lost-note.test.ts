@@ -1,14 +1,10 @@
 /** The page types while somebody else has the lock, and the Worker that does the rest of it then ends in the middle. */
 import { afterAll, expect, test } from "bun:test"
-import {
-  Durable,
-  formatFiles,
-  Kernel,
-  kernelLayout,
-  Master,
-  PAGE_OWNER,
-  Terminals,
-} from "../core.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
+import { formatFiles, Kernel, Terminals } from "../core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { Master } from "../../../kernel/tables/terminal.ts"
+import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { EndingKernel } from "../ending-kernel.ts"
 import { memoryFor, pageCore } from "./api/memory.ts"
 import { Core } from "../core/builds.ts"

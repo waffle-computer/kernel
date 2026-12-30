@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
+import { newStat, OpenFlag, Errno } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { HandleLost, Unreadable } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/flushes.ts"

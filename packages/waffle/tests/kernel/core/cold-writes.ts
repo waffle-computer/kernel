@@ -1,8 +1,8 @@
 /** A write waits for both ends of a file while a second thread replaces its descriptor. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
-import { PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Access, Head } from "../core.ts"
+import { PAGE, Head } from "../../../kernel/tables/store.ts"
+import { Access } from "../../../kernel/tables/layout.ts"
 import { AT_CWD } from "../world.ts"
 import type { atEachStep } from "./between.ts"
 import { ColdFile } from "./cold-file.ts"

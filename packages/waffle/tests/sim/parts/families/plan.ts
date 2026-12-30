@@ -1,5 +1,6 @@
 /** Process 1, its child, and that child's family. Each actor has its own Worker. */
-import { Signal, type WaitFor } from "../../../kernel/core.ts"
+import { Signal } from "../../../../kernel/tables/layout.ts"
+import type { WaitFor } from "../../../../kernel/tables/process.ts"
 import type { Checked } from "../../lock/changes.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 

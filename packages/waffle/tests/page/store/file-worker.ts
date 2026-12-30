@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 /** Looks at the files of a site, damages them, or keeps one open, as something outside the runtime would. */
-import { checksum, PAGE } from "../../kernel/core.ts"
+import { checksum } from "../../../store/log/checksum.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { R } from "../../../store/disk/root.ts"
 import { Deed, type Order } from "./trouble.ts"
 

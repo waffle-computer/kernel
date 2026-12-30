@@ -1,7 +1,7 @@
 /** The page's calls to `poll` and `epoll` in Rust, for one of its processes. */
 import { Sub } from "../abi/poll-wire.ts"
 import { Clock } from "../abi/wire.ts"
-import { EVENT_BYTES, Flag } from "../core-ts/terminals/event-calls.ts"
+import { EVENT_BYTES, Flag } from "../tables/events.ts"
 import { BYTES_AT_ONCE, PAGE_ITSELF, type PageCore } from "./page.ts"
 
 /** The question of `hasEnded`, and that it doesn't want to wait. */

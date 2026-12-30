@@ -10,7 +10,7 @@ import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission/admitted.ts"
 import { MAIN, type Prepared } from "./first-memory.ts"
-import { NONE } from "../core.ts"
+import { NONE } from "../tables/layout.ts"
 import {
   memoryIn,
   PackedError,

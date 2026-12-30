@@ -3,7 +3,7 @@
  * mounted. What is in there, and how far a program has read, only the folder knows. Each of the kernel's two cores has its own `Core`.
  */
 import { FdFlag, Access, FT_DIR } from "../../abi/wire.ts"
-import { FILE_ACCESS, FILE_PATH_ONLY } from "../../core.ts"
+import { FILE_ACCESS, FILE_PATH_ONLY } from "../../tables/layout.ts"
 import type { Caller } from "./rights.ts"
 
 /** So many links of one path are followed, whether they are in the folder or in the kernel's own files. */

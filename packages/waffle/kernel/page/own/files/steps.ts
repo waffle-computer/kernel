@@ -7,21 +7,22 @@ import { type ErrnoCode, Errno, isVfsErrnoError, VfsErrnoError } from "../../../
 import { BLOCK } from "../../../abi/calls.ts"
 import {
   ActsAs,
-  Errno as KernelErrno,
   type FileFacts,
   type PageFilesInRust,
+  type Refused,
+  type SaidBeside,
+} from "../../../core.ts"
+import { Errno as KernelErrno, USER } from "../../../tables/layout.ts"
+import {
   FileType,
   newStat,
   OpenFlag,
   OUTSIDE,
-  type Refused,
   ROOT_INO,
-  type SaidBeside,
-  StoreErrno,
-  type StoreStat,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
   Time,
-  USER,
-} from "../../../core.ts"
+} from "../../../tables/files.ts"
 import { Answer } from "../../../core/shared-numbers.ts"
 import { mustHaveVolume } from "../../loss.ts"
 import type { PageFiles } from "../../page-files.ts"

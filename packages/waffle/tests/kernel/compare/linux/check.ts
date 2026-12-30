@@ -4,7 +4,7 @@
  */
 import type { Case } from "../case.ts"
 import { changesOf } from "../look/look.ts"
-import type { Task } from "../../core.ts"
+import type { Task } from "../../../../kernel/worker/task/task.ts"
 import { callsIn, USER_NAMES } from "../written.ts"
 import { NotOnLinux } from "./call.ts"
 import { lookAt } from "./look.ts"
@@ -36,7 +36,8 @@ export async function runOnLinux(tried: Case, caller: string, scratch: string): 
 async function linesOf(system: LinuxSystem, tried: Case): Promise<string[]> {
   const { program } = system
   const names = namesOf(system)
-  const before = lookAt(system, names)
+  const before = await lookAt(system, names)
   const calls = await callsIn(program, () => tried.call(program), before.files)
-  return calls.concat(changesOf(before.look, lookAt(system, names).look))
+  const after = await lookAt(system, names)
+  return calls.concat(changesOf(before.look, after.look))
 }

@@ -2,7 +2,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import { G } from "../../../core.ts"
+import { G } from "../../../../../kernel/tables/layout.ts"
 import { isInRust } from "../../../core/files.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { ProgramLoadKind } from "../../../../../proc/types.ts"
@@ -10,6 +10,7 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { chooseForFile } from "../../../scene.ts"
+import { noteBroken, uncaughtIn } from "../../broken-note.ts"
 
 await chooseForFile(afterAll)
 
@@ -99,6 +100,23 @@ test("a command that was to be killed asks no more for a lock that never comes b
   await endsInVain(made)
   expect(await end).toBe(ENDED)
 })
+test.skipIf(!isInRust())(
+  "a command that was to be killed leaves no error behind when whoever has the lock finds a broken table",
+  async () => {
+    const { runtime, started, lock, worker } = await runtimeWithLock()
+    const command = runtime.spawn(PROGRAM)
+    while (started.length === 0) await Bun.sleep(1)
+    lock.keep()
+    const uncaught = await uncaughtIn(async () => {
+      command.kill().catch(() => {})
+      await Bun.sleep(LAST_TRY_MS)
+      noteBroken(worker)
+      await Bun.sleep(LAST_TRY_MS)
+    })
+    expect(uncaught).toEqual([])
+    await runtime.dispose().catch(() => {})
+  },
+)
 test("nor does a command that was to get its pipes", async () => {
   const made = await runtimeWithLock()
   made.lock.keep()

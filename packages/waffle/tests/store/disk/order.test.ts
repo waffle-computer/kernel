@@ -1,17 +1,10 @@
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import {
-  FileType,
-  Head,
-  kernelLayout,
-  DISK_OWNER,
-  LossState,
-  PAGE,
-  StoreErrno as Errno,
-  newStat,
-  OpenFlag,
-} from "../../kernel/core.ts"
+import { FileType, Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
+import { Head, LossState, PAGE } from "../../../kernel/tables/store.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
 import { readVolume } from "../../../store/disk/volume.ts"
@@ -26,7 +19,8 @@ import { reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { newWorker, tablesFor, WORKER } from "../../kernel/world.ts"
 import { Programs } from "../programs.ts"
-import { expectSync, putPages as put } from "./checked.ts"
+import { diskSide } from "../../kernel/disk-side.ts"
+import { expectDiskCore, expectSync, putPages as put } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -57,8 +51,9 @@ const lookAll = (store: Programs, count: number): number[] =>
 function laterIn(file: MemoryFile): Programs | undefined {
   const at = kernelLayout({ pages: SIZES.pages, rows: SIZES.inodes, processes: 32 })
   const memory = tablesFor(at)
-  const rescued = rescueLater(memory, at, DISK_OWNER + 1, file)
+  const rescued = rescueLater(memory, at, DISK_OWNER + 1, file, diskSide(memory, at).make)
   if (!rescued) return undefined
+  expectDiskCore(rescued.disk)
   return new Programs(newWorker(memory, at, WORKER, []), rescued.disk)
 }
 const allRight = ({ store, disk }: Mounted): void =>

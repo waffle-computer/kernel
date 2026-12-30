@@ -4,18 +4,13 @@ import {
   FILE_ACCESS,
   FILE_BASE,
   FileKind,
-  HandleField as H,
-  Head,
-  KernelRows,
-  Kind,
-  MAX_FILES,
-  MAX_SOCKETS,
-  ModuleRows,
   PAGE_OWNER,
-  Socket,
-  SOCKET_BASE,
-  SocketType,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { HandleField as H, KernelRows, MAX_FILES, ModuleRows, SOCKET_BASE } from "../core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { MAX_SOCKETS, Socket } from "../../../kernel/tables/rows.ts"
+import { SocketType } from "../../../kernel/tables/sockets.ts"
 import type { KernelTables } from "./processes.ts"
 import type { Tables } from "./tables.ts"
 

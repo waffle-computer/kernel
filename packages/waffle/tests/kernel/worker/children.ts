@@ -2,7 +2,8 @@
 import { expect } from "bun:test"
 import { Answer, WaitHow } from "../../../kernel/core/shared-numbers.ts"
 import { required } from "../../../kernel/core/starting-in-rust.ts"
-import { type Kernel, WaitEvent, WaitFor } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { WaitEvent, WaitFor } from "../../../kernel/tables/process.ts"
 
 export function signalFrom(kernel: Kernel, from: number, pid: number, signal: number): void {
   const { core } = kernel

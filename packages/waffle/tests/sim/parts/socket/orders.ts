@@ -1,5 +1,5 @@
 /** Two processes at one listener or at one connection: each goes on in the middle of the other one's calls, or one of them ends there. */
-import { BLOCK_BYTES, PIPE_BUF } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, PIPE_BUF } from "../../../../kernel/tables/layout.ts"
 import type { ThreadSuite } from "../../engine.ts"
 import { AT } from "../../lock/tables.ts"
 import { everyEndOf } from "../every-end.ts"

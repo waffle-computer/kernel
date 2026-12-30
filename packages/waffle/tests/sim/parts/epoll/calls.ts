@@ -1,5 +1,6 @@
 /** What a program asks an epoll for, whichever core the kernel has. */
-import { type Ctl, Epolls, type Kernel } from "../../../kernel/core.ts"
+import type { Ctl } from "../../../../kernel/tables/events.ts"
+import { Epolls, type Kernel } from "../../../kernel/core.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import { targetOf, untilAnswered } from "../tables.ts"
 

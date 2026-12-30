@@ -11,20 +11,18 @@ import {
   FILE_BASE,
   FileKind,
   PROC_BASE,
-} from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Ioctl, Lflag, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import {
-  Domain,
-  NetErrno,
-  Shut,
-  SocketType,
-} from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Disposition, Errno, F, G, P, Signal } from "../core.ts"
+  Errno,
+  F,
+  G,
+  P,
+  Signal,
+} from "../../../kernel/tables/layout.ts"
+import { MaskChange, Ready, Disposition } from "../../../kernel/tables/process.ts"
+import { DupFlag } from "../../../kernel/abi/file-calls.ts"
+import { Flag, Ctl, EpollBit } from "../../../kernel/tables/events.ts"
+import * as rows from "../../../kernel/tables/rows.ts"
+import { Ioctl, Lflag, PtyFlag } from "../../../kernel/tables/termios.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
 import { newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { Core, coreNamed } from "./builds.ts"

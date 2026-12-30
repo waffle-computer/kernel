@@ -1,35 +1,38 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
+import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { endApp } from "../apps/trees.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
-import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { type ChildStart, Disposition, MaskChange } from "../../../kernel/tables/process.ts"
+import { App, APP_BASE } from "../../../kernel/tables/rows.ts"
+import type { PipePair } from "../../../kernel/core/host-calls.ts"
+import { InputDemand } from "../../../kernel/core/shared-numbers.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
+import { hasBegun, type Kernel, ProgramFiles, ringAlarm, setAlarm } from "../core.ts"
 import {
-  Disposition,
-  hasBegun,
-  LibcOpen,
-  MaskChange,
+  F,
+  FileKind,
+  I,
   NONE,
   P,
-  type ProgramFacts,
-  ProgramFiles,
+  PAGE_OWNER,
+  PIPE_BASE,
   ProcState,
-  ringAlarm,
-  setAlarm,
   Signal,
   W,
   WORKER_BASE,
   WorkerState,
-  Unfinished,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, newWorker, OTHER, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { makeTerminal } from "./page-terminals.ts"
+import { pageBeside, pageProcess } from "./page-world.ts"
 import { joinApp, pipe, takeSignal } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 
@@ -68,7 +71,7 @@ const opens = (path: string, oflags: number): FileAction => ({
   mode: 0,
 })
 function act({ task, world: { calls } }: Hand, action: FileAction): void {
-  calls.act(task, action, new Unfinished(task.slot))
+  applyAction(calls, task, action, new Unfinished(task.slot))
 }
 const OPENS: Readonly<Record<string, Stop>> = {
   "open a file for a child": {
@@ -234,6 +237,39 @@ const ALARMS: Readonly<Record<string, Stop>> = {
     wakes: true,
   },
 }
+function livePipe(kernel: Kernel, slot: number, [read, write]: PipePair): number {
+  const reader = kernel.file(slot, read)
+  const writer = kernel.file(slot, write)
+  if (reader === NONE || writer === NONE) throw new Error("missing pipe descriptor")
+  const readKind: FileKind = kernel.fileWord(reader, F.Kind)
+  const writeKind: FileKind = kernel.fileWord(writer, F.Kind)
+  if (readKind !== FileKind.PipeRead) throw new Error("no reading end")
+  if (writeKind !== FileKind.PipeWrite) throw new Error("no writing end")
+  const pipe = kernel.fileWord(reader, F.Target)
+  if (pipe !== kernel.fileWord(writer, F.Target)) throw new Error("mismatched pipe ends")
+  const row = PIPE_BASE + pipe * I.WORDS
+  if (pipe < 0 || pipe >= kernel.at.pipes || !kernel.words[row + I.State])
+    throw new Error("the pipe is not live")
+  if (kernel.words[row + I.Readers] !== 1 || kernel.words[row + I.Writers] !== 1)
+    throw new Error("the pipe needs one reader and one writer")
+  return pipe
+}
+
+function pagePipes({ world: { kernel } }: Hand, inSweep = false): void {
+  const { core } = kernel
+  const pairs = core ? core.pipes(host, 3, true) : kernel.pipes(host, 3)
+  if (inSweep) return
+  if (kernel.worker !== PAGE_OWNER) throw new Error("the page must make its own pipes")
+  if (typeof pairs === "number") throw new Error(`could not make page pipes: ${pairs}`)
+  const pipes = new Set(Array.from(pairs, (pair) => livePipe(kernel, host, pair)))
+  if (pairs.length !== 3 || pipes.size !== 3) throw new Error("expected three distinct page pipes")
+  if (!core) return
+  for (const [at, [, writer]] of pairs.entries()) {
+    const expected = at === 0 ? InputDemand.Waiting : InputDemand.Wanted
+    if (core.inputDemand(host, writer) !== expected) throw new Error(`wrong demand on pipe ${at}`)
+  }
+}
+
 /** The process that `prepare` made for the page. */
 let host = 0
 const PAGES: Readonly<Record<string, Stop>> = {
@@ -243,8 +279,9 @@ const PAGES: Readonly<Record<string, Stop>> = {
     call: (h) => h.world.kernel.core!.settleIn(host),
   },
   "several pipes of the page": {
-    prepare: (h) => setProcessWord(h.world.kernel, h.task.slot, P.IsPage, 1),
-    call: (h) => h.world.kernel.pipes(h.task.slot, 3),
+    worker: PAGE_OWNER,
+    prepare: (h) => void (host = pageProcess(pageBeside(h.world))),
+    call: pagePipes,
   },
   "end a Worker that rests": {
     prepare: ({ world: { words } }) => {

@@ -2,21 +2,14 @@
  * Does what an order of `kernel/core/making.ts` says with calls in TypeScript, one after another, so that a test can compare what
  * the core makes of it.
  */
-import { InodeField as I, MountField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { mountRow } from "../../../kernel/core-ts/files/src/shared/mounts.ts"
+import { InodeField as I, MountField, ModeFlag } from "../../../kernel/tables/store.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { SIZE_MOST } from "../../../kernel/core-ts/files/src/shared/shared-store.ts"
 import type { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
 import { Making, type Order, type Owner } from "../../../kernel/core/making.ts"
-import {
-  type Files,
-  FileType,
-  ModeFlag,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  StoreErrno as Errno,
-  Waiter,
-} from "../core.ts"
+import type { Files } from "../core.ts"
+import { FileType, newStat, OpenFlag, ROOT_INO, Errno } from "../../../kernel/tables/files.ts"
+import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
 
 type Of<Kind extends Order["kind"]> = Extract<Order, { kind: Kind }>
 type Directory = Of<typeof Making.DIRECTORY>

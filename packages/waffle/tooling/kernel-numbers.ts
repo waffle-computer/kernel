@@ -34,11 +34,13 @@ import { ALWAYS, SHAPES } from "../kernel/lane/shapes.ts"
 import {
   ActsAs,
   Answer,
+  BrokenWord,
   Caller,
   Claimed,
   DiskList,
   FolderFile,
   GoesOn,
+  InputDemand,
   JobFor,
   Leaving,
   NEEDS_MORE,
@@ -62,7 +64,7 @@ import {
   LIBC_CANCEL,
   SPACE_CHILD_STOP,
   SPACE_CHILD_WAIT,
-} from "../kernel/core-ts/combined/calls.ts"
+} from "../kernel/abi/process.ts"
 import {
   DupFlag,
   FOLLOW,
@@ -70,10 +72,11 @@ import {
   NO_DISPATCH,
   STAT_BYTES,
   StatHas,
-} from "../kernel/core-ts/combined/core/five.ts"
-import { Device, FileSystem } from "../kernel/core-ts/combined/devices.ts"
-import { CONTINUED, SENT, STOPPED } from "../kernel/core-ts/combined/kernel/child-status.ts"
-import { INIT_PID, Over } from "../kernel/core-ts/combined/kernel/first.ts"
+  Device,
+  FileSystem,
+} from "../kernel/abi/file-calls.ts"
+import { CONTINUED, SENT, STOPPED } from "../kernel/abi/child-status.ts"
+import { INIT_PID, Over } from "../kernel/tables/apps.ts"
 import {
   Disposition,
   MaskChange,
@@ -82,41 +85,59 @@ import {
   WaitEvent,
   WaitFor,
   WaitResult,
-} from "../kernel/core-ts/combined/kernel/kernel.ts"
-import * as kernel from "../kernel/core-ts/combined/kernel/layout.ts"
-import { FIRST_PROCESS_LOAD } from "../kernel/core-ts/combined/kernel/memory.ts"
+} from "../kernel/tables/process.ts"
+import * as kernel from "../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../kernel/tables/memory.ts"
 import * as regions from "../kernel/core/regions.ts"
-import * as store from "../kernel/core-ts/files/src/shared/layout.ts"
+import * as store from "../kernel/tables/store.ts"
+import { Record as LogRecord, Saved, SavedName } from "../store/log/records.ts"
 import {
-  Record as LogRecord,
-  Saved,
-  SavedName,
-} from "../kernel/core-ts/files/src/shared/records.ts"
-import { May } from "../kernel/core-ts/files/src/shared/lookup.ts"
-import { Mix } from "../kernel/core-ts/files/src/shared/name-hash.ts"
-import { Change } from "../kernel/core-ts/files/src/shared/witness.ts"
-import {
+  May,
   Errno as StoreErrno,
   FileType,
   OpenFlag,
   ROOT_INO,
   SOURCE_WORDS,
-} from "../kernel/core-ts/files/src/store.ts"
-import { C as Command } from "../kernel/core-ts/late/commands.ts"
-import { Entry as ProcEntry, ENTRIES } from "../kernel/core-ts/late/proc.ts"
-import { Kind } from "../kernel/core-ts/terminals/kernel/kinds.ts"
+} from "../kernel/tables/files.ts"
+import { Mix } from "../kernel/tables/name-hash.ts"
+import {
+  Change,
+  ALL_CHANGES,
+  Bit as WatchBit,
+  BlockHead,
+  Event as Notice,
+  EVENTS_TAG,
+  InotifyState,
+  LONGEST_PATH,
+  MOST_BLOCKS,
+  NAME_UNIT,
+  ROWS_TAG,
+} from "../kernel/tables/watches.ts"
+import { C as Command, Entry as ProcEntry, ENTRIES } from "../kernel/tables/commands.ts"
+import { Kind } from "../kernel/tables/kinds.ts"
 import {
   EVENT_BYTES,
   Flag,
   TIMER_BYTES,
   TimerClockName,
   TimerFlag,
-} from "../kernel/core-ts/terminals/event-calls.ts"
-import { Ctl, EpollBit } from "../kernel/core-ts/terminals/kernel/epoll.ts"
-import { SIGNAL_RECORD, SignalRecord } from "../kernel/core-ts/terminals/kernel/events.ts"
-import { Flow, L as Line, RINGS } from "../kernel/core-ts/terminals/kernel/line.ts"
-import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
-import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
+  Ctl,
+  EpollBit,
+  SIGNAL_RECORD,
+  SignalRecord,
+} from "../kernel/tables/events.ts"
+import {
+  Flow,
+  L as Line,
+  RINGS,
+  Master,
+  PTY_MAJOR,
+  TtyCall,
+  Y as TerminalMore,
+  PTMX,
+} from "../kernel/tables/terminal.ts"
+import { LockErrno, LockKind, LockMode } from "../kernel/tables/file-locks.ts"
+import * as rows from "../kernel/tables/rows.ts"
 import {
   Domain,
   NetErrno,
@@ -124,7 +145,7 @@ import {
   Shut,
   SocketState,
   SocketType,
-} from "../kernel/core-ts/terminals/kernel/sockets.ts"
+} from "../kernel/tables/sockets.ts"
 import {
   Cc,
   CC_BYTE,
@@ -138,26 +159,7 @@ import {
   Oflag,
   PtyFlag,
   TermiosWord,
-} from "../kernel/core-ts/terminals/kernel/termios.ts"
-import {
-  Master,
-  PTY_MAJOR,
-  TtyCall,
-  Y as TerminalMore,
-} from "../kernel/core-ts/terminals/kernel/tty.ts"
-import { PTMX } from "../kernel/core-ts/terminals/terminal-calls.ts"
-import {
-  ALL_CHANGES,
-  Bit as WatchBit,
-  BlockHead,
-  Event as Notice,
-  EVENTS_TAG,
-  InotifyState,
-  LONGEST_PATH,
-  MOST_BLOCKS,
-  NAME_UNIT,
-  ROWS_TAG,
-} from "../kernel/core-ts/terminals/kernel/watches.ts"
+} from "../kernel/tables/termios.ts"
 import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/poll-wire.ts"
 import * as socketWire from "../kernel/abi/socket-wire.ts"
 import * as wire from "../kernel/abi/wire.ts"
@@ -460,7 +462,12 @@ const program: readonly Numbers[] = [
     FROM_THREAD,
   }),
 ]
+/** Where the core can find the tables broken. The page says these names, see `placeNames`, so the module has no text. */
+export const PLACES = { EntryWithoutChild: 1, DirtyEntryWithoutParent: 2 } as const
+
 const core: readonly Numbers[] = [
+  states("Place", PLACES),
+  unsigned("broken", BrokenWord),
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),
@@ -471,6 +478,7 @@ const core: readonly Numbers[] = [
   values("job_for", JobFor),
   unsigned("claimed", Claimed),
   unsigned("pipe_ends", PipeEnds),
+  states("InputDemand", InputDemand),
   values("wait_how", WaitHow),
   values("taken_over", TakenOver),
   fields("shown", Shown),

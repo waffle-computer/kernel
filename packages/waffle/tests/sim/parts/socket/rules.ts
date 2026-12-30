@@ -6,7 +6,8 @@
  * queue of the listener or at who waits.
  */
 import { AREA } from "../../../../kernel/core/area.ts"
-import { BLOCK_BYTES, Errno, NetErrno } from "../../../kernel/core.ts"
+import { BLOCK_BYTES, Errno } from "../../../../kernel/tables/layout.ts"
+import { NetErrno } from "../../../../kernel/tables/sockets.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"

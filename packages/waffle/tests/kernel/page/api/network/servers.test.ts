@@ -1,4 +1,5 @@
 /** The servers of programs, as `network()` shows them: a list that says whose they are, news of it, and a way to each. */
+import { socketField } from "../../../audit/sockets.ts"
 import { setProcessWord } from "../../../processes.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type {
@@ -8,16 +9,10 @@ import type {
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { listeningIn } from "../../../../../kernel/sockets/listening.ts"
 import { addedTo } from "../../../../../kernel/core-install.ts"
-import {
-  APP_BASE,
-  App,
-  Domain,
-  Kernel,
-  MAX_SOCKETS,
-  P,
-  Socket,
-  SocketState,
-} from "../../../core.ts"
+import { APP_BASE, App, MAX_SOCKETS, Socket } from "../../../../../kernel/tables/rows.ts"
+import { Domain, SocketState } from "../../../../../kernel/tables/sockets.ts"
+import { Kernel } from "../../../core.ts"
+import { P } from "../../../../../kernel/tables/layout.ts"
 import { bytesOf, Process, textOf, until } from "../../../preview/place.ts"
 import { inet, inet6, unix } from "../../../core/socket-steps.ts"
 import type { FileRuntime } from "../files/file-runtime.ts"
@@ -292,8 +287,8 @@ test("a listener has the address and the family that reach it, and one without a
   // And in its own family: of two connections with IPv6, both ends have it. The server at port 6 has a socket for IPv6 too.
   const withIpv6 = Array.from({ length: MAX_SOCKETS }, (_, socket) => socket).filter(
     (socket) =>
-      sockets.get(socket, Socket.State) === SocketState.CONNECTED &&
-      sockets.get(socket, Socket.Domain) === Domain.INET6,
+      socketField(worker, socket, Socket.State) === SocketState.CONNECTED &&
+      socketField(worker, socket, Socket.Domain) === Domain.INET6,
   )
   expect(withIpv6.length).toBe(5)
 })

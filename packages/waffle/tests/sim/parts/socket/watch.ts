@@ -1,5 +1,7 @@
 /** Writes down what happens to open files, sockets and pipes, in the moment in which somebody stores it. */
-import { Head, KernelRows as K, MAX_SOCKETS, ModuleRows as M } from "../../../kernel/core.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
+import { KernelRows as K, ModuleRows as M } from "../../../kernel/core.ts"
+import { MAX_SOCKETS } from "../../../../kernel/tables/rows.ts"
 import { AT } from "../../lock/tables.ts"
 import { CallWatch } from "../calls.ts"
 import { lentTo } from "../tables.ts"

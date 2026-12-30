@@ -1,41 +1,37 @@
 /** A system with one version of the kernel's core, in which a case is tried. */
 import { setProcessWord } from "../processes.ts"
+import { BLOCK_BASE, HandleField, ModuleRows, TERMINAL_BASE } from "../core.ts"
 import {
-  BLOCK_BASE,
   BLOCK_BYTES,
-  COMPUTED,
-  DentryField,
-  DentryFlag,
-  FileType,
-  Flow,
   Futex,
   G,
-  HandleField,
-  Head,
-  InodeField,
-  LineWord,
   MAX_TERMINALS,
-  LoadField,
-  LoadState,
   MAX_WORKERS,
-  ModuleRows,
-  NAME_REMOVED,
   P,
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
-  RINGS,
   SMALL_PIPE_BYTES,
-  stayBit,
-  stayWord,
   T,
-  type Task,
-  TERMINAL_BASE,
-  TerminalRow,
   W,
   WORD_BYTES,
   WORKER_BASE,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import {
+  COMPUTED,
+  DentryField,
+  DentryFlag,
+  Head,
+  InodeField,
+  LoadField,
+  LoadState,
+  NAME_REMOVED,
+  stayBit,
+  stayWord,
+} from "../../../kernel/tables/store.ts"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { Flow, L as LineWord, RINGS, Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import {
   areAlike,
   clearFreeHandles,

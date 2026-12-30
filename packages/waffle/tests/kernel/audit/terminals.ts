@@ -1,21 +1,16 @@
 import {
   F,
   FILE_BASE,
-  Flow,
-  Kind,
   LEAVING,
-  LineWord as L,
-  MAX_FILES,
   MAX_TERMINALS,
   P,
   ProcState,
-  RINGS,
   Signal,
   T,
-  TERMINAL_BASE,
-  TerminalRow as Y,
-  TtyCall,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { Flow, L, RINGS, Y, TtyCall } from "../../../kernel/tables/terminal.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { MAX_FILES, TERMINAL_BASE } from "../core.ts"
 import { type KernelTables, processRow } from "./processes.ts"
 
 function canRun(words: Int32Array, slot: number): boolean {

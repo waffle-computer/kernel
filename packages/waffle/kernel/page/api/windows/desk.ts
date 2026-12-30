@@ -17,7 +17,7 @@ import {
 import { bytes } from "../../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../../memory/reservations.ts"
 import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../abi/wire.ts"
-import { P, PROC_BASE, ProcState } from "../../../core.ts"
+import { P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
 import {
   type Answer,
   Ask,

@@ -26,7 +26,8 @@ import {
   World,
 } from "./world.ts"
 import type { Behaviour } from "../fake-worker.ts"
-import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../../../core.ts"
+import { MAX_PROGRAMS, NONE } from "../../../../../kernel/tables/layout.ts"
+import { SOURCE_WORDS } from "../../../../../kernel/tables/files.ts"
 import { WAFFLIFY_REVISION } from "../../../../../core/wasi/prepared-receipt.ts"
 import { isSameSource, sourceOf } from "../../../../../kernel/late/source.ts"
 import { withSection } from "../../../../../kernel/worker/pack.ts"

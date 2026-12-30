@@ -1,16 +1,9 @@
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import {
-  loseDisk,
-  Head,
-  LoadField,
-  LoadState,
-  PAGE,
-  StoreErrno as Errno,
-  newStat,
-  OpenFlag,
-} from "../../kernel/core.ts"
+import { loseDisk } from "../../kernel/core.ts"
+import { Head, LoadField, LoadState, PAGE } from "../../../kernel/tables/store.ts"
+import { Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT } from "../../../store/disk/space.ts"

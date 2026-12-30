@@ -1,4 +1,5 @@
-import { StoreErrno as Errno, PAGE } from "../../kernel/core.ts"
+import { Errno } from "../../kernel/tables/files.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { BlockSet } from "./block-set.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 

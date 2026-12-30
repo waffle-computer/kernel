@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { P, PROC_BASE } from "../core.ts"
+import { P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { clock, stopClock } from "../world.ts"
 import { BESIDE_DISK } from "./beside-disk.ts"
 import { Core } from "./builds.ts"

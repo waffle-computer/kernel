@@ -3,6 +3,8 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { setProcessWord } from "../processes.ts"
 import { ALL_ROOM, giveMemory, GROWTH_LIMITS, needs, memoryCalls } from "../given-memory.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
@@ -15,8 +17,11 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
+import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
+import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
+import { areaOf } from "../../../kernel/core/tables.ts"
+import { DupFlag, Device } from "../../../kernel/abi/file-calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import {
   FILE_ACCESS,
@@ -24,7 +29,23 @@ import {
   MAX_WORKERS,
   MOST_BLOCKS,
   MOST_PIPES,
-} from "../../../kernel/core-ts/combined/kernel/layout.ts"
+  BLOCK_BYTES,
+  DISK_OWNER,
+  F,
+  G,
+  Job,
+  KEPT_BLOCKS,
+  MOST_PROCS,
+  NONE,
+  P,
+  PROC_BASE,
+  ProcState,
+  QUEUE_BASE,
+  Signal,
+  THREAD_OVER,
+  W,
+  WORKER_BASE,
+} from "../../../kernel/tables/layout.ts"
 import {
   DiskState,
   IS_RETIRED,
@@ -32,12 +53,13 @@ import {
   PAGE,
   PAGE_WORDS,
   STEP_LOOKS,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+  Head,
+} from "../../../kernel/tables/store.ts"
+import { MaskChange, Ready, Disposition } from "../../../kernel/tables/process.ts"
 import { Volumes } from "../../../kernel/core-ts/late/volumes.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { Network, NETWORK_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { Network, NETWORK_BASE } from "../../../kernel/tables/rows.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import {
@@ -49,30 +71,7 @@ import {
   STOPS,
   tryAll,
 } from "../../../../../lab/combined/core/stops.ts"
-import {
-  BLOCK_BASE,
-  BLOCK_BYTES,
-  Device,
-  DISK_OWNER,
-  Disposition,
-  F,
-  G,
-  Head,
-  Job,
-  KEPT_BLOCKS,
-  MOST_PROCS,
-  NONE,
-  P,
-  Proc,
-  PROC_BASE,
-  ProcState,
-  QUEUE_BASE,
-  Signal,
-  Task,
-  THREAD_OVER,
-  W,
-  WORKER_BASE,
-} from "../core.ts"
+import { BLOCK_BASE, Proc } from "../core.ts"
 import {
   copyInto,
   copyOf,
@@ -186,6 +185,7 @@ class Stopped extends Error {}
 const TIMER_BYTES = 8
 /** More than goes over the stage. */
 const LONG_WRITE = 20_000
+const INTERRUPTED_WRITE = "what an exception has left of a long write"
 const LONG_MS = 1e9
 /** How large a core dump may be: a limit that is only remembered. */
 const CORE = 4
@@ -200,7 +200,7 @@ function child(h: Hand, worker: number = OTHER): Task {
   const { kernel } = h.world
   const slot = kernel.fork(h.task.slot)
   if (slot < 0) throw new Error(`fork: ${slot}`)
-  const task = new Task(slot, kernel.proc(slot, P.Pid))
+  const task = makeTask(slot, kernel.proc(slot, P.Pid))
   setProcessWord(kernel, slot, P.Worker, worker)
   return task
 }
@@ -233,7 +233,7 @@ function going(h: Hand, act: (task: Task) => void, task: Task): void {
 /** A thread waits for what comes through a pipe, which is empty. */
 function readsInVain(h: Hand): void {
   pipe(h)
-  const reader = new Task(thread(h, true), h.task.pid, h.task.slot)
+  const reader = makeTask(thread(h, true), h.task.pid, h.task.slot)
   going(h, () => waits(() => read(h, 0, 100)), reader)
 }
 
@@ -287,16 +287,19 @@ function openAt(h: Hand, path: string, place: number, flags = 0): number {
 }
 /** The calls of the Rust module that a program doesn't make by itself. */
 interface Halves {
-  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): number
+  take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   give_pages_back(caller: number): number
   take_to_fill(caller: number, ...filling: Filling): number
   fill(caller: number, ...filling: Filling): number
 }
 /** A row and the number of its file, a program counted from 1, and a page of it. */
 type Filling = readonly [row: number, file: number, program: number, first: number]
-function inRust({ world, task }: Hand, act: (halves: Halves, caller: number) => number): void {
+function inRust<T>(
+  { world, task }: Hand,
+  act: (halves: Halves, caller: number) => T,
+): T | undefined {
   const core = world.kernel.core as RustCore | undefined
-  if (core) act(core.kernel as unknown as Halves, core.caller(task.slot))
+  if (core) return act(core.kernel as unknown as Halves, core.caller(task.slot))
 }
 const TOOL = "/open/tool"
 /** The first one is copied in one step, and the second one takes several. */
@@ -313,12 +316,50 @@ function withImage<T>(call: (h: Hand) => T): (h: Hand) => T {
   }
 }
 /** One of the two calls that copy the first program into its file. */
-const copies = (name: "take_to_fill" | "fill"): ((h: Hand) => void) =>
+enum CopyStep {
+  Take = "take_to_fill",
+  Fill = "fill",
+}
+const copies = (name: CopyStep, discarded = false): ((h: Hand) => void) =>
   withImage((h) => {
-    const row = h.look(TOOL).ino
-    const file = h.world.files.identityOf(row)
-    inRust(h, (core, caller) => core[name](caller, row, file, 1, 0))
+    const row = h.world.rowOf(h.look(TOOL))
+    const rows = new PageFileRows(h.world.kernel)
+    const file = rows.identityOf(row)
+    const result = inRust(h, (core, caller) => core[name](caller, row, file, 1, 0))
+    const taking = name === CopyStep.Take
+    const held = h.head(Head.HELD + h.world.kernel.worker) !== 0
+    if (result !== (taking ? IMAGE.programs[0]!.length : 0) || held !== taking)
+      throw new Error(`${name} returned ${result}, pages held: ${held}`)
+    if ((rows.sourceSlot(row) !== 0) !== (taking || discarded))
+      throw new Error(`unexpected program contents after ${name}`)
   })
+
+function copyArea({ world: { kernel, at } }: Hand): Uint8Array {
+  const core = kernel.core as RustCore
+  return areaOf(core.modules, at, kernel.worker)
+}
+
+/** Each replay makes a new Worker and clears its private area. Carry over the first call's
+ * source, length and copied byte count so the second call can commit the pages. */
+function copyProgram(): Stop {
+  let wanted: Uint8Array
+  let copied: Uint8Array
+  return {
+    prepare(h) {
+      installs(0)(h)
+      copies(CopyStep.Take)(h)
+      const area = copyArea(h)
+      wanted = area.slice(AREA.WANTED, AREA.CLOSED)
+      copied = area.slice(AREA.COPIED, AREA.COPY_TO)
+    },
+    call(h) {
+      const area = copyArea(h)
+      area.set(wanted, AREA.WANTED)
+      area.set(copied, AREA.COPIED)
+      copies(CopyStep.Fill)(h)
+    },
+  }
+}
 /** Without a disk there is nothing to save, and so nothing to wait for. */
 const savesOr = (h: Hand, call: () => number): unknown => (h.durable ? waits(call) : call())
 /** One step looks at so many places of the maps of a file, and nearly all of these are holes. */
@@ -334,7 +375,7 @@ function aColdDirectory(h: Hand): void {
   const { files, at } = h.world
   mkdir(h, "/open/cold")
   if (!h.durable) return
-  const row = at.inode + h.look("/open/cold").ino * InodeField.WORDS
+  const row = at.inode + h.world.rowOf(h.look("/open/cold")) * InodeField.WORDS
   files.w[row + InodeField.ABSENT] = 1
   files.w[row + InodeField.COUNT] = 1
 }
@@ -665,7 +706,7 @@ const single: Readonly<Record<string, Stop>> = {
       going(h, () => lock(h, 0, Command.SET, LockMode.WRITE, [0, 0]), opened(h))
       LAST.at = thread(h, true)
       const { pid, home } = h.task
-      const second = new Task(LAST.at, pid, home, h.world.kernel.proc(LAST.at, P.Thread))
+      const second = makeTask(LAST.at, pid, home, h.world.kernel.proc(LAST.at, P.Thread))
       going(h, () => waits(() => lock(h, 0, Command.SET_WAIT, LockMode.WRITE, [0, 1])), second)
     },
     call: (h) => h.world.kernel.end(LAST.at, THREAD_OVER),
@@ -1225,32 +1266,51 @@ const single: Readonly<Record<string, Stop>> = {
     several: true,
   },
   // TypeScript takes no pages before it has the bytes.
-  "what an exception has left of a long write": {
+  [INTERRUPTED_WRITE]: {
     prepare: (h) => {
-      openAt(h, "/open/a", 0)
-      inRust(h, ({ take_pages }, caller) => take_pages(caller, 0, 0, LONG_WRITE, 0))
+      const fd = openAt(h, "/open/a", 0)
+      if (!h.world.kernel.core) return
+      const reply = inRust(h, ({ take_pages }, caller) => take_pages(caller, fd, 0, LONG_WRITE, 0))
+      if (
+        typeof reply !== "bigint" ||
+        answerOf(reply) !== Answer.DONE ||
+        valueOf(reply) !== LONG_WRITE
+      )
+        throw new Error(`could not stage a long write: ${reply}`)
+      if (h.head(Head.HELD + h.world.kernel.worker) === 0) throw new Error("no pages were held")
     },
-    call: (h) => inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller)),
-    quiet: true,
+    call: (h) => {
+      if (!h.world.kernel.core) return
+      const result = inRust(h, ({ give_pages_back }, caller) => give_pages_back(caller))
+      if (result !== Answer.DONE || h.head(Head.HELD + h.world.kernel.worker) !== 0)
+        throw new Error(`did not give the pages back: ${result}`)
+    },
   },
   "keep a file that waits for the page": {
     prepare: installs(0),
     call: (h) => {
-      const core = h.world.kernel.core as RustCore
-      core.keepWaiting(h.task.slot, h.look(TOOL).ino, standsFor(0))
+      const { kernel } = h.world
+      const row = h.world.rowOf(h.look(TOOL))
+      const core = kernel.core as RustCore
+      const kept = core.keepWaiting(h.task.slot, row, standsFor(0))
+      if (!Number.isInteger(kept) || kept <= 0) throw new Error(`no waiting file: ${kept}`)
+      const file = kernel.file(h.task.slot, kept - 1)
+      if (file < 0 || new PageFileRows(kernel).rowOf(kernel.fileWord(file, F.Target)) !== row)
+        throw new Error("the descriptor does not hold the waiting file")
     },
   },
   "take pages for a program that somebody changes": {
     prepare: installs(0),
-    call: copies("take_to_fill"),
+    call: copies(CopyStep.Take),
     several: true,
   },
-  "copy a program into its file": {
+  "copy a program into its file": copyProgram(),
+  "give back the pages of a copy whose source is gone": {
     prepare: (h) => {
       installs(0)(h)
-      copies("take_to_fill")(h)
+      copies(CopyStep.Take)(h)
     },
-    call: copies("fill"),
+    call: copies(CopyStep.Fill, true),
   },
   "open a program of several steps to change it": {
     prepare: installs(1),
@@ -1444,7 +1504,7 @@ const single: Readonly<Record<string, Stop>> = {
     prepare: (h) => {
       LAST.at = thread(h, true)
     },
-    call: (h) => going(h, () => threadExit(h), new Task(LAST.at, h.task.pid, h.task.slot)),
+    call: (h) => going(h, () => threadExit(h), makeTask(LAST.at, h.task.pid, h.task.slot)),
   },
   // One is the last end of a pipe, which has to tell the other end.
   "let go of the two files of a call": {
@@ -1554,7 +1614,7 @@ const single: Readonly<Record<string, Stop>> = {
   "wake two of three threads": {
     prepare: (h) => {
       for (const slot of [thread(h, true), thread(h, true), thread(h, true)])
-        going(h, () => waits(() => waitAt(h, WORD)), new Task(slot, h.task.pid, h.task.slot))
+        going(h, () => waits(() => waitAt(h, WORD)), makeTask(slot, h.task.pid, h.task.slot))
     },
     call: (h) => wakeAt(h, WORD, 2),
     wakes: true,
@@ -1706,7 +1766,7 @@ const single: Readonly<Record<string, Stop>> = {
   setpgid: { prepare: aChild, call: (h) => setpgid(h, LAST.pid, LAST.pid) },
   setsid: {
     prepare: aChild,
-    call: (h) => going(h, () => setsid(h), new Task(LAST.at, LAST.pid)),
+    call: (h) => going(h, () => setsid(h), makeTask(LAST.at, LAST.pid)),
   },
   ...eventStops,
   ...watchStops,
@@ -1836,7 +1896,7 @@ const ends: Readonly<Record<string, End>> = {
   "say that the disk Worker is gone, and be lost": {
     prepare(h) {
       askDisk(h)
-      const reader = new Task(thread(h, true), h.task.pid, h.task.slot)
+      const reader = makeTask(thread(h, true), h.task.pid, h.task.slot)
       going(h, () => waits(() => read(h, 0, 100)), reader)
     },
     call: (h) => h.world.kernel.endDiskWaits(),
@@ -2364,7 +2424,7 @@ const READS_PROC = [
   "read the load of the machine",
   "read it for the page",
 ]
-const IN_NO_STEP = new Set(READS_PROC.concat("list", SOCKETS_ONLY_IN_RUST))
+const IN_NO_STEP = new Set(READS_PROC.concat("list", INTERRUPTED_WRITE, SOCKETS_ONLY_IN_RUST))
 /**
  * In TypeScript the page makes several calls for it, or these calls are none of their own, and the disk Worker changes the tables in no
  * steps.
@@ -2376,6 +2436,7 @@ const ONLY_IN_RUST = new Set([
   "the page's process begins in the root directory",
   "take pages for a program that somebody changes",
   "copy a program into its file",
+  "give back the pages of a copy whose source is gone",
   "open a program of several steps to change it",
   "read a program where it is",
   "read a program that somebody has changed",

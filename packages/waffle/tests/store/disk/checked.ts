@@ -1,11 +1,19 @@
 /** Program calls whose outcomes are part of a disk test's setup. */
+import { NamesInRust } from "../../../kernel/core/disk/names.ts"
+import { isInRust } from "../../kernel/core/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { expect } from "bun:test"
-import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
+import { newStat, OpenFlag, Errno } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { VolumeError, type Trouble } from "../../../store/disk/damage.ts"
 import type { Programs } from "../programs.ts"
 
 const CREATE = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
+
+/** A read can succeed on either core, even if the mount silently picked the wrong one. */
+export function expectDiskCore(disk: SharedDisk): void {
+  expect(disk.names instanceof NamesInRust).toBe(isInRust())
+}
 
 export function expectSync(store: Programs, answer = 0): void {
   expect(store.sync()).toBe(answer)

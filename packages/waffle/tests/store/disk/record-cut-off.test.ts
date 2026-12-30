@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from "bun:test"
-import { newStat, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
+import { newStat, Errno } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"

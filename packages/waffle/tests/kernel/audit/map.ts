@@ -1,4 +1,4 @@
-import { DIRECT_PAGES, InodeField, PAGE_WORDS } from "../core.ts"
+import { DIRECT_PAGES, InodeField, PAGE_WORDS } from "../../../kernel/tables/store.ts"
 import type { Tables } from "./tables.ts"
 
 /**

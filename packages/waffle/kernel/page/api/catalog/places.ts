@@ -1,13 +1,13 @@
 /** The files of installed programs. Each has only a source until the program is first wanted, and only a file that nobody has changed since counts as ours. */
 import { ProgramConflictError } from "../../types/programs.ts"
+import type { Files } from "../../../core.ts"
 import {
-  type Files,
   FileType,
   newStat,
   ROOT_INO,
-  StoreErrno as Errno,
-  type StoreStat,
-} from "../../../core.ts"
+  Errno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
 import { isSameSource } from "../../../late/source.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
 import { KernelError } from "../../own/kernel-error.ts"

@@ -5,24 +5,18 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import { Waiter } from "../../../kernel/core-ts/late/askings.ts"
-import { fillWaiting } from "../../../kernel/late/filled.ts"
 import {
-  Durable,
-  Errno,
-  FIRST_PROCESS_LOAD,
-  formatFiles,
-  Head,
-  LoadField,
-  LoadState,
-  MAX_FDS,
-  newStat,
+  Waiter,
   NO_PROGRAM,
   NO_THREAD,
-  OpenFlag,
-  ROOT_INO,
   Unfinished,
-} from "../core.ts"
+} from "../../../kernel/worker/task/unfinished.ts"
+import { fillWaiting } from "../../../kernel/late/filled.ts"
+import { Durable, Head, LoadField, LoadState } from "../../../kernel/tables/store.ts"
+import { Errno, MAX_FDS, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
+import { formatFiles } from "../core.ts"
+import { newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import { NearDisk } from "../late/near-disk.ts"
 import { newWorker, OTHER, stopClock, type World, worldOn } from "../world.ts"
 import { coreFile } from "./files.ts"
@@ -79,11 +73,12 @@ class Waiting {
     const errno = make(this.other, standsFor(FIRST), size)
     if (errno !== 0) throw new Error(`it can't be promised: ${errno}`)
     const stat = newStat()
-    this.other.stat(ROOT_INO, PATH, true, stat)
+    const found = this.other.stat(ROOT_INO, PATH, true, stat)
+    if (found !== 0 || stat.row <= 0) throw new Error(`no promised file: ${found}`)
     this.row = stat.row
   }
   get isWaiting(): boolean {
-    return this.other.isElsewhere(this.row)
+    return this.page.rust.rows.sourceSlot(this.row) !== 0
   }
   get pagesLeft(): number {
     return this.other.w[Head.PAGES_LEFT]!
@@ -98,7 +93,7 @@ class Waiting {
     const { kernel, files } = this.world
     const { row, bytes } = this
     const by = new Unfinished(NO_THREAD)
-    by.filling = { row, file: this.other.identityOf(row), program: NO_PROGRAM, first: 0 }
+    by.filling = { row, file: this.page.rust.rows.identityOf(row), program: NO_PROGRAM, first: 0 }
     const attempt = (): number => kernel.core!.bring(by, { bytes, source: standsFor(FIRST) })
     files.waiter = Waiter.OWN
     f.equal("it waits for the disk", attempt(), BLOCK)
@@ -108,7 +103,7 @@ class Waiting {
     return files.patient(attempt)
   }
   /** One step of the page. */
-  step(first: number, bytes = this.bytes, file = this.other.identityOf(this.row)): number {
+  step(first: number, bytes = this.bytes, file = this.page.rust.rows.identityOf(this.row)): number {
     const filling = { row: this.row, file, program: NO_PROGRAM, first }
     const next = this.page.rust.fill(filling, { bytes, source: standsFor(FIRST) })
     if (next === undefined) throw new Error("it isn't in Rust")
@@ -117,11 +112,18 @@ class Waiting {
   async contents(): Promise<Uint8Array> {
     const { other } = this
     const handle = await other.patient(() => other.open(ROOT_INO, PATH, OpenFlag.READ, 0))
+    if (!(handle > 0)) throw new Error(`no file to read: ${handle}`)
     const into = new Uint8Array(this.bytes.length + PAGE)
     let done = 0
-    for (let count = 1; count > 0; done += count)
-      count = await other.patient(() => other.read(handle, into.subarray(done), done))
-    await other.patient(() => other.close(handle))
+    for (;;) {
+      const count = await other.patient(() => other.read(handle, into.subarray(done), done))
+      if (!Number.isInteger(count) || count < 0 || count > into.length - done)
+        throw new Error(`invalid read count: ${count}`)
+      if (count === 0) break
+      done += count
+    }
+    if ((await other.patient(() => other.close(handle))) !== 0)
+      throw new Error("could not close the file")
     return into.subarray(0, done)
   }
   async isRight(f: Findings): Promise<void> {
@@ -155,7 +157,7 @@ const cases: Record<string, Case> = {
     f.equal("no row", files.hold(0, standsFor(FIRST)), 0)
     const handle = files.hold(it.row, standsFor(FIRST))
     f.isTrue(`the handle: ${handle}`, handle > 0)
-    it.other.unlink(ROOT_INO, PATH)
+    f.equal("unlink", it.other.unlink(ROOT_INO, PATH), 0)
     f.equal("its row", files.inoOf(handle), it.row)
     f.equal("the fill", await it.filled(), 0)
     const stat = newStat()
@@ -209,7 +211,7 @@ const cases: Record<string, Case> = {
     const before = it.pagesLeft
     f.equal("others", await it.filled(it.bytes, OTHERS), 0)
     f.equal("too few", await it.filled(it.bytes.subarray(1)), -Errno.IO)
-    f.equal("another file", it.step(0, it.bytes, it.other.identityOf(it.row) + 1), 0)
+    f.equal("another file", it.step(0, it.bytes, it.page.rust.rows.identityOf(it.row) + 1), 0)
     f.equal("too few, by the page", it.step(0, it.bytes.subarray(1)), -Errno.IO)
     f.equal("it waits", it.isWaiting, true)
     f.equal("pages taken", before - it.pagesLeft, 0)
@@ -218,13 +220,19 @@ const cases: Record<string, Case> = {
   },
   async "a file that is emptied between two steps stays empty"(f) {
     const it = new Waiting()
+    const before = it.pagesLeft
     const first = it.step(0)
+    if (first !== STEP_PAGES || it.pagesLeft >= before || !it.isWaiting)
+      throw new Error(`no first step before truncate: ${first}`)
     const { other } = it
     const handle = other.open(ROOT_INO, PATH, OpenFlag.WRITE | OpenFlag.TRUNC, 0)
-    f.isTrue("it is open", handle > 0)
-    other.close(handle)
+    if (!(handle > 0)) throw new Error(`could not truncate: ${handle}`)
+    f.equal("close after truncate", other.close(handle), 0)
+    f.equal("no longer waiting", it.isWaiting, false)
     f.equal("the next step", it.step(first), 0)
+    f.equal("pages held by the page", it.other.w[Head.HELD + PAGE_OWNER], 0)
     f.equal("bytes", (await it.contents()).length, 0)
+    f.equal("free pages", it.pagesLeft, before)
     f.isWhole(it.h)
   },
   async "a Worker waits until the disk has made room"(f) {
@@ -262,7 +270,7 @@ const cases: Record<string, Case> = {
     f.equal("a Worker", await it.filled(), -Errno.NOSPC)
     f.equal("it waits", it.isWaiting, true)
     f.isWhole(it.h)
-    it.other.unlink(ROOT_INO, PATH)
+    f.equal("unlink", it.other.unlink(ROOT_INO, PATH), 0)
     f.isTrue("the pages are free again", it.pagesLeft >= before)
     f.isWhole(it.h)
   },

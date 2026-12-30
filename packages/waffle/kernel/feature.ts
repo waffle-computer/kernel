@@ -1,4 +1,4 @@
-import type { modules } from "./core.ts"
+import type { modules } from "./modules.ts"
 
 type Modules = typeof modules
 

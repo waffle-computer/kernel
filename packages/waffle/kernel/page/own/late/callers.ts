@@ -1,7 +1,7 @@
 /** Calling whoever brings files for a product: they can be told to stop, and what they throw is what a program gets. */
 import * as programErrnos from "../../../../core/control/errno.ts"
 import { Errno, isVfsErrnoError } from "../../../../vfs/errno.ts"
-import { StoreErrno } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../tables/files.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import { unlessAborted } from "../../../late/aborts.ts"
 

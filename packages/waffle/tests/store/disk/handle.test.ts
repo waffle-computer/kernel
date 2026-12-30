@@ -5,22 +5,18 @@ import {
   DiskHold,
   FileState,
   Head,
-  isInDoubt,
   InodeField,
   LOAD_ROOM,
   LoadField,
   LoadState,
-  kernelLayout,
-  DISK_OWNER,
   PAGE,
-  failForGood,
-  type StoreSizes as Sizes,
-  StoreErrno as Errno,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  type StoreStat as Stat,
-} from "../../kernel/core.ts"
+  type Sizes,
+} from "../../../kernel/tables/store.ts"
+import { isInDoubt } from "../../../kernel/tables/disk.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { failForGood } from "../../kernel/core.ts"
+import { Errno, newStat, OpenFlag, ROOT_INO, type Stat } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost, SiteCleared } from "../../../store/disk/disk-file.ts"
 import {
@@ -44,7 +40,7 @@ import { tablesFor } from "../../kernel/world.ts"
 import { expectSyncWait, reopens } from "./reopens.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { Programs } from "../programs.ts"
-import { expectRemoved, removeIfPresent } from "./checked.ts"
+import { expectDiskCore, expectRemoved, removeIfPresent } from "./checked.ts"
 
 await chooseForFile(afterAll)
 
@@ -264,7 +260,10 @@ async function tablesOf(file: OpenFile): Promise<Buffer> {
   const memory = tablesFor(at)
   const { make } = diskSide(memory, at)
   // Retry in the same tables. Only the store, not the kernel clock or the disk's scratch, must match.
-  await readWithRetries(file, (volume) => showVolume(memory, at, DISK, volume, 100, make))
+  const disk = await readWithRetries(file, (volume) =>
+    showVolume(memory, at, DISK, volume, 100, make),
+  )
+  expectDiskCore(disk)
   return Buffer.from(memory, at.base * Int32Array.BYTES_PER_ELEMENT, at.bytes)
 }
 

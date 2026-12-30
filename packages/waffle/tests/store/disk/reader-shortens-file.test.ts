@@ -1,7 +1,8 @@
 /** A hidden tab whose last save was refused, and another tab that only reads meanwhile. */
 import { afterAll, expect, test } from "bun:test"
 import { tellSeen } from "../../../store/disk/disk-hold.ts"
-import { OpenFlag, PAGE } from "../../kernel/core.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { liveDay, LoopFile, SIZES } from "../disk-day.ts"
 import { type Mounted, mounted } from "../mounted.ts"

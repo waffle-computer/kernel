@@ -2,7 +2,7 @@
 import { failures, type StartFailure } from "../../../proc/start-errno.ts"
 import type { ProcessExit, ProcessExitKind } from "../../../proc/types.ts"
 import { ChildCode } from "../../abi/wire.ts"
-import { codeOf, startErrnoOf, valueOf } from "../../core.ts"
+import { codeOf, startErrnoOf, valueOf } from "../../abi/child-status.ts"
 
 const Kind = {
   EXITED: "exited",

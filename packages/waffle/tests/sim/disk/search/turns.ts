@@ -79,6 +79,7 @@ const turnSuite = (name: string, odds: Odds, ...witnesses: readonly string[]) =>
   searchSuite({
     name,
     program: "turns-program.ts",
+    usesStore: true,
     input: turnsInput(odds),
     checks: Object.values(TurnCheck),
     witnesses: witnesses.concat(WENT_ON, STOPPED, TORN_ROOT, ENDED),

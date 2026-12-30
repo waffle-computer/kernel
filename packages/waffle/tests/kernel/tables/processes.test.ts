@@ -1,5 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
-import { Errno } from "../core.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
 import { createHost, programTask, tryCreateHost } from "../processes.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"

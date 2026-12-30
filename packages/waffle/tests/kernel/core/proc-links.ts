@@ -14,9 +14,10 @@ import {
   RIGHT_WRITE,
   SetTime,
 } from "../../../kernel/abi/wire.ts"
-import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
+import { Change } from "../../../kernel/tables/watches.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Errno, FOLLOW, P } from "../core.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { clock, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
