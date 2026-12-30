@@ -1,5 +1,5 @@
 /** A small kernel without programs, on which the five calls can be tried. */
-import { openedProgram } from "./program-files.ts"
+import { expectProgramClosed, openedProgram } from "./program-files.ts"
 import { programsFor } from "../../kernel/worker/starting.ts"
 import { HostSignals } from "./host-signals.ts"
 import { ProgramStarts } from "./program-start.ts"
@@ -506,6 +506,7 @@ export function keepProgram({ calls, kernel }: World, slot: number): number {
     return answer
   } finally {
     programs.close(slot, opened.handle, by)
+    expectProgramClosed(calls, opened.handle)
   }
 }
 /** The program that `slot` runs is a file, which stays open for it. */
