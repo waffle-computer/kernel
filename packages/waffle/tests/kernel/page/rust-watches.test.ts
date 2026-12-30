@@ -2,10 +2,10 @@
 import { tryCreateHost } from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { PathRows } from "../core/path-rows.ts"
-import { CombinedCalls, PageInRust } from "../core.ts"
+import { holderOf, LockKeeper } from "../lock-keeper.ts"
+import { PageInRust } from "../core.ts"
 import { Errno, G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { ModeFlag } from "../../../kernel/tables/store.ts"
-import { idle } from "../world.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { addConsole } from "../../../kernel/devices/console.ts"
@@ -112,9 +112,8 @@ inRust("terminal creation cannot switch cores on a missing instance", async () =
 })
 
 inRust("the host installs no second open or stat for the console", () => {
-  // As in a host, select the core before the constructor installs any registered features.
-  const { kernel, files, image } = pageStore().beside.world.calls
-  const calls = new CombinedCalls(kernel, files, image, idle)
+  const { calls } = pageStore().beside.world
+  expect(calls.kernel.core).toBeDefined()
   addConsole(calls)
   expect(calls.devices.has(CONSOLE)).toBe(false)
   expect(calls.deviceStats.has(CONSOLE)).toBe(false)
@@ -260,8 +259,10 @@ for (const operation of ["watch", "terminal"] as const)
     const before = page.words[G.Marks]!
     // The test deliberately leaves the lock across turns.
     page.mutex.onMisused = () => {}
-    page.mutex.take()
-    page.set(G.Marks, before + 1)
+    const lock = new LockKeeper(page, PAGE_OWNER)
+    lock.take()
+    lock.cutOff(G.Marks, before + 1)
+    expect(page.words[G.Marks]).toBe(before + 1)
     try {
       if (operation === "watch") await watches.watch("/", listener)
       else {
@@ -270,7 +271,7 @@ for (const operation of ["watch", "terminal"] as const)
         core!.terminals.askEnd(number!)
       }
       expect(page.words[G.Marks]).toBe(before)
-      expect(page.mutex.held()).toBe(false)
+      expect(holderOf(page)).toBe(0)
     } finally {
       watches.stop()
     }

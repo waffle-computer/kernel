@@ -740,7 +740,7 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program] = programOf()
     const { kernel } = h.world
     const sender = h.task.slot
-    kernel.beFirst(sender)
+    h.world.programs.beFirst(sender)
     h.as(1)
     const epoll = program.epoll()!
     const signals = program.signalfd(-1, setOf(Signal.INT, Signal.CHLD), Flag.NONBLOCK)!

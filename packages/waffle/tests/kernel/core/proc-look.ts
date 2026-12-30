@@ -21,7 +21,7 @@ export class Look {
   constructor(private readonly f: Findings) {
     this.h.addProc()
     this.program = new Program(this.h)
-    this.h.world.kernel.beFirst(0)
+    this.h.world.programs.beFirst(0)
   }
   /** A child in another Worker, which has begun a program. */
   child(command = LOOK): Task {

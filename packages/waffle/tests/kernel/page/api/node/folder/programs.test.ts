@@ -6,7 +6,7 @@ import { computer, type Seen } from "../../../../../../kernel/node/folder/comput
 import { programsIn } from "../../../../../../kernel/node/folder/install.ts"
 import type { Contents } from "../../../../../../kernel/worker/program-file.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import { ProgramFiles } from "../../../../../../kernel/core.ts"
+import { programsFor } from "../../../../../../kernel/worker/starting.ts"
 import { Unfinished } from "../../../../../../kernel/worker/task/unfinished.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { makeWorld, type World } from "../../../../world.ts"
@@ -45,7 +45,7 @@ beforeEach(() => {
   })
   const elsewhere = programsIn(world.calls)
   const { proc } = world.seat
-  const files = new ProgramFiles(world.calls)
+  const files = programsFor(world.calls)
   function look(path: string): number {
     const found = files.find(proc, path, new Unfinished(proc.slot))
     if (typeof found === "number") return found
@@ -69,7 +69,7 @@ test("a program that the computer can't look at isn't started, and isn't left op
   expect(looks).toBeGreaterThan(2)
 })
 test("a thread keeps only the last program that it was about to start", () => {
-  const { kernel, seat } = world
+  const { programs, seat } = world
   const { slot } = seat.proc
   const before = openIn(tree)
   for (const program of [find(), find()]) {
@@ -77,7 +77,7 @@ test("a thread keeps only the last program that it was about to start", () => {
     program.close()
   }
   expect(openIn(tree)).toEqual(before.concat(tree.at("tool")))
-  kernel.releaseFiles(slot)
+  programs.releaseFiles(slot)
   expect(openIn(tree)).toEqual(before)
 })
 test("a program that was written to while it was read isn't started", () => {

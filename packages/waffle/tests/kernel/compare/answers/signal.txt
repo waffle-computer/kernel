@@ -15,7 +15,7 @@ hold back a signal that has come
 hold back a signal that another thread can take
   wakes root and root's thread
   root: blocked none → INT
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 let in a signal that is handled
   root: blocked INT → none
@@ -32,7 +32,7 @@ let in a signal that stops the program
 leave a signal of the process to another thread
   wakes root and root's thread
   root: blocked none → INT
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 wait with another mask
   root: blocked none → INT, puts back none → no signals
@@ -114,16 +114,16 @@ a signal to handle that is held back
 a signal to handle that was sent to the thread
   answers 15 true
   root: pending TERM → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 several signals to handle
   answers 32 from a thread,15 from a thread,1,17
   root: pending TERM CANCEL → none, shared HUP CHLD → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 a signal to handle that the next program gets
   answers none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 leave with a signal whose handler has not begun
   wakes root
@@ -179,24 +179,24 @@ the last thread of a stopped program stands still
   root: news stopping → stopped, news signal none → STOP
   thread 2 of root: active 1 → none
   may stop with: thread 2 of root: active 1 → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 one of two threads of a stopped program stands still
   thread 2 of root: active 1 → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 the last thread stands still, and its parent hears of it
   wakes root
   root: shared none → CHLD, last child none → 6 was stopped by STOP
   child 1: active 1 → none, news stopping → stopped, news signal none → STOP
   may stop with: child 1: active 1 → none
-  no Linux has checked this: `world.kernel.setRunning`
+  no Linux has checked this: `world.programs`
 
 a thread stands still for one that wants to copy their memory
   answers false,true,true
   wakes root
   thread 2 of root: active 1 → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 the end of a thread that no signal may cut short
   root: threads 1 → none, its threads 2 → none
@@ -216,12 +216,12 @@ set it anew
 set it anew in another thread
   answers Infinity 250
   root: alarm at Infinity and every 250 ms → at Infinity and every 100 ms, alarm seen to by none → thread 2 of root
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 stop the alarm of another thread
   answers Infinity 0
   root: alarm at Infinity → none, alarm seen to by thread 2 of root → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 read an alarm
   answers Infinity 250
@@ -246,7 +246,7 @@ a program sets its alarm
 a program sets its alarm in another thread
   itimer_set → 0, [0 0 0 0 -295967297 0 999000 0]
   root: alarm at 5700000000000 → at 1701000001001.001, alarm seen to by thread 2 of root → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 a program stops its alarm
   itimer_set → 0, [0 0 250000 0 -295967297 0 999000 0]
@@ -306,14 +306,14 @@ the alarm rings, and will again
 
 the alarm of another thread doesn't ring here
   answers Infinity
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 the alarm rings in a thread when the first one has left
   answers Infinity
   wakes root and root's thread
   root: state runs → is killed by ALRM, alarm at 0 → none, alarm seen to by thread 2 of root → none, exit none → signal ALRM
   thread 2 of root: state runs → is killed by ALRM
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 an alarm that isn't due doesn't ring
   answers Infinity
@@ -323,12 +323,12 @@ the thread leaves that sees to the alarm
   wakes root
   root: threads 1 → none, its threads 2 → none, alarm seen to by thread 2 of root → none
   thread 2 of root is gone
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 the first thread leaves, and sees to the alarm
   wakes root's thread
   root: worker 1 → -1, thread 1 → none, blocked none → all but none, now first left, alarm seen to by none → thread 2 of root
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 the alarm goes to the next program
   wakes root

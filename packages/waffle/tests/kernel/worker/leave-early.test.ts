@@ -1,4 +1,5 @@
 /** A forked process whose next program is not compiled yet: its parent goes on in the instance that they share. */
+import { WorkerJobs } from "../worker-jobs.ts"
 import { expect } from "bun:test"
 import { compile } from "../../../kernel/worker/compile.ts"
 import { sh } from "./driver.ts"
@@ -24,7 +25,7 @@ interface Given {
 }
 class RoomyHost extends SuspendHost {
   override exec(...given: Parameters<SuspendHost["exec"]>): number {
-    this.kernel.room = 1
+    new WorkerJobs(this.kernel).setRoom(1)
     return super.exec(...given)
   }
 }

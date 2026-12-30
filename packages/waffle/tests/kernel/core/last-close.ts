@@ -86,7 +86,7 @@ export const LAST_CLOSES: Readonly<Record<string, Stop>> = {
   },
   "begin a program that a deleted file is closed for": {
     prepare: (h) => hasDeleted(h, FILE, Open.CLOEXEC),
-    call: (h) => h.world.kernel.prepareExec(h.task.slot),
+    call: (h) => h.world.programs.prepareExec(h.task.slot),
     several: true,
   },
   "chdir out of a directory that is gone": {
@@ -274,7 +274,7 @@ export const LAST_CLOSE_CASES: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { kernel, files, at, tasks } = h.world
     hasLost(h)
-    opensProgram(newWorker(kernel.memory, at, GONE, tasks), "/bin/tool")
+    opensProgram(newWorker(kernel.memory, at, GONE, tasks), "/bin/tool", h.task)
     h.unlink("/bin/tool")
     await kernel.recover(GONE)
     f.equal("files that wait to be freed", files.w[Head.DYING]!, 0)

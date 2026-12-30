@@ -42,8 +42,8 @@ test("the page returns a lock won after condemnation before reusing the number",
   expect(result.held).toBe(false)
   expect(result.undone).toBe(0)
   if (release) expect(release).toHaveBeenCalledWith(GONE)
-  const { kernel } = workerOn(page.memory, page.at, GONE, [])
-  kernel.begin()
+  const { kernel, jobs } = workerOn(page.memory, page.at, GONE, [])
+  jobs.begin()
   expect(createHost(kernel, GONE)).toBeGreaterThanOrEqual(0)
 })
 
