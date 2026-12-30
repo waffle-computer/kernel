@@ -64,6 +64,9 @@ export class SystemImage {
   nameOf(number: number): string {
     return this.entries[number]?.name ?? `program ${number}`
   }
+  sizeOf(index: number): number {
+    return this.entries[index]!.size
+  }
   bytesOf(index: number): Uint8Array {
     const { at, size } = this.entries[index]!
     return this.bytes.subarray(at, at + size)
