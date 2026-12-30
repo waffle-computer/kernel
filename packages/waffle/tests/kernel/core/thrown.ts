@@ -5,7 +5,7 @@
  * its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
 import { handlesOf } from "../audit/handles.ts"
-import { setProcessWord, endProcess } from "../processes.ts"
+import { endProcess } from "../processes.ts"
 import { comparisonFiles } from "../in-typescript.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
