@@ -21,9 +21,9 @@ afterEach(async () => {
 })
 const PATH = "/tmp/image"
 const SIZE = 3 * PAGE
-/** Its rows begin before the mapped part and end behind it. Both edges are inside a pixel. */
+/** Its rows begin before the mapped part and end behind it. Each edge is inside a pixel: in row 1, and in row 66. */
 const image = {
-  offset: PAGE - 1000,
+  offset: PAGE - 1002,
   width: 300,
   height: 70,
   stride: 1000,
@@ -44,8 +44,13 @@ testInRust("the page and a port see a mapped part, and the sender's position sta
   const fd = sender.open(PATH, { access: Access.Read | Access.Write })
   const { home } = await mapper.map(fd, PAGE)
   // Only the mapped part has these. The store still has the old bytes.
-  home.fill(200, 5, 5000)
-  bytes.fill(200, PAGE + 5, PAGE + 5000)
+  for (const [from, to] of [
+    [0, 5000],
+    [PAGE - 5000, PAGE],
+  ] as const) {
+    home.fill(200, from, to)
+    bytes.fill(200, PAGE + from, PAGE + to)
+  }
 
   // A listener comes first, with the same open file as the sender.
   const pixels = pixelsFor(page)

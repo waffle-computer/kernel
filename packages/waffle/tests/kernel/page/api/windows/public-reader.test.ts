@@ -17,7 +17,7 @@ const testInRust = test.skipIf(core === Core.TYPESCRIPT)
 
 const made: Made[] = []
 afterEach(async () => {
-  for (const { runtime } of made.splice(0)) await runtime.dispose().catch(() => {})
+  for (const { runtime } of made.splice(0)) await runtime.dispose()
 })
 const PATH = "/tmp/image"
 /** The files are in blocks of it. */
@@ -30,6 +30,13 @@ function start(): Made {
   return all
 }
 type Read = (request: ReadRectsRequest) => Promise<Uint8Array>
+async function expectFrom(
+  ways: readonly Read[],
+  request: ReadRectsRequest,
+  expected: Uint8Array,
+): Promise<void> {
+  for (const read of ways) expect(await read(request)).toEqual(expected)
+}
 /** The same file, read by the page and through a port. */
 async function reading(bytes = pattern()) {
   const { runtime, beside } = start()
@@ -57,13 +64,9 @@ testInRust(
       { x: 0, y: 1, width: 2, height: 1 },
       { x: 1, y: 0, width: 1, height: 1 },
     ])
-    for (const read of ways) {
-      expect(await read({ ...image, handle })).toEqual(wanted)
-      expect(await read({ ...image, handle, rects })).toEqual(
-        packed(pattern(), { ...image, rects }),
-      )
-      expect(await read({ ...image, handle, rects: [] })).toEqual(new Uint8Array(0))
-    }
+    await expectFrom(ways, { ...image, handle }, wanted)
+    await expectFrom(ways, { ...image, handle, rects }, packed(pattern(), { ...image, rects }))
+    await expectFrom(ways, { ...image, handle, rects: [] }, new Uint8Array(0))
   },
 )
 testInRust("cells of any size, and rows and cells that cross the blocks of the file", async () => {
@@ -84,8 +87,8 @@ testInRust("cells of any size, and rows and cells that cross the blocks of the f
       stride: width * bytesPerPixel,
       rects: [{ x: 0, y: 0, width, height }],
     }
-    for (const each of [request, whole])
-      for (const read of ways) expect(await read({ ...each, handle })).toEqual(packed(bytes, each))
+    await expectFrom(ways, { ...request, handle }, packed(bytes, request))
+    await expectFrom(ways, { ...whole, handle }, packed(bytes, whole))
   }
 })
 testInRust("a wrong image is EINVAL and an unknown number EBADF, on both ways", async () => {
@@ -134,9 +137,9 @@ testInRust(
     const { filesystem, handle, ways } = await reading()
     await filesystem.move(PATH, "/tmp/other")
     await filesystem.writeFile(PATH, pattern().fill(1))
-    for (const read of ways) expect(await read({ ...image, handle })).toEqual(wanted)
+    await expectFrom(ways, { ...image, handle }, wanted)
     await filesystem.remove("/tmp/other")
-    for (const read of ways) expect(await read({ ...image, handle })).toEqual(wanted)
+    await expectFrom(ways, { ...image, handle }, wanted)
   },
 )
 testInRust(
@@ -149,21 +152,19 @@ testInRust(
     for (const at of [0, 2]) {
       expect(system.readFrom(fd, two)).toBe(2)
       expect(two).toEqual(pattern().slice(at, at + 2))
-      for (const read of ways) expect(await read({ ...image, handle })).toEqual(wanted)
+      await expectFrom(ways, { ...image, handle }, wanted)
     }
     // Bytes 4 and 5 are the program's next ones, and the last pixel of the first row that is wanted here is 5 and 6.
     expect(system.writeTo(fd, Uint8Array.of(99, 98))).toBe(2)
     const changed = pattern()
     changed.set([99, 98], 4)
-    for (const read of ways)
-      expect(await read({ ...image, handle })).toEqual(packed(changed, image))
+    await expectFrom(ways, { ...image, handle }, packed(changed, image))
     expect(system.readFrom(fd, two)).toBe(2)
     expect(two).toEqual(pattern().slice(6, 8))
     // The program ends its use, and the page's file stays open.
     expect(system.close(fd)).toBe(0)
     expect(system.unlink(PATH)).toBe(0)
-    for (const read of ways)
-      expect(await read({ ...image, handle })).toEqual(packed(changed, image))
+    await expectFrom(ways, { ...image, handle }, packed(changed, image))
   },
 )
 testInRust("a file that became too short is EINVAL until it is long enough again", async () => {
@@ -177,7 +178,7 @@ testInRust("a file that became too short is EINVAL until it is long enough again
   expect(by.truncate(system.task, fd, pattern().length)).toBe(0)
   const last = pattern()
   last[last.length - 1] = 0
-  for (const read of ways) expect(await read({ ...image, handle })).toEqual(packed(last, image))
+  await expectFrom(ways, { ...image, handle }, packed(last, image))
   expect(system.close(fd)).toBe(0)
 })
 testInRust(
