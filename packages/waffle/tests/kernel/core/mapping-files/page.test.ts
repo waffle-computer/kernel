@@ -1,28 +1,32 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
-import { EBADF, EINVAL, EIO } from "../../../../core/control/errno.ts"
+import { EAGAIN, EBADF, EINVAL, EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { Access, Open, Whence } from "../../../../kernel/abi/wire.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
 import { AS_ITSELF, AT_POSITION, type PageCore } from "../../../../kernel/core/page.ts"
-import { Answer } from "../../../../kernel/core/shared-numbers.ts"
+import { PageFilesInRust } from "../../../../kernel/core/page-files-in-rust.ts"
+import { ActsAs, Answer } from "../../../../kernel/core/shared-numbers.ts"
 import { ROOM_TRIES } from "../../../../kernel/core.ts"
 import { Unfinished } from "../../../../kernel/core-ts/combined/unfinished.ts"
-import { Busy, PartState } from "../../../../kernel/shared-memory/calls.ts"
+import { Busy, Pages, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { serveFiles } from "../../../../kernel/shared-memory/files/page.ts"
 import { FileVisits } from "../../../../kernel/shared-memory/files/visit.ts"
-import { Head, LockTaken } from "../../core.ts"
+import { Head, LockTaken, OpenFlag, PAGE_WORDS, STEP_LOOKS } from "../../core.ts"
+import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { chooseForFile } from "../../scene.ts"
 import { Core } from "../builds.ts"
-import type { Volume } from "../disk-volume.ts"
-import { heldOff, PATH } from "../mapping-pages/file.ts"
+import { CREATE, Volume } from "../disk-volume.ts"
+import { File, heldOff, PATH } from "../mapping-pages/file.ts"
 import { coreOf, pageBeside, pageProcess } from "../page-world.ts"
-import { bytesOf, readAt } from "../programs.ts"
+import { bytesOf, fillText, readAt, resize, writeAt } from "../programs.ts"
 import { coldFile, coldPages, HOME, LATER, PAGE, PART, REST, Shared, SIZE, tick } from "./shared.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 const text = (value: string): number[] => Array.from(new TextEncoder().encode(value))
+/** What the kernel notes for a change of size over several parts. */
+const RESIZE = -(2 ** 31) + 4
 const never = new AbortController().signal
 
 /** The page with a process and a descriptor of its own. A turn makes its step again as `PageTurns` does. */
@@ -165,9 +169,8 @@ inRust("a long write that waits for the part gives its pages back and is made on
   p.file.free()
 })
 
-inRust("a lock that is taken right after the write doesn't make it a second time", () => {
-  const p = new PageSide()
-  const bytes = new Uint8Array(3 * PAGE).fill(7)
+/** Somebody takes the lock after each write at the position, before the page can move that back. */
+function withLateLock(p: PageSide): { take(isTaken: boolean): void } {
   const core = p.page.needed
   // With a second descriptor the position belongs to both, so moving it needs the lock.
   expect(core.dup(p.slot, p.fd, 0, false, false)).toBeGreaterThan(p.fd)
@@ -185,9 +188,15 @@ inRust("a lock that is taken right after the write doesn't make it a second time
     if (isTaken) throw new LockTaken("seek")
     awaitLock()
   }
+  return { take: (now) => void (isTaken = now) }
+}
+inRust("a lock that is taken right after the write doesn't make it a second time", () => {
+  const p = new PageSide()
+  const bytes = new Uint8Array(3 * PAGE).fill(7)
+  const lock = withLateLock(p)
   const write = () => p.page.writeLong(p.slot, p.fd, bytes, AT_POSITION, AS_ITSELF)
   expect(write).toThrow(LockTaken)
-  isTaken = false
+  lock.take(false)
   expect(write()).toBe(AREA.STAGE_BYTES)
   expect(p.raised).toBe(1)
   expect(p.position).toBe(AREA.STAGE_BYTES)
@@ -213,13 +222,146 @@ inRust(
 
 inRust("the next long write is a new one, also when nobody came back for the last", () => {
   const p = new PageSide()
+  const lock = withLateLock(p)
+  const write = (byte: number) => {
+    const bytes = new Uint8Array(3 * PAGE).fill(byte)
+    return p.page.writeLong(p.slot, p.fd, bytes, AT_POSITION, AS_ITSELF)
+  }
+  expect(() => write(7)).toThrow(LockTaken)
   p.page.over()
-  const bytes = new Uint8Array(3 * PAGE).fill(7)
-  expect(p.page.writeLong(p.slot, p.fd, bytes, 0, AS_ITSELF)).toBe(AREA.STAGE_BYTES)
-  p.page.over()
-  expect(p.page.writeLong(p.slot, p.fd, bytes, PAGE, AS_ITSELF)).toBe(AREA.STAGE_BYTES)
+  lock.take(false)
+  const { position } = p
+  expect(write(8)).toBe(AREA.STAGE_BYTES)
   expect(p.raised).toBe(2)
+  expect(Array.from(p.file.home.subarray(position, position + 2))).toEqual([8, 8])
   p.file.free()
+})
+
+inRust("a long write that fails after it has got pages gives them back", async () => {
+  const { file, volume } = coldFile()
+  const p = new PageSide(file)
+  p.serveDisk(volume)
+  await p.visit(PART, 1)
+  file.h.world.store[Head.DISK_GONE] = 1
+  const free = file.h.head(Head.PAGES_LEFT)
+  const bytes = new Uint8Array(3 * PAGE)
+  expect(p.page.writeLong(p.slot, p.fd, bytes, 0, AS_ITSELF)).toBe(-EIO)
+  expect(file.h.head(Head.PAGES_LEFT)).toBe(free)
+  file.free()
+})
+
+inRust("a turn that ends without its long write gives the pages back", () => {
+  const p = new PageSide()
+  const { h } = p.file
+  const free = h.head(Head.PAGES_LEFT)
+  const { mutex } = h.other.kernel
+  // Somebody has the lock when the page has its pages and looks for the part.
+  p.beforeGet = () => void mutex.tryTake()
+  const bytes = new Uint8Array(3 * PAGE)
+  const write = () => p.page.writeLong(p.slot, p.fd, bytes, 0, AS_ITSELF)
+  expect(write).toThrow(LockTaken)
+  p.beforeGet = () => {}
+  expect(h.head(Head.PAGES_LEFT)).toBeLessThan(free)
+  mutex.drop()
+  p.page.over()
+  expect(h.head(Head.PAGES_LEFT)).toBe(free)
+  expect(p.raised).toBe(0)
+  p.file.free()
+})
+
+for (const isShared of [false, true]) {
+  const whose = isShared ? "that others can move" : "of its own"
+  inRust(`a short write of the page over the end of a part, at a position ${whose}`, () => {
+    const p = new PageSide()
+    const { h } = p.file
+    const files = new PageFilesInRust(p.page)
+    const how = { acts: ActsAs.Itself }
+    const handle = files.open(PATH, OpenFlag.READ | OpenFlag.WRITE, 0, how)!
+    expect(handle).toBeGreaterThan(0)
+    const { slot, fd } = files.descriptorOf(handle)!
+    if (isShared) expect(p.page.needed.dup(slot, fd, 0, false, false)).toBeGreaterThan(fd)
+    const position = (): number => files.seek(handle, 0, Whence.CUR)!
+    expect(files.seek(handle, PART - 4, Whence.SET)).toBe(PART - 4)
+    const bytes = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])
+    // One step for each answer. So a lock or a wait that comes in between is before a new call.
+    expect(files.write(handle, bytes)).toBe(4)
+    expect(position()).toBe(PART)
+    expect(() => heldOff(h, () => files.write(handle, bytes.subarray(4)))).toThrow(LockTaken)
+    expect(position()).toBe(PART)
+    expect(files.write(handle, bytes.subarray(4))).toBe(4)
+    expect(position()).toBe(PART + 4)
+    expect(Array.from(p.file.home.subarray(PART - 5))).toEqual([HOME, 1, 2, 3, 4])
+    expect(readAt(h, p.file.fd, PART, 6)).toBe(0)
+    expect(Array.from(bytesOf(h))).toEqual([5, 6, 7, 8].concat(text(REST).slice(4, 6)))
+    expect(p.raised).toBe(1)
+
+    expect(files.seek(handle, PART - 4, Whence.SET)).toBe(PART - 4)
+    p.file.busy(Busy.Take)
+    expect(files.write(handle, bytes)).toBe(BLOCK)
+    expect(position()).toBe(PART - 4)
+    p.file.busy(Busy.Release)
+    expect(files.write(handle, bytes, PART - 4)).toBe(4)
+    expect(position()).toBe(PART - 4)
+    expect(files.write(handle, bytes.subarray(0, 0))).toBe(0)
+    p.file.free()
+  })
+}
+
+inRust(
+  "a change of the page over several parts is refused after one call, and asks no disk",
+  () => {
+    const p = new PageSide()
+    const core = p.page.needed
+    const { kernel } = core
+    const area = new DataView(core.stage.buffer, core.stage.byteOffset - AREA.STAGE, AREA.BYTES)
+    let calls = 0
+    const refuse = (answer: bigint) => (): bigint => {
+      calls++
+      area.setInt32(AREA.NEED_FIRST, RESIZE, true)
+      return answer
+    }
+    const needs = BigInt(Answer.NEEDS) << 32n
+    const { asked } = p.page
+    Object.assign(core, { kernel: { ...kernel, write: refuse(needs), truncate: refuse(needs) } })
+    expect(p.page.write(p.slot, p.fd, new Uint8Array(4), SIZE, AS_ITSELF)).toBe(-EAGAIN)
+    expect(p.page.truncate(p.slot, p.fd, 0, AS_ITSELF)).toBe(-EAGAIN)
+    Object.assign(core, { kernel: { ...kernel, truncate: refuse(1n) } })
+    expect(p.page.truncate(p.slot, p.fd, 0, AS_ITSELF)).toBe(-EAGAIN)
+    expect(calls).toBe(3)
+    expect(p.page.asked).toBe(asked)
+    Object.assign(core, { kernel })
+    p.file.free()
+  },
+)
+
+inRust("the page empties a long mapped file in several steps", () => {
+  const h = new Hand(false)
+  const fd = h.open(PATH, CREATE)
+  // More places than one step looks at, with a page in each map of them.
+  const size = 2 * STEP_LOOKS * PAGE
+  expect(resize(h, fd, size)).toBe(0)
+  for (let at = size - PAGE; at > 0; at -= PAGE_WORDS * PAGE)
+    expect(writeAt(h, fd, at, fillText(h, "far"))).toBe(0)
+  const file = new File(h, fd)
+  file.run(Pages.Load)
+  file.home.fill(HOME)
+  const p = new PageSide(file)
+  const core = p.page.needed
+  const { kernel } = core
+  const { truncate } = kernel as unknown as Record<string, (...words: unknown[]) => bigint>
+  let calls = 0
+  const counted = (...words: unknown[]): bigint => {
+    calls++
+    return truncate!(...words)
+  }
+  Object.assign(core, { kernel: { ...kernel, truncate: counted } })
+  expect(p.page.truncate(p.slot, p.fd, 0, AS_ITSELF)).toBe(0)
+  Object.assign(core, { kernel })
+  // The first one also asks for the part.
+  expect(calls).toBeGreaterThan(2)
+  expect(h.look(PATH).size).toBe(0)
+  expect(file.home.every((byte) => byte === 0)).toBe(true)
+  file.free()
 })
 
 inRust(

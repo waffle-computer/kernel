@@ -140,9 +140,6 @@ export interface PageCalls {
     poll_oneoff(asked: number, told: number, count: number, out: number): number
     fd_close(fd: number): number
     fd_read(fd: number, pieces: number, count: number, out: number): number
-    fd_write(fd: number, pieces: number, count: number, out: number): number
-    fd_pwrite(fd: number, pieces: number, count: number, place: bigint, out: number): number
-    fd_filestat_set_size(fd: number, bytes: bigint): number
     fd_seek(fd: number, offset: bigint, whence: number, out: number): number
     fd_readdir(fd: number, to: number, room: number, cookie: bigint, out: number): number
     path_readlink(
@@ -201,6 +198,9 @@ interface ByteCalls {
   read_at(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   take_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
   write_pages(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  write(caller: number, fd: number, place: number, bytes: number, how: number): bigint
+  truncate(caller: number, fd: number, bytes: bigint, how: number): bigint
+  write_nothing(caller: number, fd: number, place: number, isList: number, how: number): bigint
   seek(caller: number, fd: number, offset: bigint, whence: number): bigint
 }
 /** Imports of the bridge for the bytes of mapped files, see `FileImports`. */
@@ -261,6 +261,14 @@ function noCore(cause: unknown): VfsErrnoError {
   const errno = cause instanceof RangeError ? VfsErrno.ENOMEM : VfsErrno.EIO
   return new VfsErrnoError(errno, `The kernel's core can't start: ${String(cause)}`, { cause })
 }
+/** What `PageCore.move` has to know of a call beside what that answers. */
+const Moves = {
+  READS: { write: false, asks: false },
+  WRITES: { write: true, asks: false },
+  /** Nothing else makes the call. So when the kernel names what it needs, this asks the disk for it. */
+  WRITES_ALONE: { write: true, asks: true },
+} as const
+type Moves = (typeof Moves)[keyof typeof Moves]
 /** The call would have to wait. */
 class WouldWait extends Error {}
 const never = ((): never => {
@@ -318,6 +326,9 @@ export class PageCore {
         readonly count: number
       }
     | undefined
+
+  /** Who has pages for a long write that didn't use them. */
+  private borrower: number | undefined
 
   /** `onError` hears why there is no instance. Each caller handles that failure. `now` is the clock of the pauses. */
   constructor(
@@ -491,6 +502,7 @@ export class PageCore {
     this.waiting.clear()
     this.parts?.forgetAll()
     this.owed = undefined
+    this.giveBack()
   }
   /** Whether the last call has opened a file that wasn't there before. */
   get hasMade(): boolean {
@@ -637,9 +649,9 @@ export class PageCore {
     let done = 0
     while (done < into.length) {
       const left = into.length - done
-      const came = this.move(slot, AS_ITSELF, (calls, caller) =>
-        calls.read_at(caller, fd, place + done, left, Step.WHOLE),
-      )
+      const read = (calls: ByteCalls, caller: number): bigint =>
+        calls.read_at(caller, fd, place + done, left, Step.WHOLE)
+      const came = this.move(slot, AS_ITSELF, read, Moves.READS)
       if (came === undefined || came < 0) return done > 0 ? done : came
       const count = came & ~NEEDS_MORE
       into.set(this.instance!.core.stage.subarray(0, count), done)
@@ -662,30 +674,84 @@ export class PageCore {
     beside: Beside,
   ): number | undefined {
     if (this.owed) return this.goBack(this.owed)
-    const room = this.move(slot, beside, (calls, caller) =>
-      calls.take_pages(caller, fd, place, from.length, Step.WHOLE),
-    )
+    const take = (calls: ByteCalls, caller: number): bigint =>
+      calls.take_pages(caller, fd, place, from.length, Step.WHOLE)
+    const room = this.move(slot, beside, take, Moves.READS)
     if (room === undefined || room < 0) return room
+    const count = this.writeBorrowed(slot, fd, from.subarray(0, room), place, beside)
+    if (count === undefined || place !== AT_POSITION || count <= 0 || count === room) return count
     const { core } = this.instance!
-    core.held.add(from.subarray(0, room))
-    const count = this.move(
-      slot,
-      beside,
-      (calls, caller) => calls.write_pages(caller, fd, place, room, Step.WHOLE),
-      true,
-    )
-    const caller = core.caller(this.processOf(slot))
-    if (count === undefined || count === BLOCK) {
-      // Others can need the pages meanwhile. The page makes both calls again.
-      core.locked("give_pages_back", caller)
-      return count
-    }
-    if (place !== AT_POSITION || count <= 0 || count === room) return count
     // The kernel has kept the place for the rest, but the page writes that in a new call, which begins at the position.
     const bytes = this.view.getUint32(core.stage.byteOffset - AREA.STAGE + AREA.REST, true)
     if (bytes === NO_REST || bytes === 0) return count
-    this.owed = { fd, caller, bytes, count }
+    this.owed = { fd, caller: core.caller(this.processOf(slot)), bytes, count }
     return this.goBack(this.owed)
+  }
+  /** The kernel has lent pages for `from`. */
+  private writeBorrowed(
+    slot: number,
+    fd: number,
+    from: Uint8Array,
+    place: number,
+    beside: Beside,
+  ): number | undefined {
+    const { core } = this.instance!
+    this.borrower = core.caller(this.processOf(slot))
+    try {
+      core.held.add(from)
+      const write = (calls: ByteCalls, caller: number): bigint =>
+        calls.write_pages(caller, fd, place, from.length, Step.WHOLE)
+      const count = this.move(slot, beside, write, Moves.WRITES)
+      if (count !== undefined && count >= 0) this.borrower = undefined
+      return count
+    } finally {
+      // Others can need the pages meanwhile. When the page comes again, it makes both calls again.
+      this.giveBack()
+    }
+  }
+  /** While somebody has the lock they stay here. The next long write gives them back, or the end of this turn. */
+  private giveBack(): void {
+    const { borrower, instance } = this
+    if (borrower === undefined || !instance || this.kernel.broken.found()) return
+    try {
+      instance.core.locked("give_pages_back", borrower)
+      this.borrower = undefined
+    } catch (error) {
+      if (!(error instanceof LockTaken)) throw error
+    }
+  }
+  /**
+   * The same for up to `BYTES_AT_ONCE`, which go over the stage. It is one step of the kernel: with a lock that is taken, or with
+   * something to wait for, no byte has gone into the file. Where a file is kept in another way, the step ends before that.
+   */
+  write(
+    slot: number,
+    fd: number,
+    from: Uint8Array,
+    place: number,
+    beside: Beside,
+  ): number | undefined {
+    const write = (calls: ByteCalls, caller: number): bigint => {
+      if (from.length === 0)
+        return calls.write_nothing(caller, fd, place, Number(false), Step.WHOLE)
+      // Whatever came before this try may have used the stage.
+      this.instance!.core.stage.set(from)
+      return calls.write(caller, fd, place, from.length, Step.WHOLE)
+    }
+    return this.move(slot, beside, write, Moves.WRITES_ALONE)
+  }
+  /** Gives an open file another size. A long one gets shorter in steps. When one has to wait, the page begins with the first again. */
+  truncate(slot: number, fd: number, bytes: number, beside: Beside): number | undefined {
+    let how: number = Step.MORE
+    for (;;) {
+      const cut = (calls: ByteCalls, caller: number): bigint =>
+        calls.truncate(caller, fd, BigInt(bytes), how)
+      const more = this.move(slot, beside, cut, Moves.WRITES_ALONE)
+      if (more === undefined || more <= 0) return more
+      // Nothing has changed yet when this is no step, but a change over several mapped parts.
+      if ((this.parts?.parts.need() ?? 0) < 0) return -Errno.AGAIN
+      how = Step.MORE | Step.LATER
+    }
   }
   /** When somebody has the lock, the page comes here again with the same write, which is done already. */
   private goBack({ fd, caller, bytes, count }: NonNullable<PageCore["owed"]>): number {
@@ -702,7 +768,7 @@ export class PageCore {
     slot: number,
     beside: Beside,
     call: (calls: ByteCalls, caller: number) => bigint,
-    write = false,
+    { write, asks }: Moves,
   ): number | undefined {
     const process = this.prepared(slot, beside)
     if (process === undefined) return undefined
@@ -725,6 +791,11 @@ export class PageCore {
       if (answer === Answer.FROM_DISK || answer === BLOCK) {
         this.waiting.add(process)
         return BLOCK
+      }
+      if (answer === Answer.NEEDS && asks) {
+        // Bytes behind a gap across several mapped parts. The kernel has said so, and has changed nothing. The disk can't help.
+        const isResize = (parts?.parts.need() ?? 0) < 0
+        return isResize ? -Errno.AGAIN : this.askFor(process)
       }
       if (answer === Answer.NOT_HERE || answer === Answer.NEEDS) return undefined
       return answer < 0 ? answer : Number(BigInt.asUintN(COUNT_BITS, reply))

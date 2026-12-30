@@ -13,6 +13,7 @@ import { AREA } from "../../../kernel/core/area.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import {
+  AS_ITSELF,
   BYTES_AT_ONCE,
   FROM_ROOT,
   PAGE_ITSELF,
@@ -1008,9 +1009,7 @@ const memoryStops: Readonly<Record<string, Stop>> = {
       if (errno !== 0) throw new Error(`allocation: ${errno}`)
     }),
     call: onPage(({ core, slot }) => {
-      const errno = core.make(slot, (calls) =>
-        calls.wasi_snapshot_preview1.fd_filestat_set_size(0, 1n),
-      )
+      const errno = core.truncate(slot, 0, 1, AS_ITSELF)
       if (errno !== 0) throw new Error(`shrink: ${errno}`)
     }),
   },
