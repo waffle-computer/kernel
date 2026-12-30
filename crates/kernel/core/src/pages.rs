@@ -445,7 +445,7 @@ pub fn is_memory_spent(volume: i32, pages: i32) -> bool {
 pub fn after_a_save(edit: Edit) -> Refusal {
     if had_changes(edit) {
         // Without a save the disk Worker would write all of it and still have one to end.
-        Need::Save.note(edit.worker().area())
+        Need::Save(0).note(edit.worker().area())
     } else {
         Errno::ENOSPC.into()
     }

@@ -30,8 +30,9 @@ pub enum Need {
     Room(u32),
     /// Wait for the previous user of the load row to get its answer.
     Previous,
-    /// The disk is full, so it has to be tried again.
-    Save,
+    /// The disk is full, so it has to be tried again. For so many free pages, or with 0 for something else. Only the disk Worker looks at
+    /// that number, for what it does itself.
+    Save(u32),
     /// Retry the file operation with this part's buffer and Busy.
     Mapping(MemoryObjectId),
 }
@@ -50,7 +51,7 @@ impl Need {
             Need::Pages(inode, first, count) => (Some(inode), first as i32, count),
             Need::Room(pages) => (None, store::LOAD_ROOM, pages),
             Need::Previous => (None, PREVIOUS, 0),
-            Need::Save => (None, SAVE, 0),
+            Need::Save(pages) => (None, SAVE, pages),
             Need::Mapping(part) => (None, MAPPING, part.word() as u32),
         };
         area.need_of().put(of);
