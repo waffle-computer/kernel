@@ -53,7 +53,9 @@ export class Look {
   read(fd: number, bytes = ROOM): string {
     this.program.list([BUFFER, bytes])
     this.f.equal(`read of ${fd}`, this.program.read(fd), 0)
-    return asText(this.program.bytes.slice(BUFFER, BUFFER + (this.program.moved ?? 0)))
+    const { moved } = this.program
+    if (moved === undefined) throw new Error(`the read of ${fd} does not say how much it moved`)
+    return asText(this.program.bytes.slice(BUFFER, BUFFER + moved))
   }
   text(path: string): string {
     const fd = this.open(path)
