@@ -65,8 +65,8 @@ function eventWith(h: Hand, low: number, high = 0): number {
 }
 const signalFile = (h: Hand, signal: Signal): number =>
   new EventProgram(h).signalfd(-1, setOf(signal))!
-/** The page can make a pipe that wakes `source` with the first request for its bytes. Those ends are descriptors of `source`. */
-function deferredPipe(f: Findings, { world: { kernel, processes } }: Hand, source: number): void {
+/** The page can make a pipe that wakes `source` with the first request for its bytes. Its ends are descriptors of `source`. Answers the reading one. */
+function deferredPipe(f: Findings, { world: { kernel, processes } }: Hand, source: number): number {
   const { core } = kernel
   const made = core ? core.pipes(source, 1, true) : processes.pipes(source, 1)
   if (typeof made === "number") throw new Error(`no pipe: ${made}`)
@@ -77,6 +77,7 @@ function deferredPipe(f: Findings, { world: { kernel, processes } }: Hand, sourc
     owner.update(() => owner.set(row, source + 1))
   }
   f.equal("who hears of the first request", kernel.words[row], source + 1)
+  return read
 }
 /** That this poll has to wait, and after how many milliseconds it would look again. */
 function sleeps(f: Findings, h: Hand, program: Program, wanted: number, ...asked: Asked[]): void {
@@ -99,7 +100,8 @@ const cases: Readonly<Record<string, Case>> = {
     const program = new EventProgram(h)
     const [read, poll, watch, count, writer] = [0, 2, 4, 6, 7]
     const source = h.task.slot
-    for (const _ of [read, poll, watch, count]) deferredPipe(f, h, source)
+    for (const fd of [read, poll, watch, count])
+      f.equal("where it is read", deferredPipe(f, h, source), fd)
     // The child has the same ends, and asks.
     const reader = (program.by = childOf(h, h.task, WORKER))
     const before = kernel.proc(source, P.Wake)
