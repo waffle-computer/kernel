@@ -48,7 +48,6 @@ class RustPageFiles {
   ) {
     this.memory = inRust.rows.memory
     this.lock = inRust.lock
-    this.lock.mayPark = false
     this.w = inRust.rows.w
     this.at = inRust.rows.at
     this.turns = new PageTurns(inRust, this)
