@@ -1,6 +1,5 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import { setProcessWord } from "../processes.ts"
-import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, parkPlacement, type Placement, type Seat } from "../../../kernel/abi/placement.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
@@ -125,7 +124,7 @@ export function joinApp(
 export const parking: { park?: (() => void) | undefined } = {}
 
 const placementOf = ({ calls }: World, seat: () => Seat<Task>): Placement<Task> =>
-  parkPlacement(calls as Calls<Task>, () => {
+  parkPlacement(calls, () => {
     if (!parking.park) throw new StillWaits(seat())
     parking.park()
   })
