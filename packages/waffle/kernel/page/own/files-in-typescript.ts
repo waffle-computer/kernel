@@ -1,5 +1,5 @@
 /** Only the comparison page owns a TypeScript file store. */
-import { Files } from "../../core.ts"
+import { Files, Volumes } from "../../core.ts"
 import { PAGE_OWNER } from "../../tables/layout.ts"
 import type { KernelLayout } from "../../tables/memory.ts"
 import type { LastCalls } from "./last-calls.ts"
@@ -7,6 +7,7 @@ import type { PageFiles } from "../page-files.ts"
 
 export class FilesInTypescript extends Files {
   readonly inRust = undefined
+  readonly volumes = new Volumes(this)
 
   constructor(
     memory: SharedArrayBuffer,

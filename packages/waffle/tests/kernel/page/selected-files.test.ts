@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, mock, spyOn, test } from "bun:test"
 import { Pending } from "../../../kernel/late/pending.ts"
 import { sourceOf } from "../../../kernel/late/source.ts"
-import type { PageFilesInRust } from "../../../kernel/core.ts"
+import { ActsAs, type PageFilesInRust } from "../../../kernel/core.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { PageStore } from "../../../kernel/page/own/store.ts"
 import { fillOnPage } from "../../../kernel/page/own/fill-on-page.ts"
@@ -50,13 +50,17 @@ test("a page can write and read without a Worker or a disk", async () => {
   expect(handlesOf(files)).toEqual(before)
 })
 
-test("a sync ticket names this request and wakes the disk", () => {
+const WAKE_HANG_MS = 10_000
+
+test("a sync ticket names this request and wakes the disk", async () => {
   const { files } = emptyPage()
   const { w } = files
   const want = w[Head.SYNC_WANT]!
   const wake = w[Head.DISK_WAKE]!
   Atomics.store(w, Head.DISK_IDLE, DiskState.IDLE)
+  const waiting = Atomics.waitAsync(w, Head.DISK_WAKE, wake, WAKE_HANG_MS)
   const ticket = files.askSync()
+  expect(await waiting.value).toBe("ok")
   expect(ticket).toBe(want + 1)
   expect(w[Head.SYNC_WANT]).toBe(ticket)
   expect(w[Head.DISK_WAKE]).toBe(wake + 1)
@@ -225,10 +229,23 @@ rustOnly("aborting between committed parts leaves the original file pending for 
   expect(open()).toBe(before)
   expect(files.w[Head.HELD + PAGE_OWNER]).toBe(0)
   expect(files.isElsewhere(stat.row)).toBe(true)
-  await root.rename("data", "moved")
-  const signal = new AbortController().signal
-  expect(await pending.bringContents(stat.row, stat.source, signal, { bytes })).toBe(0)
-  expect(await read(root, "moved")).toBe(text)
+  // Queue a real rename behind the first committed part and ahead of the next one.
+  let move: Promise<number> | undefined
+  const rename = (): number => rust.sure(rust.rename("/work/data", "/work/moved", { acts: ActsAs.Itself }))
+  const moving = spyOn(rust, "fill").mockImplementation((part, contents) => {
+    const next = fill(part, contents)
+    if (next !== undefined && next > 0) move ??= files.patient(rename)
+    return next
+  })
+  try {
+    const signal = new AbortController().signal
+    expect(await pending.bringContents(stat.row, stat.source, signal, { bytes })).toBe(0)
+    expect(await move).toBe(0)
+  } finally {
+    moving.mockRestore()
+  }
+  expect((await root.stat("moved")).ino).toBe(BigInt(stat.ino))
+  expect(await read(root, "moved", bytes.length)).toBe(text)
   expect(open()).toBe(before)
   await root.close()
 })

@@ -15,10 +15,12 @@ import type { KernelLayout } from "../tables/memory.ts"
 import type { TableOwner } from "./host/table-owner.ts"
 
 export class PageFileRows {
+  readonly memory: SharedArrayBuffer
   readonly w: Int32Array
   readonly at: KernelLayout
 
-  constructor({ words, at }: TableOwner) {
+  constructor({ memory, words, at }: TableOwner) {
+    this.memory = memory
     this.w = words.subarray(at.base)
     this.at = at
   }
