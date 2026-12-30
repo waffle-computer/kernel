@@ -18,6 +18,12 @@ const steps = [
   [5, 4 - HALF, 5, 5, 4],
   // Behind by a whole cycle less one.
   [5, 6, 5, 5, 4],
+  // An exchange that waited for more than half a cycle, also when Brought is about as old.
+  [5, 4, 4 - HALF, 4, 4],
+  [1, -1, -2 - HALF + 2 ** 32, -1, -1],
+  [5, 3 - HALF, 4 - HALF, 4 - HALF, 3 - HALF],
+  // A turn from ahead is the oldest there is, with others in the memory too.
+  [5, 4, 6, 4, 4],
 ] as const
 
 function keepsNewer(

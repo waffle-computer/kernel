@@ -414,18 +414,16 @@ pub extern "C" fn mapping_exchange(
         {
             return Err(Errno::EAGAIN.into());
         }
-        // This only bounds the supplied pre-scan value. Taking a fresh
-        // since here could skip notes written during the exchange.
-        let now = settled(memory);
-        if advance && (now.wrapping_sub(brought) as i32) < 0 {
-            return Err(Errno::EINVAL.into());
-        }
         let row = id.row();
-        let next = brought.wrapping_sub(u32::from(has_company(locked.quiet(), me)));
         // An exchange that waited brings an older turn than one that passed
         // it. Neither can be ahead of now, so the nearer one is newer, also
-        // across zero and however far back the other one is.
-        let advances = advance && now.wrapping_sub(next) < now.wrapping_sub(row.brought().load());
+        // across zero and however far back the other one is. Taking a fresh
+        // since here could skip notes written during the exchange. The sum
+        // doesn't wrap, because the oldest turn would become the newest.
+        let now = settled(memory);
+        let company = u32::from(has_company(locked.quiet(), me));
+        let behind = now.wrapping_sub(brought).saturating_add(company);
+        let advances = advance && behind < now.wrapping_sub(row.brought().load());
         let mut notes = locked.notes();
         if advances {
             notes.note(row.brought());
@@ -435,7 +433,7 @@ pub extern "C" fn mapping_exchange(
         // Busy orders publishers. Atomic stores also publish to threads
         // deciding whether they need to take Busy at all on entry.
         if advances {
-            row.brought().without_lock().store(next);
+            row.brought().without_lock().store(now.wrapping_sub(behind));
         }
         row.seen().without_lock().store_long(seen);
         Ok(())

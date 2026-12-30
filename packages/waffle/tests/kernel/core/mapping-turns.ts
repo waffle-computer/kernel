@@ -190,8 +190,6 @@ function exchange(): void {
   equal(words[brought], INITIAL - 1)
   words[copy + MapRow.Flags] = rights | Flags.Changing
   const since = turn(Turn.Since)
-  equal(publish(BIG, since + 1, true), -Errno.INVAL)
-  equal(longs[seen], BIG - 1n)
   equal(publish(BIG, since, true), 0)
   equal(longs[seen], BIG)
   equal(words[brought], since)
