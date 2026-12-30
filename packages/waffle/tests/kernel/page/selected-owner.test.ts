@@ -8,9 +8,12 @@ import {
   G,
   HOME,
   LANES,
+  MOST_PROCS,
   NO_BIRTH,
   NONE,
+  P,
   PAGE_OWNER,
+  ProcState,
   W,
   WORKER_BASE,
   WorkerState,
@@ -258,3 +261,30 @@ test.skipIf(selected === Core.TYPESCRIPT)(
     }
   },
 )
+
+test("a negative slot cannot end the page process with the same low bits", async () => {
+  const run = await start()
+  const { kernel } = run.system
+  try {
+    const slot =
+      kernel instanceof Kernel ? kernel.createHost(kernel.worker) : kernel.page.newProcess()
+    expect(slot).toBeGreaterThanOrEqual(0)
+    const pid = kernel.proc(slot, P.Pid)
+    expect(kernel.proc(slot, P.State)).toBe(ProcState.Running)
+    let refusal: unknown
+    try {
+      kernel.end(slot - MOST_PROCS, 0)
+    } catch (error) {
+      refusal = error
+    }
+    expect(kernel.proc(slot, P.State)).toBe(ProcState.Running)
+    expect(kernel.proc(slot, P.Pid)).toBe(pid)
+    expect(refusal).toBeInstanceOf(RangeError)
+    kernel.end(slot, 0)
+    expect(kernel.proc(slot, P.State)).toBe(ProcState.Free)
+  } finally {
+    await run.system.stop()
+    await released(run)
+  }
+  expect(run.errors).toEqual([])
+})
