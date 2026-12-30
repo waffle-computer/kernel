@@ -54,9 +54,13 @@ function shorten(calls: Calls, size: number): void {
   const handle = calls.open(PATH, OpenFlag.WRITE, 0)
   expect(handle).toBeGreaterThan(0)
   expect(calls.fill(handle, BYTES)).toBe(0)
-  const errno = calls.truncate(handle, size)
-  if (errno !== 0) throw new Error(`cannot shorten the file to ${size} bytes: ${errno}`)
+  resize(calls, handle, size)
   expect(calls.close(handle)).toBe(0)
+}
+
+function resize(calls: Calls, handle: number, size: number): void {
+  const errno = calls.truncate(handle, size)
+  if (errno !== 0) throw new Error(`cannot resize the file to ${size} bytes: ${errno}`)
 }
 
 function look({ facts, reads, audit }: ReturnType<typeof callsFor>): Uint8Array | undefined {
@@ -146,7 +150,7 @@ test("emptying a sparse 4 GiB file takes steps for its 576 resident pages", () =
     expect(count).toBeLessThanOrEqual(prefix.length - done)
     done += count
   }
-  expect(fills.truncate(handle, LONGEST)).toBe(0)
+  resize(fills, handle, LONGEST)
   expect(fills.close(handle)).toBe(0)
   expect(facts().size).toBe(LONGEST)
   expect(Buffer.compare(readBytes(reads, prefix.length), prefix)).toBe(0)
