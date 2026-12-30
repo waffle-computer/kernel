@@ -37,9 +37,9 @@ import { formatFiles } from "../core.ts"
 import { diskSide } from "../disk-side.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile } from "../scene.ts"
-import { tablesFor } from "../world.ts"
-import { Beside } from "./beside.ts"
+import { memoryFor, type TestMemory } from "./api/memory.ts"
 import { mountedDisk } from "./disk/quiet-worker.ts"
+import { pageTables } from "./page-store.ts"
 
 const core = await chooseForFile(afterAll)
 // Rust frees such a file inside the call that lets it go. The page in TypeScript did it by itself afterwards.
@@ -62,8 +62,10 @@ const filled = (pages: number): Uint8Array => new Uint8Array(pages * PAGE).fill(
 const layout = (): KernelLayout =>
   kernelLayout({ processes: 64, rows: SIZES.inodes, pages: SIZES.pages })
 /** A page and a program on these tables, with two files. `save` is what the disk Worker does, which the test plays. */
-function pageOn(memory: SharedArrayBuffer, at: KernelLayout, save: () => void) {
-  const { world } = new Beside(memory, at)
+function pageOn(tables: TestMemory, at: KernelLayout, save: () => void) {
+  // The page's system has this one for its end.
+  const { page: owner, beside } = pageTables(at, tables)
+  const { world } = beside
   const page = new OwnPage(world)
   const { kernel } = page.core
   const { store: w, root } = world
@@ -74,6 +76,7 @@ function pageOn(memory: SharedArrayBuffer, at: KernelLayout, save: () => void) {
   save()
   return {
     page,
+    owner,
     world,
     root,
     w,
@@ -88,13 +91,14 @@ function pageOn(memory: SharedArrayBuffer, at: KernelLayout, save: () => void) {
 type OnTables = ReturnType<typeof pageOn>
 function mountedPage() {
   const at = layout()
-  const memory = tablesFor(at)
+  const tables = memoryFor(at)
+  const { memory } = tables
   const file = new MemoryFile()
   const { make } = diskSide(memory, at)
   const disk = openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, make)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   const save = (): void => expect(disk.commit()).toBe(0)
-  return { ...pageOn(memory, at, save), disk, file }
+  return { ...pageOn(tables, at, save), disk, file }
 }
 type Scene = ReturnType<typeof mountedPage>
 /** What files take, in memory and on the disk. */
@@ -258,10 +262,10 @@ inRust.each(FINISHERS)(
 inRust("without a disk its pages and its row are free as soon as somebody goes on with it", () => {
   for (const step of LEFT.keys()) {
     const at = layout()
-    const memory = tablesFor(at)
-    formatFiles(memory, at, Durable.NO)
-    const scene = pageOn(memory, at, () => {})
-    const { page, w, root, rival, world } = scene
+    const tables = memoryFor(at)
+    formatFiles(tables.memory, at, Durable.NO)
+    const scene = pageOn(tables, at, () => {})
+    const { w, root, rival, world } = scene
     const before = w[Head.PAGES_LEFT]
     const repairs = scene.repairs()
     root.put(EXTRA, filled(1))
@@ -285,13 +289,13 @@ inRust("without a disk its pages and its row are free as soon as somebody goes o
  * The page's system at its end. Its files end their open calls with it. What is left of a deleted file then may stay in memory, which
  * goes with the system. The next mount has it on its list, and the first save there takes it off the disk.
  */
-async function systemOn({ page, kernel }: Scene) {
+async function systemOn({ page, owner }: Scene) {
   const ended = new AbortController()
-  const { memory, at } = kernel
+  const { memory, at } = owner
   const files = pageFiles(memory, at, new LastCalls(LIMIT_MS, ended.signal), page.rust)
   const over = (): AbortController => new AbortController()
   const system = Object.assign(Object.create(System.prototype) as object, {
-    kernel,
+    kernel: owner,
     files,
     ended,
     options: { volume: "one", saveLimitMs: LIMIT_MS },
