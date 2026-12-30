@@ -92,41 +92,78 @@ test.skipIf(!isInRust())(
   },
 )
 
-test("a reservation only moves to an empty slot, and never from an empty one", () => {
+function processes() {
   const { kernel, tasks } = makeWorld()
   const first = tasks[0]!.slot
   const second = tasks[1]!.slot
-  const calls = memoryCalls(kernel)
+  const calls = kernel.changes
+  if (isInRust()) expect(calls).toBe(kernel.core!)
   const kept = () => [kernel.keptFor(first), kernel.keptFor(second)]
-  const moved = kernel.core && spyOn(kernel.core, "passKept")
-  try {
-    kernel.changes.passKept(first, second)
-    if (moved) expect(moved).toHaveBeenCalledWith(first, second)
-    expect(kept()).toEqual([NONE, NONE])
-  } finally {
-    moved?.mockRestore()
-  }
+  return { kernel, first, second, calls, kept }
+}
+
+test("an empty reservation cannot erase one kept for another process", () => {
+  const { kernel, first, second, calls, kept } = processes()
+  calls.passKept(first, second)
+  expect(kept()).toEqual([NONE, NONE])
   expect(calls.keepMemory(second, needs(), ALL_ROOM)).toBe(true)
   const other = kernel.keptFor(second)
   expect(other).not.toBe(NONE)
-  // Invalid moves exercise the guard on the host that Workers actually use.
-  kernel.changes.passKept(first, second)
+  calls.passKept(first, second)
   expect(kept()).toEqual([NONE, other])
   expect(kernel.sharedHeld()).toBe(1)
+  calls.giveUpMemory(second)
+  expect(kernel.sharedHeld()).toBe(0)
+})
+
+test("an occupied destination preserves both reservations and their charges", () => {
+  const { kernel, first, second, calls, kept } = processes()
   expect(calls.keepMemory(first, needs(), ALL_ROOM)).toBe(true)
+  expect(calls.keepMemory(second, needs(), ALL_ROOM)).toBe(true)
   const own = kernel.keptFor(first)
+  const other = kernel.keptFor(second)
   expect(own).not.toBe(NONE)
-  kernel.changes.passKept(first, second)
+  expect(other).not.toBe(NONE)
+  expect(own).not.toBe(other)
+  calls.passKept(first, second)
   expect(kept()).toEqual([own, other])
   expect(kernel.sharedHeld()).toBe(2)
   calls.giveUpMemory(second)
   expect(kept()).toEqual([own, NONE])
   expect(kernel.sharedHeld()).toBe(1)
+  calls.giveUpMemory(first)
+  expect(kernel.sharedHeld()).toBe(0)
+})
+
+test("a reservation moves to an empty slot and back without changing its charge", () => {
+  const { kernel, first, second, calls, kept } = processes()
+  expect(calls.keepMemory(first, needs(), ALL_ROOM)).toBe(true)
+  const own = kernel.keptFor(first)
+  expect(own).not.toBe(NONE)
   calls.passKept(first, second)
   expect(kept()).toEqual([NONE, own])
-  calls.giveUpMemory(second)
+  expect(kernel.sharedHeld()).toBe(1)
+  calls.passKept(second, first)
+  expect(kept()).toEqual([own, NONE])
+  expect(kernel.sharedHeld()).toBe(1)
+  calls.giveUpMemory(first)
   expect(kept()).toEqual([NONE, NONE])
-  calls.giveUpMemory(second)
+  calls.giveUpMemory(first)
   expect(kept()).toEqual([NONE, NONE])
   expect(kernel.sharedHeld()).toBe(0)
+})
+
+test("passing no running memory preserves the receiver's memory and reservation", () => {
+  const { kernel, first, second, calls, kept } = processes()
+  const running = giveMemory(kernel, second, 4)
+  expect(calls.keepMemory(second, needs(), ALL_ROOM)).toBe(true)
+  const other = kernel.keptFor(second)
+  expect(other).not.toBe(NONE)
+  calls.passMemory(first, second)
+  expect(kernel.memoryOf(second)).toBe(running)
+  expect(kept()).toEqual([NONE, other])
+  expect(kernel.sharedHeld()).toBe(2)
+  calls.giveUpMemory(second)
+  calls.releaseMemory(second)
+  expect(kernel.memoryAt(running).state).toBe(MemoryState.Free)
 })

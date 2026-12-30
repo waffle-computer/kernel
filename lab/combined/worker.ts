@@ -2,8 +2,9 @@
 /** The Worker of the browser runners: the kernel's own, and what only tests ask of it. */
 import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import { type Launch, type Result, sh } from "./driver.ts"
-// Remove this fixture binding when the lab and its driver start programs through the page.
-import { ops, receive, running, serve } from "../../packages/waffle/tests/kernel/hosts/fixture-worker.ts"
+import { coreFrom } from "../../packages/waffle/kernel/core.ts"
+import { comparisonAt } from "../../packages/waffle/kernel/worker/task/binding.ts"
+import { workerWith } from "../../packages/waffle/kernel/worker/receive.ts"
 import type { ToWorker } from "../../packages/waffle/kernel/worker/messages.ts"
 import { CASES } from "../../packages/waffle/tests/kernel/cases/shell-cases.ts"
 import { shInBytes } from "../../packages/waffle/tests/kernel/foreign/in-bytes.ts"
@@ -19,6 +20,8 @@ import { timeline } from "./timeline.ts"
 import { auditNow } from "../../packages/waffle/tests/kernel/audit/kernel.ts"
 import { auditFiles } from "../../packages/waffle/tests/kernel/audit/files.ts"
 
+// Remove this fixture binding when the lab and its driver start programs through the page.
+const { ops, receive, running, serve } = workerWith((setup) => comparisonAt(setup, coreFrom(setup.options.core)))
 export { ops, running }
 
 /** What a test adds to the options of the programs' host: this Worker fails with that text while it starts. */

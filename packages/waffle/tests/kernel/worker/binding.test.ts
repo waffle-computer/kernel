@@ -16,8 +16,12 @@ import { Durable, Head, LoadField, LoadState } from "../../../kernel/tables/stor
 import { makePlace } from "../../../kernel/worker/program.ts"
 import { ProgramHost } from "../../../kernel/worker/suspend-host.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import { I32, Kind } from "../../../kernel/worker/wasm-code.ts"
+import { WasmWaitImport } from "../../../memory/wasm-format.ts"
+import { build, I64 } from "./module.ts"
 import { ownCore } from "../apps/own-core.ts"
 import { isInRust } from "../core/files.ts"
+import { noteBroken } from "../page/broken-note.ts"
 import { memoryFor, pageCore } from "../page/api/memory.ts"
 
 const inRust = test.skipIf(!isInRust())
@@ -62,6 +66,16 @@ for (const number of [NUMBER, LANES]) {
     },
   )
 }
+
+inRust("a Worker that found broken tables leaves terminal notes alone on unlock", () => {
+  const { kernel } = scene().join(BIRTH)!
+  kernel.take()
+  kernel.words[G.Notes] = 1
+  noteBroken(kernel)
+  expect(() => kernel.awaitLock()).toThrow(Condemned)
+  expect(kernel.mutex.holder).toBe(0)
+  expect(kernel.words[G.Notes]).toBe(1)
+})
 
 inRust("the page area is never cleared by a Worker binding", () => {
   const { page, core, at } = scene()
@@ -205,6 +219,41 @@ inRust("a nested wait borrows the mask and a jump leaves no suspended mask", () 
     expect(kernel.proc(slot, P.SavedMask)).toBe(saved)
     endLeft(seat)
     expect(kernel.proc(slot, P.Suspended)).toBe(0)
+  } finally {
+    kernel.end(slot, 0)
+    host.stop()
+  }
+})
+
+inRust("the two wait imports link on unshared memory and fail without sleeping", () => {
+  const { host, calls, kernel, core, slot, task } = program()
+  try {
+    const placement = parkPlacement<Task>(calls, () => {
+      throw new Error("unshared memory cannot wait")
+    })
+    const wanted = Object.values(WasmWaitImport).map((name) => ({
+      module: "runtime_proc",
+      name,
+      params: [I32, name === WasmWaitImport.Wait32 ? I32 : I64, I64, I32],
+      results: [I32],
+    }))
+    const source = build({
+      imports: wanted,
+      functions: [],
+      exports: wanted.map(({ name }, index) => [name, Kind.FUNCTION, index]),
+    })
+    const outside = { initial: 1, maximum: 1 }
+    const place = makePlace({ wanted, outside }, calls, placement, core)
+    place.guest.bind(place.memory!)
+    place.seat.proc = task
+    place.beside!.enter(slot)
+    const { exports } = new WebAssembly.Instance(new WebAssembly.Module(source), place.imports)
+    const wait32 = exports[WasmWaitImport.Wait32]
+    const wait64 = exports[WasmWaitImport.Wait64]
+    if (typeof wait32 !== "function" || typeof wait64 !== "function")
+      throw new Error("missing wait")
+    expect(wait32(0, 0, -1n, 0)).toBe(-1)
+    expect(wait64(0, 0n, -1n, 0)).toBe(-1)
   } finally {
     kernel.end(slot, 0)
     host.stop()

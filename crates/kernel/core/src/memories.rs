@@ -384,8 +384,13 @@ pub extern "C" fn pass_kept(caller: u32, to: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let own = me.process.kept_memory();
-        locked.set(Slot::at(to).row().kept_memory(), own.get());
-        locked.set(own, None);
+        let target = Slot::at(to).row().home().get().row().kept_memory();
+        if let Some(memory) = own.get()
+            && target.is(None)
+        {
+            locked.set(target, Some(memory));
+            locked.set(own, None);
+        }
         Ok::<_, Refusal>(())
     })
     .into()
@@ -454,10 +459,13 @@ pub extern "C" fn learn_memory(caller: u32, memory: u32) -> Answer {
 pub extern "C" fn pass_memory(caller: u32, to: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let own = memory_of(me.thread);
-        locked.set(memory_of(Slot::at(to).row()), own.get());
-        locked.set(own, None);
-        free_kept(locked, Slot::at(to));
+        let own = me.process.memory();
+        if let Some(memory) = own.get() {
+            let target = Slot::at(to).row().home().get();
+            locked.set(target.row().memory(), Some(memory));
+            locked.set(own, None);
+            free_kept(locked, target);
+        }
         Ok::<_, Refusal>(())
     })
     .into()

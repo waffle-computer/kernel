@@ -21,6 +21,8 @@ import type { Task } from "../worker/task/task.ts"
 
 /** The program stops with a trap, as the engine's own instruction would. */
 const TRAP = -1
+const WAIT32 = "iifi"
+const WAIT64 = "iIfi"
 const FOLLOW = 1
 
 type Make = () => WebAssembly.ImportValue
@@ -53,35 +55,14 @@ export function threadImports(
     )
     return 0
   }
-  const host = {
-    "wasi.thread-spawn": plain((argument: number) => calls.spawnThread(seat.proc, argument)),
-    "wasi_snapshot_preview1.clock_time_get": plain(clock, "iIi"),
-  }
-  if (!("fast" in calls)) {
-    // With shared memory the bridge replaces both. Waiting on unshared memory traps.
-    const invalid = plain(() => TRAP)
-    return {
-      ...host,
-      "runtime_proc.__waffle_wait32": invalid,
-      "runtime_proc.__waffle_wait64": invalid,
-    }
-  }
-  return { ...host, ...otherThreads(seat, guest, calls, placement, plain) }
-}
-
-function otherThreads(
-  seat: Seat<Task>,
-  guest: GuestMemory,
-  calls: CombinedCalls,
-  placement: Placement<Task>,
-  plain: (call: (...args: never[]) => unknown, signature?: string, waits?: SeldomWaits) => Make,
-): Readonly<Record<string, Make>> {
   /** `memory.atomic.wait32` and `wait64`. A handler that runs ends the wait, as if another thread had. */
   function waits(
     bytes: number,
     signature: string,
     isStill: (at: number, expected: number) => boolean,
   ): Make {
+    // The bridge takes shared waits. A wait on unshared memory must still link and then trap.
+    if (!("fast" in calls)) return plain(() => TRAP, signature)
     const call: SystemCall = (address, expected, timeout, offset) => {
       const at = (address >>> 0) + (offset >>> 0)
       if (at % bytes !== 0 || !guest.holds(at, bytes)) return TRAP
@@ -103,6 +84,23 @@ function otherThreads(
   const isStill64 = (at: number, expected: number): boolean =>
     guest.isStill64(at, expected as unknown as bigint)
 
+  const host = {
+    "wasi.thread-spawn": plain((argument: number) => calls.spawnThread(seat.proc, argument)),
+    "wasi_snapshot_preview1.clock_time_get": plain(clock, "iIi"),
+    "runtime_proc.__waffle_wait32": waits(4, WAIT32, isStill32),
+    "runtime_proc.__waffle_wait64": waits(8, WAIT64, isStill64),
+  }
+  if (!("fast" in calls)) return host
+  return { ...host, ...otherThreads(seat, guest, calls, placement, plain) }
+}
+
+function otherThreads(
+  seat: Seat<Task>,
+  guest: GuestMemory,
+  calls: CombinedCalls,
+  placement: Placement<Task>,
+  plain: (call: (...args: never[]) => unknown, signature?: string, waits?: SeldomWaits) => Make,
+): Readonly<Record<string, Make>> {
   const room: Required<Room> = {
     kind: RoomKind.MEMORY,
     blocks: 0,
@@ -149,8 +147,6 @@ function otherThreads(
   }
 
   return {
-    "runtime_proc.__waffle_wait32": waits(4, "iifi", isStill32),
-    "runtime_proc.__waffle_wait64": waits(8, "iIfi", isStill64),
     "runtime_proc.thread_exit": plain(() => calls.retire(seat.proc)),
     "runtime_proc.thread_id": plain(() => calls.threadId(seat.proc)),
     "runtime_proc.thread_id_of": plain((thread: number) =>
