@@ -2,7 +2,7 @@
 //!
 //! [`with`] takes it for the time of a closure, [`crate::edit::edit`] for one that changes files, and [`crate::change::commit`]
 //! for a change that is made as a whole. Nobody else gets it. What the closure gets is the proof that the lock is taken, and functions that need the lock ask for that.
-use crate::abi::layout::FileKind;
+use crate::abi::layout::{FileKind, WorkerState};
 use crate::abi::stored::{Bits, Stored};
 use crate::abi::{Numbered, Refusal, Stop};
 use crate::edit::tell_disk;
@@ -121,6 +121,10 @@ pub unsafe fn take_over(_: &mut Outside, worker: Owner, gone: Owner) -> Option<i
     held.savepoint();
     count_recovered(held.changes(), settled);
     note_terminals(held.changes());
+    // Somebody else may get the lock before it is buried, and must not give it a program.
+    if let Lives::In(gone) = Lives::from(gone) {
+        held.changes().set(gone.row().state(), WorkerState::Dead);
+    }
     held.finish();
     Some(settled)
 }

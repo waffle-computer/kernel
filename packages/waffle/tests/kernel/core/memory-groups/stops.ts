@@ -260,8 +260,7 @@ export const STOPS: Readonly<Record<string, Stop>> = {
     several,
     isPages: true,
   },
-  // The page can't begin this one once more: the next program would have a Worker that is gone, and end with it.
-  "the Worker of a member is gone, whose process goes on with another program in its successor": {
+  "the Worker of a member is gone, whose process wanted its next program there": {
     prepare(play) {
       const made = crowded(play)
       play.asksForNext(FAR, SECOND)
@@ -271,6 +270,7 @@ export const STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (calls, caller) => calls.bury(caller, SECOND, NOW),
     several,
+    isPages: true,
   },
   "wait for a word in a memory group": {
     prepare: (play) => (group(play, ONE, FAR), play.waits(FAR, WORD)),
@@ -352,6 +352,13 @@ function endOthers(workers: Workers): readonly string[] {
     workers.bury(worker)
   }
   endRunners(workers, nobodyLooks)
+  // A next program may still wait for a Worker.
+  for (const slot of slots) {
+    if (workers.of(slot, P.State) !== ProcState.Ready) continue
+    workers.take(slot, FIRST)
+    const [calls, own] = workers.by(slot)
+    calls.end(own, 0, NOW)
+  }
   const play = new Play(workers)
   play.nothingLeft()
   return play.wrong.concat(brokenTable(words))

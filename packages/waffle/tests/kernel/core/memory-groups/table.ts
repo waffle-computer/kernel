@@ -14,6 +14,7 @@ import {
 } from "../../../../kernel/core/memory-groups.ts"
 import {
   Futex,
+  Left,
   MemoryState,
   M,
   MAX_MEMORIES,
@@ -225,6 +226,11 @@ export function brokenTable(
   const rows = rowsOf(words)
   const members = allSlots.map((slot) => memberAt(words, slot))
   const wrong = brokenHead(words, rows)
+  for (const slot of allSlots) {
+    const isLeft = words[processWord(slot, P.FirstLeft)] === Left.AllThreads
+    if (isLeft && !ending.has(slot))
+      wrong.push(`process ${slot} has no thread left, and nobody goes on with its end`)
+  }
   for (const { slot, memory, lostAt, runner, hasWriter } of members) {
     if (runner !== 0 && memory === NONE) wrong.push(`process ${slot} has a runner and no memory`)
     if (lostAt !== 0 && memory === NONE) wrong.push(`process ${slot} was lost without a memory`)

@@ -49,6 +49,8 @@ const isPossible = (bytes: number, align: number): boolean =>
 
 export class Play {
   readonly books = new Books()
+  /** The Worker that is being buried. */
+  private burying: number | undefined
   readonly wrong: string[] = []
   /** What was asked, for the report. */
   readonly story: string[] = []
@@ -246,8 +248,10 @@ export class Play {
   over(slot: number): void {
     const [calls, caller] = this.workers.by(slot)
     const answer = calls.end(caller, 0, NOW)
+    // Then the page is told that no Worker is there for its next program.
+    const isWaiting = this.workers.of(slot, P.State) === ProcState.Ready
     this.ends(slot)
-    this.look(`${slot} is over`, answer, 0)
+    this.look(`${slot} is over`, answer, Number(isWaiting))
   }
   /** Its program is to go on as another one in the Worker `next`, and has made its last call with that. */
   asksForNext(slot: number, next = workerOf(slot)): void {
@@ -274,9 +278,21 @@ export class Play {
     if (books.isLost(slot)) this.gone(slot)
     if (next === undefined) return void books.lives.delete(slot)
     this.equal(`the job of ${slot}`, workers.of(slot, P.Job), Job.Exec)
-    this.equal(`the Worker of ${slot}`, workers.of(slot, P.Worker), next)
-    books.begins(slot, next)
+    books.begins(slot, this.placed(slot, next))
     this.takeJob(slot)
+  }
+  /** Where the next program is: in the Worker that it was for, or in any other one when that is gone. If none is idle, it gets one here. */
+  private placed(slot: number, next: number): number {
+    const { workers } = this
+    const isGone = this.burying === next || workers.isDead(next)
+    if (workers.of(slot, P.State) === ProcState.Ready) {
+      this.equal(`${slot} waits for a Worker`, isGone, true)
+      workers.take(slot, BOTH.find((worker) => !workers.isDead(worker)) ?? next)
+      return workers.of(slot, P.Worker)
+    }
+    const worker = workers.of(slot, P.Worker)
+    this.equal(`${slot} is in the Worker that it was for`, worker === next, !isGone)
+    return worker
   }
   /** A Worker that has stopped takes it when it is there again. */
   private takeJob(slot: number): void {
@@ -340,6 +356,7 @@ export class Play {
   bury(worker: number): void {
     const { workers, books } = this
     const living = this.livingIn(worker)
+    this.burying = worker
     workers.repair(worker)
     const answer = workers.bury(worker)
     for (const slot of living) this.ends(slot)
@@ -348,6 +365,7 @@ export class Play {
       books.change(slot, { isHeld: false })
       this.settleRow(slot)
     }
+    this.burying = undefined
     this.look(`Worker ${worker} is gone`, answer, 0)
   }
   /** Everybody ends, and then nothing may be left. */

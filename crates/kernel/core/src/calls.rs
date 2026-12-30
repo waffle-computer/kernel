@@ -8,7 +8,7 @@ use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
 use crate::threads::NO_THREAD;
-use crate::workers::demand_worker;
+use crate::workers::demand_if_queued;
 use abi::layout::{Errno, FileKind, Job, VERSION, area, broken, caller, open_how};
 use abi::times::{Milliseconds, Moment};
 use abi::{Answer, LED, ON_STAGE, REGISTERS, Refusal, Small, start};
@@ -48,9 +48,7 @@ pub extern "C" fn abandon(caller: u32, now: Moment) {
             go_on_after_cut(locked, now);
         }
     });
-    if !global::queued().is(0) {
-        demand_worker();
-    }
+    demand_if_queued();
 }
 
 /// Who makes a call.

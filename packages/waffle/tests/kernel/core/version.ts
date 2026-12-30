@@ -14,7 +14,7 @@ import { newTables, type Tables } from "../../../kernel/core/tables.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
 import { type CombinedCalls, fiveCalls, type Kernel } from "../core.ts"
 import { type FiveCalls, SIGNATURES } from "../../../kernel/abi/file-calls.ts"
-import { G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { G, MAX_WORKERS, PAGE_OWNER, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -108,9 +108,12 @@ function selectCore(modules: Awaited<ReturnType<typeof compileCore>>, isStepped:
     (order) =>
       madeInRust(kernel.core as RustCore, order)
   answering.takeOver = ({ kernel, words }, gone) => {
-    const before = COUNTS.map((count) => words[count]!)
+    // It also says that the Worker is gone, as `bury` does after it.
+    const state = gone < MAX_WORKERS ? [WORKER_BASE + gone * W.WORDS + W.State] : []
+    const said = state.concat(COUNTS)
+    const before = said.map((word) => words[word]!)
     ;(kernel.core as RustCore).takeOver(gone)
-    for (const [i, count] of COUNTS.entries()) words[count] = before[i]!
+    for (const [i, word] of said.entries()) words[word] = before[i]!
   }
   answering.five = (calls, seat, guest, step) =>
     besideWorld(

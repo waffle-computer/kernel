@@ -4,6 +4,7 @@
  * The same is asked of a Worker that goes on after a call which was cut off, and there nobody else has to do anything. Its next
  * call finds nothing that the one before has noted in it.
  */
+import { NOBODY_GOES_ON } from "../../../packages/waffle/tests/kernel/audit/processes.ts"
 import { orphansOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
 import { Open, Signal, SignalMode } from "../../../packages/waffle/kernel/abi/wire.ts"
 import { DiskState, Head } from "../../../packages/waffle/kernel/tables/store.ts"
@@ -13,9 +14,32 @@ import { loseDisk } from "../../../packages/waffle/store/disk/answers.ts"
 import { Network } from "../../../packages/waffle/kernel/tables/rows.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
-import { copyInto, copyOf, differences, restore, type Tables, tablesOf } from "../../../packages/waffle/tests/kernel/compared-tables.ts"
-import { closeAlone, closeOrphans, openAlone, putDown } from "../../../packages/waffle/tests/kernel/in-typescript.ts"
-import { allWritten, answering, AT_CWD, broken, clock, LONG, newWorker, OTHER, WORKER, type World } from "./world.ts"
+import {
+  copyInto,
+  copyOf,
+  differences,
+  restore,
+  type Tables,
+  tablesOf,
+} from "../../../packages/waffle/tests/kernel/compared-tables.ts"
+import {
+  closeAlone,
+  closeOrphans,
+  openAlone,
+  putDown,
+} from "../../../packages/waffle/tests/kernel/in-typescript.ts"
+import {
+  allWritten,
+  answering,
+  AT_CWD,
+  broken,
+  clock,
+  LONG,
+  newWorker,
+  OTHER,
+  WORKER,
+  type World,
+} from "./world.ts"
 
 class Stopped extends Error {}
 /** What becomes of the Worker whose call is cut off. */
@@ -389,7 +413,8 @@ export function tryAll(
     closeOrphans(judge, worker)
     for (const text of afterStop?.(judge, before) ?? []) say(text)
     const theirs = orphansOf(judge.files, OTHER)
-    if (!halfway) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
+    const wrong = halfway ? [] : broken(judge, theirs).concat(look(judge))
+    for (const text of wrong) if (goesOn || !text.endsWith(NOBODY_GOES_ON)) say(text)
     // One that goes on wakes whoever its change was going to wake, also when the change is taken back. They look, and sleep again.
     const wakesInVain = goesOn && wakes
     const notOld = differences(live, before, true).filter(

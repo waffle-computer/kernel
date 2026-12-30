@@ -11,7 +11,7 @@ use crate::long_writes::free_held;
 use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
 use crate::waits::wake_waiters;
-use crate::workers::demand_worker;
+use crate::workers::demand_if_queued;
 use abi::layout::{FileKind, WorkerState, caller, taken_over};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
@@ -67,8 +67,7 @@ pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
         terminals::recover_page(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
         end_programs(locked, gone, false, now);
-        // What this Worker was ending when it was lost, or the page in a burial before. Not before that, because the next program of such a
-        // process may be for the Worker that takes this number.
+        // What this Worker was ending when it was lost, or the page in a burial before.
         go_on_after_cut(locked, now);
         release_rows(locked, gone, now);
         hand_over(locked, BlockOwner::from(gone), None, 0, 0);
@@ -148,10 +147,7 @@ fn for_everybody(caller: u32, change: impl FnOnce(Locked) -> Result<(), Refusal>
     let changed = lock::with(&mut outside, me.worker, change);
     if changed.is_ok() {
         lock::wake_everybody(&mut outside, me.worker);
-        // Where a program has ended, its process may go on with another one, and that waits for a Worker with nothing to do.
-        if !global::queued().is(0) {
-            demand_worker();
-        }
+        demand_if_queued();
     }
     changed.into()
 }

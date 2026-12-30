@@ -163,6 +163,22 @@ fn place_job(me: Locked, slot: Slot, now: Moment, found: Option<WorkerId>) {
     me.set(row.worker(), Lives::Nowhere);
     me.add(global::queued(), 1);
 }
+/// Gives it to `only`, or else to any that can start it. One that is gone, or whose successor has not begun yet, takes nothing, and
+/// whoever buries it would end this with the programs that it had. A program that only one Worker should start is compiled there and
+/// has kept its file, so every other one can read it from that.
+pub fn place_there(me: Locked, slot: Slot, only: Option<WorkerId>, now: Moment) {
+    match only.filter(|only| is_there(*only)) {
+        Some(only) => place_in(me, slot, only),
+        None => place(me, slot, now),
+    }
+}
+#[inline(always)]
+fn is_there(worker: WorkerId) -> bool {
+    matches!(
+        worker.row().state().get(),
+        Some(WorkerState::Idle | WorkerState::Busy)
+    )
+}
 /// Gives it to a certain Worker, which takes it when it can.
 pub fn place_in(me: Locked, slot: Slot, worker: WorkerId) {
     let row = slot.row();
@@ -264,11 +280,11 @@ pub extern "C" fn next_job(caller: u32, may_queue: i32, now: Moment) -> Answer {
 }
 #[inline(always)]
 fn take_queued(me: Locked, worker: WorkerId, now: i32) -> Option<Slot> {
-    let state = worker.row().state();
     // One that has not begun would count as idle from then on. And the page marks a Worker before it ends it.
-    if !matches!(state.get(), Some(WorkerState::Idle | WorkerState::Busy)) {
+    if !is_there(worker) {
         return None;
     }
+    let state = worker.row().state();
     let slot = queued_for(worker, now)?;
     let row = slot.row();
     me.set(row.state(), ProcessState::Running);
