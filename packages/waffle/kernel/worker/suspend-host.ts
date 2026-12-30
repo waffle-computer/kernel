@@ -536,7 +536,7 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
     )
       this.begin(image)
   }
-  private begin(image: Image): void {
+  protected begin(image: Image): void {
     this.resumed()
     this.enter(image)
   }
@@ -827,6 +827,11 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
       this.onOwnStack(() => this.stand(p).then(() => this.enter(image)))
       return undefined
     }
+    const arriving = this.arrives(image)
+    if (arriving) {
+      const next = (): Image | undefined => (p.over === undefined ? image : this.left(image, LEAVE))
+      return this.inTurns(image, arriving.then(next))
+    }
     this.startClock(p)
     const done = image.start() as Promise<unknown>
     if (this.hasLeft(p, image)) {
@@ -868,6 +873,12 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
     const { proc } = image.place.seat
     if (proc.isAway) this.comeBack(proc)
     this.stopsComputing(proc)
+    const departing = this.departs(image, error)
+    if (departing)
+      return this.inTurns(
+        image,
+        departing.then(() => this.left(image, error)),
+      )
     if (error === undefined && this.captured(image)) {
       this.stopClock(proc)
       if (this.lacksCopies(image)) return this.inTurns(image, this.waitForCopies(image))
@@ -986,7 +997,7 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
     if (image.lenders.length > 0) this.split(image, false)
     return image.lenders.length === 0
   }
-  private split(image: Image, childGoesOn: boolean): void {
+  protected split(image: Image, childGoesOn: boolean): void {
     const lenders = this.free(image)
     const lender = this.nextLender(lenders)
     if (!lender) return

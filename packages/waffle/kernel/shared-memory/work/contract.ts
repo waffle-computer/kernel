@@ -1,6 +1,6 @@
 /** What the mapping work of a call needs from the thread, its Worker and the storage behind it. */
-import type { Kernel } from "../../core.ts"
 import type { RustCore } from "../../core/core.ts"
+import type { Scheduler } from "../../core/host/scheduler.ts"
 import type { WorkerBuffers } from "../delivery/worker.ts"
 import type { HeldPart } from "../exchange/exchange.ts"
 import type { MappingRange } from "../exchange/thread.ts"
@@ -22,7 +22,7 @@ export type Wait =
 /** An operation that goes on after each wait. One that is left at a wait leaves nothing behind. */
 export type Steps<T> = Generator<Wait, T, void>
 
-export type WaitingKernel = Pick<Kernel, "words" | "parkedAt" | "proc" | "wakeProcess">
+export type WaitingKernel = Pick<Scheduler, "words" | "parkedAt" | "proc" | "wakeProcess">
 
 export interface WaitHost {
   readonly core: RustCore

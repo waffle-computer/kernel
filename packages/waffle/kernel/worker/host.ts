@@ -29,7 +29,7 @@ import {
   wasSignaled,
 } from "../tables/layout.ts"
 import type { Binding, WorkerCalls } from "./task/binding.ts"
-import { Waiter, Unfinished } from "./task/unfinished.ts"
+import { Unfinished } from "./task/unfinished.ts"
 import { isBeginning } from "../tables/apps.ts"
 import { notStarted } from "../abi/child-status.ts"
 import { page } from "../graphics/questions.ts"
@@ -77,6 +77,9 @@ import type { Slots } from "./instances/slots.ts"
 import { traced } from "./traced.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { FOREIGN } from "../late/vouched.ts"
+import { Lifetime } from "../shared-memory/lifetime/lifetime.ts"
+import { abandonCall, cleanUpAfter } from "../calls/cut-off.ts"
+import { wholeBeside } from "./instances/beside.ts"
 
 const FAULT_STATUS = 1
 const CANNOT_START = 126
@@ -127,6 +130,8 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
   readonly slots: Slots
   readonly shared: SharedImages
   readonly core: RustCore | undefined
+  /** What the programs here have mapped, when their memory changes hands. */
+  readonly mappings: Lifetime<Image> | undefined
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
   readonly programs: KnownPrograms
@@ -182,6 +187,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     if ("proc" in this.calls) this.calls.proc.refresh = measure
     if (this.core) this.core.onMeasure = measure
     this.core?.readFrom(image)
+    this.mappings = this.core && new Lifetime(this.core, kernel, options.mappings?.(this))
   }
 
   protected hasBegun(slot: number): void {
@@ -564,32 +570,12 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
   }
   /** The program of `p` is no longer in any call. `error` as in `outcome`. */
   protected conclude(p: Task, error: unknown): void {
-    if (error !== undefined && error !== LEAVE) this.abandonCall()
+    cleanUpAfter(this, error)
     if (p.over !== undefined || p.next || p.moved) return
     const told = this.toldStatus(p)
     if (told !== undefined) p.over = told
     else if (error === undefined) p.over = p.slot === p.home ? exited(0) : THREAD_OVER
     else p.over = this.fault(p, error)
-  }
-  /**
-   * Whatever cut a program off, such as a full stack, may have done so in the middle of a call. Then others wait for its lock,
-   * and what it has noted here would count for the next call of somebody else.
-   *
-   * A Worker that was told to stop does nothing of that and nothing more, for its lock can be somebody else's already. It asks
-   * by itself, because what comes out of a program doesn't say so: a call that hears of it ends the program with a trap.
-   */
-  private abandonCall(): void {
-    this.kernel.heed()
-    const { calls } = this
-    if ("fast" in calls) {
-      calls.files.waiter = Waiter.NOBODY
-      calls.halfOpen = 0
-      this.core?.abandon()
-      calls.kernel.abandon()
-      calls.files.closeKept()
-      return
-    }
-    calls.core.abandon()
   }
   /** How it ends, when a signal or another thread has told it to. */
   private toldStatus({ slot }: Task): number | undefined {
@@ -611,7 +597,9 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     if (p.awaited) this.waitNoMore(p)
     this.tasks.delete(p.slot)
     this.kernel.changes.setLoad(this.tasks.size)
+    this.mappings?.ends(p.slot)
     this.kernel.end(p.slot, p.over!)
+    this.mappings?.sweep()
     page.programEnded(p)
   }
   /**
@@ -645,9 +633,27 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
       this.bury(lender, lenders)
     }
   }
-  /** Take away the processes that do not have to wait until the one in `image` has left it. `vfork` parents do. */
-  protected free({ lenders }: Image): Snapshot[] {
-    return lenders.splice(0, lenders.findLastIndex(({ shared }) => !shared) + 1)
+  /**
+   * Take away the processes that do not have to wait until the one in `image` has left it. `vfork` parents do. The last of them has
+   * what it needs to go on with its mappings elsewhere. There is none when they can't be parted now.
+   */
+  protected free(image: Image): Snapshot[] {
+    const { lenders } = image
+    const free = lenders.splice(0, lenders.findLastIndex(({ shared }) => !shared) + 1)
+    const holder = image.place.seat.proc
+    for (let lender = this.nextLender(free); lender; lender = this.nextLender(free)) {
+      free.push(lender)
+      if (this.parts(image, holder, lender.proc)) return free
+      // The kernel ends one for which there is no room. Then the next one gets the chance.
+      if (this.calls.gone(lender.proc)) continue
+      lenders.unshift(...free)
+      return []
+    }
+    return free
+  }
+  /** Whether `mover` can go on in another memory than `holder`, also with what is mapped. */
+  private parts(image: Image, holder: Task, mover: Task): boolean {
+    return this.mappings?.part(image, holder, mover) ?? true
   }
   /** It was killed while its child had its instance. What it had goes to the nearest of `lenders`, which wait behind it. */
   protected bury(lender: Snapshot, lenders: Snapshot[]): void {
@@ -670,6 +676,66 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     this.budget.count(-heldBy(snapshot))
     forget(snapshot)
   }
+  // Shared mappings
+
+  /**
+   * Before `p` changes what it has mapped: whoever has lent it the memory needs one of its own first. 0, or an errno, and then `p`
+   * must not go on with that.
+   */
+  beforeMapping(p: Task): number {
+    const image = p.image!
+    if (image.number === NONE) return 0
+    if (image.lenders.at(-1)?.shared && !this.waitsNoMore(image)) return ENOMEM
+    return this.alone(image) ? 0 : ENOMEM
+  }
+  /** The nearest `vfork` parent of the program in `image` can move from now on. False when there is no room for it. */
+  private waitsNoMore(image: Image): boolean {
+    const { lenders } = image
+    const parent = lenders.at(-1)!
+    if (!this.room.isKeptFor({ ...parent, pages: pagesOf(image), shared: false }, image))
+      return false
+    const before = heldBy(parent)
+    const all = wholeBeside(image, parent)
+    if (!all) {
+      this.kernel.giveUpMemory(parent.proc.slot)
+      return false
+    }
+    this.budget.count(heldBy(all) - before)
+    lenders[lenders.length - 1] = all
+    return true
+  }
+  /** Undefined when the program in `image` can run at once. Otherwise it can afterwards, unless it is over by then. */
+  protected arrives(image: Image): Promise<void> | undefined {
+    return this.mappings
+      ?.comesIn(image)
+      ?.catch((error: unknown) => this.losesMappings(image, error))
+  }
+  /** The same once it runs no more. Only then others may hear why. `error` as in `outcome`. */
+  protected departs(image: Image, error: unknown): Promise<void> | undefined {
+    const { mappings } = this
+    if (!mappings?.threadIn(image)) return undefined
+    // Others make calls while it waits, and must find nothing of the one that it was cut off in.
+    cleanUpAfter(this, image.place.seat.broken.value ?? error)
+    return mappings.goesOut(image)?.catch((error: unknown) => this.losesMappings(image, error))
+  }
+  /** The same in the call that replaces it. A memory that somebody else has torn since ends it there, before anything changes. */
+  protected isReplaced(image: Image): void {
+    try {
+      this.mappings?.isReplaced(image)
+    } catch (error) {
+      this.losesMappings(image, error)
+      throw LEAVE
+    }
+  }
+  /** Its copies are not what the files have, or the files miss something, whatever it has said about its end. */
+  private losesMappings(image: Image, error: unknown): void {
+    this.kernel.heed()
+    const { proc } = image.place.seat
+    this.options.diagnostic?.(`process ${proc.pid}: ${String(error)}\n`)
+    proc.over = signaled(Signal.KILL)
+    image.spoiled = true
+  }
+
   // Fork
 
   forkReserve(p: Task): number {
@@ -841,7 +907,10 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     // A parent that has reserved an instance here goes on in that, and there may be none for its child elsewhere.
     const mayLeave =
       !saved.shared && !this.room.has(parent) && this.mayQueue(parent, program, resumeJob(program))
-    const send = (): boolean => this.sendCaptured(program, { ...saved, proc: child }, true)
+    // When it stays after all, it has the rows of its parent and the kernel forgets those that it would have needed.
+    const send = (): boolean =>
+      this.parts(image, parent, child) &&
+      this.sendCaptured(program, { ...saved, proc: child }, true)
     if (mayLeave && this.room.sends(parent, child, send)) {
       this.room.drop(parent)
       return rewind(image, saved.arena, parent.entry, this.entrance)
@@ -883,6 +952,12 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
       return undefined
     }
     const child = this.child(parent, slot)
+    if (!this.parts(image, parent, child)) {
+      this.undo(child)
+      this.room.drop(parent)
+      parent.forkResult = -EAGAIN
+      return undefined
+    }
     const pages = pagesOf(image)
     const { program } = image
     const copy =
@@ -957,6 +1032,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     this.room.drop(snapshot.proc)
     this.occupy(image, snapshot.proc)
     try {
+      this.mappings?.keepShared(image, snapshot)
       restore(image, snapshot)
       rewind(image, snapshot.arena, snapshot.proc.entry, this.entrance)
     } finally {
@@ -1035,6 +1111,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     return this.kernel.hasThreads(p.slot) || this.mustLeave(p, program) || keepsFile(program)
   }
   private become(p: Task, { request, name }: Starting, program: Program): number {
+    if (p.image) this.isReplaced(p.image)
     this.counters.execs++
     this.files.questions.forget(p.slot)
     p.argv = request.argv
@@ -1042,12 +1119,14 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     const path = this.absolute(p, request.executable)
     // The path can lead through a descriptor that closes with this program.
     this.kernel.changes.runs(p.slot, { path, args: request.argv.bytes, name })
+    // Before its descriptors close, because a file that nobody has mapped any more may go with the last of them.
+    if (p.image) this.returnMemory(p.image, p)
     this.kernel.prepareExec(p.slot)
+    this.mappings?.sweep()
     p.entry = undefined
     p.threaded = false
     // Another thread may have left it the alarm since it last looked, and with one thread nobody looks again.
     p.alarm = alarmOf(this.kernel, p.slot)
-    if (p.image) this.returnMemory(p.image, p)
     const stays = this.room.has(p)
     if (!stays && program.module) this.room.makeWay(p, program)
     if (stays || program.id === NONE || !this.goesAway(p) || !this.send(p, program))
@@ -1111,9 +1190,11 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
       kernel.replace(p.slot, job, runs, only)
       return GONE
     }
+    if (p.image) this.isReplaced(p.image)
     kernel.changes.runs(p.slot, runs)
-    kernel.prepareExec(p.slot)
     if (p.image) this.returnMemory(p.image, p)
+    kernel.prepareExec(p.slot)
+    this.mappings?.sweep()
     if (!hasAdapter) this.room.makeWay(p, program)
     this.stopClock(p)
     this.standStill(p)
@@ -1315,7 +1396,8 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
       )
     }
     const end = job.from + data.length
-    const memory = kernel.memoryOf(slot)
+    // Below NONE it is on its way to one, with the mappings that it will have there.
+    const memory = Math.max(NONE, kernel.memoryOf(slot))
     const pages = memory === NONE ? end / PAGE : kernel.memoryPages(memory)
     const ranges = [{ from: job.from, end }]
     const saved = { proc: task, bytes: data, ranges, pages, arena: job.arena, shared: false }
@@ -1441,7 +1523,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
   }
   /** A call threw in the middle, and there is no program that would end by it. Answers what the call says instead. */
   protected brokenOff(error: unknown): number {
-    this.abandonCall()
+    abandonCall(this)
     this.options.diagnostic?.(`cannot begin a command: ${String(error)}\n`)
     return -reasonOf(error)
   }
