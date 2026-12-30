@@ -524,7 +524,7 @@ fn move_name(
             None => false,
         };
         tell(*edit, told::MOVED, inode, By::Alone, 0);
-        Ok(is_gone && reap_step(edit, ms))
+        Ok(is_gone && reap_apart(edit, ms))
     })
 }
 /// While it has both names. Apart from `rename`, because hardly anybody watches.
