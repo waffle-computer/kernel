@@ -80,7 +80,7 @@ const NAMES = [
   ["1000000000", "4294967297", "-1", "none", "statu", "statuss", "", "", "x".repeat(255)],
   ["x".repeat(256), "etc", "passwd", "home", "u", "file", "proc", "l1", "homel", "open"],
 ].flat()
-/** What a process may run, and the file to which that leads. The last program of each process here is none. */
+/** What a process may run, and the file to which that leads. What each ran before leads nowhere, and so does `/proc/self/exe` then. */
 const PROGRAMS = [
   ["/bin/tool", "/bin/tool"],
   ["/l1", "/etc/passwd"],

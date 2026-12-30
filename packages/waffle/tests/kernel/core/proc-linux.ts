@@ -22,6 +22,7 @@ import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { AREA } from "../../../kernel/core/area.ts"
+import { TIME_UNITS } from "../../../kernel/core/long-times.ts"
 import { C } from "../../../kernel/tables/commands.ts"
 import { LONGEST_PATH } from "../../../kernel/tables/store.ts"
 import { answering, AT_CWD, clock, newWorker, OTHER, stopClock, type World } from "../world.ts"
@@ -66,7 +67,6 @@ const [RAN_IN_STAT, CHILDREN_IN_STAT] = [11, 13]
 /** An hour in the units of 0.01 ms in which the kernel counts, and in ticks. A word of 32 bits has room for 12 of the first ones. */
 const [HOUR, HOUR_OF_TICKS] = [360_000_000, 360_000]
 const DAY_MS = 86_400_000
-const UNITS_PER_MS = 100
 const MS_PER_TICK = 10
 /** So little that every text about a process needs several reads. */
 const PIECE = 3
@@ -93,7 +93,7 @@ function worker({ kernel }: World, { slot }: Task): (ms: number) => void {
   let all = 0
   return (ms) => {
     all += ms
-    kernel.ran(slot, all * UNITS_PER_MS, ms)
+    kernel.ran(slot, all * TIME_UNITS, ms)
   }
 }
 const cases: Readonly<Record<string, Case>> = {
