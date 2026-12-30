@@ -7,17 +7,18 @@ use crate::pipes::End;
 use crate::rights::settled;
 use crate::stat::{Head64, Question, stat};
 use crate::threads::NO_THREAD;
-use abi::layout::{Errno, FileKind, Job, VERSION, area, caller, open_how};
+use abi::layout::{Errno, FileKind, FileType, Job, VERSION, area, caller, open_how};
 use abi::times::Milliseconds;
 use abi::{Answer, LED, ON_STAGE, REGISTERS, Refusal, Small, start};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
-use ground::Cut;
-use ground::ids::{Fd, FileId, Node, Owner, Slot, WorkerId};
+use ground::ids::{Fd, FileId, HandleId, InodeId, Node, Owner, Slot, WorkerId};
 use ground::lock::{self, Outside, Quiet};
+use ground::packed::Packed;
 use ground::tables::area::{Area, LONGEST_PATH, Loaded, Side};
 use ground::tables::files::{Descriptor, File};
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
+use ground::{Cut, Place};
 
 pub use abi::start::AT_CWD;
 
@@ -111,8 +112,8 @@ impl Caller {
     }
     /// The directory that the process works in. Under the lock it stays there.
     #[inline(always)]
-    pub fn works_in(self, _: Quiet) -> Result<Node, Refusal> {
-        node_of(self.directory(AT_CWD).ok_or(Errno::EBADF)?)
+    pub fn works_in(self, quiet: Quiet) -> Result<Node, Refusal> {
+        node_of(Some(quiet), self.directory(AT_CWD).ok_or(Errno::EBADF)?)
     }
     /// The open file at one of the numbers that say where a path starts.
     #[inline(always)]
@@ -127,11 +128,63 @@ impl Caller {
 }
 /// The file of the store or of `/proc` that is open there.
 #[inline(always)]
-pub fn node_of(file: FileId) -> Result<Node, Refusal> {
+pub fn node_of(quiet: Option<Quiet>, file: FileId) -> Result<Node, Refusal> {
     let open = file.row();
-    Behind::of(open.kind().get()).stored_or(Errno::ENOTDIR)?;
-    let handle = open.handle().get().ok_or(Refusal::NotHere)?;
-    handle.row().node().get().ok_or(Refusal::NotHere)
+    Behind::of(open.kind().get()).stored_or(quiet, open, Errno::ENOTDIR)?;
+    node_at(quiet, handle_of(quiet, open)?)
+}
+/// [`node_of`] once for all calls that have the lock.
+#[inline(never)]
+fn locked_node_of(quiet: Quiet, file: FileId) -> Packed<Result<Node, Refusal>> {
+    Packed::new(node_of(Some(quiet), file))
+}
+/// What kind of file is open there, with the same rule as [`handle_of`].
+#[inline(always)]
+pub fn kind_of(quiet: Option<Quiet>, file: &File) -> Result<FileKind, Refusal> {
+    match quiet {
+        Some(quiet) => Ok(file.open_kind(quiet)),
+        None => file
+            .kind()
+            .get()
+            .filter(|&kind| kind != FileKind::Free)
+            .ok_or(ANOTHER_BY_NOW),
+    }
+}
+/// The handle of a file of the store. Without the lock another Worker may end the process and close the file at any moment, so
+/// what is missing then is no proof, and the caller looks again with the lock.
+#[inline(always)]
+pub fn handle_of(quiet: Option<Quiet>, file: &File) -> Result<HandleId, Refusal> {
+    match quiet {
+        Some(quiet) => Ok(file.open_handle(quiet)),
+        None => file.handle().get().ok_or(ANOTHER_BY_NOW),
+    }
+}
+/// What the handle is for, with the same rule as [`handle_of`].
+#[inline(always)]
+pub fn node_at(quiet: Option<Quiet>, handle: HandleId) -> Result<Node, Refusal> {
+    match quiet {
+        Some(quiet) => Ok(handle.open_node(quiet)),
+        None => handle.row().node().get().ok_or(ANOTHER_BY_NOW),
+    }
+}
+/// The same for a file that has to be one of the store.
+#[inline(always)]
+pub fn inode_at(quiet: Option<Quiet>, handle: HandleId) -> Result<InodeId, Refusal> {
+    match (quiet, handle.row().node().get()) {
+        (Some(quiet), _) => Ok(handle.open_inode(quiet)),
+        (None, Some(Node::Stored(inode))) => Ok(inode),
+        (None, _) => Err(ANOTHER_BY_NOW),
+    }
+}
+/// The same for a file with bytes.
+#[inline(always)]
+pub fn bytes_at(quiet: Option<Quiet>, handle: HandleId) -> Result<InodeId, Refusal> {
+    let inode = inode_at(quiet, handle)?;
+    match quiet {
+        Some(quiet) => Ok(inode.with_bytes(quiet)),
+        None if inode.row().mode().get().is(FileType::File) => Ok(inode),
+        None => Err(ANOTHER_BY_NOW),
+    }
 }
 #[inline(always)]
 fn owner_of(caller: u32) -> Owner {
@@ -177,7 +230,12 @@ impl Behind {
     /// Goes on for a file of the store. Everything else answers `otherwise`: it has no place on a disk, no bytes at a position and no
     /// times or mode of its own.
     #[inline(always)]
-    pub fn stored_or(self, otherwise: Errno) -> Result<(), Refusal> {
+    pub fn stored_or(
+        self,
+        quiet: Option<Quiet>,
+        file: &File,
+        otherwise: Errno,
+    ) -> Result<(), Refusal> {
         match self {
             Behind::Store => Ok(()),
             Behind::Pipe(_)
@@ -193,7 +251,8 @@ impl Behind {
             | Behind::Watching
             | Behind::Process => Err(otherwise.into()),
             Behind::Folder => Err(Refusal::Outside),
-            Behind::Elsewhere => Err(ANOTHER_BY_NOW),
+            Behind::Elsewhere if quiet.is_none() => Err(ANOTHER_BY_NOW),
+            Behind::Elsewhere => file.broken(Place::InvalidOpenFileKind),
         }
     }
     /// This names every kind there is. Whoever adds one gives it a name of its own in `Behind`, and then the compiler shows each
@@ -341,7 +400,12 @@ impl Given {
     /// What it asks. Under the lock nobody changes the directory where it starts.
     #[inline(always)]
     pub fn by(self, quiet: Quiet, me: Caller) -> Result<Question, Refusal> {
-        settled(quiet, me, self.loaded(me).asked(me)?, self.is_aside)
+        settled(
+            quiet,
+            me,
+            self.loaded(me).asked(Some(quiet), me)?,
+            self.is_aside,
+        )
     }
     /// The same without the lock. Nothing when another thread could go to another directory meanwhile, or put another file at the
     /// descriptor: then somebody else gets the rows that lead to the old one. To read them again wouldn't show that for certain,
@@ -350,17 +414,20 @@ impl Given {
     pub fn alone(self, me: Caller) -> Option<Result<Question, Refusal>> {
         let given = self.loaded(me);
         if !given.is_absolute() && !me.is_alone() {
-            None
-        } else {
-            Some(given.asked(me))
+            return None;
+        }
+        match given.asked(None, me) {
+            // The process may be ending, and its files are closing.
+            Err(ANOTHER_BY_NOW) => None,
+            asked => Some(asked),
         }
     }
     #[inline(always)]
-    fn asked(self, me: Caller) -> Result<Question, Refusal> {
+    fn asked(self, quiet: Option<Quiet>, me: Caller) -> Result<Question, Refusal> {
         can_be_path(self.bytes)?;
-        let start = match self.start(me)? {
+        let start = match self.start(quiet, me)? {
             Start::At(node) => node,
-            Start::Outside(file) => return Err(self.begin_outside(me, file)),
+            Start::Outside(file) => return Err(self.begin_outside(quiet, me, file)),
         };
         Ok(Question {
             area: me.area(),
@@ -378,12 +445,12 @@ impl Given {
         u8x16_extract_lane::<0>(self.path.0) == SLASH
     }
     #[inline(always)]
-    fn start(self, me: Caller) -> Result<Start, Refusal> {
+    fn start(self, quiet: Option<Quiet>, me: Caller) -> Result<Start, Refusal> {
         if self.is_absolute() {
             return Ok(Start::At(Node::ROOT));
         }
         if let Some(on) = self.led {
-            return on.start().map(Start::At);
+            return on.start(quiet).map(Start::At);
         }
         if me.worker == Owner::PAGE
             && let Some(directory) = me.area().asked().at(self.is_aside as u32).from().get()
@@ -391,23 +458,27 @@ impl Given {
             return Ok(Start::At(directory));
         }
         let file = me.directory(self.directory).ok_or(Errno::EBADF)?;
-        match node_of(file) {
+        let node = match quiet {
+            Some(quiet) => locked_node_of(quiet, file).unpack(),
+            None => node_of(None, file),
+        };
+        match node {
             Err(Refusal::Outside) => Ok(Start::Outside(file)),
             node => node.map(Start::At),
         }
     }
     /// The path begins in a folder of the computer, so all of it is left.
     #[inline(always)]
-    fn begin_outside(self, me: Caller, file: FileId) -> Refusal {
+    fn begin_outside(self, quiet: Option<Quiet>, me: Caller, file: FileId) -> Refusal {
         let area = me.area();
         if self.is_aside {
-            return outside::begin(area, file, area.aside().part(0, self.bytes));
+            return outside::begin(quiet, area, file, area.aside().part(0, self.bytes));
         }
         let text = area.path(Side::First);
         if self.bytes <= REGISTERS {
             self.path.put(text);
         }
-        outside::begin(area, file, text.part(0, self.bytes))
+        outside::begin(quiet, area, file, text.part(0, self.bytes))
     }
 }
 /// Where a path begins.
@@ -419,6 +490,14 @@ enum Start {
 
 /// Before a call has the lock, another thread can put something else at its descriptor. Then the call begins anew.
 pub const ANOTHER_BY_NOW: Refusal = Refusal::Busy;
+/// The same with the lock, for a file of another kind than the call has found before. A row of no kind at all would be there the next
+/// time too, so the call must not begin anew for ever.
+#[cold]
+#[inline(never)]
+pub fn changed(quiet: Quiet, file: &File) -> Refusal {
+    file.open_kind(quiet);
+    ANOTHER_BY_NOW
+}
 
 /// No path is empty, and none is too long.
 #[inline(always)]

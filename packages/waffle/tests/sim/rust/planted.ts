@@ -233,7 +233,7 @@ const lives = [
     "page-leaves-handles-of-an-ended-worker-open",
     LivesProperty.CLEARED,
     BURIAL,
-    "            release_handle(me, Some(handle));\n",
+    "            release_handle(me, handle);\n",
     "",
   ),
   // What the disk Worker leaves when it ends in the middle of a change.

@@ -25,6 +25,7 @@ use abi::layout::{ActsAs, Errno, FileType, mode_flag, path_how, store};
 use abi::{Refusal, Small};
 use ground::bytes::Bytes;
 use ground::ids::{InodeId, Node};
+use ground::lock::Quiet;
 use ground::packed::Packed;
 use ground::tables::area::{Area, Asked, Side};
 use ground::tables::store::head;
@@ -54,11 +55,11 @@ impl Rule for Rooted {
         }
     }
     #[inline(always)]
-    fn above(self, at: InodeId) -> Result<InodeId, Miss> {
+    fn above(self, quiet: Option<Quiet>, at: InodeId) -> Result<InodeId, Miss> {
         if at == self.top {
             Ok(at)
         } else {
-            above(at, at.row())
+            above(quiet, at)
         }
     }
     #[inline(always)]
@@ -131,51 +132,54 @@ impl Small for Named {
         self.bytes << 1 | self.by_programs as u32
     }
 }
-/// The path of a question that is laid out already, as a name in the directory that it leads to.
+/// The path of a question that is laid out already, as a name in the directory that it leads to. Answers that directory too.
 #[inline(always)]
 pub fn rooted(
+    quiet: Quiet,
     area: &'static Area,
     asked: &'static Asked,
     question: Question,
     is_aside: bool,
-) -> Result<Question, Refusal> {
+) -> Result<(InodeId, Question), Refusal> {
     let acts = area.acts_as().get().unwrap_or(ActsAs::User);
-    let Named { bytes, by_programs } =
-        Named::from_small(resolve(area, asked, acts, question.bytes).unpack()?);
+    let (directory, named) = resolve(quiet, area, asked, acts, question.bytes).unpack()?;
+    let Named { bytes, by_programs } = Named::from_small(named);
     let path = area.path(Side::First);
     if is_aside {
         area.aside().take(path.part(0, bytes));
     }
-    Ok(Question {
+    let question = Question {
         who: if by_programs {
             Who::PROGRAMS
         } else {
             Who::ROOT
         },
-        start: Node::Stored(asked.led().get().ok_or(Refusal::NotHere)?),
+        start: Node::Stored(directory),
         bytes,
         follow: false,
         path: Head64::at(path).cut(bytes),
         ..question
-    })
+    };
+    Ok((directory, question))
 }
 #[inline(never)]
 fn resolve(
+    quiet: Quiet,
     area: &'static Area,
     asked: &'static Asked,
     acts: ActsAs,
     bytes: u32,
-) -> Packed<Result<u32, Refusal>> {
+) -> Packed<Result<(InodeId, u32), Refusal>> {
     let path = Path {
         area,
         asked,
         looks: false,
     };
     let end = path
-        .end(bytes)
+        .end(quiet, bytes)
         .map_err(|refusal| since_seen(asked, refusal));
-    let named = end.and_then(|end| end.named(area, asked, acts));
-    Packed::new(named.map(Named::small))
+    let named = |end: End| Ok((end.directory, end.named(area, asked, acts)?.small()));
+    Packed::new(end.and_then(named))
 }
 /// Where the page has seen an end of the path, it leads elsewhere when it can't be followed any more.
 #[inline(always)]
@@ -210,19 +214,25 @@ pub struct Path {
 impl Path {
     /// What the page finds at a path that is laid out, before it decides what to do there.
     #[inline(always)]
-    pub fn seen(area: &'static Area, asked: &'static Asked, bytes: u32) -> Result<End, Refusal> {
+    pub fn seen(
+        quiet: Quiet,
+        area: &'static Area,
+        asked: &'static Asked,
+        bytes: u32,
+    ) -> Result<End, Refusal> {
         let path = Path {
             area,
             asked,
             looks: true,
         };
-        path.end(bytes)
+        path.end(quiet, bytes)
     }
     /// For whom the page acts at the name that begins at `from` and is in this directory. `who` has followed the path until there.
     /// Without `IS_ROOTED` the page is the programs' user behind any link.
     #[inline(always)]
     fn who_at(
         self,
+        top: InodeId,
         who: Who,
         directory: InodeId,
         from: u32,
@@ -232,9 +242,6 @@ impl Path {
         if !looks || How(asked.how().get()).has(path_how::IS_ROOTED) {
             return Ok(who);
         }
-        let Some(Node::Stored(top)) = asked.from().get() else {
-            return Err(Refusal::NotHere);
-        };
         // The path is still laid out, unless a link says the name.
         if is_own_name && is_word_for_word(area.path(Side::First), from, top, directory)? {
             Ok(who)
@@ -243,11 +250,12 @@ impl Path {
         }
     }
     #[inline(always)]
-    fn end(self, own: u32) -> Result<End, Refusal> {
+    fn end(self, quiet: Quiet, own: u32) -> Result<End, Refusal> {
         let Path { area, asked, looks } = self;
         let how = How(asked.how().get());
+        // No page works in `/proc` this way.
         let Some(Node::Stored(top)) = asked.from().get() else {
-            return Err(Refusal::NotHere);
+            return Err(Errno::EXDEV.into());
         };
         keeps_name(asked)?;
         let rule = Rooted { top, how, looks };
@@ -269,7 +277,7 @@ impl Path {
                 if looks {
                     Missed::forget(area);
                 }
-                let mut walk = Walk::new(area, who, rule);
+                let mut walk = Walk::new(area, who, rule, Some(quiet));
                 let led = walk.follow_stored(Node::Stored(start), from - 1, true);
                 who = walk.who;
                 parent = match led {
@@ -286,14 +294,13 @@ impl Path {
                             directory: missed.directory,
                             found: None,
                             name: missed.name.text,
-                            who: self.who_at(who, missed.directory, at, is_own_name)?,
+                            who: self.who_at(top, who, missed.directory, at, is_own_name)?,
                             is_own_name,
                             has_slash,
                             is_short: true,
                         });
                     }
-                    Err(Miss::Torn) => ground::trap(),
-                    // No page works in `/proc` this way.
+                    Err(miss @ Miss::Torn) => return Err(miss.when_quiet()),
                     Err(Miss::UnderLock) => return Err(Errno::EXDEV.into()),
                 };
             }
@@ -314,7 +321,7 @@ impl Path {
                 directory,
                 found: None,
                 name,
-                who: self.who_at(who, directory, from, is_own_name)?,
+                who: self.who_at(top, who, directory, from, is_own_name)?,
                 is_own_name,
                 has_slash,
                 is_short: false,
@@ -328,7 +335,9 @@ impl Path {
             let found = match last {
                 Last::Nothing | Last::Here => return Ok(itself(directory)),
                 Last::Above => {
-                    let above = rule.above(directory).map_err(Miss::when_quiet)?;
+                    let above = rule
+                        .above(Some(quiet), directory)
+                        .map_err(Miss::when_quiet)?;
                     return Ok(itself(above));
                 }
                 Last::Name(name) => child_by(rule, area, directory, name)?,

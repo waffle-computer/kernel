@@ -9,13 +9,13 @@
 //!
 //! For a page that is only on disk a read waits. When its pages push each other out of memory, a step ends before the next such page,
 //! see [`ends_before`]. Programs in the system image are read in place, see [`read_in_image`].
-use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin};
+use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin, changed, kind_of};
 use crate::held::{Step, keep, opened};
 use crate::inodes::has_disk_worker;
 use crate::loads::{ask_for, ends_before, is_lost};
 use crate::needs::Need;
 use crate::notices::{is_heard, tell_open};
-use crate::pages::{Halt, page_index, page_offset, place_of};
+use crate::pages::{page_index, page_offset, place_of};
 use crate::writes::{AT_POSITION, Spot};
 use crate::{events, notices, pipes, proc, signal_files, sockets, terminals, timers};
 use abi::layout::{Device, Errno, FileKind, FileType, moved, told};
@@ -28,6 +28,9 @@ use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::store::{Inode, PAGE_BYTES, Place, head, page_count};
 use ground::word::{Named, Word};
+
+/// Only a read can see a torn copy or find that its position moved.
+type Halt = crate::pages::Halt<()>;
 
 /// So often a read looks at a file that somebody else is changing. Then it takes the lock, which that one needs too.
 const TRIES: u32 = 64;
@@ -107,19 +110,23 @@ fn ask_to_read(
 ) -> Result<u32, Stop> {
     // As `open_to_write`: when another thread may close the file, a look without the lock can be at somebody else's.
     let kind = if me.is_alone() {
-        kind_to_read(me, fd, step)?
+        kind_to_read(None, me, fd, step)
     } else {
-        kind_to_read_locked(outside, me.number(), fd, step).unpack()?
+        Err(ANOTHER_BY_NOW)
+    };
+    let kind = match kind {
+        Err(ANOTHER_BY_NOW) => kind_to_read_locked(outside, me.number(), fd, step).unpack()?,
+        told => told?,
     };
     match kind {
         _ if is_list => Ok(0),
-        Some(FileKind::Inotify) => notices::read(outside, me.number(), fd, 0, step).unpack(),
-        Some(FileKind::Directory) => Err(Errno::EISDIR.into()),
-        Some(FileKind::Event | FileKind::Timer | FileKind::Epoll | FileKind::Process) => {
+        FileKind::Inotify => notices::read(outside, me.number(), fd, 0, step).unpack(),
+        FileKind::Directory => Err(Errno::EISDIR.into()),
+        FileKind::Event | FileKind::Timer | FileKind::Epoll | FileKind::Process => {
             Err(Errno::EINVAL.into())
         }
         // It can be a directory.
-        Some(FileKind::Folder) => Err(Refusal::Outside.into()),
+        FileKind::Folder => Err(Refusal::Outside.into()),
         _ => Ok(0),
     }
 }
@@ -129,20 +136,25 @@ fn kind_to_read_locked(
     caller: u32,
     fd: i32,
     step: Step,
-) -> Packed<Result<Option<FileKind>, Refusal>> {
+) -> Packed<Result<FileKind, Refusal>> {
     let me = Caller::of(caller);
-    Packed::new(lock::with(outside, me.worker, |_| {
-        kind_to_read(me, fd, step)
+    Packed::new(lock::with(outside, me.worker, |locked| {
+        kind_to_read(Some(locked.quiet()), me, fd, step)
     }))
 }
 /// What kind of file is open there, if a program may read it.
 #[inline(always)]
-fn kind_to_read(me: Caller, fd: i32, step: Step) -> Result<Option<FileKind>, Refusal> {
+fn kind_to_read(
+    quiet: Option<Quiet>,
+    me: Caller,
+    fd: i32,
+    step: Step,
+) -> Result<FileKind, Refusal> {
     let file = opened(me, fd, step)?;
     if !may_read(file) {
         return Err(Errno::EBADF.into());
     }
-    Ok(file.row().kind().get())
+    kind_of(quiet, file.row())
 }
 /// What a call found at its descriptor without the lock.
 #[derive(Clone, Copy)]
@@ -184,7 +196,7 @@ fn refuse_locked(
     errno: Errno,
 ) -> Packed<Result<u32, Stop>> {
     let me = Caller::of(caller);
-    Packed::new(lock::with(outside, me.worker, |_| {
+    Packed::new(lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let kind = file.row().kind().get();
         let is_so = match errno {
@@ -196,7 +208,7 @@ fn refuse_locked(
         Err(if is_so {
             errno.into()
         } else {
-            ANOTHER_BY_NOW.into()
+            changed(locked.quiet(), file.row()).into()
         })
     }))
 }
@@ -290,7 +302,7 @@ fn read_at_no_place(
         return read_directory(outside, me, look, fd, step);
     }
     // Linux checks for a stream before checking which end the caller opened.
-    let check = |file, kind| -> Result<u32, Stop> {
+    let check = |quiet: Option<Quiet>, file: FileId, kind| -> Result<u32, Refusal> {
         if matches!(kind, Some(FileKind::PipeWrite | FileKind::Fifo)) {
             return Err(Errno::ESPIPE.into());
         }
@@ -301,17 +313,21 @@ fn read_at_no_place(
         if kind == Some(FileKind::Process) {
             return Err(Errno::EINVAL.into());
         }
-        Behind::of(kind).stored_or(Errno::ESPIPE)?;
+        Behind::of(kind).stored_or(quiet, file.row(), Errno::ESPIPE)?;
         // A sibling put a file with positions there. Begin again with that file.
-        Err(ANOTHER_BY_NOW.into())
+        Err(ANOTHER_BY_NOW)
     };
     if look.is_alone {
-        return check(look.file, kind);
+        let told = check(None, look.file, kind);
+        if !matches!(told, Err(ANOTHER_BY_NOW)) {
+            return Ok(told?);
+        }
     }
-    lock::with(outside, me.worker, |_| {
+    let told = lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
-        check(file, file.row().kind().get())
-    })
+        check(Some(locked.quiet()), file, file.row().kind().get())
+    });
+    Ok(told?)
 }
 #[inline(always)]
 fn read_at_place(
@@ -340,8 +356,8 @@ fn read_at_place(
                 let file = opened(me, fd, step)?;
                 can_go_on(locked.quiet(), file)?;
                 keep(locked, me, file, step);
-                let reader = Reader::checked(locked.quiet(), file)?;
-                let count = reader.copy_file(me.area().stage(), position, bytes)?;
+                let reader = Reader::with_bytes(locked.quiet(), file);
+                let count = reader.copy(me.area().stage(), position, bytes)?;
                 reader.tell(locked, count, step);
                 Ok(count)
             })
@@ -349,7 +365,7 @@ fn read_at_place(
         match copied {
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal.into()),
-            Err(Halt::Torn) => tries += 1,
+            Err(Halt::Torn(())) => tries += 1,
             Err(Halt::Cold(page)) => {
                 let read = Wanted {
                     spot: Spot(position),
@@ -379,14 +395,15 @@ pub fn read_behind(
         let copied = if tries < TRIES {
             reader.look_at(me, position, bytes)
         } else {
-            lock::with(outside, me.worker, |_| {
-                reader.copy_file(me.area().stage(), position, bytes)
+            lock::with(outside, me.worker, |locked| {
+                reader.inode.with_bytes(locked.quiet());
+                reader.copy(me.area().stage(), position, bytes)
             })
         };
         match copied {
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal),
-            Err(Halt::Torn) => tries += 1,
+            Err(Halt::Torn(())) => tries += 1,
             Err(Halt::Cold(page)) => {
                 // The sequence check (or the lock) covers the prefix already on the stage.
                 // The start keeps it across waits and checks the version after the last byte.
@@ -450,9 +467,10 @@ fn copy_from_image(
             let row = file.row();
             // What another thread has put there may have no position at all.
             if !row.kind().is(FileKind::Image) || !row.aux().is(program.word()) {
+                row.open_kind(locked.quiet());
                 return Ok(None);
             }
-            let reader = Reader::checked(locked.quiet(), file)?;
+            let reader = Reader::checked(locked.quiet(), file);
             let Some((from, size)) = shown else {
                 return Ok(None);
             };
@@ -517,7 +535,7 @@ fn confirm_device(
     Packed::new(lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         if !is_device(file, number) {
-            return Err(ANOTHER_BY_NOW.into());
+            return Err(changed(locked.quiet(), file.row()).into());
         }
         if count > 0 {
             keep(locked, me, file, step);
@@ -576,7 +594,7 @@ fn read_file(
         match copied {
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal.into()),
-            Err(Halt::Torn) => tries += 1,
+            Err(Halt::Torn(())) => tries += 1,
             Err(Halt::Cold(page)) => {
                 let read = Wanted {
                     spot: AT_POSITION,
@@ -622,7 +640,7 @@ impl Wanted {
                 Err(Halt::Refused(refusal)) => return Err(refusal.into()),
                 // That one has left meanwhile.
                 Err(Halt::Cold(page)) => missing = page,
-                Err(Halt::Torn) => {}
+                Err(Halt::Torn(())) => {}
             }
         }
         let count = pages_from(missing, from, self.bytes);
@@ -644,15 +662,15 @@ impl Wanted {
         Packed::new(lock::with(outside, me.worker, |locked| {
             let file = opened(me, fd, step)?;
             can_go_on(locked.quiet(), file)?;
-            let reader = Reader::checked(locked.quiet(), file)?;
+            let reader = Reader::with_bytes(locked.quiet(), file);
             let from = self.spot.start(reader.handle.row());
             let there = page as f64 * PAGE_BYTES as f64 - from;
             // Another thread has moved the position.
             if there < 1.0 || there >= self.bytes as f64 {
-                return Err(Halt::Torn);
+                return Err(Halt::Torn(()));
             }
             let part = there as u32;
-            let count = reader.copy_file(me.area().stage(), from, part)?;
+            let count = reader.copy(me.area().stage(), from, part)?;
             keep(locked, me, file, step);
             if self.spot.is_position() {
                 let left = if is_last { 0 } else { self.bytes - count };
@@ -689,8 +707,15 @@ pub struct Reader {
 impl Reader {
     /// Under the lock the row stays that of this file, so one without a handle is broken. Without the lock it may just be closing.
     #[inline(always)]
-    pub fn checked(_: Quiet, file: FileId) -> Result<Reader, Refusal> {
-        Self::of(file).ok_or(Errno::EBADF.into())
+    pub fn checked(quiet: Quiet, file: FileId) -> Reader {
+        let handle = file.row().open_handle(quiet);
+        Self::new(handle, handle.open_inode(quiet))
+    }
+    /// The same for a file with contents of its own.
+    #[inline(always)]
+    pub fn with_bytes(quiet: Quiet, file: FileId) -> Reader {
+        let handle = file.row().open_handle(quiet);
+        Self::new(handle, handle.open_bytes(quiet))
     }
     #[inline(always)]
     fn of(file: FileId) -> Option<Reader> {
@@ -698,16 +723,19 @@ impl Reader {
     }
     #[inline(always)]
     fn behind(id: HandleId) -> Option<Reader> {
-        let handle = id.row();
-        let Node::Stored(inode) = handle.node().get()? else {
-            return None;
-        };
-        Some(Reader {
-            handle: id,
+        match id.row().node().get()? {
+            Node::Stored(inode) => Some(Self::new(id, inode)),
+            Node::Computed(_) => None,
+        }
+    }
+    #[inline(always)]
+    fn new(handle: HandleId, inode: InodeId) -> Reader {
+        Reader {
+            handle,
             inode,
             row: inode.row(),
-            position: handle.position(),
-        })
+            position: handle.row().position(),
+        }
     }
     #[inline(always)]
     pub fn is_file(self) -> bool {
@@ -733,21 +761,17 @@ impl Reader {
     #[inline(always)]
     fn look_at(self, me: Caller, position: f64, bytes: u32) -> Result<u32, Halt> {
         let seen = self.row.seq().load();
-        let copied = self.copy_file(me.area().stage(), position, bytes);
+        // A type that is wrong for good is found with the lock.
+        if !self.is_file() {
+            return Err(Halt::Torn(()));
+        }
+        let copied = self.copy(me.area().stage(), position, bytes);
         me.area().fence().settle_loads();
         // What was read holds together only if nothing has changed since then.
         if seen & 1 != 0 || self.row.seq().load() != seen {
-            return Err(Halt::Torn);
+            return Err(Halt::Torn(()));
         }
         copied
-    }
-    #[inline(always)]
-    fn copy_file(self, stage: &Bytes, from: f64, bytes: u32) -> Result<u32, Halt> {
-        if self.is_file() {
-            return self.copy(stage, from, bytes);
-        }
-        // An invalid inode mode cannot be repaired by dispatching again.
-        Err(Errno::EBADF.into())
     }
     /// Copies what one step brings from `from` on to `stage`, unless a page of it is only on disk. Marks the pages as used.
     #[inline(always)]
@@ -810,9 +834,9 @@ fn leave(me: Caller, begin: f64, bytes: u32, size: f64) -> u32 {
 }
 /// With the lock: whether what is at the descriptor by now is still a file, and may be read.
 #[inline(always)]
-fn can_go_on(_: Quiet, file: FileId) -> Result<(), Halt> {
+fn can_go_on(quiet: Quiet, file: FileId) -> Result<(), Halt> {
     if !file.row().kind().is(FileKind::Regular) {
-        return Err(Halt::Refused(ANOTHER_BY_NOW));
+        return Err(changed(quiet, file.row()).into());
     }
     if !may_read(file) {
         return Err(Errno::EBADF.into());
@@ -831,10 +855,7 @@ fn step_shared(
     lock::with_hot(outside, me.worker, |locked: Locked| {
         let file = opened(me, fd, step)?;
         can_go_on(locked.quiet(), file)?;
-        let reader = Reader::checked(locked.quiet(), file)?;
-        if !reader.is_file() {
-            return Err(Errno::EBADF.into());
-        }
+        let reader = Reader::with_bytes(locked.quiet(), file);
         let from = reader.position.get();
         let count = reader.copy(me.area().stage(), from, bytes)?;
         keep(locked, me, file, step);
@@ -880,7 +901,7 @@ pub extern "C" fn leave_position(caller: u32, fd: i32, whole: f64, end: f64, how
         if !kind.is(FileKind::Regular) && !kind.is(FileKind::Image) {
             return Ok(());
         }
-        let position = Reader::checked(locked.quiet(), file)?.position;
+        let position = Reader::checked(locked.quiet(), file).position;
         if position.get() == whole {
             locked.set(position, end);
         }

@@ -117,12 +117,12 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
         | Behind::Fifo => {}
         // What stands for the folder in the tables goes. The host has the file itself, and its row is not free before it has heard.
         Behind::Folder => {
-            release_handle(me, row.handle().get());
+            release_handle(me, row.open_handle(me.quiet()));
             lock::tell_later(me, file);
             return me.fill(global::file_hint(), file);
         }
         // The first has gone above, and nobody has an open file of a kind that there isn't.
-        Behind::Store | Behind::Elsewhere => ground::trap(),
+        Behind::Store | Behind::Elsewhere => row.broken(ground::Place::InvalidOpenFileKind),
     }
     me.set_hot(row.kind(), FileKind::Free);
     match behind {
@@ -130,7 +130,7 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
         Behind::Socket => sockets::close(me, row.socket().get()),
         Behind::Fifo => {
             fifos::closed(me, file);
-            release_handle(me, row.name().get());
+            release_handle(me, row.fifo_name(me.quiet()));
         }
         Behind::Tty => terminals::close_slave(me, row.terminal().get()),
         Behind::Master => terminals::close_master(me, row.terminal().get()),
@@ -193,7 +193,7 @@ fn drop_last(me: Locked, file: FileId) {
         me.set(block.owner(), None);
         me.add(global::blocks(), -1);
     }
-    release_handle(me, row.handle().get());
+    release_handle(me, row.open_handle(me.quiet()));
     // An orphan has had none.
     me.set(row.refs(), 0);
     me.set(row.kind(), FileKind::Free);
@@ -201,10 +201,7 @@ fn drop_last(me: Locked, file: FileId) {
 }
 /// The store forgets an open file that has more to give back than its handle. No inode counts how often one of `/proc` is open.
 #[inline(never)]
-pub fn release_handle(me: Locked, handle: Option<HandleId>) {
-    let Some(handle) = handle else {
-        ground::trap();
-    };
+pub fn release_handle(me: Locked, handle: HandleId) {
     let opened = handle.row().node();
     if let Some(Node::Stored(inode)) = opened.get() {
         notices::tell_closing(me, handle, inode);
@@ -335,7 +332,7 @@ fn drop_thread(me: Locked, slot: Slot) {
     let Some(before) =
         threads_of(me.quiet(), home).find(|before| before.row().next_thread().is(Some(slot)))
     else {
-        ground::trap();
+        ground::broken(ground::Place::ThreadOutsideItsProcess, slot.index());
     };
     me.set(before.row().next_thread(), row.next_thread().get());
     me.add(process.threads(), -1);

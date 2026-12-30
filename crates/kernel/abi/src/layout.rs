@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -926439590;
+pub const VERSION: i32 = 1791937701;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -1678,7 +1678,31 @@ pub mod wire {
 }
 crate::numbered! { Place
     EntryWithoutChild = 1,
-    DirtyEntryWithoutParent = 2,
+    EntryWithoutParent = 2,
+    InvalidOpenFileKind = 3,
+    FileWithoutHandle = 4,
+    HandleWithoutNode = 5,
+    InodeOfWrongType = 6,
+    InvalidProcSubject = 7,
+    UnreadableInode = 8,
+    HandleWithWrongNode = 9,
+    InodeWithoutSource = 10,
+    TornPath = 11,
+    DirectoryWithoutParent = 12,
+    DirectoryWithoutName = 13,
+    MountWithoutDirectory = 14,
+    SocketWithoutPipe = 15,
+    EntryOutsideItsChain = 16,
+    TextWithoutPiece = 17,
+    FreeRowsMissing = 18,
+    FreePagesMissing = 19,
+    PageWithoutInode = 20,
+    PageOutsideItsFile = 21,
+    PageNotFrozen = 22,
+    ThreadOutsideItsProcess = 23,
+    WaitListOutsideTables = 24,
+    WatchWithoutBlock = 25,
+    HeldPagesMissing = 26,
 }
 pub mod broken {
     pub const NONE: u32 = 0;

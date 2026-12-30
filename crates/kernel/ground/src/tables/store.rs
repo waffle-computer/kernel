@@ -9,6 +9,7 @@ use crate::abi::{Numbered, stored_as};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{EntryId, FileId, HandleId, InodeId, Node, Owner, PageId, Slot};
+use crate::lock::Quiet;
 use crate::rows::{Cut, piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Hint, Named, OrZero, Word};
@@ -82,6 +83,14 @@ impl InodeId {
     pub fn row(self) -> &'static Inode {
         // SAFETY: the page has looked that a number which is cut with this mask leads to a place in the memory.
         unsafe { row_at(at::inodes(), self.number() & at::inode_mask()) }
+    }
+    /// The inode of a file that is open for its bytes. Nothing changes the type of a file while it is open.
+    #[inline(always)]
+    pub fn with_bytes(self, _: Quiet) -> InodeId {
+        if !self.row().mode().get().is(FileType::File) {
+            crate::broken(crate::Place::InodeOfWrongType, self.number());
+        }
+        self
     }
 }
 /// Where a page of a file is.
@@ -263,6 +272,28 @@ impl Stored for HandleOwner {
     }
 }
 impl HandleId {
+    /// A handle reached through a live file, never a number supplied by a caller.
+    #[inline(always)]
+    pub fn open_node(self, _: Quiet) -> Node {
+        self.row()
+            .node()
+            .get()
+            .unwrap_or_else(|| crate::broken(crate::Place::HandleWithoutNode, self.number()))
+    }
+    /// The same for a file of the store. One of `/proc` has a kind of its own at the descriptor.
+    #[inline(always)]
+    pub fn open_inode(self, quiet: Quiet) -> InodeId {
+        match self.open_node(quiet) {
+            Node::Stored(inode) => inode,
+            Node::Computed(_) => crate::broken(crate::Place::HandleWithWrongNode, self.number()),
+        }
+    }
+    /// The same for a file with bytes.
+    #[inline(always)]
+    pub fn open_bytes(self, quiet: Quiet) -> InodeId {
+        self.open_inode(quiet).with_bytes(quiet)
+    }
+
     /// Those of all open files.
     #[inline(always)]
     pub fn open() -> impl Iterator<Item = HandleId> {

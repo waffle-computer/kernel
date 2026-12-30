@@ -37,10 +37,7 @@ pub extern "C" fn lose_disk(caller: u32) -> Answer {
 #[inline(always)]
 fn end_save(edit: Edit) {
     let high = head().page_high().get().min(page_count());
-    for number in 1..high {
-        let Some(page) = PageId::from_word(number as i32) else {
-            ground::trap();
-        };
+    for page in (1..high).filter_map(|number| PageId::from_word(number as i32)) {
         let row = page.row();
         let state = row.state().get();
         if state & page_state::FROZEN == 0 {
