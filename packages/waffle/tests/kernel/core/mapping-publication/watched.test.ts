@@ -1,10 +1,13 @@
 /** The watcher of `store-check.ts` looks at each store of a publication, with the lock and without it. */
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { join } from "node:path"
 import { MemoryObject, MemoryObjectKind, MemoryPart } from "../../../../kernel/core/regions.ts"
 import { Busy, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { Change } from "../../../../kernel/shared-memory/publication.ts"
 import { Head, InodeField, LOCK_NUMBER } from "../../core.ts"
+import { SCRATCH } from "../../places.ts"
 import { chooseForFile } from "../../scene.ts"
 import { OTHER } from "../../workers.ts"
 import { Core } from "../builds.ts"
@@ -42,7 +45,7 @@ interface Seen {
   readonly word: number
   readonly hasLock: boolean
 }
-/** A file whose Worker is watched, and what the watcher has seen of its publications. */
+/** A file whose Worker is watched, and the stores that it has really made. */
 function watched() {
   if (!stores) throw new Error("nobody watches the stores")
   const seen: Seen[] = []
@@ -53,7 +56,7 @@ function watched() {
     return (index, address) => {
       look(index, address)
       const site = sites[index]!
-      if (!isStore(site) || !isOfPublish(site)) return
+      if (!isStore(site)) return
       seen.push({ index, word: address >> 2, hasLock: (words[lock]! & LOCK_NUMBER) !== 0 })
     }
   }
@@ -62,10 +65,32 @@ function watched() {
   seen.length = 0
   strayStores.clear()
   const raises = (): Seen[] =>
-    seen.filter(
-      ({ index, word }) => sites[index]!.op === RAISE && word === file.wordOf(MemoryPart.Brings),
-    )
-  return { file, raises }
+    seen.filter(({ index, word }) => {
+      const site = sites[index]!
+      return isOfPublish(site) && site.op === RAISE && word === file.wordOf(MemoryPart.Brings)
+    })
+  /** The place of one that fits. */
+  const placeOf = (fits: (site: Site) => boolean): number => {
+    const found = seen.find(({ index }) => fits(sites[index]!))
+    if (!found) throw new Error("no such store has run")
+    return found.index
+  }
+  return { file, raises, placeOf }
+}
+
+/** The places that `listed.ts` takes for tried, as the end of this file saves them. */
+async function record(): Promise<unknown> {
+  const { LAB_REACHED: kept } = process.env
+  const folder = await mkdtemp(join(SCRATCH, "reached-"))
+  process.env.LAB_REACHED = folder
+  try {
+    await saveReached()
+    return await Bun.file(join(folder, `${process.pid}.json`)).json()
+  } finally {
+    if (kept === undefined) delete process.env.LAB_REACHED
+    else process.env.LAB_REACHED = kept
+    await rm(folder, { recursive: true })
+  }
 }
 
 whenWatched(
@@ -83,10 +108,20 @@ whenWatched(
   },
 )
 
-whenWatched("without the lock only the number of one's own full part may change", () => {
-  const { file, raises } = watched()
+whenWatched("without the lock only the number of one's own full part may change", async () => {
+  const { file, raises, placeOf } = watched()
+  const { calls, caller } = file.program
   file.hold(Change.File, (held) => held.raise())
   const { index } = raises()[0]!
+  const map = calls.call("mapping_copy", caller, 0)
+  file.hold(Change.Program, (held) => {
+    held.raise()
+    expect(calls.call("mapping_fill", caller, map)).toBe(0)
+  })
+  // What the watcher is asked about counts as tried. So these are stores that have really run.
+  const otherOp = placeOf((site) => isOfPublish(site) && site.op !== RAISE)
+  const elsewhere = placeOf((site) => !isOfPublish(site) && site.op === RAISE)
+  const tried = await record()
   const { kernel, words } = file.h.world
   const look = stores!(file.program.core.modules, { kernel })
   /** What the watcher says about this store. */
@@ -130,11 +165,7 @@ whenWatched("without the lock only the number of one's own full part may change"
   expect(said(next + MemoryPart.Brings)).toContain(WITHOUT_LOCK)
   words.fill(0, next, next + MemoryObject.WORDS)
 
-  const otherOp = sites.findIndex((site) => isStore(site) && isOfPublish(site) && site.op !== RAISE)
-  expect(otherOp).not.toBe(-1)
   expect(said(brings, otherOp)).toContain(WITHOUT_LOCK)
-  const elsewhere = sites.findIndex((site) => site.op === RAISE && !isOfPublish(site))
-  expect(elsewhere).not.toBe(-1)
   expect(said(brings, elsewhere)).toContain(WITHOUT_LOCK)
 
   // With the lock it needs a note, as each other store does.
@@ -144,4 +175,5 @@ whenWatched("without the lock only the number of one's own full part may change"
   expect(said(brings)).toBe("")
   file.busy(Busy.Release)
   strayStores.clear()
+  expect(await record()).toEqual(tried)
 })
