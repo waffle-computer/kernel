@@ -550,7 +550,7 @@ export class PageCore {
   }
   /** A change has committed. Without an instance, the next holder or the next screen look with one serves the note. */
   afterDrop(): void {
-    this.instance?.core.lookAfter()
+    if (!this.kernel.broken.found()) this.instance?.core.lookAfter()
   }
   /** Terminal rings and notes need no lock. They can be used even while the page has it. */
   get forNotes(): RustCore | undefined {
@@ -564,7 +564,9 @@ export class PageCore {
       // Nobody needs it yet, and a start that ends before never does. The first call tries again, and says why it fails.
     }
   }
+  /** Every call that takes the lock comes through here, and none is made with broken tables. */
   private current(): Instance | undefined {
+    this.kernel.broken.mustBeWhole()
     if (this.kernel.mutex.held()) return undefined
     return this.instance ?? this.start()
   }
@@ -697,7 +699,8 @@ export function retryIfHeld(page: PageChange, what: string): void {
   const rust = page.forNotes
   if (!rust) throw new KernelError(Errno.NOMEM, `no instance to ${what}`)
   queueMicrotask(() => {
-    if (mutex.held()) rust.abandon()
+    // With broken tables nobody needs the lock any more.
+    if (mutex.held() && !page.kernel.broken.found()) rust.abandon()
   })
   throw new LockTaken(what)
 }

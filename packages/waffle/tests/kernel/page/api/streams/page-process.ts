@@ -1,4 +1,5 @@
 /** The page's process on real tables, without programs. A test plays the program, because the page has both ends of each pipe. */
+import { countsOf } from "../../../audit/counts.ts"
 import { Notices } from "../../../../../kernel/page/own/notices.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
 import type { Kernel, PageInRust } from "../../../core.ts"
@@ -10,7 +11,7 @@ export interface OwnPage {
   /** Nothing when all of it is in TypeScript. */
   readonly core: PageInRust | undefined
   /** Processes, open files, pipes and blocks in use. */
-  counts(): ReturnType<Kernel["counts"]>
+  counts(): ReturnType<typeof countsOf>
   stop(): Promise<void>
 }
 export async function openPage(): Promise<OwnPage> {
@@ -23,7 +24,7 @@ export async function openPage(): Promise<OwnPage> {
     process,
     kernel,
     core,
-    counts: () => kernel.counts(),
+    counts: () => countsOf(kernel),
     async stop() {
       await process.stop()
       notices.stop()

@@ -7,7 +7,7 @@ import {
   type ProcessSignal,
   Signal,
 } from "../../../proc/types.ts"
-import { Errno } from "../../core.ts"
+import { Errno, unlessTold } from "../../core.ts"
 import { exitOf, startFailure } from "../own/exits.ts"
 import { KernelError } from "../own/kernel-error.ts"
 import type { PageProcess, Program } from "../own/process.ts"
@@ -81,7 +81,8 @@ class Command implements RunningCommand {
         ? undefined
         : setTimeout(() => this.stop(StopRequest.DEADLINE), deadlineMs)
     const { promise: disposed, reject } = Promise.withResolvers<never>()
-    const giveUp = (): void => reject(new Error("Runtime was disposed while running a command"))
+    const giveUp = (): void =>
+      reject(page.ending.failure ?? new Error("Runtime was disposed while running a command"))
     const { signal } = page.ending
     signal.addEventListener("abort", giveUp)
     this.result = Promise.race([this.go(), disposed]).finally(() => {
@@ -182,7 +183,7 @@ class Command implements RunningCommand {
   private async lead(program: Program, streams: Streams): Promise<ProcessExit> {
     const { promise: stopped, resolve } = Promise.withResolvers<void>()
     const kill = (): void => {
-      void program.endTree(Signal.SIGKILL)
+      program.endTree(Signal.SIGKILL).catch(unlessTold)
       resolve()
     }
     const { signal } = this.stopping

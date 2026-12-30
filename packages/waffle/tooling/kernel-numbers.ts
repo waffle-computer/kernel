@@ -34,6 +34,7 @@ import { ALWAYS, SHAPES } from "../kernel/lane/shapes.ts"
 import {
   ActsAs,
   Answer,
+  BrokenWord,
   Caller,
   Claimed,
   DiskList,
@@ -465,7 +466,12 @@ const program: readonly Numbers[] = [
     FROM_THREAD,
   }),
 ]
+/** Where the core can find the tables broken. The page says these names, see `placeNames`, so the module has no text. */
+export const PLACES = { EntryWithoutChild: 1, DirtyEntryWithoutParent: 2 } as const
+
 const core: readonly Numbers[] = [
+  states("Place", PLACES),
+  unsigned("broken", BrokenWord),
   values("answer", Answer),
   unsigned("caller", Caller),
   unsigned("step", Step),

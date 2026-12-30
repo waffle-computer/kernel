@@ -140,10 +140,16 @@ pub fn child_by(
     parent: InodeId,
     name: Name,
 ) -> Result<Option<InodeId>, Refusal> {
-    match entry_by(rule, area, parent, name)? {
-        Some(entry) => entry.row().child().get().ok_or(Refusal::NotHere).map(Some),
-        None => Ok(None),
-    }
+    Ok(entry_by(rule, area, parent, name)?.map(child_of))
+}
+/// Only for a live name looked up under the lock. A speculative walk can see a torn entry.
+#[inline(always)]
+pub fn child_of(entry: EntryId) -> InodeId {
+    entry
+        .row()
+        .child()
+        .get()
+        .unwrap_or_else(|| ground::broken(ground::Place::EntryWithoutChild, entry.number()))
 }
 #[inline(always)]
 pub fn entry_with(area: &Area, parent: InodeId, name: Name) -> Result<Option<EntryId>, Refusal> {

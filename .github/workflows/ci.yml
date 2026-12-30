@@ -934,15 +934,6 @@ jobs:
         run: bun conformance/run.ts --no-build -- bun test --parallel=4 --timeout 300000 conformance/meta
       - name: Prepare pinned ledger-free allocation reference
         run: bun packages/waffle/tooling/prepare-allocation-reference.ts
-      # strace for the root collector's death tests, which trace their child as production does.
-      - uses: ./.github/actions/ubuntu-main-archive
-      - name: Install apt packages
-        run: |
-          [[ -x /usr/bin/strace ]] && exit 0
-          ubuntu=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
-          sudo apt-get update --error-on=any --no-list-cleanup "${ubuntu[@]}"
-          sudo apt-get install -y --no-install-recommends "${ubuntu[@]}" strace
-          test -x /usr/bin/strace
       - name: Cache unit test timings for parallel scheduling
         uses: actions/cache@v4
         with:

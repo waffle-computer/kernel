@@ -1,4 +1,5 @@
 /** One case for each thing the five calls must get right, with the answer written down. */
+import { countsOf } from "../../../packages/waffle/tests/kernel/audit/counts.ts"
 import { setProcessWord } from "../../../packages/waffle/tests/kernel/processes.ts"
 import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import { HandleField as H, Head, InodeField as I } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
@@ -324,7 +325,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.world.by.pipe(h.task, 0)
     h.world.by.pipe(h.task, 0)
     fillFiles(h)
-    h.equal("rows", h.world.kernel.counts().files, MAX_FILES - Kept.Files)
+    h.equal("rows", countsOf(h.world.kernel).files, MAX_FILES - Kept.Files)
   },
   "O_EXCL and making files"(h) {
     const make = { flags: Open.CREAT, write: true } as const
@@ -440,12 +441,12 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     const { five, kernel } = h.world
     h.equal("open", h.open("/etc/passwd"), 0)
     h.equal("open", h.open("/open/a"), 1)
-    const before = kernel.counts().files
+    const before = countsOf(kernel).files
     h.equal("from ten on", five.dup(0, 10, 0), 10)
     h.equal("the same file", kernel.file(h.task.slot, 10), kernel.file(h.task.slot, 0))
     h.equal("counted", h.row(0, F.Refs), 2)
     h.equal("onto an open one", five.dup(0, 1, DupFlag.EXACT), 1)
-    h.equal("which is closed", kernel.counts().files, before - 1)
+    h.equal("which is closed", countsOf(kernel).files, before - 1)
     h.equal("onto itself", five.dup(0, 0, DupFlag.EXACT), -EINVAL)
     h.equal("onto its own copy", five.dup(0, 1, DupFlag.EXACT), 1)
     h.equal("still counted right", h.row(0, F.Refs), 3)
@@ -460,10 +461,10 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     const [read, write] = h.world.by.pipe(h.task)
     h.equal("a pipe", five.dup(write, 20, DupFlag.EXACT), 20)
     h.equal("over a pipe's end", five.dup(0, read, DupFlag.EXACT), read)
-    h.equal("the pipe is still there", kernel.counts().pipes, 1)
+    h.equal("the pipe is still there", countsOf(kernel).pipes, 1)
     h.equal("close", five.close(write), 0)
     h.equal("close", five.close(20), 0)
-    h.equal("the pipe is gone", kernel.counts().pipes, 0)
+    h.equal("the pipe is gone", countsOf(kernel).pipes, 0)
   },
   // The disk Worker takes its inode back, which has to be on the list of what the disk lacks for that.
   "close the last of a file whose name has left memory"(h) {
@@ -486,7 +487,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("open", h.open("/home/u/file"), 0)
     h.equal("dup", five.dup(0, 0, 0), 1)
     const { ino } = h.look("/home/u/file")
-    const [pages, rows] = [h.head(Head.PAGES_LEFT), kernel.counts().files]
+    const [pages, rows] = [h.head(Head.PAGES_LEFT), countsOf(kernel).files]
     h.unlink("/home/u/file")
     h.equal("the name is gone", h.stat("/home/u/file"), -ENOENT)
     h.equal("close one", five.close(0), 0)
@@ -497,7 +498,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("the file is gone", typeOf(ino), 0)
     // Pages that the disk has not seen yet stay until it has.
     h.equal("its pages are free", h.head(Head.PAGES_LEFT), h.durable ? pages : pages + 3)
-    h.equal("and its row", kernel.counts().files, rows - 1)
+    h.equal("and its row", countsOf(kernel).files, rows - 1)
     h.equal("open another", h.open("/open/a"), 0)
     h.unlink("/open/a")
     h.equal("open", h.open("/open/b"), 1)
@@ -574,7 +575,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("open to the last word", five.open(AT_CWD, FOLLOW, at, text.length, 0, 2, 0, 0, PAGE_BYTES - 4), 0)
     for (let i = 0; i < text.length; i++) guest.bytes[at + i] = text.charCodeAt(i)
     h.equal("open over the end", five.open(AT_CWD, FOLLOW, at, text.length, Open.CREAT, 2, 0, 0, PAGE_BYTES - 3), EFAULT)
-    h.equal("only one is open", h.world.kernel.counts().files, USERS.length + 1)
+    h.equal("only one is open", countsOf(h.world.kernel).files, USERS.length + 1)
   },
   "answers that another Worker made wrong"(h) {
     h.as(GROUP)

@@ -277,6 +277,9 @@ export class FilesInRust {
   over(): void {
     this.core.over()
   }
+  mustBeWhole(): void {
+    this.core.kernel.broken.mustBeWhole()
+  }
   /** `undefined` for a file that TypeScript has opened. */
   close(handle: number): number | undefined {
     const { core, opened } = this

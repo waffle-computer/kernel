@@ -62,7 +62,7 @@ const WITHOUT_LOCK: Reasons = {
   "asks::answer": "the page's answer to a question that is still the same",
   "needs::ask": "the same, and the word on which the disk Worker sleeps",
   "needs::outcome_of": "the question for the disk Worker, once it is answered",
-  "long_writes::move_to": "pages that no file has yet, and that only this Worker uses",
+  "long_writes::move_left": "pages that no file has yet, and that only this Worker uses",
   "memories::count_memory": "only the Worker itself counts what its programs have",
   "memories::count_memories": "the same",
   "memories::set_memory_pages":
@@ -104,6 +104,7 @@ const WITHOUT_LOCK: Reasons = {
 }
 /** Functions of `ground` that work on the list itself, or on words that no undo may put back. */
 const NOT_WRITTEN_DOWN: Reasons = {
+  "lib::broken": "the first place where the tables are broken, which no undo may take back",
   "undo::undo": "puts back what the list says",
   "undo::settle": "the same for somebody who is gone",
   "undo::undo_with_readers": "the same",
