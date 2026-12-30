@@ -12,13 +12,13 @@ import {
 } from "../tables/store.ts"
 import { TYPE_SHIFT } from "../../store/log/records.ts"
 import { Errno, FileType, SOURCE_WORDS } from "../tables/files.ts"
-import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
+import type { TableOwner } from "./table-owner.ts"
 
 export class PageFileRows {
   private readonly w: Int32Array
   private readonly at: Layout
 
-  constructor({ words, at }: Kernel) {
+  constructor({ words, at }: TableOwner) {
     this.w = words.subarray(at.base)
     this.at = at
   }
