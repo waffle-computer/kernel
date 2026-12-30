@@ -59,7 +59,7 @@ async function scene(next: Uint8Array, isApart = false): Promise<Scene> {
   const host = await boot({ Host, ...options })
   const { root } = await sceneOf(host)
   root.mkdir(FOLDER)
-  mountOutside(host.files)
+  mountOutside(host)
   const { kernel: others } = await besideHost(host, PRESSURE)
   return {
     page: await pageOn(host),
