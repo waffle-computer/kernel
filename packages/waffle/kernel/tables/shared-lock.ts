@@ -221,23 +221,16 @@ export class SharedLock {
     if (!this.mayPark) {
       // From a Worker that was told to stop and has won the lock once more, the page can take it too.
       if (this.tryAsWaiter()) return
-      this.noteWaiter()
+      noteWaiter(w)
       throw new LockTaken(`the lock is with ${this.holder}`)
     }
-    while (!this.tryAsWaiter()) this.park()
+    while (!this.tryAsWaiter()) park(w, this)
   }
   private tryAsWaiter(): boolean {
     const seen = takenFrom(this.words, this)
     if (seen === undefined) return false
     if (seen !== 0) this.noteLoss(seen)
     return true
-  }
-
-  private noteWaiter(): number {
-    return noteWaiter(this.words)
-  }
-  private park(): void {
-    park(this.words, this)
   }
 
   /**

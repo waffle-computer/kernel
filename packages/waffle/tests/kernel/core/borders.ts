@@ -1137,17 +1137,17 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, 100], [BUFFER + 100, 100])
     const lock = at.base + Head.LOCK
     words[lock] = OTHER + 1
-    // JavaScript waits for the lock there, and meanwhile the other one gives it back.
+    // The simulated holder lets go as soon as the call enters the wait.
     const awaitLock = kernel.awaitLock.bind(kernel)
-    let waits = 0
+    let waitEntries = 0
     kernel.awaitLock = () => {
       words[lock] = 0
-      waits++
+      waitEntries++
       awaitLock()
     }
     f.equal("read", program.read(fd), 0)
     f.equal("its count", program.moved, 200)
-    f.equal("waits for the lock", waits, 1)
+    f.equal("entries into the lock wait", waitEntries, 1)
     f.isWhole(h)
   },
   "a call waits once for a retired lock holder and then makes progress"(f) {
@@ -1162,15 +1162,15 @@ const cases: Readonly<Record<string, Case>> = {
     words[lock] = OTHER + 1
     words[retired]! |= IS_RETIRED
     const awaitLock = kernel.awaitLock.bind(kernel)
-    let waits = 0
+    let waitEntries = 0
     kernel.awaitLock = () => {
+      waitEntries++
       awaitLock()
-      waits++
     }
     f.equal("write", program.write(1), 0)
-    f.equal("waits for the lock", waits, 1)
+    f.equal("entries into the lock wait", waitEntries, 1)
     f.equal("read", program.read(0), 0)
-    f.equal("no second wait", waits, 1)
+    f.equal("no second entry into the lock wait", waitEntries, 1)
     words[retired]! &= ~IS_RETIRED
     f.isWhole(h)
   },
@@ -1189,16 +1189,16 @@ const cases: Readonly<Record<string, Case>> = {
     }
     h.world.meanwhile = come
     const awaitLock = kernel.awaitLock.bind(kernel)
-    let waits = 0
+    let waitEntries = 0
     kernel.awaitLock = () => {
       words[lock] = 0
-      waits++
+      waitEntries++
       awaitLock()
     }
     reader.list([BUFFER, LONG])
     f.equal("read", reader.read(0), 0)
     f.equal("its count", reader.moved, LONG)
-    f.equal("waits for the lock", waits, 1)
+    f.equal("entries into the lock wait", waitEntries, 1)
     f.isWhole(h)
   },
   "another thread changes the descriptor before each lock of a long write": (f) =>
