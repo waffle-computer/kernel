@@ -6,7 +6,6 @@ import { DISK_OWNER, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { Core } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
-import { coreFile } from "../core/files.ts"
 import { transparent } from "../core/sim.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { createHost } from "../processes.ts"
@@ -17,12 +16,8 @@ import { pageStore, type PageStore } from "./page-store.ts"
 
 const selected = await chooseForFile(afterAll)
 const inRust = test.skipIf(selected === Core.TYPESCRIPT)
-// CI runs page tests with the ordinary module. Use the instrumented copy on the
-// same tables for the two cases that need to interrupt a compare and exchange.
-const paused =
-  selected === Core.RUST
-    ? await WebAssembly.compile(await coreFile("checked/kernel.wasm"))
-    : undefined
+/** Only the builds with steps can be stopped in the middle of a compare and exchange. */
+const withSteps = test.skipIf(selected !== Core.CHECKED && selected !== Core.LOADS)
 const FREE = 0
 const RELEASE_LIMIT_MS = 3_000
 
@@ -118,7 +113,7 @@ function duringRelease({ page, core, words }: PageStore, meet: () => void) {
   const lock = (page.at.base + Head.LOCK) * Int32Array.BYTES_PER_ELEMENT
   let looks = 0
   const wakes: number[] = []
-  const host = new CheckedCore(paused ? { ...modules, kernel: paused } : modules, page, undefined, {
+  const host = new CheckedCore(modules, page, undefined, {
     ...sim,
     pause(_site, address) {
       if (address === lock && ++looks === 2) meet()
@@ -139,7 +134,7 @@ function duringRelease({ page, core, words }: PageStore, meet: () => void) {
   return { afterFirst, wakes }
 }
 
-inRust("a new waiter mark causes a retry and exactly one wake", () => {
+withSteps("a new waiter mark causes a retry and exactly one wake", () => {
   const store = pageStore()
   const { afterFirst, wakes } = duringRelease(store, () =>
     Atomics.or(store.words, Head.LOCK, LOCK_WAITERS),
@@ -149,7 +144,7 @@ inRust("a new waiter mark causes a retry and exactly one wake", () => {
   expect(store.words[Head.LOCK]).toBe(FREE)
 })
 
-inRust("a waiter who already won keeps the lock and gets no second wake", () => {
+withSteps("a waiter who already won keeps the lock and gets no second wake", () => {
   const store = pageStore()
   const next = new LockKeeper(store.page, OTHER)
   const { afterFirst, wakes } = duringRelease(store, () => {

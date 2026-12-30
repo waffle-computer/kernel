@@ -4,7 +4,7 @@
  */
 import { join } from "node:path"
 import type { RuntimeOptions } from "../../../runtime.ts"
-import type { PackageOps } from "../hosts/package-page.ts"
+import type { PackageOps, Printed } from "../hosts/package-page.ts"
 import { oldKernel } from "../page/old-kernel.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
 import { When } from "../runner/names.ts"
@@ -66,11 +66,14 @@ class Asked {
   readonly elsewhere: string[] = []
   /** A page may ask again within one start, so this stays until that start has ended. */
   wrong: Wrong | undefined
+  /** How often it got that. */
+  wrongTimes = 0
   timesOf(file: string): number {
     return this.here.filter((name) => name === file).length
   }
   clear(): void {
     this.wrong = undefined
+    this.wrongTimes = 0
     this.here.length = 0
     this.elsewhere.length = 0
   }
@@ -97,7 +100,10 @@ const siteUnder =
       asked.elsewhere.push(path)
       return new Response("", { status: NOT_FOUND })
     }
-    if (asked.wrong?.file === name) return asked.wrong.answer()
+    if (asked.wrong?.file === name) {
+      asked.wrongTimes++
+      return asked.wrong.answer()
+    }
     asked.here.push(name)
     const file = Bun.file(place)
     return typed(file, file.type)
@@ -120,6 +126,7 @@ const unlike = (got: unknown, wanted: unknown): string | undefined =>
     ? undefined
     : `got ${JSON.stringify(got)}, wanted ${JSON.stringify(wanted)}`
 
+type Output = Pick<Printed, "out" | "err">
 interface Case {
   readonly name: string
   readonly options?: RuntimeOptions
@@ -128,11 +135,7 @@ interface Case {
   readonly out: string
   /** The start before this one gets it, and fails. */
   readonly wrong?: Wrong
-  work(
-    page: TestPage,
-    run: TestRun,
-    asked: Asked,
-  ): Promise<{ readonly out: string; readonly err: string }>
+  work(page: TestPage, run: TestRun, asked: Asked): Promise<Output>
 }
 const REFUSED = `the server refused it (HTTP ${NOT_FOUND})`
 const OTHER_VERSION = "the server has no script for it that this page can use"
@@ -151,6 +154,33 @@ async function addPrinter(page: TestPage, { plan }: TestRun): Promise<void> {
   const prepared = await receiptOf("jsguest", plan)
   const files = { adapter: `./${ADAPTER}`, file: `${TOOLS}jsguest.wasm` }
   await ask(page, "adapt", PRINTER, { ...files, prepared })
+}
+/** A server that is updated can have another file there for a while, and a browser may keep that. */
+const KEPT = { "content-type": "application/wasm", "cache-control": "max-age=3600" }
+/** The server gives the kernel itself for the part behind lanes. Later two programs want the right one at the same moment. */
+async function afterWrongLanes(page: TestPage, run: TestRun, asked: Asked): Promise<Output> {
+  const kernel = (await fileAt(MODULE, run))!
+  await addPrinter(page, run)
+  asked.wrong = {
+    file: LANE_MODULE,
+    answer: () => new Response(Bun.file(kernel), { headers: KEPT }),
+    says: OTHER_VERSION,
+  }
+  const first = await ask(page, "run", PRINTER, "-e", "early")
+  const [heard, causes] = [await ask(page, "heard"), await ask(page, "causes")]
+  const between = await inShell(page)
+  const early = unlike(
+    [first.out, heard.length, asked.wrongTimes, between.out],
+    ["", 1, 1, "again\n"],
+  )
+  if (early) return { out: "", err: early }
+  if (!heard[0]!.includes(saysOf(page, LANE_MODULE, OTHER_VERSION)) || !/import/i.test(causes[0]!))
+    return { out: "", err: `the app heard ${heard[0]}, because ${causes[0]}` }
+  asked.wrong = undefined
+  const both = await Promise.all(
+    Array.from({ length: 2 }, () => ask(page, "run", PRINTER, "-e", "here")),
+  )
+  return { out: both.map(({ out }) => out).join(""), err: both.map(({ err }) => err).join("") }
 }
 const saysOf = ({ url }: TestPage, file: string, says: string): string =>
   `Could not load ${new URL(PAGE.slice(1) + file, url).href}: ${says}`
@@ -202,6 +232,12 @@ const CASES: readonly Case[] = [
       asked.wrong = undefined
       return ask(page, "run", PRINTER, "-e", "here")
     },
+  },
+  {
+    name: "two programs with JavaScript of their own, after the server gave the kernel instead of its part for them",
+    loads: LANES,
+    out: "adapter: here\nadapter: here\n",
+    work: afterWrongLanes,
   },
   {
     name: "files that are kept",

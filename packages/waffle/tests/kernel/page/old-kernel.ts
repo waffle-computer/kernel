@@ -1,4 +1,4 @@
-/** The package's kernel, except that it says it was built for other tables. */
+/** The package's kernel, as another build could have left it at the same address. */
 import { CORE_FILE } from "../../../kernel/core/source.ts"
 import { TABLES_VERSION } from "../../../kernel/tables-version.ts"
 
@@ -18,6 +18,7 @@ function signed(value: number): number[] {
   return isLast ? [byte] : [byte | MORE].concat(signed(rest))
 }
 
+/** It says that it was built for other tables. */
 export async function oldKernel(): Promise<Uint8Array<ArrayBuffer>> {
   const module = await Bun.file(CURRENT).bytes()
   const version = Buffer.from([I32_CONST].concat(signed(TABLES_VERSION), END))
@@ -25,4 +26,18 @@ export async function oldKernel(): Promise<Uint8Array<ArrayBuffer>> {
   if (at < 0) throw new Error("the kernel doesn't say its version as a number")
   module[at + 1]! ^= 1
   return module
+}
+/** Of the same length, so that the module stays whole. */
+const [OFFERED, UNKNOWN] = ["host", "sims"]
+const named = (name: string): Buffer => Buffer.from(`${String.fromCharCode(name.length)}${name}`)
+/** It wants its functions from a module of imports that no page offers, as the builds for tests do. */
+export async function kernelWithOtherImports(): Promise<Uint8Array<ArrayBuffer>> {
+  const bytes = await Bun.file(CURRENT).bytes()
+  const text = Buffer.from(bytes.buffer)
+  const [before, after] = [named(OFFERED), named(UNKNOWN)]
+  for (let at = text.indexOf(before); at >= 0; at = text.indexOf(before, at)) text.set(after, at)
+  const wanted = WebAssembly.Module.imports(new WebAssembly.Module(bytes))
+  if (!wanted.some(({ module }) => module === UNKNOWN))
+    throw new Error("the kernel wants nothing from its host")
+  return bytes
 }

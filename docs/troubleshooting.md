@@ -32,7 +32,9 @@ The start fails with a `RuntimeFileError`. Its `url` is the address and its `rea
 2. `OTHER_VERSION` means that the server sent something else, often the app's page or the kernel of another version. The kernel and the Workers have to come from the same version of `@waffle-os/runtime` as the page. After an update, reload the page.
 3. `UNREACHABLE` means that nothing came. Check the connection.
 
-Once the file is right, `createRuntime()` can start again on the same page. The error for `kernel-lanes.wasm` comes later, when a [program with an adapter](guides/program-adapters.md) starts, and [`onError`](runtime-startup.md#files-that-fail-to-load-later) receives it.
+Once the file is right, the same page can start again. Call `await runtime.dispose()` on the runtime that failed, and then `createRuntime()`. Without the first call, the second one throws [`A live page runtime already owns this page`](#a-live-page-runtime-already-owns-this-page).
+
+The error for `kernel-lanes.wasm` comes later, when a [program with an adapter](guides/program-adapters.md) starts, and [`onError`](runtime-startup.md#a-file-for-programs-with-an-adapter) receives it. The runtime goes on, so don't dispose it. Once the file is right, run the program again.
 
 ## `Broken kernel table`
 

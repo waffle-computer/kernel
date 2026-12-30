@@ -13,20 +13,15 @@ import { terminalWord } from "../audit/terminal-rows.ts"
 import { auditTerminals } from "../audit/terminals.ts"
 import { copyInto, copyOf, restore, tablesOf, type Tables } from "../compared-tables.ts"
 import { Core } from "../core/builds.ts"
-import { coreFile } from "../core/files.ts"
-import { answering, chooseCore } from "../core/version.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { workerOn } from "../page/beside.ts"
 import { pageStore } from "../page/page-store.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile } from "../scene.ts"
-import { GONE, idle, newTask, newWorker, OTHER, USERS, WORKER, type World } from "../world.ts"
+import { GONE, newTask, newWorker, OTHER, USERS, WORKER, type World } from "../world.ts"
 
 const selected = await chooseForFile(afterAll)
-const inRust = test.skipIf(selected === Core.TYPESCRIPT)
-// Only the Worker that ends has the build with steps. The selected one recovers what it leaves.
-if (selected === Core.RUST) await chooseCore(Core.CHECKED, coreFile)
-const stepped = { ...answering }
-await chooseCore(selected, coreFile)
+/** The Worker that ends can be stopped at each step only in these builds. */
+const withSteps = test.skipIf(selected !== Core.CHECKED && selected !== Core.LOADS)
 
 const [ROWS, COLUMNS] = [24, 80] as const
 const ROOT = USERS[0]
@@ -92,7 +87,7 @@ function leftAt(stop: number, live: Tables, all: Scene, act: (world: World) => v
     throw new Stopped()
   }
   left = Infinity
-  const world = newWorker(memory, at, WORKER, [], step, idle, undefined, stepped)
+  const world = newWorker(memory, at, WORKER, [], step)
   left = stop
   try {
     act(world)
@@ -124,7 +119,7 @@ async function endAtEachStep(
   }
 }
 
-inRust.each([
+withSteps.each([
   ["some of the room", SHORT],
   ["all of the room", FULL],
 ])(
@@ -170,7 +165,7 @@ function makeRoomUnderLock({ page, screen, terminal, other, seen }: Scene): void
   expect(seen()).toBe(FULL)
   keeper.drop()
 }
-inRust.each([
+withSteps.each([
   ["is typed while somebody has the lock", typeUnderLock],
   ["waited for room, which the page made while somebody had the lock", makeRoomUnderLock],
 ])(

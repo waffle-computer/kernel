@@ -58,10 +58,11 @@ export async function fetchBytes(
   path: string,
   signal?: AbortSignal,
   onPiece = (): void => {},
+  cache?: RequestCache,
 ): Promise<Uint8Array> {
   const url = urlOf(path)
   try {
-    const response = await fetch(url, { signal })
+    const response = await fetch(url, { signal, ...(cache && { cache }) })
     if (!response.ok) throw new RuntimeFileError(url, Failure.REFUSED, { status: response.status })
     onPiece()
     return new Uint8Array(await new Response(told(response.body, onPiece)).arrayBuffer())

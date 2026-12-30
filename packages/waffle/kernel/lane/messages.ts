@@ -86,7 +86,11 @@ export type ToLaneWorker =
   | { readonly unused: number }
   | RunnerLost
   | ForkFileReply
-export type FromLaneWorker = FromWorker | RunnerNews
+/** `LaneSetup.module` is from another build, and why. This Worker is of no use without it. */
+export interface NotLinked {
+  readonly notLinked: string
+}
+export type FromLaneWorker = FromWorker | RunnerNews | NotLinked
 export const isRunnerNews = (message: FromLaneWorker): message is RunnerNews =>
   "wanted" in message ||
   "starting" in message ||
