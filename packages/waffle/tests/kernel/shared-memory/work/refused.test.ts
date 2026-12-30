@@ -6,7 +6,8 @@ import { LEAVE } from "../../../../kernel/abi/trap.ts"
 import { Signal } from "../../../../kernel/abi/wire.ts"
 import { MemoryMap } from "../../../../kernel/core/regions.ts"
 import { MapFlag } from "../../../../kernel/shared-memory/calls.ts"
-import { Errno, signaled } from "../../core.ts"
+import { locked, settled } from "../../../../kernel/shared-memory/work/waiting.ts"
+import { Errno, M, P, signaled } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
 import { Operation, PAGE, PAGES } from "../../core/mapping-fixture.ts"
 import { giveMemory } from "../../given-memory.ts"
@@ -22,6 +23,8 @@ const TWIN = 9 * PAGE
 const MARK = 0xa5
 /** So often a request says that somebody has to look again. */
 const LOOKS = 3
+/** Of a thread whose page does not answer. */
+const MANY_LOOKS = 5
 /** Another request would mean that it waits for ever. */
 const MOST_REQUESTS = 20
 const fresh = { copy: BASE, twin: TWIN, capacity: PAGE }
@@ -103,6 +106,90 @@ for (const [name, touch] of Object.entries(TOUCHES)) {
     expect(requests).toHaveLength(LOOKS)
   })
 }
+
+/** The page is over, or its answer is lost. */
+const never = (): Promise<number> => new Promise(() => {})
+/** What the thread's real turns do with a memory that nobody can trust any more. */
+const torn = new Error("Its memory is torn")
+const TORN = 1
+
+inRust("a memory that is torn ends the wait for a page that never answers", async () => {
+  const scene = await begin()
+  const { a, map } = scene
+  const { kernel, words } = a.world
+  const { slot } = a.seat.proc
+  a.hooks.request = never
+  a.before = function* () {
+    for (;;) {
+      const found = locked(a.core, () => a.calls.call("mapping_find", a.caller, BASE, PAGE))
+      if (found === -Errno.INTR) throw torn
+      yield { part: a.field(map, MemoryMap.Part) }
+    }
+  }
+  const { sleeps } = a
+  const asked = a.request(TOUCHES.unmap).catch((error: unknown) => error)
+  await until(() => a.sleeps > sleeps)
+  const wakes = kernel.proc(slot, P.Wake)
+  Atomics.store(words, a.memoryWord(M.Torn), TORN)
+  expect(await asked).toBe(torn)
+  expect(kernel.proc(slot, P.Wake)).toBe(wakes)
+})
+
+for (const isLost of [false, true])
+  inRust(
+    `a page is asked once in many looks, and the buffer comes ${isLost ? "without its answer" : "with its answer"}`,
+    async () => {
+      const scene = await begin()
+      const { a, map } = scene
+      const { kernel } = a.world
+      const { slot } = a.seat.proc
+      const answer = Promise.withResolvers<number>()
+      const requests: number[] = []
+      a.hooks.request = (part) => {
+        requests.push(part)
+        return answer.promise
+      }
+      scene.answer = () => undefined
+      const { sleeps } = a
+      const asked = a.request(TOUCHES.unmap)
+      await until(() => a.sleeps > sleeps + MANY_LOOKS)
+      const wakes = kernel.proc(slot, P.Wake)
+      const part = a.field(map, MemoryMap.Part)
+      scene.answer = undefined
+      if (!isLost) answer.resolve(0)
+      expect(await asked).toBe(0)
+      expect(requests).toEqual([part])
+      // However often it has looked.
+      expect(kernel.proc(slot, P.Wake) - wakes).toBe(isLost ? 0 : 1)
+      expect(a.maps).toEqual([])
+      await system.isEmpty()
+    },
+  )
+
+inRust("an answer that comes after its buffer does not end a later wait of the call", async () => {
+  const scene = await begin()
+  const { a, map } = scene
+  const answer = Promise.withResolvers<number>()
+  const later = Promise.withResolvers<void>()
+  let isLater = false
+  a.hooks.request = () => answer.promise
+  scene.answer = () => undefined
+  a.before = function* () {
+    while (scene.answer) yield { part: a.field(map, MemoryMap.Part) }
+    isLater = true
+    yield* settled(later.promise)
+  }
+  const { sleeps } = a
+  const asked = a.request(TOUCHES.unmap)
+  await until(() => a.sleeps > sleeps)
+  scene.answer = undefined
+  await until(() => isLater)
+  answer.resolve(Errno.IO)
+  await turn()
+  later.resolve()
+  expect(await asked).toBe(0)
+  expect(a.maps).toEqual([])
+})
 
 inRust("the wait of a program that has left does not end the next one's call", async () => {
   const scene = await begin()

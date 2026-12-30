@@ -75,6 +75,8 @@ export function* settled<T>(promise: Promise<T>): Steps<T> {
 class Sleeper {
   /** The wait that a wake-up is still for. */
   private current: Wait | undefined
+  /** The part whose buffer the page still has to answer for, in as many looks as that takes. */
+  private asked: { readonly part: number } | undefined
   /** Why the buffer that the operation waits for never comes. */
   private refused = NONE
 
@@ -87,11 +89,12 @@ class Sleeper {
   /** Whether the thread has to sleep. */
   sleepsFor(wait: Wait): boolean {
     this.current = wait
+    if (!("part" in wait) || "holder" in wait) this.asked = undefined
     if ("turn" in wait) return this.placement.renew(this.seat) === BLOCK
     if ("seen" in wait) return this.park(wait.seen)
     if ("settles" in wait) return this.until(wait, wait.settles)
-    const { buffers, kernel } = this.host
-    if (!("holder" in wait)) return this.until(wait, this.asked(wait, buffers.request(wait.part)))
+    const { kernel } = this.host
+    if (!("holder" in wait)) return this.untilAnswered(wait.part)
     const freed = Atomics.waitAsync(kernel.words, busyAt(wait.part), wait.holder, RECHECK_MS)
     // WebKit loses some of these wake-ups, so the thread also looks by itself.
     return freed.async && this.until(wait, freed.value, performance.now() + RECHECK_MS)
@@ -105,9 +108,29 @@ class Sleeper {
     return refused
   }
 
-  private async asked(wait: Wait, request: Promise<number>): Promise<void> {
-    const errno = await request
-    if (this.current === wait && errno !== EAGAIN) this.refused = errno
+  /** No call hears of what another one has asked for. */
+  forget(): void {
+    this.asked = undefined
+    this.refused = NONE
+  }
+
+  /** The page may never answer. So the thread also looks by itself, whether its memory is torn. */
+  private untilAnswered(part: number): boolean {
+    if (this.asked?.part !== part) this.ask(part)
+    return this.sleep(performance.now() + RECHECK_MS)
+  }
+
+  /** Once for all looks of a wait. */
+  private ask(part: number): void {
+    const { proc } = this.seat
+    const asked = { part }
+    this.asked = asked
+    void this.host.buffers.request(part).then((errno) => {
+      if (this.asked !== asked) return
+      this.asked = undefined
+      if (errno !== EAGAIN) this.refused = errno
+      this.host.kernel.wakeProcess(proc.slot)
+    })
   }
 
   private until(wait: Wait, settles: Promise<unknown>, deadline = Infinity): boolean {
@@ -116,7 +139,11 @@ class Sleeper {
       if (this.current === wait) this.host.kernel.wakeProcess(proc.slot)
     }
     settles.then(wake, wake)
-    return this.park(this.host.kernel.proc(proc.slot, P.Wake), deadline)
+    return this.sleep(deadline)
+  }
+
+  private sleep(deadline: number): boolean {
+    return this.park(this.host.kernel.proc(this.seat.proc.slot, P.Wake), deadline)
   }
 
   private park(seen: number, deadline = Infinity): boolean {
@@ -158,13 +185,17 @@ export function stepsImport(
     isQuiet: () => true,
     call(a, b, c, d, e) {
       const isNew = seat.deadline === NO_DEADLINE
-      if (isNew) steps = begin(a, b, c, d, e)
+      if (isNew) {
+        sleeper.forget()
+        steps = begin(a, b, c, d, e)
+      }
       if (!steps) throw new Error("No operation goes on in this call")
       const refused = sleeper.over()
-      const goesOn = isNew || refused === NONE
-      const answer = goesOn ? advance(steps) : end(steps, refused)
+      const answer = refused === NONE ? advance(steps) : end(steps, refused)
       seat.deadline = answer === BLOCK ? BEGUN : NO_DEADLINE
-      if (answer !== BLOCK) steps = undefined
+      if (answer === BLOCK) return BLOCK
+      steps = undefined
+      sleeper.forget()
       return answer
     },
   }

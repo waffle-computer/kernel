@@ -10,8 +10,8 @@ import type { MappingRange } from "../exchange/thread.ts"
 export type Wait =
   /** Until the Busy word of this part is no longer `holder`. */
   | { readonly part: number; readonly holder: number }
-  /** Until this Worker has the buffer of the part. When it never comes, the operation ends here and
-   * its call answers why. */
+  /** Until this Worker has the buffer of the part. When the page refuses it, the operation ends here
+   * and its call answers why. The page may never answer, so this ends early as well. */
   | { readonly part: number }
   /** Until the wake word of the thread is no longer `seen`, as the kernel answers it. */
   | { readonly seen: number }
