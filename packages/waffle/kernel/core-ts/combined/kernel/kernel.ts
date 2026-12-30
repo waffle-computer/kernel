@@ -7,12 +7,12 @@ import { settle } from "../../../tables/undo.ts"
 import { Commands } from "../../late/commands.ts"
 import { modules } from "../../../modules.ts"
 import { passAlarmOn } from "./alarms.ts"
-import { appOf } from "../../../tables/apps.ts"
+import { appOf, rowOf } from "../../../tables/apps.ts"
 import { joinApp, leaveApp } from "./apps.ts"
 import { CONTINUED, SENT, stoppedBy } from "../../../abi/child-status.ts"
 import { afterEnd, beFirst, endEverybody, forceStop, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
-import { Access, asleepAt, BLOCK_BASE, BLOCK_BYTES, ChildNews, descriptorsIn, Doing, Errno, exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FIRST_PID, FIRST_UMASK, FileKind, FIRST_ADDED_KIND, Futex, G, I, isStored, Kept, Job, KEPT_BLOCKS, KNOWN_BASE, KNOWN_WORDS, Knows, LANES, LEAVING, M, MAIN_THREAD, MASK_WORDS, MAX_FILES, MAX_MEMORIES, MAX_SIGNAL, LAST_PID, MAX_TERMINALS, MAX_THREADS, MAX_WORKERS, MEMORY_BASE, MemoryState, NO_BIRTH, NONE, P, PIPE_BASE, PIPE_BUF, PROC_BASE, ProcState, PROGRAM_WORDS, QUEUE_BASE, ROOT_UID, Signal, signalIn, signaled, SMALL_PIPE_BYTES, T, TERMINAL_BASE, TERMIOS_WORDS, THREAD_OVER, W, WORKER_BASE, WorkerState, WOULD_BLOCK, WORD_BYTES } from "../../../tables/layout.ts"
+import { Access, asleepAt, BLOCK_BASE, BLOCK_BYTES, ChildNews, descriptorsIn, Doing, Errno, exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FIRST_PID, FIRST_UMASK, FileKind, FIRST_ADDED_KIND, Futex, G, I, isStored, Kept, Job, KEPT_BLOCKS, KNOWN_BASE, KNOWN_WORDS, LEAVING, M, MAIN_THREAD, MASK_WORDS, MAX_FILES, MAX_MEMORIES, MAX_SIGNAL, LAST_PID, MAX_TERMINALS, MAX_THREADS, MAX_WORKERS, MEMORY_BASE, MemoryState, NO_BIRTH, NONE, P, PIPE_BASE, PIPE_BUF, PROC_BASE, ProcState, QUEUE_BASE, ROOT_UID, Signal, signalIn, signaled, SMALL_PIPE_BYTES, T, TERMINAL_BASE, TERMIOS_WORDS, THREAD_OVER, W, WORKER_BASE, WorkerState, WOULD_BLOCK, WORD_BYTES } from "../../../tables/layout.ts"
 import { beganIn, type KernelLayout } from "../../../tables/memory.ts"
 import { tellOfLife } from "./process-files.ts"
 import { Life } from "../../../tables/rows.ts"
@@ -22,7 +22,7 @@ import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../../tables/commands.ts"
 import { ring } from "../../../lane/layout.ts"
 import { PIPE_TAG, QUARANTINE_TAG, MaskChange, Disposition, WaitEvent, WaitFor, Ready, WaitResult, type MemoryNeeds, type MemoryLimits, type MemoryRoom, type JobRequest, type ChildStart, type BellOf } from "../../../tables/process.ts"
-import { TableOwner } from "../../../core/table-owner.ts"
+import { knownAt, queueClock, Scheduler } from "../../../core/scheduler.ts"
 const WORD_BITS = 32
 
 /** Blocks from `first` up to `end`. */
@@ -32,23 +32,8 @@ const NOTHING: Run = { first: 0, end: 0 }
 
 const NONBLOCK = 4
 
-/** What a Worker has to know about a program for a job of `kind`. */
-function knowledgeFor(kind: Job): Knows {
-  if (kind === Job.Resume) return Knows.Forks
-  return kind === Job.ResumeWhole ? Knows.AllForks : Knows.Start
-}
-
 /** More than all shared memories can have, so it is no limit. */
 const MOST_LIMIT = 0x7ffffffe
-
-/** The word with the bit of `module`, which is the number of a program in the image. */
-const knownAt = (worker: number, module: number, kind: Job): number => KNOWN_BASE + worker * KNOWN_WORDS + knowledgeFor(kind) * PROGRAM_WORDS + (module >>> 5)
-
-/** A process in the queue goes to a busy Worker after this time when no other Worker is on its way. The page may be too busy to start one. */
-const PATIENCE_MS = 100
-
-/** So long it waits for one that is. Most browsers need less, but a start can also fail without a word. */
-const START_PATIENCE_MS = 1000
 
 const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
 
@@ -57,18 +42,12 @@ function eachOf(mask: number, base: number, on: (index: number) => void): void {
   for (let left = mask; left !== 0; left &= left - 1) on(base + lowest(left))
 }
 
-const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
-
 /** The byte beside the word of one of its times. */
 const byteOf = (slot: number, which: LongTime): number => (rowOf(slot) + P.LongTimes) * WORD_BYTES + which
-
 
 const bitOf = (signal: number) => 1 << signal
 
 const hasBit = (mask: number, number: number): boolean => (mask & (1 << number)) !== 0
-
-/** Milliseconds for all agents of the page. Only differences mean something, and it wraps around. */
-const clock = (): number => sharedNow() | 0
 
 const UNCATCHABLE = bitOf(Signal.KILL) | bitOf(Signal.STOP)
 
@@ -146,10 +125,9 @@ export interface DescriptorLocks {
   stopWaiting(slot: number): void
 }
 
-
 type UpToSeven = readonly [unknown?, unknown?, unknown?, unknown?, unknown?, unknown?, unknown?]
 
-export class Kernel extends TableOwner {
+export class Kernel extends Scheduler {
   /** The file store, for a kernel that has one. */
   handles: Handles | undefined
   locks: DescriptorLocks | undefined
@@ -158,12 +136,8 @@ export class Kernel extends TableOwner {
   /** Something happened that lasting watches on this list are for, and a file with such watches is closed. The lock is held. */
   onWatched: ((list: number) => void) | undefined
   onWatchedClosed: ((file: number) => void) | undefined
-  /** The core in Rust has closed the last use of a file in a folder of the computer. Without the lock. Answers 0 or a negative errno. */
-  onClosedInFolder: ((ticket: number) => number) | undefined
   /** An open file has other lists than when the watches were made, such as a socket that has just connected. */
   onMoved: ((file: number) => void) | undefined
-  /** The earliest moment at which one of the files that were asked for is ready by itself, as `sharedNow` counts. */
-  soonest = Infinity
   /** Counts the changes that ask files whether they are ready. */
   asking = 0
   /** An update of an ended Worker was taken back. What follows from the tables has to be worked out again. The lock is held. */
@@ -178,11 +152,6 @@ export class Kernel extends TableOwner {
   giveTerminal: ((slot: number, terminal: number) => void) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
-  /** Runs when another Worker has no memory for a program. `isExhausted` when it was the engine that had none. */
-  onStarving: ((isExhausted: boolean) => void) | undefined
-  /** What `G.Starving` and `G.Exhausted` were when this Worker last gave up its own. */
-  private starved = 0
-  private exhausted = 0
   /** What each process runs, for `/proc`. */
   readonly commands: Commands
   private readonly log: number
@@ -739,14 +708,6 @@ export class Kernel extends TableOwner {
     while (high > 0 && words[rowOf(high - 1) + P.State] === ProcState.Free) high--
     this.set(G.ProcHigh, high)
   }
-  freeSlot(isForPage = false): number {
-    const { words } = this
-    const { processes } = this.at
-    const end = isForPage ? processes : processes - Kept.Procs
-    for (let slot = 0; slot < end; slot++)
-      if (words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Free && words[PROC_BASE + slot * P.WORDS + P.HeldBy] === 0) return slot
-    return NONE
-  }
 
   /** As on Linux, the numbers begin again after the last one, and those that a process, a group, a session or a terminal still has are left out. */
   private newPid(): number {
@@ -914,7 +875,7 @@ export class Kernel extends TableOwner {
     this.placeJob(slot, this.idleWorker(this.words[row + P.JobModule]!, kind, memory))
   }
   private placeJob(slot: number, worker: number): void {
-    this.set(QUEUE_BASE + slot, clock())
+    this.set(QUEUE_BASE + slot, queueClock())
     if (worker !== NONE) {
       this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Busy)
       return this.placeIn(slot, worker)
@@ -928,23 +889,6 @@ export class Kernel extends TableOwner {
   /** The process or thread in `row` is about to go, and waits for a Worker no more. */
   private unqueue(row: number): void {
     if (this.words[row + P.State] === ProcState.Ready) this.set(G.Queued, this.words[G.Queued]! - 1)
-  }
-
-  /** The one with the lowest number, so that those added last have the least to do and can go again. */
-  private idleWorker(module: number, kind: Job, memory = NONE): number {
-    for (let worker = 0; worker < MAX_WORKERS; worker++) {
-      if (worker !== this.worker && this.isIdle(worker, module, kind) && this.hasMemory(worker, memory)) return worker
-    }
-    return NONE
-  }
-
-  /** Whether `worker` is idle and has what such a job needs. Without the lock, so only a hint, like the next one. */
-  isIdle(worker: number, module: number, kind: Job): boolean {
-    return this.words[WORKER_BASE + worker * W.WORDS + W.State] === WorkerState.Idle && this.knows(module, kind, worker)
-  }
-  /** The same for any other Worker. */
-  hasIdleWorker(module: number, kind: Job): boolean {
-    return this.idleWorker(module, kind) !== NONE
   }
 
   /**
@@ -965,90 +909,6 @@ export class Kernel extends TableOwner {
     return true
   }
 
-  /** How many processes are in the queue. Without the lock, so only a hint. */
-  get queued(): number {
-    return Atomics.load(this.words, G.Queued)
-  }
-  /** This Worker says that there should be one with nothing to do, for whatever starts next. */
-  get needsSpare(): boolean {
-    return this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] === 1
-  }
-  set needsSpare(needs: boolean) {
-    if (!this.core?.setSpare(needs)) this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] = Number(needs)
-  }
-  /** How many Workers have nothing to do, beside the one that somebody may need. Negative when that one is missing. */
-  get spareWorkers(): number {
-    let idle = 0
-    let needed = 0
-    for (let row = WORKER_BASE; row < WORKER_BASE + MAX_WORKERS * W.WORDS; row += W.WORDS) {
-      if (this.words[row + W.State] === WorkerState.Idle) idle++
-      needed = Math.max(needed, this.words[row + W.Spare]!)
-    }
-    return idle - needed
-  }
-  /** How many Workers the page should start now, while `starting` others are on their way. */
-  missingWorkers(starting: number): number {
-    // An idle Worker may lack what a queued process needs, so it does not count for the queue.
-    return Math.max(0, this.queued + Number(this.spareWorkers < 0) - starting)
-  }
-  /** How many more Workers may come. The page changes it. */
-  get room(): number {
-    return Atomics.load(this.words, G.Room)
-  }
-  set room(workers: number) {
-    if (!this.core?.setRoom(workers)) Atomics.store(this.words, G.Room, workers)
-  }
-  /** How long ago the process in `slot` was sent, in milliseconds. */
-  queueTime(slot: number, now = clock()): number {
-    // The clock of a computer can be put back. Then the time says nothing, and the process has waited enough.
-    return Math.abs((now - this.words[QUEUE_BASE + slot]!) | 0)
-  }
-  /** The same for the one that this Worker would take first, or -1 when there is none. */
-  get longestQueueTime(): number {
-    const slot = this.queuedJob()
-    return slot === NONE ? NONE : this.queueTime(slot)
-  }
-  /**
-   * Whether a busy Worker should take a process from the queue: no other Worker will come soon, and of those that could
-   * take it this one has the least to do.
-   */
-  get mayShare(): boolean {
-    const slot = this.queuedJob()
-    if (slot === NONE || this.mayStillStart(this.queueTime(slot))) return false
-    return this.leastActive((worker) => this.canStart(rowOf(slot), worker)) >= this.active(this.worker)
-  }
-  /** Whether a new Worker is likely to take a process that has `waited` in the queue for so long. */
-  private mayStillStart(waited: number): boolean {
-    if (this.room === 0) return false
-    if (waited <= PATIENCE_MS) return true
-    // Each takes one. Those that are too many share the Workers that there are.
-    return waited <= START_PATIENCE_MS && this.queued <= this.startingWorkers
-  }
-  /** How many Workers the page has begun to start that take no processes yet. */
-  private get startingWorkers(): number {
-    let starting = 0
-    for (let row = WORKER_BASE; row < WORKER_BASE + LANES * W.WORDS; row += W.WORDS)
-      if (this.words[row + W.State] === WorkerState.Off && this.words[row + W.Birth] !== NO_BIRTH) starting++
-    return starting
-  }
-  /** Whether a process that leaves this busy Worker could have a better place. Without the lock, so only a hint. */
-  isWorthLeaving(module: number, kind: Job): boolean {
-    // Its own place in this Worker goes with it.
-    return this.room > 0 || this.hasIdleWorker(module, kind) || this.leastActive((worker) => this.knows(module, kind, worker)) < this.active(this.worker) - 1
-  }
-  /** What the least busy of the other Workers that `could` take a process has to do. One that has nothing to do yet has just been given something. */
-  private leastActive(could: (worker: number) => boolean): number {
-    let least = Infinity
-    for (let worker = 0; worker < MAX_WORKERS; worker++) {
-      if (worker === this.worker || this.words[WORKER_BASE + worker * W.WORDS + W.State] !== WorkerState.Busy) continue
-      if (!could(worker)) continue
-      least = Math.min(least, Math.max(1, this.active(worker)))
-    }
-    return least
-  }
-  private active(worker: number): number {
-    return this.words[WORKER_BASE + worker * W.WORDS + W.Active]!
-  }
   /** Says how many of this Worker's processes run or could run. */
   setActive(processes: number): void {
     if (!this.core?.setActive(processes)) this.words[WORKER_BASE + this.worker * W.WORDS + W.Active] = processes
@@ -1099,37 +959,6 @@ export class Kernel extends TableOwner {
   private givenJob(): number {
     return this.findJob((row) => this.words[row + P.State] === ProcState.Running && this.words[row + P.Worker] === this.worker)
   }
-  /** The one that has waited longest, and the first of those that have waited equally long. */
-  private queuedJob(): number {
-    const { words } = this
-    if (words[G.Queued] === 0) return NONE
-    // For all of them. With a later time for each, the last would seem to have waited longest.
-    const now = clock()
-    let best = NONE
-    let longest = -1
-    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
-      const row = rowOf(slot)
-      if (words[row + P.State] !== ProcState.Ready || !this.canStart(row, this.worker)) continue
-      const waited = this.queueTime(slot, now)
-      if (waited <= longest) continue
-      best = slot
-      longest = waited
-    }
-    return best
-  }
-  private canStart(row: number, worker: number): boolean {
-    const kind = this.words[row + P.Job]!
-    return this.knows(this.words[row + P.JobModule]!, kind, worker) && this.hasMemory(worker, this.memoryOfJob(row, kind, this.words[row + P.JobFrom]!))
-  }
-  /** A thread joins its process. A fork needs its own memory or a kept one that was already made. */
-  private memoryOfJob(row: number, kind: Job, from: number): number {
-    if (kind === Job.Thread) return from
-    if (kind !== Job.Resume && kind !== Job.ResumeWhole) return NONE
-    const memory = this.words[row + P.Memory]! - 1
-    if (memory !== NONE) return memory
-    const kept = this.words[row + P.KeptMemory]! - 1
-    return kept !== NONE && this.words[MEMORY_BASE + kept * M.WORDS + M.Size] !== 0 ? kept : NONE
-  }
   private findJob(wanted: (row: number) => boolean): number {
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = PROC_BASE + slot * P.WORDS
@@ -1156,15 +985,6 @@ export class Kernel extends TableOwner {
     if (!this.core?.beReady()) Atomics.compareExchange(this.words, WORKER_BASE + this.worker * W.WORDS + W.State, WorkerState.Off, WorkerState.Idle)
   }
   /**
-   * The stamp of when `worker` last had something to do, or -1 when it has something now or a process that waits. The page
-   * asks, to end those that it does not need any more.
-   */
-  restingSince(worker: number): number {
-    const row = WORKER_BASE + worker * W.WORDS
-    const rests = Atomics.load(this.words, row + W.State) === WorkerState.Idle && this.words[row + W.Load] === 0
-    return rests ? this.words[row + W.Used]! : NONE
-  }
-  /**
    * The page: give `worker` nothing any more, if it has still not had anything to do since `stamp` and no process lives there,
    * such as one without a program that holds connections.
    */
@@ -1187,33 +1007,12 @@ export class Kernel extends TableOwner {
     if (!this.core?.setLoad(processes)) this.words[WORKER_BASE + this.worker * W.WORDS + W.Load] = processes
   }
 
-  private knows(module: number, kind: Job, worker = this.worker): boolean {
-    // Any Worker can read a program from its file.
-    if (module === NONE) return kind === Job.Exec || kind === Job.Begin
-    return (this.words[knownAt(worker, module, kind)]! & (1 << (module % WORD_BITS))) !== 0
-  }
-
   /** This Worker can take jobs of that kind for the module. */
   addModule(module: number, kind: Job): void {
     if (!this.core?.addProgram(module, kind)) this.change(this, this.addModuleLocked, module, knownAt(this.worker, module, kind))
   }
   private addModuleLocked(module: number, at: number): void {
     this.set(at, this.words[at]! | (1 << (module % WORD_BITS)))
-  }
-
-  takeJob(slot: number): JobRequest {
-    const { words } = this
-    const row = PROC_BASE + slot * P.WORDS
-    const job = {
-      kind: words[row + P.Job]!,
-      module: words[row + P.JobModule]!,
-      block: words[row + P.JobBlock]!,
-      value: words[row + P.JobValue]!,
-      bytes: words[row + P.JobBytes]!,
-      arena: words[row + P.JobArena]!,
-      from: words[row + P.JobFrom]!,
-    }
-    return job
   }
 
   /** The job's data has been copied out. */
@@ -1250,33 +1049,6 @@ export class Kernel extends TableOwner {
     this.set(row + P.Executed, this.words[row + P.Executed]! + 1)
   }
 
-  /**
-   * Whether a process, or a thread of one, belongs to a background job. With job control the job has a process group that is not its
-   * terminal's foreground group. Without it, POSIX has the shell ignore SIGINT for the job, and `exec` keeps that.
-   */
-  isBackground(slot: number): boolean {
-    const home = this.proc(slot, P.Home)
-    const terminal = this.proc(home, P.Terminal) - 1
-    if (terminal >= 0 && this.terminalWord(terminal, T.Foreground) !== this.proc(home, P.Group)) return true
-    return (this.proc(home, P.Ignored) & bitOf(Signal.INT)) !== 0
-  }
-  /** Whether no more process can start. */
-  get isFull(): boolean {
-    return this.freeSlot() === NONE || this.isAtLimit
-  }
-  get isAtLimit(): boolean {
-    const { words } = this
-    if (words[G.Over]) return true
-    const limit = words[G.ProcessLimit]!
-    if (limit === 0) return false
-    let programs = 0
-    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
-      const row = PROC_BASE + slot * P.WORDS
-      const state = words[row + P.State]!
-      if ((state === ProcState.Running && words[row + P.Worker] !== 0) || state === ProcState.Ready) programs++
-    }
-    return programs >= limit
-  }
   /** Its parent will never ask for it. */
   forgetChild(slot: number): void {
     if (!this.core?.forgetChild(slot)) this.change(this, this.forgetChildLocked, slot)
@@ -1715,22 +1487,6 @@ export class Kernel extends TableOwner {
     this.passOn(row, saved & ~old)
   }
 
-  /** The signals whose handlers are due, or will be when the process goes on after a stop. */
-  private due(slot: number): number {
-    const { words } = this
-    const row = PROC_BASE + slot * P.WORDS
-    const home = rowOf(words[row + P.Home]!)
-    const pending = Atomics.load(words, row + P.Pending) | words[home + P.Shared]!
-    if (pending === 0 || words[row + P.Critical] !== 0 || words[home + P.After] !== Job.None) return 0
-    return pending & words[home + P.Caught]! & ~words[row + P.Blocked]!
-  }
-  /** The handler of one of these signals is due, one bit each. */
-  isDue(slot: number, signals: number): boolean {
-    return (this.due(slot) & signals) !== 0
-  }
-  deliverable(slot: number): boolean {
-    return this.due(slot) !== 0 && this.proc(this.proc(slot, P.Home), P.Stopped) === 0
-  }
   /**
    * Handlers are due, and `mask` lets none of their signals through. Or it is stopped, and runs its handlers when it goes on.
    * The signals come first here: a stop may come or go between the two looks, and what has come before must not be missed.
@@ -1738,13 +1494,6 @@ export class Kernel extends TableOwner {
   wouldHoldBack(slot: number, mask = ALL_SIGNALS): boolean {
     const due = this.due(slot)
     return (due !== 0 && (due & ~mask) === 0) || this.isStopped(slot)
-  }
-  /** Signals are deferred, and one waits that would run a handler, or stop or end the process. */
-  isPutOff(slot: number): boolean {
-    const { words } = this
-    const row = PROC_BASE + slot * P.WORDS
-    const pending = Atomics.load(words, row + P.Pending) | words[rowOf(words[row + P.Home]!) + P.Shared]!
-    return words[row + P.Critical] !== 0 && (pending & ~words[row + P.Blocked]!) !== 0
   }
 
   /** Signals that wait for this thread or for its process. None while the threads leave, because then they wait for the next program. */
@@ -2186,10 +1935,6 @@ export class Kernel extends TableOwner {
   private stoodStillLocked(home: number): void {
     standsStill(this, home)
   }
-  /** Whether the threads of this process may not go on. */
-  mustHold(home: number): boolean {
-    return this.proc(home, P.Still) !== 0
-  }
   /** Keeps all other threads of the process where they are. False when another one already does that. */
   holdThreads(caller: number): boolean {
     return this.core?.holdThreads(caller) ?? this.change(this, this.holdThreadsLocked, caller)
@@ -2200,12 +1945,6 @@ export class Kernel extends TableOwner {
     if (words[rowOf(home) + P.Still] !== 0) return false
     this.set(rowOf(home) + P.Still, caller + 1)
     Atomics.store(words, rowOf(home) + P.Still, caller + 1)
-    return true
-  }
-  /** Whether they all stand still. Ask again after a wake. */
-  areHeld(caller: number): boolean {
-    this.parkedAt = this.proc(caller, P.Wake)
-    for (let slot = this.proc(caller, P.Home); slot !== NONE; slot = this.nextThread(slot)) if (slot !== caller && this.proc(slot, P.Active) !== 0) return false
     return true
   }
   /** The holder itself waits for the others. */
@@ -2230,9 +1969,6 @@ export class Kernel extends TableOwner {
     const word = at + (worker >>> 5)
     const bit = 1 << (worker % WORD_BITS)
     this.set(word, on ? this.words[word]! | bit : this.words[word]! & ~bit)
-  }
-  private hasMemory(worker: number, memory: number): boolean {
-    return memory === NONE || (this.words[MEMORY_BASE + memory * M.WORDS + M.Known + (worker >>> 5)]! & (1 << (worker % WORD_BITS))) !== 0
   }
   /** That Worker has provably stopped, and writes nothing any more. */
   private forgetMemories(worker: number): void {
@@ -2391,10 +2127,6 @@ export class Kernel extends TableOwner {
     this.set(rowOf(to) + P.KeptMemory, this.words[rowOf(from) + P.KeptMemory]!)
     this.set(rowOf(from) + P.KeptMemory, 0)
   }
-  /** The memory that is kept for the process of `slot`, or NONE. */
-  keptFor(slot: number): number {
-    return this.proc(this.proc(slot, P.Home), P.KeptMemory) - 1
-  }
   /** Count exactly what the engine will add, including other threads' pending growths in the limits. */
   countGrowth(memory: number, delta: number, limits: MemoryLimits): boolean {
     return this.core?.countGrowth(memory, delta, limits) ?? this.change(this, this.countGrowthLocked, memory, delta, limits)
@@ -2466,39 +2198,6 @@ export class Kernel extends TableOwner {
   }
 
   // Waiting
-
-  /** For a stopped process. Zero when it went on in this moment. */
-  blockWhileStopped(slot: number): number {
-    const blocked = this.block(slot)
-    return this.isStopped(slot) ? blocked : 0
-  }
-
-  /** For a wait that only time or a signal ends. */
-  blockUntil(slot: number): number {
-    return this.block(slot)
-  }
-
-  block(slot: number): number {
-    this.parkedAt = Atomics.load(this.words, PROC_BASE + slot * P.WORDS + P.Wake)
-    return WOULD_BLOCK
-  }
-
-  /** Counts every wake-up for this Worker. */
-  get workerWake(): number {
-    return Atomics.load(this.words, WORKER_BASE + this.worker * W.WORDS + W.Wake)
-  }
-  get workerWakeAt(): number {
-    return WORKER_BASE + this.worker * W.WORDS + W.Wake
-  }
-
-  /** Gives up what this Worker only keeps, once each time that another one had no memory. */
-  helpStarving(): void {
-    const { words, starved, exhausted } = this
-    this.starved = Atomics.load(words, G.Starving)
-    this.exhausted = Atomics.load(words, G.Exhausted)
-    const isExhausted = this.exhausted !== exhausted
-    if (isExhausted || this.starved !== starved) this.onStarving?.(isExhausted)
-  }
 
   /** `slot` waits until the disk Worker has answered somebody. */
   waitForDisk(slot: number): number {
@@ -3152,6 +2851,5 @@ export class Kernel extends TableOwner {
     }
   }
 }
-
 
 export { exited }
