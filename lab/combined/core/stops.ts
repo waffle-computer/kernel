@@ -13,8 +13,9 @@ import { loseDisk } from "../../../packages/waffle/store/disk/answers.ts"
 import { Network } from "../../../packages/waffle/kernel/tables/rows.ts"
 import type { RustCore } from "../../../packages/waffle/kernel/core/core.ts"
 import { Hand } from "./cases.ts"
+import { completed } from "../../../packages/waffle/tests/kernel/host-reply.ts"
 import { copyInto, copyOf, differences, restore, type Tables, tablesOf } from "../../../packages/waffle/tests/kernel/compared-tables.ts"
-import { closeAlone, closeOrphans, openAlone, putDown } from "../../../packages/waffle/tests/kernel/in-typescript.ts"
+import { closeAlone, closeOrphans, comparisonFiles, openAlone, putDown } from "../../../packages/waffle/tests/kernel/in-typescript.ts"
 import { allWritten, answering, AT_CWD, broken, clock, LONG, newWorker, OTHER, WORKER, type World } from "./world.ts"
 
 class Stopped extends Error {}
@@ -268,16 +269,19 @@ interface Tried {
   readonly bad: readonly string[]
 }
 
+const coreOf = ({ kernel }: World): RustCore | undefined => kernel.core as RustCore | undefined
 /** Takes the lock from the lost Worker, takes back what it left, and gives the lock back. A test puts another version here, see `packages/waffle/tests/kernel/core/second-module.ts`. */
 export const repair = {
   with: (judge: World, gone: number): void => answering.takeOver(judge, gone),
 }
 /** As the page does when the disk Worker is gone. */
-export function endDisk({ files, kernel }: World): void {
+export function endDisk(world: World): void {
+  const { files } = world
   loseDisk(files.w, files.at, DISK_OWNER + 1)
-  const core = kernel.core as RustCore | undefined
-  if (core) return void core.loseDisk()
-  while (files.freeHeld(DISK_OWNER));
+  const core = coreOf(world)
+  if (core) return completed(core.loseDisk(), "free what the disk Worker had")
+  const inTypescript = comparisonFiles(files)
+  while (inTypescript.freeHeld(DISK_OWNER));
 }
 /** What the disk Worker has to save. */
 const isListed = (now: Tables, before: Tables): boolean =>
@@ -286,7 +290,8 @@ const isListed = (now: Tables, before: Tables): boolean =>
   )
 /** As the host of a Worker does when a program comes back with an error. */
 export function abandonCall(world: World): void {
-  ;(world.kernel.core as RustCore | undefined)?.abandon()
+  const core = coreOf(world)
+  if (core) return core.abandon()
   putDown(world)
 }
 /** `look` answers what else is wrong with the tables. */
@@ -321,7 +326,8 @@ export function tryAll(
   const next = goesOn ? hand.as(GROUP).open("/etc/passwd") : 0
   if (next < 0) throw new Error(`the file for the next call: ${next}`)
   // And a handle that TypeScript lets go of. It is another Worker's, so nobody misses a row for it.
-  const handle = goesOn ? openAlone(newWorker(memory, at, OTHER, tasks), "/etc/passwd") : 0
+  const isRust = coreOf(hand.world) !== undefined
+  const handle = goesOn && !isRust ? openAlone(newWorker(memory, at, OTHER, tasks), "/etc/passwd") : undefined
   hand.as(ROOT)
   prepare?.(hand)
   hand.as(ROOT)
@@ -367,7 +373,7 @@ export function tryAll(
     left = Infinity
     doomed.processes.close(tasks[GROUP]!.slot, next)
     // The core in Rust makes that change by itself. What TypeScript has noted shows only when it closes something too.
-    closeAlone(doomed, handle)
+    if (handle !== undefined) closeAlone(doomed, handle)
     const wrong = broken(judge, orphansOf(judge.files, OTHER))
     // It follows no paths. What its calls are given is where others remember where one led.
     if (worker === DISK_OWNER) return wrong
@@ -386,7 +392,9 @@ export function tryAll(
     if (goesOn && judge.lockHolder !== 0) say("nobody else gets the lock")
     if (judge.lockHolder === worker + 1) repair.with(judge, worker)
     else finish?.(judge)
-    closeOrphans(judge, worker)
+    if (judge.lockHolder !== 0) throw new Error(`${name}, stopped at step ${steps}: ${judge.lockHolder} keeps the lock`)
+    // In Rust no change ends with a file that only the lost Worker knows. If one did, `broken` says so.
+    if (!isRust) closeOrphans(judge, worker)
     for (const text of afterStop?.(judge, before) ?? []) say(text)
     const theirs = orphansOf(judge.files, OTHER)
     if (!halfway) for (const text of broken(judge, theirs).concat(look(judge))) say(text)
