@@ -4,6 +4,7 @@ import { livesSearchesOf, livesSearchesOfRust } from "../lock/lives/orders.ts"
 import { lockLives, planInRust } from "../lock/lives/suite.ts"
 import type { Search } from "../lock/scripted.ts"
 import { turnSearchesOf } from "../lock/turns/orders.ts"
+import { TurnProperty } from "../lock/turns/properties.ts"
 import { lockTurns } from "../lock/turns/suite.ts"
 import { epollSearchesOf } from "../parts/epoll/orders.ts"
 import { epoll } from "../parts/epoll/suite.ts"
@@ -29,7 +30,14 @@ import { terminalSearchesOf } from "../parts/terminal/orders.ts"
 import { terminal } from "../parts/terminal/suite.ts"
 import { kernelInRust } from "./build.ts"
 import { diskSuitesInRust } from "./disk-suites.ts"
-import { faultsInTypeScript, RUST_CHANGES, RustFaults } from "./planted.ts"
+import {
+  faultsInTypeScript,
+  pageGivesUp,
+  pageKeepsLock,
+  RUST_CHANGES,
+  RustFaults,
+} from "./planted.ts"
+import { sharedFaults, silentRecovery } from "./shared-faults.ts"
 import { SUFFIX } from "./suffix.ts"
 import { terminalFaultsInCalls } from "./terminal-faults.ts"
 import { InTypeScript } from "./typescript-faults.ts"
@@ -47,16 +55,58 @@ const inRust = <Plan>(
 })
 
 export const lockLivesInRust = {
-  ...inRust(lockLives, RustFaults.LIVES.concat(faultsInTypeScript)),
+  ...inRust(
+    lockLives,
+    RustFaults.LIVES.concat(
+      faultsInTypeScript,
+      pageKeepsLock,
+      sharedFaults(
+        lockLives,
+        "given-up-while-one-is-gone-with-the-lock",
+        "undone-before-its-end",
+        "asks-and-goes-on",
+      ),
+    ),
+  ),
   plan: planInRust,
 } satisfies typeof lockLives
 /** Writers and waiters both use Rust to change the pair. JavaScript parks them on a busy lock. */
-export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS.concat(InTypeScript.WAITER))
+export const lockTurnsInRust = inRust(
+  lockTurns,
+  RustFaults.TURNS.concat(
+    InTypeScript.WAITER,
+    silentRecovery,
+    pageGivesUp,
+    {
+      ...sharedFaults(lockLivesInRust, "another-one-told-to-stop")[0]!,
+      caughtBy: TurnProperty.STOPPED,
+    },
+    sharedFaults(
+      lockTurns,
+      "wait-noted-in-two-steps",
+      "taken-from-one-at-work",
+      "sleeps-and-the-lock-does-not-say-so",
+      "wait-of-others-taken-back",
+      "wait-without-an-end",
+      "others-who-sleep-passed-over",
+      "page-asks-and-the-lock-does-not-say-so",
+      "told-to-stop-and-keeps-the-lock",
+    ),
+  ),
+)
 const familiesInRust = inRust(families, RustFaults.FAMILIES)
-const maskInRust = inRust(mask, RustFaults.MASK)
+const maskInRust = inRust(
+  mask,
+  RustFaults.MASK.concat(sharedFaults(mask, "slept-without-a-second-look")),
+)
 const fastCallsInRust = inRust(
   fastCalls,
-  RustFaults.FAST.concat(InTypeScript.FAST, InTypeScript.PAGE_FAST, InTypeScript.DISMISS),
+  RustFaults.FAST.concat(
+    InTypeScript.FAST,
+    InTypeScript.PAGE_FAST,
+    InTypeScript.DISMISS,
+    sharedFaults(fastCalls, "asks-and-goes-on"),
+  ),
 )
 const pipeInRust: typeof pipe = {
   ...inRust(pipe, RustFaults.PIPE.concat(InTypeScript.PIPE)),
@@ -70,7 +120,12 @@ const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 const socketInRust = inRust(socket, RustFaults.SOCKET)
 export const terminalInRust = inRust(
   terminal,
-  RustFaults.TERMINAL.concat(InTypeScript.TERMINAL, InTypeScript.TRY_UPDATE, terminalFaultsInCalls),
+  RustFaults.TERMINAL.concat(
+    InTypeScript.TERMINAL,
+    InTypeScript.TRY_UPDATE,
+    terminalFaultsInCalls,
+    sharedFaults(terminal, "page-asks-who-is-left-after-its-last-look"),
+  ),
 )
 export const partSuitesInRust: readonly AnySuite[] = [
   maskInRust,

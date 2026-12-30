@@ -3,6 +3,7 @@ import { type Mutant, type SuiteMutant, ThreadProperty } from "../engine.ts"
 import { fault, Source } from "../lock/changes.ts"
 import { takesTheLockAtItsEnd, winsTheLockAgain } from "../lock/lives/faults.ts"
 import { LivesProperty } from "../lock/lives/rules.ts"
+import { TurnProperty } from "../lock/turns/properties.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { Crate } from "./crates.ts"
 import { diskFaults } from "./disk-faults.ts"
@@ -51,20 +52,15 @@ const freesTheLockAndTellsNobody = fault(
  * sources go into the bundled program. The same fault in the TypeScript core has the same name. There
  * are more of those, and each of the others has its reason. None is missing because nothing found it.
  *
- * With both cores the same code in TypeScript waits for the lock, asks whether a Worker has to stop, and gives up a
- * system. That is most of `lock/turns/faults.ts`, and in `lock/lives/faults.ts`:
- *
- * - `given-up-while-one-is-gone-with-the-lock`, `undone-before-its-end`, `page-gives-up-and-keeps-the-lock`
- * - `asks-and-goes-on`
- * - `told-to-stop-and-takes-the-lock-to-free-files`: only a wait in a promise gets the lock there.
- * - `told-to-stop-and-keeps-what-it-had-left`: a call in Rust that finds its own lock leaves it to TypeScript.
+ * Host faults that still apply on both sides are registered in suites.ts. Rust never hands a held lock across
+ * a promise. Its retirement check runs inside the same call that takes the lock, also when freeing files.
  *
  * A call in Rust makes no handle that only it knows of, so `kept-handle-stays-open` and `kept-handle-closed-without-the-lock` have
  * nothing to be planted in. What it keeps meanwhile is in `kept-file-stays-open`.
  *
  * These do no harm here, because somebody puts it right at once:
  *
- * - `others-who-sleep-forgotten`: once the page has buried a Worker, it wakes everybody who sleeps for the lock.
+ * - `others-who-sleep-forgotten`: the same waiter fault runs in lock-turns, where burial cannot hide it.
  * - `freed-for-a-stopped-one-and-nobody-told`: that Worker asks for the lock once more in TypeScript. When it hears there that it
  *   has to stop, it gives the lock back and wakes the next one.
  */
@@ -279,6 +275,20 @@ const keepsWhatItWaitedFor = fault(
 )
 /** These are in no module. */
 export const faultsInTypeScript = [keepsWhatItWaitedFor, winsTheLockAgain, takesTheLockAtItsEnd]
+export const pageGivesUp = fault(
+  "page-gives-up-without-a-limit",
+  TurnProperty.ANSWERED,
+  Source.WAIT,
+  "performance.now() - begin > limitMs || isPointless()",
+  "performance.now() - begin > Math.min(limitMs, 1) || isPointless()",
+)
+export const pageKeepsLock = fault(
+  "page-gives-up-and-keeps-the-lock",
+  FREE,
+  Source.LIVES,
+  "    if (isWhole) await this.closeVolume()\n",
+  "    if (isWhole) await this.closeVolume()\n    Atomics.compareExchange(kernel.mutex.words, Head.LOCK, 0, kernel.mutex.mine)\n",
+)
 const turns = [
   fault(
     "taken-in-two-steps",

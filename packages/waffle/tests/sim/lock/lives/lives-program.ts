@@ -290,19 +290,20 @@ async function changeAll(
 
 /** The disk Worker changes names that readers without the lock look at. The word is odd meanwhile. */
 function save(context: Context<LivesPlan>): void {
-  const { plan, memories, atRisk, wasm } = context
-  const files = new Files(memories[0]!, AT, DISK_OWNER + 1)
-  const { lock } = files
-  lock.chaos = atRisk
-  const pair = wasm && pairOfDisk(context, wasm)
+  const { plan, wasm } = context
+  const changeOnce = wasm ? diskInRust(context, wasm) : diskInTypeScript(context)
   const { times, restMs } = plan.disk!
   for (let i = 0; i < times; i++) {
-    if (pair) pair.changeNames()
-    else changeNames(files, context)
+    changeOnce()
     rest(restMs)
   }
 }
 
+function diskInTypeScript(context: Context<LivesPlan>): () => void {
+  const files = new Files(context.memories[0]!, AT, DISK_OWNER + 1)
+  files.lock.chaos = context.atRisk
+  return () => changeNames(files, context)
+}
 /** In TypeScript it has no undo log for that. */
 function changeNames({ lock, w }: Files, { memories, note }: Context<LivesPlan>): void {
   const all = new Int32Array(memories[0]!)
@@ -313,11 +314,12 @@ function changeNames({ lock, w }: Files, { memories, note }: Context<LivesPlan>)
   note(N.DONE)
   lock.drop()
 }
-function pairOfDisk({ memories, atRisk }: Context<LivesPlan>, wasm: WasmContext): PairInRust {
+function diskInRust({ memories, atRisk }: Context<LivesPlan>, wasm: WasmContext): () => void {
   const kernel = new Kernel(memories[0]!, AT, DISK_OWNER)
   onlyWaits(kernel)
   kernel.mutex.chaos = atRisk
-  return pairIn(kernel, wasm)
+  const pair = pairIn(kernel, wasm)
+  return () => pair.changeNames()
 }
 
 /** What `System` does with the lock. */
@@ -479,7 +481,7 @@ export const subject: Subject<LivesPlan> = {
     !isState(address) &&
     foundAt(address) === undefined,
   check(rules, { plan, memories: [memory], notes }, alone) {
-    const kernel = new Kernel(memory!, AT, PAGE_OWNER)
+    const kernel = { words: new Int32Array(memory!), at: AT }
     const w = storeWords(memory!)
     check(rules, notes, {
       plan,
@@ -490,7 +492,7 @@ export const subject: Subject<LivesPlan> = {
       kept: () => (alone ? openIn : keptIn)(memory!),
       audit: () =>
         auditKernel(kernel).concat(
-          w[Head.LOCK] === 0 ? checkFiles(new Files(memory!, AT, PAGE_OWNER + 1)) : [],
+          w[Head.LOCK] === 0 ? checkFiles({ memory: memory!, at: AT, w }) : [],
         ),
     })
   },
