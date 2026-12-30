@@ -230,7 +230,10 @@ export function mappingWork(
   host: WorkHost,
 ): WorkImports {
   const work = new MappingWork(host)
-  const steps = stepsImport(seat, placement, host, (...args) => work.run(...args))
+  // JavaScript gets an i32 as a signed number, so 2 GiB and more would be negative.
+  const steps = stepsImport(seat, placement, host, (caller, kind, first, bytes, prot) =>
+    work.run(caller, kind, first, bytes >>> 0, prot),
+  )
   return {
     mapping_work: placement.blocking(seat, steps),
     // The kernel has counted the thread among those that wait, and that holds the part.
