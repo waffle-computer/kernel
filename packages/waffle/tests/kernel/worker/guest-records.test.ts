@@ -280,21 +280,16 @@ function opensNew(changes: boolean, path: string): unknown {
   const calls = { open: first, stat, ino, again }
   return { calls, names, later: added(), isSame, faults: s.faults() }
 }
-/** So much of a path goes into registers. Of a longer one the kernel reads that a second time, with the rest. */
-const IN_REGISTERS = 64
-/** The call reads all of its path, and nothing twice but what is in registers of a long one. */
+/** The call reads all of its path, and nothing twice. */
 function seenOnce(s: Records, name: string, args: Args): number {
-  const [, , at, bytes] = args.map(Number) as [number, number, number, number]
   const { answer, unread, repeated } = s.reads.look(name, args)
-  const inBoth = bytes > IN_REGISTERS ? IN_REGISTERS : 0
-  const wrong = repeated.filter((one) => one.times > 2 || one.at < at || one.at >= at + inBoth)
-  expect([name, unread, wrong]).toEqual([name, [], []])
+  expect([name, unread, repeated]).toEqual([name, [], []])
   return answer
 }
-const madeAs = (here: readonly string[], inRoot: readonly string[] = []): unknown => ({
+const madeAs = (here: readonly string[]): unknown => ({
   calls: OPENS_NEW,
-  names: { here: here.map((name) => `+${name}`), inRoot },
-  later: { here: here.map((name) => `+${name}`), inRoot },
+  names: { here: here.map((name) => `+${name}`), inRoot: [] },
+  later: { here: here.map((name) => `+${name}`), inRoot: [] },
   isSame: true,
   faults: [],
 })
@@ -311,14 +306,8 @@ inRust(
 const NO_SLASH = String.fromCharCode(0xd0)
 const RELATIVE = NO_SLASH + LONG_NAME.slice(1)
 inRust("the same for one that begins with a byte of which a slash can become", () => {
-  expect(opensNew(false, RELATIVE)).toEqual(madeAs([RELATIVE]))
-})
-/**
- * The kernel takes the text of such a path from the first read, and whether it begins at the root from a second one. So the file is in
- * the root now. Once the path is read once, this is a case like the others.
- */
-inRust("while such a path changes, the file is made in the root", () => {
-  expect(opensNew(true, RELATIVE)).toEqual(madeAs([], [RELATIVE]))
+  for (const changes of [false, true])
+    expect([changes, opensNew(changes, RELATIVE)]).toEqual([changes, madeAs([RELATIVE])])
 })
 
 // Records
