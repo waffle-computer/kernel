@@ -231,7 +231,10 @@ rustOnly("aborting between committed parts leaves the original file pending for 
   expect(files.isElsewhere(stat.row)).toBe(true)
   // Queue a real rename behind the first committed part and ahead of the next one.
   let move: Promise<number> | undefined
-  const rename = (): number => rust.sure(rust.rename("/work/data", "/work/moved", { acts: ActsAs.Itself }))
+  const rename = (): number => {
+    expect(files.isElsewhere(stat.row)).toBe(true)
+    return rust.sure(rust.rename("/work/data", "/work/moved", { acts: ActsAs.Itself }))
+  }
   const moving = spyOn(rust, "fill").mockImplementation((part, contents) => {
     const next = fill(part, contents)
     if (next !== undefined && next > 0) move ??= files.patient(rename)
@@ -240,7 +243,8 @@ rustOnly("aborting between committed parts leaves the original file pending for 
   try {
     const signal = new AbortController().signal
     expect(await pending.bringContents(stat.row, stat.source, signal, { bytes })).toBe(0)
-    expect(await move).toBe(0)
+    if (!move) throw new Error("The fill did not yield between parts")
+    expect(Math.abs(await move)).toBe(0)
   } finally {
     moving.mockRestore()
   }
