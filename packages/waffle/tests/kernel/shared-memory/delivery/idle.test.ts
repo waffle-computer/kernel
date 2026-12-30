@@ -5,11 +5,12 @@
 import { afterAll, afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import type { FromPage } from "../../../../kernel/shared-memory/delivery/mail.ts"
 import { wakeDisk } from "../../../../kernel/shared-memory/delivery/system.ts"
-import { DISK_OWNER, Doing, G, Head, kernelLayout } from "../../core.ts"
+import { fileState, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { DISK_OWNER, Doing, FileState, G, Head, kernelLayout, StoreErrno } from "../../core.ts"
 import { Core } from "../../core/builds.ts"
 import { memories } from "../../core/version.ts"
 import { chooseForFile } from "../../scene.ts"
-import { answering, tablesFor, worldOn } from "../../world.ts"
+import { answering, AT_CWD, tablesFor, worldOn } from "../../world.ts"
 import { Scene } from "./fixture.ts"
 import { type IdleDisk, MOUNTED, Rush, Told, VOLUME } from "./idle-disk.ts"
 
@@ -19,6 +20,8 @@ const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
 setDefaultTimeout(60_000)
 /** Longer than two looks of a Worker that waits for messages. */
 const QUIET_MS = 600
+/** So many answers in a row say that the disk Worker doesn't wait in between. */
+const MANY = 100
 const SIZES = { pages: 256, processes: 64 }
 
 let worker: Worker | undefined
@@ -100,11 +103,33 @@ class Idle {
     expect(this.is(Told.IS_DUE, 0)).toBe(true)
   }
   /** A program wants everything saved. */
-  async sync(): Promise<void> {
+  async sync(errno = 0): Promise<void> {
     const ticket = Atomics.add(this.w, Head.SYNC_WANT, 1) + 1
     wakeDisk(this.w)
-    await until(() => Atomics.load(this.w, Head.SYNC_DONE) === ticket)
-    expect(Atomics.load(this.w, Head.SYNC_ERRNO)).toBe(0)
+    await this.answered(ticket)
+    expect(Atomics.load(this.w, Head.SYNC_ERRNO)).toBe(errno)
+  }
+  answered(ticket: number): Promise<void> {
+    return until(() => Atomics.load(this.w, Head.SYNC_DONE) - ticket >= 0)
+  }
+  /** The last save of a hidden page fails, and then another tab has the volume when somebody looks at the page again. */
+  async failsAndWaitsInLine(): Promise<void> {
+    const { w, told, scene } = this
+    Atomics.store(told, Told.FAILS, 1)
+    Atomics.store(told, Told.LOCKED, 1)
+    const { by, seat } = scene.world
+    expect(by.mkdir(seat.proc, AT_CWD, "/open/last", 0o700)).toBe(0)
+    letGo(w)
+    await until(() => fileState(w) === FileState.CLOSED)
+    expect(Atomics.load(w, Head.FAILED)).not.toBe(0)
+    takeBack(w)
+    await until(() => fileState(w) === FileState.RETURNING)
+  }
+  /** The other tab gives the lock back. */
+  async getsLock(): Promise<void> {
+    Atomics.store(this.told, Told.LOCKED, 0)
+    Atomics.notify(this.told, Told.LOCKED)
+    await until(() => fileState(this.w) === FileState.OPEN)
   }
   /** The next sleep waits for `work`, after it was found that no message is due. */
   async beforeSleep(work: () => Promise<void>): Promise<void> {
@@ -211,6 +236,35 @@ for (const [what, rush] of [
     expect(scene.errors).toEqual([])
   })
 }
+
+inRust(
+  "it hears a recall while it waits for the lock and programs sync a failed store without a pause",
+  async () => {
+    const idle = await Idle.start()
+    const { scene, w } = idle
+    idle.join()
+    await idle.quiet()
+    const a = scene.begin()
+    expect(await scene.page.request(a.part)).toBe(0)
+    await until(() => idle.is(Told.HEARD, 1))
+    await idle.quiet()
+    // The page tells of it later.
+    scene.rollback(a)
+    await idle.failsAndWaitsInLine()
+    idle.rush(Rush.FAILED_SYNCS)
+    await idle.sync(StoreErrno.IO)
+    // From here on each answer is followed by the next question.
+    await idle.answered(Atomics.load(w, Head.SYNC_WANT) + MANY)
+    scene.page.leaving(a.part)
+    // Only the recall ends the rush. The row and the charge go while the other tab still has the lock.
+    await scene.freed(a.part)
+    expect(idle.is(Told.HEARD, 2)).toBe(true)
+    expect(fileState(w)).toBe(FileState.RETURNING)
+    await idle.getsLock()
+    await idle.quiet()
+    expect(scene.errors).toEqual([])
+  },
+)
 
 inRust("it sleeps again after a post that failed, and gets the buffer later", async () => {
   const idle = await Idle.start()

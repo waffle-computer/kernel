@@ -589,6 +589,8 @@ class DiskLoop {
       this.tellUnsaved()
       const answer = await Promise.race([opened, this.wokenOrLate(wake, LOOK_IN_LINE_MS)])
       if (answer) return answer.isThere
+      // Programs that sync again as soon as they hear of the error would keep this going without a wait.
+      await this.letMailIn()
     }
   }
   /** The file may have opened in the same moment. Then the next turn saves and closes it. Otherwise undefined. */

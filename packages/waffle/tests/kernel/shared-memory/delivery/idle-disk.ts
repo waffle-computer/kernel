@@ -29,6 +29,10 @@ export enum Told {
   IS_HELD,
   /** What keeps it busy until it hears the next message, one of `Rush`. */
   RUSH,
+  /** 1: the next flush fails, and with it the store for good. */
+  FAILS,
+  /** 1 while another tab has the volume's lock. */
+  LOCKED,
   WORDS,
 }
 /** What programs do so fast that there is more to do each time the disk Worker looks. */
@@ -39,6 +43,8 @@ export enum Rush {
   SYNCS,
   /** They change so many pages that these have to be written before anybody asks. */
   WRITES,
+  /** They sync again as soon as they hear that the store has failed. */
+  FAILED_SYNCS,
 }
 export interface IdleDisk {
   readonly tables: Tables
@@ -50,6 +56,14 @@ export interface IdleDisk {
 
 class QuietFile extends MemoryFile implements OpenFile {
   readonly isLost = false
+  constructor(private readonly told: Int32Array) {
+    super()
+  }
+  override flush(): void {
+    if (Atomics.exchange(this.told, Told.FAILS, 0) !== 0)
+      throw new DOMException("the device fails", "UnknownError")
+    super.flush()
+  }
   async isSiteKept(): Promise<boolean> {
     return true
   }
@@ -97,13 +111,18 @@ async function serve({ tables, at, told, losesWakes }: IdleDisk): Promise<void> 
   const kernel = new Kernel(memory, at, DISK_OWNER)
   const core = diskCore(kernel)
   const parts = new DiskCore(core)
-  const file = new QuietFile()
+  const file = new QuietFile(told)
   const disk = openVolume(memory, at, STORE_OWNER, file, undefined, undefined, inRust(parts))
-  disk.onAnswered = () => parts.answered()
   disk.lock.onDropped = kernel.mutex.onDropped
   disk.loader.names(ROOT_INO)
   disk.commit()
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  disk.onAnswered = () => {
+    parts.answered()
+    if (!isRush(told, Rush.FAILED_SYNCS)) return
+    Atomics.add(w, Head.SYNC_WANT, 1)
+    Atomics.add(w, Head.DISK_WAKE, 1)
+  }
   const rest = diskSleep(w, kernel)
   const sleep = (wake: number, limitMs: number): void => {
     if (Atomics.load(told, Told.HOLDS) !== 0) {
@@ -125,7 +144,7 @@ async function serve({ tables, at, told, losesWakes }: IdleDisk): Promise<void> 
     file,
     sleep,
     mail: watched(workerBuffers(core), told, w),
-    takeLock: async () => {},
+    takeLock: async () => void (await Atomics.waitAsync(told, Told.LOCKED, 1).value),
     giveLockBack: async () => {},
   })
 }
