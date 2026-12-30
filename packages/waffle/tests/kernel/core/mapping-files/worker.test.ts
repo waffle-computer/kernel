@@ -1,11 +1,14 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { EAGAIN, EBADF, EINTR, EIO, ENOMEM } from "../../../../core/control/errno.ts"
-import { BLOCK } from "../../../../kernel/abi/calls.ts"
+import { BLOCK, FileActionKind } from "../../../../kernel/abi/calls.ts"
 import { Access, Open } from "../../../../kernel/abi/wire.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
 import { answerOf } from "../../../../kernel/core/reply.ts"
 import { Answer, NEEDS_MORE, Step } from "../../../../kernel/core/shared-numbers.ts"
+import { LibcOpen } from "../../../../kernel/core-ts/combined/calls.ts"
+import { P } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
+import { Task } from "../../../../kernel/core-ts/combined/task.ts"
 import { NO_THREAD, Unfinished } from "../../../../kernel/core-ts/combined/unfinished.ts"
 import { Busy, Pages, PartState, Turn } from "../../../../kernel/shared-memory/calls.ts"
 import { Taken } from "../../../../kernel/shared-memory/files/parts.ts"
@@ -470,32 +473,39 @@ inRust(
   },
 )
 
+/** Cut in several steps. Somebody else gets the part as soon as the first one has given it back. `next` is the lowest free descriptor. */
+function longToEmpty(): { p: Program; size: number; next: number } {
+  const { h, fd } = longFile()
+  // More places than one step looks at, with a page in each map of them.
+  const size = 2 * STEP_LOOKS * PAGE
+  expect(resize(h, fd, size)).toBe(0)
+  for (let at = size - PAGE; at > SIZE; at -= PAGE_WORDS * PAGE)
+    expect(writeAt(h, fd, at, fillText(h, REST))).toBe(0)
+  const p = new Program(new File(h, fd))
+  const { file, core } = p
+  file.run(Pages.Load)
+  file.home.fill(HOME)
+  const next = h.open(PATH)
+  expect(h.world.five.close(next)).toBe(0)
+  const { kernel } = core
+  const { mapping_busy } = kernel as Record<string, (...words: number[]) => number>
+  const taken = (...words: number[]): number => {
+    Object.assign(core, { kernel })
+    const answer = mapping_busy!(...words)
+    file.busy(Busy.Take, file.page)
+    return answer
+  }
+  Object.assign(core, { kernel: { ...kernel, mapping_busy: taken } })
+  return { p, size, next }
+}
+
 inRust(
   "an open that empties a long file in steps waits between them with its descriptor",
   async () => {
-    const { h, fd } = longFile()
-    // More places than one step looks at, with a page in each map of them.
-    const size = 2 * STEP_LOOKS * PAGE
-    expect(resize(h, fd, size)).toBe(0)
-    for (let at = size - PAGE; at > SIZE; at -= PAGE_WORDS * PAGE)
-      expect(writeAt(h, fd, at, fillText(h, REST))).toBe(0)
-    const p = new Program(new File(h, fd))
+    const { p, size, next } = longToEmpty()
     const { file, core, by } = p
-    file.run(Pages.Load)
-    file.home.fill(HOME)
+    const { h } = file
     const { slot } = h.task
-    const next = h.open(PATH)
-    expect(h.world.five.close(next)).toBe(0)
-    const { kernel } = core
-    const { mapping_busy } = kernel as Record<string, (...words: number[]) => number>
-    // Somebody else gets the part as soon as the first step has given it back.
-    const taken = (...words: number[]): number => {
-      Object.assign(core, { kernel })
-      const answer = mapping_busy!(...words)
-      file.busy(Busy.Take, file.page)
-      return answer
-    }
-    Object.assign(core, { kernel: { ...kernel, mapping_busy: taken } })
     const open = (): number | undefined =>
       core.open(slot, PATH, { ...OPENS, flags: Open.TRUNC }, by)
     expect(open()).toBe(BLOCK)
@@ -511,6 +521,40 @@ inRust(
     expect(h.open(PATH)).toBe(next + 1)
   },
 )
+
+/** As `cmd > file` is made. */
+const EMPTIES = {
+  kind: FileActionKind.OPEN,
+  path: PATH,
+  oflags: LibcOpen.WRITE | (Open.TRUNC << LibcOpen.OFLAGS_SHIFT),
+  mode: 0o600,
+} as const
+for (const [where, further] of [
+  ["the number that it gets", 0],
+  ["another number", 3],
+] as const) {
+  inRust(`a child whose output empties a long mapped file waits for it, at ${where}`, async () => {
+    const { p, next } = longToEmpty()
+    const { file, by } = p
+    const { h } = file
+    const { kernel, calls } = h.world
+    const same = { beginsSession: false, group: undefined, mask: undefined, defaults: 0 }
+    const slot = kernel.core!.spawnChild(h.task.slot, same)
+    expect(slot).toBeGreaterThan(0)
+    const child = new Task(slot, kernel.proc(slot, P.Pid))
+    const fd = next + further
+    const act = (): number => calls.act(child, { ...EMPTIES, fd }, by)
+    expect(act()).toBe(BLOCK)
+    expect(h.look(PATH).size).toBeGreaterThan(PART)
+    setTimeout(() => file.busy(Busy.Release, file.page), 5)
+    expect(await p.until(act)).toBe(fd)
+    expect(h.look(PATH).size).toBe(0)
+    expect(file.home.every((byte) => byte === 0)).toBe(true)
+    expect(kernel.file(slot, fd)).toBeGreaterThan(0)
+    if (further > 0) expect(kernel.file(slot, next)).toBeLessThanOrEqual(0)
+    file.free()
+  })
+}
 
 inRust("a wait that nobody goes on with holds nothing and does nothing", async () => {
   const p = new Program()

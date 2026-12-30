@@ -1028,8 +1028,9 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return this.kernel.core?.chdir(p.slot, path, by) ?? this.chdir(p, path)
   }
   private openAt(p: Task, { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN }, by: Unfinished): number {
-    // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
-    this.close(p, fd)
+    // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough. The next tries of the same action must
+    // leave it alone: by then it can be the file that this one has opened.
+    if (!this.kernel.core?.isEmptying(by)) this.close(p, fd)
     const follow = (oflags & LibcOpen.NOFOLLOW) === 0
     const flags = openFlagsOf(oflags)
     const access = accessOfFlags(oflags)

@@ -932,6 +932,10 @@ export abstract class HostCalls {
   }
   /** The descriptors of long files that `open` is still emptying, for the calls that have to wait meanwhile. */
   private readonly emptying = new WeakMap<Unfinished, number>()
+  /** Whether this call has opened its file already, and `open` only goes on with that one. */
+  isEmptying(by: Unfinished): boolean {
+    return this.emptying.has(by)
+  }
   /** Goes on with such a file. Answers the descriptor, `BLOCK`, or why it can't go on, and then nobody has the descriptor. */
   private empty(slot: number, fd: number, by: Unfinished): number {
     const caller = this.caller(slot)
