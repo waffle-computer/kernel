@@ -412,11 +412,11 @@ const BREAKS: Readonly<Record<string, (host: SuspendHost, fault: () => never) =>
     }
   },
 }
-/** As a call has it in the middle of a change. In TypeScript the store has begun one too. */
-function takeLock({ calls, kernel }: SuspendHost): void {
+/** As a call has it in the middle of a change. In TypeScript the store has begun one too. Answers whether this Worker has the lock. */
+function takeLock({ calls, kernel }: SuspendHost): boolean {
   if (calls instanceof CombinedCalls) calls.files.begin()
   else kernel.take()
-  expect(kernel.mutex.held()).toBe(true)
+  return kernel.mutex.held()
 }
 for (const [name, breakIn] of Object.entries(BREAKS))
   test(`a child is gone when its parent's call breaks down while ${name}`, async () => {
@@ -425,14 +425,17 @@ for (const [name, breakIn] of Object.entries(BREAKS))
     const before = processes(host)
     let during = 0
     let faults = 0
+    let held = false
     breakIn(host, () => {
       during = processes(host)
       faults++
-      takeLock(host)
+      // The program ends by whatever is thrown in here, a failed check too.
+      held = takeLock(host)
       return fault()
     })
     expect(await runIt(host, () => {})).toEqual(BROKEN)
-    expect([faults, during - before, processes(host) - before]).toEqual([1, WITH_CHILD, 0])
+    expect([faults, held]).toEqual([1, true])
+    expect([during - before, processes(host) - before]).toEqual([WITH_CHILD, 0])
     expect([host.kernel.mutex.holder, host.calls.caller]).toEqual([0, undefined])
     expect(auditKernel(host.kernel)).toEqual([])
   })
