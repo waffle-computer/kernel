@@ -210,7 +210,7 @@ function mounted(limit: number): Hand {
 }
 
 /** The failed creation is gone, but its pages still count until somebody finishes the last close. */
-function leaveClosed(f: Findings, h: Hand, page: OwnPage, pages: number): void {
+function leaveClosed(f: Findings, page: OwnPage, pages: number): void {
   const { rust } = page
   const gone = "/open/gone"
   const acts = ActsAs.Itself
@@ -234,7 +234,7 @@ function compete(f: Findings, pages: number, takeLock: boolean): void {
   let interrupted = 0
   const steps = atEachStep(f, {
     prepare: () => mounted(pages),
-    before: (file, h) => leaveClosed(f, h, file.page, pages),
+    before: (file) => leaveClosed(f, file.page, pages),
     disturb({ kernel }) {
       if (takeLock) return kernel.mutex.take()
       kernel.core!.reap()
@@ -289,7 +289,7 @@ const cases: Cases = {
     for (const pages of [1, 5]) {
       const h = mounted(pages)
       const file = new OpenFile(f, h.world)
-      leaveClosed(f, h, file.page, pages)
+      leaveClosed(f, file.page, pages)
       // Both builds serve a terminal note on unlock, which also frees closed files.
       // Leave it at the write's clock read, after any pages for a long write were taken.
       const clock = clockOf(file.page)
@@ -318,7 +318,7 @@ const cases: Cases = {
       const page = new OwnPage(h.world)
       const row = fileRow(h, path)
       const step = { row, file: page.files.identityOf(row), program: NO_PROGRAM, first: 0 }
-      if (needsCleanup) leaveClosed(f, h, page, pages)
+      if (needsCleanup) leaveClosed(f, page, pages)
       const clock = clockOf(page)
       let reads = 0
       clock.beforeTime = () => reads++
@@ -347,7 +347,7 @@ const cases: Cases = {
         keepInMemory(h.world, limit)
       }
       const file = new OpenFile(f, h.world, undefined, shared ? "/list/next" : NAME)
-      leaveClosed(f, h, file.page, pages)
+      leaveClosed(f, file.page, pages)
       const { rust } = file.page
       const next = bytesOf(NEW, pages * PAGE)
       file.write(next, 0)
