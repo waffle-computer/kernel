@@ -931,7 +931,15 @@ export function makeImports<P>(
   placement: Placement<P>,
   jobs?: () => ReturnType<typeof releasedImports>,
 ): WebAssembly.Imports {
-  return hostImports(wanted, seat, guest, calls, placement, jobs ?? (() => releasedImports(seat, guest, calls)), calls)
+  return hostImports(
+    wanted,
+    seat,
+    guest,
+    calls,
+    placement,
+    jobs ?? (() => releasedImports(seat, guest, calls)),
+    calls,
+  )
 }
 
 /** Only the host callbacks are shared with a Worker whose descriptors and waits live in Wasm. */

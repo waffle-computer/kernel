@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
 import { admissionBy } from "./admission/office.ts"
-import type { WorkerCalls } from "./binding.ts"
+import type { WorkerCalls } from "./task/binding.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"

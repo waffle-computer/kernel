@@ -9,7 +9,7 @@ import {
   type Seat,
 } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
-import type { WorkerCalls } from "../worker/binding.ts"
+import type { WorkerCalls } from "../worker/task/binding.ts"
 import { alarmOf } from "../tables/alarms.ts"
 import type { Task } from "../worker/task/task.ts"
 import { handles } from "../abi/handling.ts"
