@@ -2,9 +2,10 @@
  * Chromium stops the Workers of a page wherever they are, and what one of them writes after that can come too late: the page may have
  * ended, and another tab may have the volume. So nothing may reach the file from when the page says that it is stopped until it goes on.
  */
-import { afterAll, expect, test } from "bun:test"
-import { FileState, Head, PAGE } from "../../../kernel/tables/store.ts"
+import { afterAll, expect, spyOn, test } from "bun:test"
+import { DiskHold, FileState, Head, PAGE } from "../../../kernel/tables/store.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
+import { isAllSaved } from "../../../kernel/page/own-disk.ts"
 import { ToldFile } from "../../../kernel/page/disk-progress.ts"
 import { type DiskFile, HandleLost, VolumeFile } from "../../../store/disk/disk-file.ts"
 import {
@@ -299,6 +300,48 @@ test("a page that comes back while its file is being closed keeps the lock, and 
   expect({ how, locks: scene.locks }).toEqual({ how: FINISHED, locks: [] })
   expect(foundIn(scene.data)).toBe(Value.NEW)
 })
+/** Resume on either side of the Worker's acknowledgement of the earlier request to let go. */
+function resumeAtClose({ w, store }: Scene, before: boolean) {
+  const exchange = Atomics.compareExchange.bind(Atomics)
+  const resume = (): void => {
+    tellStopped(w, false)
+    takeBack(w)
+    writeAll(store, Value.OTHERS)
+    letGoOnceSaved(w)
+  }
+  const hear = (words: Int32Array, at: number, expected: number, next: number): number => {
+    if (words !== w || at !== Head.DISK_HOLD || next !== DiskHold.HEARD || !isStopped(w))
+      return exchange(words, at, expected, next)
+    spy.mockRestore()
+    if (before) resume()
+    const seen = exchange(words, at, expected, next)
+    if (!before) resume()
+    return seen
+  }
+  const spy = spyOn(Atomics, "compareExchange").mockImplementation(
+    hear as typeof Atomics.compareExchange,
+  )
+  return () => spy.mockRestore()
+}
+test.each([true, false])(
+  "a stopped page that resumes, writes and ends gets a new save even just before acknowledgement: %p",
+  async (before) => {
+    const scene = await Scene.open()
+    const restore = resumeAtClose(scene, before)
+    let saved = false
+    try {
+      const how = await scene.play(1, leave, function* (at) {
+        while (fileState(at.w) !== FileState.CLOSED) yield
+        saved = isAllSaved(at.store)
+      })
+      expect(how).toBe(FINISHED)
+    } finally {
+      restore()
+    }
+    expect([saved, foundIn(scene.data), scene.locks]).toEqual([true, Value.OTHERS, ["given"]])
+  },
+)
+
 const oftenStopped = [
   { who: "a tab that keeps its volume", isLeft: false },
   { who: "a page that is left and gone back to", isLeft: true },

@@ -511,6 +511,8 @@ export enum Doing {
   Commit = 6,
   /** A test made it stand still, see `core/mishap.ts`. */
   Stuck = 7,
+  Write = 8,
+  Flush = 9,
 }
 export enum WorkerState {
   Off = 0,

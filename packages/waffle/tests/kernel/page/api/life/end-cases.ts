@@ -83,12 +83,13 @@ const savedWhenIt = (what: string, sights: readonly Sight[]): PageCase => {
       for (const [at, { pauseMs, isLeft }] of moments.entries()) {
         const eyes = new Eyes()
         const runtime = createRuntime(inVolume(volume), undefined, eyes)
-        await sh(runtime, `echo ${at} >>/work/log`)
+        const output = await sh(runtime, `echo ${at} >>/work/log || echo failed`)
+        if (output) failures.push(`${at}: ${output}`)
         for (const sight of sights) {
           eyes.see(sight)
           await sleep(pauseMs)
         }
-        const ending = codeOf(runtime.dispose())
+        const ending = runtime.dispose().catch(String)
         if (isLeft) eyes.see(Sight.Left)
         const failure = await ending
         if (failure !== undefined) failures.push(`${at}: ${failure}`)
