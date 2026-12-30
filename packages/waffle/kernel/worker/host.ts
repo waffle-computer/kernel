@@ -281,7 +281,7 @@ export abstract class Host implements Lifecycle {
     awaited.waiting = awaited.waiting.filter((other) => other !== slot)
     if (awaited.waiting.length > 0) return
     awaited.work.abort()
-    awaited.work = undefined
+    this.programs.endWork(awaited)
   }
   /** Does something for a program without waiting for it, one thing at a time, and wakes its `waiting` processes afterwards. */
   private async workOn<Made>(
@@ -300,7 +300,7 @@ export abstract class Host implements Lifecycle {
       if (program.work === work) fail(error)
     }
     if (program.work !== work) return
-    program.work = undefined
+    this.programs.endWork(program)
     this.wakeWaiting(program)
   }
   /** Compile without waiting for it. The bytes stay as they are. Whoever waits looks for the program again, and may find the original then. */
