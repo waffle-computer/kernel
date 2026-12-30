@@ -150,7 +150,8 @@ export async function fileRuntime({
     // As the disk's Worker, it goes on until everything is saved.
     stop: async () => {
       try {
-        return disk === Disk.NONE || (await saved(files))
+        const isSaved = disk === Disk.NONE || (await saved(files))
+        return isSaved || "The disk did not save the files."
       } finally {
         endDisk()
       }

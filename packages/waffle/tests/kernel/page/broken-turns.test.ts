@@ -7,6 +7,8 @@ import type { PageFiles } from "../../../kernel/page/page-files.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { isInRust } from "../core/files.ts"
 import { DentryField } from "../../../kernel/tables/store.ts"
+import { LockKeeper } from "../lock-keeper.ts"
+import { PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { FileRows } from "../core/file-rows.ts"
@@ -142,11 +144,10 @@ rustOnly("a call in Rust finds the row, and every later call of the page names i
     const { filesystem, files, root, file, end } = await withTool(bytesOf("first second"))
     const into = new Uint8Array(5)
     const work = await filesystem.root("/work")
-    const named = await files.lock.whenTaken(() => {
-      const reason = breakOther(files)
-      files.lock.drop()
-      return reason
-    })
+    const lock = new LockKeeper(files, PAGE_OWNER)
+    lock.take()
+    const named = breakOther(files)
+    lock.drop()
     // The table is broken, but nobody has come there, so all else goes on.
     expect(await file.read(into)).toBe(into.length)
     expect(await refusal(work.unlink("other"))).toBe(named)

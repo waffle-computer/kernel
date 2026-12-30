@@ -74,11 +74,11 @@ test("a watch that a hook or a later call opens ends at once, and without an err
 test("an end that couldn't save the files names the workspace as the app does", async () => {
   const name = "my app 1.5"
   const { runtime, resolve } = startLater({ filesystem: { storage: "opfs", name } })
-  resolve(machineOf(() => Promise.resolve(false)))
+  resolve(machineOf(async () => "The disk Worker was writing the volume."))
   await runtime.filesystem.ready()
   const failure: unknown = await runtime.dispose().catch((error: unknown) => error)
   expect(failure).toMatchObject({
     code: VfsErrorCode.OwnerLost,
-    message: `The runtime ended before all files were saved in the workspace "${name}"`,
+    message: `The runtime ended before all files were saved in the workspace "${name}". The disk Worker was writing the volume.`,
   })
 })
