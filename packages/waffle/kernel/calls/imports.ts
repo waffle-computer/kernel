@@ -3,6 +3,7 @@
  * pipe in several pieces is one write, directories are listed straight into the guest, and files can be synced.
  * Five calls come from `core/`.
  */
+import type { WorkerCalls } from "../worker/binding.ts"
 import { writeEnds, type Task } from "../worker/task/task.ts"
 import { BLOCK, type Calls, FdStat, GONE } from "../abi/calls.ts"
 import { follow, SLOW } from "../abi/gate.ts"
@@ -64,13 +65,36 @@ export function makeGuestImports(
   wanted: readonly GuestImport[],
   seat: Seat<Task>,
   raw: Guest,
+  calls: WorkerCalls,
+  given: Placement<Task>,
+): WebAssembly.Imports {
+  seat.notes.push(calls.noteOf(seat))
+  if ("fast" in calls) return comparison(wanted, seat, raw, calls, given)
+  const imports = makeImports(wanted, seat, raw, calls, given, () =>
+    releasedInRust(seat, raw, calls.core, calls.kernel, calls),
+  ) as Record<string, Record<string, WebAssembly.ImportValue>>
+  const threads = threadImports(seat, raw, calls, given)
+  const host = calls.hostImports(seat, raw)
+  for (const { module, name } of wanted) {
+    const key = `${module}.${name}`
+    const added = host[key]
+    const thread = threads[key]
+    if (added) imports[module]![name] = bound(seat, added, given)
+    else if (thread) imports[module]![name] = thread()
+  }
+  return imports
+}
+
+function comparison(
+  wanted: readonly GuestImport[],
+  seat: Seat<Task>,
+  raw: Guest,
   calls: CombinedCalls,
   given: Placement<Task>,
 ): WebAssembly.Imports {
   const guest: GuestMemory = raw
   /** The two calls that memory of the program is lent to. */
   const io: Pick<Calls<Task>, "read" | "write"> = calls
-  seat.notes.push(calls.noteOf(seat))
   const placement = wanted.some(({ name }) => name === SPAWNS) ? holding(given, seat, calls) : given
   const five = fiveCalls(calls, seat, raw)
   const { kernel } = calls

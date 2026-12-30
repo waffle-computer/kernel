@@ -7,8 +7,8 @@ import { App, APP_BASE, Socket } from "../tables/rows.ts"
 import { Domain } from "../tables/sockets.ts"
 import { F, P, ProcState } from "../tables/layout.ts"
 import { Kind } from "../tables/kinds.ts"
-import type { Kernel, Sockets } from "../core.ts"
-import { addedTo } from "../core-install.ts"
+import type { Tables } from "../tables/readers.ts"
+import { listeningIn, socketRows, type SocketRows } from "../sockets/listening.ts"
 import type { RuntimeNetworkListenerOwner } from "../page/types/network.ts"
 
 interface Holder {
@@ -23,9 +23,9 @@ const MANUAL: RuntimeNetworkListenerOwner = Object.freeze({ kind: "manual" })
  * The owner of each listener that has a port, by the listener's number. It takes one look at all descriptors, however many
  * listeners there are, and never the lock: a page may ask at any time. What changes during the look can be missing.
  */
-export function ownersOf(kernel: Kernel): ReadonlyMap<number, RuntimeNetworkListenerOwner> {
-  const { sockets } = addedTo(kernel)
-  const wanted = new Set(sockets.listeners().map(({ number }) => number))
+export function ownersOf(kernel: Tables): ReadonlyMap<number, RuntimeNetworkListenerOwner> {
+  const sockets = socketRows(kernel.words)
+  const wanted = new Set(listeningIn(sockets).map(({ number }) => number))
   const holders = new Map<number, Holder[]>()
   if (wanted.size === 0) return new Map()
   for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {
@@ -45,16 +45,16 @@ export function ownersOf(kernel: Kernel): ReadonlyMap<number, RuntimeNetworkList
   return new Map(Array.from(holders, ([number, all]) => [number, ownerAmong(all)]))
 }
 
-const isProcess = (kernel: Kernel, slot: number): boolean =>
+const isProcess = (kernel: Tables, slot: number): boolean =>
   (kernel.proc(slot, P.State) as ProcState) !== ProcState.Free && kernel.proc(slot, P.Home) === slot
 
 /** The numbers of the listeners behind the descriptors of a process. */
-function listenersIn(kernel: Kernel, sockets: Sockets, slot: number): ReadonlySet<number> {
+function listenersIn(kernel: Tables, sockets: SocketRows, slot: number): ReadonlySet<number> {
   const found = new Set<number>()
   for (let fd = 0, end = kernel.fdHigh(slot); fd < end; fd++) {
     const file = kernel.file(slot, fd)
     if (file < 0 || kernel.fileWord(file, F.Kind) !== Kind.SOCKET) continue
-    const socket = sockets.socketOf(file)
+    const socket = kernel.fileWord(file, F.Target)
     // For one of the family Unix the word is the number of a file.
     if (sockets.get(socket, Socket.Domain) !== Domain.UNIX)
       found.add(sockets.get(socket, Socket.Inode))
@@ -77,12 +77,12 @@ function ownerAmong(holders: readonly Holder[]): RuntimeNetworkListenerOwner {
   const among = first.length > 0 ? first : holders
   return among.reduce((one, two) => (one.pid < two.pid ? one : two)).owner
 }
-function ownerIn(kernel: Kernel, slot: number, pid: number): RuntimeNetworkListenerOwner {
+function ownerIn(kernel: Tables, slot: number, pid: number): RuntimeNetworkListenerOwner {
   if (kernel.proc(slot, P.IsPage) !== 0) return MANUAL
   return Object.freeze({ kind: "process", pid, job: jobOf(kernel, slot) ?? pid })
 }
 /** The number of the command that it belongs to, which is that of the command's first process. */
-function jobOf(kernel: Kernel, slot: number): number | undefined {
+function jobOf(kernel: Tables, slot: number): number | undefined {
   const app = kernel.proc(slot, P.App) - 1
   return app < 0 ? undefined : kernel.words[APP_BASE + app * App.WORDS + App.First]
 }

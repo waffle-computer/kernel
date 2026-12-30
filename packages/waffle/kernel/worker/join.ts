@@ -1,14 +1,14 @@
 /** How a Worker that has the tables begins: it proves that it lives, and learns whether it may touch them. */
-import "../core-install.ts"
 import type { KernelLayout } from "../tables/memory.ts"
-import { Files, Kernel } from "../core.ts"
+import { coreFrom, workerInRust } from "../core.ts"
+import type { Binding, WorkerCalls } from "./binding.ts"
+import { comparisonAt } from "./comparison.ts"
 import type { BellOf } from "../tables/process.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { SentOptions } from "./options.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import type { ImageData } from "../late/system-image.ts"
-import { addFeatures } from "../features.ts"
 import { page } from "../graphics/questions.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { takePageClock } from "./page-clock.ts"
@@ -33,10 +33,17 @@ export interface WorkerSetup {
   readonly memories: readonly KnownMemory[]
   readonly bell: BellOf | undefined
 }
-export interface Joined {
-  readonly kernel: Kernel
-  readonly files: Files
+export type Bind<C extends WorkerCalls = WorkerCalls> = (
+  setup: WorkerSetup,
+) => Binding<C> | undefined
+
+export function bind(setup: WorkerSetup): Binding | undefined {
+  const make = coreFrom(setup.options.core)
+  if (!make) return comparisonAt(setup)
+  if (!workerInRust) throw new Error("missing Rust Worker binding")
+  return workerInRust(setup, make)
 }
+
 export enum Refusal {
   /** Its script has other tables than the page, and would write into the wrong words. */
   OtherBuild = "other build",
@@ -45,16 +52,11 @@ export enum Refusal {
   /** It was ended while it started, and its number may belong to another one. */
   Ended = "ended",
 }
-export async function join({
-  version,
-  memory,
-  at,
-  number,
-  lockName,
-  birth,
-  pageLock,
-  bell,
-}: WorkerSetup): Promise<Joined | Refusal> {
+export async function join<C extends WorkerCalls>(
+  setup: WorkerSetup,
+  build: Bind<C>,
+): Promise<Binding<C> | Refusal> {
+  const { version, lockName, pageLock } = setup
   if (version !== TABLES_VERSION) return Refusal.OtherBuild
   // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
   const locks = Promise.all([
@@ -65,8 +67,5 @@ export async function join({
   page.postWith((message) => postMessage(message))
   const [seesPage] = await locks
   if (!seesPage) return Refusal.OtherLocks
-  addFeatures()
-  const kernel = new Kernel(memory, at, number, bell)
-  if (!kernel.isAllowed(birth)) return Refusal.Ended
-  return { kernel, files: new Files(memory, at, number + 1) }
+  return build(setup) ?? Refusal.Ended
 }

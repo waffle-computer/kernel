@@ -189,6 +189,14 @@ export class Scheduler extends TableOwner {
     return this.proc(this.proc(slot, P.Home), P.KeptMemory) - 1
   }
 
+  protected noteStarvation(isExhausted: boolean, count: number): void {
+    const seen = isExhausted ? this.exhausted : this.starved
+    // Another Worker has asked too since the last look, which is still to be heard.
+    if (count !== ((seen + 1) | 0)) return
+    if (isExhausted) this.exhausted = count
+    else this.starved = count
+  }
+
   /** Gives up what this Worker only keeps, once each time that another one had no memory. */
   helpStarving(): void {
     const { words, starved, exhausted } = this

@@ -18,7 +18,8 @@ import {
   type Seat,
   type SeldomWaits,
 } from "../abi/placement.ts"
-import { type Files, type Kernel, hasBegun, type LanesInRust } from "../core.ts"
+import type { Binding } from "../worker/binding.ts"
+import type { LanesInRust } from "../core.ts"
 import { Doing, exited, NONE, P, signaled } from "../tables/layout.ts"
 import { isBeginning } from "../tables/apps.ts"
 import { notStarted } from "../abi/child-status.ts"
@@ -240,12 +241,12 @@ export class LaneHost extends Host {
   private readonly rust: LanesInRust | undefined
 
   constructor(
-    kernel: Kernel,
-    files: Files,
+    binding: Binding,
     image: SystemImage,
     private readonly own: LaneOptions,
   ) {
-    super(kernel, files, image, own)
+    super(binding, image, own)
+    const { kernel } = binding
     this.bell = kernel.bell!.words
     this.spins = own.spins ?? SPINS
     if (own.awaitsFirst) this.supplies.set(NO_ADAPTER, new Supply())
@@ -388,7 +389,8 @@ export class LaneHost extends Host {
       const { pid, home } = lost.task
       const { core } = this.kernel
       if (core) return void core.signalProcess(pid, Signal.KILL, home)
-      return void this.kernel.kill(pid, Signal.KILL)
+      if ("kill" in this.kernel) return void this.kernel.kill(pid, Signal.KILL)
+      throw new Error("missing lane core")
     }
     this.runners.splice(this.runners.indexOf(lost), 1)
     if (hasLived) {
@@ -578,7 +580,7 @@ export class LaneHost extends Host {
   private begins(runner: Runner, p: Task): boolean {
     runner.began = true
     if (runner.words[L.Import] !== Special.Begins) return false
-    hasBegun(this.kernel, p.slot)
+    this.hasBegun(p.slot)
     return true
   }
   private refused(runner: Runner, p: Task): void {
@@ -739,10 +741,10 @@ export class LaneHost extends Host {
       const go = (): void => {
         if (runner) runner.moving = true
         p.deadline = Infinity
-        this.kernel.wakesUp(p.slot)
+        this.kernel.changes.wakesUp(p.slot)
         resolve()
       }
-      this.kernel.fallsAsleep(p.slot, p.seen)
+      this.kernel.changes.fallsAsleep(p.slot, p.seen)
       this.waiting.set(p.slot, { p, runner, go })
       if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
     })
@@ -786,11 +788,15 @@ export class LaneHost extends Host {
   private takeGiven(): boolean {
     const { kernel } = this
     let found = false
-    for (let slot = kernel.nextJob(false); slot !== NONE; slot = kernel.nextJob(false)) {
+    for (
+      let slot = kernel.changes.nextJob(false);
+      slot !== NONE;
+      slot = kernel.changes.nextJob(false)
+    ) {
       const job = kernel.takeJob(slot)
       const p = this.adoptTask(slot)
       const [argv, environ, path] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
-      kernel.finishJob(slot)
+      kernel.changes.finishJob(slot)
       p.argv = argv
       p.environ = environ
       void this.makeReady(p, new TextDecoder().decode(path))

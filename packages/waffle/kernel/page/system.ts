@@ -1,8 +1,8 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import { Head } from "../tables/store.ts"
 import type { BellOf } from "../tables/process.ts"
-import { Kernel, type PageInRust, newMemory, wordsOf, unlessTold } from "../core.ts"
-import { DISK_OWNER, G, HOME, LANES, NO_BIRTH, NONE, PAGE_OWNER } from "../tables/layout.ts"
+import { type PageInRust, newMemory, wordsOf, unlessTold } from "../core.ts"
+import { DISK_OWNER, G, HOME, LANES, NO_BIRTH, NONE } from "../tables/layout.ts"
 import { type KernelLayout, kernelLayout, type Sizes } from "../tables/memory.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
@@ -10,8 +10,8 @@ import type { CoreModules } from "../core/core.ts"
 import type { CoreSource, GetModule, ModuleOf } from "../core/source.ts"
 import type { Areas } from "../core/tables.ts"
 import type { Gates } from "../core/load.ts"
-import { watchesFor } from "../core-install.ts"
-import { addFeatures } from "../features.ts"
+import type { PageOwner } from "../core/page-in-rust.ts"
+import { attachHandles, inTypeScript, pageInTypeScript } from "./own/page-in-typescript.ts"
 import { makeBell } from "../lane/layout.ts"
 import {
   type FromLaneWorker,
@@ -49,7 +49,7 @@ import { formatInMemory, memoryLimit, startWhenNeeded } from "./memory-files.ts"
 import { diskEnded, isAllSaved, type OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
-import { PageFiles } from "./page-files.ts"
+import { pageFiles, type PageFiles } from "./page-files.ts"
 import { besides, programRows } from "./program-rows.ts"
 import { fetchBytes, type fetchJson, type Load, loading, loadScript } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
@@ -217,7 +217,7 @@ const modulesOf =
     (await load(getModule, core.addressOf(file))).module
 /** What the page works on the tables with. */
 interface PageSide {
-  readonly kernel: Kernel
+  readonly kernel: PageOwner
   /** Undefined when all is in TypeScript. */
   readonly core?: PageInRust | undefined
   /** What the Workers get of it. */
@@ -229,13 +229,6 @@ interface Ground {
   readonly at: KernelLayout
   readonly areas: Areas
   readonly bell: BellOf
-}
-function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Kernel {
-  addFeatures()
-  const kernel = new Kernel(memory, at, PAGE_OWNER, bell)
-  kernel.mutex.mayPark = false
-  kernel.broken.errorOf = brokenTable
-  return kernel
 }
 /**
  * All that a start with the core in Rust can do while its programs come. It works on tables that nobody else has yet, and asks for no
@@ -249,8 +242,11 @@ async function whileProgramsCome(
 ): Promise<PageSide> {
   const { volume, onError = console.error, makeWorker, sources, startDisk } = options
   const modules = await source.loadModules(moduleOf, at, areas, gates)
-  const kernel = kernelOn(wordsOf(modules), at, bell)
-  const core = new source.PageInRust(kernel, modules, onError)
+  const kernel = new source.PageInRust.Owner(wordsOf(modules), at, bell, (owner) =>
+    new source.PageInRust(owner, modules, onError),
+  )
+  kernel.broken.errorOf = brokenTable
+  const { page: core } = kernel
   if (!volume) core.makeReady()
   else if (!startDisk)
     makeWorker?.prepareDisk?.(
@@ -272,10 +268,11 @@ const NO_DESK: Desk = {
 
 export class System {
   readonly memory: SharedArrayBuffer
-  readonly kernel: Kernel
+  readonly kernel: PageOwner
   /** The page's calls in Rust, for all its parts. Nothing in a system whose core is in TypeScript. */
   readonly core: PageInRust | undefined
   readonly files: PageFiles
+  readonly watches: ReturnType<typeof attachHandles>
   readonly remotes = new Map<number, Remote>()
   /** Settled when the disk Worker is gone, however it ended. */
   private diskGone: Promise<void> | undefined
@@ -359,12 +356,9 @@ export class System {
     })
     const { saveLimitMs = SAVE_LIMIT_MS } = options
     const { lastCalls = new LastCalls(saveLimitMs, this.ended.signal) } = options
-    this.kernel.pageCore = core
     kernel.broken.onFound = (error) => this.endBroken(error)
-    this.files = new PageFiles(memory, at, lastCalls, this.core?.files)
-    // The page changes files that programs watch, and closes what an ended Worker had open.
-    watchesFor(this.kernel, this.files)
-    this.kernel.handles = this.files
+    this.files = pageFiles(memory, at, lastCalls, core?.files)
+    this.watches = attachHandles(kernel, this.files)
     this.undertaker = new Undertaker(this.kernel)
     this.pending = new Pending(
       this.kernel,
@@ -431,7 +425,7 @@ export class System {
       throw error
     })
     const page = inRust ?? {
-      kernel: kernelOn(counted?.makeTables(at) ?? newMemory(at), at, bell),
+      kernel: pageInTypeScript(counted?.makeTables(at) ?? newMemory(at), at, bell),
     }
     const { memory } = page.kernel
     const { name = `page-${Math.random()}` } = options
@@ -445,7 +439,7 @@ export class System {
           (adapted?.byteLength ?? 0) +
           (inRust ? 0 : bell.words.byteLength),
       )
-      const allowance = new PageAllowance(counted, page.core ?? page.kernel)
+      const allowance = new PageAllowance(counted, page.core ?? inTypeScript(page.kernel))
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }

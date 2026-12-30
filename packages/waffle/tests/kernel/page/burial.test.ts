@@ -78,6 +78,7 @@ function withOpenFile(lastCalls?: LastCalls) {
       return undone
     })
   } else {
+    if (files.inRust) throw new Error("missing Rust owner")
     spyOn(files, "orphansOf").mockImplementationOnce(() => {
       holder.take()
       return orphans

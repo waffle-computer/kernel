@@ -9,7 +9,7 @@ import {
   type Seat,
 } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
-import type { CombinedCalls } from "../core-ts/combined/calls.ts"
+import type { WorkerCalls } from "../worker/binding.ts"
 import { alarmOf } from "../tables/alarms.ts"
 import type { Task } from "../worker/task/task.ts"
 import { handles } from "../abi/handling.ts"
@@ -52,12 +52,12 @@ export type Waits = Readonly<
 >
 
 /** The thread has set or stopped the alarm of its process, so its Worker has to know when it rings. */
-export function seeToAlarm({ kernel }: CombinedCalls, p: Task): void {
+export function seeToAlarm({ kernel }: WorkerCalls, p: Task): void {
   p.alarm = alarmOf(kernel, p.slot)
 }
 const interrupted = (): number => EINTR
 /** The bridge ignores the result at the end of a call, but needs it before a masked wait. */
-export function handlerCheck(seat: Seat<Task>, calls: CombinedCalls): BlockingImport {
+export function handlerCheck(seat: Seat<Task>, calls: WorkerCalls): BlockingImport {
   return {
     arity: 0,
     restart: Restart.NOINTR,
@@ -92,7 +92,7 @@ function transfer(seat: Seat<Task>, resume: ResumeTransfer): BlockingImport {
 
 export function waitsOf(
   seat: Seat<Task>,
-  calls: CombinedCalls,
+  calls: WorkerCalls,
   placement: Placement<Task>,
   resume: ResumeTransfer,
 ): Waits {

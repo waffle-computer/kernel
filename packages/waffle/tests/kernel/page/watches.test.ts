@@ -39,6 +39,7 @@ function failAfterBatch(
     })
     return () => take.mockRestore()
   }
+  if (!tables) throw new Error("missing watch tables")
   const takeFor = tables.takeFor.bind(tables)
   const drop = page.mutex.drop.bind(page.mutex)
   const dropping = spyOn(page.mutex, "drop")
@@ -106,7 +107,7 @@ test("nobody goes on looking for a file that was gone again before its watch was
   })
   await watches.watch("/gone", { onBatch })
   expect(heard).toContain(WatchBatchKind.closed)
-  const looks = inRust ? spyOn(inRust, "take") : spyOn(tables, "takeFor")
+  const looks = inRust ? spyOn(inRust, "take") : spyOn(tables!, "takeFor")
   // The first look would come at once, and the next one after 4 ms.
   await Bun.sleep(SOME_LOOKS_MS)
   expect(looks).not.toHaveBeenCalled()

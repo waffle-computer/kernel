@@ -12,6 +12,7 @@ import { LockTaken } from "../../tables/lock.ts"
 import { UNKNOWN, Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, isUnfinished, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Askings } from "../late/askings.ts"
+import { DiskQueue } from "../../worker/task/patient.ts"
 import { Waiter } from "../../worker/task/unfinished.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
 import { Questions } from "../late/questions.ts"
@@ -38,10 +39,6 @@ const READ_TRIES = 32
 const LOWEST_ERRNO = -4095
 /** A table that is not the store's has no room. */
 const TABLE_FULL = -100_004
-/** The first and the longest pause between two looks for an answer, in milliseconds. */
-const PAUSE_MS = 1
-const LONGEST_PAUSE_MS = 16
-
 /** One read shows one state of the file. With more than this, its pages might not fit in the cache together. */
 const LONGEST_READ = 1 << 20
 
@@ -198,28 +195,14 @@ export class Files extends SharedStore implements Handles {
    * right within one go. That is why it begins anew also when the disk answers at once. It looks by the clock: WebKit
    * loses some wake-ups.
    */
-  async patient(work: () => number): Promise<number> {
-    // One at a time: all of them have the same row.
-    const before = this.lastPatient
-    let done = (): void => {}
-    this.lastPatient = new Promise((resolve) => (done = resolve))
-    await before
-    try {
-      for (let ms = PAUSE_MS; ; ms = Math.min(2 * ms, LONGEST_PAUSE_MS)) {
-        const { asked } = this
-        const result = await this.whenFree(work)
-        if (result !== BLOCK) {
-          if (this.mayReap) await this.reapLater()
-          return result
-        }
-        // It got on. What it needed for that must not leave again before it looks.
-        if (this.asked !== asked) ms = PAUSE_MS
-        await new Promise((resolve) => setTimeout(resolve, ms))
-      }
-    } finally {
-      done()
-    }
+  patient(work: () => number): Promise<number> {
+    return this.queue.patient(async () => {
+      const result = await this.whenFree(work)
+      if (result !== BLOCK && this.mayReap) await this.reapLater()
+      return result
+    }, () => this.asked)
   }
+  private readonly queue = new DiskQueue()
   /** Does `work` as soon as nobody else has the lock. */
   private async whenFree(work: () => number): Promise<number> {
     return this.once(work) ?? this.lock.again(() => this.once(work))
@@ -236,7 +219,6 @@ export class Files extends SharedStore implements Handles {
       this.waiter = Waiter.NOBODY
     }
   }
-  private lastPatient: Promise<void> = Promise.resolve()
   /** How often anybody here has asked for pages or names. */
   protected asked = 0
 

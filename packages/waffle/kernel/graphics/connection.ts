@@ -16,7 +16,7 @@ import { PayloadDirectory, terminalErrno } from "../../browser/gpu/payload.ts"
 import type { Handle } from "../../browser/gpu/protocol.ts"
 import { RecordRing, RingResultKind } from "../../browser/gpu/ring.ts"
 import { ENOBUFS } from "../../core/control/errno.ts"
-import type { Kernel } from "../core.ts"
+import type { WorkerKernel as Kernel } from "../worker/binding.ts"
 import type { Link } from "./messages.ts"
 import { Sleepers } from "./sleepers.ts"
 

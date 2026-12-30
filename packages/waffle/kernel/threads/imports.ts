@@ -13,6 +13,7 @@ import {
 import { GOES_ON } from "../abi/imports.ts"
 import { STATFS_BYTES, writeRoom } from "../abi/room.ts"
 import { Clock, clockErrno, EFAULT, EINVAL, type GuestMemory, writeNs } from "../abi/wire.ts"
+import type { WorkerCalls } from "../worker/binding.ts"
 import type { CombinedCalls } from "../core.ts"
 import { type Room, RoomKind } from "../tables/disk.ts"
 import { WaitResult } from "../tables/process.ts"
@@ -27,7 +28,7 @@ type Make = () => WebAssembly.ImportValue
 export function threadImports(
   seat: Seat<Task>,
   guest: GuestMemory,
-  calls: CombinedCalls,
+  calls: WorkerCalls,
   placement: Placement<Task>,
 ): Readonly<Record<string, Make>> {
   const plain =
@@ -41,6 +42,40 @@ export function threadImports(
         ? placement.plain(seat, call as WebAssembly.ImportValue, signature, waits)
         : call) as WebAssembly.ImportValue
 
+  function clock(which: number, _precision: bigint, out: number): number {
+    const errno = clockErrno(guest, which, out)
+    if (errno !== 0) return errno
+    const cpu = which === Clock.PROCESS_CPU || which === Clock.THREAD_CPU
+    writeNs(
+      guest.view,
+      out >>> 0,
+      cpu ? calls.cpuTime(seat.proc, which === Clock.PROCESS_CPU) : timeOf(which),
+    )
+    return 0
+  }
+  const host = {
+    "wasi.thread-spawn": plain((argument: number) => calls.spawnThread(seat.proc, argument)),
+    "wasi_snapshot_preview1.clock_time_get": plain(clock, "iIi"),
+  }
+  if (!("fast" in calls)) {
+    // With shared memory the bridge replaces both. Waiting on unshared memory traps.
+    const invalid = plain(() => TRAP)
+    return {
+      ...host,
+      "runtime_proc.__waffle_wait32": invalid,
+      "runtime_proc.__waffle_wait64": invalid,
+    }
+  }
+  return { ...host, ...otherThreads(seat, guest, calls, placement, plain) }
+}
+
+function otherThreads(
+  seat: Seat<Task>,
+  guest: GuestMemory,
+  calls: CombinedCalls,
+  placement: Placement<Task>,
+  plain: (call: (...args: never[]) => unknown, signature?: string, waits?: SeldomWaits) => Make,
+): Readonly<Record<string, Make>> {
   /** `memory.atomic.wait32` and `wait64`. A handler that runs ends the wait, as if another thread had. */
   function waits(
     bytes: number,
@@ -68,17 +103,6 @@ export function threadImports(
   const isStill64 = (at: number, expected: number): boolean =>
     guest.isStill64(at, expected as unknown as bigint)
 
-  function clock(which: number, _precision: bigint, out: number): number {
-    const errno = clockErrno(guest, which, out)
-    if (errno !== 0) return errno
-    const cpu = which === Clock.PROCESS_CPU || which === Clock.THREAD_CPU
-    writeNs(
-      guest.view,
-      out >>> 0,
-      cpu ? calls.cpuTime(seat.proc, which === Clock.PROCESS_CPU) : timeOf(which),
-    )
-    return 0
-  }
   const room: Required<Room> = {
     kind: RoomKind.MEMORY,
     blocks: 0,
@@ -125,7 +149,6 @@ export function threadImports(
   }
 
   return {
-    "wasi.thread-spawn": plain((argument: number) => calls.spawnThread(seat.proc, argument)),
     "runtime_proc.__waffle_wait32": waits(4, "iifi", isStill32),
     "runtime_proc.__waffle_wait64": waits(8, "iIfi", isStill64),
     "runtime_proc.thread_exit": plain(() => calls.retire(seat.proc)),
@@ -135,7 +158,6 @@ export function threadImports(
     ),
     "runtime_proc.thread_kill": () => placement.blocking(seat, signalling),
     "runtime_proc.setsid": plain(() => calls.setsid(seat.proc)),
-    "wasi_snapshot_preview1.clock_time_get": plain(clock, "iIi"),
     "runtime_fs.path_statfs": plain(statfs, "iiiiii", GOES_ON),
     "runtime_fs.fd_statfs": plain(fstatfs),
   }
