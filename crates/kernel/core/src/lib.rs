@@ -101,6 +101,31 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 // user, group, links and the device or the pages in three pairs, then the size and the three times in nanoseconds. After an error
 // they mean nothing.
 
+// The bridge takes the low and high halves of the first three registers separately.
+const _: () = {
+    use abi::layout::found;
+    const WORD: u32 = size_of::<u32>() as u32;
+    assert!(found::MODE == found::FILE + WORD);
+    assert!(found::GID == found::UID + WORD);
+    assert!(found::DEVICE_OR_PAGES == found::LINKS + WORD);
+};
+
+// The Found row checks the bounds of each field. On an error the loads use address zero
+// instead, so they fit in the first page and the bridge ignores those registers.
+macro_rules! found_call {
+    ($($line:expr,)+) => {
+        core::arch::global_asm!(
+            $($line,)+
+            file = const abi::layout::found::FILE,
+            uid = const abi::layout::found::UID,
+            links = const abi::layout::found::LINKS,
+            size = const abi::layout::found::SIZE,
+            accessed = const abi::layout::found::ACCESSED,
+            modified = const abi::layout::found::MODIFIED,
+            changed = const abi::layout::found::CHANGED,
+        );
+    };
+}
 /// From the result on the operand stack to all of that. `$local` is an i32 to keep the place in.
 macro_rules! load_found {
     ($local:literal) => {
@@ -118,29 +143,29 @@ macro_rules! load_found {
             "\ni32.const 0\ni32.gt_s\ni32.select\n",
             "local.tee ",
             $local,
-            "\ni64.load 0\n",
+            "\ni64.load {file}\n",
             "local.get ",
             $local,
-            "\ni64.load 8\n",
+            "\ni64.load {uid}\n",
             "local.get ",
             $local,
-            "\ni64.load 16\n",
+            "\ni64.load {links}\n",
             "local.get ",
             $local,
-            "\ni64.load 24\n",
+            "\ni64.load {size}\n",
             "local.get ",
             $local,
-            "\ni64.load 32\n",
+            "\ni64.load {accessed}\n",
             "local.get ",
             $local,
-            "\ni64.load 40\n",
+            "\ni64.load {modified}\n",
             "local.get ",
             $local,
-            "\ni64.load 48",
+            "\ni64.load {changed}",
         )
     };
 }
-core::arch::global_asm!(
+found_call!(
     ".functype stat_into (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".globl stat",
     ".type stat, @function",
@@ -160,7 +185,7 @@ core::arch::global_asm!(
     "end_function",
     ".export_name stat, stat",
 );
-core::arch::global_asm!(
+found_call!(
     ".functype fstat_into (i32, i32) -> (i32)",
     ".globl fstat",
     ".type fstat, @function",
