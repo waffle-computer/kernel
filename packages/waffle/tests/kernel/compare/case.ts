@@ -1,24 +1,34 @@
 /** What a case is, and the calls that many of them make. */
-import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import {
+  FdFlag,
+  Open,
+  type SignalMode,
+  WaitId,
+  WaitOption,
+  Whence,
+} from "../../../kernel/abi/wire.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import {
   END,
   Head,
+  InodeField,
   PAGE,
   PAGE_WORDS,
   PageField,
   PageState,
   STEP_LOOKS,
 } from "../../../kernel/tables/store.ts"
-import { freePage } from "../core.ts"
-import { Job, Kept, NONE, P, ProcState } from "../../../kernel/tables/layout.ts"
+import type { HostCalls } from "../../../kernel/core/host-calls.ts"
+import { freePage, type Kernel } from "../core.ts"
+import { comparisonKernel, completed } from "../host-reply.ts"
+import { Job, Kept, NONE, P, PROC_BASE, ProcState } from "../../../kernel/tables/layout.ts"
 import { LIBC_CANCEL } from "../../../kernel/abi/process.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { LockKind } from "../../../kernel/tables/file-locks.ts"
 import { observe as observeFor } from "../core/eventful.ts"
 import { lockAll as lockFor } from "../core/programs.ts"
-import { allWritten, AT_CWD } from "../world.ts"
+import { allWritten, AT_CWD, type World } from "../world.ts"
 import { EAGAIN, ENOSPC } from "../../../core/control/errno.ts"
 import type { Listed } from "./look/entries.ts"
 import { errnoName, mistakeOf } from "./look/results.ts"
@@ -180,6 +190,49 @@ export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () =>
   p.as(caller)
   call()
   p.as(task)
+}
+/** The core that makes the changes of this Worker. */
+export const coreOf = (kernel: Kernel): HostCalls | Kernel =>
+  kernel.core ?? comparisonKernel(kernel)
+/** Makes a change that answers nothing. Rust says when it is done, and TypeScript doesn't. */
+export function change(
+  kernel: Kernel,
+  what: string,
+  act: (core: HostCalls | Kernel) => true | void,
+): void {
+  const { core } = kernel
+  if (core) completed(act(core), what)
+  else act(comparisonKernel(kernel))
+}
+/** Where the words of the row of a file begin in the store. */
+export const fileRow = ({ world }: Program, path: string): number =>
+  world.at.inode + world.rowOf(path) * InodeField.WORDS
+/** The next byte that the caller reads or writes is at `place`. */
+export function goTo(p: Program, fd: number, place: number): void {
+  const now = p.world.by.seek(p.task, fd, place, Whence.SET)
+  if (now !== place) throw new Error(`descriptor ${fd} is at ${now}, not at ${place}`)
+}
+/** The file of the caller has so many bytes from now on. */
+export function cutTo(p: Program, fd: number, bytes: number): void {
+  const answer = p.world.by.truncate(p.task, fd, bytes)
+  if (answer !== 0) throw new Error(`descriptor ${fd} was not cut to ${bytes} bytes: ${answer}`)
+}
+/**
+ * As in the middle of a call that uses both files, when somebody has closed their descriptors since. The process keeps each file, so
+ * the files count as many uses as before.
+ */
+export function leaveToCall(
+  { words, kernel }: World,
+  slot: number,
+  fds: readonly [number, number],
+): void {
+  const row = PROC_BASE + slot * P.WORDS
+  for (const [i, use] of [P.Uses, P.UsesToo].entries()) {
+    const file = kernel.file(slot, fds[i]!)
+    if (file < 0 || words[row + use] !== 0) throw new Error(`no use for descriptor ${fds[i]}`)
+    words[row + use] = file + 1
+    words[row + P.Fds + fds[i]!] = 0
+  }
 }
 /** Another thread of the caller. Answers its row, or `NONE` for one that no Worker has begun. */
 export function thread({ world, task }: Pick<Program, "world" | "task">, isBegun = true): number {
