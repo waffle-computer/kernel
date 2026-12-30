@@ -357,10 +357,10 @@ const cases: Cases = {
     for (const call of ["send", "receive"])
       for (const [name, send, receive] of ways) {
         const what = `${name} while others have the lock for ${call}`
-        const waits = busyAt(lanes, call)
+        const waitEntries = busyAt(lanes, call)
         await second.mustEnd(what, send())
         await first.mustEnd(`${what}, and the receive`, receive())
-        f.isTrue(`${what}: waited for the lock`, waits() > 0)
+        f.isTrue(`${what}: entered the lock wait`, waitEntries() > 0)
         f.isTrue(`${what}: the bytes`, isSame(first.came, all))
       }
     isOver()
