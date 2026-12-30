@@ -97,12 +97,16 @@ function handles(
 ): () => number {
   let handled = 0
   world.by.setSignal(task, signal, SignalMode.HANDLE)
-  program.place.seat.dispatch = () => {
-    if (world.signals.claimSignal(task.slot) !== signal) return 0
+  const end = (taken: number | undefined): number => {
+    if (taken !== signal) return 0
     handled++
     act()
     return flags
   }
+  // The kernel remembers what the program takes here, and asks afterwards whether that signal was to end it.
+  const claim = (): number | undefined => program.claimSignal()
+  program.place.seat.dispatch =
+    program instanceof Suspended ? async () => end(await program.result(claim)) : () => end(claim())
   return () => handled
 }
 
@@ -158,7 +162,7 @@ testInRust(
       const page = new Page()
       const { h } = page
       const program = callerOf(page, PLACES.suspends)
-      const handled = interrupts(page, program, Signal[name], flags)
+      const handled = handles(h, program, Signal[name], flags)
       const { act } = page
       page.act = (question) => {
         if (page.waits > 1) return act(question)
@@ -190,7 +194,7 @@ testInRust.each(nextWaits)(
     for (const [what, flags, answer] of [
       [READ, RAN, Errno.INTR],
       [READ, RAN_AND_RESTARTS, 0],
-      [SLEEP, RAN_AND_RESTARTS, Errno.INTR],
+      [SLEEP, RAN_AND_RESTARTS, -Errno.INTR],
     ] as const) {
       const page = new Page()
       const { h } = page

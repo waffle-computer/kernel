@@ -62,7 +62,8 @@ function coldPage() {
     w[row + LoadField.STATE] = LoadState.DONE
   }
   const stat = newStat()
-  const look = (): number => inRust.sure(inRust.stat(PATH, false, stat))
+  /** 0, `BLOCK` or a negative errno, and never the -0 that is made from an errno of 0. */
+  const look = (): number => 0 + inRust.sure(inRust.stat(PATH, false, stat))
   const lock = new LockKeeper(page, KEEPER)
   return { files, inRust, near, stat, look, question, refuse, w, lock }
 }
