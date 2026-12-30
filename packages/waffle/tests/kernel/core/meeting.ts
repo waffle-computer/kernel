@@ -5,17 +5,18 @@
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/meeting.ts [CASE...]`
  */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
-import { Kind } from "../../../kernel/tables/kinds.ts"
+import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Head } from "../../../kernel/tables/store.ts"
-import { P, Signal, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { Errno, P, Signal, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { broken, makeWorld, newWorker, stopClock, type World } from "../world.ts"
 import { auditAdded, Command, FIFO, Flock, makeFifo } from "./added.ts"
-import { coreNamed } from "./builds.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { childOf } from "./relatives.ts"
@@ -27,6 +28,23 @@ const MOST_STEPS = 5000
 const MOST_TURNS = 20
 const LOCKED = "/open/a"
 const { READ, WRITE, NONE: UNLOCK } = LockMode
+const chosen = coreNamed(process.env.LAB_CORE)
+/** The second step of an `open` of a FIFO, as the part beside a program calls it after each wait. */
+interface FinishesOpen {
+  finish_open(caller: number, closesWithExec: number): bigint
+}
+
+/** The signals that end a wait at once. */
+const WAKING: ReadonlySet<Signal> = new Set([Signal.INT, Signal.KILL])
+
+/** Whether the tables show what a signal to a program that lives has to change. */
+function hasArrived({ kernel }: World, slot: number, number: Signal): boolean {
+  if (number === Signal.KILL) return kernel.proc(slot, P.Kill) === number
+  if (number === Signal.STOP) return kernel.isStopped(slot)
+  if (number === Signal.CONT) return !kernel.isStopped(slot)
+  const waiting = kernel.proc(slot, P.Pending) | kernel.proc(slot, P.Shared)
+  return (waiting & (1 << number)) !== 0
+}
 
 class Side {
   readonly world: World
@@ -36,10 +54,12 @@ class Side {
   asleep: { seen: number; before: number } | undefined
   /** The call that sleeps, and what became of the last one that slept. */
   last: (() => number | undefined) | undefined
-  /** An `open` of a FIFO can't be made again, so its tables are asked. */
-  opens = false
   answer: number | undefined
   hasLeft = false
+  /** How many of its acts took place. */
+  acts = 0
+  /** What it opened the FIFO for, or tried to. */
+  opens: Rights | undefined
   constructor(
     readonly worker: number,
     readonly task: Task,
@@ -58,7 +78,9 @@ class Side {
       throw new Asleep("it sleeps")
     }
     this.program.place.seat.dispatch = () => {
-      this.world.signals.claimSignal(task.slot)
+      const claimed = this.world.signals.claimSignal(task.slot)
+      // No other signal of a meeting has a handler.
+      if (claimed !== Signal.INT) throw new Error(`the handler gets signal ${claimed}`)
       return 1
     }
   }
@@ -70,11 +92,12 @@ class Side {
     const word = WORKER_BASE + this.worker * W.WORDS + W.Woken + (slot >>> 5)
     return (this.world.kernel.words[word]! & (1 << (slot % 32))) !== 0
   }
-  does(call: () => number | undefined, opens = false): number | undefined {
+  /** The whole of an `open` can't be made again while it waits, so it goes on with `next`. */
+  does(call: () => number | undefined, next = call): number | undefined {
     if (this.hasLeft) return undefined
+    this.acts++
     this.asleep = undefined
-    this.last = call
-    this.opens = opens
+    this.last = next
     try {
       this.answer = call()
     } catch (error) {
@@ -88,16 +111,46 @@ class Side {
   }
   ends(): void {
     if (this.hasLeft) return
+    this.acts++
     this.hasLeft = true
     this.asleep = undefined
     this.world.processes.end(this.task.slot, 0)
   }
-  /** Whether the `open` that sleeps has met somebody by now. Its thread keeps the open file. */
-  get hasMet(): boolean {
+  closes(): void {
+    if (this.hasLeft) return
+    this.acts++
+    this.world.five.close(0)
+  }
+  /** Sends a signal, and looks at once whether it arrived: a later act may wake the same program. */
+  signals(to: Side, number: Signal): void {
+    const { kernel, signals } = this.world
+    const { slot, pid } = to.task
+    const before = kernel.proc(slot, P.Wake)
+    const mustWake = to.asleep !== undefined && WAKING.has(number)
+    signals.kill(pid, number)
+    this.acts++
+    if (!to.hasLeft && !hasArrived(this.world, slot, number))
+      throw new Error(`signal ${number} did not arrive`)
+    if (mustWake && kernel.proc(slot, P.Wake) === before)
+      throw new Error(`signal ${number} woke nobody`)
+  }
+  /** What the `open` of a FIFO does after a wait. `undefined` when it has met nobody yet, and waits on. */
+  finishesOpen(): number | undefined {
     const { kernel } = this.world
-    const file = kernel.proc(this.task.slot, P.Uses) - 1
-    const fifos = kernel.types[Kind.FIFO] as unknown as { hasMet(file: number): boolean }
-    return file >= 0 && fifos.hasMet(file)
+    const { slot } = this.task
+    // Its handler ends the call before that looks again.
+    if (kernel.deliverable(slot)) return Errno.INTR
+    const { core } = kernel
+    if (!core) throw new Error("only Rust opens a FIFO in two steps")
+    const reply = (core.kernel as unknown as FinishesOpen).finish_open(core.caller(slot), 0)
+    const answer = answerOf(reply)
+    if (answer === BLOCK) {
+      this.asleep = { seen: valueOf(reply) | 0, before: this.bell }
+      return undefined
+    }
+    if (answer !== 0) throw new Error(`the open that waited ends with ${answer}`)
+    kernel.releaseFiles(slot)
+    return answer
   }
 }
 type Who = "one" | "two" | "three" | "four"
@@ -119,14 +172,30 @@ const lock =
   (who: Who, command: Command, mode: LockMode, start = 0, length = 1): Act =>
   (sides) =>
     sides[who].does(() => sides[who].program.lock(0, command, mode, start, length))
+/** An `open` that may wait ends well only once somebody has opened the other end. */
+function meets(sides: Sides, rights: Rights, answer: number | undefined): number | undefined {
+  if (answer !== 0) return answer
+  const other = rights === Rights.READ ? Rights.WRITE : Rights.READ
+  const hasMet = Object.values(sides).some(({ opens }) => opens === other || opens === Rights.BOTH)
+  if (!hasMet) throw new Error("an open of a FIFO ends, and nobody has the other end")
+  return answer
+}
 const open =
   (who: Who, rights: Rights, flags = 0): Act =>
-  (sides) =>
-    sides[who].does(() => sides[who].program.open(FIFO, rights, flags), true)
+  (sides) => {
+    const side = sides[who]
+    side.opens = rights
+    const judged = (answer: number | undefined): number | undefined =>
+      flags === FdFlag.NONBLOCK ? answer : meets(sides, rights, answer)
+    side.does(
+      () => judged(side.program.open(FIFO, rights, flags)),
+      () => judged(side.finishesOpen()),
+    )
+  }
 const close =
   (who: Who): Act =>
   (sides) =>
-    sides[who].hasLeft ? undefined : sides[who].world.five.close(0)
+    sides[who].closes()
 const ends =
   (who: Who): Act =>
   (sides) =>
@@ -134,7 +203,7 @@ const ends =
 const signal =
   (to: Who, number: Signal, by: Who = "two"): Act =>
   (sides) =>
-    void sides[by].world.signals.kill(sides[to].task.pid, number)
+    sides[by].signals(sides[to], number)
 const both =
   (...acts: readonly Act[]): Act =>
   (sides) => {
@@ -352,11 +421,6 @@ function goesOn(f: Findings, name: string, who: string, side: Side): boolean {
     side.ends()
     return true
   }
-  if (side.opens) {
-    // It is woken in vain when a signal is there or nobody has come. Then it would sleep again, on the list that it is on.
-    side.asleep = undefined
-    return false
-  }
   side.does(side.last!)
   return true
 }
@@ -366,8 +430,6 @@ function mayRest(f: Findings, name: string, who: string, side: Side): void {
   const { task, world } = side
   if (!noteOf(side)) return
   f.isTrue(`${name}: ${who} has to end and sleeps`, world.kernel.proc(task.slot, P.Kill) === 0)
-  if (side.opens)
-    return f.isTrue(`${name}: ${who} sleeps, though it has met somebody`, !side.hasMet)
   const answer = side.does(side.last!)
   f.equal(`${name}: ${who} sleeps, though its call would go on with`, answer, undefined)
 }
@@ -398,6 +460,9 @@ function meet(
   const lockWord = base.at.base + Head.LOCK
   const { words } = base
   let runs = 0
+  const actsOf = (): number => all.reduce((sum, { acts }) => sum + acts, 0)
+  /** Which of the acts took place in the middle of the call. */
+  const between = new Set<number>()
   const run = (steps: readonly number[]): boolean => {
     restore(live, start)
     all.forEach((side, i) => {
@@ -412,8 +477,10 @@ function meet(
       step++
       if (next >= steps.length || step < steps[next]! || words[lockWord] !== 0) return
       isInside = true
+      const before = actsOf()
       inner[next++]!(sides)
       isInside = false
+      if (actsOf() > before) between.add(next - 1)
     }
     for (const side of all) side.onStep = onStep
     outer(sides)
@@ -432,6 +499,9 @@ function meet(
     for (let second = first; second < MOST_STEPS && f.wrong.length < 5; second++)
       if (!run([first, second])) break
   }
+  // Two acts at most are placed between the steps. A third one always follows the call.
+  if (chosen === Core.CHECKED)
+    f.equal(`${name}: acts in the middle`, between.size, Math.min(inner.length, 2))
   return `${runs} orders`
 }
 const cases: Readonly<Record<string, Case>> = Object.fromEntries(
@@ -441,5 +511,5 @@ const cases: Readonly<Record<string, Case>> = Object.fromEntries(
   ]),
 )
 stopClock()
-await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
-await runCases(cases, () => false)
+await chooseCore(chosen, coreFile)
+await runCases(cases, (name) => chosen === Core.TYPESCRIPT && meetings[name]!.fifo === true)
