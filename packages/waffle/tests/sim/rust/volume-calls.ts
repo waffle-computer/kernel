@@ -4,21 +4,22 @@
  * could sleep until it does.
  */
 import { BLOCK } from "../../../kernel/abi/calls.ts"
-import { type CoreModules, RustCore } from "../../../kernel/core/core.ts"
+import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
 import { DiskCore, inRust } from "../../../kernel/core/disk/disk.ts"
 import type { Facts } from "../../../kernel/core/facts-in-rust.ts"
 import { FilesInRust } from "../../../kernel/core/files-in-rust.ts"
 import { ListsInRust } from "../../../kernel/core/lists-in-rust.ts"
 import { type LaterOrder, Making } from "../../../kernel/core/making.ts"
 import { type Beside, PageCore } from "../../../kernel/core/page.ts"
-import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
+import { answerOf } from "../../../kernel/core/reply.ts"
 import { ActsAs, Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, newTables, type Tables as CoreMemory } from "../../../kernel/core/tables.ts"
 import { DISK_OWNER, PAGE_OWNER, ROOT_UID } from "../../../kernel/tables/layout.ts"
 import { FileType, Errno, type Stat } from "../../../kernel/tables/files.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
-import { Head, LoadField, PAGE } from "../../../kernel/tables/store.ts"
+import { Head, InodeField, LoadField, PAGE } from "../../../kernel/tables/store.ts"
 import { Kernel } from "../../kernel/core.ts"
+import { transparent } from "../../kernel/core/sim.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import {
   type Answering,
@@ -39,10 +40,13 @@ import { completed } from "./same-file.ts"
 export interface BuiltCore {
   readonly modules: Omit<CoreModules, keyof CoreMemory>
   readonly planted: number
+  /** The same core with a pause before each access. With this one the page can be ended in the middle of a call. */
+  readonly paused?: WebAssembly.Module | undefined
 }
 
-/** Beside the disk Worker only the page makes calls here, and it has an area of its own. */
-const NO_WORKERS = { workers: 0, hasDisk: true } as const
+/** A program in a Worker of its own, beside the page and the disk Worker. */
+export const PROGRAM_OWNER = 0
+const AREAS = { workers: PROGRAM_OWNER + 1, hasDisk: true } as const
 const NO_MASK = 0
 /** The lock is with nobody. */
 const FREE = 0
@@ -63,7 +67,6 @@ interface Saves {
   saved(caller: number, ticket: number): bigint
 }
 type Truncate = (caller: number, fd: number, size: bigint, how: number) => bigint
-type MakeAll = (caller: number, from: number, bytes: number) => bigint
 
 /** What the module gets with its start, for the Worker of this kernel. */
 const startOf = (modules: CoreModules, { at, worker }: Kernel, planted: number) => ({
@@ -92,34 +95,92 @@ const isCallOfDisk = (entry: [string, unknown]): entry is [string, Call] =>
   typeof entry[1] === "function" && entry[0] !== "abandon"
 
 /**
- * Emptying a long file takes several steps, and so does making another program of one. Whoever does it can be ended between two of them.
+ * Ends a call when it begins to change a file for the second time and has had the lock since the first one. The page may not wait
+ * for the lock, so it takes all steps of a long change like that.
+ */
+class SecondStep {
+  isOn = false
+  private readonly words: Int32Array
+  private readonly rows: number
+  /** By the places of their rows. */
+  private readonly changing = new Set<number>()
+  private readonly changed = new Set<number>()
+  constructor(
+    memory: WebAssembly.Memory,
+    private readonly kernel: Kernel,
+  ) {
+    this.words = new Int32Array(memory.buffer)
+    this.rows = kernel.at.base + kernel.at.inode + InodeField.SEQ
+  }
+  readonly look = (_site: number, address: number): void => {
+    const { words, rows, kernel, changing, changed } = this
+    if (!this.isOn) return
+    if (kernel.mutex.holder === FREE) {
+      changing.clear()
+      changed.clear()
+      return
+    }
+    const place = (address >>> 2) - rows
+    const isRow = place % InodeField.WORDS === 0 && place > 0 && place + rows < this.end
+    if (!isRow) return
+    const isChanging = (words[place + rows]! & 1) !== 0
+    if (isChanging === changing.has(place)) return
+    if (!isChanging) return void changing.delete(place)
+    if (changed.has(place)) this.stop()
+    changing.add(place)
+    changed.add(place)
+  }
+  /** Whoever tidies up after that goes on to the end. */
+  private stop(): never {
+    this.isOn = false
+    throw new Ended()
+  }
+  private get end(): number {
+    const { at } = this.kernel
+    return at.base + at.dentry
+  }
+}
+
+/**
+ * Emptying a long file takes several steps, and so does making another program of one. A program gives the lock back after each, and
+ * the page doesn't. Whoever does it can be ended between two of them.
  */
 class SteppedCore extends RustCore {
   declare readonly kernel: WebAssembly.Exports
-  endsAfterStep = false
+  /** Comes between two steps of a program. */
   afterStep: (() => void) | undefined
+  private readonly secondStep: SecondStep | undefined
   /** Programs and the page's own calls share one process with the page's exact file modes. */
   readonly slot: number
-  constructor(modules: CoreModules, kernel: Kernel, planted: number) {
-    super(modules, kernel, startOf(modules, kernel, planted))
+  constructor(
+    modules: CoreModules,
+    kernel: Kernel,
+    { planted, paused }: Omit<BuiltCore, "modules">,
+  ) {
+    const secondStep = paused && new SecondStep(modules.tables, kernel)
+    const start = startOf(modules, kernel, planted)
+    const sim = { ...transparent(modules.tables, () => {}), pause: secondStep?.look }
+    super(
+      paused ? { ...modules, kernel: paused } : modules,
+      kernel,
+      secondStep ? { ...start, sim: sim as unknown as Imports[string] } : start,
+    )
+    this.secondStep = secondStep
     this.slot = super.createHost(ROOT_UID, ROOT_UID, NO_MASK)
     if (this.slot < 0) throw new Error(`the page cannot start its process: ${this.slot}`)
     const cut = this.kernel.truncate as unknown as Truncate
     const truncate: Truncate = (caller, fd, size, how) => {
-      if ((how & Step.LATER) !== 0) {
-        if (this.endsAfterStep) throw new Ended()
-        this.afterStep?.()
-      }
+      if ((how & Step.LATER) !== 0) this.afterStep?.()
       return cut(caller, fd, size, how)
     }
-    const make = this.kernel.make_all as unknown as MakeAll
-    const makeAll: MakeAll = (caller, from, bytes) => {
-      const reply = make(caller, from, bytes)
-      const isStep = answerOf(reply) === Answer.DONE && valueOf(reply) < bytes
-      if (this.endsAfterStep && isStep) throw new Ended()
-      return reply
-    }
-    this.kernel = { ...this.kernel, truncate, make_all: makeAll }
+    this.kernel = { ...this.kernel, truncate }
+  }
+  get endsAfterStep(): boolean {
+    return this.secondStep?.isOn ?? false
+  }
+  set endsAfterStep(isEnded: boolean) {
+    if (!this.secondStep) throw new Error("this core can't be ended in the middle of a call")
+    this.secondStep.isOn = isEnded
   }
   /** It is there already. */
   override createHost(): number {
@@ -180,17 +241,18 @@ class CallsInRust implements Calls {
   constructor(
     private readonly tables: Tables,
     modules: CoreModules,
-    planted: number,
+    built: Omit<BuiltCore, "modules">,
     private readonly disk: Answering,
     check: Check,
+    owner: number,
   ) {
     const { memory, at } = tables
-    const kernel = new Kernel(memory, at, PAGE_OWNER)
+    const kernel = new Kernel(memory, at, owner)
     onlyWaits(kernel)
     // Nobody can have the lock while a call is made, or it would never be free.
     kernel.mutex.mayPark = false
     this.kernel = kernel
-    this.core = new SteppedCore(modules, kernel, planted)
+    this.core = new SteppedCore(modules, kernel, built)
     this.slot = this.core.slot
     const fail = (error: unknown): never => {
       throw error
@@ -423,8 +485,8 @@ export const coreInRust =
   (pages) =>
     rustTables(core, check, joinedLayout(pages))
 
-export function rustTables({ modules, planted }: BuiltCore, check: Check, at: KernelLayout) {
-  const core = newTables(at, NO_WORKERS)
+export function rustTables({ modules, ...built }: BuiltCore, check: Check, at: KernelLayout) {
+  const core = newTables(at, AREAS)
   const tables = { memory: core.tables.buffer as unknown as SharedArrayBuffer, at }
   const all = { ...modules, ...core }
   return {
@@ -432,9 +494,10 @@ export function rustTables({ modules, planted }: BuiltCore, check: Check, at: Ke
     diskParts: (onUnlocked) => {
       const kernel = new Kernel(tables.memory, at, DISK_OWNER)
       onlyWaits(kernel)
-      const disk = new DiskCore(new PausingCore(all, kernel, planted, onUnlocked))
+      const disk = new DiskCore(new PausingCore(all, kernel, built.planted, onUnlocked))
       return { make: inRust(disk), answered: () => disk.answered() }
     },
-    callsWith: (disk) => new CallsInRust(tables, all, planted, disk, check),
+    callsWith: (disk: Answering, owner: number = PAGE_OWNER) =>
+      new CallsInRust(tables, all, built, disk, check, owner),
   } satisfies CoreTables
 }

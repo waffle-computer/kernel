@@ -16,6 +16,7 @@ use super::{Done, WORD, begin};
 use crate::entries::free_entry;
 use crate::names::free_inode;
 use crate::pages::release_page;
+use crate::renewals;
 use abi::layout::{broken, dentry_flag, page_state, store};
 use abi::{Answer, Refusal};
 use ground::edit::{Edit, Part, edit_part};
@@ -110,6 +111,8 @@ fn take_name(sheet: Sheet, edit: Edit, entry: EntryId) -> bool {
 #[inline(always)]
 fn take_inode(sheet: Sheet, edit: Edit, inode: InodeId) -> bool {
     let row = inode.row();
+    // The disk has no place for the mark that says of old pages that they are none of the file any more.
+    renewals::finish(edit, inode);
     let is_gone = row.mode().is(Mode::FREE);
     let file = row.file().get();
     let has_room = match (is_gone, file & store::ON_DISK != 0) {
