@@ -1,4 +1,5 @@
 import { afterAll, expect, test } from "bun:test"
+import { GONE } from "../../../kernel/abi/calls.ts"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { SILENT_CHILD } from "../callers.ts"
 import { Errno, P, Signal } from "../../../kernel/tables/layout.ts"
@@ -53,4 +54,15 @@ test("the parent puts two children in the first child's group", () => {
   by.setGroup(parent, kernel.proc(second, P.Pid), group)
   expect(kernel.proc(first, P.Group)).toBe(group)
   expect(kernel.proc(second, P.Group)).toBe(group)
+})
+
+test("restoring the default action with a pending fatal signal ends the caller", () => {
+  const { by, kernel, seat, signals } = makeWorld()
+  const caller = seat.proc
+  by.setSignal(caller, Signal.TERM, SignalMode.HANDLE)
+  signals.kill(caller.pid, Signal.TERM)
+  expect(kernel.proc(caller.slot, P.Kill)).toBe(0)
+  expect(by.changeSignal(caller, Signal.TERM, SignalMode.DEFAULT)).toBe(GONE)
+  expect(kernel.proc(caller.slot, P.Kill)).toBe(Signal.TERM)
+  expect(seat.proc).toBe(caller)
 })

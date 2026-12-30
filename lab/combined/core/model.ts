@@ -515,7 +515,7 @@ export class Model {
     if (how === Disposition.Handle) p.caught.add(signal)
     if (how === Disposition.Ignore) p.ignored.add(signal)
     this.settle(p)
-    return 0
+    return p.end === 0 ? 0 : GONE
   }
 
   // ---- What the page makes when a system begins ----

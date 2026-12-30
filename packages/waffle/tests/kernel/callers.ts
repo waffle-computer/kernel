@@ -2,6 +2,7 @@
  * What a test makes happen in a system beside the call that it tries. Each of these is a call of a program, by the name of its
  * import, so they do the same whichever core answers. They answer 0 or a number that was asked for, and a negative errno.
  */
+import { GONE } from "../../kernel/abi/calls.ts"
 import { SPACE_CHILD_STOP, SPACE_CHILD_WAIT } from "../../kernel/abi/process.ts"
 import {
   type FdFlag,
@@ -14,7 +15,7 @@ import {
 } from "../../kernel/abi/wire.ts"
 import { Making, type Order, type Owner } from "../../kernel/core/making.ts"
 import { failureOf } from "../../kernel/lane/shapes.ts"
-import { type Given, importOf, type InWorld, Program } from "./compare/program.ts"
+import { type Answer, Ended, type Given, importOf, type InWorld, Program } from "./compare/program.ts"
 import { Access, Errno } from "../../kernel/tables/layout.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../kernel/abi/file-calls.ts"
 import type { Task } from "../../kernel/worker/task/task.ts"
@@ -96,18 +97,30 @@ export class Callers {
   beginAnew(): void {
     this.made = undefined
   }
-  /** What the import with this name answers, with a mistake below 0. */
-  call(by: Task, name: string, ...given: readonly Given[]): number {
+  private invoke(by: Task, name: string, given: readonly Given[]): Answer {
     const { program } = this
     const { seat } = this.world
     const { proc } = seat
     try {
       const answer = program.as(by).call(name, ...given)
-      if (typeof answer !== "number") throw new Error(`${name} doesn't return: it ${answer}`)
+      if (typeof answer !== "number") return answer
       return failureOf(importOf(name).full, 1) < 0 ? answer : 0 - answer
     } finally {
       seat.proc = proc
     }
+  }
+  /** What the import with this name answers, with a mistake below 0. */
+  call(by: Task, name: string, ...given: readonly Given[]): number {
+    const answer = this.invoke(by, name, given)
+    if (typeof answer !== "number") throw new Error(`${name} doesn't return: it ${answer}`)
+    return answer
+  }
+  /** Restoring the default action can end the caller with a pending fatal signal. */
+  changeSignal(by: Task, signal: number, mode: SignalMode): number {
+    const answer = this.invoke(by, "signal", [signal, mode])
+    if (answer === Ended.LEFT) return GONE
+    if (typeof answer !== "number") throw new Error(`no signal reply: ${answer}`)
+    return answer
   }
   /** Set up an idle program before sending a signal or giving it a terminal. */
   setSignal(by: Task, signal: number, mode: SignalMode): void {
