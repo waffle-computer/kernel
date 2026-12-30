@@ -207,11 +207,13 @@ export const STOPS: Readonly<Record<string, Stop>> = {
       return { ...made, runner: play.books.runners.get(FAR)! }
     },
     call: runnerGone,
+    isPages: true,
     several,
   },
   "the runner of a program is gone that is not over": {
     prepare: (play) => ({ ...crowded(play), runner: play.books.runners.get(FAR)! }),
     call: runnerGone,
+    isPages: true,
   },
   "the runner of a program is gone whose process waits for the next one": {
     prepare(play) {
@@ -220,6 +222,7 @@ export const STOPS: Readonly<Record<string, Stop>> = {
       return { ...made, runner: play.books.runners.get(FAR)! }
     },
     call: runnerGone,
+    isPages: true,
     several,
   },
   "tell the Worker of a member to stop": {
