@@ -247,6 +247,7 @@ const cuts: readonly Case[] = [
   cut("pipe", { close: BROKEN, "read, close": BROKEN }, "signals 1"),
 ]
 
+const NOT_READ = "SO_LINGER can be set, and not read"
 const alone: readonly Case[] = [
   // Nobody is there any more, and TCP has heard of a reset before that.
   {
@@ -724,10 +725,40 @@ const alone: readonly Case[] = [
     fails: { typescript: "SO_DOMAIN gives nothing then" },
   },
   {
+    name: "SO_LINGER without time doesn't reset a unix socket",
+    script: "linger unix",
+    out: lines(
+      "unix: SO_LINGER: 1 0",
+      "closed: IN OUT HUP, read 3 abc",
+      "then: IN OUT HUP, read 0, 0",
+    ),
+    fails: { typescript: NOT_READ },
+  },
+  {
+    name: "a unix socket with SO_LINGER is still reset for what nobody read",
+    script: "linger unix unread",
+    out: lines(
+      "unix: SO_LINGER: 1 0",
+      "closed: IN OUT ERR HUP, read 3 abc",
+      "then: IN OUT ERR HUP, read ECONNRESET, 0",
+    ),
+    fails: { typescript: NOT_READ },
+  },
+  {
+    name: "SO_LINGER without time resets a TCP connection",
+    script: "linger tcp",
+    out: lines(
+      "tcp: SO_LINGER: 1 0",
+      "closed: IN OUT ERR HUP, read 3 abc",
+      "then: IN OUT ERR HUP, read ECONNRESET, 0",
+    ),
+    fails: { typescript: NOT_READ },
+  },
+  {
     name: "SO_LINGER reads back",
     script: "options linger",
     out: lines("SO_LINGER: 1 7"),
-    fails: { typescript: "it can be set, and not read" },
+    fails: { typescript: NOT_READ },
   },
   {
     name: "a socket's options read back",

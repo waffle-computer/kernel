@@ -133,12 +133,13 @@ fn change(me: Locked, row: &Socket, named: Named, bytes: u32) -> Result<(), Errn
     let (mark, is_on) = match named {
         Named::Mark(mark) => (mark, value.word(0) != 0),
         Named::Other(SocketOption::Linger) if bytes < LINGER_BYTES => return Err(Errno::EINVAL),
-        // Closing never waits here, so the only time that matters is none.
+        // Closing never waits here, so the only time that matters is none, and only for TCP.
         Named::Other(SocketOption::Linger) => {
             let (is_on, seconds) = (value.word(0) != 0, value.word(WORD));
             let told = if is_on { seconds.saturating_add(1) } else { 0 };
             me.set(row.linger(), told);
-            (Marks::RESET, is_on && seconds == 0)
+            let resets = is_on && seconds == 0 && !row.domain().is(Domain::Unix);
+            (Marks::RESET, resets)
         }
         Named::Limit(_) if bytes != TIMEVAL_BYTES => return Err(Errno::EINVAL),
         Named::Limit(limit) => {
