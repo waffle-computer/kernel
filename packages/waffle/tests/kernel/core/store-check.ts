@@ -7,6 +7,7 @@
 import {
   F,
   FILE_BASE,
+  G,
   I as Pipe,
   MAX_FILES,
   MAX_TERMINALS,
@@ -18,6 +19,7 @@ import {
   T,
   TERMINAL_BASE,
   PAGE_OWNER,
+  WORD_BYTES,
 } from "../../../kernel/tables/layout.ts"
 import * as rows from "../../../kernel/tables/rows.ts"
 import { InodeField, LOCK_NUMBER, UNDO_PAIRS, Head } from "../../../kernel/tables/store.ts"
@@ -42,6 +44,8 @@ export interface Site {
   readonly within: readonly string[]
 }
 type Reasons = Readonly<Record<string, string>>
+const LIMIT_MEMORIES = "memories::limit_memories"
+const ATOMIC_STORE = "I32AtomicStore"
 /** Functions of the source that change something without the lock, each with its file. */
 const WITHOUT_LOCK: Reasons = {
   "masks::change_mask": "the mask of the calling thread, which only it changes",
@@ -338,10 +342,17 @@ export async function checkStores(core: string | undefined): Promise<void> {
     return (index, address) => {
       const site = sites[index]!
       reached.add(index)
-      if (!isStore(site) || isPrivate(address)) return
+      if (!isStore(site)) return
       const word = address >> 2
       const say = (what: string): void =>
         void strayStores.add(`${site.line} stores ${what}, in ${site.within.join(" < ")}`)
+      // The page publishes this word independently of any change in progress, even its own.
+      if (site.within.includes(LIMIT_MEMORIES)) {
+        if (site.op !== ATOMIC_STORE || address !== G.MemoryLimit * WORD_BYTES)
+          say("outside the atomic update of the page's memory limit")
+        return
+      }
+      if (isPrivate(address)) return
       if (!isMine()) {
         if (!isIn(WITHOUT_LOCK, site)) say("without the lock")
         return
