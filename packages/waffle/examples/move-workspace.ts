@@ -101,7 +101,7 @@ export async function restore(root: RootedFilesystem, backup: Blob): Promise<voi
   for (const { path, sameAs } of entries) if (sameAs !== undefined) await root.link(sameAs, path)
   // A new name changes the time of its folder, so folders come last, and each after those in it.
   const folders = entries.filter(({ kind }) => kind === Kind.Folder)
-  for (const folder of folders.reverse()) await finish(root, folder)
+  for (const folder of folders.toReversed()) await finish(root, folder)
   await root.sync()
 }
 async function finish(root: RootedFilesystem, entry: Entry): Promise<void> {

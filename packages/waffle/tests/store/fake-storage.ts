@@ -1,5 +1,5 @@
 import type { Directory, DiskFile, SiteStorage } from "../../store/disk/disk-file.ts"
-import type { Folder } from "../../store/disk/older-workspace.ts"
+import type { Folder } from "../../store/older-workspace.ts"
 import { MemoryFile } from "./memory-file.ts"
 
 /** What is in a folder: files have only a name. */

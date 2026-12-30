@@ -47,8 +47,7 @@ export async function describeTree(root: RootedFilesystem): Promise<readonly str
     lines.push(what.join(" | "))
     if (kind !== "directory") return
     const names: string[] = []
-    for await (const page of root.readdir(path))
-      names.push(...page.map(({ name }) => textOf(name)))
+    for await (const page of root.readdir(path)) names.push(...page.map(({ name }) => textOf(name)))
     const inside = names.filter((name) => name !== "." && name !== "..").toSorted()
     for (const name of inside) await visit(path === "." ? name : `${path}/${name}`)
   }

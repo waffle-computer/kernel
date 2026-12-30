@@ -45,7 +45,8 @@ const ops = {
     const read = new Promise((resolve) => reader.addEventListener("load", resolve, { once: true }))
     reader.readAsDataURL(backup)
     await read
-    return String(reader.result)
+    // `readAsDataURL` gives text.
+    return reader.result as string
   },
   stop: (): Promise<void> => runtime!.dispose(),
 }

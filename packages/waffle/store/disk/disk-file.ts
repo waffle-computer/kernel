@@ -1,5 +1,5 @@
 import { Damaged } from "./damage.ts"
-import { type Folder, isOlderPlace, refuseOlder } from "./older-workspace.ts"
+import { type Folder, isOlderPlace, refuseOlder } from "../older-workspace.ts"
 import { SITE_CLEARED, type SiteSign } from "./site-sign.ts"
 
 /**

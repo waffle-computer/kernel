@@ -2,7 +2,7 @@
  * Workspaces that versions up to 0.0.212 have saved. Each is a folder of its own, beside the files of today's volumes, and nothing here
  * can read one. A new volume under the same name would look as if everything in the old one was lost, so none is made.
  */
-import { Trouble, VolumeError } from "./damage.ts"
+import { Trouble, VolumeError } from "./disk/damage.ts"
 
 /** All that anybody here may do with these folders. */
 export interface Folder {

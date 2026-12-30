@@ -1,10 +1,10 @@
 /** A name under which a version up to 0.0.212 has saved a workspace gets no new volume. */
 import { expect, test } from "bun:test"
-import { SiteCleared, VolumeFile } from "../../../store/disk/disk-file.ts"
-import { type SignBook, SiteSign } from "../../../store/disk/site-sign.ts"
-import { FakeStorage, FILE, type Tree } from "../fake-storage.ts"
-import { MemoryFile } from "../memory-file.ts"
-import { oldSign } from "./played-databases.ts"
+import { SiteCleared, VolumeFile } from "../../store/disk/disk-file.ts"
+import { type SignBook, SiteSign } from "../../store/disk/site-sign.ts"
+import { FakeStorage, FILE, type Tree } from "./fake-storage.ts"
+import { MemoryFile } from "./memory-file.ts"
+import { oldSign } from "./disk/played-databases.ts"
 
 const PLAIN = "waffle-disks"
 const RANDOM = "waffle-disks-0b1c"
@@ -30,8 +30,7 @@ const PLACES: readonly { readonly of: string; readonly folders: Tree }[] = [
 ]
 test.each(PLACES)("a workspace in a folder $of is refused, and nothing is made", async (place) => {
   const storage = storageWith(place.folders)
-  for (const opening of [open, find, open])
-    await expect(opening(storage)).rejects.toThrow(REFUSED)
+  for (const opening of [open, find, open]) await expect(opening(storage)).rejects.toThrow(REFUSED)
   expect(storage.calls).not.toContain("create")
   expect(storage.files.size).toBe(0)
 })
