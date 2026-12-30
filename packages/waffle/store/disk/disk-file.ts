@@ -214,7 +214,7 @@ export class VolumeFile implements DiskFile {
   private constructor(
     private readonly storage: SiteStorage,
     private root: Directory,
-    private readonly path: string,
+    readonly path: string,
     private handle: DiskFile,
     private readonly sign?: SiteSign,
   ) {}
@@ -439,13 +439,44 @@ export class VolumeFile implements DiskFile {
 
 /** Whether the site has a file for this volume now. Nobody else may be making one, so ask only with the volume's lock. */
 export const isVolumeThere = async (volume: string, storage = siteStorage()): Promise<boolean> =>
-  (await namesOf(volume, await storage.getDirectory())).own.length > 0
+  namesOf(volume, await Array.fromAsync((await storage.getDirectory()).keys())).own.length > 0
+
+/**
+ * Whether the site still has the file with this name, for whoever waits for the one that has it open. Only a clear of the site's data
+ * takes a volume's file from its owner. Rejects when that clear was the asker's too.
+ */
+export async function isFileThere(
+  path: string,
+  { root, sign }: FirstLook,
+  storage = siteStorage(),
+): Promise<boolean> {
+  try {
+    const { names } = await namesNow(await root, storage, await sign)
+    return names.includes(path)
+  } catch (error) {
+    if (error instanceof SiteCleared) throw error
+    // The browser doesn't say. Firefox does so until a clear is over.
+    return true
+  }
+}
 
 /** Before an empty file counts. No start waits here for a sign that is late. The folder tells then, and beside a sign that is young. */
 async function stopIfMoved(storage: SiteStorage, root: Directory, sign?: SiteSign): Promise<void> {
   const found = sign?.isFound ? sign : undefined
   await stopIfCleared(found)
   if (!found?.isOld && !(await isSameRoot(storage, root))) throw new SiteCleared()
+}
+interface NamesNow {
+  readonly names: readonly string[]
+  /** The site's sign, if it was found by then. */
+  readonly found: SiteSign | undefined
+}
+async function namesNow(root: Directory, storage: SiteStorage, sign?: SiteSign): Promise<NamesNow> {
+  if (!(await isSameRoot(storage, root))) throw new SiteCleared()
+  // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
+  const found = sign?.isFound ? sign : undefined
+  await stopIfCleared(found)
+  return { names: await Array.fromAsync(root.keys()), found }
 }
 /**
  * Whoever waited for the lock through a clear may hold another lock than a new tab does. Rejects when an older version has saved a
@@ -457,11 +488,8 @@ async function pathIn(
   storage: SiteStorage,
   sign?: SiteSign,
 ): Promise<string | undefined> {
-  if (!(await isSameRoot(storage, root))) throw new SiteCleared()
-  // A clear can come after that answer, and again while the folder is being listed. No start waits here for a sign that is late.
-  const found = sign?.isFound ? sign : undefined
-  await stopIfCleared(found)
-  const { own, older } = await namesOf(volume, root)
+  const { names, found } = await namesNow(root, storage, sign)
+  const { own, older } = namesOf(volume, names)
   const path = await choosePath(own, root)
   await stopIfCleared(found)
   if (path === undefined)
@@ -474,15 +502,10 @@ interface Names {
   /** Folders in which an older version has saved workspaces. */
   readonly older: readonly string[]
 }
-async function namesOf(volume: string, root: Directory): Promise<Names> {
-  const own: string[] = []
-  const older: string[] = []
-  for await (const name of root.keys()) {
-    if (name.startsWith(`${volume}.`)) own.push(name)
-    if (isOlderPlace(name)) older.push(name)
-  }
-  return { own, older }
-}
+const namesOf = (volume: string, names: readonly string[]): Names => ({
+  own: names.filter((name) => name.startsWith(`${volume}.`)),
+  older: names.filter(isOlderPlace),
+})
 async function sizeOf(name: string, root: Directory): Promise<number> {
   const entry = (await root.getFileHandle(name)) as Openable
   return (await entry.getFile()).size

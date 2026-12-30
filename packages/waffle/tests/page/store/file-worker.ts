@@ -3,7 +3,7 @@
 import { checksum } from "../../../store/log/checksum.ts"
 import { PAGE } from "../../../kernel/tables/store.ts"
 import { R } from "../../../store/disk/root.ts"
-import { holdVolume, lifeLock } from "../../../store/disk/disk-watch.ts"
+import { holdFile, holdVolume, lifeLock } from "../../../store/disk/disk-watch.ts"
 import { newPageLife } from "../../../store/disk/page-life.ts"
 import { holdLock } from "../../../store/disk/web-locks.ts"
 import { Deed, type Order } from "./trouble.ts"
@@ -74,6 +74,12 @@ const changeRoots = (volume: string, change: (words: Int32Array) => void): Promi
     }
   })
 
+async function leave(volume: string, path: string): Promise<void> {
+  await holdLock(navigator.locks, lifeLock(newPageLife()))
+  await holdVolume(volume)
+  await holdFile(path)
+}
+
 const deeds: Readonly<Record<Deed, (volume: string) => Promise<unknown>>> = {
   [Deed.NAMES]: namesOf,
   [Deed.SUM]: (volume) =>
@@ -93,10 +99,8 @@ const deeds: Readonly<Record<Deed, (volume: string) => Promise<unknown>>> = {
   [Deed.RELEASE]: async () => void held?.close(),
   [Deed.LOCK]: lock,
   [Deed.UNLOCK]: async () => unlock?.(),
-  [Deed.LEAVE]: async (volume) => {
-    await holdLock(navigator.locks, lifeLock(newPageLife()))
-    await holdVolume(volume)
-  },
+  [Deed.LEAVE]: (volume) => leave(volume, `${volume}.${crypto.randomUUID()}`),
+  [Deed.LEAVE_FILE]: async (volume) => leave(volume, (await namesOf(volume))[0]!),
   [Deed.DELETE]: async (volume) => {
     const root = await navigator.storage.getDirectory()
     for (const name of await namesOf(volume)) await root.removeEntry(name)

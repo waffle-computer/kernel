@@ -9,7 +9,9 @@ import {
 import {
   freeVolume,
   hasVolumeOwner,
+  holdFile,
   holdVolume,
+  type IsFileThere,
   isVolumeLeft,
   isVolumeTaken,
   lifeLock,
@@ -17,7 +19,7 @@ import {
 } from "../../../store/disk/disk-watch.ts"
 import { newPageLife } from "../../../store/disk/page-life.ts"
 import { holdStopped } from "../../../store/disk/stopped-lock.ts"
-import { holdLock, whenReleased } from "../../../store/disk/web-locks.ts"
+import { type GiveBack, holdLock, whenReleased } from "../../../store/disk/web-locks.ts"
 import { HeldTasks } from "../../fixtures/held-tasks.ts"
 import { keepForGoingBack } from "./kept-pages.ts"
 
@@ -570,43 +572,78 @@ test("a page that loses its time while it takes the volume from its disk Worker 
   await freeing
 })
 
-/** The volume's owner is the disk Worker "disk" of the page "owner". */
+const FILE_NAME = `${VOLUME}.1234`
+/** The volume's owner is the disk Worker "disk" of the page "owner", with an open file. */
 async function siteWithPage(): Promise<{ locks: FakeLocks; page: string }> {
   const locks = new FakeLocks()
   const page = newPageLife()
   await holdLock(locks.manager("owner"), page)
   await holdLock(locks.manager("disk"), lifeLock(page))
   await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  await holdFile(FILE_NAME, locks.manager("disk"))
   return { locks, page }
 }
-/** Longer than a disk Worker waits before it takes a volume whose page is gone. */
+const GONE: IsFileThere = () => Promise.resolve(false)
+const waitAs = (
+  locks: FakeLocks,
+  name: string,
+  isThere: IsFileThere,
+  unwanted?: AbortSignal,
+): Promise<GiveBack> =>
+  holdVolume(VOLUME, unwanted, locks.manager(name), undefined, ASK_AGAIN_MS, isThere)
+/** Longer than a disk Worker waits before it takes a volume that nobody needs. */
 const FREED_MS = 2000
-test("a disk Worker in line gets the volume of one that the browser never ends once that one's page is gone", async () => {
+test("a disk Worker in line gets the volume of one that the browser never ends once that one's page and file are gone", async () => {
   const { locks, page } = await siteWithPage()
   // The page was loaded again before the next one asks.
   locks.exit("owner")
-  expect(await isVolumeLeft(VOLUME, locks.manager("next"))).toBe(true)
-  const giveBack = await holdVolume(VOLUME, undefined, locks.manager("next"))
-  expect(locks.holder(LOCK)).toBe("next")
-  // The old one keeps the other two. Only its turn is over, so pages hear that it has the volume no more.
+  const asked: string[] = []
+  const isThere: IsFileThere = async (path) => {
+    asked.push(path)
+    return false
+  }
+  expect(await isVolumeLeft(VOLUME, locks.manager("next"), isThere)).toBe(true)
+  const giveBack = await waitAs(locks, "next", isThere)
+  expect([locks.holder(LOCK), asked]).toEqual(["next", [FILE_NAME, FILE_NAME]])
+  // The old one keeps the others. Only its turn is over, so pages hear that it has the volume no more.
   expect([locks.holder(OWNER), locks.holder(lifeLock(page))]).toEqual(["disk", "disk"])
   await giveBack()
-  expect(locks.heldNames().toSorted()).toEqual([lifeLock(page), OWNER])
+  expect(locks.entries("next")).toBe(0)
 })
 test("a disk Worker in line takes nothing while the owner's page is there, asks who that is only once, and hears when it is gone", async () => {
   const { locks } = await siteWithPage()
-  const next = holdVolume(VOLUME, undefined, locks.manager("next"))
+  const next = waitAs(locks, "next", GONE)
   await Bun.sleep(FREED_MS)
   expect([locks.holder(LOCK), locks.queries]).toEqual(["disk", 1])
-  expect(await isVolumeLeft(VOLUME, locks.manager("next"))).toBe(false)
+  expect(await isVolumeLeft(VOLUME, locks.manager("next"), GONE)).toBe(false)
   locks.exit("owner")
   await next
   expect(locks.holder(LOCK)).toBe("next")
 })
+test("a disk Worker without a page keeps its volume as long as the site has its file, and gives it back itself", async () => {
+  const { locks } = await siteWithPage()
+  locks.exit("owner")
+  const next = waitAs(locks, "next", () => Promise.resolve(true))
+  await Bun.sleep(FREED_MS)
+  expect(locks.holder(LOCK)).toBe("disk")
+  // It has done its last save.
+  locks.exit("disk")
+  await next
+  expect(locks.holder(LOCK)).toBe("next")
+})
+test("one that has no file yet keeps its volume too", async () => {
+  const locks = new FakeLocks()
+  await holdLock(locks.manager("disk"), lifeLock(newPageLife()))
+  await holdVolume(VOLUME, undefined, locks.manager("disk"))
+  expect(await isVolumeLeft(VOLUME, locks.manager("next"), GONE)).toBe(false)
+  // The file of another volume says nothing.
+  await holdFile(`other.${FILE_NAME}`, locks.manager("disk"))
+  expect(await isVolumeLeft(VOLUME, locks.manager("next"), GONE)).toBe(false)
+})
 test("a page that has its lock back in a moment keeps its volume", async () => {
   const { locks, page } = await siteWithPage()
   const over = new AbortController()
-  const next = holdVolume(VOLUME, over.signal, locks.manager("next"))
+  const next = waitAs(locks, "next", GONE, over.signal)
   await Bun.sleep(LOOKED_MS)
   // The browser takes it away, and the page asks for it again.
   await locks.manager("other").request(page, { steal: true }, () => undefined)
@@ -618,11 +655,19 @@ test("a page that has its lock back in a moment keeps its volume", async () => {
   await settled()
   expect(locks.entries("next")).toBe(0)
 })
-test("of two disk Workers in line behind one whose page is gone, the first gets the volume and keeps it", async () => {
+test("a disk Worker in line whose own site was cleared waits no longer, and leaves nothing behind", async () => {
   const { locks } = await siteWithPage()
-  const first = holdVolume(VOLUME, undefined, locks.manager("first"))
+  locks.exit("owner")
+  const next = waitAs(locks, "next", () => Promise.reject(new Error("cleared")))
+  await expect(next).rejects.toThrow("cleared")
+  await settled()
+  expect([locks.holder(LOCK), locks.entries("next")]).toEqual(["disk", 0])
+})
+test("of two disk Workers in line behind one that nobody needs, the first gets the volume and keeps it", async () => {
+  const { locks } = await siteWithPage()
+  const first = waitAs(locks, "first", GONE)
   await locks.whenQueued(LOCK)
-  const second = holdVolume(VOLUME, undefined, locks.manager("second"))
+  const second = waitAs(locks, "second", GONE)
   locks.exit("owner")
   const giveBack = await first
   await Bun.sleep(FREED_MS)

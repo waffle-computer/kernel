@@ -220,9 +220,10 @@ export class Tab {
   hadLockIn(locks: FakeLocks, since: number): boolean {
     return this.holder?.locks === locks || (this.heldIn === locks && this.heldAt >= since)
   }
-  /** Whether the browser's lock is with the page itself, or with a disk Worker that nobody has ended. */
+  /** Whether the browser's lock is with the page itself, or with a disk Worker that nobody has ended and that can still give it back. */
   get hasVolume(): boolean {
-    return this.isPageHolder || this.holder?.isEnding === false
+    const { holder } = this
+    return this.isPageHolder || (holder !== undefined && !holder.isEnding && !holder.isStuck)
   }
   private get isPageHolder(): boolean {
     return holderIn(this.page.locks) === this.name

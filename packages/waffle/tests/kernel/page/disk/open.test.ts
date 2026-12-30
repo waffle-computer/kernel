@@ -61,6 +61,7 @@ function lockThatIsTaken(isTaken = true): VolumeLock & { release(): void } {
     },
     isTaken: () => Promise.resolve(isTaken),
     isLeft: () => Promise.resolve(false),
+    tellFile: () => Promise.resolve(),
     answered: () => Bun.sleep(0),
     release: () => free.resolve(giveBack),
   }
@@ -86,23 +87,39 @@ test("the browser's locks say at once that a volume is free, or that somebody ha
   )()
   expect([told, locks.heldNames()]).toEqual([["lock-waiting"], []])
 })
-test.each([{ gone: ["disk", "owner"] }, { gone: ["owner"] }])(
-  "a volume is not busy once its page is gone, also when the browser never ends that one's disk Worker: $gone",
-  async ({ gone }) => {
-    const locks = new FakeLocks()
-    const page = newPageLife()
-    await holdLock(locks.manager("owner"), page)
-    await holdLock(locks.manager("disk"), lifeLock(page))
-    const patience = { onBusy: Busy.Error, reloadGraceMs: 0 }
-    const taking = (name: string) =>
-      takeVolume(lockOf(VOLUME, locks.manager(name)), patience, () => {})
-    await taking("disk")
-    expect(await codeOf(taking("next"))).toBe("WORKSPACE_BUSY")
-    for (const name of gone) locks.exit(name)
-    await taking("next")
-    expect(locks.holder(LOCK)).toBe("next")
+/** A disk Worker that the browser never ends has the volume, and `isThere` says whether the site still has its file. */
+async function takenFrom(goneNames: readonly string[], isThere: () => Promise<boolean>) {
+  const locks = new FakeLocks()
+  const page = newPageLife()
+  await holdLock(locks.manager("owner"), page)
+  await holdLock(locks.manager("disk"), lifeLock(page))
+  const patience = { onBusy: Busy.Error, reloadGraceMs: 0 }
+  const lock = (name: string): VolumeLock => lockOf(VOLUME, locks.manager(name), isThere)
+  await takeVolume(lock("disk"), patience, () => {})
+  await lock("disk").tellFile(`${VOLUME}.1234`)
+  for (const name of goneNames) locks.exit(name)
+  const code = await codeOf(takeVolume(lock("next"), patience, () => {}))
+  return { code, holder: locks.holder(LOCK) }
+}
+const FREE = { code: undefined, holder: "next" }
+const BUSY = { code: "WORKSPACE_BUSY", holder: "disk" }
+test.each([
+  { gone: ["owner"], isThere: false, is: FREE },
+  { gone: ["disk", "owner"], isThere: true, is: FREE },
+  // It may still be saving.
+  { gone: ["owner"], isThere: true, is: BUSY },
+  { gone: [], isThere: false, is: BUSY },
+])(
+  "a volume is not busy when the page and the file of its disk Worker are gone, or that Worker: %p",
+  async ({ gone, isThere, is }) => {
+    expect(await takenFrom(gone, () => Promise.resolve(isThere))).toEqual(is)
   },
 )
+test("who waits for a volume and is from before the clear itself hears that, and takes nothing", async () => {
+  const { code, holder } = await takenFrom(["owner"], () => Promise.reject(new SiteCleared()))
+  expect(code).toBeInstanceOf(SiteCleared)
+  expect(holder).toBe("disk")
+})
 test("two that wait both get the volume of a kept page that ends when the second one comes", async () => {
   const locks = new FakeLocks()
   const taking = (page: string) =>
@@ -160,6 +177,8 @@ test("a volume that became free while the page stood still is not refused", asyn
   const lock: VolumeLock = {
     take: (...ends) => (asked++ === 0 ? taken : free).take(...ends),
     isTaken: () => Promise.resolve(false),
+    isLeft: taken.isLeft,
+    tellFile: taken.tellFile,
     answered: taken.answered,
   }
   const patience = { onBusy: "error", reloadGraceMs: SOON } as const
@@ -189,6 +208,8 @@ test("that is so also when it waits once more, because the volume was free as it
       return second.take(...ends)
     },
     isTaken: () => Promise.resolve(false),
+    isLeft: first.isLeft,
+    tellFile: first.tellFile,
     answered: first.answered,
   }
   const patience = { onBusy: "error", reloadGraceMs: SOON } as const

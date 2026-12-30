@@ -200,19 +200,44 @@ const notCleared: PageCase = {
   },
 }
 
+/** Longer than whoever waits needs to take a volume that nobody needs. */
+const TAKEN_MS = 4000
 /** A Worker of another page plays the one that is left. In a browser no page can make one, only a clear at the wrong moment does. */
-const left: PageCase = {
-  name: "a page gets its volume although the disk Worker of a page that is gone still has all its locks",
-  async work(t, volume) {
-    const old = await withVolume(t, volume)
-    await old.call("order", Deed.LEAVE, volume)
-    const page = await openPage(t)
-    const failed = await page.call("start", volume)
-    t.check("it starts", failed === null, failed)
-    t.check("it has its files", await isKept(page), await page.call("look", FILE))
-    await stopped(page)
-    await Promise.all([old.close(), page.close()])
+const left: readonly PageCase[] = [
+  {
+    name: "a page gets its volume although the disk Worker of a page from before a clear still has all its locks",
+    async work(t, volume) {
+      const old = await withVolume(t, volume)
+      await old.call("order", Deed.LEAVE, volume)
+      const page = await openPage(t)
+      const failed = await page.call("start", volume)
+      t.check("it starts", failed === null, failed)
+      t.check("it has its files", await isKept(page), await page.call("look", FILE))
+      await stopped(page)
+      await Promise.all([old.close(), page.close()])
+    },
   },
-}
+  {
+    name: "a page waits for a disk Worker that may still save, although that one's page is gone",
+    async work(t, volume) {
+      const old = await withVolume(t, volume)
+      await old.call("order", Deed.LEAVE_FILE, volume)
+      const page = await openPage(t)
+      let isReady = false
+      const starting = page.call("start", volume).then((failed) => {
+        isReady = true
+        return failed
+      })
+      await Bun.sleep(TAKEN_MS)
+      t.check("it waits", !isReady, isReady)
+      await old.close()
+      const failed = await starting
+      t.check("then it starts", failed === null, failed)
+      t.check("it has its files", await isKept(page), await page.call("look", FILE))
+      await stopped(page)
+      await page.close()
+    },
+  },
+]
 
 export const SILENT_CASES: readonly PageCase[] = inClose.concat(notCleared, left)

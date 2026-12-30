@@ -145,6 +145,8 @@ test("a workspace of an older version is not erased, and a start and an erasure 
   const lock = {
     take: () => Promise.resolve(() => Promise.resolve()),
     isTaken: () => Promise.resolve(false),
+    isLeft: () => Promise.resolve(false),
+    tellFile: () => Promise.resolve(),
     answered: () => Bun.sleep(0),
   }
   const patience = { onBusy: Busy.Error, reloadGraceMs: 0, handoffTimeoutMs: HANDOFF_MS }
@@ -197,6 +199,8 @@ test("a volume that somebody has is busy, and is not opened", async () => {
         signal.addEventListener("abort", () => reject(signal.reason)),
       ),
     isTaken: () => Promise.resolve(true),
+    isLeft: () => Promise.resolve(false),
+    tellFile: () => Promise.resolve(),
     answered: () => Bun.sleep(0),
   }
   const site = new Site(damagedAt(USED, VITAL[0]!))

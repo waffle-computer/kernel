@@ -8,7 +8,7 @@ import {
   TICKS_PER_MS,
   type World,
 } from "../engine.ts"
-import { Browser, Engine, type Worker } from "./browser/browser.ts"
+import { Browser, type Engine, isChromium, type Worker } from "./browser/browser.ts"
 import type * as diskProgram from "./disk-program.ts"
 import { TabsRule as Rule, TabsWitness as Witness } from "./names.ts"
 import type { DiskSetup, PageSetup } from "./protocol.ts"
@@ -54,7 +54,7 @@ export class Site {
       writes: (client, bytes, before) => this.wrote(client, bytes, before),
       asksForAll: (client) => {
         const asker = this.pageNamed(client)
-        if (asker && engine === Engine.Chromium) this.rules.asksForAll(asker)
+        if (asker && isChromium(engine)) this.rules.asksForAll(asker)
       },
       steals: (client, lock) => this.pageNamed(client)?.takes(lock),
     })
@@ -379,7 +379,7 @@ export class Site {
       channels: this.browser.channelsOf(page),
       locks: page.locks.entries(name),
       listeners: page.window.listening - listened,
-      workers: page.workers.filter(({ actor }: Worker) => actor.alive).length,
+      workers: page.workers.filter(({ actor, isStuck }: Worker) => actor.alive && !isStuck).length,
       timers,
       ports,
     }).filter(([, count]) => count > 0)

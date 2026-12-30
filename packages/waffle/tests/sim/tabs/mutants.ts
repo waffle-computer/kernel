@@ -269,6 +269,38 @@ export const mutants: readonly SuiteMutant[] = [
     caughtBy: Rule.STOPS_WITHOUT,
   },
   {
+    // As it was once: after a clear the browser never ends the disk Worker of a page that is closed, and nobody takes the volume from it.
+    name: "leaves-the-volume-with-a-worker-without-a-page",
+    file: DISK_WATCH,
+    find: "  await pause(STOPPED_MS)\n  while (!over.aborted) {\n",
+    replace: "  await pause(STOPPED_MS)\n  while (over === undefined) {\n",
+    caughtBy: Rule.SETTLES,
+  },
+  {
+    // WebKit takes the locks of a page that it suspends, and that one's disk Worker is in the middle of a save.
+    name: "takes-the-volume-of-a-worker-that-still-saves",
+    file: DISK_WATCH,
+    find: "  !(await isTaken(locks, page)) && !(await isFileThere(path))\n",
+    replace: "  !(await isTaken(locks, page)) && (path === undefined || isFileThere !== undefined)\n",
+    caughtBy: Rule.ONE_WRITER,
+  },
+  {
+    // The same page after a clear: its disk Worker loses the volume and goes on writing. That must not reach the next tab's file.
+    name: "gives-each-volume-the-same-file-name",
+    file: storeFile("disk-file.ts"),
+    find: "    const path = known ?? `${volume}.${crypto.randomUUID()}`\n",
+    replace: "    const path = known ?? `${volume}.data`\n",
+    caughtBy: Rule.ONE_WRITER,
+  },
+  {
+    // Two tabs wait for the same dead disk Worker. The second one takes the volume from the first.
+    name: "takes-the-volume-from-whoever-came-first",
+    file: DISK_WATCH,
+    find: "        names.includes(life) && names.includes(file)\n",
+    replace: "        names.length > 0 || names.includes(life + file)\n",
+    caughtBy: Rule.LEADS_WITH_VOLUME,
+  },
+  {
     // As it was once: a page asks for all locks also when its disk Worker is gone.
     name: "asks-although-its-disk-worker-is-gone",
     file: pageFile("stuck-volume.ts"),
