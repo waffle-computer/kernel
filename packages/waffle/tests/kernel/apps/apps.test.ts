@@ -1,5 +1,4 @@
 /** Commands as trees: their start in one step, their end, and their numbers. The tables only, no program runs. */
-import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { appCount, endApp } from "./trees.ts"
 import { createHost, startFor } from "../processes.ts"
@@ -37,24 +36,26 @@ const world = makeWorld()
 const { words, at, tasks } = world
 /** What happens at each step of the page and of the Worker that runs the programs. */
 let step: (() => void) | undefined
-const stepped = (number: number): Kernel =>
-  newWorker(world.kernel.memory, at, number, tasks, () => step?.()).kernel
-const page = stepped(PAGE_OWNER)
+const stepped = (number: number) =>
+  newWorker(world.kernel.memory, at, number, tasks, () => step?.())
+const { kernel: page } = stepped(PAGE_OWNER)
 /** The number of that Worker. Nobody else here has it. */
 const RUNNER = 4
-const worker = stepped(RUNNER)
-const jobs = new WorkerJobs(worker)
+const { kernel: worker, jobs } = stepped(RUNNER)
 /** Another Worker, which recovers what one has left. */
 const { kernel: other } = newWorker(world.kernel.memory, at, OTHER, tasks)
 const self = createHost(page, PAGE_OWNER)
 const taskOf = (slot: number): Task => makeTask(slot, page.proc(slot, P.Pid))
-world.by.chdir(taskOf(self), "/")
-const [read, write] = world.by.pipe(taskOf(self))
-const input = page.dup(self, read, FIRST_OWN, false, true)
-const output = page.dup(self, write, FIRST_OWN, false, true)
-page.close(self, read)
-page.close(self, write)
-page.dup(self, input, ROOT_FD, true, false)
+const owner = taskOf(self)
+expect(world.by.chdir(owner, "/")).toBe(0)
+const [read, write] = world.by.pipe(owner)
+const input = world.by.dup(owner, read, FIRST_OWN, false, true)
+const output = world.by.dup(owner, write, FIRST_OWN, false, true)
+expect([input, output]).toEqual([FIRST_OWN, FIRST_OWN + 1])
+expect(world.by.close(owner, read)).toBe(0)
+expect(world.by.close(owner, write)).toBe(0)
+expect(world.by.dup(owner, input, ROOT_FD, true, false)).toBe(ROOT_FD)
+expect(page.file(self, ROOT_FD)).toBe(page.file(self, input))
 words[PROC_BASE + self * P.WORDS + P.Fds + ROOT_FD]! |= FD_PREOPEN
 
 const fresh = copyOf(tablesOf(world))
@@ -112,10 +113,12 @@ testSteps("nobody finds a program that has only a part of what its start gives i
   step = look
   const pid = start()
   step = undefined
+  expect(pid).toBeGreaterThan(0)
   expect(Array.from(seen)).toEqual(["", factsIn(page.find(pid)).join(" ")])
 })
 test("a start gives the program all that it finds", () => {
   const pid = start()
+  expect(pid).toBeGreaterThan(0)
   const slot = page.find(pid)
   expect(factsIn(slot)).toEqual([self, pid, pid, 1000, 100, 0, 77, Job.Begin])
   expect(page.proc(slot, P.State)).toBe(ProcState.Ready)
@@ -142,10 +145,16 @@ function startWith(blocks: number, more = 0): number {
   const empty = packStart({ ...REQUEST, argv: [""] }).length - START_BYTES
   return start({ argv: ["x".repeat(blocks * BLOCK_BYTES - empty + more)] })
 }
-const many = (count: number, more: () => number): number => {
-  let last = 0
-  for (let i = 0; i < count && last >= 0; i++) last = more()
-  return last
+function fillProcesses(): number {
+  for (let count = 0; count <= at.processes; count++) {
+    const pid = start()
+    if (pid > 0) continue
+    expect(page.procHigh).toBe(at.processes)
+    for (let slot = 0; slot < at.processes; slot++)
+      expect(page.proc(slot, P.State)).not.toBe(ProcState.Free)
+    return pid
+  }
+  throw new Error("more processes than slots")
 }
 test.each<[string, () => number, number]>([
   [
@@ -159,7 +168,7 @@ test.each<[string, () => number, number]>([
     () => startFor(page, self, new Uint8Array(START_BYTES)),
     Errno.INVAL,
   ],
-  ["no row for another process", () => many(100, () => start()), Errno.AGAIN],
+  ["no row for another process", fillProcesses, Errno.AGAIN],
   [
     "the system is over",
     () => {
@@ -172,7 +181,7 @@ test.each<[string, () => number, number]>([
   [
     "arguments that nothing has room for, while no row is free either",
     () => {
-      many(100, () => start())
+      expect(fillProcesses()).toBe(-Errno.AGAIN)
       return startWith(2 * at.blocks)
     },
     Errno.NOMEM,
@@ -181,7 +190,8 @@ test.each<[string, () => number, number]>([
     "arguments that have to wait until others have given their blocks back",
     () => {
       // It fits exactly. Otherwise there would be room for the next one.
-      startWith(at.blocks)
+      if (words[G.Blocks] === 0) expect(startWith(at.blocks)).toBeGreaterThan(0)
+      expect(words[G.Blocks]).toBe(at.blocks)
       return startWith(1)
     },
     Errno.AGAIN,
@@ -191,7 +201,7 @@ test.each<[string, () => number, number]>([
   expect(work()).toBe(-errno)
   expect(broken(world)).toEqual([])
   const before = copyOf(tablesOf(world))
-  work()
+  expect(work()).toBe(-errno)
   expect(differences(before, tablesOf(world), true)).toEqual([])
 })
 

@@ -21,7 +21,7 @@ function twoWorkers(limits = GROWTH_LIMITS) {
   const { kernel, at, tasks, jobs } = makeWorld()
   const { kernel: beside, jobs: receiving } = newWorker(kernel.memory, at, OTHER, tasks)
   const images = (own: Kernel) => new SharedImages(own, new MemoryBudget(own, () => {}, limits), {})
-  return { kernel, beside, tasks, jobs, receiving, mine: images(kernel), other: images(beside) }
+  return { kernel, tasks, jobs, receiving, mine: images(kernel), other: images(beside) }
 }
 
 test.each([Job.Resume, Job.ResumeWhole])(

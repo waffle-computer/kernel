@@ -218,7 +218,8 @@ function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
   const [older, newer] = [thread(h, process, true), thread(h, process, true)]
   const [waiting, running] = isOlderWaiting ? [older, newer] : [newer, older]
   const job = { kind: Job.Thread, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-  if (!h.world.jobs.dispatchJob(waiting, job, true)) throw new Error("no job for the waiting thread")
+  if (!h.world.jobs.dispatchJob(waiting, job, true))
+    throw new Error("no job for the waiting thread")
   const keepers = (): string =>
     [older, newer].filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
   const what = isOlderWaiting ? "the older one waits" : "the newer one waits"
