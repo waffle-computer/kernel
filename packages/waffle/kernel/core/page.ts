@@ -314,6 +314,8 @@ export class PageCore {
     const area = areaOf(modules, kernel.at, PAGE_OWNER)
     this.said = new Int32Array(area.buffer, area.byteOffset + AREA.ACTS_AS, SAID_WORDS)
     this.askedBefore = new Int32Array(area.buffer, area.byteOffset + AREA.ASKED_BEFORE, 1)
+    // The TypeScript terminal and folder handlers already forward to the current page core.
+    kernel.mutex.onDropped ??= () => kernel.pageCore?.afterDrop?.()
   }
   private begin(): Instance {
     const { modules } = this

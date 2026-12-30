@@ -148,10 +148,11 @@ const startMachine: StartMachine = async (_options, onError, life) => {
     onError,
     locks,
   })
-  const { kernel, files } = system
+  const { kernel, files, core } = system
   return {
     kernel,
     files,
+    core,
     image: new SystemImage(system.image),
     watches: () => system.watches,
     bring: (...file) => system.pending.bringContents(...file),
