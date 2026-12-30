@@ -6,6 +6,7 @@ import {
   type RuntimeDisplay,
 } from "../../../../browser/display/owner.ts"
 import { bytes } from "../../../../memory/platform.ts"
+import type { Image } from "../../../graphics/messages.ts"
 import type { Program } from "../../own/process.ts"
 import type { Page, Started } from "../page.ts"
 import { GraphicsDesk } from "./desk.ts"
@@ -16,6 +17,8 @@ export interface OpenDisplay {
   check(session: GraphicsSession): void
   /** `program` and all that it starts may use the graphics card as long as the session lasts. */
   allow(session: GraphicsSession, program: Program): void
+  /** Whether the program that has connected to a service of the page still runs, and may use the graphics card. */
+  isEligible(peer: Image): boolean
 }
 
 export function openDisplay({ started, ending, life }: Page): OpenDisplay {
@@ -42,5 +45,6 @@ export function openDisplay({ started, ending, life }: Page): OpenDisplay {
     display,
     check: (session) => void graphicsSessionOwner(session, display),
     allow: (session, program) => desk?.allow(session, program),
+    isEligible: (peer) => desk?.isEligible(peer) ?? false,
   }
 }

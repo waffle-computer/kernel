@@ -17,7 +17,8 @@ import {
 import { bytes } from "../../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../../memory/reservations.ts"
 import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../abi/wire.ts"
-import { P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
+import { appOf } from "../../../tables/apps.ts"
+import { NONE, P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
 import {
   type Answer,
   Ask,
@@ -38,6 +39,8 @@ const LABEL = "control"
 const COMMAND_RING_BYTES = 4 * 1024 * 1024 + RECORD_RING_HEADER_BYTES
 const REPLY_RING_BYTES = 256 * 1024 + RECORD_RING_HEADER_BYTES
 const NO_CONNECTION = 0
+/** The `image` of a child of `fork` that has begun no program yet. */
+const NO_PROGRAM = 0
 
 /** The memory of a connection. It is freed when neither the display's Worker nor the program uses it any more. */
 interface Held {
@@ -78,6 +81,21 @@ export class GraphicsDesk implements Desk {
     this.sessions.set(pid, session)
     const forget = (): void => void this.sessions.delete(pid)
     left.then(forget, forget)
+  }
+
+  /**
+   * Whether the program that has made a connection still runs and may use the card, also when it has not opened it. The kernel
+   * remembers of a `connect` only which program it was. So one that has ended or gone on with another program meanwhile may not.
+   */
+  isEligible(peer: Image): boolean {
+    if (peer.image === NO_PROGRAM) return false
+    const { kernel } = this.machine
+    const slot = kernel.find(peer.pid)
+    if (slot === NONE) return false
+    const session = this.sessions.get(appOf(kernel, slot))
+    if (!session || isRevoked(session)) return false
+    // Last, because the row may have become another process's while the page read it.
+    return this.runs({ ...peer, slot })
   }
 
   answer(question: Question): Answer {
