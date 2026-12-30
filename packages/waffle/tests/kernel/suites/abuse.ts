@@ -1,5 +1,7 @@
 /** Programs that fault, overflow, grow and never stop, and what others notice of it. */
+import type { BrokenCall } from "../../../../../lab/combined/broken-call.ts"
 import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
+import { isInRust } from "../core/files.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, type Ended, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -213,21 +215,39 @@ async function follows(page: KernelPage, way: string): Promise<string | undefine
   return JSON.stringify({ out, rested, wrong })
 }
 const OTHER_WORKER = 1
-const BROKEN = 1
-const LONG_AFTER_MS = 500
 const MOST_WAIT_MS = 15_000
 const LOOK_MS = 20
 const JOBS = 3
-/** The call of a program breaks down with the lock. The program can't go on, and a shell in the first Worker gets the lock. */
+/** What the program ends with, and the one call that breaks down. In Rust that is in the middle of its change. */
+function brokenOnce(): BrokenCall {
+  const call = isInRust() ? "path_remove_directory" : "spawn"
+  const fault = { call, isReady: true, isLocked: true, hasChanged: isInRust(), isAwaited: true }
+  return { code: 1, signal: 0, faults: [fault], releases: [true] }
+}
+/** Takes the lock again and again, and goes on when the page has heard how the other program has ended. */
+const UNTIL_BROKEN = `echo begun >begun; until [ -e broken ]; do clear; done >/dev/null
+echo went on >beside; cat beside`
+/** The change that broke down is taken back, so the directory that it had begun to remove is there. */
+const AFTER_BROKEN = ": >broken; [ ! -d caught ] || echo caught"
+const inTime = <T>(asked: Promise<T>): Promise<T | undefined> =>
+  Promise.race([asked, Bun.sleep(MOST_WAIT_MS).then(() => undefined)])
+/**
+ * The call of a program breaks down with the lock, while a shell in the first Worker waits for that. The program can't go on, and the
+ * shell gets the lock.
+ */
 async function besideBroken(page: KernelPage): Promise<string | undefined> {
-  const ended = page.call<{ code: number }>("on", OTHER_WORKER, "brokenCall")
-  await Promise.race([ended, Bun.sleep(LONG_AFTER_MS)])
-  const shell = page.sh(": >beside && echo went on")
-  const answer = await Promise.race([shell, Bun.sleep(MOST_WAIT_MS)])
+  const shell = page.sh(UNTIL_BROKEN)
+  await page.sh("until [ -s begun ]; do clear; done >/dev/null")
+  const broken = await inTime(page.call<BrokenCall>("on", OTHER_WORKER, "brokenCall"))
+  if (!broken) return "the program whose call breaks down does not end"
+  if (!Bun.deepEquals(broken, brokenOnce())) return `it broke down so: ${JSON.stringify(broken)}`
+  const next = await inTime(page.sh(AFTER_BROKEN))
+  const answer = next && (await inTime(shell))
   if (!answer) return "the shell still waits for the lock"
-  if (answer.out !== "went on\n") return `the shell printed ${JSON.stringify(answer.out)}`
-  const { code } = await ended
-  return code === BROKEN ? undefined : `the program ended with ${code}`
+  const wrong = await page.call<readonly string[]>("pageAudit")
+  const isRight = answer.out === "went on\n" && next.out === (isInRust() ? "caught\n" : "")
+  if (isRight && wrong.length === 0) return undefined
+  return JSON.stringify({ answer, next, wrong })
 }
 /** Ends at once. */
 const ends = (pages: number, data: readonly { at: number; bytes: Uint8Array }[] = []) =>
