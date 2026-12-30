@@ -24,6 +24,7 @@
 
 - [Library adoption](library-adoption.md)
 - [Live shell on the site](site-live-shell.md)
+- [Large media commands](media-large-commands.md): read before connecting `audio` and `media` to the kernel again.
 - [UDP over WebTransport](udp-over-webtransport.md)
 - [Named semaphores in CPython](named-semaphores-cpython.md)
 - [wgpu backend](wgpu-backend.md)
