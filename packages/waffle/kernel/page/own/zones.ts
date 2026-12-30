@@ -10,7 +10,6 @@ import { readZoneEntryTzif } from "../../../core/tz/loader.ts"
 import { isZoneDirectory, lookupZoneEntry, type ZoneEntry } from "../../../core/tz/lookup.ts"
 import { FileType, OpenFlag, ROOT_INO, type Stat, Time } from "../../tables/files.ts"
 import { SYSTEM_PAGES } from "../../tables/store.ts"
-import { Volumes } from "../../core.ts"
 import type { PageFiles } from "../page-files.ts"
 import type { AsRoot } from "./as-root.ts"
 import type { Supplies } from "./supplies.ts"
@@ -64,9 +63,8 @@ export class Zones {
   }
   private async mount(files: FilesInTypescript): Promise<void> {
     const { root } = this
-    const volumes = new Volumes(files)
     const options = { pages: SYSTEM_PAGES, hasOwnRoom: true }
-    await root.act(ZONES, () => volumes.mount(ZONES, options))
+    await root.act(ZONES, () => files.volumes.mount(ZONES, options))
     await root.act(ZONES, () => files.awaitNames(ZONES))
   }
   private get target(): string {

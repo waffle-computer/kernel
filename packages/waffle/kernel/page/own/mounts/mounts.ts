@@ -10,7 +10,6 @@ import { FileType, newStat, ROOT_INO, Errno as StoreErrno } from "../../../table
 import { FIRST_VOLUME, MountField, MountState, PAGE } from "../../../tables/store.ts"
 import { LockTaken } from "../../../tables/lock.ts"
 import { type MountOptions, mountRow, volumesOf } from "../../../tables/mounts.ts"
-import { Volumes } from "../../../core.ts"
 import type { Root, Unmounted } from "../../../core/mounts-in-rust.ts"
 import { DEVICE_PAGES, devices } from "../../../late/system-image.ts"
 import {
@@ -208,7 +207,6 @@ export class Mounts {
       if ("errno" in mounted) throw failure(-mounted.errno, name)
       return mounted
     }
-    const volumes = new Volumes(files)
     const walk = new Walk(files)
     let place = name
     const look = (): number => {
@@ -223,7 +221,7 @@ export class Mounts {
       place = own
       return user
     }
-    const volume = must(await steps.inOneHold(look, () => volumes.mount(place, options)), name)
+    const volume = must(await steps.inOneHold(look, () => files.volumes.mount(place, options)), name)
     return { place, volume }
   }
 
@@ -241,7 +239,6 @@ export class Mounts {
   private async takeAway({ root, volume }: Mounted): Promise<Unmounted> {
     const { files, steps } = this
     if (files.inRust) return files.inRust.mounts.unmount(steps, root)
-    const volumes = new Volumes(files)
     let place: string | undefined
     // A try before this one can have done it, and then found the lock taken while it freed the files.
     let isThere = true
@@ -253,7 +250,7 @@ export class Mounts {
       place = now
       return ROOT
     }
-    const errno = await steps.inOneHold(look, () => volumes.unmount(place!))
+    const errno = await steps.inOneHold(look, () => files.volumes.unmount(place!))
     return { place, errno: isThere ? errno : 0 }
   }
   /**
@@ -267,7 +264,6 @@ export class Mounts {
     // Every call does that first, and this one does nothing else: the root cannot be taken away.
     if (!isLeft()) return
     if (files.inRust) return files.inRust.mounts.free(steps)
-    const volumes = new Volumes(files)
-    await steps.attempt(() => volumes.unmount(TOP))
+    await steps.attempt(() => files.volumes.unmount(TOP))
   }
 }

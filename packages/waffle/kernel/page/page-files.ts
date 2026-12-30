@@ -30,22 +30,23 @@ export function pageFiles(
   lastCalls: LastCalls,
   inRust?: PageFilesInRust,
 ): PageFiles {
-  if (inRust) return new RustPageFiles(memory, inRust, lastCalls)
+  if (inRust) return new RustPageFiles(inRust, lastCalls)
   return new FilesInTypescript(memory, at, lastCalls)
 }
 
 /** Open handles belong to the page's processes. Only the Rust core can operate on them. */
 class RustPageFiles {
+  readonly memory: SharedArrayBuffer
   readonly lock: SharedLock
   readonly w: Int32Array
   readonly at: KernelLayout
   private readonly turns: PageTurns
 
   constructor(
-    readonly memory: SharedArrayBuffer,
     readonly inRust: PageFilesInRust,
     readonly lastCalls: LastCalls,
   ) {
+    this.memory = inRust.rows.memory
     this.lock = inRust.lock
     this.lock.mayPark = false
     this.w = inRust.rows.w
