@@ -4,7 +4,9 @@ use abi::layout::{
     Domain, Errno, OptionLevel, Protocol, SocketOption, SocketState, SocketType, socket_wire,
 };
 use abi::{Answer, Numbered, Refusal};
+use ground::bytes::Bytes;
 use ground::lock::Locked;
+use ground::tables::processes::{Gid, Pid, Uid};
 use ground::tables::sockets::{Marks, Socket};
 use ground::word::Word;
 
@@ -73,12 +75,7 @@ pub extern "C" fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer 
                 to.put_long(8, (time % 1000 * 1000) as u64);
                 return Ok(Length(TIMEVAL_BYTES));
             }
-            Named::Other(SocketOption::Peercred) => {
-                // The process, the user and the group.
-                to.put_word(0, row.peer_pid().get().0 as u32);
-                to.put_long(WORD, 0);
-                return Ok(Length(3 * WORD));
-            }
+            Named::Other(SocketOption::Peercred) => return Ok(peer_credentials(row, to)),
             Named::Other(SocketOption::Linger) => {
                 let seconds = row.linger().get().checked_sub(1);
                 to.put_word(0, seconds.is_some() as u32);
@@ -92,6 +89,24 @@ pub extern "C" fn option(caller: u32, fd: i32, level: i32, name: i32) -> Answer 
     })
     .into()
 }
+
+/// TCP records a process for the gateway, but only Unix sockets have peer credentials.
+#[inline(always)]
+fn peer_credentials(row: &Socket, to: &Bytes) -> Length {
+    const NO_PEER: Pid = Pid(0);
+    const UNKNOWN_ID: u32 = u32::MAX;
+    let pid = row.peer_pid().get();
+    let (pid, uid, gid) = if row.domain().is(Domain::Unix) && pid != NO_PEER {
+        (pid, Uid::PROGRAMS.0 as u32, Gid::PROGRAMS.0 as u32)
+    } else {
+        (NO_PEER, UNKNOWN_ID, UNKNOWN_ID)
+    };
+    to.put_word(0, pid.0 as u32);
+    to.put_word(WORD, uid);
+    to.put_word(2 * WORD, gid);
+    Length(3 * WORD)
+}
+
 #[inline(always)]
 fn value_of(me: Locked, row: &Socket, option: SocketOption) -> Option<i32> {
     let is_stream = row.kind().is(SocketType::Stream);
