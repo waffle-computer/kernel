@@ -94,12 +94,12 @@ function registeredChoice(memory: SharedArrayBuffer): Answering | undefined {
   return supplied
 }
 
-/** Remember a snapshot, as comparison runs alternate the active build between two live worlds. */
-export function choiceFor(memory: SharedArrayBuffer): Answering {
+/** Remember a snapshot, as comparison runs alternate the active build between two live worlds. New tables may get that of others. */
+export function choiceFor(memory: SharedArrayBuffer, given?: Answering): Answering {
   const known = registeredChoice(memory)
   if (known) return known
-  requireChoice()
-  const choice = { ...answering }
+  if (!given) requireChoice()
+  const choice = { ...(given ?? answering) }
   choices.set(memory, choice)
   return choice
 }

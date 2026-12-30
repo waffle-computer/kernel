@@ -34,12 +34,14 @@ import {
 } from "../../../kernel/tables/store.ts"
 import { DISK_OWNER, G, NONE } from "../../../kernel/tables/layout.ts"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import { AS_ITSELF, PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import type { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { pageAt } from "../audit/map.ts"
 import { diskSide } from "../disk-side.ts"
 import { freeNames, IDLE_INODE, IDLE_NAME, type Tables, unusedPages } from "../compared-tables.ts"
-import { type DiskSide, diskWorker, newWorker, tablesFor, WORKER } from "../world.ts"
+import { type DiskSide, diskWorker, newWorker, tablesFor, WORKER, type World } from "../world.ts"
+import { CheckedCore } from "./checked.ts"
 import type { Dice } from "./dice.ts"
 import { FileRows } from "./file-rows.ts"
 import { OwnPage } from "./own-page.ts"
@@ -194,6 +196,14 @@ function leaveClosed({ w, at }: LiveTables, flags: number): void {
 
 /** So often a call may need the disk. Each time it gets something, so a file of any test here needs fewer. */
 const MOST_ANSWERS = 1000
+/** Counts a volume that was opened anew, and by which build. That has to be the one that has saved it. */
+function reopened(page: RustCore, live: World): void {
+  if (page.modules.kernel !== (live.kernel.core as RustCore).modules.kernel)
+    throw new Error("another build than the one that has saved the volume opens it anew")
+  done[
+    page instanceof CheckedCore ? "reopened by the checked build" : "reopened by the plain build"
+  ]++
+}
 /** What the page's calls say of a volume that was opened anew. None of them may fail, and none may say less than there is. */
 class SavedFiles {
   readonly lines: string[] = []
@@ -203,15 +213,17 @@ class SavedFiles {
   constructor(
     private readonly page: OwnPage,
     private readonly disk: SharedDisk,
+    live: World,
   ) {
     this.files = page.rust
-    let slot: number = NONE
-    page.core.make(PAGE_ITSELF, (_, __, process) => {
-      slot = process
+    let own: { readonly core: RustCore; readonly process: number } | undefined
+    page.core.make(PAGE_ITSELF, (_, core, process) => {
+      own = { core, process }
       return 0
     })
-    if (slot === NONE) throw new Error("the page has no process")
-    this.slot = slot
+    if (!own) throw new Error("the page has no process")
+    reopened(own.core, live)
+    this.slot = own.process
   }
   /** Makes the call until it needs nothing more of the disk. */
   private made<T>(what: string, call: () => T | number | undefined): T | number {
@@ -306,15 +318,15 @@ class SavedFiles {
 }
 /** Room for all names of any volume here at once, and few processes, because each look makes tables of its own. */
 const ANEW = { rows: 4096, pages: 1024, processes: 32 } as const
-/** What a new page finds in the volume of `file`, on tables that have nothing else. */
-export function foundIn(file: MemoryFile): string[] {
+/** What a new page finds in the volume of `file`, which `live` has saved, on tables that have nothing else. */
+export function foundIn(file: MemoryFile, live: World): string[] {
   const at = kernelLayout(ANEW)
-  const memory = tablesFor(at)
+  const memory = tablesFor(at, live.kernel.memory)
   const side = diskSide(memory, at)
   const disk = side.wakes(
     openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, side.make),
   )
-  const saved = new SavedFiles(new OwnPage(newWorker(memory, at, WORKER, [])), disk)
+  const saved = new SavedFiles(new OwnPage(newWorker(memory, at, WORKER, [])), disk, live)
   saved.look("/")
   return saved.lines
 }
@@ -393,6 +405,8 @@ export function clearSaved(tables: Tables): void {
 /** What the disks of both systems have done. A test in which one of these never happens is none. */
 export const done = {
   saves: 0,
+  "reopened by the plain build": 0,
+  "reopened by the checked build": 0,
   "calls in a save": 0,
   "pages let go": 0,
   "pages put aside": 0,
@@ -572,19 +586,21 @@ class Disk implements Neighbour {
     )
   }
   private compareSaved(): void {
-    const { files } = this.side.workers[0]!
+    const live = this.side.workers[0]!
+    const { files } = live
     const look = new LiveFiles(files, this.disk)
     this.bringing(() => look.look("/", ROOT_INO))
     leaveClosed(files, look.opened)
-    const live = this.savedOnes(look.lines)
-    const saved = this.savedOnes(foundIn(this.file.crashed(() => false)))
+    const here = this.savedOnes(look.lines)
+    const crashed = this.file.crashed(() => false)
+    const saved = this.savedOnes(foundIn(crashed, live))
     const without = (lines: readonly string[], others: readonly string[]): string[] => {
       const known = new Set(others)
       return lines.filter((line) => !known.has(line)).slice(0, MOST_TOLD)
     }
     this.side.wrong.push(
-      ...without(live, saved).map((line) => `not saved: ${line}`),
-      ...without(saved, live).map((line) => `only saved: ${line}`),
+      ...without(here, saved).map((line) => `not saved: ${line}`),
+      ...without(saved, here).map((line) => `only saved: ${line}`),
     )
   }
 }
