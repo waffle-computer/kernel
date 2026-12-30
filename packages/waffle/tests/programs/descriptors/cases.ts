@@ -714,7 +714,7 @@ const cases: readonly Case[] = first.concat(
       name: "a descriptor that is on its way through a socket keeps its name",
       script: "opened-names sent",
       out: lines("moved on its way: /work/b/new", "removed on its way: deleted"),
-      fails: { new: "files in messages aren't there yet" },
+      fails: { typescript: "files in messages aren't there yet" },
     },
     {
       name: "a program with two names is the one that was started",
@@ -802,7 +802,7 @@ const cases: readonly Case[] = first.concat(
         "the end for reading, bytes 20, then the end: 1",
         "the end for writing, bytes 20, then the end: 1",
       ),
-      fails: { new: "a message can't carry pipe ends yet" },
+      fails: { typescript: "a message can't carry pipe ends yet" },
     },
     {
       name: "an end that was sent on works when the processes before are gone",
@@ -812,13 +812,13 @@ const cases: readonly Case[] = first.concat(
         "it gives z, then the end: 1",
         "the last one exited with 0",
       ),
-      fails: { new: "a message can't carry pipe ends yet" },
+      fails: { typescript: "a message can't carry pipe ends yet" },
     },
     {
       name: "how many descriptors are on their way is limited, for all sockets together",
       script: "rights quota",
       out: lines("sent more than 3 times: 1, then refused: 1", "after all were received: ok"),
-      fails: { new: "a message can't carry pipe ends yet" },
+      fails: { typescript: "a message can't carry pipe ends yet" },
     },
     {
       name: "`recvmsg` for all bytes ends with EINTR",
