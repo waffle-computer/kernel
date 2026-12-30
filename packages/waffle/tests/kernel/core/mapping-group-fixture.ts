@@ -87,7 +87,6 @@ function mapOne({ words }: Workers, memory: number): void {
   words[copy + MemoryMap.Flags] = rights
 }
 
-
 /** The same with a second member in the other Worker. */
 export function group(isMapped = false) {
   const first = scene(isMapped)
@@ -140,6 +139,17 @@ export function asleep(calls: Calls, caller: number): number {
   return seen
 }
 
+/**
+ * Whether the first member sleeps on although it may map. A wake that is due comes with the next call of whoever owes it, whatever
+ * that call is about.
+ */
+export function isLeftAsleep(workers: Workers, seen: number): boolean {
+  const [calls, caller] = workers.by(HOME)
+  if (said(calls as unknown as Calls, caller, Step.AGAIN)[0] !== Answer.DONE) return false
+  const [page, agent] = workers.page
+  equal(halvesOf(page.new_runner(agent))[0], Answer.DONE)
+  return workers.of(HOME, P.Wake) === seen
+}
 /** Nothing has changed after a refusal, but for hints. */
 export function refuses(workers: Workers, call: () => number, errno: number): void {
   const before = workers.save()

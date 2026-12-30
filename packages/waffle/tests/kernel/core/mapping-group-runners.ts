@@ -14,6 +14,7 @@ import {
   everyStop,
   group,
   isChecked,
+  isLeftAsleep,
   runnerOf,
   said,
   Side,
@@ -48,8 +49,7 @@ function cutRunners(): number {
   equal(workers.of(OTHER, P.InTurn), Side.Even)
   const seen = asleep(calls, caller)
   const steps = everyStop(workers, PAGE_OWNER, runnerGone, (step) => {
-    const isOpen = said(calls, caller, Step.AGAIN)[0] === Answer.DONE
-    if (isOpen) different(workers.of(HOME, P.Wake), seen, `nobody is woken at store ${step}`)
+    if (isLeftAsleep(workers, seen)) throw new Error(`nobody is woken at store ${step}`)
     runnerGone()
     same(counts(), [1, 0], `at store ${step}`)
   })

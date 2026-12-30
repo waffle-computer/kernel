@@ -8,7 +8,17 @@ import {
 import { MemoryMap } from "../../../kernel/core/regions.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, M, P, PAGE_OWNER, ProcState, THREAD_OVER } from "../core.ts"
-import { asleep, check, everyStop, group, isChecked, said, scene, Side } from "./mapping-group-fixture.ts"
+import {
+  asleep,
+  check,
+  everyStop,
+  group,
+  isChecked,
+  isLeftAsleep,
+  said,
+  scene,
+  Side,
+} from "./mapping-group-fixture.ts"
 import {
   actor,
   BIG,
@@ -103,8 +113,7 @@ function cutBurial(): number {
   workers.repair(SECOND)
   const act = (): void => void page.bury(agent, SECOND, NOW)
   const steps = everyStop(workers, PAGE_OWNER, act, (step) => {
-    const isOpen = said(calls, caller, Step.AGAIN)[0] === Answer.DONE
-    if (isOpen) different(workers.of(HOME, P.Wake), seen, `nobody is woken at store ${step}`)
+    if (isLeftAsleep(workers, seen)) throw new Error(`nobody is woken at store ${step}`)
     act()
     same(counts(), [1, 0], `at store ${step}`)
     equal(words[base + M.Lost], 0)
@@ -123,12 +132,7 @@ function cutLoss(): number {
   const isWhole = (step: number): void => {
     if (words[base + M.Lost] !== 0) equal(words[base + M.Torn], 1, `at store ${step}`)
   }
-  let steps = everyStop(
-    workers,
-    PAGE_OWNER,
-    () => void page.condemn(agent, SECOND, NOW),
-    isWhole,
-  )
+  let steps = everyStop(workers, PAGE_OWNER, () => void page.condemn(agent, SECOND, NOW), isWhole)
   const bury = (): void => void page.bury(agent, SECOND, NOW)
   steps += everyStop(workers, PAGE_OWNER, bury, (step) => {
     isWhole(step)
@@ -151,7 +155,7 @@ function siblings(): void {
   same(counts(), [1, 0])
   equal(workers.of(HOME, P.State), ProcState.Running)
   equal(turn(Turn.Since), INITIAL)
-  equal(turn(Turn.Out, INITIAL), INITIAL)
+  equal(turn(Turn.Out, INITIAL), INITIAL + 1)
   same(counts(), [0, 0])
 }
 

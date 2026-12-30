@@ -20,9 +20,7 @@ type Carrier =
   | ReadonlySet<unknown>
 type Plain = string | number | bigint | boolean | symbol | null | undefined
 /** Where a message has a carrier, or something of which nobody knows what it is. */
-type Carried<Message, At extends string = ""> = unknown extends Message
-  ? At
-  : InEach<Message, At>
+type Carried<Message, At extends string = ""> = unknown extends Message ? At : InEach<Message, At>
 type InEach<Message, At extends string> = Message extends Carrier
   ? At
   : Message extends Plain

@@ -17,7 +17,10 @@ const THIRD = 2
 const PAGES = 16
 
 type Actor = Pick<ReturnType<typeof actorOf>, "calls" | "caller">
-const open = ({ calls, caller }: Actor) => (): number => calls.open_group(caller)
+const open =
+  ({ calls, caller }: Actor) =>
+  (): number =>
+    calls.open_group(caller)
 
 function threads(): void {
   const { workers, calls, caller, memory } = group()

@@ -38,7 +38,7 @@ class Member extends Guest {
   waits = 0
   begins = 0
   override readonly call = this.besideHost()
-  private readonly page = newWorker(
+  private readonly thePage = newWorker(
     this.world.kernel.memory,
     this.world.at,
     PAGE_OWNER,
@@ -63,9 +63,9 @@ class Member extends Guest {
   }
 
   runnerGone(): void {
-    const { core } = this.page.kernel
+    const { core } = this.thePage.kernel
     const calls = core!.kernel as unknown as GroupCalls
-    const caller = this.page.kernel.core!.caller(0)
+    const caller = this.thePage.kernel.core!.caller(0)
     assert.equal(calls.runner_gone(caller, this.runner, NOW), 0)
   }
 
@@ -124,7 +124,7 @@ class Member extends Guest {
   }
 
   signal(signal: number): void {
-    this.page.kernel.kill(this.world.seat.proc.pid, signal)
+    this.thePage.kernel.kill(this.world.seat.proc.pid, signal)
   }
 
   told(...words: readonly number[]): void {
