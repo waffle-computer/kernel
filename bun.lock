@@ -23,6 +23,7 @@
         "@vitest/browser": "5.1.2",
         "@vitest/browser-webdriverio": "5.0.0",
         "github-slugger": "2.0.0",
+        "older-runtime": "https://registry.npmjs.org/@waffle-os/runtime/-/runtime-0.0.212.tgz",
         "oxc-parser": "0.163.0",
         "playwright": "^1.66.1",
         "playwright-core": "1.66.1",
@@ -778,6 +779,8 @@
     "nth-check": ["nth-check@2.1.1", "", { "dependencies": { "boolbase": "^1.0.0" } }, "sha512-lqjrjmaOoAnWfMmBPL+XNnynZh2+swxiX3WUE0s4yEHI6m+AwrK2UZOimIRl3X/4QctVqS8AiZjFqyOGrMXb/w=="],
 
     "obug": ["obug@3.0.0", "", {}, "sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw=="],
+
+    "older-runtime": ["@waffle-os/runtime@https://registry.npmjs.org/@waffle-os/runtime/-/runtime-0.0.212.tgz", { "peerDependencies": { "playwright": "^1.65.2" }, "optionalPeers": ["playwright"], "hasInstallScript": true }, "sha512-1oWnIc3CV7mmTZmiK8tPXftLRrf7qhhXlRhBBBbc5aXbvHl9Wnx503eg/s64eMlisMVmcJeulZbu6IqxQR8AXQ=="],
 
     "once": ["once@1.4.0", "", { "dependencies": { "wrappy": "1" } }, "sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w=="],
 

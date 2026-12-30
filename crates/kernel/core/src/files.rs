@@ -15,7 +15,7 @@ use crate::reopen::reopen;
 use crate::room::{before_reuse, with_room};
 use crate::stat::Question;
 use crate::terminals::{self, TerminalName};
-use crate::writes::empty;
+use crate::writes::{empty, empty_far};
 use abi::layout::{
     Device, Errno, FileKind, FileType, Wants, access, fd_flag, kept_rows, may, open,
     open_flag as flag, store,
@@ -243,7 +243,11 @@ impl Opening {
                 // An empty one is written anew too: programs look at its time.
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     is_emptied = true;
-                    left = empty(edit, inode, ms, Some(me.process));
+                    if me.worker == Owner::PAGE {
+                        empty_far(edit, inode, ms, Some(me.process));
+                    } else {
+                        left = empty(edit, inode, ms, Some(me.process));
+                    }
                 }
                 (inode, name)
             }

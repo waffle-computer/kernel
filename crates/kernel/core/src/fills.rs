@@ -25,6 +25,7 @@ use crate::long_writes::{
 };
 use crate::needs::Need;
 use crate::pages::{Halt, MAPS_OF_A_STEP, Spared, pages_of, pages_of_step, place_of, small_step};
+use crate::renewals;
 use crate::room::with_room;
 use crate::writes::{Stopped, forget_source};
 use abi::layout::Errno;
@@ -106,6 +107,7 @@ impl Filling {
         {
             return Ok(None);
         }
+        renewals::finish(edit, inode);
         self.check_prefix(inode)?;
         let row = inode.row();
         if row.size().get() != size {

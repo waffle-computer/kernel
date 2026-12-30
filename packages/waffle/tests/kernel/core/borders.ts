@@ -852,6 +852,26 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("the page hears of that", words[G.Demand] !== demand)
     f.isWhole(h)
   },
+  async "a thread is lost while it holds the others, and another one has begun the next program"(
+    f,
+  ) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const process = childOf(h, h.task)
+    const second = thread(h, process, true)
+    setProcessWord(kernel, second, P.Worker, GONE)
+    f.isTrue("the second one holds the others", h.world.processes.holdThreads(second))
+    h.world.programs.replace(process.slot, START, NEXT)
+    kernel.condemn(GONE)
+    endProcess(kernel, process.slot, kernel.exitOf(process.slot))
+    await kernel.recover(GONE)
+    f.equal("the process goes on", kernel.proc(process.slot, P.State), ProcState.Ready)
+    f.equal("with one thread", kernel.proc(process.slot, P.Threads), 0)
+    // Each thread of the next program looks at this before it runs, and a `fork` waits until it holds the others.
+    f.isTrue("its threads may run", !kernel.mustHold(process.slot))
+    f.isTrue("one can hold the others", h.world.processes.holdThreads(process.slot))
+    f.isWhole(h)
+  },
   [AFTER_THREADS](f) {
     const h = new Hand(false)
     const { kernel } = h.world

@@ -319,6 +319,7 @@ jobs:
               - "tools/ci-*.ts"
               - "packages/waffle/build.ts"
               - "packages/waffle/prepare.ts"
+              - "packages/waffle/examples/move-workspace.ts"
               - "packages/waffle/core/**"
               - "packages/waffle/vfs/**"
               - "packages/waffle/proc/**"
@@ -530,6 +531,7 @@ jobs:
               # What the runtime does around the core, and what the tests need.
               - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/{kernel,sim}/**"
+              - "packages/waffle/examples/move-workspace.ts"
               - "lab/**"
               - ".github/actions/kernel-wasm/**"
               - ".github/actions/playwright-browsers/**"

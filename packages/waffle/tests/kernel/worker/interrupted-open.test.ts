@@ -251,7 +251,7 @@ for (const fate of Object.values(Fate))
       const count = openCount(world)
       const found: boolean[] = []
       const steps = endAtEachStep(world, task, fate, make, ({ judge, other }, step) => {
-        const isMade = typeof judge.root.stat(MADE) !== "number"
+        const isMade = judge.root.isThere(MADE)
         found.push(isMade)
         expect([step, broken(judge)]).toEqual([step, []])
         const following = nextIn(other, newProgram(judge))
@@ -276,7 +276,7 @@ for (const fate of Object.values(Fate))
 
 const BESIDE = { acts: ActsAs.Itself }
 const TO_EMPTY = OpenFlag.WRITE | OpenFlag.TRUNC
-/** The page opens the file to empty it, and another Worker takes the lock before this step of that. */
+/** The page opens the file to empty it, and another Worker takes the lock before this step of that, when there is one. */
 function openWhileBusy(busy: number) {
   const { world, long } = newScene()
   const page = new OwnPage(world)
@@ -292,23 +292,23 @@ function openWhileBusy(busy: number) {
   }
   const open = (): number | undefined => page.rust.open(LOG, TO_EMPTY, 0, BESIDE)
   let handle: number | undefined
-  let error: unknown
+  let isRefused = false
   try {
     handle = open()
-  } catch (thrown) {
-    error = thrown
+  } catch (error) {
+    if (!(error instanceof LockTaken)) throw error
+    isRefused = true
   }
   clock.beforeTime = undefined
-  expect(step).toBeGreaterThanOrEqual(busy)
-  lock.drop()
-  return { world, long, page, count, open, handle, error }
+  if (step >= busy) lock.drop()
+  return { world, long, page, count, open, handle, isRefused, steps: step }
 }
 
 testInRust(
   "the page finds the lock taken: its open cuts nothing, keeps nothing, and works later",
   () => {
-    const { world, long, page, count, open, handle, error } = openWhileBusy(1)
-    expect(error).toBeInstanceOf(LockTaken)
+    const { world, long, page, count, open, handle, isRefused } = openWhileBusy(1)
+    expect(isRefused).toBe(true)
     expect([handle, openCount(world), opensOf(world)]).toEqual([undefined, count, 0])
     expect(world.root.look(LOG)).toEqual(long)
     expect(lastByte(world, long.size)).toBe(1)
@@ -323,14 +323,13 @@ testInRust(
   },
 )
 
-testInRust("the page finds the lock taken between two steps: no handle is lost", () => {
-  const { world, page, count, handle } = openWhileBusy(2)
-  if (handle !== undefined) expect(page.rust.close(handle)).toBe(0)
+testInRust("an open of the page has emptied the file before anybody else gets the lock", () => {
+  const { world, page, count, handle, isRefused, steps } = openWhileBusy(2)
+  // So the other Worker never came to take the lock.
+  expect([steps, isRefused]).toEqual([1, false])
+  expect(handle).toBeGreaterThan(0)
+  expect(world.root.look(LOG).size).toBe(0)
+  expect([openCount(world), opensOf(world)]).toEqual([count + 1, 1])
+  expect(page.rust.close(handle!)).toBe(0)
   expect([openCount(world), opensOf(world), broken(world)]).toEqual([count, 0, []])
-})
-// The rest of the cut is given up without a word: `open` answers a handle, and most of the file is still there.
-const failsInRust = core === Core.TYPESCRIPT ? test.skip : test.failing
-failsInRust("an open of the page that answers a handle has emptied the file", () => {
-  const { world, handle } = openWhileBusy(2)
-  if (handle !== undefined) expect(world.root.look(LOG).size).toBe(0)
 })
