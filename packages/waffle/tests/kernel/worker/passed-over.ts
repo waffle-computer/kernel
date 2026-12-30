@@ -21,8 +21,8 @@ export const Line = {
 export type Line = (typeof Line)[keyof typeof Line]
 export interface Place {
   readonly line: Line
-  /** How many stood before it in the line of those that have waited. Undefined when that isn't sure. */
-  readonly ahead: number | undefined
+  /** How many stood before it in the line of those that have waited, at most: whoever may be in either line counts. */
+  readonly ahead: number
   /** How many slices of the other line had begun when it came. */
   readonly since: number
 }
@@ -32,9 +32,9 @@ export interface Passed {
   readonly ahead: number
 }
 export interface PassedOver {
-  /** How often a program went on that had waited, and whose place in the line was sure. */
-  readonly known: number
-  /** How often it was not. */
+  /** The number of the process, for each time that one went on that had surely waited. */
+  readonly known: readonly number[]
+  /** How often one went on that may have been in either line. */
   readonly unsure: number
   /** The one with the most slices of the other line before it. */
   readonly most: Passed
@@ -66,6 +66,7 @@ export class Watch {
   /** Those that have used up a slice and have not waited since, by slot. */
   private readonly expired = new Map<number, Task>()
   private readonly passed: Passed[] = []
+  private readonly known: number[] = []
   private readonly computed: Record<number, number> = {}
   private slices = 0
   private unsure = 0
@@ -115,14 +116,13 @@ export class Watch {
     queueMicrotask(() => this.places.set(p, { line, ahead: this.aheadOf(p), since: this.slices }))
     void goesOn.then(() => this.goesOn(p, line))
   }
-  private aheadOf(p: Task): number | undefined {
+  private aheadOf(p: Task): number {
     const all = Array.from(this.lines)
     const before = all.slice(
       0,
       all.findIndex(([other]) => other === p),
     )
-    if (before.some(([, line]) => line === Line.UNSURE)) return undefined
-    return before.filter(([, line]) => line === Line.WAITED).length
+    return before.filter(([, line]) => line !== Line.COMPUTES).length
   }
   private goesOn(p: Task, line: Line): void {
     const place = this.places.get(p)
@@ -133,14 +133,15 @@ export class Watch {
       this.computed[p.pid] = (this.computed[p.pid] ?? 0) + 1
       return
     }
-    if (line === Line.UNSURE || place?.ahead === undefined) return void this.unsure++
+    if (line === Line.UNSURE || !place) return void this.unsure++
+    this.known.push(p.pid)
     this.passed.push({ slices: this.slices - place.since, ahead: place.ahead })
   }
   counted(): PassedOver {
-    const { passed, unsure, computed, perTurn } = this
+    const { passed, known, unsure, computed, perTurn } = this
     const none: Passed = { slices: 0, ahead: 0 }
     return {
-      known: passed.length,
+      known,
       unsure,
       most: passed.reduce((most, one) => (one.slices > most.slices ? one : most), none),
       wrong: passed.filter(({ slices, ahead }) => slices > mostSlices(ahead, perTurn)),

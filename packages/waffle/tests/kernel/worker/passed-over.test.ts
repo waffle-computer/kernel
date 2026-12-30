@@ -79,7 +79,7 @@ test("the first slices count of those that stood in line before anybody waited",
   })
   expect(most).toEqual({ slices: 2 * PER_TURN, ahead: 0 })
   expect(wrong).toEqual([most])
-  expect(known).toBe(5)
+  expect(known).toHaveLength(5)
 })
 for (const [slices, isWrong] of [
   [PER_TURN, false],
@@ -123,7 +123,7 @@ test("whoever was told to go on just before does not stand ahead", async () => {
   expect(most).toEqual({ slices: 2 * PER_TURN, ahead: 0 })
   expect(wrong).toHaveLength(1)
 })
-test("nothing is said of a program that may stand in either line, nor of one behind it", async () => {
+test("nothing is said of a program that may stand in either line, but it does not hide what the next one sees", async () => {
   const { known, unsure, wrong } = await counted(async (order, many) => {
     const [forks, behind] = order.tasksOf(2) as [Task, Task]
     await order.usesUp(forks)
@@ -132,8 +132,28 @@ test("nothing is said of a program that may stand in either line, nor of one beh
     await order.goOn(...many)
     await order.goOn(forks, behind)
   })
-  expect({ known, unsure, wrong }).toEqual({ known: 0, unsure: 2, wrong: [] })
+  expect({ known: known.length, unsure }).toEqual({ known: 1, unsure: 1 })
+  expect(wrong).toEqual([{ slices: MANY, ahead: 1 }])
 })
+for (const [slices, isWrong] of [
+  [2 * PER_TURN, false],
+  [2 * PER_TURN + 1, true],
+] as const) {
+  test(`${slices} slices are ${isWrong ? "too many" : "right"} after three that have waited and one that may have`, async () => {
+    const { most, wrong } = await counted(async (order, many) => {
+      const [forks, last, ...waited] = order.tasksOf(PER_TURN + 1) as [Task, Task, ...Task[]]
+      await order.usesUp(forks)
+      await order.goOn(forks)
+      await order.comes(...waited, forks, last)
+      await order.goOn(...many.slice(0, PER_TURN))
+      await order.goOn(...waited, forks)
+      await order.goOn(...many.slice(PER_TURN, slices))
+      await order.goOn(last)
+    })
+    expect(most).toEqual({ slices, ahead: PER_TURN })
+    expect(wrong).toHaveLength(Number(isWrong))
+  })
+}
 test("a program that has slept since its slice has waited", async () => {
   const { known, unsure } = await counted(async (order) => {
     const [sleeps] = order.tasksOf(1) as [Task]
@@ -143,7 +163,7 @@ test("a program that has slept since its slice has waited", async () => {
     await order.comes(sleeps)
     await order.goOn(sleeps)
   })
-  expect({ known, unsure }).toEqual({ known: 1, unsure: 0 })
+  expect({ known: known.length, unsure }).toEqual({ known: 1, unsure: 0 })
 })
 test("the Worker is as it was afterwards", () => {
   const order = new Order()
