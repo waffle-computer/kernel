@@ -152,6 +152,9 @@ for (const one of CASES)
 
 // Names
 
+/** It changes nothing, so it isn't among the cases, which look at what a call leaves. */
+const ACCESS = `${FS}.path_access`
+const asksForPasswd = (s: Records): Args => [AT_CWD, ...s.path(PASSWD), 4, FOLLOW]
 inRust("access says what the mode of the named file allows", () => {
   const [, owner] = USERS
   const [READS, RUNS] = [4, 1]
@@ -166,9 +169,18 @@ inRust("access says what the mode of the named file allows", () => {
     world.seat.proc = world.tasks[1]!
     const s = new Records(IMPORTS, true, world)
     expect(owner.uid).toBeGreaterThan(0)
-    const outcome = s.reads.call(`${FS}.path_access`, [AT_CWD, ...s.path(path), how, FOLLOW])
+    const outcome = s.reads.call(ACCESS, [AT_CWD, ...s.path(path), how, FOLLOW])
     expect([path, how, outcome.answer]).toEqual([path, how, answer])
   }
+})
+inRust("access with a path outside the memory is refused", () => {
+  const s = new Records(IMPORTS, false)
+  const args = asksForPasswd(s)
+  for (const address of OUTSIDE)
+    expect([address, s.refused(ACCESS, args.with(1, address))]).toEqual([
+      address,
+      { answer: failureOf(ACCESS, FAULT), changes: [] },
+    ])
 })
 inRust("a directory with something in it stays", () => {
   const s = new Records(IMPORTS)
@@ -209,9 +221,10 @@ inRust(
 )
 inRust("a path that is too long is refused, and no more of it is read than of the longest", () => {
   const LONG = 0x10000
-  for (const { name, given } of NAMES) {
+  const calls = NAMES.map(({ name, given }) => ({ name, given: (s: Records) => given(s).args }))
+  for (const { name, given } of calls.concat({ name: ACCESS, given: asksForPasswd })) {
     const s = new Records(IMPORTS, false)
-    const { args } = given(s)
+    const args = given(s)
     const at = 0x8000
     s.args.bytes.fill(0x61, at, at + LONG)
     const places = args.flatMap((value, i) => (s.paths.has(Number(value)) ? [i] : []))
