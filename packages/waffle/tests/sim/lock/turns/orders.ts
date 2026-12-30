@@ -136,7 +136,7 @@ class Orders extends Scripted<TurnsPlan> {
     const looks = new Looks(this.page, this.notes)
     for (const access of this.accesses()) {
       const { actor, op, memory, address, value, step, own } = access
-      const isRepeated = looks.isRepeated(access)
+      const isRepeated = looks.advance(access)
       const word = address - AT.base
       const isSeen =
         namePair(address) !== undefined ||
