@@ -1,5 +1,6 @@
 /** A mounted descriptor changes while the bridge is asking which file to use. */
 import { setProcessWord } from "../../../../processes.ts"
+import { diskSide } from "../../../../disk-side.ts"
 import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
@@ -138,7 +139,7 @@ test.if(core === Core.CHECKED || core === Core.LOADS)(
       files.w[inode + InodeField.ABSENT] = 0
       files.w[inode + InodeField.COUNT] = 0
       const before = kernel.proc(seat.proc.slot, P.Wake)
-      expect(rust.endDiskWaits()).toBe(true)
+      diskSide(kernel.memory, at).answered()
       expect(kernel.proc(seat.proc.slot, P.Wake)).not.toBe(before)
     })
     // The first lock looks up the stored directory. The next keeps the start of the listing.

@@ -8,6 +8,7 @@ import { Outside } from "../../../kernel/sockets/outside.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { type PageStore, pageStore } from "./page-store.ts"
 import { chooseForFile } from "../scene.ts"
+import { closePageFile } from "./close-page-file.ts"
 
 await chooseForFile(afterAll)
 
@@ -31,18 +32,16 @@ function createFile(files: PageStore["files"]): number {
 }
 test("the page opens the file once a competing writer gives the lock back", async () => {
   const { files, words, lock, beside } = pageStore()
-  const { inRust } = files
   lock.take()
   const opening = files.patient(() => createFile(files))
   while (!pageWaits(words)) await Bun.sleep(1)
   lock.drop()
   const handle = await opening
   expect(handle).toBeGreaterThan(0)
-  if (inRust) expect(inRust.descriptorOf(handle)).toBeDefined()
   const file = newStat()
   expect(files.fstat(handle, file)).toBe(0)
   expect(file.ino).toBe(beside.root.look("/new").ino)
-  expect(files.close(handle)).toBe(0)
+  closePageFile(files, handle)
 })
 test("a page whose file call throws doesn't wait for the lock any more", async () => {
   const { files, words, lock, beside } = pageStore()
@@ -51,7 +50,7 @@ test("a page whose file call throws doesn't wait for the lock any more", async (
   const call = files.patient(() => {
     const handle = createFile(files)
     expect(handle).toBeGreaterThan(0)
-    expect(files.close(handle)).toBe(0)
+    closePageFile(files, handle)
     throw failure
   })
   while (!pageWaits(words)) await Bun.sleep(1)
