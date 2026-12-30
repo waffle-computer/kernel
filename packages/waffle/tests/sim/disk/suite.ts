@@ -78,10 +78,10 @@ export const buildVariants = <Exports extends VolumeProgram>(
       buildProgram<Exports>(entry, LOCK_CHECKS, ...changes, ...variant, mutant),
     ),
   )
-/** `begin` comes before each task of a program. */
+/** `begin` comes before each task of a program, with what this run does. */
 export const preparedWith = <Exports extends VolumeProgram>(
   programs: readonly Program<Exports>[],
-  begin: (program: Exports, world: World) => void = () => {},
+  begin: (program: Exports, world: World, input: DiskInput) => void = () => {},
 ): PreparedSuite<DiskInput> => ({
   fingerprint: programs.map(({ fingerprint }) => fingerprint).join(" "),
   run: (world, input) =>
@@ -93,7 +93,7 @@ export const preparedWith = <Exports extends VolumeProgram>(
         return {
           call: (label, task) =>
             world.call(worker, label, (exports) => {
-              begin(exports, world)
+              begin(exports, world, input)
               return task(exports)
             }),
           end: () => world.kill(worker),

@@ -317,7 +317,9 @@ export class Writer {
       op,
       0,
       () => volume.install(path, stamp, length),
-      (next, left) => next.halfInstalled(path, left, hash),
+      // With the new length the file is the new one, and only its old pages are not all gone.
+      (next, left) =>
+        left === length ? next.installed(path, bytes, hash) : next.halfInstalled(path, left, hash),
     )
     if (result === undefined) return
     if (model.installs(path)) this.changed(op, result, (next) => next.installed(path, bytes, hash))
@@ -338,7 +340,8 @@ export class Writer {
     if (result !== undefined) return result
     const left = volume.sizeOf(op.path)
     this.report.note({ interrupted: op.kind, before: old, wanted: op.length, left })
-    if (left < wanted || left > old)
+    const most = op.kind === OpKind.INSTALL ? Math.max(old, op.length) : old
+    if (left < wanted || left > most)
       this.report.misread(`${describe(op)}: ${left} bytes are left of ${old}`)
     // What is left of an emptied file is there, even when its contents have not all arrived.
     this.add((model) => leave(model, left), op.path)

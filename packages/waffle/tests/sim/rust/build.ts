@@ -166,14 +166,18 @@ export async function kernelInRust(changes: readonly Mutant[]): Promise<WasmPart
     fingerprint: `${hashOf(all)} ${planted}`,
   }
 }
-/** The same core as a page has it, without steps. The programs of a volume and its disk Worker take turns only between calls. */
+/**
+ * The same core as a page has it, without steps. The programs of a volume and its disk Worker take turns only between calls. Beside it
+ * is the one with steps, for a page that is ended in the middle of a call.
+ */
 export async function coreOfPage(
   changes: readonly Mutant[],
 ): Promise<BuiltCore & Pick<WasmParts, "fingerprint">> {
   const [all, planted] = changed(changes)
   const folder = builtFrom(all)
-  const modules = await compileCore(modulesFrom((file) => Bun.file(join(folder, file)).bytes()))
-  return { modules, planted, fingerprint: `${hashOf(all)} ${planted}` }
+  const moduleOf = modulesFrom((file) => Bun.file(join(folder, file)).bytes())
+  const [modules, paused] = await Promise.all([compileCore(moduleOf), moduleOf("core.wasm")])
+  return { modules, paused, planted, fingerprint: `${hashOf(all)} ${planted}` }
 }
 
 /** Before the tests: each of their files needs both builds, and all of them would begin to make them at the same time. */

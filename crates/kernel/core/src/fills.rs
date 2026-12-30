@@ -25,6 +25,7 @@ use crate::long_writes::{
 };
 use crate::needs::Need;
 use crate::pages::{Halt, MAPS_OF_A_STEP, Spared, pages_of, pages_of_step, place_of, small_step};
+use crate::renewals;
 use crate::room::with_room;
 use crate::writes::{Stopped, forget_source};
 use abi::layout::Errno;
@@ -145,6 +146,7 @@ fn take_pages(outside: &mut Outside, worker: Owner, filling: Filling) -> Result<
         let Some((inode, _)) = filling.waiting() else {
             return Ok(0);
         };
+        renewals::finish(edit, inode);
         filling.check_prefix(inode)?;
         let row = inode.row();
         let (size, volume) = (row.size().get(), row.volume().get());
@@ -215,6 +217,7 @@ fn put_pages(edit: Edit, area: &Area, filling: Filling) -> Result<u32, Stopped> 
         free_all(*edit, edit.worker(), Some(first), Unused::NONE);
         return Ok(0);
     };
+    renewals::finish(edit, inode);
     filling.check_prefix(inode)?;
     let row = inode.row();
     let (size, volume) = (row.size().get(), row.volume().get());
