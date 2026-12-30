@@ -2,7 +2,16 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
-import { COLD_MAP, Errno, Head, InodeField, OpenFlag, PAGE, PAGE_WORDS } from "../core.ts"
+import {
+  COLD_MAP,
+  Errno,
+  Head,
+  InodeField,
+  OpenFlag,
+  PAGE,
+  PAGE_WORDS,
+  STEP_PAGES,
+} from "../core.ts"
 import { type World, worldOn } from "../world.ts"
 import { AllocationDisk } from "./allocation-disk.ts"
 import { TimedCore } from "./checked.ts"
@@ -147,4 +156,101 @@ export function afterSave(
   f.equal("close saved file", close(h, saved), 0)
   f.equal("close", close(h, fd), 0)
   f.isWhole(h)
+}
+
+/** The last page and its leaf disappear in the cut case. Both counted holes
+ * are below the cut, so their new bytes must survive either outcome. */
+export function duringRecount(
+  f: Findings,
+  disk: AllocationDisk,
+  length: number,
+  limit: number,
+  cache: number,
+  cut: boolean,
+): void {
+  const world = worldOn(disk.mount, { pages: cache })
+  const h = new Hand(false).with(world)
+  world.root.mount("/open", limit + 4, 0o777)
+  const fd = open(h, FILE, Open.CREAT)
+  const saved = open(h, SAVED, Open.CREAT)
+  f.isTrue("open both files", fd >= 0 && saved >= 0)
+  makeFarApart(h, FILE)
+  disk.save()
+  const keep = h.head(Head.DISK_FREE) - limit
+  f.isTrue("saved file has at least one page", keep > 0)
+  f.equal("charge all but the exact request", allocate(h, saved, 0, keep * PAGE), 0)
+  disk.save()
+  f.equal("exact fit", h.head(Head.DISK_FREE), limit)
+  f.equal("sparse length", h.look(FILE).size, length)
+  const { rust } = new OwnPage(world)
+  const options = { acts: ActsAs.Itself }
+  const writer = rust.open(FILE, OpenFlag.WRITE, 0o644, options)!
+  const other = rust.open(SAVED, OpenFlag.WRITE, 0o644, options)!
+  f.isTrue("open both writers", writer > 0 && other > 0)
+  const { core } = world.kernel
+  if (!(core instanceof TimedCore)) throw new Error("missing allocation clock")
+  const first = length - 2
+  const second = first - STEP_PAGES * PAGE
+  const retained = length - 1 - PAGE_WORDS * PAGE
+  const overwrite = (value: number) =>
+    f.equal(
+      "dirty the same saved page",
+      rust.write(other, new Uint8Array(PAGE).fill(value), 0),
+      PAGE,
+    )
+  const fillAndSave = (at: number, value: number) => {
+    f.equal("fill a counted hole", rust.write(writer, new Uint8Array([value]), at), 1)
+    disk.save()
+    f.equal("budget restored", h.head(Head.DISK_FREE), limit)
+  }
+  // The first count and the recount each visit the high pages first.
+  const steps = [
+    () => overwrite(7),
+    () => fillAndSave(first, 42),
+    () => {
+      if (cut) f.equal("cut before recount", rust.truncate(writer, length - 1), 0)
+      overwrite(8)
+    },
+    () => fillAndSave(second, 43),
+  ]
+  parking.park = () => {
+    if (h.head(Head.SYNC_WANT) === h.head(Head.SYNC_DONE)) return disk.load()
+    disk.save()
+  }
+  let step = 0
+  core.beforeTime = () => {
+    const action = steps[step++]
+    if (step === steps.length) core.beforeTime = undefined
+    action!()
+  }
+  const result = allocate(h, fd, 0, length)
+  core.beforeTime = undefined
+  f.equal("both rounds ran", step, steps.length)
+  const checkData = () => {
+    checkByte(f, h, fd, first, 42)
+    checkByte(f, h, fd, second, 43)
+    checkByte(f, h, fd, retained, 1)
+    checkByte(f, h, saved, 0, 8)
+  }
+  if (result !== 0) {
+    f.equal("only a space refusal is allowed", result, Errno.NOSPC)
+    f.equal("no growth on refusal", h.look(FILE).size, cut ? length - 1 : length)
+    checkData()
+    f.equal("retry without writers", allocate(h, fd, 0, length), 0)
+  }
+  f.equal("full length on success", h.look(FILE).size, length)
+  f.equal("stat after success", fstat(h, fd), 0)
+  f.equal("no holes left", blocksOf(h), Math.ceil(length / PAGE) * (PAGE / BLOCK_BYTES))
+  checkData()
+  checkByte(f, h, fd, length - 1, cut ? 0 : 1)
+  f.equal("close writer", rust.close(writer), 0)
+  f.equal("close overwriter", rust.close(other), 0)
+  f.equal("close saved file", close(h, saved), 0)
+  f.equal("close target", close(h, fd), 0)
+  f.isWhole(h)
+}
+
+function checkByte(f: Findings, h: Hand, fd: number, at: number, expected: number): void {
+  f.equal("read surviving byte", readAt(h, fd, at, 1), 0)
+  f.equal("data at " + at, bytesOf(h)[0], expected)
 }

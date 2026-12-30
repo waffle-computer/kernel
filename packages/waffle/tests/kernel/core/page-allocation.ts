@@ -15,7 +15,7 @@ import {
 } from "../world.ts"
 import type { AllocationDisk } from "./allocation-disk.ts"
 import { firstBatch, leavePending } from "./allocation-peer.ts"
-import { afterSave, besideDisk, resizeSaved, Save } from "./allocation-saved.ts"
+import { afterSave, besideDisk, duringRecount, resizeSaved, Save } from "./allocation-saved.ts"
 import { TimedCore } from "./checked.ts"
 import type { Cases, Findings } from "./findings.ts"
 import {
@@ -298,6 +298,18 @@ export function allocationCases(make: (world: World) => Page): Cases {
     "page memfd allocation backs an evicted leaf under a resident outer map after a cut"(f) {
       const start = (DIRECT_PAGES + PAGE_WORDS) * PAGE
       besideDisk((disk) => resizeSaved(f, make, disk, start, SIZE, 0))
+    },
+    "page memfd allocation at capacity survives two saves and two filled holes"(f) {
+      besideDisk(
+        (disk) => duringRecount(f, disk, LONG, LONG_LIMIT, LONG_CACHE, false),
+        LONG_LIMIT + 64,
+      )
+    },
+    "page memfd allocation at capacity survives a cut before the recount"(f) {
+      besideDisk(
+        (disk) => duringRecount(f, disk, LONG, LONG_LIMIT, LONG_CACHE, true),
+        LONG_LIMIT + 64,
+      )
     },
     "page memfd allocation fits after a save frees room and a writer fills a counted hole"(f) {
       saveDuringCount(f, Save.WhenAsked)
