@@ -10,7 +10,8 @@ import {
   CANCEL,
   type Cases,
   joined,
-  childOf, fillProcessRows,
+  childOf,
+  fillProcessRows,
   close,
   isOwn,
   mask,
@@ -46,7 +47,6 @@ function isStopping(p: Program, { slot, pid }: Program["task"]): void {
 }
 /** Another thread of the caller has started a program, and has left. The first one has still to leave. */
 function goesOn(p: Program): void {
-  const { kernel } = p
   const slot = thread(p)
   const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
   p.world.programs.replace(slot, job, NEXT)
