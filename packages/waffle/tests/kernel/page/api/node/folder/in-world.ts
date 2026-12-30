@@ -71,7 +71,7 @@ export function mountIn(
   own: Partial<Computer>,
   asked: Partial<MountedAs> = {},
 ): Table {
-  mountOutside(worlds[0].files)
+  mountOutside(worlds[0])
   const { table, inThread } = folderOf(tree, own, asked)
   for (const world of worlds) addTo(world, inThread(world.kernel))
   return table
