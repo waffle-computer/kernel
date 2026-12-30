@@ -5,6 +5,7 @@
  * Each request has an operation, a name that its caller has made up. Who does not know whether a request got through can
  * make it again: it is done once, and answered the same way each time, for as long as its volume remembers the operation.
  */
+import { inTypeScript } from "../files-in-typescript.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { ActsAs, type PageFilesInRust } from "../../../core.ts"
 import { FileType, Errno as StoreErrno, type Stat as StoreStat } from "../../../tables/files.ts"
@@ -46,8 +47,8 @@ export interface Candidate {
   print(): Promise<string>
   /** Its name in the area, where it waits from then on. */
   wait(area: Area): Promise<string>
-  /** The request was not carried out. */
-  refused(area: Area): Promise<void>
+  /** A caller can reuse its own stage if the request was refused. */
+  readonly keepOnRefusal: boolean
   /** The request is done, by this one or by an earlier one like it. */
   used(area: Area): Promise<void>
 }
@@ -99,8 +100,8 @@ export class Replacing {
   private readonly steps: Steps
   /** By the numbers of their volumes. */
   private readonly areas = new Map<number, Promise<Area>>()
-  /** What runs for an operation, so that a second request for it waits for the first one. */
-  private readonly running = new Map<string, Promise<unknown>>()
+  /** Repeats wait for the same operation. New publications also take turns in their volume. */
+  private readonly running = new Map<string | Area, Promise<unknown>>()
   /** The changes that were counted for a receipt. Only this session knows them. */
   private readonly mutations = new WeakMap<Receipt, number>()
 
@@ -153,7 +154,7 @@ export class Replacing {
       return { version: receipt.version, saved: await this.session.saving.all() }
     })
   }
-  private async inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
+  private async inTurn<T>(key: string | Area, work: () => Promise<T>): Promise<T> {
     const before = this.running.get(key)
     const own = before ? before.then(work, work) : work()
     this.running.set(key, own)
@@ -169,26 +170,40 @@ export class Replacing {
     request: string,
     candidate: Candidate,
   ): Promise<Receipt> {
-    const { area } = from
+    const { area, order } = from
+    // A failed cleanup must not let repeated attempts pile up more waiting files.
+    if (area.needsCleanup) await this.inTurn(area, () => area.clean())
+    const file = await candidate.wait(area)
     try {
-      const job: Job = { ...from, file: await candidate.wait(area) }
-      const receipt = await this.tryOut(job, request)
-      area.keep(job.id, receipt)
-      return receipt
+      // Save the waiting file before taking a turn. Other writes can share this save or pass it.
+      if (order.isDurable) await this.session.saving.sync()
+      return await this.inTurn(area, () => this.publish({ ...from, file }, request))
     } catch (error) {
-      await this.takeBack(area, from.id, candidate).catch(() => {})
+      if (!candidate.keepOnRefusal) await area.release(file).catch(() => {})
       throw error
     }
   }
-  /** The record goes first, and its file only when that has worked. A record without its file says that all went well. */
-  private async takeBack(area: Area, id: string, candidate: Candidate): Promise<void> {
-    await area.takeBack(id)
-    await candidate.refused(area)
+  /** Only the record, move and retirement must be in the same order on the page and after restart. */
+  private async publish(job: Job, request: string): Promise<Receipt> {
+    const { area, id, file } = job
+    // Another publication may have left a record while this one was preparing its file.
+    if (area.needsCleanup) await area.clean()
+    try {
+      const receipt = await this.tryOut(job, request)
+      area.keep(id, receipt)
+      return receipt
+    } catch (error) {
+      area.refuse(id, file)
+      throw error
+    } finally {
+      // A failed cleanup cannot undo a move or replace the original error.
+      if (area.needsCleanup) await area.clean().catch(() => {})
+    }
   }
   private async tryOut(job: Job, request: string): Promise<Receipt> {
     const { area, file, id, order } = job
     for (let tries = 0; tries < TRIES; tries++) {
-      const receipt = await this.announce(job, await area.newReceipt(request, file))
+      const receipt = await this.announce(job, area.newReceipt(request, file))
       if (receipt && (await this.move(job, receipt))) return receipt
       if (receipt) await area.takeBack(id)
     }
@@ -211,7 +226,9 @@ export class Replacing {
       return ROOT
     }
     const change = (): number =>
-      receipt ? area.write(id, receipt) : files.chown(area.row, file, walk.user, walk.user)
+      receipt
+        ? area.write(id, receipt)
+        : inTypeScript(files).chown(area.row, file, walk.user, walk.user)
     const inRust = (rust: PageFilesInRust): number =>
       receipt
         ? area.write(id, receipt)
@@ -237,7 +254,7 @@ export class Replacing {
       return errno
     }
     const change = (): number =>
-      same ? counted(files.rename(area.row, file, walk.directory, walk.name))! : 0
+      same ? counted(inTypeScript(files).rename(area.row, file, walk.directory, walk.name))! : 0
     const inRust = (rust: PageFilesInRust): number | undefined => {
       if (!same) return 0
       const own = { from: area.row, expected: same, unchanged: same, changed: same }
@@ -249,8 +266,6 @@ export class Replacing {
         ),
       )
     }
-    // When the disk is full, that has to come out before anybody sees the file.
-    if (order.isDurable) await this.session.saving.sync()
     must(await this.steps.lookAndChange(look, change, inRust), order.path)
     return same !== undefined
   }

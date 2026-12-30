@@ -10,7 +10,7 @@ import { openThere } from "../../../../kernel/page/disk-open.ts"
 import { ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
 import { troubleOf } from "../../../../kernel/page/disk-trouble.ts"
-import { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { pageFiles } from "../../../../kernel/page/page-files.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import { type FirstLook, VolumeFile } from "../../../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../../../store/disk/disk-loop.ts"
@@ -249,7 +249,7 @@ async function installed(
 export function install({ memory, core }: TestMemory, image: SystemImage): Promise<void> {
   const page = new Kernel(memory, AT, PAGE_OWNER)
   page.mutex.mayPark = false
-  return installImage(new PageFiles(memory, AT, NO_END, pageCore(page, core)?.files), image)
+  return installImage(pageFiles(memory, AT, NO_END, pageCore(page, core)?.files), image)
 }
 /** The disk answers the page whenever that waits. Answers how to end it. */
 function attend(memory: SharedArrayBuffer, disk: SharedDisk): () => void {

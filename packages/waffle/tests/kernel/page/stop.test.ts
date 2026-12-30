@@ -16,7 +16,7 @@ import { openVolume } from "../../../store/disk/volume.ts"
 import { flushedReader } from "../../store/disk/reopens.ts"
 import { sizeOf, valueOf } from "../../store/one-value.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { memoryFor, pageCore, type TestMemory } from "./api/memory.ts"
 import { NO_END } from "./api/start-later.ts"
@@ -42,7 +42,7 @@ const ONE = new Uint8Array([1])
 function pageOn({ memory, core }: TestMemory, at: KernelLayout) {
   const page = new Kernel(memory, at, PAGE_OWNER)
   page.mutex.mayPark = false
-  const files = new PageFiles(memory, at, NO_END, pageCore(page, core)?.files)
+  const files = pageFiles(memory, at, NO_END, pageCore(page, core)?.files)
   return { page, files }
 }
 /** One that has only a volume. Its disk Worker says nothing. */

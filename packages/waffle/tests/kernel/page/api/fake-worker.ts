@@ -14,7 +14,7 @@ import type { PageView } from "../../../../kernel/page/api/life/parking.ts"
 import type { Machine } from "../../../../kernel/page/api/page.ts"
 import { brokenTable } from "../../../../kernel/page/own/broken-table.ts"
 import { Making, type Order } from "../../../../kernel/core/making.ts"
-import { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { pageFiles, type PageFiles } from "../../../../kernel/page/page-files.ts"
 import { packedProblem } from "../../../../kernel/worker/packed.ts"
 import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
@@ -345,7 +345,7 @@ export function makeRuntime(
   const kernel = new Kernel(memory, at, PAGE_OWNER)
   const { runtime, life, lastCalls, supplies, resolve, reject } = startLater(options, SEEN)
   const core = pageCore(kernel, modules)
-  const files = new PageFiles(memory, at, lastCalls, core?.files)
+  const files = pageFiles(memory, at, lastCalls, core?.files)
   const own = workerOn(memory, at, WORKER, [])
   own.make(FOLDERS.concat(Object.keys(programs).map(programAt)))
   // As in `System`: a page may not sleep, and it says which table is broken.

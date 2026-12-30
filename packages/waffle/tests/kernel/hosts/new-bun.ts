@@ -10,7 +10,7 @@ import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { AsRoot } from "../../../kernel/page/own/as-root.ts"
 import { addNameFiles } from "../../../kernel/page/own/name-files.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
 import { addedTo, watchesFor } from "../../../kernel/core-install.ts"
 import { Screens } from "../../../../../lab/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
@@ -63,7 +63,7 @@ function pageOf({ kernel: { memory, at }, core }: SuspendHost): {
   kernel.mutex.mayPark = false
   const inRust = core && new PageInRust(kernel, core.modules, fail)
   kernel.pageCore = inRust
-  const files = new PageFiles(memory, at, new LastCalls(0), inRust?.files)
+  const files = pageFiles(memory, at, new LastCalls(0), inRust?.files)
   watchesFor(kernel, files)
   return { files, screens: new Screens(inRust?.terminals ?? addedTo(kernel).terminals) }
 }

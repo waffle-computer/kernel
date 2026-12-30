@@ -1,42 +1,70 @@
-/** The files as a page uses them. Whoever has a page wait for them does it here, and so no longer than the end of its runtime allows. */
+/** The page selects its file owner before opening any file, including its own system image. */
 import { Whence } from "../abi/wire.ts"
-import { PageTurns } from "./own/page-turns.ts"
-import { type DirSink, Files, type PageFilesInRust } from "../core.ts"
+import type { DirSink, PageFilesInRust } from "../core.ts"
 import { DiskState, Durable, Head } from "../tables/store.ts"
-import { Errno as StoreErrno, type Stat as StoreStat } from "../tables/files.ts"
+import { Errno, type Stat } from "../tables/files.ts"
 import type { KernelLayout } from "../tables/memory.ts"
-import { PAGE_OWNER } from "../tables/layout.ts"
+import type { SharedLock } from "../tables/shared-lock.ts"
+import { FilesInTypescript } from "./own/files-in-typescript.ts"
 import type { LastCalls } from "./own/last-calls.ts"
+import { PageTurns } from "./own/page-turns.ts"
 
 const DISK_PRESENT = 0
 
-export class PageFiles extends Files {
-  private readonly turns: PageTurns | undefined
+export type PageFiles = RustPageFiles | FilesInTypescript
+
+export function pageFiles(
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  lastCalls: LastCalls,
+): FilesInTypescript
+export function pageFiles(
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  lastCalls: LastCalls,
+  inRust: PageFilesInRust | undefined,
+): PageFiles
+export function pageFiles(
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  lastCalls: LastCalls,
+  inRust?: PageFilesInRust,
+): PageFiles {
+  if (inRust) return new RustPageFiles(inRust, lastCalls)
+  return new FilesInTypescript(memory, at, lastCalls)
+}
+
+/** Open handles belong to the page's processes. Only the Rust core can operate on them. */
+class RustPageFiles {
+  readonly memory: SharedArrayBuffer
+  readonly lock: SharedLock
+  readonly w: Int32Array
+  readonly at: KernelLayout
+  private readonly turns: PageTurns
 
   constructor(
-    memory: SharedArrayBuffer,
-    at: KernelLayout,
+    readonly inRust: PageFilesInRust,
     readonly lastCalls: LastCalls,
-    /** The same calls in Rust, as far as they are there and the system has that core. */
-    readonly inRust?: PageFilesInRust | undefined,
   ) {
-    super(memory, at, PAGE_OWNER + 1)
-    // A page may not sleep.
+    this.memory = inRust.rows.memory
+    this.lock = inRust.lock
     this.lock.mayPark = false
-    if (inRust) this.turns = new PageTurns(inRust, this)
-  }
-  override patient(work: () => number): Promise<number> {
-    if (this.turns) return this.turns.run(work)
-    return super.patient(this.lastCalls.step(this.w, work))
+    this.w = inRust.rows.w
+    this.at = inRust.rows.at
+    this.turns = new PageTurns(inRust, this)
   }
 
-  override get isLost(): boolean {
+  patient(work: () => number): Promise<number> {
+    return this.turns.run(work)
+  }
+
+  get isLost(): boolean {
     return Atomics.load(this.w, Head.DISK_GONE) !== DISK_PRESENT
   }
-  override get isDurable(): boolean {
+  get isDurable(): boolean {
     return this.w[Head.DURABLE] === Durable.DISK
   }
-  override askSync(): number {
+  askSync(): number {
     const { w } = this
     const ticket = Atomics.add(w, Head.SYNC_WANT, 1) + 1
     Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
@@ -45,109 +73,86 @@ export class PageFiles extends Files {
     return ticket
   }
 
-  override inoOf(handle: number): number {
-    return this.inRust?.rows.rowOf(handle) ?? super.inoOf(handle)
+  inoOf(handle: number): number {
+    return this.inRust.rows.rowOf(handle)
   }
-  override identityOf(row: number): number {
-    return this.inRust?.rows.identityOf(row) ?? super.identityOf(row)
+  identityOf(row: number): number {
+    return this.inRust.rows.identityOf(row)
   }
   isComputed(row: number): boolean {
-    return this.inRust?.rows.isComputed(row) ?? this.paths.isComputed(row)
+    return this.inRust.rows.isComputed(row)
   }
-  override isElsewhere(row: number): boolean {
-    return this.inRust ? this.inRust.rows.sourceSlot(row) !== 0 : super.isElsewhere(row)
+  isElsewhere(row: number): boolean {
+    return this.inRust.rows.sourceSlot(row) !== 0
   }
 
   /** A handle keeps the row. Only a positive hint needs a consistent look at the source. */
   sourceOfOpen(handle: number): Int32Array | number | undefined {
     const row = this.inoOf(handle)
-    const { inRust } = this
-    if (!inRust) return this.sourceOf(row)
-    if (!inRust.rows.sourceSlot(row)) return undefined
-    const seen = inRust.statOpen(handle)
-    if (typeof seen !== "object") return seen ?? -StoreErrno.BADF
+    if (row < 0) return row
+    if (!this.isElsewhere(row)) return undefined
+    const seen = this.inRust.statOpen(handle)
+    if (typeof seen !== "object") return seen ?? -Errno.BADF
     return seen.aux === 0 ? undefined : seen.source
   }
 
-  /** The row might have changed since the search. Only hold decides whether it still has these contents pending. */
+  /** The row may have changed since the search. Only hold decides whether this source is still pending. */
   holdPending(row: number): number {
-    const { inRust } = this
-    const source = inRust ? inRust.rows.candidate(row) : this.sourceOf(row)
+    const source = this.inRust.rows.candidate(row)
     return source ? this.hold(row, source) : 0
   }
-  override fillContents(row: number, source: Int32Array, bytes: Uint8Array): number {
-    return this.turns?.fill(row, source, bytes) ?? super.fillContents(row, source, bytes)
+  fillContents(row: number, source: Int32Array, bytes: Uint8Array): number {
+    return this.turns.parts(row, source, bytes)()
   }
-  /** Rust keeps it as a file of the page's own process, and closes it. */
-  override hold(ino: number, source: Int32Array): number {
-    const { inRust } = this
-    return inRust ? inRust.sure(inRust.hold(ino, source)) : super.hold(ino, source)
+  bring(row: number, source: Int32Array, bytes: Uint8Array, signal?: AbortSignal): Promise<number> {
+    return this.patient(this.turns.parts(row, source, bytes, signal))
   }
-  override close(handle: number): number {
-    return this.inRust?.close(handle) ?? super.close(handle)
+  hold(ino: number, source: Int32Array): number {
+    return this.inRust.sure(this.inRust.hold(ino, source))
   }
-  // Whoever has opened a file also looks at it, reads, writes and lists it, and has its position.
-
-  override fstat(handle: number, into: StoreStat): number {
-    const seen = this.inRust?.statOpen(handle)
-    if (seen === undefined) return super.fstat(handle, into)
-    if (typeof seen === "number") return seen
+  close(handle: number): number {
+    return this.inRust.close(handle) ?? -Errno.BADF
+  }
+  fstat(handle: number, into: Stat): number {
+    const seen = this.inRust.statOpen(handle)
+    if (typeof seen !== "object") return seen ?? -Errno.BADF
     Object.assign(into, seen)
     return 0
   }
-
-  override readNext(handle: number, into: Uint8Array, shared: boolean): number {
-    const inRust = this.byRust(handle, (files) => files.readNext(handle, into))
-    return inRust ?? super.readNext(handle, into, shared)
+  readNext(handle: number, into: Uint8Array): number {
+    return this.inRust.sure(this.inRust.readNext(handle, into))
   }
-  override read(handle: number, into: Uint8Array, place: number): number {
-    const inRust = this.byRust(handle, (files) => files.read(handle, into, place))
-    return inRust ?? super.read(handle, into, place)
+  read(handle: number, into: Uint8Array, place: number): number {
+    return this.inRust.sure(this.inRust.read(handle, into, place))
   }
-  override writeNext(handle: number, from: Uint8Array, to?: number): number {
-    const inRust = this.byRust(handle, (files) => files.write(handle, from, to))
-    return inRust ?? super.writeNext(handle, from, to)
+  writeNext(handle: number, from: Uint8Array, to?: number): number {
+    return this.inRust.sure(this.inRust.write(handle, from, to))
   }
-  override truncate(handle: number, bytes: number): number {
-    const inRust = this.byRust(handle, (files) => files.truncate(handle, bytes))
-    return inRust ?? super.truncate(handle, bytes)
+  truncate(handle: number, bytes: number): number {
+    return this.inRust.sure(this.inRust.truncate(handle, bytes))
   }
-  override seek(handle: number, offset: number, whence: number, shared: boolean): number {
-    const inRust = this.byRust(handle, (files) => files.seek(handle, offset, whence))
-    return inRust ?? super.seek(handle, offset, whence, shared)
+  seek(handle: number, offset: number, whence: number): number {
+    return this.inRust.sure(this.inRust.seek(handle, offset, whence))
   }
-  override readdir(handle: number, after: number, each: DirSink): number {
-    const inRust = this.byRust(handle, (files) => files.readdir(handle, after, each))
-    return inRust ?? super.readdir(handle, after, each)
+  readdir(handle: number, after: number, each: DirSink): number {
+    return this.inRust.sure(this.inRust.readdir(handle, after, each))
   }
-  /** `undefined` for a file that TypeScript has opened. */
-  private byRust(
-    handle: number,
-    call: (files: PageFilesInRust) => number | undefined,
-  ): number | undefined {
-    const { inRust } = this
-    return inRust?.descriptorOf(handle) && inRust.sure(call(inRust))
-  }
-  /** Throws why no file can be used any more, when the kernel's tables are broken. */
   mustBeWhole(): void {
-    this.inRust?.mustBeWhole()
+    this.inRust.mustBeWhole()
   }
   /** The base for a relative range must be fixed before the lock can wait. */
-  override seekBase(handle: number, whence: number): number {
-    const { inRust } = this
-    if (!inRust) return super.seekBase(handle, whence)
+  seekBase(handle: number, whence: number): number {
     if (whence === Whence.SET) return 0
-    if (whence === Whence.CUR) return inRust.sure(inRust.seek(handle, 0, whence))
-    const seen = inRust.statOpen(handle)
-    return typeof seen === "object" ? seen.size : (seen ?? -StoreErrno.BADF)
+    if (whence === Whence.CUR) return this.seek(handle, 0, whence)
+    const seen = this.inRust.statOpen(handle)
+    return typeof seen === "object" ? seen.size : (seen ?? -Errno.BADF)
   }
-  /** What was deleted is freed after the call, which knows its answer by then. So what is left at the end is no error. */
-  override async reapLater(): Promise<void> {
+
+  /** The change is already committed. Leave any remaining work to recovery if shutdown cannot get the lock. */
+  async reapLater(): Promise<void> {
+    if (!this.w[Head.DYING]) return
     const isTooLate = this.lastCalls.waiting(this.w)
-    // One step of it. No change is open, so this ends none.
-    const free = (): number => this.end()
-    let last: number | undefined = 0
-    while (this.mayReap && last !== undefined)
-      last = await this.lock.whenTaken(free, undefined, () => isTooLate(false))
+    const free = (): boolean => this.inRust.reapStep()
+    while (await this.lock.whenFree(free, undefined, () => isTooLate(false))) {}
   }
 }

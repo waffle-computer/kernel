@@ -10,7 +10,6 @@ import { FileType, newStat, ROOT_INO, Errno as StoreErrno } from "../../../table
 import { FIRST_VOLUME, MountField, MountState, PAGE } from "../../../tables/store.ts"
 import { LockTaken } from "../../../tables/lock.ts"
 import { type MountOptions, mountRow, volumesOf } from "../../../tables/mounts.ts"
-import { Volumes } from "../../../core.ts"
 import type { Root, Unmounted } from "../../../core/mounts-in-rust.ts"
 import { DEVICE_PAGES, devices } from "../../../late/system-image.ts"
 import {
@@ -48,7 +47,6 @@ export class Mounts {
   private readonly all: Mounted[] = []
   private readonly files: PageFiles
   private readonly ways: Ways
-  private readonly volumes: Volumes
   private lastId = 0
   /** The change that runs. Each looks at what the one before it has left. */
   private running: Promise<unknown> = Promise.resolve()
@@ -60,7 +58,6 @@ export class Mounts {
     const { files } = steps
     this.files = files
     this.ways = new Ways(files, steps)
-    this.volumes = new Volumes(files)
     const type = files.isDurable ? MountKind.Saved : MountKind.Memory
     this.enter({ type, volume: FIRST_VOLUME, root: ROOT_INO, place: TOP })
   }
@@ -202,7 +199,7 @@ export class Mounts {
     name: string,
     options: MountOptions,
   ): Promise<Pick<Mounted, "place" | "volume">> {
-    const { files, steps, volumes } = this
+    const { files, steps } = this
     // It needs the lock for longer, and would give it back in the middle of the next step.
     await this.freeEnded()
     if (files.inRust) {
@@ -224,7 +221,7 @@ export class Mounts {
       place = own
       return user
     }
-    const volume = must(await steps.inOneHold(look, () => volumes.mount(place, options)), name)
+    const volume = must(await steps.inOneHold(look, () => files.volumes.mount(place, options)), name)
     return { place, volume }
   }
 
@@ -240,7 +237,7 @@ export class Mounts {
     await this.freeEnded()
   }
   private async takeAway({ root, volume }: Mounted): Promise<Unmounted> {
-    const { files, steps, volumes } = this
+    const { files, steps } = this
     if (files.inRust) return files.inRust.mounts.unmount(steps, root)
     let place: string | undefined
     // A try before this one can have done it, and then found the lock taken while it freed the files.
@@ -253,20 +250,20 @@ export class Mounts {
       place = now
       return ROOT
     }
-    const errno = await steps.inOneHold(look, () => volumes.unmount(place!))
+    const errno = await steps.inOneHold(look, () => files.volumes.unmount(place!))
     return { place, errno: isThere ? errno : 0 }
   }
   /**
    * Frees the files of those that are not mounted any more. When the lock is taken, the next try goes on where this one was.
    */
   private async freeEnded(): Promise<void> {
-    const { files, steps, volumes } = this
+    const { files, steps } = this
     const { w } = files
     const isLeft = (): boolean =>
       volumesOf(w).some((volume) => w[mountRow(volume) + MountField.STATE] === MountState.ENDING)
     // Every call does that first, and this one does nothing else: the root cannot be taken away.
     if (!isLeft()) return
     if (files.inRust) return files.inRust.mounts.free(steps)
-    await steps.attempt(() => volumes.unmount(TOP))
+    await steps.attempt(() => files.volumes.unmount(TOP))
   }
 }

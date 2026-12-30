@@ -39,7 +39,7 @@ test("after a start that failed, programs hear when they can ask for a Worker ag
   const system = await booting
   // The first Worker wants another one beside it.
   const jobs = new WorkerJobs(workerOf(system, HOME))
-  const page = new WorkerJobs(system.kernel)
+  const page = system.kernel
   jobs.setSpare(true)
   jobs.demandWorker()
   const second = await arrival(2)

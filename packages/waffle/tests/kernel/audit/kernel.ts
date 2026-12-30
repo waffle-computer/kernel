@@ -1,4 +1,5 @@
-import { BLOCK_BASE, type Kernel, KernelRows } from "../core.ts"
+import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
+import { BLOCK_BASE, KernelRows } from "../core.ts"
 import {
   BLOCK_BYTES,
   F,
@@ -133,22 +134,22 @@ export function auditKernel(
 }
 
 /** The page must wait asynchronously for the lock. */
-export function auditLive(kernel: Kernel): Promise<string[]> {
-  return kernel.whenTaken(() => auditKernel(kernel, { locked: true }))
+export function auditLive(kernel: TableOwner): Promise<string[]> {
+  return kernel.mutex.whenTaken(() => auditNow(kernel))
 }
 
 export async function auditSystem({
   kernel,
   files,
 }: {
-  kernel: Kernel
+  kernel: TableOwner
   files: Tables
 }): Promise<string[]> {
   return (await auditLive(kernel)).concat(auditFiles(kernel, files))
 }
 
 /** A Worker may sleep. Settle a previous interrupted update without committing a new one. */
-export function auditNow(kernel: Kernel): string[] {
+export function auditNow(kernel: TableOwner): string[] {
   kernel.take()
   try {
     return auditKernel(kernel, { locked: true })

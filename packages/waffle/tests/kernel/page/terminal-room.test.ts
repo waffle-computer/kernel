@@ -1,5 +1,6 @@
 /** Whoever takes the lock before its last holder processes terminal notes must see a completed close. */
 import { afterAll, expect, test } from "bun:test"
+import { inTypeScript } from "../../../kernel/page/own/page-in-typescript.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { Errno, G, MAX_TERMINALS } from "../../../kernel/tables/layout.ts"
 import { PTMX } from "../../../kernel/tables/terminal.ts"
@@ -13,11 +14,12 @@ const PTMX_PATH = "/dev/ptmx"
 
 function make({ page, core }: PageStore): number {
   if (core) return core.terminals.make(ROWS, COLUMNS, OWNER, false)
-  return page.update(() => addedTo(page).terminals.createForPage(ROWS, COLUMNS, OWNER, false))
+  const kernel = inTypeScript(page)
+  return kernel.update(() => addedTo(kernel).terminals.createForPage(ROWS, COLUMNS, OWNER, false))
 }
 
 function closeWhileBusy({ lock, page, core }: PageStore, number: number): void {
-  const side = core?.terminals ?? addedTo(page).terminals
+  const side = core?.terminals ?? addedTo(inTypeScript(page)).terminals
   lock.take()
   try {
     side.askEnd(number)
