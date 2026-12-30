@@ -68,7 +68,7 @@ async function scene() {
   })
   systems.push(system)
   const worker = workerOn(system.memory, system.at, WORKER, [])
-  worker.kernel.begin()
+  worker.jobs.begin()
   const task = newTask(worker, USERS[0]!)
   worker.tasks.push(task)
   worker.root.mkdir(FOLDER)

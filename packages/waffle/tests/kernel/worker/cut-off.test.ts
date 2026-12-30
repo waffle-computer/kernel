@@ -502,10 +502,11 @@ test("a child that another Worker has already goes on there without its parent",
   root.put(PROGRAM, catching(STARTS, false), 0o755)
   // Another Worker takes only a program that it has, and those are the image's.
   root.symlink(DASH, QUIET)
-  const other = (await besideHost(host, kernel.worker + 1)).kernel
-  other.begin()
+  const { kernel: other, jobs } = await besideHost(host, kernel.worker + 1)
+  jobs.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
-  other.addModule(dash, Job.Exec)
+  expect(dash).toBeGreaterThanOrEqual(0)
+  jobs.addModule(dash, Job.Exec)
   let child = NONE
   const { dispatchJob } = kernel
   kernel.dispatchJob = (slot, job, queue) => {

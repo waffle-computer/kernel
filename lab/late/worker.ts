@@ -1,7 +1,8 @@
 /** A Worker whose page brings files late. */
+import { volumesFor } from "../../packages/waffle/tests/kernel/core/volume-calls.ts"
 import { HOME, USER } from "../../packages/waffle/kernel/tables/layout.ts"
 import type { MountOptions } from "../../packages/waffle/kernel/tables/mounts.ts"
-import { type RustCore, Volumes } from "../../packages/waffle/kernel/core.ts"
+import type { RustCore } from "../../packages/waffle/kernel/core.ts"
 import { BLOCK } from "../../packages/waffle/kernel/abi/calls.ts"
 import { Making, type Order, partsOf } from "../../packages/waffle/kernel/core/making.ts"
 import { makePart } from "../../packages/waffle/kernel/core/making-in-rust.ts"
@@ -49,11 +50,11 @@ Object.assign(ops, {
   },
   mount(path: string, options?: MountOptions) {
     const { files, host } = running()
-    return files.patient(() => new Volumes(files, host.core).mount(path, options))
+    return files.patient(() => volumesFor(host).mount(path, options))
   },
   unmount(path: string) {
     const { files, host } = running()
-    return files.patient(() => new Volumes(files, host.core).unmount(path))
+    return files.patient(() => volumesFor(host).unmount(path))
   },
   giveDir(path: string): Promise<number> {
     const { files, host: { core } } = running()

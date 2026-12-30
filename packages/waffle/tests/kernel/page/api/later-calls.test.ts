@@ -11,6 +11,7 @@ import {
 } from "../../../../kernel/page/types/programs.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { exited, NONE } from "../../../../kernel/tables/layout.ts"
+import { endProcess } from "../../processes.ts"
 import { workerOn } from "../beside.ts"
 import { failureOf, one, until } from "./catalog/world.ts"
 import { atOnce, begin, endPages, failOnce, NOT_LOADED, settled, source } from "./later-page.ts"
@@ -51,12 +52,12 @@ test("a program that ends without a word is enough too", async () => {
   await process.start({ ...plan, descriptors }, new AbortController().signal)
   await settled()
   expect(download).toHaveBeenCalledTimes(0)
-  const { kernel: worker } = workerOn(kernel.memory, kernel.at, WORKER, [])
-  worker.begin()
-  const slot = worker.nextJob()
-  worker.takeJob(slot)
-  worker.finishJob(slot)
-  worker.end(slot, exited(0))
+  const { kernel: worker, jobs } = workerOn(kernel.memory, kernel.at, WORKER, [])
+  jobs.begin()
+  const slot = jobs.nextJob()
+  expect(slot).not.toBe(NONE)
+  jobs.finishJob(slot)
+  endProcess(worker, slot, exited(0))
   await until(() => download.mock.calls.length > 0)
 })
 test("nothing asks for it once the runtime ends", async () => {
