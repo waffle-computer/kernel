@@ -1,5 +1,6 @@
 /** Why a program gets no instance, and whether it may get one later. */
 import { ENOEXEC, ENOMEM } from "../../abi/wire.ts"
+import { KernelError } from "../../tables/kernel-error.ts"
 import { Errno } from "../../tables/layout.ts"
 import { isFailedAllocation } from "../../../proc/intrinsics/allocation.ts"
 
@@ -32,8 +33,12 @@ export const mayPass = (error: unknown): boolean =>
 export const hasNoMemory = (error: unknown): boolean =>
   error instanceof NoRoom || isExhausted(error)
 
-/** Why the browser doesn't take a program. A download that failed is a `TypeError`, and an import that nobody has a `LinkError`. */
+/**
+ * Why a program can't start. The kernel has an error number of its own. From the browser a download that failed is a `TypeError`,
+ * and an import that nobody has a `LinkError`.
+ */
 export function reasonOf(error: unknown): number {
+  if (error instanceof KernelError) return error.errno
   const { CompileError, LinkError } = WebAssembly
   if (error instanceof CompileError || error instanceof LinkError) return ENOEXEC
   return error instanceof TypeError ? Errno.IO : ENOMEM
