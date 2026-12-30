@@ -142,7 +142,7 @@ export type Step = readonly [what: string, work: () => number]
  * good, and keep the tables.
  */
 export async function installImage(
-  files: (Files & { readonly inRust?: undefined }) | (Pick<Files, "patient"> & { readonly inRust: PageFilesInRust }),
+  files: (Files & { readonly inRust?: undefined }) | (Pick<Files, "patient" | "isDurable"> & { readonly inRust: PageFilesInRust }),
   image: SystemImage,
   over?: AbortSignal,
 ): Promise<void> {

@@ -47,7 +47,6 @@ test("whoever waits for a lock hears at once that nobody wants it, and the locks
   const { filesystem, files, kernel } = all
   expect(all.core !== undefined).toBe(selected !== Core.TYPESCRIPT)
   await filesystem.writeFile("/data", "0123456789")
-  kernel.handles = files
   const before = processes(all)
   const session = new Session(files)
   const { saving, steps } = session
