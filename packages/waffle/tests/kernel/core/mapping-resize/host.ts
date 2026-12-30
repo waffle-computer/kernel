@@ -25,6 +25,8 @@ export const Need = {
   Transfer: -(2 ** 31) + 3,
   Resize: -(2 ** 31) + 4,
 } as const
+/** What a step of a resize says. After `Published` the call never begins again. */
+export const Progress = { Done: 0, More: 1, Shorter: 2, Published: 3 } as const
 const STATE_BYTES = 64
 /** More steps than any case here takes. */
 const MOST = 4096
@@ -99,11 +101,15 @@ export class Host {
   private readonly area: DataView
   /** Runs when nobody holds a part, after so many steps of a resize. */
   between: ((steps: number) => void) | undefined
+  /** Hears what each step of a resize has answered. */
+  heard: ((answer: number) => void) | undefined
   /** Runs under Busy, before the host does what an answer says. */
   beforeTransfer: (() => void) | undefined
   /** The disk brings what was asked for. */
   serve: (() => void) | undefined
   steps = 0
+  /** What the last step of a resize has left. */
+  private state = new Uint8Array(STATE_BYTES)
 
   constructor(
     readonly core: TimedCore,
@@ -214,6 +220,8 @@ export class Host {
         if (answer >= 0) state = this.core.stage.slice(0, STATE_BYTES)
         return answer
       }, true)
+      this.state = state
+      this.heard?.(errno)
       if (errno <= 0) return { errno, state }
       action = Resize.Continue
       this.between?.(++this.steps)
@@ -230,6 +238,13 @@ export class Host {
       assert.equal(this.calls.mapping_resize(this.caller, fd, action), 1)
     }
     return this.action(fd, this.core.stage.slice(0, STATE_BYTES), Resize.Abandon)
+  }
+
+  /** The host doesn't go on with the last resize. */
+  abandon(fd: number): number {
+    const answer = this.action(fd, this.state, Resize.Abandon)
+    this.state = this.core.stage.slice(0, STATE_BYTES)
+    return answer
   }
 
   private action(fd: number, state: Uint8Array, action: number): number {
@@ -424,6 +439,8 @@ export class Mapped {
       assert.equal(mappings.call("mapping_busy", caller, part, Busy.Release), 0)
       this.homes.delete(part)
     }
+    // A file that is removed and closed goes with its last part. Whoever lets go of that frees it.
+    this.world.kernel.core!.reap()
   }
   private pass({ part, buffer }: Home, action: Pages): void {
     const { mappings: calls, caller } = this.host

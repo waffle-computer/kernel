@@ -1,7 +1,7 @@
 //! The guest gives the bridge addresses, never row numbers. Between trusted
 //! callers references are one-based, as in the tables. Zero means absent.
-use crate::Answer;
 use crate::layout::group;
+use crate::{Answer, Small};
 
 pub const PAGE: u32 = group::PAGE_BYTES as u32;
 pub const PIECE: u32 = 16 * 1024;
@@ -71,6 +71,21 @@ crate::numbered! { Goal
     Gap = 3,
     // The size is published. What was behind it is cleared.
     Clear = 4,
+}
+crate::numbered! { Progress
+    Done = 0,
+    More = 1,
+    // More, and the file is shorter already, but not as short as wanted.
+    Shorter = 2,
+    // The size is there, and only homes are left to clear. The call must not
+    // begin again: that could take away what somebody has appended since.
+    Published = 3,
+}
+impl Small for Progress {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
 }
 
 pub mod protection {

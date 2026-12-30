@@ -11,20 +11,19 @@ use super::backing::Exposed;
 use crate::asks::identity;
 use crate::calls::{Caller, begin};
 use crate::cuts::{drop_charged, end_charged, end_cut, note_charged};
-use crate::held::{Step, opened};
 use crate::inodes::{dirty_inode, lacks_room, no_room};
 use crate::memory_files::seals;
 use crate::needs::{Need, TRANSFER};
 use crate::notices::{By, tell, tell_open};
 use crate::pages::{Halt, pages_of};
 use crate::writes::{self, Stopped, write_edit};
-use abi::layout::{Errno, step, told};
-use abi::mappings::{Goal, MappingResize, Resize};
+use abi::layout::{Errno, told};
+use abi::mappings::{Goal, MappingResize, Progress, Resize};
 use abi::{Answer, Numbered, Refusal};
 use ground::Cut;
 use ground::edit::{Edit, edit};
 use ground::host;
-use ground::ids::{HandleId, InodeId, Node, Owner};
+use ground::ids::{FileId, HandleId, InodeId, Node, Owner};
 use ground::lock::{self, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::Area;
@@ -39,8 +38,8 @@ const READY: i32 = RESIZE + 1;
 const PREPARED: i32 = READY + 1;
 
 /// The thread keeps the file of a `truncate` by its path. When a handler has
-/// run since, it can keep none or another one. Until the last length is there,
-/// that call begins anew.
+/// run since, it can keep none or another one, and that call begins anew. Once
+/// the length is there, the call needs no such file.
 const KEPT: i32 = -1;
 
 const _: MappingResize = mapping_resize;
@@ -59,6 +58,13 @@ impl Whose {
             inode,
             number: identity(inode.row()),
         }
+    }
+    /// The file itself, as long as somebody has it open or can find it.
+    #[inline(always)]
+    fn there(self) -> Option<InodeId> {
+        let row = self.inode.row();
+        let is_used = !row.links().is(0) || !row.opens().is(0);
+        (is_used && Whose::of(self.inode) == self).then_some(self.inode)
     }
 }
 
@@ -242,6 +248,19 @@ impl Plan {
         stage.put_long(slot::LOSSES, pair(self.losses, number));
         self.seen.save(area);
     }
+    /// The file has the length that the call wants. The rest is for the homes.
+    #[inline(always)]
+    fn is_published(&self) -> bool {
+        self.goal == Goal::Clear
+    }
+    #[inline(always)]
+    fn progress(&self) -> Progress {
+        if self.is_published() {
+            Progress::Published
+        } else {
+            Progress::More
+        }
+    }
 }
 
 impl Seen {
@@ -299,34 +318,43 @@ struct Target {
 /// else may be changed. One of `O_TRUNC` needs no right.
 #[inline(always)]
 fn target_of(me: Caller, fd: i32, file: Whose) -> Option<Target> {
-    let target = if fd == KEPT {
-        Target {
-            inode: me.thread.cuts().get().inode()?,
-            handle: None,
-        }
-    } else {
-        let handle = opened(me, fd, Step(step::LATER)).ok()?.row().handle();
-        let handle = handle.get()?;
-        let Some(Node::Stored(inode)) = handle.row().node().get() else {
-            return None;
-        };
-        Target {
+    if fd == KEPT {
+        let inode = me.thread.cuts().get().inode()?;
+        return (Whose::of(inode) == file).then_some(Target {
             inode,
-            handle: Some(handle),
-        }
+            handle: None,
+        });
+    }
+    // The page can have made another call since the last step, which keeps its
+    // own open file.
+    if let Some(open) = me.thread.uses().get()
+        && let Some(target) = opened_as(open, file)
+    {
+        return Some(target);
+    }
+    opened_as(me.descriptor(fd)?.file(), file)
+}
+#[inline(always)]
+fn opened_as(open: FileId, file: Whose) -> Option<Target> {
+    let handle = open.row().handle().get()?;
+    let Some(Node::Stored(inode)) = handle.row().node().get() else {
+        return None;
     };
-    (Whose::of(target.inode) == file).then_some(target)
+    (Whose::of(inode) == file).then_some(Target {
+        inode,
+        handle: Some(handle),
+    })
 }
 
-/// 1 while there is more to do. With `TRANSFER` the host clears that range of
-/// the held home before anything else.
+/// Says how far it is, see `Progress`. With `TRANSFER` the host clears that
+/// range of the held home before anything else.
 #[unsafe(no_mangle)]
 pub extern "C" fn mapping_resize(caller: u32, fd: i32, action: i32) -> Answer {
     let (me, mut outside) = begin(caller);
     run(&mut outside, me, fd, action).into()
 }
 #[inline(always)]
-fn run(outside: &mut Outside, me: Caller, fd: i32, action: i32) -> Result<bool, Refusal> {
+fn run(outside: &mut Outside, me: Caller, fd: i32, action: i32) -> Result<Progress, Refusal> {
     let area = me.area();
     let action = Resize::from_number(action).ok_or(Errno::EINVAL)?;
     if action == Resize::Begin {
@@ -338,13 +366,13 @@ fn run(outside: &mut Outside, me: Caller, fd: i32, action: i32) -> Result<bool, 
         // keeps the plan, before the step takes the tag away.
         Plan::begin(me)?;
         access::begin_step(area);
-        return Ok(true);
+        return Ok(Progress::More);
     }
     access::begin_step(area);
     let caller = me.number();
     let done = match action {
-        Resize::Abandon => return give_up(caller, fd).map(|()| false),
-        Resize::Ready => arm(me, fd).map(|()| false),
+        Resize::Abandon => return give_up(caller, fd).map(|()| Progress::Done),
+        Resize::Ready => arm(me, fd).map(|()| Progress::Done),
         Resize::Begin | Resize::Continue => go_on(outside, me, fd),
     };
     if matches!(done, Err(Refusal::Errno(_))) {
@@ -353,7 +381,7 @@ fn run(outside: &mut Outside, me: Caller, fd: i32, action: i32) -> Result<bool, 
     done
 }
 #[inline(always)]
-fn go_on(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal> {
+fn go_on(outside: &mut Outside, me: Caller, fd: i32) -> Result<Progress, Refusal> {
     let caller = me.number();
     let ms = host::now(outside);
     let done = write_edit::<false, _>(outside, me.worker, |edit| {
@@ -361,11 +389,16 @@ fn go_on(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal> {
             .unpack()
             .map_err(Stopped::from)
     });
-    done.map_err(|stopped| match stopped {
+    let more = done.map_err(|stopped| match stopped {
         Stopped::Room(_) => Errno::ENOSPC.into(),
         Stopped::Halt(Halt::Refused(refusal)) => refusal,
         Stopped::Halt(Halt::Cold(_) | Halt::Torn) => ground::trap(),
-    })
+    })?;
+    if !more {
+        return Ok(Progress::Done);
+    }
+    // The step has left the plan on the stage.
+    Ok(Plan::load(me.area())?.progress())
 }
 
 /// The plan stays on the stage between two calls. A function of its own: the
@@ -377,15 +410,12 @@ fn take_step(edit: Edit, caller: u32, fd: i32, ms: f64) -> Packed<Result<bool, H
 #[inline(always)]
 fn one_step(edit: Edit, me: Caller, fd: i32, ms: f64) -> Result<bool, Halt> {
     let mut plan = Plan::load(me.area())?;
-    let Some(target) = target_of(me, fd, plan.file) else {
-        if plan.goal != Goal::Clear {
-            return Err(Errno::EBADF.into());
-        }
-        // The file has its length. What is left in the homes goes with the
-        // next growth.
-        end_charged(*edit, me.thread);
-        return Ok(false);
-    };
+    if plan.is_published() {
+        let more = plan.clear_behind(edit, me)?;
+        plan.save(me.area());
+        return Ok(more);
+    }
+    let target = target_of(me, fd, plan.file).ok_or(Errno::EBADF)?;
     let more = plan.step(edit, me, target, ms).map_err(|halt| match halt {
         Halt::Cold(page) => Need::Page(target.inode, page).note(me.area()).into(),
         halt => halt,
@@ -399,9 +429,20 @@ fn one_step(edit: Edit, me: Caller, fd: i32, ms: f64) -> Result<bool, Halt> {
 /// that it has charged go. A length that is published stays.
 #[inline(never)]
 fn give_up(caller: u32, fd: i32) -> Result<(), Refusal> {
-    drop_charged(caller)?;
     let (me, mut outside) = begin(caller);
-    let Plan { file, seen, .. } = Plan::load(me.area())?;
+    let plan = match Plan::load(me.area()) {
+        Ok(plan) => plan,
+        Err(errno) => {
+            drop_charged(caller)?;
+            return Err(errno.into());
+        }
+    };
+    // Then it holds nothing. The page can end here while somebody has the lock.
+    if plan.is_published() {
+        return Ok(());
+    }
+    drop_charged(caller)?;
+    let Plan { file, seen, .. } = plan;
     if target_of(me, fd, file).is_none() {
         return Ok(());
     }
@@ -412,23 +453,32 @@ fn give_up(caller: u32, fd: i32) -> Result<(), Refusal> {
             Ok(())
         });
     }
-    let Seen { since, own, .. } = seen;
-    if since == own {
+    if seen.since == seen.own {
         return Ok(());
     }
-    // Nobody has changed the file, and the page can make the same call again.
     edit(&mut outside, me.worker, |edit| {
-        let Some(Target { inode, .. }) = target_of(me, fd, file) else {
-            return Ok(());
-        };
-        let contents = inode.row().contents();
-        if contents.is(own) {
-            edit.open(inode);
-            edit.set(contents, since);
-            dirty_inode(edit, inode);
-        }
+        give_stamp_back(edit, caller, fd);
         Ok(())
     })
+}
+
+/// When nobody has changed the file, the page can make the same call again. A
+/// function of its own for the same reason as `take_step`.
+#[inline(never)]
+fn give_stamp_back(edit: Edit, caller: u32, fd: i32) {
+    let me = Caller::of(caller);
+    let Ok(Plan { file, seen, .. }) = Plan::load(me.area()) else {
+        return;
+    };
+    let Some(Target { inode, .. }) = target_of(me, fd, file) else {
+        return;
+    };
+    let contents = inode.row().contents();
+    if contents.is(seen.own) {
+        edit.open(inode);
+        edit.set(contents, seen.since);
+        dirty_inode(edit, inode);
+    }
 }
 
 /// What a write looks at in its own edit. The host makes that write next. This
@@ -461,14 +511,6 @@ impl Plan {
         let inode = target.inode;
         let live = inode.row().size().get() as u64;
         self.follow(inode, live);
-        if self.goal == Goal::Clear {
-            let from = self.cursor.max(live);
-            if self.clear(edit, me, inode, from, self.old)? {
-                return Ok(true);
-            }
-            finish(edit, me, target);
-            return Ok(false);
-        }
         // Under the same lock as the new length, or it could cut off what
         // somebody has written since.
         if !self.seen.is_still(inode.row()) {
@@ -487,7 +529,7 @@ impl Plan {
         let more = writes::resize(edit, me.process, inode, self.end as f64, ms)?;
         if grows {
             // Pages behind the new end belong to an allocation under way.
-            finish(edit, me, target);
+            publish(edit, me, target);
             return Ok(false);
         }
         if more {
@@ -495,10 +537,22 @@ impl Plan {
             // their model, and this one is taken back.
             return Err(Errno::EAGAIN.into());
         }
+        publish(edit, me, target);
         self.old = live;
         self.goal = Goal::Clear;
         self.cursor = self.end;
         Ok(true)
+    }
+
+    /// Clears the next home of a file that has its length. The call holds
+    /// nothing any more, so others can have closed the file or removed it.
+    #[inline(always)]
+    fn clear_behind(&mut self, edit: Edit, me: Caller) -> Result<bool, Refusal> {
+        let Some(inode) = self.file.there() else {
+            return Ok(false);
+        };
+        let live = inode.row().size().get() as u64;
+        self.clear(edit, me, inode, self.cursor.max(live), self.old)
     }
 
     /// A plan for another size, or after a loss of pages, begins anew.
@@ -506,7 +560,7 @@ impl Plan {
     fn follow(&mut self, inode: InodeId, live: u64) {
         let losses = inode.losses().get();
         let grows = matches!(self.goal, Goal::Grow | Goal::Gap);
-        if self.goal == Goal::Clear || grows && self.old == live && self.losses == losses {
+        if grows && self.old == live && self.losses == losses {
             return;
         }
         if self.goal != Goal::Gap {
@@ -561,7 +615,7 @@ impl Plan {
         inode: InodeId,
         from: u64,
         end: u64,
-    ) -> Result<bool, Halt> {
+    ) -> Result<bool, Refusal> {
         let Some(part) = access::first(edit.quiet(), inode, from, end)? else {
             return Ok(false);
         };
@@ -595,9 +649,10 @@ fn reserve(
     Packed::new(charged)
 }
 
-/// Once for the whole call.
+/// The file has the length that the call wants. Those who watch it hear of that
+/// with the same edit, and the call needs neither the file nor its pages.
 #[inline(always)]
-fn finish(edit: Edit, me: Caller, target: Target) {
+fn publish(edit: Edit, me: Caller, target: Target) {
     let Target { inode, handle } = target;
     match handle {
         Some(handle) => {

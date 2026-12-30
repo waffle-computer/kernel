@@ -9,11 +9,17 @@ const BOTH = 2 * PART
 const ONE = filled(1, NEW)
 const WORD = Int32Array.BYTES_PER_ELEMENT
 
+const saidBeside = (page: Host): Int32Array =>
+  new Int32Array(page.stage.buffer, page.areaAt + AREA.ASKED, ASKED.WORDS)
+/** The page says that anew for each call. */
+export function namesNothing(page: Host): void {
+  saidBeside(page).fill(0)
+}
 /** What the page has seen of the file goes beside its next calls, as `sayOf` of the page does it. */
-function names({ h }: Scene, page: Host): void {
+export function namesVersion({ h }: Scene, page: Host): void {
   const { at, store } = h.world
   const row = at.inode + fileRow(h, PATH) * InodeField.WORDS
-  const said = new Int32Array(page.stage.buffer, page.areaAt + AREA.ASKED, ASKED.WORDS)
+  const said = saidBeside(page)
   said.fill(0)
   said[ASKED.INO] = store[row + InodeField.FILE]! & ~ON_DISK
   said[ASKED.VOLUME] = store[row + InodeField.VOLUME]!
@@ -38,7 +44,7 @@ function appendsAfter(
   const page = s.mapped.onPage()
   const { left } = s
   const what = `from ${from} to ${to}${isNamed ? " with a version" : ""}, an append after step ${at}`
-  if (isNamed) names(s, page)
+  if (isNamed) namesVersion(s, page)
   let end: number | undefined
   page.between = (steps) => {
     if (steps !== at) return
@@ -86,7 +92,7 @@ export function beginsAgain(f: Findings): void {
   leaveBehindEnd(s, PIECE)
   const page = s.mapped.onPage()
   const { left } = s
-  names(s, page)
+  namesVersion(s, page)
   f.equal("give up", page.givenUp(s.fd, BOTH), 0)
   f.equal("pages that files can have", s.left, left)
   f.equal("length", s.size, PIECE)

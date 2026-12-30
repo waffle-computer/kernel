@@ -39,6 +39,13 @@ import {
 } from "./mapping-resize/other-file.ts"
 import { appendsBetween, beginsAgain } from "./mapping-resize/page-version.ts"
 import {
+  betweenSteps,
+  endsUnderLock,
+  endsWithoutFile,
+  saysWhen,
+  tellsOnce,
+} from "./mapping-resize/published.ts"
+import {
   filled,
   leaveBehindEnd,
   MANY_PAGES,
@@ -452,6 +459,11 @@ const cases: Cases = {
   "a handler puts another file behind the descriptor": otherBehindDescriptor,
   "a handler puts a new file into the row of the first": otherInSameRow,
   "a handler cuts another file by its path": otherByPath,
+  "a step says that a shorter length is there from then on": saysWhen,
+  "other calls come between two steps of a shrink whose length is there": betweenSteps,
+  "who watches a file hears once of its new length": tellsOnce,
+  "a shrink whose length is there ends while somebody has the lock": endsUnderLock,
+  "a shrink whose length is there needs nobody to hold its file": endsWithoutFile,
   "a handler in the middle of a long cut stops a resize of its own": besideCut,
   "a resize works after a handler has jumped out of a long cut": afterJump,
   "another thread charges anew what goes with an abandoned call": besideAnother,
