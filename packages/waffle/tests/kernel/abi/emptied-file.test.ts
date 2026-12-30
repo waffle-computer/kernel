@@ -8,7 +8,7 @@ import { handlesOf, orphansOf } from "../audit/handles.ts"
 import "../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { FileActionKind } from "../../../kernel/abi/calls.ts"
-import { Access, Open, rightsOfAccess } from "../../../kernel/abi/wire.ts"
+import { Access, Guest, Open, rightsOfAccess } from "../../../kernel/abi/wire.ts"
 import type { Files } from "../core.ts"
 import { Program } from "../compare/program.ts"
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
@@ -202,11 +202,12 @@ const orders = (count: number, turns: number, first = 1): number[][] =>
       )
 function newScene(isShared = false): { world: World; other: World } {
   const world = makeWorld()
-  const { kernel, at, tasks, guest, calls, seat } = world
+  const { kernel, at, tasks } = world
   const other = newWorker(kernel.memory, at, OTHER, tasks)
   if (!isShared) return { world, other }
+  const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }))
-  return { world: world.with({ five: answering.five(calls, seat, guest) }), other }
+  return { world: world.with({ guest }), other }
 }
 /** Makes the call with the moves in every order. How many different files it has opened, and in how many turns. */
 function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string> {

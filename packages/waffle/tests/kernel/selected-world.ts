@@ -1,6 +1,8 @@
 /** A fixture owns its seat already. Bind the same Worker, guest imports and waits as a running program. */
+import { GONE } from "../../kernel/abi/calls.ts"
+import { LEAVE } from "../../kernel/abi/trap.ts"
 import { type FiveCalls, SIGNATURES } from "../../kernel/abi/file-calls.ts"
-import { causeOf, parkPlacement, type Seat } from "../../kernel/abi/placement.ts"
+import { causeOf, clearSeat, parkPlacement, type Seat } from "../../kernel/abi/placement.ts"
 import type { Guest } from "../../kernel/abi/wire.ts"
 import { makeGuestImports } from "../../kernel/calls/imports.ts"
 import type { Beside } from "../../kernel/core/core.ts"
@@ -52,6 +54,7 @@ const never = (): never => {
 
 /** Only the bridge may answer these five imports. Preserve the original thrown cause. */
 function throughBridge(
+  calls: RustCalls,
   seat: Seat<Task>,
   beside: Beside,
   key: Name,
@@ -66,7 +69,12 @@ function throughBridge(
       if (typeof answer !== "number") throw new Error(`no answer for ${name}`)
       return answer
     } catch (error) {
-      throw causeOf(seat, error)
+      const cause = causeOf(seat, error)
+      // Unblocking a fatal signal ends a guest. The five-call fixture reports that exit as GONE.
+      if (name !== IMPORTS.mask.name || cause !== LEAVE || !calls.gone(seat.proc)) throw cause
+      clearSeat(seat)
+      for (const note of seat.notes) note.forget()
+      return GONE
     }
   }
 }
@@ -87,7 +95,7 @@ export function fiveInRust(calls: RustCalls, seat: Seat<Task>, guest: Guest): Fi
   const through = (key: Name) => {
     const { module, name } = IMPORTS[key]
     const call = imports[module]?.[name]
-    return throughBridge(seat, beside, key, initial.has(call) ? undefined : call)
+    return throughBridge(calls, seat, beside, key, initial.has(call) ? undefined : call)
   }
   const mask = through("mask")
   return {
