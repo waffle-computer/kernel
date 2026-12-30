@@ -25,14 +25,14 @@ function waitsForDisk({ words }: World, slot: number): boolean {
 }
 /** The word on which each process and each Worker sleeps. It changes when somebody wakes them. */
 function wakeWords({ words, kernel, at }: World): ReadonlyMap<string, number> {
-  const processes = Array.from(
-    { length: at.processes },
-    (_, slot) => [`process ${slot}`, kernel.proc(slot, P.Wake)] as const,
-  )
-  const workers = Array.from(
-    { length: MAX_WORKERS },
-    (_, worker) => [`Worker ${worker}`, words[WORKER_BASE + worker * W.WORDS + W.Wake]!] as const,
-  )
+  const processes = Array.from({ length: at.processes }, (_, slot): [string, number] => [
+    `process ${slot}`,
+    kernel.proc(slot, P.Wake),
+  ])
+  const workers = Array.from({ length: MAX_WORKERS }, (_, worker): [string, number] => [
+    `Worker ${worker}`,
+    words[WORKER_BASE + worker * W.WORDS + W.Wake]!,
+  ])
   return new Map(processes.concat(workers))
 }
 /** Two threads that wait for the disk, and what was in the tables when it was lost. */
