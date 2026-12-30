@@ -7,11 +7,12 @@ import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
 import { type ChildStart, Disposition, MaskChange } from "../../../kernel/tables/process.ts"
 import { App, APP_BASE } from "../../../kernel/tables/rows.ts"
+import type { PipePair } from "../../../kernel/core/host-calls.ts"
+import { InputDemand } from "../../../kernel/core/shared-numbers.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
-import { InputDemand } from "../../../kernel/core/shared-numbers.ts"
-import { hasBegun, type Kernel, type PipePair, ProgramFiles, ringAlarm, setAlarm } from "../core.ts"
+import { hasBegun, type Kernel, ProgramFiles, ringAlarm, setAlarm } from "../core.ts"
 import {
   F,
   FileKind,
