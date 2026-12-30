@@ -5,8 +5,9 @@ import { canceled } from "../../own/last-calls.ts"
 import type { FileCalls } from "./calls.ts"
 
 export class ComingCalls {
-  /** Aborted when no call gets files any more. */
   private readonly over = new AbortController()
+  /** Aborted when no call gets files any more. That is after the end of the runtime has begun, because the last writes still need them. */
+  readonly signal = this.over.signal
   private readonly waiting = new Set<Promise<unknown>>()
   /** All calls wait for the same promise, so none overtakes one before it. */
   private readonly load: () => Promise<void>
@@ -14,7 +15,7 @@ export class ComingCalls {
 
   constructor(load: () => Promise<FileCalls>) {
     this.load = memoizeLoad(async () => {
-      this.calls = await unlessAborted(load(), this.over.signal)
+      this.calls = await unlessAborted(load(), this.signal)
     })
   }
   /** `work` begins at once when the code is there, and after the calls that have waited for it. */

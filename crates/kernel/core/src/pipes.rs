@@ -3,7 +3,7 @@
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
 //!
 //! Only a long read has them from the ring itself, see `show`, and a long write into an empty pipe brings a block, see `lent.rs`.
-use crate::calls::{ANOTHER_BY_NOW, Caller, begin};
+use crate::calls::{Caller, begin, changed};
 use crate::fifos;
 use crate::files::{bind, new_file, note_maker};
 use crate::held::{Step, keep, opened};
@@ -124,7 +124,7 @@ pub fn wait_for_room(me: Locked, pipe: PipeId) -> &'static WaitList {
 
 /// The pipe behind an open file that is this end of one or a FIFO, open for this. Anything else is not for here.
 #[inline(always)]
-fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
+fn end_of(quiet: Quiet, row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
     if !is_open {
         return Err(Errno::EBADF.into());
     }
@@ -138,12 +138,17 @@ fn end_of(row: &File, end: FileKind, is_open: bool) -> Result<PipeId, Refusal> {
     match row.kind().get() {
         Some(FileKind::Folder) => Err(Refusal::Outside),
         Some(FileKind::Terminal) => Err(Refusal::NotHere),
-        _ => Err(ANOTHER_BY_NOW),
+        _ => Err(changed(quiet, row)),
     }
 }
 #[inline(always)]
-pub fn end_to_write(row: &File) -> Result<PipeId, Refusal> {
-    end_of(row, FileKind::PipeWrite, row.flags().get().may_write())
+pub fn end_to_write(quiet: Quiet, row: &File) -> Result<PipeId, Refusal> {
+    end_of(
+        quiet,
+        row,
+        FileKind::PipeWrite,
+        row.flags().get().may_write(),
+    )
 }
 /// A part of the ring from a position of the stream on, and what goes around its end.
 #[inline(always)]
@@ -168,7 +173,12 @@ pub fn read(
     lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
-        let pipe = end_of(file.row(), FileKind::PipeRead, flags.may_read())?;
+        let pipe = end_of(
+            locked.quiet(),
+            file.row(),
+            FileKind::PipeRead,
+            flags.may_read(),
+        )?;
         let row = pipe.row();
         let there = held(row);
         if there == 0 {
@@ -267,7 +277,7 @@ pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32, how: 
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
         let file = opened(me, fd, Step(how))?;
-        let Some(pipe) = pipe_to_read(file) else {
+        let Some(pipe) = pipe_to_read(locked.quiet(), file) else {
             return Ok(false);
         };
         let row = pipe.row();
@@ -284,12 +294,12 @@ pub extern "C" fn finish_read(caller: u32, fd: i32, tail: u32, count: u32, how: 
 }
 /// The pipe that a read of this file takes its bytes from.
 #[inline(always)]
-fn pipe_to_read(file: FileId) -> Option<PipeId> {
+fn pipe_to_read(quiet: Quiet, file: FileId) -> Option<PipeId> {
     let row = file.row();
     if row.kind().is(FileKind::Socket) {
         return row.socket().get().row().incoming().get();
     }
-    end_of(row, FileKind::PipeRead, row.flags().get().may_read()).ok()
+    end_of(quiet, row, FileKind::PipeRead, row.flags().get().may_read()).ok()
 }
 
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
@@ -303,7 +313,7 @@ pub fn write(
 ) -> Result<u32, Stop> {
     lock::with_hot(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
-        let pipe = end_to_write(file.row())?;
+        let pipe = end_to_write(locked.quiet(), file.row())?;
         let row = pipe.row();
         if row.readers().is(0) {
             return Err(Errno::EPIPE.into());

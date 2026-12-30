@@ -17,7 +17,7 @@ use crate::waits::{wait_if_it_may, wake_waiters};
 use abi::layout::{FileKind, shown};
 use abi::{Answer, Refusal, Reply, Stop};
 use ground::ids::{BlockId, FileId, Owner, PipeId};
-use ground::lock::{self, Locked, Outside};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::files::BlockOwner;
 
 /// Lends a block for the next step of a write of `bytes`, and answers how many of them it is for. The stage has its number and where
@@ -44,7 +44,7 @@ pub extern "C" fn take_block(
         if for_sockets && !file.row().kind().is(FileKind::Socket) {
             return Ok(0);
         }
-        let Some(pipe) = pipe_to_write(file) else {
+        let Some(pipe) = pipe_to_write(locked.quiet(), file) else {
             return Ok(0);
         };
         let row = pipe.row();
@@ -76,12 +76,12 @@ fn borrower(me: Caller) -> BlockOwner {
 }
 /// The pipe that takes the bytes of a write to this file, if nothing is in the way of that.
 #[inline(always)]
-fn pipe_to_write(file: FileId) -> Option<PipeId> {
+fn pipe_to_write(quiet: Quiet, file: FileId) -> Option<PipeId> {
     let row = file.row();
     let pipe = if row.kind().is(FileKind::Socket) {
         way_out(row.socket().get().row())
     } else {
-        end_to_write(row).ok()
+        end_to_write(quiet, row).ok()
     };
     pipe.filter(|pipe| !pipe.row().readers().is(0))
 }
@@ -123,7 +123,9 @@ fn finish(
         if block.index() >= BlockId::count() || !block.owner().is(Some(borrower(me))) {
             return Err(Refusal::NotHere);
         }
-        let to = opened(me, fd, step).ok().and_then(pipe_to_write);
+        let to = opened(me, fd, step)
+            .ok()
+            .and_then(|file| pipe_to_write(locked.quiet(), file));
         let empty = to.filter(|pipe| bytes > 0 && held(pipe.row()) == 0);
         let Some(pipe) = empty else {
             free_block(locked, block);
