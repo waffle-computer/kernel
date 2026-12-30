@@ -13,6 +13,10 @@ export function openedProgram(calls: CombinedCalls, answer: ProgramFacts | numbe
   return answer
 }
 
+export function expectProgramClosed(calls: CombinedCalls, handle: number): void {
+  if (inodeOf(calls, handle) !== 0) throw new Error(`program handle ${handle} is still open`)
+}
+
 /** A stepped replay starts in a new Worker instance. It has a table handle but no JavaScript start to retry. */
 export function closePreparedProgram(calls: CombinedCalls, slot: number, handle: number): void {
   const { kernel, files } = calls
