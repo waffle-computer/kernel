@@ -14,7 +14,7 @@ import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { devices } from "../../../kernel/late/system-image.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
 import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
-import { Device, Errno, P, PTMX, PTY_MAJOR, T } from "../core.ts"
+import { Device, Errno, P, PTMX, PTY_MAJOR, TerminalRow } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
@@ -300,7 +300,7 @@ const cases: Readonly<Record<string, Case>> = {
     const slot = pageProcess(page)
     const files = new PageFilesInRust(coreOf(page), slot)
     const isFree = (when: string): void => {
-      f.equal(`its session ${when}`, terminalWord(kernel, 0, T.Session), 0)
+      f.equal(`its session ${when}`, terminalWord(kernel, 0, TerminalRow.Session), 0)
       f.equal(`the page's terminal ${when}`, kernel.proc(slot, P.Terminal), 0)
     }
     const beside = { acts: ActsAs.Itself, from: ROOT_INO }
@@ -314,7 +314,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue(`the page opens it without a name: ${side}`, side >= 0)
     isFree("after that too")
     opens(f, program, FIRST_SIDE)
-    f.equal("the session that has it", terminalWord(kernel, 0, T.Session), program.by!.pid)
+    f.equal("the session that has it", terminalWord(kernel, 0, TerminalRow.Session), program.by!.pid)
     opens(f, program, OWN)
     isGood(f, h, "path_open_mode")
   },
