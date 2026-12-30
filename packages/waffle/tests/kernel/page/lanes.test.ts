@@ -777,7 +777,7 @@ test("a program that ends its own Worker is over, and `ended` says so", async ()
   expect(heard).toEqual([{ lost: 0, hasLived: true }])
   expect(programs[0]!.ended.aborted).toBe(true)
 })
-test("the page takes the turn only from a Worker that it ends itself, which may sleep until it has it", async () => {
+test("whoever sleeps until it has the turn wakes when the page ends or loses its Worker, however that happens", async () => {
   const { system, programs, spawn, begin, spend } = await connecting()
   /** The program of the newest Worker has asked something, and sleeps until it has the turn. */
   const asks = (): Int32Array => {
@@ -811,7 +811,7 @@ test("the page takes the turn only from a Worker that it ends itself, which may 
   ])
   const taken = [Turn.Program, Reply.Gone, 0]
   expect(seen).toEqual([
-    ["lost", Turn.Kernel, Reply.Done, 1],
+    ["lost", ...taken],
     ["spent", ...taken],
     ["killed", ...taken],
     ["failed", ...taken],

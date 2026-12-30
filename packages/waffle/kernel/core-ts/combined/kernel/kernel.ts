@@ -1734,7 +1734,7 @@ export class Kernel extends TableOwner {
     return pending & words[home + P.Caught]! & ~words[row + P.Blocked]!
   }
   /** The handler of one of these signals is due, one bit each. */
-  isDue(slot: number, signals = ALL_SIGNALS): boolean {
+  isDue(slot: number, signals: number): boolean {
     return (this.due(slot) & signals) !== 0
   }
   deliverable(slot: number): boolean {
