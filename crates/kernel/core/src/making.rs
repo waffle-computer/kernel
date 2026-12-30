@@ -635,19 +635,20 @@ impl Work<'_> {
             return Ok(());
         }
         edit.open(file);
-        self.put_text(file, row.source(), order.text)?;
+        let former = self.put_text_beside(file, row.source(), order.text)?;
         let times = Times::take(edit.quiet(), self.ms);
         touch_file(edit, file, order.size(), times, None);
         // That takes it for a change by somebody else.
         let bits = row.mode().get().bits() | mode_flag::OF_IMAGE as u32;
         edit.set(row.mode(), Mode::new(FileType::File, bits));
         let left = cut_pages(edit, file, most_named(row), 0);
-        if left == 0 {
-            return Ok(());
-        }
-        if let Some(behind) = renewals::behind_source(file) {
-            // What it says doesn't matter.
-            self.put_text(file, behind, order.text)?;
+        let behind = renewals::behind_source(file).filter(|_| left > 0);
+        match (behind, former) {
+            // What the mark says doesn't matter. This one stays as it is: if its row were free by now, the mark would be written over it,
+            // and whoever is cut off here would leave the file with a source that nobody has.
+            (Some(behind), Some(_)) => edit.set(behind, former),
+            (Some(behind), None) => self.put_text(file, behind, order.text)?,
+            (None, _) => free_pieces(edit, row.volume().get(), former),
         }
         renewals::drop_former(edit, file, left);
         Ok(())
@@ -746,6 +747,18 @@ impl Work<'_> {
         link: &'static Word<OrZero<EntryId>>,
         text: &Bytes,
     ) -> Result<(), Refusal> {
+        let old = self.put_text_beside(file, link, text)?;
+        free_pieces(self.edit, file.row().volume().get(), old);
+        Ok(())
+    }
+    /// The same, but the old one keeps its rows. Answers where it begins.
+    #[inline(always)]
+    fn put_text_beside(
+        self,
+        file: InodeId,
+        link: &'static Word<OrZero<EntryId>>,
+        text: &Bytes,
+    ) -> Result<Option<EntryId>, Refusal> {
         let edit = self.edit;
         let volume = file.row().volume().get();
         let rows = pieces(text.len());
@@ -761,8 +774,7 @@ impl Work<'_> {
         let link = notes.mark().later(link);
         put_pieces(edit, link, text);
         count_rows::<EntryId>(edit, volume, rows as i32);
-        free_pieces(edit, volume, old);
-        Ok(())
+        Ok(old)
     }
 }
 /// Those of every link.

@@ -47,7 +47,7 @@ const LATER_MS = 1000
 class Scene {
   readonly world = makeWorld(false, 4 * STEP_PAGES)
   /** A program in another Worker. */
-  readonly other: World
+  other: World
   readonly page: OwnPage
   readonly rows: PageFileRows
   readonly row: number
@@ -74,6 +74,11 @@ class Scene {
     const other = newWorker(kernel.memory, at, OTHER, tasks)
     image.giveTo(other)
     return other
+  }
+  /** That Worker is gone, and the next program has a new one. */
+  loseOther(): void {
+    answering.takeOver(this.world, OTHER)
+    this.other = this.newOther()
   }
   get clock(): TimedCore {
     const { forNotes } = this.page.core
@@ -136,6 +141,21 @@ class Scene {
     f.equal(`${when}: files to be freed`, store[Head.DYING], 0)
     f.equal(`${when}: open`, this.field(InodeField.OPENS), 0)
   }
+}
+/** Its file is `OLD`, but not all of that is in the store: a program has brought more pages than one step takes away, and then it was gone. */
+function partlyCopied(): Scene {
+  const scene = new Scene()
+  for (const version of [NEW, OLD]) image.install(scene.world, TOOL, version)
+  const copy = (): void => {
+    if (scene.pages > 1.5 * STEP_PAGES) throw new Ended()
+    image.meanwhile = copy
+  }
+  image.meanwhile = copy
+  if (!isEnded(() => scene.open(TOOL))) throw new Error("all of it is there")
+  scene.loseOther()
+  if (scene.facts !== `${OLD}, elsewhere` || scene.pages <= STEP_PAGES)
+    throw new Error(`not a part: ${scene.facts}, ${scene.pages} pages`)
+  return scene
 }
 const later = (version: number): Order => ({
   kind: Making.LATER,
@@ -222,44 +242,57 @@ function ok(errno: number): void {
 class Ended extends Error {}
 const Fate = { GONE: "is gone", GOES_ON: "goes on" } as const
 type Fate = (typeof Fate)[keyof typeof Fate]
-/** The first stops are where the change begins. All of the later ones would take minutes. */
+/** Somebody makes a call and is ended in it. */
+interface Doomed {
+  readonly owner: number
+  readonly call: (world: World) => void
+}
+const making = (order: Order): Doomed => ({
+  owner: PAGE_OWNER,
+  call: (page) => ok(page.tryMaking(order)),
+})
+/** The first stops are where the change begins. To look at everything after each of the later ones would take minutes. */
 const [ALL_BELOW, EVERY] = [160, 97]
 /**
- * Makes `order` and ends the page before one of its stores, a later one each time. `look` hears of every stop, and of the Worker that
- * makes the next call of the page.
+ * Ends the call before one of its stores, a later one each time. `look` hears of these stops, and of the Worker that makes the next call
+ * in that place. With a `glance` the call ends before each of its stores, and that hears of every one.
  */
 function stopped(
   f: Findings,
   scene: Scene,
-  order: Order,
+  { owner, call }: Doomed,
   fate: Fate,
   look: (next: World, when: string) => void,
+  glance?: (when: string) => void,
 ): number {
   const { world, other } = scene
   const { kernel, at, tasks } = world
+  const survivor = owner === PAGE_OWNER ? other : world
   const live = tablesOf(world)
   const [before, relic] = [copyOf(live), copyOf(live)]
   let stops = 0
-  for (let stop = 0; ; stop += stop < ALL_BELOW ? 1 : EVERY) {
+  for (let stop = 0; ; stop += glance || stop < ALL_BELOW ? 1 : EVERY) {
     restore(live, before)
     let left = stop
-    const doomed = newWorker(kernel.memory, at, PAGE_OWNER, tasks, () => {
+    const doomed = newWorker(kernel.memory, at, owner, tasks, () => {
       if (left-- !== 0) return
       copyInto(relic, live)
       throw new Ended()
     })
     image.giveTo(doomed)
-    if (!isEnded(() => ok(doomed.tryMaking(order)))) return stops
+    if (!isEnded(() => call(doomed))) return stops
     stops++
     if (fate === Fate.GOES_ON) {
       doomed.kernel.core!.abandon()
     } else {
       // What the exception has tidied up on its way isn't tidied up for one that is gone.
       copyInto(live, relic)
-      answering.takeOver(other, PAGE_OWNER)
+      answering.takeOver(survivor, owner)
     }
     left = -1
     const when = `${fate} at store ${stop}`
+    glance?.(when)
+    if (glance && stop >= ALL_BELOW && stop % EVERY !== 0) continue
     scene.isWhole(f, `${when}, before the next call`)
     look(fate === Fate.GOES_ON ? doomed : world, when)
   }
@@ -455,7 +488,7 @@ const cases: Cases = {
           if (!answering.isStepped) return
           const scene = new Scene()
           const seen = new Set<string>()
-          const stops = stopped(f, scene, later(NEW), fate, (next, when) => {
+          const stops = stopped(f, scene, making(later(NEW)), fate, (next, when) => {
             seen.add(scene.facts)
             act(scene, next)
             f.equal(`${when}, the file`, scene.facts, has)
@@ -481,7 +514,7 @@ const cases: Cases = {
         if (!answering.isStepped) return
         const pages = new Map([OLD, version].map((each) => [String(each), pagesOf(each)]))
         const scene = new Scene()
-        stopped(f, scene, later(version), Fate.GONE, (_, when) => {
+        stopped(f, scene, making(later(version)), Fate.GONE, (_, when) => {
           const is = scene.facts.slice(0, 1)
           scene.open(TOOL)
           f.equal(`${when}, the file`, scene.facts, `${is}, here`)
@@ -492,6 +525,42 @@ const cases: Cases = {
       },
     ]),
   ),
+  "the page is gone at any store of a renewal of a program that is only in part in the store"(f) {
+    if (!answering.isStepped) return
+    const scene = partlyCopied()
+    const [old, renewed] = [OLD, NEW].map((version) => `${version}, elsewhere`)
+    const pages = new Map([OLD, NEW].map((version) => [String(version), pagesOf(version)]))
+    const seen = new Set<string>()
+    const look = (_: World, when: string): void => {
+      const is = scene.facts.slice(0, 1)
+      scene.open(TOOL)
+      f.equal(`${when}, the file`, scene.facts, `${is}, here`)
+      f.equal(`${when}, its pages`, scene.pages, pages.get(is))
+      f.equal(`${when}, the bytes`, scene.whoseAt(TOOL), is)
+      scene.isWhole(f, when)
+    }
+    stopped(f, scene, making(later(NEW)), Fate.GONE, look, () => void seen.add(scene.facts))
+    f.equal("seen", Array.from(seen).join("; "), [old, renewed].join("; "))
+  },
+  "a program is gone at any store while it takes the old pages away and brings the new bytes"(f) {
+    if (!answering.isStepped) return
+    const pages = pagesOf(NEW)
+    const scene = new Scene()
+    trap(scene, later(NEW))
+    f.isTrue(`${scene.pages} old pages are left`, scene.pages > STEP_PAGES)
+    const opening = { owner: OTHER, call: (world: World) => scene.open(TOOL, 0, world) }
+    const seen = new Set<string>()
+    const glance = (): void => {
+      scene.open(TOOL)
+      seen.add(`${scene.facts}, ${scene.pages} pages`)
+    }
+    const look = (_: World, when: string): void => {
+      f.equal(`${when}, the bytes`, scene.whoseAt(TOOL), String(NEW))
+      scene.isWhole(f, when)
+    }
+    stopped(f, scene, opening, Fate.GONE, look, glance)
+    f.equal("seen after the next one", Array.from(seen).join("; "), `${NEW}, here, ${pages} pages`)
+  },
   "its bytes come when it has been another version, and the page was cut off on its way back"(f) {
     if (!answering.isStepped) return
     const pages = pagesOf(NEW)
@@ -514,7 +583,7 @@ const cases: Cases = {
   "the page is gone in the middle of a text, and then writes it again"(f) {
     if (!answering.isStepped) return
     const scene = new Scene()
-    stopped(f, scene, text, Fate.GONE, (page, when) => {
+    stopped(f, scene, making(text), Fate.GONE, (page, when) => {
       ok(page.tryMaking(text))
       f.equal(`${when}, the bytes`, scene.whoseAt(TOOL), "text")
       f.equal(`${when}, its pages`, scene.pages, 1)

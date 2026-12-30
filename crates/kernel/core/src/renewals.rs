@@ -3,8 +3,8 @@
 //!
 //! These may be more than one change can take away. All of them go in one hold of the lock, so that the file is still the same one, and
 //! nobody comes to it in between. Whoever has the lock can be cut off all the same. For that the row of the source leads on to a second
-//! one for as long as there are such pages, and whoever needs the pages of the file next takes the rest away first. So does a save. A
-//! source alone is never so long that it has two.
+//! one for as long as there are such pages, and whoever needs the pages of the file next takes the rest away first. So does a save. The
+//! second one is that of the source before, if the file had any. A source alone is never so long that it has two.
 use crate::entries::free_pieces;
 use crate::inodes::dirty_inode;
 use crate::pages::{cut_pages, most_named};
@@ -24,12 +24,14 @@ pub fn behind_source(file: InodeId) -> Option<&'static Word<OrZero<EntryId>>> {
     let source = EntryId::from_word(row.aux().get())?;
     Some(NamePiece::next(source.piece()))
 }
-/// The file has no pages from before when this is over. It stays open for the change that goes on.
+/// The file has no pages from before when this is over. A change that goes on begins here: it may take what is free now and write over it,
+/// and then nobody could take back that it is free.
 #[inline(always)]
 pub fn finish(edit: Edit, file: InodeId) {
     let has_former = behind_source(file).is_some_and(|behind| !behind.is(None));
     if has_former {
         drop_former(edit, file, most_named(file.row()));
+        edit.savepoint();
     }
 }
 /// Takes away the pages from before of a file that is marked, of which it has `left` at most. What came before in this hold can't be
