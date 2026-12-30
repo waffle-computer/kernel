@@ -61,7 +61,10 @@ const NEEDS: readonly Need[] = [
     flags: ["-D_WAFFLE_CONTINUATION_FORK"],
     objects: ["waffle-continuation-fork.o"],
   },
-  { when: /<signal\.h>|\bv?fork\s*\(/, flags: ["-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"] },
+  {
+    when: /<signal\.h>|\bv?fork\s*\(/,
+    flags: ["-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"],
+  },
   {
     when: /<sys\/times\.h>|\b(?:clock|getrusage)\s*\(/,
     flags: ["-D_WASI_EMULATED_PROCESS_CLOCKS", "-lwasi-emulated-process-clocks"],
