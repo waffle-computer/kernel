@@ -18,6 +18,7 @@ export const RUST_SDK_SUITES = [
   "abi",
   "external",
   "linux-parity",
+  "ports",
   "getrandom",
   "dependencies",
 ].map((suite) => `tools/rust-sdk/${suite}.test.ts`)

@@ -16,6 +16,9 @@ const { package: packages } = Bun.TOML.parse(await readFile(lock, "utf8")) as {
 }
 const ports = packages.filter((pkg) => crates.includes(pkg.name))
 const config = ".cargo/config.toml"
+// Computed from the four checksum-verified registry archives after patching,
+// including the generated config. Cargo can reuse a stale archive when offline.
+const expectedSources = "8bbacb49c7489f55d5199327b83966ea32790406ee10bd51e80a6e2915542201"
 
 function contents(directory: string) {
   const files = ports.flatMap(({ name, version }) =>
@@ -28,13 +31,7 @@ function contents(directory: string) {
   )
 }
 
-async function populate(
-  directory: string,
-  revision: string,
-  offline: boolean,
-  signal: AbortSignal,
-) {
-  const inputs = join(directory, "inputs")
+export async function vendor(inputs: string, offline: boolean, signal: AbortSignal) {
   const args = [
     "rustup",
     "run",
@@ -48,7 +45,13 @@ async function populate(
   ]
   if (offline) args.push("--offline")
   await runOwned(args, { cwd: source, env: cleanEnvironment(), signal })
+}
 
+type Vendor = (inputs: string) => Promise<void>
+
+async function populate(directory: string, revision: string, supply: Vendor, signal: AbortSignal) {
+  const inputs = join(directory, "inputs")
+  await supply(inputs)
   const lines = ["[patch.crates-io]"]
   for (const { name: pkg, version } of ports) {
     const name = `${pkg}-${version}`
@@ -72,24 +75,29 @@ async function populate(
   await runOwned(["git", "apply"].concat(patches), { cwd: directory, env, signal })
   await mkdir(join(directory, ".cargo"))
   await writeFile(join(directory, config), lines.join("\n") + "\n")
-  await writeFile(join(directory, "sources.sha256"), contents(directory))
 }
 
-async function stage(offline: boolean, signal: AbortSignal) {
+export async function stagePorts(root: string, signal: AbortSignal, supply: Vendor) {
   const revision = fingerprint(ports, [lock].concat(patches))
   const key = fingerprint(revision, [import.meta.path, join(source, "Cargo.toml")])
-  const destination = join(cache, "ports", key)
+  const destination = join(root, "ports", key)
   await publish({
     destination,
     signal,
-    create: (scratch) => populate(scratch, revision, offline, signal),
-    check: async (dir) =>
-      assert.equal(contents(dir), await readFile(join(dir, "sources.sha256"), "utf8")),
+    create: (scratch) => populate(scratch, revision, supply, signal),
+    check: async (dir) => {
+      assert.equal(contents(dir), expectedSources, "SDK port sources differ from the pinned digest")
+    },
   })
   return join(destination, config)
 }
 
-const args = process.argv.slice(2)
-if (args.length && (args.length !== 1 || args[0] !== "--offline"))
-  throw new Error("Usage: bun tools/rust-sdk/ports.ts [--offline]")
-console.log(await withStopSignal((signal) => stage(args.length > 0, signal)))
+if (import.meta.main) {
+  const args = process.argv.slice(2)
+  if (args.length && (args.length !== 1 || args[0] !== "--offline"))
+    throw new Error("Usage: bun tools/rust-sdk/ports.ts [--offline]")
+  const path = await withStopSignal((signal) =>
+    stagePorts(cache, signal, (inputs) => vendor(inputs, args.length > 0, signal)),
+  )
+  console.log(path)
+}
