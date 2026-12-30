@@ -51,9 +51,7 @@ export class PageWatches {
     const watcher = { ...options, events: [] }
     const mask = WANTED | Bit.MASK_ADD | (options.recursive ? Bit.RECURSIVE : 0)
     const number = await this.files.patient(() => {
-      const given = this.inRust
-        ? this.addInRust(this.inRust, path, mask)
-        : this.add(path, mask)
+      const given = this.inRust ? this.addInRust(this.inRust, path, mask) : this.add(path, mask)
       if (given > 0) this.enter(given, watcher)
       return given
     })

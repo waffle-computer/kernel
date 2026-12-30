@@ -1,7 +1,7 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import { Head } from "../tables/store.ts"
 import type { BellOf } from "../tables/process.ts"
-import { type PageInRust, newMemory, wordsOf, unlessTold } from "../core.ts"
+import { type Kernel, type PageInRust, newMemory, wordsOf, unlessTold } from "../core.ts"
 import { DISK_OWNER, G, HOME, LANES, NO_BIRTH, NONE } from "../tables/layout.ts"
 import { type KernelLayout, kernelLayout, type Sizes } from "../tables/memory.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
@@ -10,8 +10,8 @@ import type { CoreModules } from "../core/core.ts"
 import type { CoreSource, GetModule, ModuleOf } from "../core/source.ts"
 import type { Areas } from "../core/tables.ts"
 import type { Gates } from "../core/load.ts"
-import type { PageOwner } from "../core/page-in-rust.ts"
-import { attachHandles, inTypeScript, pageInTypeScript } from "./own/page-in-typescript.ts"
+import type { PageOwner, RustPageOwner } from "../core/page-in-rust.ts"
+import { attachHandles, pageInTypeScript } from "./own/page-in-typescript.ts"
 import { makeBell } from "../lane/layout.ts"
 import {
   type FromLaneWorker,
@@ -216,13 +216,13 @@ const modulesOf =
   async (file) =>
     (await load(getModule, core.addressOf(file))).module
 /** What the page works on the tables with. */
-interface PageSide {
-  readonly kernel: PageOwner
-  /** Undefined when all is in TypeScript. */
-  readonly core?: PageInRust | undefined
-  /** What the Workers get of it. */
-  readonly modules?: CoreModules
+interface RustPage {
+  readonly kernel: RustPageOwner
+  readonly core: PageInRust
+  readonly modules: CoreModules
 }
+
+type PageSide = RustPage | { readonly kernel: Kernel; readonly core?: never }
 /** What a start knows before it has loaded anything. */
 interface Ground {
   readonly options: FullOptions
@@ -239,11 +239,14 @@ async function whileProgramsCome(
   moduleOf: ModuleOf,
   { at, areas, bell, options }: Ground,
   gates: Gates,
-): Promise<PageSide> {
+): Promise<RustPage> {
   const { volume, onError = console.error, makeWorker, sources, startDisk } = options
   const modules = await source.loadModules(moduleOf, at, areas, gates)
-  const kernel = new source.PageInRust.Owner(wordsOf(modules), at, bell, (owner) =>
-    new source.PageInRust(owner, modules, onError),
+  const kernel = new source.PageInRust.Owner(
+    wordsOf(modules),
+    at,
+    bell,
+    (owner) => new source.PageInRust(owner, modules, onError),
   )
   kernel.broken.errorOf = brokenTable
   const { page: core } = kernel
@@ -424,7 +427,7 @@ export class System {
       counted?.end()
       throw error
     })
-    const page = inRust ?? {
+    const page: PageSide = inRust ?? {
       kernel: pageInTypeScript(counted?.makeTables(at) ?? newMemory(at), at, bell),
     }
     const { memory } = page.kernel
@@ -439,7 +442,7 @@ export class System {
           (adapted?.byteLength ?? 0) +
           (inRust ? 0 : bell.words.byteLength),
       )
-      const allowance = new PageAllowance(counted, page.core ?? inTypeScript(page.kernel))
+      const allowance = new PageAllowance(counted, page.core === undefined ? page.kernel : page.core)
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }

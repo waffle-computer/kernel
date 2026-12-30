@@ -151,8 +151,16 @@ export class SocketsInRust implements PageSockets {
     if (port === 0) return false
     const { known } = this
     for (let socket = 0; socket < MAX_SOCKETS; socket++) {
-      if (known.get(socket, Socket.Port) !== port || known.get(socket, Socket.Type) !== SocketType.DGRAM) continue
-      if (known.get(socket, Socket.State) === SocketState.FREE || known.get(socket, Socket.Domain) === Domain.UNIX) continue
+      if (
+        known.get(socket, Socket.Port) !== port ||
+        known.get(socket, Socket.Type) !== SocketType.DGRAM
+      )
+        continue
+      if (
+        known.get(socket, Socket.State) === SocketState.FREE ||
+        known.get(socket, Socket.Domain) === Domain.UNIX
+      )
+        continue
       const hears = Option.HEARS_IPV4 | Option.HEARS_IPV6 | Option.HEARS_LOCAL
       if (known.get(socket, Socket.Options) & hears) return true
     }
@@ -162,8 +170,11 @@ export class SocketsInRust implements PageSockets {
   isListening({ number }: Server): boolean {
     const { known } = this
     for (let socket = 0; socket < MAX_SOCKETS; socket++)
-      if (known.get(socket, Socket.State) === SocketState.LISTENING &&
-        known.get(socket, Socket.Port) !== 0 && known.get(socket, Socket.Inode) === number)
+      if (
+        known.get(socket, Socket.State) === SocketState.LISTENING &&
+        known.get(socket, Socket.Port) !== 0 &&
+        known.get(socket, Socket.Inode) === number
+      )
         return true
     return false
   }

@@ -9,7 +9,11 @@ import type { BellOf } from "../../tables/process.ts"
 import type { PageFiles } from "../page-files.ts"
 import { brokenTable } from "./broken-table.ts"
 
-export function pageInTypeScript(memory: SharedArrayBuffer, at: KernelLayout, bell?: BellOf): Kernel {
+export function pageInTypeScript(
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  bell?: BellOf,
+): Kernel {
   addFeatures()
   const kernel = new Kernel(memory, at, PAGE_OWNER, bell)
   kernel.mutex.mayPark = false
