@@ -8,7 +8,8 @@ import { FdFlag, FT_FILE } from "../../../kernel/abi/wire.ts"
 import type { Core, Where } from "../../../kernel/node/folder/core.ts"
 import { CoreInRust, SINGLE } from "../../../kernel/node/folder/in-rust/core.ts"
 import { CoreInTypeScript } from "../../../kernel/node/folder/in-typescript/core.ts"
-import { Access, FILE_ACCESS, type RustCore } from "../core.ts"
+import { Access, FILE_ACCESS } from "../../../kernel/tables/layout.ts"
+import type { RustCore } from "../core.ts"
 import type { Case } from "./findings.ts"
 import { FOLDER, mountOutside, openInFolder } from "./outside.ts"
 
@@ -32,7 +33,7 @@ const place = ({ task }: Hand): Where => ({
   umask: 0,
   device: 0,
 })
-const hasFolder = (h: Hand): void => void (last.directory = mountOutside(h.world.files))
+const hasFolder = (h: Hand): void => void (last.directory = mountOutside(h.world))
 function hasPlace(h: Hand): void {
   hasFolder(h)
   const reserved = coreOf(h).reserve(place(h), TICKET, WANTED)

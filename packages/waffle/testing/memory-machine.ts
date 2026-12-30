@@ -5,23 +5,11 @@ import type { Machine } from "../kernel/page/api/page.ts"
 import type { LastCalls } from "../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../kernel/page/page-files.ts"
 import { addedTo } from "../kernel/core-install.ts"
-import {
-  Durable,
-  formatFiles,
-  DISK_OWNER,
-  DiskState,
-  Head,
-  Kernel,
-  type KernelLayout,
-  kernelLayout,
-  MEMORY_PAGES,
-  newMemory,
-  PAGE,
-  PAGE_OWNER,
-  ROOT_INO,
-  StoreErrno,
-  USER,
-} from "../kernel/core.ts"
+import { Durable, DiskState, Head, MEMORY_PAGES, PAGE } from "../kernel/tables/store.ts"
+import { formatFiles, Kernel, newMemory } from "../kernel/core.ts"
+import { DISK_OWNER, PAGE_OWNER, USER } from "../kernel/tables/layout.ts"
+import { type KernelLayout, kernelLayout } from "../kernel/tables/memory.ts"
+import { ROOT_INO, Errno as StoreErrno } from "../kernel/tables/files.ts"
 import type { SharedDisk } from "../store/disk/disk.ts"
 import type { DiskFile } from "../store/disk/disk-file.ts"
 import { openVolume } from "../store/disk/volume.ts"

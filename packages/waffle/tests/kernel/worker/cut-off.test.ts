@@ -11,21 +11,10 @@ import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import {
-  afterSteps,
-  Files,
-  Job,
-  type Kernel,
-  Mishap,
-  NONE,
-  P,
-  PAGE,
-  ProcState,
-  STEP_PAGES,
-  W,
-  Waiter,
-  WORKER_BASE,
-} from "../core.ts"
+import { afterSteps, Files, type Kernel, Mishap } from "../core.ts"
+import { Job, NONE, P, ProcState, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
+import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased as test } from "../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost, sceneOf } from "../scene.ts"
@@ -513,10 +502,11 @@ test("a child that another Worker has already goes on there without its parent",
   root.put(PROGRAM, catching(STARTS, false), 0o755)
   // Another Worker takes only a program that it has, and those are the image's.
   root.symlink(DASH, QUIET)
-  const other = (await besideHost(host, kernel.worker + 1)).kernel
-  other.begin()
+  const { kernel: other, jobs } = await besideHost(host, kernel.worker + 1)
+  jobs.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
-  other.addModule(dash, Job.Exec)
+  expect(dash).toBeGreaterThanOrEqual(0)
+  jobs.addModule(dash, Job.Exec)
   let child = NONE
   const { dispatchJob } = kernel
   kernel.dispatchJob = (slot, job, queue) => {

@@ -2,6 +2,8 @@
  * What went wrong once where the core in Rust ends and something else begins: a program's memory, the JavaScript around it, and
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { setProcessWord } from "../processes.ts"
 import { Worker } from "node:worker_threads"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
@@ -16,60 +18,53 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { type ChildStart, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { MASK_WORDS } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import {
+  type ChildStart,
+  Ready,
+  Disposition,
+  MaskChange,
+  WaitResult,
+} from "../../../kernel/tables/process.ts"
+import {
+  MASK_WORDS,
+  LANES,
+  Access,
+  Errno,
+  Futex,
+  G,
+  I as Pipe,
+  Job,
+  LEAVING,
+  NONE,
+  P,
+  PIPE_BASE,
+  PROC_BASE,
+  ProcState,
+  Signal,
+  signaled,
+  THREAD_OVER,
+  WOULD_BLOCK,
+} from "../../../kernel/tables/layout.ts"
 import {
   InodeField,
   LoadState,
   PAGE,
   PAGE_WORDS,
   STEP_LOOKS,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import {
-  Epoll,
-  EPOLL_BASE,
-  MAX_EPOLLS,
-  MAX_WATCHES,
-} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+  Head,
+  IS_RETIRED,
+  STEP_PAGES,
+} from "../../../kernel/tables/store.ts"
+import { Flag, Ctl } from "../../../kernel/tables/events.ts"
+import { Epoll, EPOLL_BASE, MAX_EPOLLS, MAX_WATCHES } from "../../../kernel/tables/rows.ts"
 import { Bell, makeBell } from "../../../kernel/lane/layout.ts"
-import { LANES, Over } from "../../../kernel/core.ts"
+import { Over } from "../../../kernel/tables/apps.ts"
 import { Processes } from "../../../kernel/lane/processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import {
-  Access,
-  alarmOf,
-  type AlarmSetting,
-  Change,
-  Disposition,
-  Errno,
-  Futex,
-  G,
-  Head,
-  I as Pipe,
-  IS_RETIRED,
-  Job,
-  LEAVING,
-  LibcOpen,
-  MaskChange,
-  NONE,
-  ONE_TURN,
-  STEP_PAGES,
-  P,
-  PIPE_BASE,
-  PROC_BASE,
-  ProcState,
-  readAlarm,
-  setAlarm,
-  Signal,
-  signaled,
-  Task,
-  THREAD_OVER,
-  Unfinished,
-  WaitResult,
-  WOULD_BLOCK,
-} from "../core.ts"
+import { alarmOf, type AlarmSetting } from "../../../kernel/tables/alarms.ts"
+import { Change } from "../../../kernel/tables/watches.ts"
+import { readAlarm, setAlarm } from "../core.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { copyInto, copyOf, type Tables, tablesOf } from "../compared-tables.ts"
 import {
   answering,
@@ -223,7 +218,8 @@ function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
   const [older, newer] = [thread(h, process, true), thread(h, process, true)]
   const [waiting, running] = isOlderWaiting ? [older, newer] : [newer, older]
   const job = { kind: Job.Thread, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-  kernel.dispatchJob(waiting, job, true)
+  if (!h.world.jobs.dispatchJob(waiting, job, true))
+    throw new Error("no job for the waiting thread")
   const keepers = (): string =>
     [older, newer].filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
   const what = isOlderWaiting ? "the older one waits" : "the newer one waits"
@@ -343,7 +339,7 @@ function changeBeforeEachLock(f: Findings, bytes: number, room: number): void {
     reader.by = childOf(h, h.task, WORKER)
     thread(h, h.task, true)
     h.task.threaded = true
-    const another = new Task(h.task.slot, h.task.pid)
+    const another = makeTask(h.task.slot, h.task.pid)
     writer.list([BUFFER, bytes])
     locks = 0
     let isIn = false
@@ -637,8 +633,8 @@ const cases: Readonly<Record<string, Case>> = {
     let heard = 0
     // As deep as what a page does then.
     const resumed = (): void => {
-      kernel.setActive(1)
-      kernel.setIdle(false)
+      h.world.jobs.setActive(1)
+      h.world.jobs.setIdle(false)
     }
     const wake = (): void => {
       if (kernel.isStopped(slot)) return
@@ -743,7 +739,7 @@ const cases: Readonly<Record<string, Case>> = {
     const process = childOf(h, h.task)
     const second = thread(h, process, true)
     setProcessWord(kernel, second, P.Worker, OTHER)
-    kernel.replace(second, START, NEXT)
+    h.world.programs.replace(second, START, NEXT)
     kernel.end(process.slot, 0)
     f.equal("while the other thread runs", kernel.proc(process.slot, P.State), ProcState.Running)
     const demand = words[G.Demand]!
@@ -780,7 +776,7 @@ const cases: Readonly<Record<string, Case>> = {
     const child = childOf(h, h.task)
     program.by = child
     look("after fork", true)
-    kernel.prepareExec(child.slot)
+    h.world.programs.prepareExec(child.slot)
     look("after exec", false)
     program.by = h.task
     look("in the parent", true)
@@ -801,7 +797,11 @@ const cases: Readonly<Record<string, Case>> = {
       thread(h, parent, true)
       kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
       const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-      kernel.replace(parent.slot, job, { path: "/bin/next", args: new Uint8Array(0), name: "next" })
+      h.world.programs.replace(parent.slot, job, {
+        path: "/bin/next",
+        args: new Uint8Array(0),
+        name: "next",
+      })
       kernel.kill(parent.pid, signal)
       kernel.end(child.slot, 0)
       f.isWhole(h)
@@ -915,7 +915,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { kernel } = h.world
     const { slot } = h.task
-    f.equal("be first", kernel.beFirst(slot), 0)
+    f.equal("be first", h.world.programs.beFirst(slot), 0)
     const pid = kernel.proc(slot, P.Pid)
     const ports = new Processes(kernel, new AbortController().signal)
     const first = ports.of(pid)
@@ -986,10 +986,10 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("waitid", parent.waitid(WaitId.ALL, 0, options), 0)
       return parent.moved
     }
-    for (const slot of [child.slot, second]) kernel.setRunning(slot, true)
+    for (const slot of [child.slot, second]) h.world.programs.setRunning(slot, true)
     kernel.kill(child.pid, Signal.STOP)
     f.equal("while two threads run", heardOf(), 0)
-    kernel.setRunning(child.slot, false)
+    h.world.programs.setRunning(child.slot, false)
     kernel.stoodStill(child.slot)
     f.equal("while one runs", heardOf(), 0)
     kernel.end(second, THREAD_OVER)
@@ -1004,11 +1004,11 @@ const cases: Readonly<Record<string, Case>> = {
       const [parent, child] = [new Program(h), childOf(h, h.task)]
       const second = thread(h, child, true)
       setProcessWord(kernel, second, P.Worker, GONE)
-      kernel.setRunning(second, true)
+      h.world.programs.setRunning(second, true)
       const isHolding = what !== "the program was told to stop"
       if (isHolding) f.isTrue(`${what}: it is the only one`, kernel.holdThreads(child.slot))
       else kernel.kill(child.pid, Signal.STOP)
-      kernel.setRunning(second, false)
+      h.world.programs.setRunning(second, false)
       const before = kernel.proc(child.slot, P.Wake)
       kernel.condemn(GONE)
       f.isTrue(`${what}: the first thread wakes`, kernel.proc(child.slot, P.Wake) !== before)
@@ -1065,11 +1065,11 @@ const cases: Readonly<Record<string, Case>> = {
     setProcessWord(kernel, parent.slot, P.Blocked, -1)
     kernel.kill(parent.pid, Signal.TSTP)
     setProcessWord(kernel, parent.slot, P.Blocked, 0)
-    kernel.setRunning(parent.slot, true)
+    h.world.programs.setRunning(parent.slot, true)
     kernel.end(child.slot, 0)
     f.equal("what stops it", kernel.proc(parent.slot, P.Stopped), Signal.TSTP)
     f.equal("while it runs", heardOf(), 0)
-    kernel.setRunning(parent.slot, false)
+    h.world.programs.setRunning(parent.slot, false)
     kernel.stoodStill(parent.slot)
     f.equal("when it stands still", heardOf(), parent.pid)
     f.isWhole(h)
@@ -1156,34 +1156,28 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("waits for the lock", waits, 1)
     f.isWhole(h)
   },
-  "a call that had to wait for the lock has its turn before that counts"(f) {
+  "a call waits once for a retired lock holder and then makes progress"(f) {
     const h = new Hand(false)
     const { kernel, words, at } = h.world
     const program = new Program(h)
     program.pipe()
     program.list([BUFFER, 5])
-    const fromBase = [Head.LOCK, Head.TURNS, Head.RETIRED + OTHER + 1] as const
-    const [lock, turns, retired] = fromBase.map((word) => at.base + word) as [
-      number,
-      number,
-      number,
-    ]
+    const lock = at.base + Head.LOCK
+    const retired = at.base + Head.RETIRED + OTHER + 1
     // Who has the lock was told to stop. JavaScript finds that out only after it has tried to get the lock like any other.
     words[lock] = OTHER + 1
     words[retired]! |= IS_RETIRED
-    const [update, before] = [kernel.update.bind(kernel), words[turns]!]
+    const update = kernel.update.bind(kernel)
     let waits = 0
     kernel.update = (change) => {
       const result = update(change)
       waits++
-      f.equal("turns while it waits", words[turns]! - before, 0)
       return result
     }
     f.equal("write", program.write(1), 0)
     f.equal("waits for the lock", waits, 1)
-    f.equal("turns after it", words[turns]! - before, ONE_TURN)
     f.equal("read", program.read(0), 0)
-    f.equal("turns after a call that did not wait", words[turns]! - before, ONE_TURN)
+    f.equal("no second wait", waits, 1)
     words[retired]! &= ~IS_RETIRED
     f.isWhole(h)
   },
@@ -1485,7 +1479,12 @@ const cases: Readonly<Record<string, Case>> = {
     const fd = h.open("/open/a", { flags: Open.CLOEXEC })
     const child = childOf(h, h.task)
     const same = (fd: number): number =>
-      calls.act(child, { kind: FileActionKind.DUP2, source: fd, fd }, new Unfinished(h.task.slot))
+      applyAction(
+        calls,
+        child,
+        { kind: FileActionKind.DUP2, source: fd, fd },
+        new Unfinished(h.task.slot),
+      )
     const file = kernel.file(h.task.slot, fd)
     f.equal("same number", same(fd), 0)
     f.equal("same file", kernel.file(child.slot, fd), file)
@@ -1505,7 +1504,7 @@ const cases: Readonly<Record<string, Case>> = {
     const child = childOf(h, h.task)
     const oflags = LibcOpen.WRITE | (Open.TRUNC << LibcOpen.OFLAGS_SHIFT)
     const opens: FileAction = { kind: FileActionKind.OPEN, fd, path, oflags, mode: 0 }
-    f.equal("the descriptor", calls.act(child, opens, new Unfinished(h.task.slot)), fd)
+    f.equal("the descriptor", applyAction(calls, child, opens, new Unfinished(h.task.slot)), fd)
     f.equal("the size", h.look(path).size, 0)
     f.isTrue("the child has it open", kernel.file(child.slot, fd) >= 0)
     f.equal("what the parent has there", kernel.file(h.task.slot, fd), NONE)
@@ -1936,7 +1935,7 @@ const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a long write that threw leaves a file, and the next one goes to another pipe",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "somebody has the lock when a read comes",
-  "a call that had to wait for the lock has its turn before that counts",
+  "a call waits once for a retired lock holder and then makes progress",
   "another thread changes the descriptor between two steps",
   "another thread takes the last descriptor before an open of a FIFO gets it",
   "another thread puts a file in the place of the one that a read of several steps is at",

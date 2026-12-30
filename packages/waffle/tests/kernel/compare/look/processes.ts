@@ -1,21 +1,20 @@
 /** The processes of a system, their descriptors, and what they wait for. */
 import {
   Access,
-  BLOCK_BASE,
   F,
   FD_CLOEXEC,
   FILE_BASE,
   FileKind,
   Job,
-  KernelRows,
-  Kind,
   MAX_FDS,
   NONE,
-  OpenFlag,
   P,
   PROC_BASE,
   ProcState,
-} from "../../core.ts"
+} from "../../../../kernel/tables/layout.ts"
+import { BLOCK_BASE, KernelRows } from "../../core.ts"
+import { Kind } from "../../../../kernel/tables/kinds.ts"
+import { OpenFlag } from "../../../../kernel/tables/files.ts"
 import { FdFlag } from "../../../../kernel/abi/wire.ts"
 import type { Tables } from "../../compared-tables.ts"
 import { bytesIn } from "./bytes.ts"

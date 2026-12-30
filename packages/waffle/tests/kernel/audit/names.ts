@@ -7,20 +7,16 @@ import {
   INLINE_NAME_WORDS,
   OVERFLOW_WORDS,
   OverflowField,
-  FileType,
-  volumeIn,
-  volumesOf,
-  mountRow,
   MountField,
   MountState,
-  ROOT_INO,
   FIRST_VOLUME,
-  TYPE_SHIFT,
   LONGEST_NAME,
-  hashOf,
-  bucketOf,
   type Layout,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { FileType, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { volumeIn, volumesOf, mountRow } from "../../../kernel/tables/mounts.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
+import { hashOf, bucketOf } from "../../../kernel/tables/name-hash.ts"
 import type { Say, Tables } from "./tables.ts"
 import { memoryFileNames } from "./memory-file-names.ts"
 import type { Lists } from "./lists.ts"

@@ -3,15 +3,9 @@ import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placem
 import { wrapped } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
-import {
-  type Beside,
-  type CombinedCalls,
-  Doing,
-  NONE,
-  type RustCore,
-  type Task,
-  type ThreadEntry,
-} from "../core.ts"
+import type { Beside, CombinedCalls, RustCore } from "../core.ts"
+import { Doing, NONE } from "../tables/layout.ts"
+import type { Task, ThreadEntry } from "./task/task.ts"
 import { makeGuestImports } from "../calls/imports.ts"
 import {
   Ask,
@@ -22,7 +16,7 @@ import {
   SizeCall,
 } from "./first-memory.ts"
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
-import { host } from "./host-calls.ts"
+import { host } from "./task/host-calls.ts"
 import { wantedBy } from "../abi/wanted.ts"
 
 const COMPANION = ContinuationAbi.companion

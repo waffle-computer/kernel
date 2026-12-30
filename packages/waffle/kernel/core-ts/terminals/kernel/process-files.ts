@@ -1,10 +1,11 @@
 /** `pidfd_open`: a descriptor that stands for a process, whatever becomes of its number, and is ready once the process has ended. */
-import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, Errno, F, FD_CLOEXEC, NONE, P, ProcState } from "../../combined/kernel/layout.ts"
+import type { FileType, Kernel } from "../../combined/kernel/kernel.ts"
+import { Ready } from "../../../tables/process.ts"
+import { Access, Errno, F, FD_CLOEXEC, NONE, P, ProcState } from "../../../tables/layout.ts"
 import { newFileFor } from "./epoll.ts"
 import { claim, flagsOf } from "./events.ts"
-import { Kind } from "./kinds.ts"
-import { Life, MAX_PROCESS_FILES, PROCESS_FILE_BASE, PROCESS_FILES_OPEN, ProcessFile as R } from "./rows.ts"
+import { Kind } from "../../../tables/kinds.ts"
+import { Life, MAX_PROCESS_FILES, PROCESS_FILE_BASE, PROCESS_FILES_OPEN, ProcessFile as R } from "../../../tables/rows.ts"
 
 export class ProcessFiles implements FileType {
   constructor(readonly kernel: Kernel) {

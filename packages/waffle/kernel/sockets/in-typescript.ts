@@ -1,23 +1,18 @@
 /** The page's sockets with the core in TypeScript, see `tables.ts`. A call may look first and make its change then, because the caller has the lock. */
 import type { SocketLook } from "../core/host-calls.ts"
+import type { Ctl } from "../tables/events.ts"
 import {
-  type Ctl,
   type Domain,
-  type Epolls,
-  I,
-  type Kernel,
   NetErrno,
   newAddress,
   newReceived,
-  NONE,
   Option,
-  P,
-  PIPE_BASE,
   type Shut,
-  Socket as K,
-  type Sockets,
   SocketType,
-} from "../core.ts"
+} from "../tables/sockets.ts"
+import type { Epolls, Kernel, Sockets } from "../core.ts"
+import { I, NONE, P, PIPE_BASE } from "../tables/layout.ts"
+import { Socket as K } from "../tables/rows.ts"
 import { addedTo } from "../core-install.ts"
 import {
   type Arrived,

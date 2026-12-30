@@ -14,6 +14,10 @@ const EXPECTED = [
   "worker",
   "worker",
 ]
+/** Without this line WebKit can end the whole page with a Worker. A bundler drops one that only reads the name. */
+export const READS_TYPE_ERROR = /\bglobalThis\.TypeError\s*=\s*TypeError\b/
+/** The display's, the one for programs and the one for lanes. */
+const PROTECTED = ["service-worker", "worker", "worker"]
 const ENTRY = /^(disk-worker|runner|service-worker|worker)-[\w-]{8}\.js$/
 
 export function checkWorkerEntries(scripts: ReadonlyMap<string, string>): void {
@@ -33,6 +37,10 @@ export function checkWorkerEntries(scripts: ReadonlyMap<string, string>): void {
         throw new Error(`${file} imports Worker entry ${path}`)
     }
   }
+  const isProtected = ([file]: readonly [string, string]): boolean =>
+    READS_TYPE_ERROR.test(scripts.get(file)!)
+  const found = Array.from(entries).filter(isProtected)
+  deepStrictEqual(found.map(([, name]) => name).toSorted(), PROTECTED)
 }
 
 /** Bun's scan lists exported names, so it misses an export that forwards every name. */

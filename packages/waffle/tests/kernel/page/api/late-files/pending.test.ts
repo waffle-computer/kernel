@@ -5,9 +5,11 @@ import { Pending } from "../../../../../kernel/late/pending.ts"
 import { serve } from "../../../../../kernel/page/own/late/serving.ts"
 import type { PendingFile } from "../../../../../kernel/page/types/pending.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
-import { OpenFlag, ROOT_INO, StoreErrno } from "../../../core.ts"
+import { sourceOf } from "../../../../../kernel/late/source.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { endAll, fill, forever, optionsFor, type Reader, soon, start } from "./reader.ts"
 import { chooseForFile } from "../../../scene.ts"
+import { closePageFile } from "../../close-page-file.ts"
 
 await chooseForFile(afterAll)
 
@@ -207,16 +209,21 @@ test("whoever holds a file without a name waits for one download, however long i
 })
 
 test("a handler that is gone by the time its code is there isn't asked", async () => {
-  const { pageFiles } = await withTool()
-  pageFiles.actFor(0, 0)
-  const handle = pageFiles.open(ROOT_INO, "/tool", OpenFlag.PATH, 0)
+  const { pageFiles, beside, open } = await withTool()
+  const row = beside.world.rowOf("/tool")
+  const before = open()
+  const handle = pageFiles.holdPending(row)
+  expect(handle).toBeGreaterThan(0)
+  expect(pageFiles.inoOf(handle)).toBe(row)
+  expect(open()).toBe(before + 1)
   const handler = mock(forever)
   const [here, gone] = [new AbortController().signal, AbortSignal.abort()]
   await expect(serve(pageFiles, handler, handle, here, gone)).rejects.toMatchObject({
     errno: StoreErrno.IO,
   })
   expect(handler).not.toHaveBeenCalled()
-  pageFiles.close(handle)
+  closePageFile(pageFiles, handle)
+  expect(open()).toBe(before)
 })
 
 test("there is one handler, and whoever waits for it hears that it is gone", async () => {
@@ -245,11 +252,11 @@ test("there is one handler, and whoever waits for it hears that it is gone", asy
 test("contents that the page has wait for no Worker once the runtime has ended", async () => {
   const { pageFiles, worker, beside } = await withTool()
   const row = beside.world.rowOf("/tool")
-  const source = pageFiles.sourceOf(row)!
   const gone = new Error("there is no Worker now")
   const fills = mock(() => Promise.reject(gone))
   const pending = new Pending(worker, pageFiles, {}, fills)
   const bytes = new TextEncoder().encode(TEXT)
+  const source = await sourceOf(bytes)
   const filling = pending.bringContents(row, source, new AbortController().signal, { bytes })
   await soon(() => fills.mock.calls.length > 1)
   pending.stop()

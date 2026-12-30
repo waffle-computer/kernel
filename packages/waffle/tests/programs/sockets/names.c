@@ -162,9 +162,28 @@ static void longest(void) {
   printf("a file of that name is there: %d\n", access(path, F_OK) == 0);
 }
 
+static void attributes(void) {
+  const struct timespec times[] = {{123, 456}, {789, 123}};
+  int fd = socket_of(AF_UNIX, SOCK_STREAM);
+  must(fchmod(fd, 0660), "fchmod before bind");
+  umask(0027);
+  must(bind_to(fd, at_path("endpoint")), "bind");
+  int copy = must(dup(fd), "dup");
+  must(fchmod(copy, 0610), "fchmod copy");
+  must(futimens(copy, times), "futimens");
+  struct stat file, socket;
+  must(stat("endpoint", &file), "stat");
+  must(unlink("endpoint"), "unlink");
+  must(fstat(fd, &socket), "fstat");
+  printf("path %o, descriptor %o, times %d\n", file.st_mode & 0777, socket.st_mode & 0777,
+         socket.st_atim.tv_sec == 123 && socket.st_atim.tv_nsec == 456 &&
+             socket.st_mtim.tv_sec == 789 && socket.st_mtim.tv_nsec == 123);
+}
+
 int main(int count, char **args) {
   begin();
   const char *scene = args[1];
+  if (strcmp(scene, "attributes") == 0) attributes();
   if (strcmp(scene, "links") == 0) through_links();
   if (strcmp(scene, "kinds") == 0) other_kinds();
   if (strcmp(scene, "renamed") == 0) renamed();

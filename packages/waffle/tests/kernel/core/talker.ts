@@ -1,8 +1,10 @@
 /** A program that talks through sockets, for the tests of them, and what it does while it waits. */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { OptionLevel, type SocketOption, TIMEVAL_BYTES } from "../../../kernel/abi/socket-wire.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Disposition, P, Signal, Task } from "../core.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
+import { P, Signal } from "../../../kernel/tables/layout.ts"
 import { CheckedCore } from "./checked.ts"
 import type { Findings } from "./findings.ts"
 import { thread } from "./relatives.ts"
@@ -122,7 +124,7 @@ export function secondThread(h: Hand): Task {
   const { kernel } = h.world
   const slot = thread(h, h.task, true)
   h.task.threaded = true
-  return new Task(slot, h.task.pid, h.task.slot, kernel.proc(slot, P.Thread))
+  return makeTask(slot, h.task.pid, h.task.slot, kernel.proc(slot, P.Thread))
 }
 /** The waits run `acts` one after the other, and the program is not there to wait for more. */
 export function onWaits(

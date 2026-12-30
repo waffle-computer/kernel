@@ -1,14 +1,6 @@
 /** The kernel's tables in a Wasm memory, for a core that is a Wasm module. The page and the disk Worker see the same bytes. */
-import {
-  DISK_OWNER,
-  G,
-  LANES,
-  MOST_PROCS,
-  P,
-  PAGE_OWNER,
-  PROC_BASE,
-} from "../core-ts/combined/kernel/layout.ts"
-import { begin, type KernelLayout } from "../core-ts/combined/kernel/memory.ts"
+import { DISK_OWNER, G, LANES, MOST_PROCS, P, PAGE_OWNER, PROC_BASE } from "../tables/layout.ts"
+import { begin, type KernelLayout } from "../tables/memory.ts"
 import {
   DentryField,
   HandleField,
@@ -17,8 +9,8 @@ import {
   PAGE as FILE_PAGE,
   PageField,
   stayWord,
-} from "../core-ts/files/src/shared/layout.ts"
-import { processors } from "../core-ts/late/processors.ts"
+} from "../tables/store.ts"
+import { processors } from "../abi/processors.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
 import { AREA, ROOM } from "./area.ts"
 import { formatGroups, GroupsHead, type GroupTable, groupTableBytes } from "./memory-groups.ts"

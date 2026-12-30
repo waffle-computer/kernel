@@ -1,12 +1,8 @@
 /** Small volumes and the programs that use them. A test file chooses its core first, see `chooseForFile` in `../kernel/scene.ts`. */
-import {
-  DISK_OWNER,
-  Durable,
-  formatFiles,
-  type KernelLayout,
-  kernelLayout,
-  type StoreSizes,
-} from "../kernel/core.ts"
+import { DISK_OWNER } from "../../kernel/tables/layout.ts"
+import { Durable, type Sizes as StoreSizes } from "../../kernel/tables/store.ts"
+import { formatFiles } from "../kernel/core.ts"
+import { type KernelLayout, kernelLayout } from "../../kernel/tables/memory.ts"
 import type { SharedDisk, Volume } from "../../store/disk/disk.ts"
 import type { DiskFile } from "../../store/disk/disk-file.ts"
 import type { Emptied } from "../../store/disk/emptied.ts"

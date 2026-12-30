@@ -4,7 +4,7 @@ import "./silence.ts"
 import "../terminals/worker.ts"
 import "../late/worker.ts"
 import { ops } from "../combined/worker.ts"
-import { Doing } from "../../packages/waffle/kernel/core.ts"
+import { Doing } from "../../packages/waffle/kernel/tables/layout.ts"
 import { engine } from "../../packages/waffle/kernel/worker/program.ts"
 
 const { fetch: download, Worker: Real } = globalThis

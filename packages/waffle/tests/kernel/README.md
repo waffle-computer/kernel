@@ -235,6 +235,8 @@ Each step shows the calls that ran, the host result, the programs' replies and h
 
 The memory digest covers the whole guest buffer after a call starts or resumes, including output written before a wait. The live comparison also checks idle guests. The record samples kernel, file store and file watch words on the regular 16-step schedule and at step 999. Extra table checks during diagnosis do not change the record.
 
+The history identifies nonzero kernel words by table, row and offset within the row. Appending a zero field to each row leaves the history of later tables unchanged.
+
 The table comparison and history ignore queue timestamps, command start times, lock diagnostics and even sequence counters. The disk cases also ignore timing counters, unused name bytes, free rows and completed load requests. The disk test reopens saved volumes and checks file data and metadata. Ordinary data blocks and pipe contents outside the tables are checked through the calls that read them. See `compared-tables.ts` and `core/beside-disk.ts` for the fields and `core/recorded-steps.test.ts` for examples.
 
 Run the first command below to print every changed interval across all 200 seeds. After checking the changes against the corresponding examples, use the second command to replace `core/answers/together.ts`. Both commands compare the builds. A disagreement prevents the write.

@@ -1,5 +1,5 @@
 /** Which open file and which rows belong to which side of a connection, and whether a change of the tables is what a call has to do. */
-import { SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
+import { SMALL_PIPE_BYTES } from "../../../../kernel/tables/layout.ts"
 import type { Note, Rules } from "../../threads.ts"
 import type { Changes, Committed } from "./changes.ts"
 import { Comes, End, type Listener, type Result } from "./model.ts"
@@ -59,6 +59,16 @@ export class Sockets {
     if (result.comes === Comes.WAITS) return void (call.hasWaited = true)
     call.isLeftOut = this.isNothing(made, call.does, result)
     if (call.isLeftOut) return
+    if (result.comes === Comes.JOINS) {
+      result.change()
+      this.joins(made, note, party.end!)
+      call.answer = result.answer
+      if (call.answer === undefined) {
+        call.hasWaited = true
+        call.looks()
+      }
+      return
+    }
     if (result.comes === Comes.ANSWERS) {
       result.change()
       call.answer = result.answer
@@ -89,14 +99,14 @@ export class Sockets {
   }
   /** Whether nothing of what a call comes to is in its change. It has only noted that it waits then. */
   private isNothing({ joined, moved, opened }: Committed, does: N, result: Result): boolean {
+    if (result.comes === Comes.JOINS) return joined.length === 0
     if (result.comes === Comes.MOVES) return moved.size === 0
     if (result.comes === Comes.WAITS || result.answer !== 0) return false
-    return does === N.CONNECTS ? joined.length === 0 : GIVES_FILE.has(does) && opened.length === 0
+    return GIVES_FILE.has(does) && opened.length === 0
   }
   /** What else there is after a call that has worked. */
   private follows(made: Committed, note: Note, party: Party, does: N): void {
     if (does === N.MAKES) return this.makes(made, party)
-    if (does === N.CONNECTS) return this.joins(made, note, party.end!)
     if (does === N.ACCEPTS) return this.accepts(made, note, party)
   }
   private makes(made: Committed, party: Party): void {

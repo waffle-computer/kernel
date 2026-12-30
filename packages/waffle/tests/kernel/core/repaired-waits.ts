@@ -1,8 +1,8 @@
 /** TypeScript checks O_NONBLOCK again after every wake. */
 import { Clock, FdFlag, TIMER_ABSTIME } from "../../../kernel/abi/wire.ts"
-import { MaskChange } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { Disposition, Errno, P, Signal } from "../core.ts"
+import { MaskChange, Disposition } from "../../../kernel/tables/process.ts"
+import { PtyFlag } from "../../../kernel/tables/termios.ts"
+import { Errno, P, Signal } from "../../../kernel/tables/layout.ts"
 import { WORKER } from "../world.ts"
 import { eventsOf } from "./eventful.ts"
 import { setOf } from "./eventful-program.ts"

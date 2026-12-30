@@ -1,6 +1,7 @@
 /** A tab that is hidden while the disk has no room for what its programs wrote. */
 import { afterAll, expect, test } from "bun:test"
-import { FileState, StoreErrno as Errno } from "../kernel/core.ts"
+import { FileState } from "../../kernel/tables/store.ts"
+import { Errno } from "../../kernel/tables/files.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
 import { afterPowerCut, type Day, liveDay, LockNews, LoopFile, synced } from "./disk-day.ts"

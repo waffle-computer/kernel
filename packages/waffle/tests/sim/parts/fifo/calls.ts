@@ -2,15 +2,10 @@
 import { FdFlag } from "../../../../kernel/abi/wire.ts"
 import { answerOf, valueOf } from "../../../../kernel/core/reply.ts"
 import { Answer, OpenHas, OpenHow } from "../../../../kernel/core/shared-numbers.ts"
-import {
-  Errno,
-  Fifos,
-  FileType,
-  FOLLOW,
-  type Kernel,
-  ROOT_INO,
-  WOULD_BLOCK,
-} from "../../../kernel/core.ts"
+import { Errno, WOULD_BLOCK } from "../../../../kernel/tables/layout.ts"
+import { Fifos, type Kernel } from "../../../kernel/core.ts"
+import { FileType, ROOT_INO } from "../../../../kernel/tables/files.ts"
+import { FOLLOW } from "../../../../kernel/abi/file-calls.ts"
 import { offeredBy, onceFree } from "../../rust/core.ts"
 import { ProgramInRust, stagePath } from "../../rust/program.ts"
 import { removesOf } from "../../rust/removes.ts"

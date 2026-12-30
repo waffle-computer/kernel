@@ -1,16 +1,9 @@
 /** Files in a run that hasn't begun, whichever core the kernel has. */
 import { Open } from "../../../kernel/abi/wire.ts"
 import { OpenHow, Step } from "../../../kernel/core/shared-numbers.ts"
-import {
-  Access,
-  F,
-  FILE_ACCESS,
-  FileKind,
-  Files,
-  NONE,
-  OpenFlag,
-  ROOT_INO,
-} from "../../kernel/core.ts"
+import { Access, F, FILE_ACCESS, FileKind, NONE } from "../../../kernel/tables/layout.ts"
+import { Files } from "../../kernel/core.ts"
+import { OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import { AT } from "../lock/tables.ts"
 import { AT_POSITION, stagePath } from "../rust/program.ts"
 import { SceneInRust } from "../rust/scene.ts"

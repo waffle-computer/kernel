@@ -1,25 +1,31 @@
-/** `eventfd`, `timerfd` and `signalfd`: numbers that programs read and wait for like files. */
 import { ofWall, sharedNow, toShared } from "../../../../store/clock.ts"
-import { FROM_THREAD } from "../../combined/calls.ts"
-import { codeOf, valueOf } from "../../combined/kernel/child-status.ts"
-import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, G, P, PROC_BASE } from "../../combined/kernel/layout.ts"
+import { FROM_THREAD } from "../../../abi/process.ts"
+import { codeOf, valueOf } from "../../../abi/child-status.ts"
+import type { FileType, Kernel } from "../../combined/kernel/kernel.ts"
+import { Ready } from "../../../tables/process.ts"
+import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, G, P, PROC_BASE } from "../../../tables/layout.ts"
 import { newFileFor } from "./epoll.ts"
-import { Kind, NONBLOCK } from "./kinds.ts"
-import { Event as V, EVENT_BASE, MAX_EVENTS, MAX_SIGNAL_FILES, MAX_TIMERS, MOST_TICKS, SIGNAL_BASE, SignalFile as S, Timer as M, TIMER_BASE } from "./rows.ts"
-
+import { Kind, NONBLOCK } from "../../../tables/kinds.ts"
+import { Event as V, EVENT_BASE, MAX_EVENTS, MAX_SIGNAL_FILES, MAX_TIMERS, MOST_TICKS, SIGNAL_BASE, SignalFile as S, Timer as M, TIMER_BASE } from "../../../tables/rows.ts"
+import { TimerClock, SIGNAL_RECORD, SignalRecord } from "../../../tables/events.ts"
 const READ_WRITE = (Access.Read | Access.Write) << FILE_ACCESS
+
 export const COUNT_BYTES = 8
+
 const HIGH = 2 ** 32
+
 /** The counter may be one less than all bits set. */
 const HIGHEST = 0xffff_ffff
 
+
 export const flagsOf = (nonblock: boolean): number => READ_WRITE | (nonblock ? NONBLOCK : 0)
+
 /** The first free row of a table. */
 function freeRow(kernel: Kernel, base: number, size: number, count: number): number {
   for (let object = 0; object < count; object++) if (!kernel.words[base + object * size]) return object
   return -1
 }
+
 /** Claims a row, empty but for its state. */
 export function claim(kernel: Kernel, base: number, size: number, count: number): number {
   const object = freeRow(kernel, base, size, count)
@@ -29,6 +35,7 @@ export function claim(kernel: Kernel, base: number, size: number, count: number)
   kernel.set(row, 1)
   return object
 }
+
 
 export class Events implements FileType {
   constructor(readonly kernel: Kernel) {
@@ -106,17 +113,16 @@ export class Events implements FileType {
   }
 }
 
+
 export interface TimerSetting {
   /** Milliseconds until it is due, or 0 when it is off, and its period or 0. */
   left: number
   period: number
 }
-export enum TimerClock {
-  REALTIME = 0,
-  MONOTONIC = 1,
-}
+
 /** A timer that goes on has at least 1 ns left, also when its next moment is rounded to this one. None is left when it is off. */
 const LEAST_LEFT = 1e-6
+
 export class Timers implements FileType {
   private readonly doubles: Float64Array
   /** Which change has asked last whether a timer is due, and when. All of that change sees the same moment, so no timer comes due in the middle. */
@@ -245,18 +251,13 @@ export class Timers implements FileType {
     on(this.row(file) + M.Wait)
   }
 }
+
 const scratch = new Float64Array(1)
+
 const halves = new Int32Array(scratch.buffer)
 
-/** What a `read` of a `signalfd` brings for each signal: `struct signalfd_siginfo`. */
-export const SIGNAL_RECORD = 128
-export enum SignalRecord {
-  Signo = 0,
-  Code = 8,
-  Pid = 12,
-  Status = 40,
-}
 const CHILD = 17
+
 /** `sigtimedwait`: takes the lowest signal of a set, whether it is blocked or has a handler. */
 export function takeSignal(kernel: Kernel, slot: number, set: number, isLast: boolean): number {
   return kernel.update(() => {
@@ -267,6 +268,7 @@ export function takeSignal(kernel: Kernel, slot: number, set: number, isLast: bo
     return signal
   })
 }
+
 
 export class SignalFiles implements FileType {
   constructor(readonly kernel: Kernel) {

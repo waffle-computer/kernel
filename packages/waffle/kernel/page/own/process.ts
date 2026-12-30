@@ -6,32 +6,34 @@
 import { packStart, type StartRequest } from "../../worker/start-request.ts"
 import {
   BrokenTable,
-  Access,
   appCount,
   CombinedCalls,
   endApp,
+  type Kernel,
+  type PageInRust,
+  type PipePair,
+  type ProcessInRust,
+  startLocked,
+  unlessTold,
+} from "../../core.ts"
+import {
+  Access,
   Errno,
   F,
   FD_PREOPEN,
   I,
-  type Kernel,
-  type Lifecycle,
   MAX_SIGNAL,
   NONE,
   P,
-  type PageInRust,
   PIPE_BASE,
-  type PipePair,
-  type ProcessInRust,
   PROC_BASE,
-  ROOT_INO,
-  startLocked,
-  type UnderLock,
-  unlessTold,
   USER,
-  WaitFor,
   WOULD_BLOCK,
-} from "../../core.ts"
+} from "../../tables/layout.ts"
+import type { Lifecycle } from "../../worker/task/spawn.ts"
+import { ROOT_INO } from "../../tables/files.ts"
+import type { UnderLock } from "../../tables/lock.ts"
+import { WaitFor } from "../../tables/process.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { PageFiles } from "../page-files.ts"
 import { KernelError } from "./kernel-error.ts"
@@ -288,11 +290,14 @@ export class PageProcess {
 
   // Pipes
 
-  /** So many pipes, all or none. */
-  async pipes(count: number): Promise<readonly PipePair[]> {
+  /** So many pipes, all or none. For deferred input the first pair carries stdin. */
+  async pipes(count: number, deferred = false): Promise<readonly PipePair[]> {
     const { kernel, slot, rust } = this
-    const pairs = await this.call(() => (rust ? rust.makePipes(count) : kernel.pipes(slot, count)))
+    const pairs = await this.call(() =>
+      rust ? rust.makePipes(count, deferred) : kernel.pipes(slot, count),
+    )
     if (typeof pairs === "number") throw new KernelError(-pairs, "no pipe")
+    if (!rust && deferred && pairs[0]) await this.deferInput(pairs[0][0])
     return pairs
   }
   /**
@@ -346,7 +351,7 @@ export class PageProcess {
     await this.until(() => (isEnough() ? 0 : this.readersGone(fd, false)))
   }
   /** Arm the source before the program gets its end, so even its first poll can open it. */
-  async deferInput(fd: number): Promise<void> {
+  private async deferInput(fd: number): Promise<void> {
     const { kernel, slot } = this
     await this.call(() =>
       kernel.update(() => {
@@ -358,12 +363,16 @@ export class PageProcess {
   }
   /** The first request for input, or false when the pipe closes unused. */
   async whenReading(fd: number, closed: () => boolean): Promise<boolean> {
-    const answer = await this.until(() => this.kernel.update(() => this.inputWanted(fd, closed)))
+    const { kernel, rust } = this
+    const answer = await this.until(() => {
+      // Check again on every retry. After close the descriptor may belong to another command.
+      if (closed()) return false
+      return rust ? rust.inputWanted(fd) : kernel.update(() => this.inputWanted(fd))
+    })
     return answer === true
   }
 
-  private inputWanted(fd: number, closed: () => boolean): boolean | number {
-    if (closed()) return false
+  private inputWanted(fd: number): boolean | number {
     const pipe = this.pipeOf(fd)
     if (pipe === NONE) return false
     const row = PIPE_BASE + pipe * I.WORDS

@@ -1,24 +1,21 @@
 /** What a case is, and the calls that many of them make. */
 import { FdFlag, Open, type SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { DupFlag, FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import {
-  DupFlag,
   END,
-  FOLLOW,
-  freePage,
   Head,
-  Job,
-  LIBC_CANCEL,
-  type MaskChange,
-  NONE,
   PAGE,
   PAGE_WORDS,
   PageField,
   PageState,
-  STAT_BYTES,
   STEP_LOOKS,
-  type Task,
-  LockKind,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { freePage } from "../core.ts"
+import { Job, NONE } from "../../../kernel/tables/layout.ts"
+import { LIBC_CANCEL } from "../../../kernel/abi/process.ts"
+import type { MaskChange } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
+import { LockKind } from "../../../kernel/tables/file-locks.ts"
 import { observe as observeFor } from "../core/eventful.ts"
 import { lockAll as lockFor } from "../core/programs.ts"
 import { allWritten, AT_CWD } from "../world.ts"
@@ -167,18 +164,17 @@ export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () =>
   p.as(task)
 }
 /** Another thread of the caller. Answers its row, or `NONE` for one that no Worker has begun. */
-export function thread(p: Program, isBegun = true): number {
-  const { kernel, task } = p
-  kernel.addModule(0, Job.Thread)
-  kernel.begin()
-  kernel.setIdle(false)
-  const number = kernel.spawnThread(task.slot, 0, 0)
+export function thread({ world, task }: Pick<Program, "world" | "task">, isBegun = true): number {
+  world.jobs.addModule(0, Job.Thread)
+  world.jobs.begin()
+  world.jobs.setIdle(false)
+  const number = world.programs.spawnThread(task.slot, 0, 0)
   if (number < 0) throw new Error(`no thread: ${number}`)
   task.threaded = true
   if (!isBegun) return NONE
-  const slot = kernel.nextJob()
+  const slot = world.jobs.nextJob()
   if (slot === NONE) throw new Error("nobody took the thread")
-  kernel.finishJob(slot)
+  world.jobs.finishJob(slot)
   return slot
 }
 /** Files in this directory are only in memory. */

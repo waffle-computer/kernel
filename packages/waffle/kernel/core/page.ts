@@ -15,14 +15,13 @@ import { ofShared, ofWall } from "../../store/clock.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { type Broken, newBroken } from "../abi/gate.ts"
 import { causeOf, ENDLESS } from "../abi/placement.ts"
-import { LockTaken } from "../core-ts/files/src/shared/lock.ts"
+import { LockTaken } from "../tables/lock.ts"
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno, PAGE_OWNER, ROOT_UID } from "../core-ts/combined/kernel/layout.ts"
+import { Errno, PAGE_OWNER, ROOT_UID } from "../tables/layout.ts"
 import { KernelError } from "../page/own/kernel-error.ts"
-import { type Stat, Time } from "../core-ts/files/src/store.ts"
+import { type Stat, Time, OUTSIDE } from "../tables/files.ts"
 import { AREA, ASKED, ROOM } from "./area.ts"
-import { OUTSIDE } from "../core-ts/files/src/shared/lookup.ts"
-import type { Filling } from "../core-ts/combined/unfinished.ts"
+import type { Filling } from "../worker/task/unfinished.ts"
 import { Errno as VfsErrno, VfsErrnoError } from "../../vfs/errno.ts"
 import { type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Facts, factsAt, factsOfOpen } from "./facts-in-rust.ts"
@@ -555,6 +554,12 @@ export class PageCore {
   /** Terminal rings and notes need no lock. They can be used even while the page has it. */
   get forNotes(): RustCore | undefined {
     return (this.instance ?? this.start())?.core
+  }
+  /** The ledger publishes synchronously, even when this page already holds the lock. */
+  limitMemories(pages: number): void {
+    const host = this.forNotes
+    if (!host) throw noCore(this.trouble)
+    host.limitMemories(pages)
   }
   /** Makes what the first call would have to wait for. That uses nothing of the store, so there need not be one yet. */
   makeReady(): void {

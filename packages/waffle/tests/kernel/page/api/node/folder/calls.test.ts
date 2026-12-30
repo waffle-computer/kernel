@@ -1,4 +1,5 @@
 /** Calls about the folder with what hardly any C library passes on: wrong addresses, many pieces, long paths, and too much at once. */
+import { act as applyAction, LibcOpen } from "../../../../../../kernel/worker/task/spawn.ts"
 import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import * as fs from "node:fs"
@@ -28,7 +29,11 @@ import { thread } from "../../../../compare/case.ts"
 import { type Given, Program } from "../../../../compare/program.ts"
 import { Core } from "../../../../core/builds.ts"
 import { FOLDER, mountProc } from "../../../../core/outside.ts"
-import { Access, Head, LibcOpen, type RustCore, STAT_BYTES, Unfinished } from "../../../../core.ts"
+import { Access } from "../../../../../../kernel/tables/layout.ts"
+import { LockKeeper } from "../../../../lock-keeper.ts"
+import type { RustCore } from "../../../../core.ts"
+import { STAT_BYTES } from "../../../../../../kernel/abi/file-calls.ts"
+import { Unfinished } from "../../../../../../kernel/worker/task/unfinished.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
@@ -307,22 +312,23 @@ test("a directory that has no name any more is gone once its process works in th
 test.if(core !== Core.TYPESCRIPT)(
   "a path that has left the folder arrives also when its call has to wait for the lock and begins anew",
   () => {
-    const { at, by, kernel, seat } = world
+    const { by, kernel, seat } = world
     const { proc } = seat
     // The link of the tables is written over what was left of the path.
     expect(by.symlink(proc, "/home/u", AT_CWD, "/open/link")).toBe(0)
     tree.link("/open/link/file", "out")
-    const lock = at.base + Head.LOCK
+    const lock = new LockKeeper(kernel, OTHER)
     let [reads, waits] = [0, 0]
     own.textOf = (...given) => {
-      if (reads++ === 0) kernel.words[lock] = OTHER + 1
+      if (reads++ === 0) lock.take()
       return computer.textOf(...given)
     }
     kernel.awaitLock = () => {
-      kernel.words[lock] = 0
+      lock.drop()
       waits++
     }
     const fd = openFile("out", Access.Read)
+    expect(fd).toBeGreaterThanOrEqual(0)
     expect([waits, reads]).toEqual([1, 2])
     expect(by.fstat(proc, fd)).toEqual(by.stat(proc, AT_CWD, "/home/u/file", true))
   },
@@ -344,7 +350,8 @@ test("a file that somebody makes at the same moment is opened, unless it has to 
 test("a child that runs no program yet opens files of the folder and works there", () => {
   const { by, calls, seat } = world
   const { proc } = seat
-  const act = (action: FileAction): number => calls.act(proc, action, new Unfinished(proc.slot))
+  const act = (action: FileAction): number =>
+    applyAction(calls, proc, action, new Unfinished(proc.slot))
   let isMade = false
   // Somebody else makes the file at the same moment. The child has not said that it has to be new.
   own.create = (...given) => {

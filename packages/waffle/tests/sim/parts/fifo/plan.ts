@@ -1,5 +1,5 @@
 /** Each process can have one descriptor at a time. A new open starts a new visit. */
-import { Access, Signal } from "../../../kernel/core.ts"
+import { Access, Signal } from "../../../../kernel/tables/layout.ts"
 import type { Checked } from "../../lock/changes.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 

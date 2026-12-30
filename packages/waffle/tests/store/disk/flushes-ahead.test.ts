@@ -8,8 +8,8 @@ import {
   LoadField,
   LoadState,
   PAGE,
-  ROOT_INO,
-} from "../../kernel/core.ts"
+} from "../../../kernel/tables/store.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { APART } from "../../../store/disk/flushes.ts"
 import { R, readRoots } from "../../../store/disk/root.ts"

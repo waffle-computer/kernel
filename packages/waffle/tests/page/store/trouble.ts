@@ -38,7 +38,11 @@ export const Trouble = {
   PAUSE_SAVE: "pause in the last save",
   /** The call that closes the file, which Chromium may never finish after a clear. */
   PAUSE_CLOSE: "pause when the file is closed",
-  /** The same, and before that the browser takes long to tell the site's sign. */
+  /** Nothing stops. The page is told once the disk Worker has found the site's sign. */
+  SIGN_FOUND: "the sign is found",
+  /** Nothing stops. The disk Worker's first question for the sign reaches the browser only once the page says `go`. */
+  SIGN_AFTER_GO: "the sign is asked for after go",
+  /** Like `PAUSE_CLOSE`, and before that the browser takes long to tell the site's sign. */
   LATE_SIGN: "a late sign, and pause when the file is closed",
 } as const
 export type Trouble = (typeof Trouble)[keyof typeof Trouble]
@@ -67,6 +71,7 @@ export interface Told {
 }
 /**
  * The first message to a disk Worker that stops. At a pause it sends whether it knows the sign, or nothing if unobserved.
+ * With `SIGN_FOUND` it sends that once it has found the sign.
  * One with a full disk says when `LAST_WORDS` are saved. It hears nothing while it sleeps, so it looks whether `room` is 1.
  * One with slow or counted reads counts them in `reads`.
  */

@@ -19,7 +19,7 @@ import {
 } from "../../../../store/disk/disk-hold.ts"
 import { holdStopped } from "../../../../store/disk/stopped-lock.ts"
 import type { Locks } from "../../../../store/disk/web-locks.ts"
-import { FileState, Head } from "../../../core.ts"
+import { FileState, Head } from "../../../tables/store.ts"
 import { changeOrLook } from "../../../events/page-waits.ts"
 import { leaveVolume, waitForStop } from "../../leave.ts"
 import type { Machine } from "../page.ts"

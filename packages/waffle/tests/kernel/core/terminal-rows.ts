@@ -1,18 +1,11 @@
 /** Expected terminal rows for a fresh page without a session or any keyboard input. */
 import type { Findings } from "./findings.ts"
-import {
-  defaultTermios,
-  FileType,
-  Lflag,
-  LineWord,
-  Master,
-  Oflag,
-  T,
-  TERMINAL_BASE,
-  TerminalRow,
-  TermiosWord,
-  TYPE_SHIFT,
-} from "../core.ts"
+import { defaultTermios, Lflag, Oflag, TermiosWord } from "../../../kernel/tables/termios.ts"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { L as LineWord, Master, Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
+import { T } from "../../../kernel/tables/layout.ts"
+import { TERMINAL_BASE } from "../core.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
 
 const IN_USE = 1
 const INPUT_OVER = 1

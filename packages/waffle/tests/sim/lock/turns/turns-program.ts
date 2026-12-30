@@ -1,21 +1,18 @@
 /**
- * Workers that take the lock again and again and step aside each time, others that sleep for it, and a page that asks for it,
+ * Workers that take the lock again and again, others that sleep for it, and a page that asks for it,
  * gives up, and ends one of them. Two words change together under the lock, so whoever comes in while they differ sees a
  * change that is only half done.
  */
-import {
-  Condemned,
-  Files,
-  Kernel,
-  PAGE_OWNER,
-  SharedLock,
-  WORD_BYTES,
-} from "../../../kernel/core.ts"
+import { Condemned } from "../../../../kernel/tables/process.ts"
+import { Files, Kernel, SharedLock } from "../../../kernel/core.ts"
+import { G, PAGE_OWNER, WORD_BYTES } from "../../../../kernel/tables/layout.ts"
 import { onlyWaits, PairInRust } from "../../rust/core.ts"
 import type { Context, Subject, WasmContext } from "../../threads.ts"
 import { COUNT, FIRST, isBehindTables, namePair, PairWatch, SECOND, seenBy } from "../pair.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
-import { Seen } from "../watch.ts"
+import { PageInRust } from "./page-in-rust.ts"
+import { LOCK_NUMBER } from "../../../../kernel/tables/store.ts"
+import { LOCK, Seen } from "../watch.ts"
 import { Call, type End, mayGiveUp, N, type PageCall, pageOf, type TurnsPlan } from "./plan.ts"
 import { check } from "./rules.ts"
 
@@ -28,6 +25,21 @@ class Refused extends Error {}
 
 /** What a change in Rust would say of itself. */
 class TurnsWatch extends PairWatch {
+  private gone = 0
+  private logged = 0
+  override changed(address: number, old: number, now: number): void {
+    super.changed(address, old, now)
+    if (address !== LOCK || (now & LOCK_NUMBER) !== PAGE_OWNER + 1) return
+    if ((old & LOCK_NUMBER) === (now & LOCK_NUMBER)) return
+    this.gone = (old & LOCK_NUMBER) - 1
+    this.logged = this.watching.peek(COUNT)
+  }
+  override stored(address: number, old: number, now: number): void {
+    super.stored(address, old, now)
+    if (address === G.LocksRecovered)
+      this.watching.note(N.RECOVERED, this.gone, Number(this.logged !== 0))
+  }
+
   protected override enters(first: number, second: number): void {
     const { watching } = this
     watching.note(N.ENTER)
@@ -61,19 +73,6 @@ function listened(lock: SharedLock, { note, atRisk }: Context<TurnsPlan>): Share
 }
 const lockOf = (context: Context<TurnsPlan>): SharedLock =>
   listened(new SharedLock(storeWords(context.memories[0]!), context.me + 1), context)
-function write(context: Context<TurnsPlan>): void {
-  const { plan, note } = context
-  const lock = lockOf(context)
-  for (let step = 0; step < plan.steps; step++) {
-    note(N.WANTS)
-    lock.take()
-    change(context, plan.inside)
-    lock.drop()
-    note(N.ASIDE)
-    lock.stepAside()
-    note(N.ON)
-  }
-}
 /** A change with a lock of its own. */
 function oneChange(context: Context<TurnsPlan>): () => void {
   const lock = lockOf(context)
@@ -92,11 +91,12 @@ function oneInRust(context: Context<TurnsPlan>, wasm: WasmContext): () => void {
   const pair = new PairInRust(kernel, wasm, FIRST * WORD_BYTES, seenBy(me) * WORD_BYTES)
   return () => pair.change()
 }
-function want(context: Context<TurnsPlan>): void {
-  const { plan, note, pause, wasm } = context
+function work(context: Context<TurnsPlan>): void {
+  const { plan, me, pause, wasm } = context
+  const writer = me < plan.writers
+  const changes = writer ? plan.steps : plan.times
   const changeOnce = wasm ? oneInRust(context, wasm) : oneChange(context)
-  for (let time = 0; time < plan.times; time++) {
-    note(N.WANTS)
+  for (let time = 0; time < changes; time++) {
     try {
       changeOnce()
     } catch (error) {
@@ -104,19 +104,26 @@ function want(context: Context<TurnsPlan>): void {
       if (error instanceof Condemned) return
       throw error
     }
+    if (writer) continue
     for (let rest = 0; rest < plan.rests; rest++) pause()
   }
 }
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
 class Page {
-  private readonly files: Files
+  private readonly files: Files | undefined
+  private readonly rust: PageInRust | undefined
   private readonly lock: SharedLock
   /** False once the Worker that may end by itself says that it is through. */
   private readonly survival: Promise<boolean>
   constructor(private readonly context: Context<TurnsPlan>) {
-    this.files = new Files(context.memories[0]!, AT, PAGE_OWNER + 1)
-    this.lock = this.files.lock
+    if (context.wasm) {
+      this.rust = new PageInRust(context, context.wasm)
+      this.lock = this.rust.kernel.mutex
+    } else {
+      this.files = new Files(context.memories[0]!, AT, PAGE_OWNER + 1)
+      this.lock = this.files.lock
+    }
     this.lock.mayPark = false
     this.lock.chaos = context.atRisk
     const { nextLook } = SharedLock.prototype
@@ -159,9 +166,11 @@ class Page {
     return true
   }
   /** Whether it had the lock. */
-  private async make({ what, limitMs }: PageCall): Promise<boolean> {
+  private async make(call: PageCall): Promise<boolean> {
+    if (this.rust) return this.rust.make(call)
+    const { what, limitMs } = call
     if (what === Call.CHANGE) return (await this.lock.whenTaken(this.changes, limitMs)) ?? false
-    if (what === Call.FILE) return (await this.files.patient(this.inCall)) === 0
+    if (what === Call.FILE) return (await this.files!.patient(this.inCall)) === 0
     if (what === Call.POINTLESS)
       return (await this.lock.whenTaken(this.changes, Infinity, () => true)) ?? false
     if (what === Call.LOOKS) return this.look() ?? (await this.lock.again(this.look))
@@ -169,7 +178,7 @@ class Page {
       this.inCall()
       throw new Refused()
     }
-    return this.files.patient(refuse).then(
+    return this.files!.patient(refuse).then(
       () => false,
       (error: unknown) => {
         if (error instanceof Refused) return true
@@ -201,11 +210,15 @@ class Page {
       lock.wakeAll()
       return true
     }
-    const wasTold =
-      isTold && (await this.wait(true, () => lock.whenTaken(mark, LOCK_LIMIT_MS, () => isGone)))
+    const tell = () =>
+      this.rust
+        ? this.rust.mark(who, LOCK_LIMIT_MS, () => isGone)
+        : lock.whenTaken(mark, LOCK_LIMIT_MS, () => isGone)
+    const wasTold = isTold && (await this.wait(true, tell))
     terminate(who)
     while (wasTold && !isGone) {
-      lock.releaseFor(who + 1)
+      if (this.rust) this.rust.release(who)
+      else lock.releaseFor(who + 1)
       await Promise.race([end, delay(POLL_MS)])
     }
     await this.recover(who)
@@ -219,12 +232,14 @@ class Page {
     const { gone, note, memories } = this.context
     const words = new Int32Array(memories[0]!)
     await gone(who)
+    const { rust } = this
+    if (rust) {
+      await this.wait(false, () => rust.recover(who))
+      return note(N.TOLD_ALL, who)
+    }
     const undo = (): true => {
-      // A change in Rust is over once its undo log is empty, and before that both words may be new.
-      const isLogged = words[COUNT] !== 0
-      const isHalf = isLogged || words[FIRST] !== words[SECOND]
-      if (isHalf) words[FIRST] = words[SECOND] = words[isLogged ? seenBy(who) : SECOND]!
-      words[COUNT] = 0
+      const isHalf = words[FIRST] !== words[SECOND]
+      if (isHalf) words[FIRST] = words[SECOND]!
       note(N.RECOVERED, who, Number(isHalf))
       this.lock.drop()
       this.lock.wakeAll()
@@ -252,8 +267,7 @@ export const subject: Subject<TurnsPlan> = {
       beMainThread()
       return new Page(context).run()
     }
-    if (me < plan.writers) write(context)
-    else want(context)
+    work(context)
     if (me === plan.lost) post(page, "through")
   },
   watch: (watching) => new TurnsWatch(watching),

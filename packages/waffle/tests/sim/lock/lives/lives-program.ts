@@ -2,25 +2,22 @@
  * The kernel's lock and its undo log, with the page's own way to end Workers. Numbers are given away again and again, somebody
  * ends or breaks down at any step, and the disk Worker wants the lock too. There are no programs: Workers only change two words together.
  */
-import { watchesFor } from "../../../../kernel/core-install.ts"
-import { addFeatures } from "../../../../kernel/features.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
 import { PageFiles } from "../../../../kernel/page/page-files.ts"
 import { check as checkFiles } from "../../../kernel/audit/store.ts"
+import { Condemned } from "../../../../kernel/tables/process.ts"
 import {
-  Condemned,
   DISK_OWNER,
-  Files,
-  Head,
-  Kernel,
   MAX_WORKERS,
-  nextTurn,
   PAGE_OWNER,
   W,
   WORD_BYTES,
   WORKER_BASE,
-} from "../../../kernel/core.ts"
+} from "../../../../kernel/tables/layout.ts"
+import { Files, Kernel } from "../../../kernel/core.ts"
+import { Head } from "../../../../kernel/tables/store.ts"
+import { nextTurn } from "../../../../kernel/tables/sleep.ts"
 import { hostOf } from "../../parts/host.ts"
 import {
   freeDeleted,
@@ -36,7 +33,7 @@ import { FIRST, foundAt, isBehindTables, namePair, PairWatch, SECOND, seenBy } f
 import { rest } from "../rest.ts"
 import { AT, formatTables, nameOf, storeWords, TABLES_BYTES } from "../tables.ts"
 import { tidy } from "../tidy.ts"
-import { Seen } from "../watch.ts"
+import { LOCK, Seen } from "../watch.ts"
 import { bringPrograms, FilesInTypeScript, installProgram, keptIn, openIn } from "./files.ts"
 import {
   actorOf,
@@ -63,6 +60,10 @@ const isState = (address: number): boolean => {
 const NO_BIRTH = 0
 /** Writes down every change that needs the lock, whoever makes it, and whatever the program says of itself. */
 class LivesWatch extends PairWatch {
+  override wakes(address: number, actors: readonly number[]): void {
+    if (address === LOCK) this.watching.note(N.NOTIFIES)
+    super.wakes(address, actors)
+  }
   override stored(address: number, old: number, now: number): void {
     if (isGuarded(address)) this.watching.note(N.STORED, address)
     const handle = handleAt(address)
@@ -84,6 +85,14 @@ const DELETED = 3
 const SAVE_LIMIT_MS = 10_000
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => void setTimeout(resolve, ms))
+
+/** Installed only by the TypeScript entry point, before the first Kernel is made. */
+let addFeatures: () => void
+let watchesFor: (kernel: Kernel, files: Files) => void
+export function useFeatures(add: typeof addFeatures, watch: typeof watchesFor): void {
+  addFeatures = add
+  watchesFor = watch
+}
 
 /** What a Worker works with. */
 interface Tables {
@@ -291,20 +300,20 @@ async function changeAll(
 
 /** The disk Worker changes names that readers without the lock look at. The word is odd meanwhile. */
 function save(context: Context<LivesPlan>): void {
-  const { plan, memories, atRisk, wasm } = context
-  const files = new Files(memories[0]!, AT, DISK_OWNER + 1)
-  const { lock } = files
-  lock.chaos = atRisk
-  const pair = wasm && pairOfDisk(context, wasm)
+  const { plan, wasm } = context
+  const changeOnce = wasm ? diskInRust(context, wasm) : diskInTypeScript(context)
   const { times, restMs } = plan.disk!
   for (let i = 0; i < times; i++) {
-    if (pair) pair.changeNames()
-    else changeNames(files, context)
-    lock.stepAside()
+    changeOnce()
     rest(restMs)
   }
 }
 
+function diskInTypeScript(context: Context<LivesPlan>): () => void {
+  const files = new Files(context.memories[0]!, AT, DISK_OWNER + 1)
+  files.lock.chaos = context.atRisk
+  return () => changeNames(files, context)
+}
 /** In TypeScript it has no undo log for that. */
 function changeNames({ lock, w }: Files, { memories, note }: Context<LivesPlan>): void {
   const all = new Int32Array(memories[0]!)
@@ -315,11 +324,12 @@ function changeNames({ lock, w }: Files, { memories, note }: Context<LivesPlan>)
   note(N.DONE)
   lock.drop()
 }
-function pairOfDisk({ memories, atRisk }: Context<LivesPlan>, wasm: WasmContext): PairInRust {
+function diskInRust({ memories, atRisk }: Context<LivesPlan>, wasm: WasmContext): () => void {
   const kernel = new Kernel(memories[0]!, AT, DISK_OWNER)
   onlyWaits(kernel)
   kernel.mutex.chaos = atRisk
-  return pairIn(kernel, wasm)
+  const pair = pairIn(kernel, wasm)
+  return () => pair.changeNames()
 }
 
 /** What `System` does with the lock. */
@@ -481,7 +491,7 @@ export const subject: Subject<LivesPlan> = {
     !isState(address) &&
     foundAt(address) === undefined,
   check(rules, { plan, memories: [memory], notes }, alone) {
-    const kernel = new Kernel(memory!, AT, PAGE_OWNER)
+    const kernel = { words: new Int32Array(memory!), at: AT }
     const w = storeWords(memory!)
     check(rules, notes, {
       plan,
@@ -492,7 +502,7 @@ export const subject: Subject<LivesPlan> = {
       kept: () => (alone ? openIn : keptIn)(memory!),
       audit: () =>
         auditKernel(kernel).concat(
-          w[Head.LOCK] === 0 ? checkFiles(new Files(memory!, AT, PAGE_OWNER + 1)) : [],
+          w[Head.LOCK] === 0 ? checkFiles({ memory: memory!, at: AT, w }) : [],
         ),
     })
   },

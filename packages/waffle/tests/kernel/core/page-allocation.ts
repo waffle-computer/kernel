@@ -1,8 +1,16 @@
 /** A program competes for pages while the page is between two steps of fd_allocate. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { MEMORY_SHARE, PAGE } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { DIRECT_PAGES, Errno, Head, PAGE_WORDS, STEP_LOOKS, STEP_PAGES } from "../core.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import {
+  DIRECT_PAGES,
+  Head,
+  MEMORY_SHARE,
+  PAGE,
+  PAGE_WORDS,
+  STEP_LOOKS,
+  STEP_PAGES,
+} from "../../../kernel/tables/store.ts"
 import {
   makeWorld,
   newTask,

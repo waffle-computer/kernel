@@ -1,6 +1,8 @@
 /** The page's part of the end of a system that has a process number 1, with the answers of `BootOutcome`. */
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.ts"
-import { Over, programsLeft, type Kernel, G } from "../core.ts"
+import { Over, programsLeft } from "../tables/apps.ts"
+import type { Kernel } from "../core.ts"
+import { G } from "../tables/layout.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 import { exitOf } from "./own/exits.ts"
 import { LOCK_LIMIT_MS } from "./own/lock-limit.ts"

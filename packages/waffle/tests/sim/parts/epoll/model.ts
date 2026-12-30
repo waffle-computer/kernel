@@ -1,5 +1,5 @@
 /** What an epoll tells, by what its manual page says. */
-import { Ctl } from "../../../kernel/core.ts"
+import { Ctl } from "../../../../kernel/tables/events.ts"
 import { type EpollPlan, MOST, newNumber, oldNumber, Trigger, WATCHES } from "./plan.ts"
 
 interface Watch {

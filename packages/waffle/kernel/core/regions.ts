@@ -2,8 +2,8 @@
  * The tables of features that are still to come. Each has its room here, so that a feature adds only what its rows hold. The
  * first word of a row is 0 when the row is free, and each row or pair of rows has a cache line of its own.
  */
-import { PROCESS_FILES_OPEN } from "../core-ts/terminals/kernel/rows.ts"
-import { MODULE_BASE, MODULE_WORDS } from "../core-ts/combined/kernel/layout.ts"
+import { PROCESS_FILES_OPEN } from "../tables/rows.ts"
+import { MODULE_BASE, MODULE_WORDS } from "../tables/layout.ts"
 
 /** Named semaphores. A list of who waits takes 33 of the words. */
 export const MAX_SEMAPHORES = 256

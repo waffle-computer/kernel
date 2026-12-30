@@ -19,7 +19,9 @@ import {
 import { type Page, pageOn } from "../../../../apps/page.ts"
 import type { Root } from "../../../../callers.ts"
 import { FOLDER, mountOutside } from "../../../../core/outside.ts"
-import { type Kernel, Signal, signaled, startErrnoOf } from "../../../../core.ts"
+import type { Kernel } from "../../../../core.ts"
+import { G, Signal, signaled } from "../../../../../../kernel/tables/layout.ts"
+import { startErrnoOf } from "../../../../../../kernel/abi/child-status.ts"
 import { besideHost, sceneOf } from "../../../../scene.ts"
 import { until } from "../../life/tools.ts"
 import { programsOf } from "./in-world.ts"
@@ -57,7 +59,7 @@ async function scene(next: Uint8Array, isApart = false): Promise<Scene> {
   const host = await boot({ Host, ...options })
   const { root } = await sceneOf(host)
   root.mkdir(FOLDER)
-  mountOutside(host.files)
+  mountOutside(host)
   const { kernel: others } = await besideHost(host, PRESSURE)
   return {
     page: await pageOn(host),
@@ -70,11 +72,28 @@ async function scene(next: Uint8Array, isApart = false): Promise<Scene> {
 /** Does something each time that a program has just begun to wait for memory. */
 function whenWaiting({ hosts }: Scene, work: () => void): void {
   for (const { kernel } of hosts) {
-    const { starve } = kernel
-    kernel.starve = (...given) => {
-      starve.apply(kernel, given)
-      work()
+    const { core, words } = kernel
+    if (!core) {
+      watchPressure(kernel, work)
+      continue
     }
+    const starve = core.starve.bind(core)
+    core.starve = (exhausted) => {
+      const counter = exhausted ? G.Exhausted : G.Starving
+      const before = Atomics.load(words, counter)
+      const answer = starve(exhausted)
+      expect(answer).toBe(before + 1)
+      expect(Atomics.load(words, counter)).toBe(before + 1)
+      work()
+      return answer
+    }
+  }
+}
+function watchPressure(kernel: Kernel, work: () => void): void {
+  const starve = kernel.starve.bind(kernel)
+  kernel.starve = (exhausted) => {
+    starve(exhausted)
+    work()
   }
 }
 function charge(scene: Scene, pages: number): void {

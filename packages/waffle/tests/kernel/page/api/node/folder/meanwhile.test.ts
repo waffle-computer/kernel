@@ -1,4 +1,5 @@
 /** What a call answers when somebody else changes, in the middle of it, what it is about. */
+import { requiredVolumes } from "../../../../core/volume-calls.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
 import {
@@ -19,19 +20,12 @@ import { open } from "../../../../compare/case.ts"
 import { Program } from "../../../../compare/program.ts"
 import { FOLDER } from "../../../../core/outside.ts"
 import { Core } from "../../../../core/builds.ts"
-import {
-  Access,
-  F,
-  FOLLOW,
-  type Kernel,
-  Kind,
-  P,
-  FIRST_VOLUME,
-  MountField,
-  mountRow,
-  type RustCore,
-  Volumes,
-} from "../../../../core.ts"
+import { Access, F, P } from "../../../../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../../../../kernel/abi/file-calls.ts"
+import type { Kernel, RustCore } from "../../../../core.ts"
+import { Kind } from "../../../../../../kernel/tables/kinds.ts"
+import { MountField } from "../../../../../../kernel/tables/store.ts"
+import { mountRow, volumesOf } from "../../../../../../kernel/tables/mounts.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
@@ -94,9 +88,12 @@ function putsInPlace(fd: number, path: string): readonly number[] {
 function putsDirectoryInPlace(path: string): void {
   const { by, seat, store } = other
   // The only mount in this scene is the folder.
-  const directory = store[mountRow(FIRST_VOLUME + 1) + MountField.ROOT]!
+  const mounted = volumesOf(store)
+  expect(mounted).toHaveLength(1)
+  const directory = store[mountRow(mounted[0]!) + MountField.ROOT]!
   expect(directory).toBeGreaterThan(0)
-  expect(new Volumes(world.files).unmount(FOLDER)).toBe(0)
+  expect(requiredVolumes(world).unmount(FOLDER)).toBe(0)
+  expect(volumesOf(store)).toEqual([])
   let made = -1
   for (let i = 0; i < MOST_NEW && made !== directory; i++) {
     expect(by.mkdir(seat.proc, AT_CWD, `${path}${i}`, 0o777)).toBe(0)
@@ -241,7 +238,7 @@ test.if(core !== Core.TYPESCRIPT)(
 test("a file isn't opened when its folder was unmounted before the program had it", () => {
   let unmounted = -1
   const before = openIn(tree).length
-  meanwhile = () => void (unmounted = new Volumes(world.files).unmount(FOLDER))
+  meanwhile = () => void (unmounted = requiredVolumes(world).unmount(FOLDER))
   expect(openFile(world, "file")).toBe(-ENOENT)
   expect(unmounted).toBe(0)
   expect(openIn(tree).length).toBe(before)
@@ -264,7 +261,7 @@ for (const [what, call] of Object.entries(WITH_PATH))
       rust.spend = (calls) => {
         rust.spend = spend
         spend(calls)
-        expect(new Volumes(other.files).unmount(FOLDER)).toBe(0)
+        expect(requiredVolumes(other).unmount(FOLDER)).toBe(0)
         table.shut()
         const { by, seat } = other
         const fd = by.open(seat.proc, AT_CWD, path, true, Open.CREAT, Access.Read, 0, 0o644)

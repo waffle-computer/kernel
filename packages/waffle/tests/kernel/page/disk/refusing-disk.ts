@@ -1,14 +1,10 @@
 /** A disk Worker over a file in memory that refuses to be written for some time. */
-import {
-  DISK_OWNER,
-  DiskHold,
-  Head,
-  isDirty,
-  type KernelLayout,
-  OpenFlag,
-  ROOT_INO,
-  sleep,
-} from "../../core.ts"
+import { DISK_OWNER } from "../../../../kernel/tables/layout.ts"
+import { DiskHold, Head } from "../../../../kernel/tables/store.ts"
+import { isDirty } from "../../../../kernel/tables/disk.ts"
+import type { KernelLayout } from "../../../../kernel/tables/memory.ts"
+import { OpenFlag, ROOT_INO } from "../../../../kernel/tables/files.ts"
+import { sleep } from "../../../../kernel/tables/sleep.ts"
 import { progressTeller, ToldFile } from "../../../../kernel/page/disk-progress.ts"
 import { isOnceSaved } from "../../../../store/disk/disk-hold.ts"
 import { HandleLost } from "../../../../store/disk/disk-file.ts"

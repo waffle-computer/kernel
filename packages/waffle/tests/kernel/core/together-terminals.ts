@@ -1,7 +1,7 @@
 /** Random programs that work with terminals, for `together.ts`. */
 import { TERMINALS as recorded } from "./answers/together.ts"
-import { Signal } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { Kind } from "../../../kernel/core-ts/terminals/kernel/kinds.ts"
+import { Signal, F, MAX_TERMINALS, P, T } from "../../../kernel/tables/layout.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
 import {
   Cc,
   CC_BYTE,
@@ -11,9 +11,9 @@ import {
   Lflag,
   Oflag,
   TermiosWord,
-} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
-import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { Disposition, F, MAX_TERMINALS, P, T } from "../core.ts"
+} from "../../../kernel/tables/termios.ts"
+import { Master, Y } from "../../../kernel/tables/terminal.ts"
+import { Disposition } from "../../../kernel/tables/process.ts"
 import { isOpen, makeForPage, pageSide, terminalWord } from "./page-terminals.ts"
 import {
   BUFFER,

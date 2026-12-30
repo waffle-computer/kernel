@@ -1,17 +1,10 @@
 import {
   Head,
   InodeField as I,
-  HandleField as H,
   PageField as P,
   PageState,
-  FileType,
-  TYPE_SHIFT,
-  volumeIn,
-  volumesOf,
-  mountRow,
   MountField,
   MountState,
-  hasOwnRoom,
   FIRST_VOLUME,
   MAX_VOLUMES,
   fileAt,
@@ -20,7 +13,11 @@ import {
   PAGE_WORDS,
   DIRECT_PAGES,
   MapPage,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { HandleField as H } from "../core.ts"
+import { FileType } from "../../../kernel/tables/files.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
+import { volumeIn, volumesOf, mountRow, hasOwnRoom } from "../../../kernel/tables/mounts.ts"
 import type { Say, Tables } from "./tables.ts"
 import type { Lists } from "./lists.ts"
 import { countOfMemory, type Tree } from "./names.ts"

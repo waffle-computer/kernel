@@ -5,6 +5,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, relative, resolve } from "node:path"
 import manifest from "../package.json" with { type: "json" }
+import { READS_TYPE_ERROR } from "./kernel/runner/worker-entries.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
 
@@ -52,4 +53,20 @@ test("a bundler keeps the Workers of the kernel, and what they load for its effe
     expect(kept, worker).toContain(added)
   }
   expect(await keptOf("kernel/core-install.ts")).toContain(added)
+})
+test("a bundler keeps the line that protects a page in WebKit", async () => {
+  const entrypoints = [
+    "kernel/worker/worker.ts",
+    "kernel/lane/worker.ts",
+    "browser/display/service-worker.ts",
+    "browser/display/worker-entry.ts",
+  ]
+  for (const entry of entrypoints) {
+    const { outputs } = await Bun.build({
+      entrypoints: [resolve(packageRoot, entry)],
+      target: "browser",
+      minify: true,
+    })
+    expect(await outputs[0]!.text(), entry).toMatch(READS_TYPE_ERROR)
+  }
 })

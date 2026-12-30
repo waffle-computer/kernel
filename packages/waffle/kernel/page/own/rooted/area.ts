@@ -6,23 +6,21 @@
  * link that nobody follows, because a link and its text are made in one change too. So the directory tells after a crash how
  * far the page came: when a record's file still waits here, nothing has happened, and when it is gone, all has.
  */
+import { Errno } from "../../../../vfs/errno.ts"
+import { ActsAs, type Files, type PageFilesInRust } from "../../../core.ts"
+import { FIRST_VOLUME, MountField } from "../../../tables/store.ts"
 import {
-  ActsAs,
-  FIRST_VOLUME,
-  type Files,
   FileType,
-  MountField,
-  mountRow,
   newStat,
   OpenFlag,
-  type PageFilesInRust,
   ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-} from "../../../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
+import { mountRow } from "../../../tables/mounts.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
-import { failure, must, type Steps } from "../files/steps.ts"
+import { failure, isErrno, must, type Steps } from "../files/steps.ts"
 import { byName } from "./folder.ts"
 import { End, Links } from "./walk.ts"
 import { walkerOf } from "./walker.ts"
@@ -31,7 +29,7 @@ const NAME = ".waffle-replace"
 const Kind = { FILE: "s", RECORD: "r" } as const
 /** Says that there have been more records than are here. */
 const FORGOTTEN = "forgotten"
-/** The oldest record goes when there is another one. */
+/** Only files that got their names count. */
 const MOST_RECORDS = 256
 const Mode = { OWN: 0o700, OTHERS: 0o077, CREATED: 0o777, REST: 0o7000 } as const
 const DIRECTORY = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
@@ -94,11 +92,25 @@ async function openAt(steps: Steps, root: number, name: string): Promise<number 
   return must(handle, name) || openAt(steps, root, name)
 }
 
+/** One record can remain after a failed cleanup. A refused stage still belongs to its caller. */
+type Refused = { readonly id: string; readonly file: string }
+
 export class Area {
   private readonly records = new Map<string, Receipt>()
   private last = 0
-  /** Whether there may have been a record that is not here. */
-  hasForgotten = false
+  private marked = false
+  /** The ID of an expired receipt, or a refused request whose record must go before its file. */
+  private cleanup: string | Refused | undefined
+
+  /** A batch can leave several files if both the save and the subsequent unlinks fail. */
+  private readonly abandoned = new Set<string>()
+
+  get needsCleanup(): boolean {
+    return this.cleanup !== undefined || this.abandoned.size > 0
+  }
+  get hasForgotten(): boolean {
+    return this.marked || typeof this.cleanup === "string"
+  }
 
   private constructor(
     private readonly steps: Steps,
@@ -148,9 +160,16 @@ export class Area {
     }
     for (const name of waiting) await this.remove(name)
     done.sort(([, one], [, other]) => one.order - other.order)
-    for (const [id, receipt] of done) this.records.set(id, receipt)
-    this.last = done.at(-1)?.[1].order ?? 0
-    this.hasForgotten = names.includes(FORGOTTEN)
+    this.marked = names.includes(FORGOTTEN)
+    for (const [id, receipt] of done) {
+      if (this.cleanup) await this.clean()
+      this.keep(id, receipt)
+    }
+    // If the first expiration marker doesn't fit, the extra record proves the move until there is room.
+    if (this.cleanup)
+      await this.clean().catch((error) => {
+        if (!isErrno(error, Errno.ENOSPC)) throw error
+      })
   }
   private async names(): Promise<string[]> {
     const { files } = this.steps
@@ -228,7 +247,7 @@ export class Area {
     return name
   }
   /** Nothing happens when it is not here any more. */
-  async remove(name: string): Promise<void> {
+  private async remove(name: string): Promise<void> {
     const errno = await this.steps.attempt(
       () => this.steps.files.unlink(this.row, name),
       ROOT,
@@ -242,18 +261,9 @@ export class Area {
   get(id: string): Receipt | undefined {
     return this.records.get(id)
   }
-  /** One for which there is room. It counts once it is written and its file has moved. */
-  async newReceipt(request: string, file: string): Promise<Omit<Receipt, "version">> {
-    if (this.records.size >= MOST_RECORDS) await this.forgetOldest()
-    return { order: ++this.last, request, file }
-  }
-  private async forgetOldest(): Promise<void> {
-    const [oldest] = this.records.keys()
-    if (!this.hasForgotten)
-      await this.steps.step(FORGOTTEN, () => this.symlink(FORGOTTEN, FORGOTTEN))
-    this.hasForgotten = true
-    this.records.delete(oldest!)
-    await this.remove(Kind.RECORD + oldest!)
+  /** Only one replacement in this volume can be between its record and its move. */
+  newReceipt(request: string, file: string): Omit<Receipt, "version"> {
+    return { order: this.last + 1, request, file }
   }
   /** Inside a hold of the lock, as root. */
   write(id: string, receipt: Receipt): number {
@@ -263,8 +273,44 @@ export class Area {
   async takeBack(id: string): Promise<void> {
     await this.remove(Kind.RECORD + id)
   }
-  /** Its file has the name. */
+  /** The move commits the answer, even if removing the oldest record has to wait. */
   keep(id: string, receipt: Receipt): void {
+    this.last = receipt.order
     this.records.set(id, receipt)
+    if (this.records.size <= MOST_RECORDS) return
+    const [oldest] = this.records.keys()
+    this.records.delete(oldest!)
+    this.cleanup = oldest
+  }
+  refuse(id: string, file: string): void {
+    this.cleanup = { id, file }
+  }
+  /** An abandoned file may still be the evidence that its move failed. */
+  async release(file: string): Promise<void> {
+    const pending = this.cleanup
+    if (typeof pending === "object" && pending.file === file) {
+      this.abandoned.add(file)
+      return
+    }
+    try {
+      await this.remove(file)
+    } catch (error) {
+      this.abandoned.add(file)
+      throw error
+    }
+  }
+  /** Finish this before admitting another record. A crash before the unlink must still report expiration. */
+  async clean(): Promise<void> {
+    const pending = this.cleanup
+    if (typeof pending === "string") {
+      if (!this.marked) await this.steps.step(FORGOTTEN, () => this.symlink(FORGOTTEN, FORGOTTEN))
+      this.marked = true
+      await this.remove(Kind.RECORD + pending)
+    } else if (pending) await this.takeBack(pending.id)
+    this.cleanup = undefined
+    for (const file of this.abandoned) {
+      await this.remove(file)
+      this.abandoned.delete(file)
+    }
   }
 }

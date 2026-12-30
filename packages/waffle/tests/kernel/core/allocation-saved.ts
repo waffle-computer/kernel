@@ -2,16 +2,16 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
 import {
   COLD_MAP,
-  Errno,
   Head,
   InodeField,
-  OpenFlag,
   PAGE,
   PAGE_WORDS,
   STEP_PAGES,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
 import { type World, worldOn } from "../world.ts"
 import { AllocationDisk } from "./allocation-disk.ts"
 import { TimedCore } from "./checked.ts"

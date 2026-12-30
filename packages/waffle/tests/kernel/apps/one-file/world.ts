@@ -7,16 +7,9 @@ import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
 import { bootWith, usualCore } from "../../check.ts"
-import {
-  codeOf,
-  Files,
-  Kernel,
-  NONE,
-  type RustCore,
-  Signal,
-  signaled,
-  startErrnoOf,
-} from "../../core.ts"
+import { codeOf, startErrnoOf } from "../../../../kernel/abi/child-status.ts"
+import { Files, Kernel, type RustCore } from "../../core.ts"
+import { NONE, Signal, signaled } from "../../../../kernel/tables/layout.ts"
 import { openFiles, sceneOf } from "../../scene.ts"
 import { type AnyRustCore, type OwnCore, ownCore } from "../own-core.ts"
 import { type Page, pageOn } from "../page.ts"

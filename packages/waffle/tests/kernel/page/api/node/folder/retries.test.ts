@@ -1,5 +1,6 @@
 /** A mounted descriptor changes while the bridge is asking which file to use. */
 import { setProcessWord } from "../../../../processes.ts"
+import { diskSide } from "../../../../disk-side.ts"
 import "../../../../../../kernel/core-install.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
@@ -11,18 +12,12 @@ import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { Program } from "../../../../compare/program.ts"
 import { Core } from "../../../../core/builds.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import {
-  Access,
-  FIRST_PROCESS_LOAD,
-  Head,
-  InodeField,
-  Ioctl,
-  LoadField,
-  LoadState,
-  LockMode,
-  P,
-  type RustCore,
-} from "../../../../core.ts"
+import { Access, P } from "../../../../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../../../../kernel/tables/memory.ts"
+import { Head, InodeField, LoadField, LoadState } from "../../../../../../kernel/tables/store.ts"
+import { Ioctl } from "../../../../../../kernel/tables/termios.ts"
+import { LockMode } from "../../../../../../kernel/tables/file-locks.ts"
+import type { RustCore } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"
@@ -143,7 +138,9 @@ test.if(core === Core.CHECKED || core === Core.LOADS)(
       files.w[question + LoadField.STATE] = LoadState.DONE
       files.w[inode + InodeField.ABSENT] = 0
       files.w[inode + InodeField.COUNT] = 0
-      kernel.wakeDiskWaiters()
+      const before = kernel.proc(seat.proc.slot, P.Wake)
+      diskSide(kernel.memory, at).answered()
+      expect(kernel.proc(seat.proc.slot, P.Wake)).not.toBe(before)
     })
     // The first lock looks up the stored directory. The next keeps the start of the listing.
     world.meanwhile = () => {
@@ -160,7 +157,7 @@ test.if(core === Core.CHECKED || core === Core.LOADS)(
 const SetLock = { PROCESS: 1, FILE: 4 } as const
 /** Only then does a call keep a file that it waits for. */
 function hasThreads({ kernel, seat }: World): void {
-  kernel.setProc(seat.proc.home, P.Threads, 1)
+  setProcessWord(kernel, seat.proc.home, P.Threads, 1)
   seat.proc.threaded = true
 }
 /** Replace the descriptor as the kernel takes the lock again, after the host supplied the range. */

@@ -4,7 +4,7 @@ import { fault } from "../lock/changes.ts"
 import { SocketProperty } from "../parts/socket/properties.ts"
 import { Crate } from "./crates.ts"
 
-const { BURIAL, CONNECTIONS, FILES, LENT, PIPES, SOCKETS, STREAMS } = Crate
+const { BURIAL, CONNECTIONS, FILES, LENT, PENDING, PIPES, SOCKETS, STREAMS } = Crate
 const { ACCEPTED, ANSWERS, BYTES, LEFT, OPEN, WAITS } = SocketProperty
 
 export const socketFaults: readonly SuiteMutant[] = [
@@ -97,6 +97,27 @@ export const socketFaults: readonly SuiteMutant[] = [
     "    if listener.last().is(None) {\n        me.set(listener.last(), Some(child));\n    }\n",
   ),
   fault(
+    "longer-queue-admits-nobody",
+    WAITS,
+    CONNECTIONS,
+    "            pending::admit(me, row)?;\n",
+    "",
+  ),
+  fault(
+    "reserved-without-a-note",
+    ANSWERS,
+    PENDING,
+    "    me.set(place, Some(child));\n",
+    "    place.without_lock().put(Some(child));\n",
+  ),
+  fault(
+    "admitted-without-a-note",
+    WAITS,
+    PENDING,
+    "        me.set(listener.pending_first(), next);\n",
+    "        listener.pending_first().without_lock().put(next);\n",
+  ),
+  fault(
     "queued-without-a-note",
     WAITS,
     CONNECTIONS,
@@ -135,9 +156,9 @@ export const socketFaults: readonly SuiteMutant[] = [
   fault(
     "refused-and-not-as-new",
     ANSWERS,
-    CONNECTIONS,
-    "        me.set(row.name_length(), 0);\n        me.set(row.state(), SocketState::New);\n",
-    "        me.set(row.name_length(), 0);\n",
+    PENDING,
+    "    me.set(row.state(), SocketState::New);\n",
+    "",
   ),
   // Errors.
   fault("error-told-twice", ANSWERS, SOCKETS, "    me.set(socket.error(), None);\n", ""),

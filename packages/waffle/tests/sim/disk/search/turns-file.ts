@@ -1,4 +1,4 @@
-import { PAGE } from "../../../kernel/core.ts"
+import { PAGE } from "../../../../kernel/tables/store.ts"
 import { type DiskFile, HandleLost } from "../../../../store/disk/disk-file.ts"
 import { R } from "../../../../store/disk/root.ts"
 import type { SegmentLog } from "../../../../store/disk/segment-log.ts"

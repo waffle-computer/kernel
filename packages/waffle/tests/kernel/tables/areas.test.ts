@@ -10,16 +10,9 @@ import {
   roomOf,
 } from "../../../kernel/core/tables.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
-import {
-  DISK_OWNER,
-  HandleField,
-  InodeField,
-  kernelLayout,
-  LANES,
-  newMemory,
-  PAGE_OWNER,
-  PageField,
-} from "../core.ts"
+import { DISK_OWNER, LANES, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { HandleField, InodeField, PageField } from "../../../kernel/tables/store.ts"
 
 const at = kernelLayout({ pages: 256, processes: 64 })
 const WASM_PAGE = 65_536
@@ -45,7 +38,7 @@ test.each(SIZES)("nobody shares a byte, and nothing is left over: %o", (areas) =
     [laneRoomOf(at, workers), WINDOW_BYTES],
   ]
   const places = own.concat(rooms).toSorted(([one], [other]) => one - other)
-  let end = newMemory(at).byteLength
+  let end = at.base * Int32Array.BYTES_PER_ELEMENT + at.bytes
   for (const [first, bytes] of places) {
     expect(first).toBeGreaterThanOrEqual(end)
     expect(first % 64).toBe(0)

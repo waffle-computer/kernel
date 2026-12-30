@@ -1,12 +1,7 @@
-import {
-  FileState,
-  Head,
-  isDirty,
-  ROOT_INO,
-  type SharedStore,
-  StoreErrno as Errno,
-  type StoreSizes,
-} from "../../../kernel/core.ts"
+import { FileState, Head, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
+import { isDirty } from "../../../../kernel/tables/disk.ts"
+import { ROOT_INO, Errno } from "../../../../kernel/tables/files.ts"
+import type { SharedStore } from "../../../kernel/core.ts"
 import { fileState, isLetGo, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../../store/disk/space.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"

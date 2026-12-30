@@ -4,7 +4,7 @@
  * says so first and waits until it is out. A call can take too long for that. So the thread also notes which files it is using, and what
  * it had of them is given back once it is gone.
  */
-import { Condemned } from "../../core.ts"
+import { Condemned } from "../../tables/process.ts"
 
 export const Word = {
   IS_BUSY: 0,

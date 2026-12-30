@@ -1,7 +1,8 @@
 /** Whoever takes the lock before its last holder processes terminal notes must see a completed close. */
 import { afterAll, expect, test } from "bun:test"
 import { addedTo } from "../../../kernel/core-install.ts"
-import { Errno, G, MAX_TERMINALS, PTMX } from "../core.ts"
+import { Errno, G, MAX_TERMINALS } from "../../../kernel/tables/layout.ts"
+import { PTMX } from "../../../kernel/tables/terminal.ts"
 import { chooseForFile } from "../scene.ts"
 import { pageStore, type PageStore } from "./page-store.ts"
 

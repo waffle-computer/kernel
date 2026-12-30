@@ -283,6 +283,12 @@ impl Small for layout::Leaving {
         self as u32
     }
 }
+impl Small for layout::InputDemand {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self as u32
+    }
+}
 impl Small for layout::WaitResult {
     #[inline(always)]
     fn small(self) -> u32 {

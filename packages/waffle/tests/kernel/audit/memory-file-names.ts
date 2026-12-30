@@ -6,7 +6,14 @@ import {
   MemoryObject,
   MemoryObjectKind,
 } from "../../../kernel/core/regions.ts"
-import { DentryField, Head, InodeField, MAX_VOLUMES, ModeFlag, OverflowField } from "../core.ts"
+import {
+  DentryField,
+  Head,
+  InodeField,
+  MAX_VOLUMES,
+  ModeFlag,
+  OverflowField,
+} from "../../../kernel/tables/store.ts"
 import type { Say, Tables } from "./tables.ts"
 
 /** Returns how many name slots to charge to tmpfs. A store on its own has no kernel tables. */

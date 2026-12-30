@@ -1,7 +1,8 @@
 /** What a tab has only in its memory, and how the person hears of it when that memory goes. */
 import { Flag, NO_ERROR } from "../../store/disk/head-values.ts"
 import { hasUnsaved, isAllKept, type StoreWords } from "../../store/disk/unsaved.ts"
-import { Head, StoreErrno } from "../core.ts"
+import { Head } from "../tables/store.ts"
+import { Errno as StoreErrno } from "../tables/files.ts"
 
 /**
  * Why the disk did not take the last changes, or 0. `SYNC_ERRNO` says it only if a sync waited for that save. `FULL` always does,

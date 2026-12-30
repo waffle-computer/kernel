@@ -5,25 +5,16 @@ import "../../../kernel/core-install.ts"
 import { PageStore } from "../../../kernel/page/own/store.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
-import {
-  Access,
-  Change,
-  Ctl,
-  Domain,
-  EpollBit,
-  F,
-  FILE_BASE,
-  FileKind,
-  Flag,
-  Ioctl,
-  Kind,
-  LockMode,
-  MAX_FILES,
-  PtyFlag,
-  Ready,
-  type Task,
-  TimerClock,
-} from "../core.ts"
+import { Access, F, FILE_BASE, FileKind } from "../../../kernel/tables/layout.ts"
+import { Change } from "../../../kernel/tables/watches.ts"
+import { Ctl, EpollBit, Flag, TimerClock } from "../../../kernel/tables/events.ts"
+import { Domain } from "../../../kernel/tables/sockets.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { MAX_FILES } from "../core.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { holderOf } from "../lock-keeper.ts"
 import { AT_CWD, newTask, USERS, WORKER, type World } from "../world.ts"
 import { workerOn } from "./beside.ts"
@@ -77,7 +68,7 @@ async function scene() {
   })
   systems.push(system)
   const worker = workerOn(system.memory, system.at, WORKER, [])
-  worker.kernel.begin()
+  worker.jobs.begin()
   const task = newTask(worker, USERS[0]!)
   worker.tasks.push(task)
   worker.root.mkdir(FOLDER)

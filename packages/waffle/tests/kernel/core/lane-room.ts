@@ -6,6 +6,7 @@
  * Then the limit is taken out of the module, and every call has to be caught. It builds the module for that, with
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/lane-room.ts [CASE...]`. Set `CARGO_TARGET_DIR` to share what it compiles.
  */
+import { endProcess } from "../processes.ts"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
@@ -29,11 +30,11 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
-import { FOLLOW, STAT_BYTES } from "../../../kernel/core-ts/combined/core/five.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { LockMode } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
-import { Domain, Shut, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { Domain, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
@@ -42,7 +43,9 @@ import { copiesOf, unsigned } from "../../../kernel/lane/room.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
 import { buildPauses, watchLanes } from "../../../scripts/build-kernel.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Change, Errno, FD_PREOPEN, MaskChange, P, PROC_BASE, Ready, Signal } from "../core.ts"
+import { Change } from "../../../kernel/tables/watches.ts"
+import { Errno, FD_PREOPEN, P, PROC_BASE, Signal } from "../../../kernel/tables/layout.ts"
+import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { AT_CWD } from "../world.ts"
 import { Command } from "./added.ts"
@@ -741,7 +744,7 @@ class Room {
     const handles = exports[`${PROC}.signal`]!(Signal.INT, SignalMode.HANDLE)
     if (locked || blocked || handles) this.errors.push(`to prepare: ${[locked, blocked, handles]}`)
     // A second child, because locks go with their process.
-    h.world.kernel.end(childOf(h, h.task).slot, 0)
+    endProcess(h.world.kernel, childOf(h, h.task).slot, 0)
   }
   /**
    * The numbers that a call finds at an address: a second and no signal, limits that anybody may set again, the signal that is

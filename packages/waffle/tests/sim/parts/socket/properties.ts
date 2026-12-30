@@ -22,7 +22,7 @@ export const SocketMoment = {
   TURNED_AWAY: "socket.connect-turned-away",
   NOBODY: "socket.accept-turned-away",
   REFUSED: "socket.refused",
-  /** There was room among those that wait, but no pipes for one more connection. */
+  /** No pair of pipes was left for a connection, including a reservation on a full TCP queue. */
   NO_PIPES: "socket.no-pipes-left",
   /** Only the next `connect` hears that nobody listens. */
   LATER: "socket.refused-later",

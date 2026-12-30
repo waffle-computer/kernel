@@ -16,7 +16,10 @@ import { Open } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
-import { FOLLOW, Head, InodeField as I, LockTaken, STAT_BYTES, type Task } from "../core.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import { Head, InodeField as I } from "../../../kernel/tables/store.ts"
+import { LockTaken } from "../../../kernel/tables/lock.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import {
   answering,

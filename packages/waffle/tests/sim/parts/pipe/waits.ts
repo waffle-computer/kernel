@@ -2,7 +2,13 @@
  * Nobody sleeps on while the pipe has something for it. The kernel calls everybody who waits for it, so this also holds for each
  * of several. That somebody was called is what the simulator saw, and not what the kernel notes about those who wait.
  */
-import { BLOCK_BYTES, NONE, P, PIPE_BUF, SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
+import {
+  BLOCK_BYTES,
+  NONE,
+  P,
+  PIPE_BUF,
+  SMALL_PIPE_BYTES,
+} from "../../../../kernel/tables/layout.ts"
 import { Seen } from "../../lock/watch.ts"
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { Called } from "../calls.ts"

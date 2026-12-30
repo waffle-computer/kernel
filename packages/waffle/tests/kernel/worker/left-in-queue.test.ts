@@ -3,6 +3,7 @@
  * Worker ends first. Another one starts the program all the same, or ends it, and whoever reads from it goes on.
  */
 // Without it the calls for named pipes would not be there, unless another test had loaded it.
+import { WorkerJobs } from "../worker-jobs.ts"
 import "../../../kernel/core-install.ts"
 import { expect } from "bun:test"
 import { InterruptProfile } from "../../../core/interrupt-profile.ts"
@@ -15,7 +16,9 @@ import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import { bootReleased } from "../check.ts"
-import { Files, Job, Kernel, P, PAGE_OWNER, type Task, USER } from "../core.ts"
+import { Files, Kernel } from "../core.ts"
+import { Job, P, PAGE_OWNER, USER } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { testReleased } from "../program-tests.ts"
 import { besideHost, sceneOf } from "../scene.ts"
 import { sh } from "./driver.ts"
@@ -152,17 +155,18 @@ async function readFrom(
   const { kernel } = host
   const { other, end, cleanUp } = mortal(host, Leaving, { spread: Spread.CROWDED })
   // A forked process waits in the queue only when the page could add a Worker for it.
-  kernel.room = 1
+  const jobs = new WorkerJobs(kernel)
+  jobs.setRoom(1)
   const reading = sh(host, "exec cat pipe")
   // Its caller ends with it.
   void sh(other, script)
-  await until(() => kernel.queued === 1)
+  await until(() => jobs.queued === 1)
   end()
   meanwhile()
   await cleanUp()
   afterwards()
   const { out } = await reading
-  expect(kernel.queued).toBe(0)
+  expect(jobs.queued).toBe(0)
   return out
 }
 /** Nothing is left of the Worker that has ended, and programs run as before. */
@@ -209,7 +213,7 @@ test("a Worker that has taken over the queue also gets a program for its threads
   await install(host, rewriteInterruptsOwned(joins, { profile: InterruptProfile.Supervised }))
   const other = host.another(SuspendHost, { shareMemory: (known) => host.learnMemory(known) })
   // As it does for all that it finds in the queue after the end of a Worker.
-  host.kernel.addModule(host.image.entries.length, Job.Exec)
+  new WorkerJobs(host.kernel).addModule(host.image.entries.length, Job.Exec)
   expect((await sh(other, TOOL)).status).toBe(JOINED)
   expect(host.counters.threads).toBeGreaterThan(0)
   other.stop()
@@ -220,7 +224,7 @@ test("a Worker that starts only after the page has cleaned up takes it too", asy
   host.takes = false
   const late: SuspendHost[] = []
   const start = (): void => {
-    expect(host.kernel.queued).toBe(1)
+    expect(new WorkerJobs(host.kernel).queued).toBe(1)
     late.push(host.another(SuspendHost, {}, LATE))
   }
   expect(await readFrom(host, "exec seq 3 >pipe", undefined, start)).toBe("1\n2\n3\n")

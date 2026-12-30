@@ -3,14 +3,10 @@ import {
   terminalImports,
   addTerminalCalls,
 } from "../../../kernel/core-ts/terminals/terminal-calls.ts"
-import {
-  Cc,
-  CC_BYTE,
-  defaultTermios,
-  TermiosWord,
-} from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { Cc, CC_BYTE, defaultTermios, TermiosWord } from "../../../kernel/tables/termios.ts"
 import { Terminals } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { type Kernel, modules } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { modules } from "../../../kernel/modules.ts"
 import { audits } from "../world.ts"
 import { auditTerminals } from "../audit/terminals.ts"
 

@@ -3,7 +3,8 @@ import { createHost, endProcess } from "../../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { Program, StartPlan } from "../../../../kernel/page/own/process.ts"
 import { PipesInRust } from "../../../../kernel/core/pipes-in-rust.ts"
-import { Errno, exited, G, type Kernel, NONE, P, PIPE_BUF, PROC_BASE } from "../../core.ts"
+import { Errno, exited, G, NONE, P, PIPE_BUF, PROC_BASE } from "../../../../kernel/tables/layout.ts"
+import type { Kernel } from "../../core.ts"
 import { LockKeeper } from "../../lock-keeper.ts"
 import { workerOn } from "../beside.ts"
 import { openPage, type OwnPage } from "../api/streams/page-process.ts"
@@ -267,7 +268,8 @@ test("the page gives everything up: every Worker is told to stop, and whoever sl
   const { kernel } = page
   const wakeAt = PROC_BASE + createHost(other, OTHER) * P.WORDS + P.Wake
   const before = kernel.words[wakeAt]
-  kernel.dismissAll()
+  if (page.core) expect(page.core.needed.dismissAll()).toBe(true)
+  else kernel.dismissAll()
   expect(kernel.words[wakeAt]).not.toBe(before)
   expect(lock.tryTake()).toBe(false)
 })

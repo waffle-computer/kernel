@@ -5,7 +5,8 @@
  * All Workers map this one table. Once a program is in it, whoever sees its file afterwards finds it here too. A message could
  * still be on its way to a Worker that computes.
  */
-import { MAX_PROGRAMS, NONE, SOURCE_WORDS } from "../core.ts"
+import { MAX_PROGRAMS, NONE } from "../tables/layout.ts"
+import { SOURCE_WORDS } from "../tables/files.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 import { isSameSource, sourceOf } from "./source.ts"
 

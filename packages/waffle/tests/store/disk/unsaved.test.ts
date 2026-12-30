@@ -1,6 +1,8 @@
 /** What counts as lost when a store's memory goes right after a save. */
 import { afterAll, expect, test } from "bun:test"
-import { Head, InodeField, isDirty, OpenFlag } from "../../kernel/core.ts"
+import { Head, InodeField } from "../../../kernel/tables/store.ts"
+import { isDirty } from "../../../kernel/tables/disk.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import { hasUnsaved, lastChange } from "../../../store/disk/unsaved.ts"
 import { FailingFile, Unflushed } from "../failing-file.ts"

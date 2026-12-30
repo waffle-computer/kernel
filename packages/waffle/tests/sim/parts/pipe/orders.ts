@@ -1,5 +1,5 @@
 /** Two actors at one pipe: each goes on in the middle of the other one's calls, or one stands still there. */
-import { KEPT_BLOCKS } from "../../../kernel/core.ts"
+import { KEPT_BLOCKS } from "../../../../kernel/tables/layout.ts"
 import type { Case, Pause, ThreadSuite } from "../../engine.ts"
 import { LockOrders } from "../../lock/lock-orders.ts"
 import { searchOf } from "../../lock/scripted.ts"

@@ -1,9 +1,9 @@
 /** Names that are saved leave memory and come back, with the core in Rust. Which directory goes is said here. */
 import type { Given, Helpers } from "../../../store/disk/helpers.ts"
 import { namesIn, type SavedEntry } from "../../../store/disk/saved-names.ts"
-import { StoreErrno as Errno, Head, InodeField } from "../../core.ts"
-import { fileAt, INLINE_NAME_WORDS, OVERFLOW_WORDS } from "../../core-ts/files/src/shared/layout.ts"
-import { Saved } from "../../core-ts/files/src/shared/records.ts"
+import { Errno } from "../../tables/files.ts"
+import { Head, InodeField, fileAt, INLINE_NAME_WORDS, OVERFLOW_WORDS } from "../../tables/store.ts"
+import { Saved } from "../../../store/log/records.ts"
 import { GIVEN_NAME } from "../area.ts"
 import type { DiskCore } from "./disk.ts"
 import { DiskList, Leaving } from "../shared-numbers.ts"

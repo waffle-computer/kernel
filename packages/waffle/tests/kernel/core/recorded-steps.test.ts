@@ -1,12 +1,26 @@
 import { expect, test } from "bun:test"
-import { P, PROC_BASE } from "../core.ts"
+import { P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { clock, stopClock } from "../world.ts"
 import { BESIDE_DISK } from "./beside-disk.ts"
 import { Core } from "./builds.ts"
 import { coreFile, isInRust } from "./files.ts"
 import { OUT, type Side, type Subject, together } from "./together.ts"
 import { TERMINALS } from "./together-terminals.ts"
+import { kernelDigest } from "./recorded-steps.ts"
 import { forgetCore } from "./version.ts"
+
+test("a kernel history follows a row when another table grows", () => {
+  const digest = (words: number, values: readonly number[]): string =>
+    kernelDigest(Int32Array.from(values), [
+      { name: "socket", of: "kernel", from: 0, rows: 2, words },
+      { name: "process", of: "kernel", from: 2 * words, rows: 1, words: 1 },
+    ])
+  const original = digest(1, [7, 8, 9])
+  expect(digest(2, [7, 0, 8, 0, 9])).toBe(original)
+  expect(digest(2, [7, 8, 0, 0, 9])).not.toBe(original)
+  expect(digest(2, [7, 0, 8, 1, 9])).not.toBe(original)
+  expect(digest(2, [8, 0, 7, 0, 9])).not.toBe(original)
+})
 
 const inRust = test.skipIf(!isInRust())
 const TERMINAL_SEED = 30

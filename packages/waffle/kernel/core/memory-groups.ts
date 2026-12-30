@@ -2,7 +2,7 @@
  * Memory groups: several processes in one shared memory. The table says which part of a memory belongs to whom, and when others
  * can have it. A page has it only when it asks for groups. It is behind everything else, so the page can choose its length.
  */
-import { G, MAX_MEMORIES, P } from "../core-ts/combined/kernel/layout.ts"
+import { G, MAX_MEMORIES, P } from "../tables/layout.ts"
 
 const WORD_BYTES = Int32Array.BYTES_PER_ELEMENT
 /** Places are counted in these, so that the end of 4 GiB fits into a word too. */

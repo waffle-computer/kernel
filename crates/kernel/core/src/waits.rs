@@ -39,7 +39,7 @@ pub fn may_wait(me: Caller, file: FileId, list: &WaitList) -> bool {
     if !file.row().flags().get().is_nonblocking() {
         return true;
     }
-    if !me.thread.wait_list().is(WaitSite::of(list)) {
+    if !me.thread.wait_list().get().waits_on(list) {
         return false;
     }
     is_on(list, me.slot)
@@ -76,9 +76,14 @@ pub fn end_call(locked: Locked, slot: Slot) {
 #[inline(always)]
 pub fn end_wait(locked: Locked, slot: Slot) {
     let list = slot.row().wait_list();
-    if !list.is(WaitSite::NONE) {
-        locked.set(list, WaitSite::NONE);
+    let site = list.get();
+    if site == WaitSite::NONE {
+        return;
     }
+    if let Some(socket) = site.connecting() {
+        locked.add(socket.row().connectors(), -1);
+    }
+    locked.set(list, WaitSite::NONE);
 }
 #[inline(always)]
 fn is_on(list: &WaitList, slot: Slot) -> bool {
@@ -209,7 +214,7 @@ fn notify<const MAY_LEAVE_POLL: bool>(me: Locked, list: &WaitList) {
         let mut clear = !MAY_LEAVE_POLL || me.written() < CLEAR_THROUGH as u32;
         while waiting != 0 {
             let slot = Slot::at(part * u32::BITS + waiting.trailing_zeros());
-            clear = clear || slot.row().wait_list().is(WaitSite::of(list));
+            clear = clear || slot.row().wait_list().get().waits_on(list);
             me.wake(slot);
             waiting &= waiting - 1;
         }

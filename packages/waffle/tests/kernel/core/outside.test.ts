@@ -1,4 +1,5 @@
 /** A directory whose files are not in the tables: what the walk says of it, and what all calls do that nobody has told of it. */
+import { volumesFor } from "./volume-calls.ts"
 import "../../../kernel/core-install.ts"
 import { afterAll, beforeEach, expect, test } from "bun:test"
 import { EAGAIN, EBADF, EINVAL, ESPIPE } from "../../../core/control/errno.ts"
@@ -7,19 +8,13 @@ import type { Arrived } from "../../../kernel/node/folder/core.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { pipe } from "../compare/case.ts"
 import { Ended, Program } from "../compare/program.ts"
-import {
-  Access,
-  FOLLOW,
-  FROM_ELSEWHERE,
-  Kind,
-  LockMode,
-  OUTSIDE,
-  P,
-  ROOT_INO,
-  StoreErrno,
-  type Task,
-  Volumes,
-} from "../core.ts"
+import { Access, P } from "../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { FROM_ELSEWHERE } from "../core.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { OUTSIDE, ROOT_INO, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { chooseForFile } from "../scene.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
 import { Core } from "./builds.ts"
@@ -59,7 +54,7 @@ beforeEach(() => {
   addKind(kernel)
   for (const [path, target] of Object.entries(LINKS)) root.symlink(target, path)
   mountProc(root)
-  folder = mountOutside(files)
+  folder = mountOutside(world)
   places = {
     start: TICKETS.start,
     cwd: openInFolder(world, folder, { ticket: TICKETS.cwd }),
@@ -293,7 +288,7 @@ test("whoever closes a file that is not in the store loses its locks there, and 
 })
 test("what is open in the folder keeps it, and without that it goes", () => {
   const { files, kernel, seat, by } = world
-  const volumes = new Volumes(files)
+  const volumes = volumesFor(world)
   files.actFor(0, 0)
   expect(volumes.mount(FOLDER, { outside: true })).toBe(-StoreErrno.BUSY)
   expect(volumes.mount(`${FOLDER}/a`)).toBe(-StoreErrno.NOTSUP)

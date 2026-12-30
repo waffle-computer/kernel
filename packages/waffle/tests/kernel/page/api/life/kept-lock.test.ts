@@ -2,7 +2,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
-import { G } from "../../../core.ts"
+import { G } from "../../../../../kernel/tables/layout.ts"
 import { isInRust } from "../../../core/files.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { ProgramLoadKind } from "../../../../../proc/types.ts"

@@ -8,16 +8,23 @@ import {
 import {
   COMPUTED,
   DentryField as D,
-  FileType,
-  HandleField as H,
   Head,
   InodeField as I,
   type Layout,
   PAGE_WORDS,
   PageField,
   PageState,
+} from "../../kernel/tables/store.ts"
+import { FileType } from "../../kernel/tables/files.ts"
+import {
+  HandleField as H,
+  MAX_FILES,
+  ModuleRows as features,
+  SOCKET_BASE,
+  TERMINAL_BASE,
+} from "./core.ts"
+import {
   BLOCK_BYTES,
-  Kind,
   COMMAND_BASE,
   COMMAND_WORDS,
   F,
@@ -25,26 +32,22 @@ import {
   FileKind,
   G,
   I as Pipe,
-  MAX_FILES,
-  MAX_SOCKETS,
   MAX_TERMINALS,
-  ModuleRows as features,
   MOST_PROCS,
   P,
   PIPE_BASE,
   PROC_BASE,
   ProcState,
-  Socket,
-  SOCKET_BASE,
-  SocketState,
   T,
-  TERMINAL_BASE,
-  TerminalRow,
   WORD_BYTES,
   WORKER_BASE,
-  STARTED_FIELDS,
-  type KernelLayout,
-} from "./core.ts"
+} from "../../kernel/tables/layout.ts"
+import { Kind } from "../../kernel/tables/kinds.ts"
+import { MAX_SOCKETS, Socket } from "../../kernel/tables/rows.ts"
+import { SocketState } from "../../kernel/tables/sockets.ts"
+import { Y as TerminalRow } from "../../kernel/tables/terminal.ts"
+import { STARTED_FIELDS } from "../../kernel/tables/commands.ts"
+import type { KernelLayout } from "../../kernel/tables/memory.ts"
 import type { World } from "./world.ts"
 
 const { Fifo, FIFO_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } = features
@@ -329,6 +332,14 @@ export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
     if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
   }
 }
+/** TypeScript synthesizes mode 0777. Keep all changes and the TCP queue visible. */
+export function clearSocketDefaults(words: Int32Array): void {
+  const socketMode = (FileType.SOCKET << 16) | 0o777
+  for (let socket = 0; socket < MAX_SOCKETS; socket++) {
+    const mode = SOCKET_BASE + socket * Socket.WORDS + Socket.Mode
+    if (words[mode] === socketMode) words[mode] = 0
+  }
+}
 /** TypeScript has no pipe attributes. Compare the initial values as zero, leaving later changes visible. */
 export function clearPipeDefaults({ kernel: words, at }: Pick<Tables, "kernel" | "at">): void {
   const initial = (FileType.FIFO << 16) | 0o600
@@ -395,6 +406,7 @@ const hasNoProcess = (table: Int32Array, row: number): boolean =>
   table[PROC_BASE + ((row - COMMAND_BASE) / COMMAND_WORDS) * P.WORDS + P.State] === ProcState.Free
 /** What is behind the name of a socket. */
 const isBehindName = (table: Int32Array, row: number, field: number): boolean =>
+  field < Socket.PendingFirst &&
   field >= Socket.Name + Math.ceil(table[row + Socket.NameLength]! / WORD_BYTES)
 /**
  * `Own` says who made these, whom a FIFO has met, or what a file in a folder of the computer is. In the row of any other file it is what
@@ -504,7 +516,7 @@ export const watchAt = (
   word % BLOCK_WORDS,
 ]
 /** What is in the tables of a system, and which words mean nothing in them. `used` and `pages`: so many words of watches and pages are looked at. */
-function rulesFor(
+export function rulesFor(
   tables: Tables,
   used = watchWords(tables.kernel),
   pages = tables.store[Head.PAGE_HIGH]!,

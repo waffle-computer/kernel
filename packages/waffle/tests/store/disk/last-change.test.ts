@@ -1,6 +1,7 @@
 /** The time by which a page says what its last change was, and the volume whether it has that. */
 import { afterAll, afterEach, expect, setSystemTime, test } from "bun:test"
-import { Head, newStat, OpenFlag, ROOT_INO, Time } from "../../kernel/core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
+import { newStat, OpenFlag, ROOT_INO, Time } from "../../../kernel/tables/files.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import type { Emptied } from "../../../store/disk/emptied.ts"

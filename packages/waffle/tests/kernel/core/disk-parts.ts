@@ -5,23 +5,21 @@
  */
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { DiskCore, type Listed } from "../../../kernel/core/disk/disk.ts"
-import { eachRecord, Saved } from "../../../kernel/core-ts/files/src/shared/records.ts"
+import { eachRecord, Saved } from "../../../store/log/records.ts"
 import { endDisk, repair } from "../../../../../lab/combined/core/stops.ts"
+import { Changes } from "../core.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
+import type { Copy } from "../../../kernel/tables/disk.ts"
+import { DISK_OWNER, Errno, G } from "../../../kernel/tables/layout.ts"
 import {
-  Changes,
-  Condemned,
-  type Copy,
-  DISK_OWNER,
   END,
-  Errno,
-  G,
-  Head,
   fileAt,
+  Head,
   InodeField,
   ModeFlag,
   PageField,
   PageState,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
 import {
   clearOldLinks,
   copyInto,

@@ -1,5 +1,6 @@
 /** How the parts of a row are told: each field by its name, and most of them only when they say something. */
-import { CONTINUED, MOST_PROCS, SENT, Signal, startErrnoOf, STOPPED } from "../../core.ts"
+import { CONTINUED, SENT, startErrnoOf, STOPPED } from "../../../../kernel/abi/child-status.ts"
+import { MOST_PROCS, Signal } from "../../../../kernel/tables/layout.ts"
 
 /** Signals 1 to 31, in their order. The kernel has names only for those that it treats in a way of its own. */
 const SIGNALS =

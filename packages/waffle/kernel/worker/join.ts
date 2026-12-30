@@ -1,6 +1,8 @@
 /** How a Worker that has the tables begins: it proves that it lives, and learns whether it may touch them. */
 import "../core-install.ts"
-import { type KernelLayout, Files, type BellOf, Kernel } from "../core.ts"
+import type { KernelLayout } from "../tables/memory.ts"
+import { Files, Kernel } from "../core.ts"
+import type { BellOf } from "../tables/process.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { SentOptions } from "./options.ts"

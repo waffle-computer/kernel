@@ -1,16 +1,11 @@
 /** A lookup that waits for a name goes on in the directory where it began, although another thread leaves that one meanwhile. */
 import { afterAll, expect, test } from "bun:test"
 import { BLOCK, Stat } from "../../../kernel/abi/calls.ts"
-import {
-  type CombinedCalls,
-  NONE,
-  P,
-  type Question,
-  ROOT_INO,
-  StoreErrno,
-  type Task,
-  THREAD_OVER,
-} from "../core.ts"
+import type { CombinedCalls } from "../core.ts"
+import { NONE, P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import type { Question } from "../../../kernel/worker/task/questions.ts"
+import { ROOT_INO, Errno as StoreErrno } from "../../../kernel/tables/files.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { AT_CWD, makeWorld, type World } from "../world.ts"
 import { thread } from "../compare/case.ts"
 import { Core } from "../core/builds.ts"
@@ -43,9 +38,9 @@ const CALLS: Readonly<Record<string, (world: World, task: Task) => number>> = {
 /** A process with two threads whose page can bring names into `/open`. */
 function scene(isThreaded: boolean) {
   const world = makeWorld()
-  const { calls, files, kernel, seat } = world
+  const { calls, files, seat } = world
   const task = seat.proc
-  const other = isThreaded ? thread({ kernel, task } as Parameters<typeof thread>[0]) : NONE
+  const other = isThreaded ? thread({ world, task }) : NONE
   for (const path of [BEFORE, AFTER]) files.awaitNames(path)
   const asked: Question[] = []
   files.questions.tell = (question) => void asked.push(question)

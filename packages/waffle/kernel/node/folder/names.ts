@@ -1,7 +1,8 @@
 /** Calls that look at what a name in the folder stands for. */
 import { EACCES, EINVAL, EROFS } from "../../abi/wire.ts"
 import type { Stat } from "../../abi/calls.ts"
-import { PAGE, type Room, RoomKind } from "../../core.ts"
+import { PAGE } from "../../tables/store.ts"
+import { type Room, RoomKind } from "../../tables/disk.ts"
 import { type Computer, type Space, Type, typeOf } from "./computer.ts"
 import type { Found, Inside } from "./paths.ts"
 import { May } from "./rights.ts"

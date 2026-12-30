@@ -6,7 +6,8 @@ import { coreFile, kernelFile, tableFile } from "../disk/sources.ts"
 const PACKAGE = join(import.meta.dir, "..", "..", "..")
 export const Source = {
   LOCK: tableFile("lock.ts"),
-  LAYOUT: tableFile("layout.ts"),
+  LAYOUT: kernelFile("tables", "store.ts"),
+  WAIT: kernelFile("tables", "lock.ts"),
   DISK_STATE: tableFile("disk-state.ts"),
   STORE: tableFile("shared-store.ts"),
   KERNEL: coreFile("combined", "kernel", "kernel.ts"),
@@ -35,7 +36,6 @@ export const CHANGES: readonly Mutant[] = [
   // These numbers are chosen for speed only. With them most steps of a run would be looks at a lock that is taken, and an access
   // takes a microsecond here, so a writer would look for longer than it sleeps.
   change("few-spins", Source.LOCK, "const SPINS = 200\n", "const SPINS = 3\n"),
-  change("few-looks-aside", Source.LOCK, "const ASIDE_SPINS = 2000\n", "const ASIDE_SPINS = 20\n"),
   // The way around a fault of JavaScriptCore, in which the simulator itself runs, wakes every sleeper now and then. That would
   // hide a wake that is missing. V8 and Gecko sleep without it.
   change(

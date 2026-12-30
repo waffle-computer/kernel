@@ -1,6 +1,9 @@
 /** Rows in the kernel's tables for files that programs have open in the folder. All of this happens inside of a change. */
 import { ENFILE, ENOENT } from "../../../abi/wire.ts"
-import { type CombinedCalls, F, FILE_BASE, type Kernel, Kind, OpenFlag } from "../../../core.ts"
+import type { CombinedCalls, Kernel } from "../../../core.ts"
+import { F, FILE_BASE } from "../../../tables/layout.ts"
+import { Kind } from "../../../tables/kinds.ts"
+import { OpenFlag } from "../../../tables/files.ts"
 import { FolderFile } from "../../../core/shared-numbers.ts"
 import { NO_NUMBER } from "../table.ts"
 

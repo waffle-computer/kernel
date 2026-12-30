@@ -5,7 +5,9 @@
  * Only the lowest directories stay open, because a tree can be deeper than the page may have files open. The way back to one that was
  * closed is `..`, and it has to be the same directory. The library of `rm` does that too (`fts_safe_changedir` in Gnulib's `fts.c`).
  */
-import { type FileFacts, FileType, nextTurn, OpenFlag, StoreErrno } from "../../../core.ts"
+import type { FileFacts } from "../../../core.ts"
+import { FileType, OpenFlag, Errno as StoreErrno } from "../../../tables/files.ts"
+import { nextTurn } from "../../../tables/sleep.ts"
 import { type Listed, namesIn } from "./listing.ts"
 import { isSameFile } from "./rights.ts"
 import { failure, must, type Steps } from "./steps.ts"

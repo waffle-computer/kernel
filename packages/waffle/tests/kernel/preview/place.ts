@@ -8,7 +8,10 @@ import type { Server as Listener } from "../../../kernel/sockets/tables.ts"
 import { inet } from "../core/socket-steps.ts"
 import type { Beside } from "../page/beside.ts"
 import { Sockets } from "../page/sockets.ts"
-import { Domain, Errno, type Kernel, kernelLayout, P } from "../core.ts"
+import { Domain } from "../../../kernel/tables/sockets.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { newPage } from "../sockets/clients.ts"
 
 const LOOKS = 2000

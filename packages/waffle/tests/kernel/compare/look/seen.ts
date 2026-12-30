@@ -1,5 +1,6 @@
 /** What the parts of the view share: the memory, who has which name, and how lists and rings are told. */
-import { BLOCK_BYTES, type KernelLayout } from "../../core.ts"
+import { BLOCK_BYTES } from "../../../../kernel/tables/layout.ts"
+import type { KernelLayout } from "../../../../kernel/tables/memory.ts"
 import { bytesIn } from "./bytes.ts"
 import type { FilesSeen } from "./files.ts"
 import type { Look, Said } from "./look.ts"

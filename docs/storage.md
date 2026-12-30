@@ -235,8 +235,10 @@ and releases the workspace lock only once the Worker's exit is proven. Firefox c
 the handles a moment later, so the next owner's opens and removals wait for them within the handoff
 budget. Closing the handles one by one would cost Firefox a storage round trip for each.
 
-`dispose()` rejects when it could not save the workspace, and the message names it. To learn of a
-failure sooner, call `sync()` on a root or file, or `filesystem.sync()`. Once the workspace is lost,
+If `dispose()` cannot confirm the final save, it rejects with `OWNER_LOST`. The message names
+the workspace and says where shutdown stopped. A write can reach disk even if the page never
+gets confirmation. To learn of a failure sooner, call `sync()` on a root or file, or
+`filesystem.sync()`. Once the workspace is lost,
 `dispose()` resolves, although changes that weren't saved are gone: the loss has told the page of that.
 
 ### Start another runtime on the same page

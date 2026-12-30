@@ -3,7 +3,8 @@ import { NamesInRust } from "../../../kernel/core/disk/names.ts"
 import { isInRust } from "../../kernel/core/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { expect } from "bun:test"
-import { newStat, OpenFlag, PAGE, StoreErrno as Errno } from "../../kernel/core.ts"
+import { newStat, OpenFlag, Errno } from "../../../kernel/tables/files.ts"
+import { PAGE } from "../../../kernel/tables/store.ts"
 import { VolumeError, type Trouble } from "../../../store/disk/damage.ts"
 import type { Programs } from "../programs.ts"
 
@@ -16,6 +17,13 @@ export function expectDiskCore(disk: SharedDisk): void {
 
 export function expectSync(store: Programs, answer = 0): void {
   expect(store.sync()).toBe(answer)
+}
+
+/** A sync after a write or rename must put the changes in the log before returning. */
+export function expectCommit(store: Programs, disk: SharedDisk): void {
+  const before = disk.commits
+  expectSync(store)
+  expect(disk.commits).toBeGreaterThan(before)
 }
 
 export function expectRemoved(store: Programs, path: string, answer = 0): void {
