@@ -139,6 +139,15 @@ resolve in every thread image and in the images it spawns, forks or execs. `open
 unopened connection of a session. The display worker does not start. After a session is revoked,
 `open` returns `-EPIPE` in every program that has it, also in one that starts later.
 
+The bytes of a mapping, a query or shader messages don't travel in the reply. It has a `payload`
+handle and a `length`, and `payload(id, handle, dst, len)` copies the bytes out once. An empty
+result has the null handle and length 0, and there is nothing to copy. Each connection has room for
+1,046,464 bytes and 64 results that the program hasn't copied yet, and for 64 requests without a
+reply. Going over one of these limits ends the connection, and its calls then return `-ENOMEM`. One
+mapping over 1,046,464 bytes already does that, so cut a larger read into ranges: map one, copy its
+bytes, unmap the buffer, then map the next. The program must also copy results of maps it has
+canceled, if their reply has a handle.
+
 The page calls `await bind(surface, resizeGeneration)` with a positive generation and gives
 the client the returned binding ID for `surface_source_waffle`. The binding belongs to that
 connection. Dispose it before rebinding a resized window. The runtime admits 16 active GPU bindings.

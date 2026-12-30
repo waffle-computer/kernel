@@ -271,6 +271,22 @@ test("read/write maps snapshot actual initial bytes, cache one range and preserv
     rig.connection.close()
   }
 })
+test("an empty map succeeds with a null payload and unmaps", async () => {
+  const rig = await opened()
+  try {
+    map(rig, 3, 1, 8, 0n)
+    rig.buffer.fulfill()
+    await settle()
+    expect(rig.responses()).toMatchObject([
+      { kind: 16, bridge: 0, token: 3, fields: { status: 1, payload: null, length: 0 } },
+    ])
+    rig.publish("buffer.unmap", { receiver: handle(4) })
+    expect(rig.buffer.unmaps).toBe(1)
+    expect(rig.connection.state.kind).toBe("ready")
+  } finally {
+    rig.connection.close()
+  }
+})
 test("mapped-at-creation zeroes accept aligned partial writes without changing native usage", async () => {
   const rig = await opened(true)
   try {
