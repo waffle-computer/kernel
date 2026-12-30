@@ -116,8 +116,10 @@ class Visit {
     if (taken === Answer.BUSY) return tryLock(core)
     if (taken > 0) return -taken
     if (taken === Taken.Held) return this.whileHeld(core, part)
-    if (this.wait?.part !== part) this.wait = parts.waitFor(new Unfinished(process), part)
-    return this.settled(this.wait.look(false))
+    const known = this.wait
+    const wait = known?.part === part ? known : parts.waitFor(new Unfinished(process), part)
+    this.wait = wait
+    return this.settled(untilLockTaken(() => wait.look(false)))
   }
   /** What was true before Busy may be wrong by now, so the kernel says it again. */
   private whileHeld(core: RustCore, part: number): number {
@@ -161,12 +163,19 @@ function said({ stage }: RustCore): { count: number; from: number; size: number 
 }
 /** The page doesn't sleep for the lock. But when nobody has it any more, this undoes what was left half done. */
 function tryLock(core: RustCore): number {
-  try {
+  return untilLockTaken(() => {
     core.around.awaitLock()
+    return BLOCK
+  })
+}
+/** Outside a turn nobody else makes the look again when somebody has the lock. */
+function untilLockTaken(look: () => number): number {
+  try {
+    return look()
   } catch (error) {
     if (!(error instanceof LockTaken)) throw error
+    return BLOCK
   }
-  return BLOCK
 }
 function pause(ms: number, signal: AbortSignal): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>()

@@ -312,6 +312,28 @@ inRust("two visits wait for Busy at once, and other calls of the page go on", as
   p.file.free()
 })
 
+inRust(
+  "a visit that waits goes on after a while in which somebody has the kernel lock",
+  async () => {
+    const p = new PageSide()
+    const { mutex } = p.file.h.other.kernel
+    p.isHere = false
+    let looks = 0
+    p.beforeGet = () => {
+      looks++
+      // The visit knows that it has to wait, and looks for how long.
+      if (looks === 1) expect(mutex.tryTake()).toBe(true)
+    }
+    const visit = p.visit(0, 1)
+    for (let i = 0; i < 5; i++) await tick()
+    p.isHere = true
+    mutex.drop()
+    expect((await visit).shown).toEqual([[HOME]])
+    expect(p.turns).toBe(0)
+    p.file.free()
+  },
+)
+
 inRust("a visit ends with the reason of its signal, whatever it waits for", async () => {
   const reason = new Error("not needed")
   const waits: readonly ((p: PageSide) => void)[] = [

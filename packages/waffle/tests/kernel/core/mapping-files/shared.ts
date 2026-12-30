@@ -68,8 +68,13 @@ export class Shared {
   arrival = Promise.withResolvers<number>()
   readonly requests: number[] = []
   raised = 0
+  /** Runs directly before a call or a wait looks for the buffer. */
+  beforeGet: () => void = () => {}
   readonly buffers: LocalBuffers = {
-    get: (part) => (part === this.file.part && this.isHere ? this.file.buffer : undefined),
+    get: (part) => {
+      this.beforeGet()
+      return part === this.file.part && this.isHere ? this.file.buffer : undefined
+    },
     request: (part) => {
       this.requests.push(part)
       return this.arrival.promise
