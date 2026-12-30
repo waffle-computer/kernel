@@ -439,6 +439,7 @@ export function handleBeginFrameUpload(ctx: UploadDispatchContext, cmd: DecodedM
   }
   const releaseCredit = ctx.credit.tryReserveStaging(spec.totalBytes)
   if (!releaseCredit) {
+    ctx.slots.refuseUpload(slot, spec.totalBytes)
     reply(MEDIA_ERRNO.again, RetryDisposition.RETRY_AFTER_DRAIN)
     return
   }

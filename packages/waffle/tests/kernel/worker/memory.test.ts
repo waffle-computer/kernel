@@ -22,12 +22,13 @@ import { Room } from "../../../kernel/worker/instances/room.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP, type Shape } from "./module.ts"
-import { kill, liveIn } from "./neighbour.ts"
+import { kill, liveIn, NOT_DONE, within } from "./neighbour.ts"
 import { growsShared, threaded } from "./threaded.ts"
 
 const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256, shared: 1024 }
 const STEP = 256
-const REST_MS = 300
+/** Only for programs that never have all they get. */
+const HANG_MS = 30_000
 /** The timer for that runs longer than its test. */
 const RESTS_LONG = { slots: 12, pages: 480, grown: 32, restMs: 600_000 }
 const FULL = 33
@@ -51,7 +52,7 @@ const stopHosts = (): void => {
 afterEach(stopHosts)
 
 /** Until it gets no more. */
-const never = [Op.LOOP, VOID].concat(
+const takesAll = [Op.LOOP, VOID].concat(
   constant(STEP),
   Op.MEMORY_GROW,
   0,
@@ -61,7 +62,14 @@ const never = [Op.LOOP, VOID].concat(
   0,
   Op.END,
 )
-const sleep: Shape = {
+/** What the program has in its memory: how long it sleeps, one byte of text, and where that is. */
+const SLEEP_AT = 0
+const TEXT_AT = 16
+const TEXTS_AT = 20
+const WROTE_AT = 28
+const asWords = (...words: number[]): Uint8Array => new Uint8Array(new Uint32Array(words).buffer)
+/** Takes all it gets, writes one byte, and sleeps with what it has. */
+const hog: Shape = {
   imports: [
     {
       module: "runtime_proc",
@@ -69,15 +77,44 @@ const sleep: Shape = {
       params: [I32, I32, I32, I32],
       results: [I32],
     },
+    {
+      module: "wasi_snapshot_preview1",
+      name: "fd_write",
+      params: [I32, I32, I32, I32],
+      results: [I32],
+    },
   ],
   functions: [
     {
-      code: never.concat(constant(1), constant(0), constant(0), constant(0), call(0), DROP),
+      code: takesAll.concat(
+        [1, TEXTS_AT, 1, WROTE_AT].flatMap(constant),
+        call(1),
+        DROP,
+        [1, 0, SLEEP_AT, 0].flatMap(constant),
+        call(0),
+        DROP,
+      ),
       export: "_start",
     },
   ],
   pages: 1,
-  data: [{ at: 0, bytes: new Uint8Array(new Uint32Array([1000]).buffer) }],
+  data: [
+    { at: SLEEP_AT, bytes: asWords(1000) },
+    { at: TEXTS_AT, bytes: asWords(TEXT_AT, 1) },
+  ],
+}
+/** Starts so many of them. `held` is what all programs have at the moment when the last one hears that there is no more. */
+function startHogs(host: SuspendHost, count: number) {
+  const { promise: held, resolve } = Promise.withResolvers<number>()
+  let full = 0
+  const stdout = ({ length }: Uint8Array): void => {
+    full += length
+    if (full === count) resolve(host.kernel.memoryHeld())
+  }
+  const running = Array.from({ length: count }, () =>
+    sh(host, "/work/hog", { stdout, atOnce: true }),
+  )
+  return { running, held }
 }
 /** Grows by `pages`, and its status is `FULL` when it may not. */
 const growOnce = (pages: number): Shape => ({
@@ -508,13 +545,14 @@ testReleased("an instance whose first bytes find no room gives its memory back",
 testReleased(
   "a program that takes all it gets leaves enough for a shell, and gives it back when it is killed",
   async () => {
-    const host = await withPrograms({ hog: sleep, grow: growOnce(LIMITS.pages / 2) })
+    const host = await withPrograms({ hog, grow: growOnce(LIMITS.pages / 2) })
     const { kernel } = host
     const before = liveIn(kernel)
-    const running = Array.from({ length: 3 }, () => sh(host, "/work/hog"))
-    await Bun.sleep(REST_MS)
-    expect(kernel.memoryHeld()).toBeLessThanOrEqual(LIMITS.pages)
-    expect(kernel.memoryHeld()).toBeGreaterThan(LIMITS.pages - LIMITS.spare - STEP)
+    const { running, held } = startHogs(host, 3)
+    const taken = await within(held, HANG_MS)
+    if (taken === NOT_DONE) throw new Error("the programs never have all they get")
+    expect(taken).toBeLessThanOrEqual(LIMITS.pages)
+    expect(taken).toBeGreaterThan(LIMITS.pages - LIMITS.spare - STEP)
     expect(await sh(host, "echo a | cat | cat; clear >/dev/null; echo $?")).toMatchObject({
       out: "a\n0\n",
       status: 0,
