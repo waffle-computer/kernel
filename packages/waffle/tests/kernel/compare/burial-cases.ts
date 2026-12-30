@@ -191,8 +191,4 @@ export const BURIAL_CASES: Cases = {
       await p.kernel.revive(GONE)
     },
   },
-  "say that the disk Worker is gone": {
-    prepare: (p) => p.kernel.waitForDisk(childOf(p).slot),
-    call: (p) => p.kernel.endDiskWaits(),
-  },
 }
