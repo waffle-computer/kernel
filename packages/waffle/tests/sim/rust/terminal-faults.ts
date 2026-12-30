@@ -1,8 +1,7 @@
 /**
  * Faults in the terminals of the core in Rust. Those with the name of one in `parts/terminal/faults.ts` do the same.
  *
- * `page-asks-who-is-left-after-its-last-look` is missing, because the page looks at its screens in TypeScript with both cores.
- * `group-in-front-changed-without-the-lock` is too: a change in Rust can't give the lock back and take it again. In its place the page
+ * For `group-in-front-changed-without-the-lock`, a change in Rust can't give the lock back and take it again. In its place the page
  * changes that word, which has no lock.
  */
 import { join } from "node:path"
@@ -279,6 +278,20 @@ const ofInput = [
     SLAVE,
     "step.is_later() && begun.is_none()",
     "step.is_later() && begun.is_none() || is_line",
+  ),
+  fault(
+    "read-ends-as-soon-as-its-input-is-gone",
+    LINES,
+    SLAVE,
+    "until.zip(now).is_some_and(|(until, now)| now >= until)",
+    "until.is_some()",
+  ),
+  fault(
+    "read-ends-with-nothing-although-keys-are-left",
+    LINES,
+    SLAVE,
+    "    if there == 0 {\n        return wait_to_read(locked, me, file, begun, now);\n    }\n",
+    "    if there == 0 || begun.is_some() && me.thread.reads_until().get().zip(now).is_some_and(|(until, now)| now >= until) {\n        return wait_to_read(locked, me, file, begun, now);\n    }\n",
   ),
   fault(
     "read-without-its-time-limit",

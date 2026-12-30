@@ -1,6 +1,5 @@
 /**
  * Faults in how the core in Rust keeps signals back. Those with the name of one in `parts/mask/faults.ts` do the same.
- * `slept-without-a-second-look` is missing, because the same code in TypeScript sleeps with both cores.
  */
 import { ThreadProperty } from "../engine.ts"
 import { fault } from "../lock/changes.ts"

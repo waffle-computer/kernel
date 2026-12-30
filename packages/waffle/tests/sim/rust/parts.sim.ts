@@ -10,6 +10,7 @@ const family = familyLists(SUFFIX)
 /** Most of these need the same list there, and the others are only planted here. */
 const ONLY_IN_ORDERS = {
   ...family.faults,
+  "slept-without-a-second-look": "every-turn-of-a-mask-change-in-rust",
   "only-the-first-thread-looks-at-a-signal-for-all": "every-turn-of-a-mask-change-in-rust",
   "let-in-without-a-look-for-signals": "every-turn-of-a-mask-change-in-rust",
   "called-before-the-word-changes": "every-turn-of-a-mask-change-in-rust",

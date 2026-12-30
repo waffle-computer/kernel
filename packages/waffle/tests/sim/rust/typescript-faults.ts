@@ -19,6 +19,17 @@ const guarded = (
 })
 
 export const InTypeScript = {
+  PAGE_CHANGE: guarded(
+    "changed-one-turn-later",
+    "a lock through whenTaken",
+    Source.TURNS,
+    "    if (this.rust) return this.rust.make(call)\n",
+    `    if (this.rust) return this.lock.whenTaken(async () => {
+      await Promise.resolve()
+      return this.changes()
+    })
+`,
+  ),
   WAITER: guarded(
     "waiter-reads-with-the-lock-in-typescript",
     TAKE,
