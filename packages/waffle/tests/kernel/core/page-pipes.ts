@@ -34,9 +34,7 @@ class Ends {
     this.meeting = new Meeting(f)
     const { h, slot } = this.meeting
     this.page = new Interrupted(coreOf(pageBeside(h.world)), slot)
-    const pairs = h.world.processes.pipes(slot, 1)
-    if (typeof pairs === "number") throw new Error(`no pipe: ${pairs}`)
-    ;[this.from, this.to] = pairs[0]!
+    ;[this.from, this.to] = h.world.processes.pipe(slot)
   }
   writes(bytes: Uint8Array): void {
     this.f.equal(`a write of ${bytes.length}`, this.page.write(this.to, bytes), bytes.length)
@@ -55,10 +53,9 @@ class Ends {
   /** Another process takes so many bytes out of the pipe. */
   loses(most: number): Uint8Array {
     const { h, slot } = this.meeting
-    const { kernel } = h.other
-    const into = new Uint8Array(most)
-    const count = kernel.update(() => kernel.fromPipe(slot, this.pipe, true, into))
-    return into.subarray(0, count)
+    const read = new PipesInRust(coreOf(h.other), slot).read(this.from, most)
+    if (!(read instanceof Uint8Array)) throw new Error(`no bytes from the other reader: ${read}`)
+    return read
   }
   isWhole(): void {
     this.f.isWhole(this.meeting.h)

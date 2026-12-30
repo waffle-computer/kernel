@@ -381,9 +381,9 @@ const cases: Cases = {
           LITTLE,
           2,
         ],
-        "a few in TypeScript, and as many come": [
+        "the host reads a few, and as many come": [
           (pair) => {
-            pair.readsInTypeScript(LITTLE)
+            pair.readFromHost(LITTLE)
             pair.sends(LITTLE)
           },
           LONG,

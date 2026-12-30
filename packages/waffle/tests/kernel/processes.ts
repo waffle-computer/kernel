@@ -157,6 +157,12 @@ export class ProcessCalls {
     return pairs
   }
 
+  pipe(slot: number): PipePair {
+    const made = this.pipes(slot, 1)
+    if (typeof made === "number") throw new Error(`no pipe: ${made}`)
+    return made[0]!
+  }
+
   reboot(command: number): number {
     const { kernel } = this
     const answer = (kernel.core ?? kernel).reboot(command)

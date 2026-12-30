@@ -490,7 +490,7 @@ export const PAGE_SOCKET_CASES: Cases = {
   "a descriptor that is none, and one that is no socket"(f) {
     const meeting = new Meeting(f)
     const { h, page, slot } = meeting
-    const [from] = h.world.kernel.pipe(slot, false) as readonly [number, number]
+    const [from] = h.world.processes.pipe(slot)
     for (const [fd, errno] of [
       [50, Errno.BADF],
       [from, NetErrno.NOTSOCK],

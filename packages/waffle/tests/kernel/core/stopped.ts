@@ -3,6 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
+import { makeForPage } from "./page-terminals.ts"
 import { HostSignals } from "../host-signals.ts"
 import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
 import { requiredVolumes } from "./volume-calls.ts"
@@ -28,7 +29,6 @@ import { areaOf } from "../../../kernel/core/tables.ts"
 import { DupFlag, Device } from "../../../kernel/abi/file-calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import {
-  FILE_ACCESS,
   LAST_PID,
   MAX_WORKERS,
   MOST_BLOCKS,
@@ -1205,7 +1205,9 @@ const single: Readonly<Record<string, Stop>> = {
   },
   fstat: { prepare: (h) => void h.open("/open/a"), call: (h) => fstat(h, 0), quiet: true },
   "fstat of a terminal": {
-    prepare: (h) => void h.world.kernel.openTerminal(h.task.slot, 0, 0, 3 << FILE_ACCESS),
+    prepare: (h) => {
+      if (makeForPage(h.world.kernel, h.task.slot, false) !== 0) throw new Error("no terminal at descriptor zero")
+    },
     call: (h) => fstat(h, 0),
     quiet: true,
   },
@@ -2156,7 +2158,8 @@ const ends: Readonly<Record<string, End>> = {
   "end of a thread that waits": {
     prepare: (h) => {
       LAST.at = thread(h, true)
-      h.world.kernel.waitAt(LAST.at, 64, () => true, false)
+      const sleeper = makeTask(LAST.at, h.task.pid, h.task.slot)
+      going(h, () => waits(() => waitAt(h, WORD)), sleeper)
     },
     slot: () => LAST.at,
     status: THREAD_OVER,

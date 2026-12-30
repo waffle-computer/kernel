@@ -1,4 +1,5 @@
 /** What the page is told of connections that it holds. */
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { socketWord } from "../audit/sockets.ts"
@@ -54,16 +55,25 @@ const farAway = (domain: Domain): Uint8Array =>
     : inet(1, [9, 9, 9, 9])
 
 test("whoever waits all the time is woken by what comes after the news it was given", () => {
-  const { page, beside } = newPage(at)
-  const { epolls } = addedTo(page)
+  const { page, beside, core } = newPage(at)
   const reader = createHost(page, PAGE_OWNER)
-  const epoll = epolls.create(reader, true)
-  const [from, to] = page.pipe(reader, false) as readonly [number, number]
-  epolls.control(reader, epoll, Ctl.ADD, from, Ready.In | EpollBit.ET, from, 0)
+  const [from, to] = new ProcessCalls(page).pipe(reader)
+  const { sockets, epolls } = addedTo(page)
+  const news = core?.socketsOf(reader, sockets)
+  const events = core?.eventsOf(reader)
+  const epoll = news ? news.openNews() : epolls.create(reader, true)
+  expect(epoll).toBeGreaterThanOrEqual(0)
+  const mask = Ready.In | EpollBit.ET
+  const control = news
+    ? news.watch(from, Ctl.ADD, mask)
+    : epolls.control(reader, epoll, Ctl.ADD, from, mask, from, 0)
+  expect(control).toBe(0)
   const writer = beside.fork(makeTask(reader, page.proc(reader, P.Pid)))
   const send = (): number => beside.world.by.write(writer, to, byte)
-  const wait = (isLasting: boolean): number =>
-    epolls.wait(reader, epoll, 8, false, ignore, isLasting)
+  const wait = (isLasting: boolean): number | undefined => {
+    if (news && events) return isLasting ? news.news(ignore) : events.wait(epoll, 8, ignore)
+    return epolls.wait(reader, epoll, 8, false, ignore, isLasting)
+  }
   const isWoken = (work: () => void): boolean => {
     const before = page.proc(reader, P.Wake)
     work()
@@ -76,7 +86,7 @@ test("whoever waits all the time is woken by what comes after the news it was gi
   expect(wait(false)).toBe(1)
   expect(isWoken(send)).toBe(false)
   expect(wait(false)).toBe(1)
-  expect(wait(false)).toBe(WOULD_BLOCK)
+  expect(wait(false)).toBe(core ? BLOCK : WOULD_BLOCK)
   expect(isWoken(send)).toBe(true)
 })
 
