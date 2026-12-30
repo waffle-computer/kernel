@@ -9,8 +9,8 @@ use ground::free::Fresh;
 use ground::ids::{MemoryId, Slot, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
-use ground::tables::processes::Process;
-use ground::word::{OrZero, Word};
+use ground::tables::processes::{Process, Resident};
+use ground::word::Word;
 
 /// This Worker has so many pages more, or fewer. Answers how many it has then. Only it writes the word, so it needs no lock. It is there until the Worker has
 /// provably stopped, because its memory is in use until then.
@@ -98,7 +98,7 @@ pub fn has_memory(worker: WorkerId, memory: Option<MemoryId>) -> bool {
 /// The word that says in which shared memory a thread runs. All threads of a process share one, so it is in the row of the process.
 /// Everybody asks here for it, so that this is the place where a thread could get a memory of its own.
 #[inline(always)]
-pub fn memory_of(thread: &Process) -> &'static Word<OrZero<MemoryId>> {
+pub fn memory_of(thread: &Process) -> &'static Word<Resident> {
     thread.home().get().row().memory()
 }
 /// Whether nobody else can look into the memory of a program while it is in this call. The answer stays so until the call is over:
@@ -158,7 +158,7 @@ pub fn free_kept(me: Locked, home: Slot) {
 /// The Worker may still write into the memory of this thread, and into the one that is kept for it, so no other program gets them yet.
 pub fn lose_memory(me: Locked, thread: &Process, gone: WorkerId) {
     let kept = thread.home().get().row().kept_memory();
-    for memory in [memory_of(thread), kept].into_iter().filter_map(Word::get) {
+    for memory in [memory_of(thread).get(), kept.get()].into_iter().flatten() {
         put_bit(me, memory.row().lost(), gone.index(), true);
     }
 }
