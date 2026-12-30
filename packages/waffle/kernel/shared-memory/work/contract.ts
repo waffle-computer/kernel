@@ -32,7 +32,8 @@ export interface WaitHost {
 
 /** The exchange of one thread with one program, once that has asked for a shared mapping. */
 export interface MappedThread {
-  /** Takes everything that the thread has stored to the files, and brings what is new there. */
+  /** Takes everything that the thread has stored to the files, and brings what is new there. It
+   * never returns early with parts left, because that would count as a whole exchange. */
   before(): Steps<void>
   /** Fills a copy and its twin. The part is held, and nobody exchanges the copy yet. */
   fill(map: MappingRange, file: HeldPart): void
@@ -47,7 +48,8 @@ export interface MappedStorage {
 }
 
 export interface WorkHost extends WaitHost {
-  /** Loads the exchange on first use. An errno when there is none to be had. */
+  /** Loads the exchange on first use. An errno when there is none to be had, but never EAGAIN: the
+   * bridge would take that for an exchange that has slept. */
   thread(): Steps<MappedThread | number>
   readonly storage: MappedStorage
   /** Throws now if the stack has no room for what follows. With Busy it would be too late. */
