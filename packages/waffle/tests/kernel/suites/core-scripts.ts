@@ -57,6 +57,8 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["disk-names", Core.RUST],
   // And the Worker of a real page, in threads of their own.
   ["full-disk", Core.RUST],
+  ["kept-file", Core.CHECKED],
+  ["kept-file", Core.RUST],
   ["needs", Core.CHECKED],
   ["needs", Core.RUST],
   ["long-reads", Core.CHECKED],
