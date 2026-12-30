@@ -1927,8 +1927,12 @@ test("the package job exercises the full test tree once with the packaged core",
   expect(stringField(step.run)).toContain("./tests --parallel=")
   expect(record(step.env).LAB_CORE).toBeUndefined()
   expect(record(step.env).LAB_CORE_MODULES).toBeUndefined()
-  // The kernel job repeats none of it: what it takes from this tree runs on the checked core.
-  for (const { run } of kernelCoreSteps) expect(stringField(run)).not.toMatch(/LAB_CORE=rust\s/)
+  // What the kernel job takes from this tree runs on the checked core. Only what recovers from that runs on the plain one there too,
+  // and this job skips it. `kernel-builds-ci.test.ts` has the list.
+  const onPlain = kernelCoreSteps.filter(({ run }) => /LAB_CORE=rust\s/.test(stringField(run)))
+  expect(onPlain.map(({ name }) => name)).toEqual([
+    "Recover with the plain core what a Worker with the checked one leaves",
+  ])
 })
 
 test("the kernel's tests have the programs that they start, on the packaged and checked builds", () => {
@@ -1953,7 +1957,7 @@ test("the checked core gets every test file with steps that the packaged core le
   const given = Array.from(run.matchAll(/\.\/(tests\/\S+)/g), (match) => match[1]!)
   for (const path of given) expect(existsSync(join(runtimeSource, path)), path).toBe(true)
   // How a file says that it needs a build with steps, or makes one itself.
-  const needsSteps = /\btestSteps\b|\bCore\.(?:CHECKED|LOADS)\b|[!=]== Core\.RUST\b/
+  const needsSteps = /\btestSteps\b|\bbuildWithSteps\b|\bCore\.(?:CHECKED|LOADS)\b|[!=]== Core\.RUST\b/
   const stepped = Array.from(new Glob("tests/**/*.test.ts").scanSync(runtimeSource)).filter(
     (path) => needsSteps.test(readFileSync(join(runtimeSource, path), "utf8")),
   )
