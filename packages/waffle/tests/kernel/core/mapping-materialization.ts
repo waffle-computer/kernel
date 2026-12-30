@@ -5,6 +5,7 @@ import { JS_TAG } from "../../../kernel/abi/gate.ts"
 import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
+import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Access } from "../../../kernel/abi/wire.ts"
 import type { Imports } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
@@ -432,7 +433,11 @@ function endedMeanwhile(): void {
   const [g, fd] = promised()
   const { kernel, seat } = g.world
   g.act = () => endProcess(kernel, seat.proc.slot, 0)
-  assert.throws(() => g.request({ ...long, fd }))
+  assert.throws(
+    () => g.request({ ...long, fd }),
+    (error: unknown) => error === LEAVE,
+  )
+  assert.ok(g.world.calls.gone(seat.proc))
   assert.deepEqual(Array.from(g.output), NOT_TOLD)
   assert.deepEqual(g.work, [])
   assert.equal(g.countParts(), 0)
