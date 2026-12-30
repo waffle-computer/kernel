@@ -58,6 +58,8 @@ reject. A send with handles fails with `ENOTSUP`.
 
 After the listener has closed, its port answers every request with `ECANCELED`, also one that was on
 its way. Close the port when the service stops, so that the page can forget it.
+When the service closes the port or its Worker ends first, the listener closes too, in browsers that tell
+the page. Call `close` as well, because not every browser does.
 
 The page listener owns the mode 0600 socket until close. A replacement at the same name
 survives cleanup. Closing resets programs that the service has not accepted yet, as on Linux.
