@@ -1,16 +1,16 @@
 /** A page and a Worker on the same tables, without programs. The test says what a server there does, one call at a time. */
 import { setProcessWord } from "../processes.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
-import type { PageInRust } from "../../../kernel/core/page-in-rust.ts"
-import { listeningIn } from "../../../kernel/sockets/listening.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
+import { type Listening, listeningIn, socketRows } from "../../../kernel/sockets/listening.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
-import type { Server as Listener } from "../../../kernel/sockets/tables.ts"
+import { socketWord } from "../audit/sockets.ts"
 import { inet } from "../core/socket-steps.ts"
 import type { Beside } from "../page/beside.ts"
 import { Sockets } from "../page/sockets.ts"
 import { Domain } from "../../../kernel/tables/sockets.ts"
-import { Errno, P } from "../../../kernel/tables/layout.ts"
-import type { Kernel } from "../core.ts"
+import type { PipePair } from "../../../kernel/core/host-calls.ts"
+import { Errno, P, ProcState } from "../../../kernel/tables/layout.ts"
+import { Socket } from "../../../kernel/tables/rows.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { newPage } from "../sockets/clients.ts"
 
@@ -32,20 +32,22 @@ export async function until(isSo: () => boolean, what = isSo.toString()): Promis
   }
 }
 
+type Tables = ReturnType<typeof newPage>
+
 export class Place {
   private constructor(
-    readonly page: Kernel,
+    readonly page: Tables["page"],
     readonly beside: Beside,
     readonly outside: Outside,
     /** The way to the core in Rust. Without it the page asks the one in TypeScript. */
-    readonly core: PageInRust | undefined,
+    readonly core: Tables["core"],
   ) {}
   static async open(): Promise<Place> {
     const { page, beside, core } = newPage(at)
     return new Place(page, beside, await Outside.start(page, { core }), core)
   }
   /** The tables as the programs' Worker sees them. */
-  get worker(): Kernel {
+  get worker(): Scheduler {
     return this.beside.world.kernel
   }
   /** A process that counts as a program's. */
@@ -64,7 +66,7 @@ export class Process {
   ) {
     this.sockets = new Sockets(beside.world, task)
   }
-  get kernel(): Kernel {
+  get kernel(): Scheduler {
     return this.beside.world.kernel
   }
   get slot(): number {
@@ -76,31 +78,46 @@ export class Process {
   listen(port: number): Server {
     const { sockets } = this
     const fd = sockets.open(Domain.INET4)
-    sockets.reuse(fd)
-    if (sockets.bind(fd, inet(port)) < 0) throw new Error("no such port")
-    sockets.listen(fd, BACKLOG)
-    return new Server(this, fd)
+    if (fd < 0) throw new Error(`no socket: ${fd}`)
+    const errno = sockets.reuse(fd) || sockets.bind(fd, inet(port)) || sockets.listen(fd, BACKLOG)
+    if (errno !== 0) throw new Error(`no server at port ${port}: ${errno}`)
+    return new Server(this, fd, port)
   }
   /** A child, which has the same open files. */
   fork(): Process {
     return new Process(this.beside, this.beside.fork(this.task))
   }
+  /** Takes the exit status of this child, which has ended. Its row is free then. */
+  collect(child: Process): number {
+    return this.beside.world.processes.collect(this.slot, child.pid)
+  }
+  pipe(): PipePair {
+    return this.beside.world.processes.pipe(this.slot)
+  }
   close(fd: number): void {
-    this.beside.world.by.close(this.task, fd)
+    const errno = this.beside.world.by.close(this.task, fd)
+    if (errno !== 0) throw new Error(`could not close descriptor ${fd}: ${errno}`)
   }
   end(): void {
-    this.kernel.end(this.slot, 0)
+    const { kernel, slot, pid } = this
+    this.beside.world.processes.end(slot, 0)
+    if (kernel.proc(slot, P.Pid) === pid && kernel.proc(slot, P.State) === ProcState.Running)
+      throw new Error(`process ${pid} did not end`)
   }
 }
 
 export class Server {
-  readonly listener: Listener
+  readonly listener: Listening
   constructor(
     private readonly process: Process,
-    private readonly fd: number,
+    readonly fd: number,
+    port: number,
   ) {
-    // The newest one.
-    this.listener = listeningIn(addedTo(process.kernel).sockets).at(-1)!
+    const { kernel, slot } = process
+    const own = socketWord(kernel, slot, fd, Socket.Inode)
+    const listener = listeningIn(socketRows(kernel.words)).find(({ number }) => number === own)
+    if (listener?.port !== port) throw new Error(`descriptor ${fd} doesn't listen at port ${port}`)
+    this.listener = listener
   }
   /** The next connection, once there is one. */
   async accept(): Promise<Peer> {
