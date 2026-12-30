@@ -82,14 +82,14 @@ function watchReads(world: World) {
     const page = new WatchesInRust(coreOf(pageBeside(world)), pageProcess(world))
     const inotify = page.open()
     if (inotify < 0) throw new Error(`no page watcher: ${inotify}`)
-    return { inotify, added: page.add("/open", Change.READ), take: () => page.take(into) }
+    return { inotify, into, added: page.add("/open", Change.READ), take: () => page.take(into) }
   }
   const files = eventsOf(world)?.files
   if (!files) throw new Error("no comparison watches")
   const inotify = kernel.update(() => files.open(InotifyState.PAGE))
   const add = () => watchPath(names, files, inotify, ROOT_INO, "/open", Change.READ)
   const added = names.withNames(() => kernel.update(add))
-  return { inotify, added, take: () => kernel.update(() => files.takeFor(inotify, into)) }
+  return { inotify, into, added, take: () => kernel.update(() => files.takeFor(inotify, into)) }
 }
 /** The tables hold together, and Rust has made these calls. */
 function isGood(f: Findings, h: Hand, ...names: readonly string[]): void {
@@ -690,7 +690,7 @@ const cases: Readonly<Record<string, Case>> = {
   "the page hears once that there is something for it"(f) {
     const [h, program] = programOf()
     const { kernel } = h.world
-    const { inotify, added, take } = watchReads(h.world)
+    const { inotify, into, added, take } = watchReads(h.world)
     f.equal("a watch", added, 1)
     const wakes = (): number =>
       kernel.words[INOTIFY_BASE + inotify * Inotify.WORDS + Inotify.PageWake]!
@@ -707,8 +707,10 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("another Worker has the lock", take(), undefined)
       lock.drop()
     }
-    const count = take()
-    f.isTrue("the records", count !== undefined && count > 0)
+    f.equal("one record", take(), EVENT_BYTES + 16)
+    const [watch, change] = new Int32Array(into.buffer)
+    f.equal("whose it is", watch, added)
+    f.equal("what it says", change, Change.READ)
     f.equal("then nothing is left", take(), 0)
     readsFile(f, program, file)
     f.equal("a change after that wakes it again", wakes(), before + 2)
