@@ -5,6 +5,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test"
 import type { CommandResult } from "../../packages/waffle/index.ts"
 import { MAX_THREADS } from "../../packages/waffle/kernel/tables/layout.ts"
 import { ProcessExitKind, Signal } from "../../packages/waffle/proc/types.ts"
+import { PROGRAM_MAX_MEMORY_BYTES } from "../program-build-tools.ts"
 import {
   DEFAULT_WASI_TARGET,
   WASI_TARGETS,
@@ -95,7 +96,11 @@ workload(
   async (build, profile) => {
     const bytes = await build({ project: "threads", bin: "waffle-threads", profile })
     const path = "/bin/threads"
-    const cases = [["joins"], ["stacks", String(MAX_THREADS)], ["recovery"]] as const
+    const cases = [
+      ["joins"],
+      ["stacks", String(MAX_THREADS)],
+      ["recovery", String(PROGRAM_MAX_MEMORY_BYTES)],
+    ] as const
     const results = await withCommand(path, bytes, async (runtime) => {
       const runs: CommandResult[] = []
       for (const args of cases) runs.push(await runtime.run(path, args, options))
@@ -116,15 +121,15 @@ for (const target of WASI_TARGETS) {
       await testMman(await build({ project: "process", bin: "mman", profile }))
     },
   )
-}
 
-test.todo(
-  "memfd_create and writable shared mappings on the threaded target",
-  async () => {
-    const build = await stdFixture(directory, WASI_THREADS_TARGET, testDeadline())
-    for (const profile of profiles) {
-      await testMman(await build({ project: "process", bin: "mman", profile }), SHARED_FILES)
-    }
-  },
-  TEST_CAP_MS,
-)
+  test.todo(
+    `memfd_create and shared file mapping semantics on ${target}`,
+    async () => {
+      const build = await stdFixture(directory, target, testDeadline())
+      for (const profile of profiles) {
+        await testMman(await build({ project: "process", bin: "mman", profile }), SHARED_FILES)
+      }
+    },
+    TEST_CAP_MS,
+  )
+}

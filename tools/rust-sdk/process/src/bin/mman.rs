@@ -46,7 +46,10 @@ fn test_libc_mman_controls() {
         assert_eq!(libc::msync(anon, 2 * WASM_PAGE, libc::MS_SYNC), 0);
         assert_eq!(libc::msync(anon, WASM_PAGE, libc::MS_ASYNC), 0);
         set_errno(0);
-        assert_eq!(libc::msync(anon, WASM_PAGE, libc::MS_ASYNC | libc::MS_SYNC), -1);
+        assert_eq!(
+            libc::msync(anon, WASM_PAGE, libc::MS_ASYNC | libc::MS_SYNC),
+            -1
+        );
         assert_eq!(errno(), libc::EINVAL);
 
         for advice in [
@@ -66,12 +69,18 @@ fn test_libc_mman_controls() {
             libc::POSIX_MADV_DONTNEED,
         ] {
             set_errno(libc::EAGAIN);
-            assert_eq!(libc::posix_madvise(anon.cast::<u8>().add(7).cast(), WASM_PAGE, advice), 0);
+            assert_eq!(
+                libc::posix_madvise(anon.cast::<u8>().add(7).cast(), WASM_PAGE, advice),
+                0
+            );
             assert_eq!(errno(), libc::EAGAIN);
         }
         {
             let bytes = core::slice::from_raw_parts(anon.cast::<u8>(), 2 * WASM_PAGE);
-            assert_eq!((bytes[0], bytes[WASM_PAGE - 1], bytes[WASM_PAGE]), (0x55, 0xaa, 0x33));
+            assert_eq!(
+                (bytes[0], bytes[WASM_PAGE - 1], bytes[WASM_PAGE]),
+                (0x55, 0xaa, 0x33)
+            );
         }
 
         set_errno(libc::EAGAIN);
@@ -103,7 +112,10 @@ fn test_memmap2_anon() -> io::Result<()> {
     unsafe { anon.unchecked_advise(UncheckedAdvice::DontNeed)? };
     assert_eq!((anon[0], anon[WASM_PAGE - 1]), (0, 0));
     assert_eq!(anon.lock().unwrap_err().raw_os_error(), Some(libc::ENOSYS));
-    assert_eq!(anon.unlock().unwrap_err().raw_os_error(), Some(libc::ENOSYS));
+    assert_eq!(
+        anon.unlock().unwrap_err().raw_os_error(),
+        Some(libc::ENOSYS)
+    );
     Ok(())
 }
 
@@ -227,7 +239,10 @@ fn test_ppoll_mkostemp_and_gettid() {
         let path = template.as_mut_ptr().cast();
         let fd = libc::mkostemp(path, libc::O_CLOEXEC);
         assert!(fd >= 0);
-        assert_eq!(libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
+        assert_eq!(
+            libc::fcntl(fd, libc::F_GETFD) & libc::FD_CLOEXEC,
+            libc::FD_CLOEXEC
+        );
         assert_eq!(libc::write(fd, b"tmp".as_ptr().cast(), 3), 3);
         check_pread(fd, b"tmp");
         assert_eq!(libc::close(fd), 0);
@@ -237,9 +252,7 @@ fn test_ppoll_mkostemp_and_gettid() {
         assert!(main_tid > 0);
         assert_eq!(main_tid, libc::getpid());
         if cfg!(target_feature = "atomics") {
-            let child_tid = std::thread::spawn(|| libc::gettid())
-                .join()
-                .unwrap();
+            let child_tid = std::thread::spawn(|| libc::gettid()).join().unwrap();
             assert!(child_tid > 0);
             assert_ne!(child_tid, main_tid);
         }
