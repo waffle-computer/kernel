@@ -1,0 +1,177 @@
+/** Stops of `mapping_turn` and `mapping_busy`. */
+import { strict as assert } from "node:assert"
+import { Busy, Turn } from "../../../../kernel/shared-memory/calls.ts"
+import { Errno, M, PAGE_OWNER } from "../../core.ts"
+import { FREE } from "../mapping-fixture.ts"
+import { Between, type Check, eitherWay } from "./harness.ts"
+import { ALREADY, type By, HOLDER, Mapped } from "./scene.ts"
+
+const NOTES = 77 * 65536
+const PAGE_HOLDS = PAGE_OWNER + 1
+
+function turn({ calls, caller }: By, action: Turn, value = 0): number {
+  assert.equal(calls.call("mapping_turn", caller, action, value), 0)
+  return Number(calls.first())
+}
+export function busy({ part }: Mapped, { calls, caller }: By, action: Busy): number {
+  return calls.call("mapping_busy", caller, part, action)
+}
+/** A caller that doesn't know whether its call was over gives back what it may have. */
+export function release(m: Mapped, by: By): void {
+  eitherWay(busy(m, by, Busy.Release), ALREADY.FREE)
+  assert.equal(m.busy, FREE)
+}
+/** It has it surely. */
+export function giveBack(m: Mapped, by: By): void {
+  assert.equal(busy(m, by, Busy.Release), 0)
+}
+function leaveTurn(m: Mapped, { calls, caller }: By, entered: number): void {
+  eitherWay(calls.call("mapping_turn", caller, Turn.Out, entered), ALREADY.LEFT)
+  assert.equal(m.inMemory(M.In) + m.inMemory(M.InNext), 0)
+}
+
+export const turns: Readonly<Record<string, Check>> = {
+  "enter a turn": {
+    prepare: (h) => new Mapped(h),
+    between: Between.NOTHING,
+    call: (m, by) => assert.equal(turn(by, Turn.In), m.inMemory(M.Turn)),
+    again: (m, by) => {
+      const now = m.inMemory(M.Turn)
+      leaveTurn(m, by, now)
+      assert.equal(turn(by, Turn.In), now)
+      assert.equal(m.inMemory(M.In) + m.inMemory(M.InNext), 1)
+      leaveTurn(m, by, now)
+    },
+  },
+  "leave a turn": {
+    prepare: (h) => new Mapped(h).entered(),
+    between: Between.NOTHING,
+    call: (m, by) => assert.equal(turn(by, Turn.Out, m.inMemory(M.Turn)), m.inMemory(M.Turn)),
+    again: (m, by) => leaveTurn(m, by, m.inMemory(M.Turn)),
+  },
+  "begin the next turn": {
+    prepare: (h) => new Mapped(h),
+    between: Between.NOTHING,
+    call: (m, by) => {
+      const before = m.inMemory(M.Turn)
+      assert.equal(turn(by, Turn.Since), before + 1)
+      assert.equal(m.inMemory(M.Turn), before + 1)
+    },
+    again: (m, by) => {
+      const before = m.inMemory(M.Turn)
+      assert.equal(turn(by, Turn.Since), before + 1)
+    },
+  },
+  "say where the store notes are": {
+    prepare: (h) => new Mapped(h),
+    between: Between.NOTHING,
+    call: (m, by) => {
+      turn(by, Turn.Start, NOTES)
+      assert.equal(m.inMemory(M.Notes), NOTES)
+    },
+    again: (m, by) => {
+      turn(by, Turn.Start, NOTES)
+      assert.equal(m.inMemory(M.Notes), NOTES)
+    },
+  },
+  // First nobody may trust the copies, and that stays. Then others may have the part.
+  "give a torn memory up": {
+    prepare: (h) => new Mapped(h).running().held(),
+    between: Between.STEPS,
+    during: (m) =>
+      m.busy === FREE && m.inMemory(M.Torn) === 0 ? ["others get a part that is half done"] : [],
+    call: (m, by) => {
+      turn(by, Turn.Torn)
+      assert.equal(m.inMemory(M.Torn), 1)
+      assert.equal(m.busy, FREE)
+    },
+    again: (m, by) => {
+      turn(by, Turn.Torn)
+      assert.equal(m.inMemory(M.Torn), 1)
+      assert.equal(m.busy, FREE)
+      const { calls, caller } = by
+      assert.equal(calls.call("mapping_turn", caller, Turn.Since, 0), -Errno.INTR)
+      assert.equal(busy(m, by, Busy.Take), -Errno.INTR)
+    },
+  },
+}
+
+export const holders: Readonly<Record<string, Check>> = {
+  "take a part": {
+    prepare: (h) => new Mapped(h).full(),
+    between: Between.NOTHING,
+    call: (m, by) => {
+      assert.equal(busy(m, by, Busy.Take), 0)
+      assert.equal(m.busy, HOLDER)
+    },
+    again: (m, by) => {
+      release(m, by)
+      assert.equal(busy(m, by, Busy.Take), 0)
+      assert.equal(m.busy, HOLDER)
+      giveBack(m, by)
+    },
+  },
+  // It has the part for a moment, until it knows better.
+  "take a part for a torn memory": {
+    prepare: (h) => {
+      const m = new Mapped(h).running()
+      const { calls, caller } = m.file.program
+      assert.equal(calls.call("mapping_turn", caller, Turn.Torn, 0), 0)
+      return m
+    },
+    between: Between.STEPS,
+    during: (m) => (m.busy === FREE || m.busy === HOLDER ? [] : [`held by ${m.busy}`]),
+    call: (m, by) => {
+      assert.equal(busy(m, by, Busy.Take), -Errno.INTR)
+      assert.equal(m.busy, FREE)
+    },
+    again: (m, by) => {
+      release(m, by)
+      assert.equal(busy(m, by, Busy.Take), -Errno.INTR)
+      assert.equal(m.busy, FREE)
+    },
+  },
+  "take a part that the page has": {
+    prepare: (h) => {
+      const m = new Mapped(h).full()
+      m.file.busy(Busy.Take, m.file.page)
+      return m
+    },
+    between: Between.READS,
+    call: (m, by) => {
+      assert.equal(busy(m, by, Busy.Take), PAGE_HOLDS)
+      assert.equal(m.busy, PAGE_HOLDS)
+    },
+    again: (m, by) => {
+      assert.equal(busy(m, by, Busy.Take), PAGE_HOLDS)
+      m.file.busy(Busy.Release, m.file.page)
+      assert.equal(busy(m, by, Busy.Take), 0)
+      giveBack(m, by)
+    },
+  },
+  "give a part back": {
+    prepare: (h) => new Mapped(h).full().held(),
+    between: Between.NOTHING,
+    call: (m, by) => {
+      m.sleepUntilFree()
+      giveBack(m, by)
+      assert.equal(m.sleepers, 0, "nobody was woken")
+      assert.equal(m.busy, FREE)
+    },
+    again: (m, by) => {
+      release(m, by)
+      assert.equal(busy(m, by, Busy.Take), 0)
+      giveBack(m, by)
+    },
+    buried: (m) => assert.equal(m.sleepers, 0, "nobody was woken"),
+  },
+  "look whether a part is held": {
+    prepare: (h) => new Mapped(h).full().held(),
+    between: Between.READS,
+    call: (m, by) => assert.equal(busy(m, by, Busy.Check), 0),
+    again: (m, by) => {
+      assert.equal(busy(m, by, Busy.Check), 0)
+      giveBack(m, by)
+    },
+  },
+}
