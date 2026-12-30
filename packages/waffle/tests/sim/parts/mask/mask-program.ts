@@ -2,7 +2,9 @@
  * A thread holds a signal back for a while, again and again, with the fast call for that, and another Worker sends its process
  * that signal once. In the end the thread lets it in and goes to sleep, if the signal has a handler.
  */
-import { type Kernel, MaskChange, MAX_WORKERS, P, Signal } from "../../../kernel/core.ts"
+import type { Kernel } from "../../../kernel/core.ts"
+import { MaskChange } from "../../../../kernel/tables/process.ts"
+import { MAX_WORKERS, P, Signal } from "../../../../kernel/tables/layout.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"

@@ -10,15 +10,12 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { OwnerLossReason, VfsError, VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { MemoryFile } from "../../../../store/memory-file.ts"
-import {
-  Access,
-  type Files,
-  FIRST_VOLUME,
-  LockTaken,
-  MountField,
-  mountRow,
-  StoreErrno,
-} from "../../../core.ts"
+import { Access } from "../../../../../kernel/tables/layout.ts"
+import type { Files } from "../../../core.ts"
+import { FIRST_VOLUME, MountField } from "../../../../../kernel/tables/store.ts"
+import { LockTaken } from "../../../../../kernel/tables/lock.ts"
+import { mountRow } from "../../../../../kernel/tables/mounts.ts"
+import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
 import { isInRust } from "../../../core/files.ts"
 import { patiently } from "../../beside.ts"
 import { Disk, errnoOf } from "../files/file-runtime.ts"

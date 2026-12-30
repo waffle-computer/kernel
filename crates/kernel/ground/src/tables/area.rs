@@ -116,8 +116,6 @@ row! {
         named: [Own<OrZero<EntryId>>; area::NAMES_KEPT as usize] = NAMED;
         /// The process that was woken first when several were woken at once the last time.
         first_woken: Own<u32> = FIRST_WOKEN;
-        /// A call has found the lock taken. Its turn counts when it has given the lock back.
-        has_waited: Own<bool> = HAS_WAITED;
     }
 }
 impl Owner {

@@ -7,18 +7,10 @@ import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import { ownCore, type AnyRustCore, type OwnCore } from "../apps/own-core.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { bootWith } from "../check.ts"
-import {
-  COLD_MAP,
-  Errno,
-  Head,
-  InodeField,
-  LoadField,
-  LoadState,
-  NO_THREAD,
-  PAGE_OWNER,
-  type RustCore,
-  Unfinished,
-} from "../core.ts"
+import { COLD_MAP, Head, InodeField, LoadField, LoadState } from "../../../kernel/tables/store.ts"
+import { Errno, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
+import { NO_THREAD, Unfinished } from "../../../kernel/worker/task/unfinished.ts"
+import type { RustCore } from "../core.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { Image, standsFor } from "../core/image.ts"
 import { ALL_STEPS_HANG_MS, besideHost, openFiles, sceneOf } from "../scene.ts"

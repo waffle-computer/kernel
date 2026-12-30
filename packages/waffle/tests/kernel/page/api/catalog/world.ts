@@ -1,6 +1,7 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
 import { LockKeeper } from "../../../lock-keeper.ts"
-import { FileType, Head } from "../../../core.ts"
+import { FileType } from "../../../../../kernel/tables/files.ts"
+import { Head } from "../../../../../kernel/tables/store.ts"
 import { InterruptProfile } from "../../../../../core/interrupt-profile.ts"
 import {
   type PreparedReceipt,

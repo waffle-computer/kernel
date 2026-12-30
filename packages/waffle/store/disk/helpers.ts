@@ -1,13 +1,7 @@
 /** What the disk Worker does in the tables that programs use too, in four parts that need each other. */
-import {
-  Changes,
-  type Layout,
-  MemoryPages,
-  MemoryPlaces,
-  NameCache,
-  PageCache,
-  type SharedLock,
-} from "../../kernel/core.ts"
+import { Changes, MemoryPages, NameCache, PageCache, type SharedLock } from "../../kernel/core.ts"
+import type { Layout } from "../../kernel/tables/store.ts"
+import { MemoryPlaces } from "../cache/memory-places.ts"
 import type { DiskFile } from "./disk-file.ts"
 import type { Index } from "./index.ts"
 

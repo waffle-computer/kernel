@@ -10,7 +10,8 @@ import { GONE as LEFT } from "../../../kernel/abi/calls.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { FdFlag, Open, Signal, Whence } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import { Changes, type Copy } from "../../../kernel/core-ts/files/src/shared/changes.ts"
+import { Changes } from "../../../kernel/core-ts/files/src/shared/changes.ts"
+import type { Copy } from "../../../kernel/tables/disk.ts"
 import {
   END,
   fileAt,
@@ -19,8 +20,13 @@ import {
   MountField,
   PAGE,
   PageField,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Change, DIRECT_PAGES as DIRECT, Errno, FIRST_VOLUME, Head, mountRow, P } from "../core.ts"
+  DIRECT_PAGES as DIRECT,
+  FIRST_VOLUME,
+  Head,
+} from "../../../kernel/tables/store.ts"
+import { Change } from "../../../kernel/tables/watches.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, keepInMemory, makeWorld, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"

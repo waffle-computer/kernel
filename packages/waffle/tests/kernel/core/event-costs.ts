@@ -1,9 +1,8 @@
 /** What `costs.ts` times of the calls that wait for several files at once. */
 import { Sub } from "../../../kernel/abi/poll-wire.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { EVENT_BYTES, TimerFlag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import { EVENT_BYTES, TimerFlag, Ctl, EpollBit } from "../../../kernel/tables/events.ts"
 import type { Argument, Made, Turns } from "./caller.ts"
 import { type Asked, inTime, putQuestions, toRead } from "./polling.ts"
 

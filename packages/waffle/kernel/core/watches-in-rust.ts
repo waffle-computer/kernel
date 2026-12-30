@@ -1,8 +1,8 @@
 /** The page's calls to watch files in Rust. All watches of a page have one descriptor, in the process of the page. */
 import { Errno as Vfs, VfsErrnoError } from "../../vfs/errno.ts"
-import { Errno } from "../core-ts/combined/kernel/layout.ts"
-import { Flag } from "../core-ts/terminals/event-calls.ts"
-import { LockTaken } from "../core-ts/files/src/shared/lock.ts"
+import { Errno } from "../tables/layout.ts"
+import { Flag } from "../tables/events.ts"
+import { LockTaken } from "../tables/lock.ts"
 import { BYTES_AT_ONCE, PAGE_ITSELF, type PageCall, type PageCore, retryIfHeld } from "./page.ts"
 
 /** Where the list of a `read` is, behind the count that it answers: one piece, with its place and its length. */

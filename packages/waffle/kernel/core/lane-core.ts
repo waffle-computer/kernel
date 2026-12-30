@@ -30,8 +30,8 @@ import {
 import { LEAVE } from "../abi/trap.ts"
 import { EINTR, MOST_PIECES } from "../abi/wire.ts"
 import type { CombinedCalls } from "../core-ts/combined/calls.ts"
-import { PIPE_BUF } from "../core-ts/combined/kernel/layout.ts"
-import type { Task } from "../core-ts/combined/task.ts"
+import { PIPE_BUF } from "../tables/layout.ts"
+import type { Task } from "../worker/task/task.ts"
 import { WINDOW_BYTES } from "../lane/layout.ts"
 import {
   type Args,
@@ -45,7 +45,7 @@ import {
 } from "../lane/room.ts"
 import { SHAPES } from "../lane/shapes.ts"
 import { type Imports, offeredBy, type RustCore } from "./core.ts"
-import { handles } from "./handling.ts"
+import { handles } from "../abi/handling.ts"
 import { Answer } from "./shared-numbers.ts"
 import { laneRoomOf } from "./tables.ts"
 import { handlerCheck, seeToAlarm } from "./waits.ts"

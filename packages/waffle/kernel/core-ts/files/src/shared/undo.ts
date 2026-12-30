@@ -3,7 +3,7 @@
  * value first, and then how many words are noted. Addresses count from the start of the whole memory, so that anyone
  * can undo what anyone else left half done, whichever tables it was in and whichever language wrote it.
  */
-import { Head, InodeField as I, type Layout } from "./layout.ts"
+import { Head, InodeField as I, type Layout } from "../../../../tables/store.ts"
 
 const store = Atomics.store
 

@@ -3,7 +3,8 @@
  * fails that operation, and whoever runs the operation catches it. The other only listens. Neither is ever called with the
  * kernel's lock held.
  */
-import { BrokenTable, nextTurn } from "../../core.ts"
+import { BrokenTable } from "../../core.ts"
+import { nextTurn } from "../../tables/sleep.ts"
 
 type Callback<Given extends readonly unknown[]> = (...given: Given) => unknown
 

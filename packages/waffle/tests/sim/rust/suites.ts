@@ -50,7 +50,7 @@ export const lockLivesInRust = {
   ...inRust(lockLives, RustFaults.LIVES.concat(faultsInTypeScript)),
   plan: planInRust,
 } satisfies typeof lockLives
-/** Writers have the core in TypeScript, because only that one steps aside. Those who wait for them have the one in Rust. */
+/** Writers and waiters both use Rust to change the pair. JavaScript parks them on a busy lock. */
 export const lockTurnsInRust = inRust(lockTurns, RustFaults.TURNS.concat(InTypeScript.WAITER))
 const familiesInRust = inRust(families, RustFaults.FAMILIES)
 const maskInRust = inRust(mask, RustFaults.MASK)

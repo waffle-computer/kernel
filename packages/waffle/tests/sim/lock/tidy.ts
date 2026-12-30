@@ -1,4 +1,5 @@
-import { Condemned, type Kernel } from "../../kernel/core.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
+import type { Kernel } from "../../kernel/core.ts"
 import type { Context } from "../threads.ts"
 
 export interface Tidies {

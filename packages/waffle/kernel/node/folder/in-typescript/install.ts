@@ -1,5 +1,6 @@
 /** Adds the folder to the core in TypeScript. */
-import { type CombinedCalls, type Kernel, Kind } from "../../../core.ts"
+import type { CombinedCalls, Kernel } from "../../../core.ts"
+import { Kind } from "../../../tables/kinds.ts"
 import { standInFront } from "../../../calls/seldom.ts"
 import { HeldFiles } from "../files.ts"
 import type { OpenFiles } from "../open-files.ts"

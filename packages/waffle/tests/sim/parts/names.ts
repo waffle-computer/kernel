@@ -1,12 +1,7 @@
 /** What stands at a word of the kernel's memory, for traces that people read. */
-import {
-  BLOCK_BYTES,
-  KernelRows as K,
-  ModuleRows as M,
-  SMALL_PIPE_BYTES,
-  TerminalRow,
-  WORD_BYTES,
-} from "../../kernel/core.ts"
+import { BLOCK_BYTES, SMALL_PIPE_BYTES, WORD_BYTES } from "../../../kernel/tables/layout.ts"
+import { KernelRows as K, ModuleRows as M } from "../../kernel/core.ts"
+import { Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
 import { AT, nameOf as nameInStore } from "../lock/tables.ts"
 
 type Fields = Readonly<Record<number, string>>

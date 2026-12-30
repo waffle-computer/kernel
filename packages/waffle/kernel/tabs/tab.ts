@@ -13,7 +13,7 @@ import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hol
 import { doubtUntilOld, lifeLock } from "../../store/disk/disk-watch.ts"
 import type { StoreWords } from "../../store/disk/unsaved.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
-import { FileState, Head } from "../core.ts"
+import { FileState, Head } from "../tables/store.ts"
 import { DiskLink, type DiskStarter } from "./disk-link.ts"
 import { DiskNews, type FromDisk } from "./news.ts"
 import { patiently } from "../../store/patience.ts"

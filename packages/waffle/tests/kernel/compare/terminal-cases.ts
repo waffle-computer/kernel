@@ -5,22 +5,15 @@ import {
   CC_BYTE,
   FlowCall,
   Flush,
-  G,
   Iflag,
   Ioctl,
-  Job,
   Lflag,
-  LineWord as L,
   Oflag,
-  P,
-  PTY_MAJOR,
   PtyFlag,
-  Signal,
-  T,
-  TerminalRow as Y,
   TermiosWord,
-  THREAD_OVER,
-} from "../core.ts"
+} from "../../../kernel/tables/termios.ts"
+import { G, Job, P, Signal, T, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { L, PTY_MAJOR, Y } from "../../../kernel/tables/terminal.ts"
 import * as page from "../core/page-terminals.ts"
 import { GONE } from "../world.ts"
 import { as, type Cases, joined, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"

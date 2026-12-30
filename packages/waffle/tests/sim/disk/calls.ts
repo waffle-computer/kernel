@@ -1,5 +1,7 @@
 /** What a program on the volume calls, whichever of the kernel's cores is behind it. */
-import type { DiskParts, KernelLayout, StoreStat as Stat } from "../../kernel/core.ts"
+import type { DiskParts } from "../../kernel/core.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import type { Stat } from "../../../kernel/tables/files.ts"
 
 /** Where one volume is in memory. */
 export interface Tables {

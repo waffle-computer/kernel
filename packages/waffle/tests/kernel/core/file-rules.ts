@@ -4,22 +4,14 @@
  */
 import { ENOTSUP, ModeBit, Open } from "../../../kernel/abi/wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { InodeField } from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { ALL_CHANGES, Bit } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { InodeField, Head } from "../../../kernel/tables/store.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import { ALL_CHANGES, Bit, Change } from "../../../kernel/tables/watches.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import {
-  Change,
-  Errno,
-  F,
-  FILE_BASE,
-  FOLLOW,
-  HandleField,
-  Head,
-  P,
-  PROC_BASE,
-  StoreErrno,
-} from "../core.ts"
+import { Errno, F, FILE_BASE, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
+import { HandleField } from "../core.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { clock, stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"

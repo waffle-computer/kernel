@@ -1,4 +1,5 @@
 /** Programs that no compiler made: what the page counts for them is what they have, also while they are read and compiled. */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { afterAll, expect, test } from "bun:test"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { admitted } from "../../../kernel/worker/admission/admitted.ts"
@@ -15,7 +16,8 @@ import { type Image, PAGE, Program } from "../../../kernel/worker/program.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { bootReleased } from "../check.ts"
-import { type Kernel, NONE, Signal, Task } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { NONE, Signal } from "../../../kernel/tables/layout.ts"
 import { giveMemory, countPages } from "../given-memory.ts"
 import { testInRust, testReleased } from "../program-tests.ts"
 import { chooseForFile, resize, sceneOf } from "../scene.ts"
@@ -243,7 +245,7 @@ test("the checked build notices when a Worker gives back more than it had", () =
 })
 test("what is held for a file counts until it is given back once", () => {
   const { kernel, budget: counted } = budget(true)
-  const hold = (bytes: number) => counted.hold(new Task(0, 1), { rounds: undefined }, bytes)
+  const hold = (bytes: number) => counted.hold(makeTask(0, 1), { rounds: undefined }, bytes)
   const held = hold(1000 * PAGE + 1) as Held
   expect(kernel.memoryHeld()).toBe(1000)
   expect(hold(LIMITS.pages * PAGE)).toBe(-ENOMEM)

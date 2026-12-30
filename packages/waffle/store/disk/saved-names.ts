@@ -1,12 +1,7 @@
 /** What the tree has of the names in a directory, and of the files that they lead to. */
-import {
-  DIRECT_PAGES,
-  FileType,
-  Saved,
-  SavedName,
-  SOURCE_WORDS,
-  TYPE_SHIFT,
-} from "../../kernel/core.ts"
+import { DIRECT_PAGES } from "../../kernel/tables/store.ts"
+import { FileType, SOURCE_WORDS } from "../../kernel/tables/files.ts"
+import { Saved, SavedName, TYPE_SHIFT } from "../log/records.ts"
 import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
 import type { Index } from "./index.ts"

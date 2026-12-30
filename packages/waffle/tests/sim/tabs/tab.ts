@@ -1,5 +1,5 @@
 /** One tab: what the suite did to it, what its browser knows of it, and what the page says. */
-import { Head } from "../../../kernel/core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { PresenceRole as Role, type PresenceState } from "../../../kernel/page/types/tabs.ts"
 import type { FakeLocks } from "../engine.ts"
 import type { Page, Worker } from "./browser/browser.ts"

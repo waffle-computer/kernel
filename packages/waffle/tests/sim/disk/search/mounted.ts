@@ -1,4 +1,5 @@
-import { layoutOf, SharedStore, type StoreSizes } from "../../../kernel/core.ts"
+import { layoutOf, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
+import { SharedStore } from "../../../kernel/core.ts"
 import type { SharedDisk } from "../../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../../store/disk/disk-file.ts"
 import { openVolume } from "../../../../store/disk/volume.ts"

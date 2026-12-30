@@ -1,7 +1,7 @@
 /** The page can use the rings and leave notes even while somebody holds the lock. */
 import type { Kernel } from "../core-ts/combined/kernel/kernel.ts"
-import { Errno } from "../core-ts/combined/kernel/layout.ts"
-import { PtyFlag } from "../core-ts/terminals/kernel/termios.ts"
+import { Errno } from "../tables/layout.ts"
+import { PtyFlag } from "../tables/termios.ts"
 import { KernelError } from "../page/own/kernel-error.ts"
 import { BYTES_AT_ONCE, type PageCore, retryIfHeld } from "./page.ts"
 import type { RustCore } from "./core.ts"

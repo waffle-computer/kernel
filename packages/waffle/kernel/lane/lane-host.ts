@@ -2,6 +2,7 @@
  * The kernel's end of all lanes. It is a host like the others and has the tables, but its programs run in Workers that
  * have only a lane. The imports are the same functions that other programs call: here the window is the memory they see.
  */
+import { deadlineOf, type Task } from "../worker/task/task.ts"
 import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
@@ -17,21 +18,11 @@ import {
   type Seat,
   type SeldomWaits,
 } from "../abi/placement.ts"
-import {
-  type Files,
-  type Kernel,
-  Doing,
-  exited,
-  hasBegun,
-  isBeginning,
-  type LanesInRust,
-  NONE,
-  notStarted,
-  P,
-  signaled,
-  type Task,
-  sleep,
-} from "../core.ts"
+import { type Files, type Kernel, hasBegun, type LanesInRust } from "../core.ts"
+import { Doing, exited, NONE, P, signaled } from "../tables/layout.ts"
+import { isBeginning } from "../tables/apps.ts"
+import { notStarted } from "../abi/child-status.ts"
+import { sleep } from "../tables/sleep.ts"
 import { ofShared } from "../../store/clock.ts"
 import type { OutsideMemory } from "../worker/first-memory.ts"
 import { unpack, unpackState } from "../worker/hand-over.ts"
@@ -457,7 +448,8 @@ export class LaneHost extends Host {
     this.workedAt = now
     if (this.unused.size > 0) this.dropUnused()
     if (this.shortUntil <= now) this.keepSpare()
-    for (const { p } of Array.from(this.waiting.values())) if (p.until <= now) this.woken(p.slot)
+    for (const { p } of Array.from(this.waiting.values()))
+      if (deadlineOf(p) <= now) this.woken(p.slot)
     // One that computes makes no call in which it would hear its alarm.
     for (const runner of this.runners) if (runner.due <= now) this.hear(runner, now)
     // The calls whose waits are over go on in microtasks.
@@ -494,7 +486,7 @@ export class LaneHost extends Host {
         : this.napMs
     this.napMs = Math.min(this.napMs * 2, LONGEST_NAP_MS)
     const now = performance.now()
-    for (const { p } of this.waiting.values()) limit = Math.min(limit, p.until - now)
+    for (const { p } of this.waiting.values()) limit = Math.min(limit, deadlineOf(p) - now)
     for (const { due } of this.runners) limit = Math.min(limit, due - now)
     limit = Math.min(limit, this.shortUntil - now)
     kernel.helpStarving()

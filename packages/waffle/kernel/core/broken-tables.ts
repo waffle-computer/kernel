@@ -6,8 +6,8 @@
  * looks at any other row: whoever finds the note says that the system is over, wakes the page, and leaves. The page ends all
  * Workers, and saves nothing more.
  */
-import { Over } from "../core-ts/combined/kernel/first.ts"
-import { G } from "../core-ts/combined/kernel/layout.ts"
+import { Over } from "../tables/apps.ts"
+import { G } from "../tables/layout.ts"
 import { BrokenWord } from "./shared-numbers.ts"
 
 /** The page has told the app of it. So whoever finds it while nobody waits for an answer says nothing. */

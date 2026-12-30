@@ -1,6 +1,9 @@
 /** An epoll in a run that hasn't begun, or that is over, whichever core the kernel has. */
 import { Step } from "../../../../kernel/core/shared-numbers.ts"
-import { Ctl, Epolls, F, Kind } from "../../../kernel/core.ts"
+import { Ctl } from "../../../../kernel/tables/events.ts"
+import { Epolls } from "../../../kernel/core.ts"
+import { F } from "../../../../kernel/tables/layout.ts"
+import { Kind } from "../../../../kernel/tables/kinds.ts"
 import { AT_POSITION, eventsOn, wholeOf } from "../../rust/program.ts"
 import { SceneInRust } from "../../rust/scene.ts"
 import type { WasmAlone } from "../../threads.ts"

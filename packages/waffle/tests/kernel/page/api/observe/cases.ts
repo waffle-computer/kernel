@@ -1,5 +1,5 @@
 /** The count of shared memory in a real browser, where Workers make it and the browser says when they are gone. */
-import { kernelLayout } from "../../../../../kernel/core.ts"
+import { kernelLayout } from "../../../../../kernel/tables/memory.ts"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import { reservedFor } from "../../../../../kernel/worker/settled.ts"
 import { pages } from "../../../../../memory/platform.ts"

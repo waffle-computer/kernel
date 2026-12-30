@@ -2,7 +2,7 @@
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { System } from "../../../kernel/page/system.ts"
 import { adapterPathOf } from "../adapters/folder.ts"
-import { newStat, ROOT_INO } from "../core.ts"
+import { newStat, ROOT_INO } from "../../../kernel/tables/files.ts"
 
 /** Which programs these are, and the addresses of adapters for some of them. */
 export interface BehindLanes {

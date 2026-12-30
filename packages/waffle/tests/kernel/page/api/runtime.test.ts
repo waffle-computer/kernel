@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import type { RuntimeOptions } from "../../../../runtime.ts"
 import { type Behaviour, type Made, makeRuntime } from "./fake-worker.ts"
-import { Errno } from "../../core.ts"
+import { Errno } from "../../../../kernel/tables/layout.ts"
 import { chooseForFile } from "../../scene.ts"
 
 await chooseForFile(afterAll)

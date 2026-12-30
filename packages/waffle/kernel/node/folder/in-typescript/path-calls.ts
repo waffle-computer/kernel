@@ -1,7 +1,8 @@
 /** Stands in front of the calls with a path that the core in TypeScript makes, and goes on with them in the folder. */
 import { EEXIST, EPERM, EROFS, Open } from "../../../abi/wire.ts"
 import type { SeldomCalls } from "../../../calls/seldom.ts"
-import { type CombinedCalls, FD_CLOEXEC } from "../../../core.ts"
+import type { CombinedCalls } from "../../../core.ts"
+import { FD_CLOEXEC } from "../../../tables/layout.ts"
 import { changeMode, changeTimes, cutAt } from "../attributes.ts"
 import { Changes } from "../changes.ts"
 import { accessOf, roomOf, statOf, textOfLink } from "../names.ts"

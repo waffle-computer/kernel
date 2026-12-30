@@ -1,4 +1,5 @@
 /** What one program leaves in the kernel's own buffers must not reach the next one. */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { expect, test } from "bun:test"
 import { ContinuationAbi } from "../../../interrupt/continuation-abi.ts"
 import { NO_DEADLINE } from "../../../kernel/abi/placement.ts"
@@ -13,7 +14,7 @@ import {
   type Snapshot,
   spareMemory,
 } from "../../../kernel/worker/program.ts"
-import { Task, NONE } from "../core.ts"
+import { NONE } from "../../../kernel/tables/layout.ts"
 
 const SECRET = 0x5e
 const ARENA = 1024
@@ -56,14 +57,14 @@ function imageOf(pages: number, stackPointer: number, top: number, real = PAGES)
 /** The kernel uses the buffer of a saved program again. This one held something secret. */
 function primed(): void {
   const bytes = new Uint8Array(PAGE * 64).fill(SECRET)
-  forget({ proc: new Task(1, 1), bytes, ranges: [], pages: 0, arena: 0, shared: false })
+  forget({ proc: makeTask(1, 1), bytes, ranges: [], pages: 0, arena: 0, shared: false })
 }
 /** The bytes that go into the memory of whoever continues, if there are any. */
 function saved(image: Image, stackOnly: boolean): Uint8Array {
   primed()
   let snapshot: Snapshot | undefined
   try {
-    snapshot = save(image, new Task(2, 2), stackOnly)
+    snapshot = save(image, makeTask(2, 2), stackOnly)
   } catch (error) {
     expect(error).toBeInstanceOf(RangeError)
   }
@@ -90,13 +91,13 @@ test("a program that tells the truth is saved whole", () => {
 
 const LARGE = 256
 const free = (bytes: Uint8Array): void =>
-  forget({ proc: new Task(1, 1), bytes, ranges: [], pages: 0, arena: 0, shared: false })
+  forget({ proc: makeTask(1, 1), bytes, ranges: [], pages: 0, arena: 0, shared: false })
 const saveLarge = (pages: number): Snapshot =>
-  save(imageOf(pages, 4096, ARENA + 64, pages), new Task(2, 2), false)!
+  save(imageOf(pages, 4096, ARENA + 64, pages), makeTask(2, 2), false)!
 
 test("a small program does not get the buffer of a very large one", () => {
   free(new Uint8Array(LARGE * PAGE))
-  const small = save(imageOf(PAGES, 4096, ARENA + 64), new Task(2, 2), false)!
+  const small = save(imageOf(PAGES, 4096, ARENA + 64), makeTask(2, 2), false)!
   expect(small.bytes.length).toBeLessThan(LARGE * PAGE)
 })
 

@@ -4,7 +4,8 @@ import { sharedNow } from "../../../store/clock.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import { tellClock } from "../../../kernel/worker/page-clock.ts"
 import { AREAS } from "../core/builds.ts"
-import { beganIn, kernelLayout, newMemory } from "../core.ts"
+import { beganIn, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { newMemory } from "../core.ts"
 import { SKEW_MS } from "./skew.ts"
 
 const CLOSE_MS = 0.2

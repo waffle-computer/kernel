@@ -4,22 +4,21 @@
  */
 import { realNow, still } from "./still-clock.ts"
 import { positiveCount } from "./counts.ts"
-import { ENTRIES, Entry } from "../../../kernel/core-ts/late/proc.ts"
+import { ENTRIES, Entry, C, NAME_BYTES } from "../../../kernel/tables/commands.ts"
 import { machineAnswer, processText } from "./proc-answers.ts"
-import { C, NAME_BYTES } from "../../../kernel/core-ts/late/commands.ts"
 import {
   COMMAND_BASE,
   COMMAND_WORDS,
-  COMPUTED,
   Errno,
   F,
   G,
-  HandleField as H,
   NONE,
   P,
   PROC_BASE,
   WORD_BYTES,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { COMPUTED } from "../../../kernel/tables/store.ts"
+import { HandleField as H } from "../core.ts"
 import { copyOf, differences, tablesOf } from "../compared-tables.ts"
 import { clock, stopClock } from "../world.ts"
 import { CheckedCore } from "./checked.ts"

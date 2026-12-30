@@ -1,13 +1,8 @@
 /** Whether a directory can't go because of a volume, with the core in TypeScript. Rust tells it with its look, see `FactsHave.VOLUMES`. */
-import {
-  type Files,
-  InodeField,
-  MountField,
-  mountRow,
-  MountState,
-  ROOT_INO,
-  volumesOf,
-} from "../../../core.ts"
+import type { Files } from "../../../core.ts"
+import { InodeField, MountField, MountState } from "../../../tables/store.ts"
+import { mountRow, volumesOf } from "../../../tables/mounts.ts"
+import { ROOT_INO } from "../../../tables/files.ts"
 
 /**
  * Whether the directory in this row is the top of a mounted volume, or has one below it. By the rows and not by the paths, because a

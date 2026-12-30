@@ -3,7 +3,7 @@
  * folder of the computer in Node: where it left the tables, and what is left of the path. Whoever knows those files goes on there.
  */
 import { ENOTSUP, FT_DIR } from "../../../kernel/abi/wire.ts"
-import { Ready } from "../../../kernel/core.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import type { Arrived } from "../../../kernel/node/folder/core.ts"
 import { CoreInRust, FIRST, SECOND, SINGLE } from "../../../kernel/node/folder/in-rust/core.ts"
@@ -14,19 +14,11 @@ import {
   lockOf,
   note,
 } from "../../../kernel/node/folder/in-typescript/rows.ts"
-import {
-  Access,
-  F,
-  FILE_ACCESS,
-  type Files,
-  type Kernel,
-  Kind,
-  modules,
-  OpenFlag,
-  ROOT_INO,
-  type RustCore,
-  Volumes,
-} from "../core.ts"
+import { Access, F, FILE_ACCESS } from "../../../kernel/tables/layout.ts"
+import { type Files, type Kernel, type RustCore, Volumes } from "../core.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { modules } from "../../../kernel/modules.ts"
+import { OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
 import type { Root } from "../callers.ts"
 import type { World } from "../world.ts"
 

@@ -4,9 +4,9 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock } from "../../../kernel/abi/wire.ts"
-import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
-import { Errno } from "../core.ts"
+import { Ready } from "../../../kernel/tables/process.ts"
+import { Ctl } from "../../../kernel/tables/events.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
 import { stopClock } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"

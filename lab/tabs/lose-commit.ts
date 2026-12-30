@@ -1,5 +1,5 @@
 /** For a tab that finds less in its volume than was saved, or that can't read all of it. */
-import { PAGE } from "../../packages/waffle/kernel/core.ts"
+import { PAGE } from "../../packages/waffle/kernel/tables/store.ts"
 import { Records } from "../../packages/waffle/kernel/tabs/record.ts"
 import { FileInMemory } from "../../packages/waffle/store/disk/memory-file.ts"
 import { R, readRoots } from "../../packages/waffle/store/disk/root.ts"

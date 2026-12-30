@@ -1,6 +1,6 @@
 /** A start keeps its argument blocks through lock contention. Only a successful start transfers them to the program. */
-import { Start } from "../core-ts/combined/kernel/apps.ts"
-import { BLOCK_BYTES, Errno, NONE, P, ProcState } from "../core-ts/combined/kernel/layout.ts"
+import { Start } from "../tables/apps.ts"
+import { BLOCK_BYTES, Errno, NONE, P, ProcState } from "../tables/layout.ts"
 import { type PageChange, retryIfHeld } from "./page.ts"
 import { KernelError } from "../page/own/kernel-error.ts"
 import type { HostCalls } from "./host-calls.ts"

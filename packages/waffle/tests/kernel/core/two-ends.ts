@@ -1,9 +1,11 @@
 /** A pipe or a connection and who is at its two ends, for the tests of long reads and writes. */
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { RustCore } from "../../../kernel/core/core.ts"
-import { KernelRows, P, type Task } from "../core.ts"
+import { KernelRows } from "../core.ts"
+import { P } from "../../../kernel/tables/layout.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { newWorker, OTHER, type World } from "../world.ts"
 import type { Findings } from "./findings.ts"
 import { BUFFER, OUT, type Piece, Program } from "./program.ts"

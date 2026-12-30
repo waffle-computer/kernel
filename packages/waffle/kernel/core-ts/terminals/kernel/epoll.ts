@@ -1,33 +1,20 @@
-/**
- * `epoll`. A program says once what it watches. Each watch stays on the lists of its file, and whoever changes
- * the file puts it on the list of those with something to tell. So a wait costs as much as there is news, however
- * many files are watched.
- */
-import { type FileType, type Kernel, Ready } from "../../combined/kernel/kernel.ts"
-import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, MASK_WORDS, NONE, WANT_END } from "../../combined/kernel/layout.ts"
-import { Kind } from "./kinds.ts"
-import { Epoll as E, EPOLL_BASE, Link, LINKS, MAX_EPOLLS, MAX_WATCHES, Watch as W, WATCH_BASE } from "./rows.ts"
-
-export enum Ctl {
-  ADD = 1,
-  DEL = 2,
-  MOD = 3,
-}
-/** Bits of `epoll_event.events` beside those of `poll`. */
-export enum EpollBit {
-  EXCLUSIVE = 1 << 28,
-  /** For computers that sleep. It is taken, and means nothing here. */
-  WAKEUP = 1 << 29,
-  ONESHOT = 1 << 30,
-  /** Bit 31, as a signed word. */
-  ET = 1 << 31,
-}
+import type { FileType, Kernel } from "../../combined/kernel/kernel.ts"
+import { Ready } from "../../../tables/process.ts"
+import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, MASK_WORDS, NONE, WANT_END } from "../../../tables/layout.ts"
+import { Kind } from "../../../tables/kinds.ts"
+import { Epoll as E, EPOLL_BASE, Link, LINKS, MAX_EPOLLS, MAX_WATCHES, Watch as W, WATCH_BASE } from "../../../tables/rows.ts"
+import { Ctl, EpollBit } from "../../../tables/events.ts"
 const ALWAYS = Ready.Err | Ready.Hup
+
 const DEEPEST = 4
 
+
 const rowOf = (epoll: number): number => EPOLL_BASE + epoll * E.WORDS
+
 const watchAt = (watch: number): number => WATCH_BASE + (watch - 1) * W.WORDS
+
 const wantOf = (events: number): number => (events & Ready.In ? Access.Read : 0) | (events & Ready.Out ? Access.Write : 0) | (events & Ready.End ? WANT_END : 0)
+
 
 export class Epolls implements FileType {
   constructor(readonly kernel: Kernel) {
@@ -344,16 +331,23 @@ export class Epolls implements FileType {
     on(rowOf(this.kernel.fileWord(file, F.Target)) + E.Wait)
   }
 }
+
 /** Bits that say how to tell, not what. */
 const SETTINGS = EpollBit.ET | EpollBit.ONESHOT | EpollBit.EXCLUSIVE
+
 const WITH_EXCLUSIVE = Ready.In | Ready.Out | ALWAYS | EpollBit.WAKEUP | EpollBit.ET | EpollBit.EXCLUSIVE
+
 /** Only a new watch, not on another epoll, and only with these. */
 const mayBeExclusive = (op: number, kind: number, events: number): boolean =>
   op === Ctl.ADD && kind !== (Kind.EPOLL as number) && (events & ~WITH_EXCLUSIVE) === 0
+
 const nothing = (): void => {}
+
 /** Files, directories and devices are always ready, and Linux refuses to watch them. */
 const canWatch = (kind: number): boolean => (kind >= (Kind.TERMINAL as number) && kind !== (Kind.FOLDER as number)) || (kind > 0 && kind < 4)
+
 const isLooked = (kind: number): boolean => kind === (Kind.TIMER as number) || kind === (Kind.SIGNAL as number) || kind === (Kind.EPOLL as number)
+
 
 /** A descriptor for a new object, or an errno with everything of this update taken back. */
 export function newFileFor(kernel: Kernel, slot: number, kind: Kind, object: number, flags: number, fdFlags: number): number {

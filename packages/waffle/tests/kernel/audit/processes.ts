@@ -1,18 +1,14 @@
+import { APP_BASE, App } from "../../../kernel/tables/rows.ts"
 import {
-  APP_BASE,
-  App,
   FD_FILE,
   Futex,
   G,
-  type KernelLayout,
   M,
   MAX_FDS,
-  MAX_FILES,
   MAX_MEMORIES,
   MAX_THREADS,
   MEMORY_BASE,
   MemoryState,
-  ModuleRows,
   NONE,
   P,
   PROC_BASE,
@@ -20,7 +16,9 @@ import {
   W,
   WORKER_BASE,
   WorkerState,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { MAX_FILES, ModuleRows } from "../core.ts"
 
 export interface KernelTables {
   readonly words: Int32Array

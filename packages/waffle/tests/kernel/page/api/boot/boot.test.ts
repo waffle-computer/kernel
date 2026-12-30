@@ -2,7 +2,7 @@
 import { endProcess, forkProcess } from "../../../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import type { Runtime } from "../../../../../runtime.ts"
-import { Errno, G, P, PROC_BASE } from "../../../core.ts"
+import { Errno, G, P, PROC_BASE } from "../../../../../kernel/tables/layout.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater } from "../start-later.ts"
 import { messageOf } from "../terminals/looking.ts"

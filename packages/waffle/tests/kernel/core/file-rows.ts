@@ -4,15 +4,13 @@ import type { Tables } from "../audit/tables.ts"
 import {
   DentryField as D,
   fileAt,
-  FileType,
   HAS_SOURCE,
   InodeField as I,
   PERMISSIONS,
-  type StoreStat,
-  Time,
-  TYPE_SHIFT,
-  WORD_BYTES,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { FileType, type Stat as StoreStat, Time } from "../../../kernel/tables/files.ts"
+import { TYPE_SHIFT } from "../../../store/log/records.ts"
+import { WORD_BYTES } from "../../../kernel/tables/layout.ts"
 
 export class FileRows {
   readonly w: Int32Array

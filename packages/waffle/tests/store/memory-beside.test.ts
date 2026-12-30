@@ -3,18 +3,10 @@ import { afterAll, expect, test } from "bun:test"
 import { Making } from "../../kernel/core/making.ts"
 import { checkDisk } from "../kernel/audit/disk.ts"
 import { check } from "../kernel/audit/store.ts"
-import {
-  FIRST_VOLUME,
-  Head,
-  MountField,
-  mountRow,
-  newStat,
-  OpenFlag,
-  PAGE,
-  RustCore,
-  StoreErrno,
-  Volumes,
-} from "../kernel/core.ts"
+import { FIRST_VOLUME, Head, MountField, PAGE } from "../../kernel/tables/store.ts"
+import { mountRow } from "../../kernel/tables/mounts.ts"
+import { newStat, OpenFlag, Errno as StoreErrno } from "../../kernel/tables/files.ts"
+import { RustCore, Volumes } from "../kernel/core.ts"
 import { Core } from "../kernel/core/builds.ts"
 import { unmount } from "../kernel/core/volume-calls.ts"
 import { chooseForFile } from "../kernel/scene.ts"

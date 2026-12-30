@@ -1,7 +1,9 @@
 /** What `posix_spawn` does for a child before its program begins. JavaScript makes these calls, and no program does. */
+import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { FdFlag, Open } from "../../../kernel/abi/wire.ts"
-import { LibcOpen, MAX_FDS, Unfinished } from "../core.ts"
+import { MAX_FDS } from "../../../kernel/tables/layout.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { LONG } from "../world.ts"
 import { type Cases, CREATE, open, pipe, STRANGER } from "./case.ts"
 import type { Program } from "./program.ts"
@@ -19,7 +21,7 @@ interface Wanted {
 const acts =
   (action: FileAction) =>
   ({ world: { calls }, task }: Program): unknown =>
-    calls.act(task, action, new Unfinished(task.slot))
+    applyAction(calls, task, action, new Unfinished(task.slot))
 const opens = (path: string, { fd = 0, oflags = LibcOpen.READ, mode = 0o666 }: Wanted = {}) =>
   acts({ kind: FileActionKind.OPEN, fd, path, oflags, mode })
 const goes = (path: string) => acts({ kind: FileActionKind.CHDIR, path })

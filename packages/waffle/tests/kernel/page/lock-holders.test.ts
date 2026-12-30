@@ -3,23 +3,19 @@
  * The lock's `chaos` runs after a look at who has it and before what follows from that look, so each test has exactly one order.
  */
 import { afterAll, expect, spyOn, test } from "bun:test"
+import { Condemned } from "../../../kernel/tables/process.ts"
+import { DISK_OWNER, G, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
 import {
-  Condemned,
-  DISK_OWNER,
   Files,
-  G,
-  Head,
   Kernel,
-  LOCK_WAITERS,
   LockMisused,
-  PAGE_OWNER,
   SharedStore,
-  kernelLayout,
   loseDisk,
   newMemory,
-  Durable,
   formatFiles,
 } from "../core.ts"
+import { Head, LOCK_WAITERS, Durable } from "../../../kernel/tables/store.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"

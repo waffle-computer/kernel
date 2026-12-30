@@ -1,4 +1,5 @@
 /** When the parent of a stopped program hears of it: once none of its threads runs, so nothing comes from it afterwards. */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
 import { Core } from "../core/builds.ts"
 import { childNews, condemn, signalFrom } from "./children.ts"
@@ -6,19 +7,10 @@ import { createHost, endProcess, forkProcess } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { afterAll, expect, test } from "bun:test"
 import { bootReleased, bootWith } from "../check.ts"
-import {
-  CONTINUED,
-  Errno,
-  type Kernel,
-  Job,
-  P,
-  Signal,
-  THREAD_OVER,
-  Task,
-  WaitEvent,
-  signaled,
-  stoppedBy,
-} from "../core.ts"
+import { CONTINUED, stoppedBy } from "../../../kernel/abi/child-status.ts"
+import { Errno, Job, P, Signal, THREAD_OVER, signaled } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
+import { WaitEvent } from "../../../kernel/tables/process.ts"
 import { testReleased } from "../program-tests.ts"
 import { chooseForFile, besideHost, sceneOf } from "../scene.ts"
 import { sh } from "./driver.ts"
@@ -145,7 +137,7 @@ async function bareHost() {
   const parent = createHost(kernel, 0)
   const slot = forkProcess(kernel, parent)
   expect(slot).toBeGreaterThanOrEqual(0)
-  const p = new Task(slot, kernel.proc(slot, P.Pid))
+  const p = makeTask(slot, kernel.proc(slot, P.Pid))
   const news = newsFor(kernel, parent, p.pid)
   const inside = host as unknown as Inside
   inside.resumed()

@@ -13,11 +13,12 @@ import {
   TIMEVAL_BYTES,
 } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, EAGAIN, EINTR } from "../../../kernel/abi/wire.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { Ioctl } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
+import { Ioctl } from "../../../kernel/tables/termios.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { ofShared } from "../../../store/clock.ts"
-import { Errno, MaskChange, P, Signal } from "../core.ts"
+import { Errno, P, Signal } from "../../../kernel/tables/layout.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
 import {
   areOf,
   busyAt,

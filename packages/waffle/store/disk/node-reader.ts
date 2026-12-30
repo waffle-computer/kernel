@@ -1,4 +1,5 @@
-import { checksum, PAGE } from "../../kernel/core.ts"
+import { checksum } from "../log/checksum.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import { Damaged } from "./damage.ts"
 import { type DiskFile, HandleLost, readAt } from "./disk-file.ts"
 import { NODE_WORDS } from "./node.ts"

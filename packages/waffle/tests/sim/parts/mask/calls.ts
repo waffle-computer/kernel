@@ -1,5 +1,7 @@
 /** What a program does with its signals, whichever core the kernel has. */
-import { type Kernel, type MaskChange, P, takeSignal } from "../../../kernel/core.ts"
+import { type Kernel, takeSignal } from "../../../kernel/core.ts"
+import type { MaskChange } from "../../../../kernel/tables/process.ts"
+import { P } from "../../../../kernel/tables/layout.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import {
   fastCallsOf,

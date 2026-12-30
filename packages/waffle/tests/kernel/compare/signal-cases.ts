@@ -1,18 +1,10 @@
 /** What a Worker asks the kernel around a wait or a handler: other masks, parts that nothing may cut short, and the next signal. */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
-import {
-  type AlarmSetting,
-  Disposition,
-  Job,
-  MaskChange,
-  P,
-  readAlarm,
-  ringAlarm,
-  setAlarm,
-  Signal as KernelSignal,
-  Task,
-  THREAD_OVER,
-} from "../core.ts"
+import type { AlarmSetting } from "../../../kernel/tables/alarms.ts"
+import { Disposition, MaskChange } from "../../../kernel/tables/process.ts"
+import { Job, P, Signal as KernelSignal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { readAlarm, ringAlarm, setAlarm } from "../core.ts"
 import { as, CANCEL, type Cases, joined, childOf, isOwn, mask, thread } from "./case.ts"
 import type { Answer, At, Program } from "./program.ts"
 
@@ -271,7 +263,7 @@ const WORD = 64
 /** Another thread of the caller, which waits. */
 function sleeper(p: Program): number {
   const slot = thread(p)
-  as(p, new Task(slot, p.task.pid, p.task.slot), () => p.waitAt(WORD))
+  as(p, makeTask(slot, p.task.pid, p.task.slot), () => p.waitAt(WORD))
   return slot
 }
 const second = ({ kernel, task }: Program): number => kernel.threadOf(task.slot, 2)

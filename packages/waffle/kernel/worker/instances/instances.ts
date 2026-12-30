@@ -2,7 +2,9 @@
  * The instances in which programs run: makes them, and keeps those of programs that have ended. Who gets one, and who waits for
  * that, is for `room.ts`. Who runs in one, and who gets it back, is the business of `host.ts`.
  */
-import { type Kernel, NONE, type Task } from "../../core.ts"
+import type { Kernel } from "../../core.ts"
+import { NONE } from "../../tables/layout.ts"
+import type { Task } from "../task/task.ts"
 import { MemoryBudget } from "./memory-budget.ts"
 import { isExhausted } from "./refusal.ts"
 import type { Counters, HostOptions } from "../options.ts"
@@ -40,8 +42,8 @@ export class Instances {
   /** What every later run of its program must find. This one has not run yet. A test refuses it. */
   firstBytes = ({ program: { first }, place: { guest } }: Image): Uint8Array =>
     guest.bytes.slice(first.from, first.from + first.length)
-  /** Instances that nobody runs, to compare others with. */
-  private readonly references = new Map<Program, Image>()
+  /** A comparison instance lives only as long as the program it checks. */
+  private readonly references = new WeakMap<Program, Image>()
 
   constructor(
     private readonly kernel: Kernel,

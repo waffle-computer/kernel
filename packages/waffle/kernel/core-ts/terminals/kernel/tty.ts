@@ -1,75 +1,12 @@
-/**
- * Terminals in the kernel's tables. Programs read, write and set them through calls. The page types and looks
- * without ever waiting for the lock: it leaves a note, and whoever has the lock next carries it out, which is
- * nearly always the page itself.
- */
 import { CONSOLE_TERMINAL } from "../../../devices/number.ts"
 import { signalGroup, isOrphaned, sessionOfGroup } from "../../combined/kernel/jobs.ts"
-import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
-import {
-  Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, G, Kept, LIST_WORDS, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
-} from "../../combined/kernel/layout.ts"
-import { Kind } from "./kinds.ts"
-import { L, Line, NOTHING, RINGS } from "./line.ts"
-import { Cc, defaultTermios, FlowCall, Flush, Ioctl, Lflag, Oflag, PtyFlag, TermiosWord } from "./termios.ts"
-
-/**
- * Words of a terminal's row after those of its rules. Each says its value: Bun compiles one file at a time, and a member
- * without one that follows a value from another file would be undefined.
- */
-export enum Y {
-  /** The block of its rings. */
-  Block = T.Rules + L.WORDS,
-  /** The session that it controls, or 0. */
-  Session = Block + 1,
-  /** Who types and looks: nobody any more, the page, or a program. */
-  Master = Session + 1,
-  /** Open files that name it, and whether there ever was one. */
-  Slaves = Master + 1,
-  HadSlave = Slaves + 1,
-  WidthPixels = HadSlave + 1,
-  HeightPixels = WidthPixels + 1,
-  /** `/dev/ptmx` hands it out locked. */
-  Locked = HeightPixels + 1,
-  /** The least room that a waiting writer needs, or 0. The page looks at it after it has made room. */
-  Wanted = Locked + 1,
-  /** What the page asks for: a size, as rows and columns plus one, or an end. */
-  AskedSize = Wanted + 1,
-  AskedEnd = AskedSize + 1,
-  ReadWait = AskedEnd + 1,
-  RoomWait = ReadWait + LIST_WORDS,
-  MasterWait = RoomWait + LIST_WORDS,
-  /** The user who made it. */
-  Owner = MasterWait + LIST_WORDS,
-  /**
-   * The thread whose `write` has begun and isn't through, as a row number plus one, or 0. Others wait in `RoomWait`, or a
-   * short text would land in the middle of a long one. Linux has a lock for that, `tty->atomic_write_lock`.
-   */
-  Writer = Owner + 1,
-  /**
-   * 1 when nobody will ever type, for a terminal whose output a program's starter collects. It is set in the step that makes
-   * the terminal. Reads find the end of the input then, whatever the settings are, as with a pipe that nobody writes to. Linux
-   * has no such thing: a terminal there has input until it hangs up, and then it is no terminal any more.
-   */
-  InputOver = Writer + 1,
-  /**
-   * The thread whose `read` has waited longest, counted the same. Others get nothing until that is over, whoever wakes first. On
-   * Linux a `read` has `atomic_read_lock` for that.
-   */
-  Reader = InputOver + 1,
-  /**
-   * What its mode is, with the type of a file above the permissions. Only Rust writes and reads it. It is 0 for a terminal that was
-   * made here, whose mode nobody has changed.
-   */
-  Mode = Reader + 1,
-  END = Mode + 1,
-}
-if ((Y.END as number) > T.WORDS) throw new RangeError("a terminal's row is too small")
-export enum Master {
-  NOBODY = 0,
-  PAGE = 1,
-  PROGRAM = 2,
-}
+import type { FileType, Kernel } from "../../combined/kernel/kernel.ts"
+import { MODULE_TAG, Ready } from "../../../tables/process.ts"
+import { Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, G, Kept, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE } from "../../../tables/layout.ts"
+import { Kind } from "../../../tables/kinds.ts"
+import { L, RINGS, Y, Master, TtyCall } from "../../../tables/terminal.ts"
+import { Line, NOTHING } from "./line.ts"
+import { Cc, defaultTermios, FlowCall, Flush, Ioctl, Lflag, Oflag, PtyFlag, TermiosWord } from "../../../tables/termios.ts"
 /** How a program's read went on so far, for reads with a time limit. */
 export interface ReadState {
   /** When the limit is reached, on the clock of `performance.now()`, or Infinity. */
@@ -77,23 +14,15 @@ export interface ReadState {
   /** The arrivals that it has seen, for a limit between two bytes. */
   arrived: number
 }
+
 export const newRead = (): ReadState => ({ until: Infinity, arrived: -1 })
-/**
- * What `P.TtyCall` says of a thread. A `read` that waits keeps what it has begun with until it is over, as on Linux, whatever new
- * settings say and whoever comes into the foreground: so many bytes at least, or 0 for a line, and the longest time between two of
- * them in tenths of a second.
- */
-export enum TtyCall {
-  NO_CALL = 0,
-  WRITES = 1,
-  READS = 2,
-  KIND = 3,
-  LEAST_SHIFT = 2,
-  TENTHS_SHIFT = 10,
-}
+
 const BYTE = 0xff
+
 const leastOf = (call: number): number => (call >> TtyCall.LEAST_SHIFT) & BYTE
+
 const tenthsOf = (call: number): number => (call >> TtyCall.TENTHS_SHIFT) & BYTE
+
 /** What a `read` that begins now keeps. */
 function readFrom(line: Line): number {
   if (line.isLineMode) return TtyCall.READS
@@ -103,8 +32,11 @@ function readFrom(line: Line): number {
   return TtyCall.READS | (least << TtyCall.LEAST_SHIFT) | (line.key(Cc.TIME) << TtyCall.TENTHS_SHIFT)
 }
 
+
 const PTY_FLAGS = PtyFlag.CLOEXEC | PtyFlag.NONBLOCK | PtyFlag.NOCTTY | PtyFlag.RDONLY | PtyFlag.WRONLY
+
 const NONBLOCK = 4
+
 /** The flags of a new open file and of its descriptor, as `posix_openpt` and `TIOCGPTPEER` ask for them. Nothing when they ask for something else. */
 export function asAsked(flags: number): { readonly flags: number; readonly fdFlags: number } | undefined {
   if (flags & ~PTY_FLAGS || (flags & PtyFlag.RDONLY && flags & PtyFlag.WRONLY)) return undefined
@@ -112,21 +44,30 @@ export function asAsked(flags: number): { readonly flags: number; readonly fdFla
   const write = flags & PtyFlag.RDONLY ? 0 : Access.Write
   return { flags: ((read | write) << FILE_ACCESS) | (flags & PtyFlag.NONBLOCK ? NONBLOCK : 0), fdFlags: flags & PtyFlag.CLOEXEC ? FD_CLOEXEC : 0 }
 }
+
 /** Requests that only the foreground may make, besides that for another foreground. */
 const CHANGES: ReadonlySet<number> = new Set([Ioctl.TCSETS, Ioctl.TCSETSW, Ioctl.TCSETSF, Ioctl.TCFLSH, Ioctl.TCSBRK, Ioctl.TCXONC])
+
 /** So many typed bytes go through the rules before others may have the lock. */
 const DRAIN_BUDGET = 512
+
 /** A blocked writer goes on when there is this much room, so that it is not woken for each byte somebody reads. */
 const WRITER_ROOM = RINGS.out / 2
+
 const TENTH_MS = 100
+
 const SIZE_BITS = 16
+
 const SIZE_MASK = 0xffff
-export const PTY_MAJOR = 0x8800
+
 
 /** V8 and JavaScriptCore throw a `RangeError`, and Firefox an error of its own. */
 const isOutOfStack = (error: unknown): boolean => /call stack|too much recursion/.test(String(error))
+
 const rowOf = (terminal: number): number => TERMINAL_BASE + terminal * T.WORDS
+
 const procRow = (slot: number): number => PROC_BASE + slot * P.WORDS
+
 
 export class Terminals implements FileType {
   private readonly lines: (Line | undefined)[] = []
@@ -833,6 +774,7 @@ export class Terminals implements FileType {
   }
 }
 
+
 /** The side that types and looks, when a program has it. */
 class Masters implements FileType {
   constructor(private readonly terminals: Terminals) {}
@@ -851,6 +793,7 @@ class Masters implements FileType {
     this.terminals.hangUp(this.terminals.kernel.fileWord(file, F.Target))
   }
 }
+
 /** A program that has the other side reads what was printed. */
 export function readMaster(terminals: Terminals, slot: number, file: number, nonblocking: boolean, into: Uint8Array): number {
   const { kernel } = terminals
@@ -865,6 +808,7 @@ export function readMaster(terminals: Terminals, slot: number, file: number, non
     return nonblocking ? -Errno.AGAIN : kernel.waitOn(slot, rowOf(terminal) + Y.MasterWait)
   })
 }
+
 /** And types. */
 export function writeMaster(terminals: Terminals, slot: number, file: number, nonblocking: boolean, from: Uint8Array): number {
   const { kernel } = terminals

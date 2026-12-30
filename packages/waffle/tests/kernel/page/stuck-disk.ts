@@ -1,5 +1,7 @@
 /** A disk Worker over a file in memory that the browser never finishes closing. */
-import { DISK_OWNER, type KernelLayout, ROOT_INO } from "../core.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
+import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"

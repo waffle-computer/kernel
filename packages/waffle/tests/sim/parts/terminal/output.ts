@@ -1,5 +1,5 @@
 /** What programs print and typed keys show, on its way to the page, and whose turn it is to write. */
-import { RINGS } from "../../../kernel/core.ts"
+import { RINGS } from "../../../../kernel/tables/terminal.ts"
 import { NOBODY } from "../../lock/owners.ts"
 import type { Rules } from "../../threads.ts"
 import { Queue, type Run } from "../runs.ts"
