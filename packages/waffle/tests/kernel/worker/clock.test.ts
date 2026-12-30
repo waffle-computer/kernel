@@ -30,9 +30,9 @@ function scene() {
   const here = makeWorld()
   const { kernel, files, calls, at, tasks, seat } = here
   const there = newWorker(kernel.words.buffer as SharedArrayBuffer, at, OTHER, tasks)
-  for (const each of [kernel, there.kernel]) {
-    each.addModule(MODULE, Job.Exec)
-    each.begin()
+  for (const each of [here, there]) {
+    each.jobs.addModule(MODULE, Job.Exec)
+    each.jobs.begin()
   }
   const program = tasks[0]!
   seat.proc = program
@@ -62,7 +62,7 @@ test("a program that another Worker starts: the time so far is there before that
   }
   expect(host.send(program, { id: MODULE })).toBe(true)
   expect(counted()).toBeGreaterThanOrEqual(RAN_MS * UNITS_PER_MS)
-  expect([there.kernel, here.kernel].map((kernel) => kernel.nextJob())).toContain(program.slot)
+  expect([there, here].map((each) => each.jobs.nextJob())).toContain(program.slot)
   there.kernel.ran(program.slot, 1)
   host.vacate(image)
   expect(counted()).toBe(1)

@@ -3,6 +3,8 @@
  * engine can put aside where there is one, as in a page. `suites/costs.ts` puts both versions of the core beside each other in
  * any engine, and `two-builds.ts` two builds of the one in Rust.
  */
+import { ProgramStarts } from "../program-start.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { setProcessWord } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
@@ -409,6 +411,7 @@ function costsOfRunning(kernel: Kernel, { slot }: Task): Record<string, Turns> {
     const call = (): number => (work(), 0)
     return { calls: [{ call: call as WebAssembly.ImportValue, args: [] }] }
   }
+  const programs = new ProgramStarts(kernel)
   const [woken, mark] = [WORKER_BASE + kernel.worker * W.WORDS + W.Woken, 1 << slot]
   let units = 0
   const nobody = (): void => {}
@@ -424,8 +427,8 @@ function costsOfRunning(kernel: Kernel, { slot }: Task): Record<string, Turns> {
       kernel.takeWoken(nobody)
     }),
     "a Worker's own: a thread runs, and stands still": by(() => {
-      kernel.setRunning(slot, true)
-      kernel.setRunning(slot, false)
+      programs.setRunning(slot, true)
+      programs.setRunning(slot, false)
       kernel.stoodStill(slot)
     }),
   }
@@ -519,11 +522,13 @@ function wordsOfThreads(calls: CombinedCalls, first: Task, second: Task): Costs 
 }
 /** A thread starts and is over, while its process goes on. */
 function threadAndEnd(kernel: Kernel, home: number): () => number {
+  const programs = new ProgramStarts(kernel)
+  const jobs = new WorkerJobs(kernel)
   const core = kernel.core as RustCore | undefined
   return () => {
-    if (kernel.spawnThread(home, 0, 0) < 0) throw new Error("no thread")
-    const slot = kernel.nextJob()
-    kernel.finishJob(slot)
+    if (programs.spawnThread(home, 0, 0) < 0) throw new Error("no thread")
+    const slot = jobs.nextJob()
+    jobs.finishJob(slot)
     if (!core) kernel.end(slot, THREAD_OVER)
     else if (core.end(slot, THREAD_OVER) === undefined)
       throw new Error("the end is not made in Rust")
@@ -576,12 +581,13 @@ function childWithThreads(
 ): readonly [first: Task, second: Task] {
   const { kernel } = calls
   const first = childOf(calls, parent)
-  kernel.addModule(0, Job.Thread)
-  kernel.begin()
-  kernel.setIdle(false)
-  if (kernel.spawnThread(first.slot, 0, 0) < 0) throw new Error("no thread")
-  const slot = kernel.nextJob()
-  kernel.finishJob(slot)
+  const jobs = new WorkerJobs(kernel)
+  jobs.addModule(0, Job.Thread)
+  jobs.begin()
+  jobs.setIdle(false)
+  if (new ProgramStarts(kernel).spawnThread(first.slot, 0, 0) < 0) throw new Error("no thread")
+  const slot = jobs.nextJob()
+  jobs.finishJob(slot)
   first.threaded = true
   return [first, makeTask(slot, first.pid, first.slot, kernel.proc(slot, P.Thread))]
 }

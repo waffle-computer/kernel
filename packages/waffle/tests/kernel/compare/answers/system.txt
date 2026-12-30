@@ -89,11 +89,11 @@ be the first process
   root is gone
   the system: process number 1 none → process 1
   process 1 is new: state runs, pid 1, group 1, worker 1, umask 022, thread 1, session 1, parent none, user 0:0, began then, works in /open
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 be the first process when there is one
   answers -20
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 restart a system
   answers 0
@@ -111,7 +111,7 @@ restart a system
   or also: group: state runs → is killed by KILL
   or also: stranger: state runs → is killed by KILL
   or also: child 1: state runs → is killed by KILL
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 halt a system
   answers 0
@@ -129,7 +129,7 @@ halt a system
   or also: group: state runs → is killed by KILL
   or also: stranger: state runs → is killed by KILL
   or also: child 1: state runs → is killed by KILL
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 turn a system off
   answers 0
@@ -147,11 +147,11 @@ turn a system off
   or also: group: state runs → is killed by KILL
   or also: stranger: state runs → is killed by KILL
   or also: child 1: state runs → is killed by KILL
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 turn a system off twice
   answers -10
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 turn off what is no system
   answers -52
@@ -159,7 +159,7 @@ turn off what is no system
 
 do something with a system that there is not
   answers -28
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 a program restarts the system
   reboot → left
@@ -177,7 +177,7 @@ a program restarts the system
   or also: group: state runs → is killed by KILL
   or also: stranger: state runs → is killed by KILL
   or also: child 1: state runs → is killed by KILL
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 another program turns the system off
   reboot → left
@@ -195,12 +195,12 @@ another program turns the system off
   or also: group: state runs → is killed by KILL
   or also: stranger: state runs → is killed by KILL
   or also: child 1: state runs → is killed by KILL
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 a program does what is none of the commands
   reboot → EINVAL (2 times)
   answers -28,-28
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 a program turns off what is no system
   reboot → ENOSYS
@@ -221,7 +221,7 @@ stop a system
   or also: group: state runs → is killed by KILL
   or also: stranger: state runs → is killed by KILL
   or also: child 1: state runs → is killed by KILL
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 stop programs without a system
   wakes root and owner and group and stranger and child 1 and the page for who has left and Worker 2
@@ -251,7 +251,7 @@ stop a system that is over
   or also: group: state runs → is killed by KILL
   or also: stranger: state runs → is killed by KILL
   or also: child 1: state runs → is killed by KILL
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 end all programs
   wakes root and owner and group and stranger and child 1 and child 2 and Worker 2
@@ -264,7 +264,7 @@ end all programs
   or also: group: state runs → is killed by KILL
   or also: stranger: state runs → is killed by KILL
   or also: child 1: state runs → is killed by KILL
-  no Linux has checked this: `world.kernel.beFirst`
+  no Linux has checked this: `world.programs`
 
 start a program
   answers 6

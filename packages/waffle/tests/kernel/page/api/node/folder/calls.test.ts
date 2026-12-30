@@ -30,7 +30,7 @@ import { type Given, Program } from "../../../../compare/program.ts"
 import { Core } from "../../../../core/builds.ts"
 import { FOLDER, mountProc } from "../../../../core/outside.ts"
 import { Access } from "../../../../../../kernel/tables/layout.ts"
-import { Head } from "../../../../../../kernel/tables/store.ts"
+import { LockKeeper } from "../../../../lock-keeper.ts"
 import type { RustCore } from "../../../../core.ts"
 import { STAT_BYTES } from "../../../../../../kernel/abi/file-calls.ts"
 import { Unfinished } from "../../../../../../kernel/worker/task/unfinished.ts"
@@ -312,22 +312,23 @@ test("a directory that has no name any more is gone once its process works in th
 test.if(core !== Core.TYPESCRIPT)(
   "a path that has left the folder arrives also when its call has to wait for the lock and begins anew",
   () => {
-    const { at, by, kernel, seat } = world
+    const { by, kernel, seat } = world
     const { proc } = seat
     // The link of the tables is written over what was left of the path.
     expect(by.symlink(proc, "/home/u", AT_CWD, "/open/link")).toBe(0)
     tree.link("/open/link/file", "out")
-    const lock = at.base + Head.LOCK
+    const lock = new LockKeeper(kernel, OTHER)
     let [reads, waits] = [0, 0]
     own.textOf = (...given) => {
-      if (reads++ === 0) kernel.words[lock] = OTHER + 1
+      if (reads++ === 0) lock.take()
       return computer.textOf(...given)
     }
     kernel.awaitLock = () => {
-      kernel.words[lock] = 0
+      lock.drop()
       waits++
     }
     const fd = openFile("out", Access.Read)
+    expect(fd).toBeGreaterThanOrEqual(0)
     expect([waits, reads]).toEqual([1, 2])
     expect(by.fstat(proc, fd)).toEqual(by.stat(proc, AT_CWD, "/home/u/file", true))
   },

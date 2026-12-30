@@ -187,7 +187,7 @@ begin a program that a pipe is closed for
   root: executed none → 1
   root fd 1 is gone
   pipe 0: writers 1 → 0, waits to read child 1 → none
-  no Linux has checked this: `world.kernel.prepareExec`
+  no Linux has checked this: `world.programs`
 
 close a file while somebody has a lock
   fd_close → 0
@@ -241,7 +241,7 @@ a umask with other bits
 the umask of a thread
   umask → 0, 18
   root: umask 022 → 077
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.jobs`
 
 a umask with a wrong pointer
   umask → EFAULT

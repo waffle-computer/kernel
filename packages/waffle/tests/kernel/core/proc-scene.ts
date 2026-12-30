@@ -33,7 +33,7 @@ export class Scene {
   readonly tasks: Task[] = []
   constructor(protected readonly dice: Dice) {
     this.h.addProc()
-    this.h.world.kernel.beFirst(0)
+    this.h.world.programs.beFirst(0)
     this.people()
     this.numbers()
   }
@@ -50,7 +50,9 @@ export class Scene {
       parents.push(child)
     }
     for (const { slot } of parents)
-      for (let count = dice.below(3); count > 0; count--) kernel.spawnThread(slot, 0, 0)
+      for (let count = dice.below(3); count > 0; count--)
+        if (this.h.world.programs.spawnThread(slot, 0, 0) < 0)
+          throw new Error("no thread for the process")
     for (const { pid } of parents.slice(tasks.length))
       if (dice.rarely(4)) kernel.kill(pid, Signal.STOP)
     for (const { slot } of parents.slice(tasks.length)) if (dice.rarely(4)) kernel.end(slot, 0)

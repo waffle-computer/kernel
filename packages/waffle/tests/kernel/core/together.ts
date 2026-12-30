@@ -272,7 +272,7 @@ export class Side {
     const { kernel } = first
     const slots = first.tasks.map(({ slot }) => slot)
     // The first one gets another number by that.
-    kernel.beFirst(0)
+    first.programs.beFirst(0)
     for (const slot of slots) this.add(makeTask(slot, kernel.proc(slot, P.Pid)), first)
   }
   private addWorker(memory: SharedArrayBuffer, at: World["at"], worker: number): World {
@@ -281,9 +281,9 @@ export class Side {
     eventsOf(world)
     world.kernel.onWake = (slot) => void this.woken.add(slot)
     // Threads and forks that this Worker may take.
-    for (const kind of [Job.Thread, Job.Resume]) world.kernel.addModule(0, kind)
-    world.kernel.begin()
-    world.kernel.setIdle(false)
+    for (const kind of [Job.Thread, Job.Resume]) world.jobs.addModule(0, kind)
+    world.jobs.begin()
+    world.jobs.setIdle(false)
     return world
   }
   private tick({ calls, kernel }: World, p: Task): number {
@@ -364,12 +364,12 @@ export class Side {
     return new Promise((resolve) => void this.waiting.set(slot, resolve))
   }
   begin(slot: number): void {
-    this.runners.get(slot)!.worker.kernel.setRunning(slot, true)
+    this.runners.get(slot)!.worker.programs.setRunning(slot, true)
   }
   /** Its thread runs no more. Its parent may be waiting to hear that all of the program has stopped. */
   standStill(slot: number): void {
-    const { kernel } = this.runners.get(slot)!.worker
-    kernel.setRunning(slot, false)
+    const { kernel, programs } = this.runners.get(slot)!.worker
+    programs.setRunning(slot, false)
     kernel.stoodStill(kernel.homeOf(slot))
   }
   /** Those that were told to stop and haven't looked yet. */
@@ -499,7 +499,7 @@ export class Side {
     let home = worker
     if (moves) {
       home = this.workers.find((other) => other !== worker)!
-      kernel.giveJob(child, WORKERS[this.workers.indexOf(home)]!, {
+      worker.jobs.giveJob(child, WORKERS[this.workers.indexOf(home)]!, {
         kind: Job.Resume,
         module: 0,
         block: 0,
@@ -515,10 +515,10 @@ export class Side {
   /** `worker` runs what was given to it or waits in the queue. */
   take(worker: World): number {
     const { kernel } = worker
-    const slot = kernel.nextJob()
+    const slot = worker.jobs.nextJob()
     if (slot === NONE) return slot
     kernel.takeJob(slot)
-    kernel.finishJob(slot)
+    worker.jobs.finishJob(slot)
     const home = kernel.homeOf(slot)
     this.add(makeTask(slot, kernel.proc(home, P.Pid), home, kernel.proc(slot, P.Thread)), worker)
     this.countThreads(kernel)
@@ -567,8 +567,8 @@ export class Side {
     return Math.max(0, ...lengths)
   }
   startThread(slot: number): number {
-    const { kernel } = this.runners.get(slot)!.worker
-    const number = kernel.spawnThread(slot, 0, 0)
+    const { kernel, programs } = this.runners.get(slot)!.worker
+    const number = programs.spawnThread(slot, 0, 0)
     this.countThreads(kernel)
     return number
   }

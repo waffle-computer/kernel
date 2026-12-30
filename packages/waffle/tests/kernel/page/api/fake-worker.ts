@@ -20,7 +20,9 @@ import { isWasm } from "../../../../kernel/worker/program-file.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { Durable } from "../../../../kernel/tables/store.ts"
 import { Errno, exited, NONE, P, PAGE_OWNER, signaled } from "../../../../kernel/tables/layout.ts"
-import { formatFiles, hasBegun, Kernel, ProgramFiles } from "../../core.ts"
+import { expectProgramClosed } from "../../program-files.ts"
+import { programsFor } from "../../../../kernel/worker/starting.ts"
+import { formatFiles, hasBegun, Kernel } from "../../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 import { notStarted } from "../../../../kernel/abi/child-status.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
@@ -72,18 +74,18 @@ class FakeWorker {
   /** Puts the contents into a file that waits for them. A real Worker asks the page for that. */
   bring: Machine["bring"] = () => Promise.resolve(-Errno.IO)
   private readonly kernel: Kernel
-  private readonly files: ProgramFiles
+  private readonly files: ReturnType<typeof programsFor>
   private constructor(
     private readonly world: World,
     private readonly programs: Readonly<Record<string, Behaviour>>,
   ) {
     this.kernel = world.kernel
-    this.files = new ProgramFiles(world.calls)
+    this.files = programsFor(world.calls)
   }
 
   static start(world: World, programs: Readonly<Record<string, Behaviour>>): FakeWorker {
     const worker = new FakeWorker(world, programs)
-    world.kernel.begin()
+    world.jobs.begin()
     void worker.work()
     return worker
   }
@@ -92,7 +94,7 @@ class FakeWorker {
   }
   private async work(): Promise<void> {
     while (!this.isOver) {
-      for (let slot = this.kernel.nextJob(); slot !== NONE; slot = this.kernel.nextJob())
+      for (let slot = this.world.jobs.nextJob(); slot !== NONE; slot = this.world.jobs.nextJob())
         void this.live(slot)
       await Bun.sleep(1)
     }
@@ -101,14 +103,18 @@ class FakeWorker {
     const { kernel } = this
     const { block, bytes } = kernel.takeJob(slot)
     const { cwd, request } = unpackStart(kernel.data(block, bytes).slice())
-    kernel.finishJob(slot)
+    this.world.jobs.finishJob(slot)
     await this.play(slot, async () => {
       const found = await this.find(slot, cwd, request)
       if (typeof found === "number") return notStarted(-found)
       hasBegun(kernel, slot)
       const program = this.programOf(slot, found, linesOf(request.environ))
       const path = found[0]!
-      kernel.runs(slot, { path, args: encoder.encode(`${found.join("\0")}\0`), name: path })
+      this.world.programs.runs(slot, {
+        path,
+        args: encoder.encode(`${found.join("\0")}\0`),
+        name: path,
+      })
       this.started.push(path)
       return exited(await this.programs[path]!(program))
     })
@@ -160,9 +166,12 @@ class FakeWorker {
       const facts = await this.again(() => files.open(this.taskOf(slot), path, by))
       if (typeof facts === "number") return facts
       const { handle, row, source } = facts
-      const head = source ?? (await this.readHead(slot, handle, by))
-      files.close(slot, handle)
-      if (!source) return head as Uint8Array | number
+      try {
+        if (!source) return await this.readHead(slot, handle, by)
+      } finally {
+        files.close(slot, handle, by)
+        expectProgramClosed(this.world.calls, handle)
+      }
       const errno = await this.brought(slot, row, source)
       if (errno < 0) return errno
     }
@@ -174,6 +183,8 @@ class FakeWorker {
   ): Promise<Uint8Array | number> {
     const head = new Uint8Array(HEAD_BYTES)
     const length = await this.again(() => this.files.read(slot, handle, head, 0, by))
+    if (!Number.isInteger(length) || length > head.length)
+      throw new Error(`invalid program header length: ${length}`)
     return length < 0 ? length : head.subarray(0, length)
   }
   /** Brings the contents of a file. 0, or why they do not come. */
