@@ -4,7 +4,7 @@ use crate::turns::{Call, Done, caller, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{errno_of, once_free};
 use abi::Failure;
-use abi::allocation::{ADDED, CONTENTS, NEEDED, NEW_MAPS};
+use abi::allocation::{ADDED, AVAILABLE, CONTENTS, LOSSES, NEEDED, NEW_MAPS};
 use abi::layout::region;
 use abi::layout::{Errno, step};
 
@@ -25,6 +25,8 @@ mod kernel {
             how: u32,
             needed: u64,
             contents: i64,
+            losses: u32,
+            available: u64,
         ) -> Reply;
         pub safe fn undo_allocation(
             caller: u32,
@@ -89,6 +91,8 @@ fn allocate(fd: i32, offset: i64, length: i64) -> Result<(), Failure> {
     let mut before = 0;
     let mut needed = 0;
     let mut contents = 0;
+    let mut losses = 0;
+    let mut available = 0;
     let mut added = 0;
     let mut maps = 0;
     let failure = loop {
@@ -101,6 +105,8 @@ fn allocate(fd: i32, offset: i64, length: i64) -> Result<(), Failure> {
             tries.how(),
             needed,
             contents,
+            losses,
+            available,
         );
         match tries.after(reply) {
             Tried::Done(0) => return Ok(()),
@@ -108,6 +114,8 @@ fn allocate(fd: i32, offset: i64, length: i64) -> Result<(), Failure> {
                 before = next;
                 needed = take_long(NEEDED);
                 contents = take_long(CONTENTS) as i64;
+                losses = take_long(LOSSES) as u32;
+                available = take_long(AVAILABLE);
                 added = take_long(ADDED);
                 maps = take_long(NEW_MAPS) as u32;
                 tries.goes_on(0);

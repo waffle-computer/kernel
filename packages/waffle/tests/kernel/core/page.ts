@@ -75,7 +75,7 @@ import {
   Task,
 } from "../core.ts"
 import { LockKeeper } from "../lock-keeper.ts"
-import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
+import { copyOf, differences, nextDifference, restore, tablesOf } from "../compared-tables.ts"
 import { Program } from "../compare/program.ts"
 import { ownFacts, storedFacts, storedFile, theirFacts } from "./page-facts.ts"
 import { FileRows } from "./file-rows.ts"
@@ -740,9 +740,15 @@ function goOnAfterEach(
     equal(`the tables after step ${steps}`, broken(h.world).slice(0, 3).join("; "), "")
     // How much was ever taken back is counted, and stays.
     live.kernel[G.WordsUndone] = old.kernel[G.WordsUndone]!
-    const [notOld, notDone] = [old, done].map((tables) =>
-      differences(live, tables, true).filter((text) => !wakes || !isWake(text)),
-    )
+    const [notOld, notDone] = [old, done].map((tables) => {
+      const changes = differences(live, tables, true).filter((text) => !wakes || !isWake(text))
+      // This private table has no counterpart in the other core. A stopped
+      // Rust edit must restore it together with the pages it described.
+      const { losses, stays } = live.at
+      const word = nextDifference(live.store, tables.store, losses, stays)
+      if (word < stays) changes.push(`backing losses at inode ${word - losses}`)
+      return changes
+    })
     const isWhole = several || notOld!.length === 0 || notDone!.length === 0
     if (!isWhole)
       equal(`the change after step ${steps}`, notOld!.concat("or", notDone!).join("; "), "")
@@ -994,6 +1000,19 @@ const memoryStops: Readonly<Record<string, Stop>> = {
         (calls as Calls).wasi_snapshot_preview1.fd_allocate(0, 0n, 32769n),
       ),
     ),
+  },
+  "cut a memfd and invalidate its reservations": {
+    prepare: before((page) => {
+      works(page.makeMemfd())
+      const errno = page.allocate(0, 0, PAGE * 2)
+      if (errno !== 0) throw new Error(`allocation: ${errno}`)
+    }),
+    call: onPage(({ core, slot }) => {
+      const errno = core.make(slot, (calls) =>
+        calls.wasi_snapshot_preview1.fd_filestat_set_size(0, 1n),
+      )
+      if (errno !== 0) throw new Error(`shrink: ${errno}`)
+    }),
   },
   "undo a batch after losing room to another file": {
     prepare: before((page, h) => {

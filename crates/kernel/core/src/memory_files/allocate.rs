@@ -14,7 +14,7 @@ use crate::pages::{
 };
 use crate::writes::{Stopped, clear_past_end, target_of, write_edit};
 use abi::Reply;
-use abi::allocation::{ADDED, CONTENTS, NEEDED, NEW_MAPS};
+use abi::allocation::{ADDED, AVAILABLE, CONTENTS, LOSSES, NEEDED, NEW_MAPS};
 use abi::layout::{Errno, FileKind, store, told};
 use ground::edit::Edit;
 use ground::host;
@@ -23,11 +23,7 @@ use ground::tables::store::Place;
 
 // The cursor counts down once for the scan and once for the reservation.
 const COUNTING: u32 = 1 << 31;
-// After the file has reached the requested length, a later truncate wins.
-const KEEP_SIZE: u32 = 1 << 30;
-// A failed count may be stale. Give it one more pass, even under a steady writer.
-const RECHECK: u32 = 1 << 29;
-pub(super) const PAGE_NUMBER: u32 = RECHECK - 1;
+pub(super) const PAGE_NUMBER: u32 = COUNTING - 1;
 const _: () = assert!(store::WRITE_PAGES <= u64::BITS as i32);
 
 #[unsafe(no_mangle)]
@@ -40,6 +36,8 @@ pub extern "C" fn allocate(
     how: u32,
     needed: u64,
     contents: i64,
+    losses: u32,
+    available: u64,
 ) -> Reply {
     let (me, mut outside) = begin(caller);
     let ms = host::now(&outside);
@@ -71,7 +69,14 @@ pub extern "C" fn allocate(
             end,
             ms,
         };
-        let next = request.advance(edit, me, before, needed, contents)?;
+        let progress = Progress {
+            cursor: before,
+            needed: Space::unpack(needed),
+            contents,
+            losses,
+            available: Space::unpack(available),
+        };
+        let next = request.advance(edit, me, progress)?;
         if next != 0 {
             hold(*edit, me, file);
             return Ok(next);
@@ -96,28 +101,35 @@ struct Request {
     ms: f64,
 }
 
+/// The bridge keeps this snapshot across lock holds and disk waits.
+struct Progress {
+    cursor: u32,
+    needed: Space,
+    contents: i64,
+    losses: u32,
+    available: Space,
+}
+
+impl Progress {
+    #[inline(always)]
+    fn more(self, me: Caller, added: u64, maps: u32) -> u32 {
+        let stage = me.area().stage();
+        stage.put_long(NEEDED, self.needed.pack());
+        stage.put_long(CONTENTS, self.contents as u64);
+        stage.put_long(ADDED, added);
+        stage.put_long(NEW_MAPS, u64::from(maps));
+        stage.put_long(LOSSES, u64::from(self.losses));
+        stage.put_long(AVAILABLE, self.available.pack());
+        self.cursor
+    }
+}
+
 impl Request {
     #[inline(always)]
-    fn advance(
-        self,
-        edit: Edit,
-        me: Caller,
-        before: u32,
-        needed: u64,
-        contents: i64,
-    ) -> Result<u32, Halt> {
+    fn advance(self, edit: Edit, me: Caller, mut progress: Progress) -> Result<u32, Halt> {
         let row = self.inode.row();
         let volume = row.volume().get();
-        let old = row.size().get();
-        let end = pages_of(self.end);
-        let counting = before == 0 || before & COUNTING != 0;
-        let stamp = row.contents().get();
-        let changed = before != 0 && stamp != contents;
-        // A growth step has already backed the last page, even beyond EOF.
-        // Only a truncate can turn that page back into a hole.
-        let cut = !counting && changed && place_of(row, end - 1) == Place::Hole;
-        let keep_size = before & KEEP_SIZE != 0 || old >= self.end || cut;
-        let size = if keep_size { old } else { self.end };
+        let size = row.size().get().max(self.end);
         seals::allow_size(edit.quiet(), self.inode, size)?;
         if !row.aux().is(0) {
             return Err(Errno::EIO.into());
@@ -126,47 +138,44 @@ impl Request {
             return Err(no_room(edit, volume, 0).into());
         }
 
-        let mut until = if before == 0 {
-            end
-        } else {
-            before & PAGE_NUMBER
-        };
-        let mut space = Space::unpack(needed);
+        let end = pages_of(self.end);
+        let losses = self.inode.losses().get();
+        let stamp = row.contents().get();
+        if progress.cursor == 0 || progress.losses != losses {
+            progress = Progress {
+                cursor: end | COUNTING,
+                needed: Space::default(),
+                contents: stamp,
+                losses,
+                available: Space::available(volume),
+            };
+        }
+        let counting = progress.cursor & COUNTING != 0;
         if counting {
-            let left = space.count(row, self.first, until, end)?;
+            let until = progress.cursor & PAGE_NUMBER;
+            let left = progress.needed.count(row, self.first, until, end)?;
             if left > self.first {
-                // Keep the stamp from the start of the scan across every step.
-                let start = if before == 0 { stamp } else { contents };
-                let next = left | COUNTING | (before & RECHECK);
-                return Ok(Self::more(me, next, space, start, 0, 0));
+                progress.cursor = left | COUNTING;
+                return Ok(progress.more(me, 0, 0));
             }
-            until = end;
+            progress.cursor = end;
         }
-        if keep_size && !counting {
-            until = until.min(pages_of(old));
-            if until <= self.first {
-                return Ok(0);
+
+        // Without a loss, writes can only fill holes. A stale count can
+        // rule out a fit at the start, but cannot price the remaining work.
+        if stamp == progress.contents {
+            progress.needed.check(edit, volume)?;
+            if counting && progress.needed.pages == 0 {
+                progress.cursor = self.first;
             }
-        }
-        if (counting || !changed)
-            && let Err(reason) = space.check(edit, volume)
-        {
-            // A peer may have paid for a hole we already counted. Recheck
-            // before refusing, but never wait for a whole scan without writes.
-            if counting && changed && before & RECHECK == 0 {
-                let next = end | COUNTING | RECHECK;
-                return Ok(Self::more(me, next, Space::default(), stamp, 0, 0));
+        } else {
+            if counting && !progress.needed.fits(volume, progress.available) {
+                progress.needed.check(edit, volume)?;
             }
-            return Err(reason.into());
+            // page_to_write checks each live hole under the lock.
+            progress.needed = Space::default();
         }
-        if changed {
-            // A peer can fill holes or truncate. From here on page_to_write
-            // checks actual demand under the lock for each batch.
-            space = Space::default();
-        } else if counting && space.data == 0 {
-            until = self.first;
-        }
-        self.reserve_batch(edit, me, until, size, space)
+        self.reserve_batch(edit, me, progress, size)
     }
 
     #[inline(always)]
@@ -174,10 +183,10 @@ impl Request {
         self,
         edit: Edit,
         me: Caller,
-        until: u32,
+        mut progress: Progress,
         size: f64,
-        mut space: Space,
     ) -> Result<u32, Halt> {
+        let until = progress.cursor;
         let from = until.saturating_sub(small_step().max(DIRECT));
         if from <= self.first {
             self.reserve(edit, me, self.first, until, size)?;
@@ -194,27 +203,12 @@ impl Request {
         let outer = from >= DOUBLE && row.double().is(Place::Hole);
         let maps = u32::from(word_of(row, from).is_none()) + u32::from(outer);
         let added = self.reserve(edit, me, from, until, old)?;
-        space.data = space.data.saturating_sub(added.count_ones());
+        let space = &mut progress.needed;
+        space.pages = space.pages.saturating_sub(added.count_ones());
         space.maps = space.maps.saturating_sub(maps);
-        let next = if size == old { from | KEEP_SIZE } else { from };
-        Ok(Self::more(
-            me,
-            next,
-            space,
-            row.contents().get(),
-            added,
-            maps,
-        ))
-    }
-
-    #[inline(always)]
-    fn more(me: Caller, next: u32, space: Space, contents: i64, added: u64, maps: u32) -> u32 {
-        let stage = me.area().stage();
-        stage.put_long(NEEDED, space.pack());
-        stage.put_long(CONTENTS, contents as u64);
-        stage.put_long(ADDED, added);
-        stage.put_long(NEW_MAPS, u64::from(maps));
-        next
+        progress.cursor = from;
+        progress.contents = row.contents().get();
+        Ok(progress.more(me, added, maps))
     }
 
     #[inline(always)]

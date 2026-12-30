@@ -35,11 +35,14 @@ pub extern "C" fn undo_allocation(
         }
         edit.open(inode);
         let from = before & PAGE_NUMBER;
-        let all = remove_pages(edit, inode, from, added);
-        if all && maps > 0 {
+        let removed = remove_pages(edit, inode, from, added);
+        if removed == 0 {
+            return Ok(());
+        }
+        if removed == added.count_ones() && maps > 0 {
             remove_maps(edit, inode, from, maps);
         }
-        // A concurrent count must look at these holes again.
+        edit.add(inode.losses(), 1);
         edit.set(row.contents(), Times::take(edit.quiet(), ms).latest);
         dirty_inode(edit, inode);
         Ok(())
@@ -50,32 +53,31 @@ pub extern "C" fn undo_allocation(
 /// A page that reached disk, or that the disk Worker has taken, stays
 /// charged. It may already have a saved place that this edit cannot undo.
 #[inline(never)]
-fn remove_pages(edit: Edit, inode: InodeId, from: u32, mut added: u64) -> bool {
+fn remove_pages(edit: Edit, inode: InodeId, from: u32, mut added: u64) -> u32 {
     let row = inode.row();
     let state = if is_kept(row.volume().get()) {
         page_state::DIRTY
     } else {
         0
     };
-    let mut all = true;
+    let mut removed = 0;
     while added != 0 {
         let index = from + added.trailing_zeros();
         added &= added - 1;
         let Some(word) = word_of(row, index) else {
-            return false;
+            break;
         };
         let Place::In(page) = word.get() else {
-            all = false;
             continue;
         };
         if !page.row().state().is(state) {
-            all = false;
             continue;
         }
         edit.set(word, Place::Hole);
         free_page(edit, page);
+        removed += 1;
     }
-    all
+    removed
 }
 
 /// These maps were absent before the batch. No other writer has changed

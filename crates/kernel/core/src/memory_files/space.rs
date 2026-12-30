@@ -12,7 +12,7 @@ use ground::tables::store::{Inode, Place, head};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Space {
-    pub data: u32,
+    pub pages: u32,
     pub maps: u32,
 }
 
@@ -20,13 +20,13 @@ impl Space {
     #[inline(always)]
     pub fn unpack(value: u64) -> Self {
         Self {
-            data: value as u32,
+            pages: value as u32,
             maps: (value >> u32::BITS) as u32,
         }
     }
     #[inline(always)]
     pub fn pack(self) -> u64 {
-        (u64::from(self.maps) << u32::BITS) | u64::from(self.data)
+        (u64::from(self.maps) << u32::BITS) | u64::from(self.pages)
     }
 
     /// Walk backwards, skipping a whole missing map at once. An absent
@@ -48,7 +48,7 @@ impl Space {
             }
             let index = until - 1;
             if let Some(word) = word_of(row, index) {
-                self.data += u32::from(word.is(Place::Hole));
+                self.pages += u32::from(word.is(Place::Hole));
                 until = index;
                 continue;
             }
@@ -56,32 +56,58 @@ impl Space {
                 return Err(Halt::Cold(index));
             }
             let from = first.max(first_of_map(index));
-            self.data += until - from;
+            self.pages += until - from;
             self.maps += 1;
             until = from;
         }
         Ok(until)
     }
 
-    /// Check again between batches. Other files can use up the room the
-    /// first count found, even when this file hasn't changed.
+    /// A saved file pays only for data. Without a disk Worker, maps
+    /// and data must also fit in the cache together.
+    #[inline(always)]
+    pub fn available(volume: i32) -> Self {
+        let mut pages = pages_left(volume);
+        if !has_disk_worker() {
+            pages = pages.min(head().pages_left().get());
+        }
+        let maps = if volume == store::FIRST_VOLUME {
+            i32::MAX
+        } else {
+            maps_left()
+        };
+        Self {
+            pages: pages.max(0) as u32,
+            maps: maps.max(0) as u32,
+        }
+    }
+
+    #[inline(always)]
+    fn charge(self, volume: i32) -> u32 {
+        if volume == store::FIRST_VOLUME && has_disk_worker() {
+            return self.pages;
+        }
+        self.pages + self.maps
+    }
+
+    #[inline(always)]
+    pub fn fits(self, volume: i32, room: Self) -> bool {
+        self.maps <= room.maps && self.charge(volume) <= room.pages
+    }
+
+    /// Recheck the live budget under the lock, including after a pending
+    /// last close has freed pages since the count began.
     #[inline(never)]
     pub fn check(self, edit: Edit, volume: i32) -> Result<(), Refusal> {
-        let total = (self.data + self.maps) as i32;
-        if !has_disk_worker() && total > head().pages_left().get() {
-            return Err(Errno::ENOSPC.into());
-        }
-        let mut pages = self.data as i32;
-        if volume != store::FIRST_VOLUME {
-            if self.maps as i32 > maps_left() {
-                return Err(Errno::ENOSPC.into());
-            }
-            pages = total;
-        }
-        if pages == 0 || pages <= pages_left(volume) {
+        let room = Self::available(volume);
+        if self.fits(volume, room) {
             return Ok(());
         }
-        if is_memory_spent(volume, pages - 1) && may_have_more(volume, pages - 1) {
+        let pages = self.charge(volume) as i32;
+        if self.maps <= room.maps
+            && is_memory_spent(volume, pages - 1)
+            && may_have_more(volume, pages - 1)
+        {
             return Err(after_a_save(edit));
         }
         Err(Errno::ENOSPC.into())

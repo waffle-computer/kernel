@@ -466,6 +466,10 @@ The Rust kernel counts missing pages before `posix_fallocate` reserves space, in
 inside the current file. If the range cannot fit, the call returns `ENOSPC` without taking any
 pages. A failed call never increases the file size or overwrites existing data.
 
+If a truncate or another allocation's rollback removes pages during the call, Waffle counts
+the whole range again. A successful call can therefore grow the file after a truncate. Repeated
+truncates can keep the call from finishing. Ordinary writes let it continue.
+
 Unlike Linux tmpfs, Waffle can keep some pages charged after a failed call. If another file takes
 the remaining space between batches, Waffle returns the pages it can still identify as untouched
 additions from the last batch. Earlier batches can stay charged. A write to the same file or a

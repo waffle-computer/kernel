@@ -16,6 +16,8 @@ interface Allocator {
     how: number,
     needed: bigint,
     contents: bigint,
+    losses: number,
+    available: bigint,
   ): bigint
   undo_allocation(
     caller: number,
@@ -34,16 +36,31 @@ export function firstBatch(f: Findings, h: Hand, fd: number, size: number): () =
   const caller = core.caller(h.task.slot)
   const kernel = core.kernel as unknown as Allocator
   const length = BigInt(size)
-  const reply = kernel.allocate(caller, fd, 0n, length, 0, Step.MORE, 0n, 0n)
+  const reply = kernel.allocate(caller, fd, 0n, length, 0, Step.MORE, 0n, 0n, 0, 0n)
   const cursor = valueOf(reply)
   f.equal("first batch", answerOf(reply), Answer.DONE)
   f.isTrue("program has more to reserve", cursor > 0)
   const { stage } = core
-  const [needed, contents, added, maps] = new BigUint64Array(stage.buffer, stage.byteOffset, 4)
+  const [needed, contents, added, maps, losses, available] = new BigUint64Array(
+    stage.buffer,
+    stage.byteOffset,
+    6,
+  )
   f.isTrue("program filled holes", added !== 0n)
   return () => {
     const how = Step.MORE | Step.LATER
-    const next = kernel.allocate(caller, fd, 0n, length, cursor, how, needed!, contents!)
+    const next = kernel.allocate(
+      caller,
+      fd,
+      0n,
+      length,
+      cursor,
+      how,
+      needed!,
+      contents!,
+      Number(losses),
+      available!,
+    )
     f.equal("program lost room", answerOf(next), -Errno.NOSPC)
     const undone = kernel.undo_allocation(caller, fd, cursor, contents!, added!, Number(maps))
     f.equal("program undoes its batch", undone, Answer.DONE)

@@ -660,11 +660,17 @@ pub fn lose_place(edit: Edit, volume: i32) {
 
 // Shorter files
 
-/// Takes away the pages of a file from `keep` on, of `end` that it may have. Only so many in one step: the first page is told that
-/// is still there above `keep`, or `keep` when none is.
-#[inline(always)]
-pub fn cut_pages(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
+/// Cut a file in bounded steps. Even a resize to the current length
+/// can remove a reservation beyond EOF. Inlining the map walk into
+/// last-close cleanup makes rename spill to the Wasm memory stack.
+#[inline(never)]
+pub fn cut_pages(edit: Edit, inode: InodeId, old: f64, size: f64) -> u32 {
     let row = inode.row();
+    let keep = pages_of(size);
+    let end = allocated_end(row, pages_of(old));
+    if size < old || end > keep {
+        edit.add(inode.losses(), 1);
+    }
     let left = free_down(edit, inode, end, keep);
     if left < row.cut().get() && is_kept(row.volume().get()) {
         edit.set(row.cut(), left);
@@ -702,11 +708,10 @@ fn leaf_end(leaf: PageId, first: u32, end: u32) -> u32 {
     end.max(first)
 }
 /// Holes cost next to nothing: a program can make a file of 4 GiB with one call.
-#[inline(never)]
-fn free_down(edit: Edit, inode: InodeId, end: u32, keep: u32) -> u32 {
+#[inline(always)]
+fn free_down(edit: Edit, inode: InodeId, mut index: u32, keep: u32) -> u32 {
     let row = inode.row();
     let mut freed = 0;
-    let mut index = allocated_end(row, end);
     for _ in 0..store::STEP_LOOKS {
         if index <= keep || freed == store::STEP_PAGES {
             break;

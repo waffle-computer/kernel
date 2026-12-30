@@ -215,7 +215,7 @@ function afterUndo(a: Allocation, initial: number): void {
   const { f, h } = a
   const fd = open(h, FILE, Open.CREAT)
   f.isTrue("program opens the same file", fd >= 0)
-  if (initial) f.equal("make a sparse file", resize(h, fd, initial), 0)
+  if (initial > 0) f.equal("make a sparse file", resize(h, fd, initial), 0)
   const undo = firstBatch(f, h, fd, SIZE)
   const held = a.left()
   const { core } = a.page.world.kernel
@@ -335,10 +335,14 @@ export function allocationCases(make: (world: World) => Page): Cases {
     "page memfd allocation and a competing allocation both finish at exact capacity"(f) {
       const a = new Allocation(f, make, LIMIT)
       const fd = open(a.h, FILE, Open.CREAT)
-      a.between(() => {
-        f.equal("the program finishes first", allocate(a.h, fd, 0, SIZE), 0)
-        f.equal("the full range is backed", a.left(), a.free - LIMIT)
-      }, 1, 0)
+      a.between(
+        () => {
+          f.equal("the program finishes first", allocate(a.h, fd, 0, SIZE), 0)
+          f.equal("the full range is backed", a.left(), a.free - LIMIT)
+        },
+        1,
+        0,
+      )
       f.equal("the same pages back both calls", a.left(), a.free - LIMIT)
       f.equal("length", a.h.look(FILE).size, SIZE)
       f.equal("close program", close(a.h, fd), 0)
@@ -347,12 +351,16 @@ export function allocationCases(make: (world: World) => Page): Cases {
     "page memfd allocation replaces holes after a cut and a last-page write"(f) {
       const a = new Allocation(f, make, LIMIT)
       const fd = open(a.h, FILE, Open.CREAT)
-      a.between(() => {
-        f.equal("cut", resize(a.h, fd, 0), 0)
-        f.equal("discarded the whole batch", a.left(), a.free)
-        f.equal("write near end", fillAt(a.h, fd, LAST - 1, 1), 0)
-        f.equal("shorter after the write", a.h.look(FILE).size, LAST)
-      }, 1, 0)
+      a.between(
+        () => {
+          f.equal("cut", resize(a.h, fd, 0), 0)
+          f.equal("discarded the whole batch", a.left(), a.free)
+          f.equal("write near end", fillAt(a.h, fd, LAST - 1, 1), 0)
+          f.equal("shorter after the write", a.h.look(FILE).size, LAST)
+        },
+        1,
+        0,
+      )
       f.equal("allocation grows the file", a.h.look(FILE).size, SIZE)
       f.equal("whole range backed", a.left(), a.free - LIMIT)
       f.equal("read the peer's write", readAt(a.h, fd, LAST - 1, 1), 0)
@@ -368,6 +376,29 @@ export function allocationCases(make: (world: World) => Page): Cases {
       f.equal("whole range backed", a.left(), a.free - LIMIT)
       f.equal("close writer", close(a.h, fd), 0)
       a.finish()
+    },
+    "page memfd allocation starts fresh on a reused inode and keeps a larger length"(f) {
+      const a = new Allocation(f, make, LIMIT)
+      const { h } = a
+      const row = h.world.rowOf(FILE)
+      const counter = h.world.at.losses + row
+      const before = h.world.store[counter]
+      const fd = open(h, FILE, Open.CREAT)
+      f.equal("write two bytes", fillAt(h, fd, 0, 2), 0)
+      f.equal("a write keeps the counter", h.world.store[counter], before)
+      f.equal("shrink within a page", resize(h, fd, 1), 0)
+      f.isTrue("the shrink changes the counter", h.world.store[counter] !== before)
+      f.equal("close writer", close(h, fd), 0)
+      f.equal("unlink", unlink(h, FILE), 0)
+      a.finish()
+      const next = open(h, OTHER, Open.CREAT)
+      f.equal("same slot", h.world.rowOf(OTHER), row)
+      f.equal("grow past the request", resize(h, next, SIZE + PAGE), 0)
+      f.equal("allocate in the new file", allocate(h, next, 0, SIZE), 0)
+      f.equal("whole range backed", a.left(), a.free - LIMIT)
+      f.equal("larger length kept", h.look(OTHER).size, SIZE + PAGE)
+      f.equal("close new file", close(h, next), 0)
+      f.isWhole(h)
     },
     "page memfd allocation checks lower pages again after a stale zero count"(f) {
       const a = new Allocation(f, make, LIMIT)

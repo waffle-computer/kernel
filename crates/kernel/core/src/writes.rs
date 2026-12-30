@@ -754,7 +754,7 @@ pub fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> R
     }
     edit.open(inode);
     let wanted = pages_of(size);
-    let left = cut_pages(edit, inode, pages_of(old), wanted);
+    let left = cut_pages(edit, inode, old, size);
     if size > old {
         let cleared = clear_past_end(edit, inode, old, size, Spared::NONE)?;
         if let Some(page) = cleared {
@@ -784,7 +784,7 @@ pub fn empty(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
 #[inline(always)]
 pub fn clear_pages(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
     let old = inode.row().size().get();
-    let left = cut_pages(edit, inode, pages_of(old), 0);
+    let left = cut_pages(edit, inode, old, 0.0);
     let size = old.min(left as f64 * PAGE_BYTES as f64);
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), by);
     left
