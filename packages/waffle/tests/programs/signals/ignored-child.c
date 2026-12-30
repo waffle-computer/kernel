@@ -1,4 +1,7 @@
-/* A parent that ignores SIGCHLD isn't sent one, also when it blocks it. Otherwise it would wait for a handler that comes later. */
+/*
+ * A parent that ignores SIGCHLD isn't sent one, also when it blocks it. Otherwise it would wait for a handler that comes later.
+ * Each wait has a statement of its own, because C doesn't say which argument of a call comes first.
+ */
 #include "common.h"
 #include <signal.h>
 
@@ -11,10 +14,13 @@ int main(void) {
   if (child == 0)
     for (;;) pause();
   send_to(child, SIGSTOP);
-  printf("%s: SIGCHLD waits: %d\n", stop_of(child), is_pending(SIGCHLD));
+  const char *news = stop_of(child);
+  printf("%s: SIGCHLD waits: %d\n", news, is_pending(SIGCHLD));
   send_to(child, SIGCONT);
-  printf("%s: SIGCHLD waits: %d\n", continued(child), is_pending(SIGCHLD));
+  news = continued(child);
+  printf("%s: SIGCHLD waits: %d\n", news, is_pending(SIGCHLD));
   send_to(child, SIGKILL);
-  printf("%s: SIGCHLD waits: %d\n", news_of(child), is_pending(SIGCHLD));
+  news = news_of(child);
+  printf("%s: SIGCHLD waits: %d\n", news, is_pending(SIGCHLD));
   return 0;
 }
