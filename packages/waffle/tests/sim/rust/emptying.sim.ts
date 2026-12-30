@@ -1,4 +1,4 @@
-/** A page empties a file between two steps of bringing its contents, or the other way around. */
+/** A program empties a file between two steps of the page, which brings its contents, or the other way around. */
 import { expect, test } from "bun:test"
 import { Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
@@ -8,7 +8,7 @@ import { formatFiles } from "../../kernel/core.ts"
 import { BYTES, LONGEST, PAGES, PATH, SOURCE, testEmptying, type World } from "../disk/emptying.ts"
 import { coreOfPage } from "./build.ts"
 import { RUST_CHANGES } from "./planted.ts"
-import { rustTables } from "./volume-calls.ts"
+import { PROGRAM_OWNER, rustTables } from "./volume-calls.ts"
 
 const core = await coreOfPage(RUST_CHANGES)
 // 64 pages per fill, as in the other core. More than enough room for the file and its map.
@@ -29,7 +29,8 @@ function callsFor(pendingLength?: number) {
   const { memory } = tables
   formatFiles(memory, at, Durable.NO)
   const reads = tables.callsWith(noDisk)
-  const empties = tables.callsWith(noDisk)
+  // The page would take all of its steps at once.
+  const empties = tables.callsWith(noDisk, PROGRAM_OWNER)
   const fills = tables.callsWith(noDisk)
   if (pendingLength !== undefined) expect(reads.pend(PATH, SOURCE, pendingLength)).toBe(0)
   const facts = () => {
@@ -50,11 +51,15 @@ function callsFor(pendingLength?: number) {
 }
 
 type Calls = ReturnType<typeof callsFor>["reads"]
-function shorten(calls: Calls, size: number): void {
+/** Only the page brings contents, and a program can't open the file to write before they are there. */
+function shorten(page: Calls, calls: Calls, size: number): void {
+  use(page, (handle) => expect(page.fill(handle, BYTES)).toBe(0))
+  use(calls, (handle) => resize(calls, handle, size))
+}
+function use(calls: Calls, act: (handle: number) => void): void {
   const handle = calls.open(PATH, OpenFlag.WRITE, 0)
   expect(handle).toBeGreaterThan(0)
-  expect(calls.fill(handle, BYTES)).toBe(0)
-  resize(calls, handle, size)
+  act(handle)
   expect(calls.close(handle)).toBe(0)
 }
 
@@ -109,10 +114,10 @@ function world(there: number): World {
         empties.afterStep = step
       },
       empty,
-      shorten: (size) => shorten(empties, size),
+      shorten: (size) => shorten(fills, empties, size),
     },
     fill,
-    shorten: (size) => shorten(fills, size),
+    shorten: (size) => shorten(fills, fills, size),
     look: () => look(calls),
   }
 }

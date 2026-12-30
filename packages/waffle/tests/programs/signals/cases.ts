@@ -97,7 +97,49 @@ const LEADER = lines(
 )
 const KEEPS = "a signal that waits stays when it becomes ignored"
 const LOWEST = "it takes the lowest, whoever it was sent to"
-const cases: readonly Case[] = fatal.concat(everySignal, [
+/** What `child-flags` says when nothing is left of the flags for SIGCHLD that the program before it had. */
+const NO_CHILD_FLAGS = lines(
+  "SIGCHLD: default, flags 0",
+  "a child: exited with 3",
+  "another one: stopped by 19, SIGCHLD waits: 1",
+)
+const KEEPS_FLAGS = "the next program keeps the flags for SIGCHLD"
+/** To ignore it isn't a flag. That stays, and takes the children away. */
+const STILL_IGNORED = lines("SIGCHLD: ignored, flags 0", "a child: ECHILD")
+const childFlags = [
+  { way: "child-flags exec", starts: "exec starts" },
+  { way: "child-flags spawn", starts: "posix_spawn starts" },
+  { way: "child-flags-by-thread", starts: "a second thread starts with exec" },
+].flatMap(({ way, starts }): readonly Case[] => [
+  {
+    name: `a program that ${starts} can wait for its children after SA_NOCLDWAIT`,
+    script: `${way} wait`,
+    out: NO_CHILD_FLAGS,
+    fails: { typescript: KEEPS_FLAGS },
+  },
+  {
+    name: `a program that ${starts} hears of stops after SA_NOCLDSTOP`,
+    script: `${way} stop`,
+    out: NO_CHILD_FLAGS,
+    fails: { typescript: KEEPS_FLAGS },
+  },
+  {
+    name: `a program that ${starts} has no children to wait for when SIGCHLD was ignored`,
+    script: `${way} ignored`,
+    out: STILL_IGNORED,
+  },
+])
+const cases: readonly Case[] = fatal.concat(everySignal, childFlags, [
+  {
+    name: "a parent that ignores SIGCHLD isn't sent one, though it blocks it too",
+    script: "ignored-child",
+    out: lines(
+      "stopped by 19: SIGCHLD waits: 0",
+      "continued: SIGCHLD waits: 0",
+      "ECHILD: SIGCHLD waits: 0",
+    ),
+    fails: { typescript: "it finds the signal waiting" },
+  },
   {
     name: "of several signals the lowest comes first, and each once",
     script: "pending order",

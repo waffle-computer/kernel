@@ -19,7 +19,8 @@ export interface Page {
   readonly kernel: Kernel
   /** The row of the page among the processes. */
   readonly self: number
-  start(path: string, more?: Partial<StartRequest>): number
+  /** `isFirst`: as process number 1 of a system. */
+  start(path: string, more?: Partial<StartRequest>, isFirst?: boolean): number
   /** The page sends a program a signal. */
   kill(pid: number, signal?: Signal): void
   /** The status of the next program that is over. */
@@ -48,8 +49,8 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
     pageCore: core,
     kernel,
     self,
-    start: (path, more = {}) =>
-      startFor(kernel, self, packStart({ path, argv: [path], ...usual, ...more })),
+    start: (path, more = {}, isFirst = false) =>
+      startFor(kernel, self, packStart({ path, argv: [path], ...usual, ...more }), isFirst),
     kill: (pid, signal = Signal.KILL) => signalFrom(kernel, self, pid, signal),
     ended: async () => {
       for (;;) {

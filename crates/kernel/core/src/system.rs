@@ -20,8 +20,9 @@ mod record {
     pub const UNIT: u32 = 52;
     pub const BYTES: u32 = 64;
 }
-/// A page can have no more with memories of 32 bits, in pages of 4 KiB. Nothing is ever taken from what programs could have.
-const MEMORY: u32 = 1 << 20;
+/// What `sysinfo` and `/proc/meminfo` call the machine's memory, in pages of 4 KiB: all that a memory of 32 bits can have.
+/// Nothing is ever taken from it, because nobody knows how much the browser has left.
+pub const MEMORY_PAGES: u32 = 1 << 20;
 
 /// `struct sysinfo` is on the stage then.
 #[unsafe(no_mangle)]
@@ -45,8 +46,8 @@ pub extern "C" fn sysinfo(caller: u32) -> Answer {
         for (at, load) in record::LOADS.into_iter().zip(loads) {
             out.put_word(at, load.get() << MORE_BITS);
         }
-        out.put_word(record::ALL_MEMORY, MEMORY);
-        out.put_word(record::FREE_MEMORY, MEMORY);
+        out.put_word(record::ALL_MEMORY, MEMORY_PAGES);
+        out.put_word(record::FREE_MEMORY, MEMORY_PAGES);
         // Half a word, and what is behind it is 0 for as many processes as there can be.
         out.put_word(record::TASKS, tasks(locked.quiet()));
         out.put_word(record::UNIT, PAGE_BYTES);

@@ -19,7 +19,8 @@ use ground::tables::files::Descriptor;
 use ground::tables::processes::{Command, Lives, Process, Reason, SignalSet, Status};
 use ground::word::Named;
 
-/// What a program that begins doesn't get from the one before: descriptors that close with `exec`, and handlers of signals.
+/// What a program that begins doesn't get from the one before: descriptors that close with `exec`, and handlers of signals with
+/// their flags.
 #[unsafe(no_mangle)]
 pub extern "C" fn prepare_exec(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -43,6 +44,8 @@ fn begin_program(me: Locked, process: &Process) {
         }
     }
     me.set(process.caught(), SignalSet::NONE);
+    me.set(process.no_child_wait(), false);
+    me.set(process.no_child_stop(), false);
     me.set(process.critical(), 0);
     me.set(process.suspended(), false);
     me.set(process.taken(), None);
