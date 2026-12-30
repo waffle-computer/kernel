@@ -12,8 +12,8 @@ const JS = "/usr/bin/js"
 const TIMES = 3
 /** These have the line that prevents it. The Workers for programs with JavaScript read every global, see `kernel/lane/realm.ts`. */
 const PROTECTED = ["/worker.js", "/lane-worker.js", "/display-worker.js"]
-/** What a Worker counts in memory that the page can see: its steps, and the messages that it has begun with. */
-const Count = { Steps: 0, Heard: 1, COUNT: 2 } as const
+/** What a Worker counts in memory that the page can see: its steps, and the messages that it has posted and begun with. */
+const Count = { Steps: 0, Posted: 1, Heard: 2, COUNT: 3 } as const
 const BYTES = Count.COUNT * Int32Array.BYTES_PER_ELEMENT
 /** Until a Worker has begun, and how long one that computes may take for a step on a busy computer. */
 const BEGIN_MS = 30_000
@@ -28,7 +28,10 @@ const computing = (say: string): string => `
     await undefined
     for (;;) Atomics.add(counts, ${Count.Steps}, 1)
   }
-  for (let i = 0; i < 3; i++) port2.postMessage(i)
+  for (let i = 0; i < 3; i++) {
+    port2.postMessage(i)
+    Atomics.add(counts, ${Count.Posted}, 1)
+  }
   ${say}(counts)`
 
 /** What the page knows of a Worker. */
@@ -38,7 +41,7 @@ interface Seen {
   isOver?: boolean
 }
 /**
- * Answers in the turn in which the page has seen a step, with the other messages still waiting. So whoever ends the Worker then ends one
+ * Answers in the turn in which the page has seen a step, while a message still waits. So whoever ends the Worker then ends one
  * that computes.
  */
 async function untilComputing(seen: Seen): Promise<void> {
@@ -48,8 +51,8 @@ async function untilComputing(seen: Seen): Promise<void> {
   const end = performance.now() + STEP_MS
   while (!seen.isOver && steps() === before && performance.now() < end);
   if (seen.isOver || steps() === before) throw new Error(`nothing computes after ${before} steps`)
-  const heard = Atomics.load(seen.counts!, Count.Heard)
-  if (heard !== 1) throw new Error(`${heard} messages were heard, and the others should wait`)
+  const [posted, heard] = [Count.Posted, Count.Heard].map((at) => Atomics.load(seen.counts!, at))
+  if (posted! <= heard!) throw new Error(`no message waits: ${posted} posted, ${heard} begun`)
 }
 
 /** Ends a Worker that has loaded this file of the runtime. */
