@@ -33,7 +33,7 @@ export const written: Readonly<Record<string, Written>> = {
   },
   "takes-the-volume-from-whoever-came-first": {
     times: { delay: 2, stop: 2000 },
-    waits: { 3: [0, 160, 4] },
+    waits: { 4: [0, 160, 4] },
   },
   "takes-the-volume-of-a-worker-that-still-saves": {
     times: { work: 400, suspend: 100 },

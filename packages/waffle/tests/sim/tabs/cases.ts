@@ -23,6 +23,8 @@ export const repairedCases: Readonly<Record<string, TabsInput>> = {
     tabs: [DESKTOP],
     steps: [
       step(Act.WRITE, 0, REST_MS),
+      // So its disk Worker doesn't close the file by itself.
+      step(Act.SUSPEND, 0, 600),
       step(Act.CLEAR, 0, 600),
       step(Act.CRASH, 0, 30),
       step(Act.OPEN, 0, 60, 1),

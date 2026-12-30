@@ -23,8 +23,8 @@ export const Engine = {
    */
   Chromium: "chromium",
   /**
-   * As Chromium can clear, too: the locks are the same for everybody, and a disk Worker with a file from before never comes back from
-   * closing it. Then the browser doesn't end that Worker either, whatever becomes of its page. Seen in 159 and 161.
+   * As Chromium can clear, too: the locks are the same for everybody, and a disk Worker that is ended with a file from before open never
+   * comes back from closing it. So it is never gone, whatever becomes of its page. Seen in 159 and 161.
    */
   StuckChromium: "stuck-chromium",
   /** A clear closes all files and leaves the locks alone. A page that is stopped loses its locks, and its Workers keep theirs. */
@@ -79,6 +79,8 @@ export interface Page<Exports = unknown> extends Client {
 export interface Worker extends Client {
   /** The page has ended it, or has itself ended. */
   isEnding: boolean
+  /** The site's data was cleared while it had a file open. */
+  hasOldFile: boolean
   /** It never does anything any more, and has all its locks for good. See `Engine.StuckChromium`. */
   isStuck: boolean
   /** When that was, and when the browser was done with it, in ms. */
@@ -285,6 +287,7 @@ export class Browser {
     const worker = Object.assign(client ?? this.never(actor.name), {
       actor,
       isEnding: false,
+      hasOldFile: false,
       isStuck: false,
       endingAt: Infinity,
       goneAt: Infinity,
@@ -299,7 +302,10 @@ export class Browser {
     worker.isEnding = true
     worker.endingAt = this.world.now / TICKS_PER_MS
     this.later("worker ends", worker, this.pause("stop"), () => {
-      if (!worker.isStuck) this.killWorker(worker)
+      const isStuck =
+        this.engine === Engine.StuckChromium && worker.hasOldFile && worker.files.holding
+      if (isStuck) return this.stick(worker)
+      this.killWorker(worker)
     })
   }
   /** The browser ends it at once, as when it needs its memory. */
@@ -389,7 +395,7 @@ export class Browser {
       return this.setUpLocks()
     }
     if (this.engine === Engine.StuckChromium) {
-      for (const worker of this.workers) if (worker.files.holding) this.stick(worker)
+      for (const worker of this.workers) worker.hasOldFile ||= worker.files.holding
       return this.origin.clearKeepingLocks()
     }
     this.origin.opfs.clearAndSever()
