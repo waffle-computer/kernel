@@ -22,22 +22,37 @@ import {
   PROC_BASE,
   ProcState,
   StoreErrno,
+  type StoreStat,
 } from "../../../../core.ts"
 import { FilesInRust } from "../../../../core/files-in-rust.ts"
 import type { PipesInRust } from "../../../../core/pipes-in-rust.ts"
 import { required } from "../../../../core/starting-in-rust.ts"
-import type { PageFiles } from "../../../page-files.ts"
 import type { Directories } from "../../directories.ts"
 import { KernelError } from "../../kernel-error.ts"
 import type { Notices } from "../../notices.ts"
 import { rowOf, type SocketPlace } from "../socket-file.ts"
+import { bringContents, type ContentsWorld } from "./contents.ts"
 import { canceled } from "./errors.ts"
 import { openReadable } from "./open-file.ts"
 
-export interface TransferWorld {
+/** The page's reads at a place, see `FileVisits`. The position that a program shares stays where it is. */
+export interface Visits {
+  /**
+   * Shows `copy` bytes from `offset` on, once, or never when there are none. They can be fewer than `length`. Answers how long the file
+   * is, or a negative errno, and rejects with the signal's reason.
+   */
+  visit(
+    file: { readonly slot: number; readonly fd: number },
+    offset: number,
+    length: number,
+    signal: AbortSignal,
+    copy: (bytes: Uint8Array) => void,
+  ): Promise<number>
+}
+export interface TransferWorld extends ContentsWorld {
   readonly core: PageInRust
   readonly kernel: Kernel
-  readonly files: PageFiles
+  readonly visits: Visits
   readonly notices: Notices
   readonly directories: () => Promise<Directories>
   /** The process that has the page's sockets, see `Outside.slot`. */
@@ -53,6 +68,8 @@ export interface Nature {
 }
 const PIPES: ReadonlySet<number> = new Set([FileKind.PipeRead, FileKind.PipeWrite, Kind.FIFO])
 const REGULAR: ReadonlySet<number> = new Set([FileKind.Regular, FileKind.Image])
+/** One visit takes no more. */
+const MOST_BYTES = 256 * 1024
 type IsOver = () => boolean
 const never: IsOver = () => false
 
@@ -98,16 +115,45 @@ export class Descriptors {
     }
   }
 
-  /** Opens a regular file to read it, as far as the user of the service may. */
-  async openFile(place: SocketPlace): Promise<number> {
+  /** Opens a regular file to read it, as far as the user of the service may. Whoever gets the descriptor finds its contents there. */
+  async openFile(place: SocketPlace, signal: AbortSignal): Promise<number> {
     const { core, slot } = this.world
     const directories = await this.world.directories()
     // Only for this call. It would keep a note of the file as long as it lives, and the descriptor is enough.
     const opener = new FilesInRust(core, slot)
-    const handle = await this.onFiles("open a file for a service", () =>
-      openReadable(opener, rowOf(directories, place), place),
-    )
-    return opener.descriptorOf(handle)!.fd
+    const handle = await this.onFiles("open a file for a service", () => {
+      signal.throwIfAborted()
+      return openReadable(opener, rowOf(directories, place), place)
+    })
+    const { fd } = opener.descriptorOf(handle)!
+    try {
+      await this.mustHaveContents(fd, signal)
+      return fd
+    } catch (error) {
+      await this.close(fd)
+      throw error
+    }
+  }
+  /** It looks at the descriptor each time. By now the path can be another file's. */
+  private async mustHaveContents(fd: number, signal: AbortSignal): Promise<void> {
+    for (;;) {
+      const stat = await this.statOf(fd, signal)
+      if (stat.aux === 0) return
+      await bringContents(this.world, stat, signal)
+    }
+  }
+  private async statOf(fd: number, signal: AbortSignal): Promise<StoreStat> {
+    const { core, slot } = this.world
+    let stat: StoreStat | undefined
+    await this.onFiles("look at a file", () => {
+      signal.throwIfAborted()
+      const facts = core.lookAtOpen(slot, fd)
+      if (typeof facts !== "object") return core.sure(facts)
+      ;({ stat } = facts)
+      return 0
+    })
+    if (!stat) throw refused(-StoreErrno.NOENT, "look at a file")
+    return stat
   }
   /** Sealed and only to read. */
   createMemfd(bytes: Uint8Array, name: Uint8Array): Promise<number> {
@@ -137,19 +183,31 @@ export class Descriptors {
     await kernel.whenFree(close, undefined, this.patience())
   }
 
-  /** From this place on, and less than was asked for only at the end of the file. */
-  async readAt(fd: number, offset: number, length: number): Promise<Uint8Array<ArrayBuffer>> {
-    const { core, slot } = this.world
+  /**
+   * From this place on, and less than was asked for only at the end of the file. An installed program that its sender has not read yet
+   * is no ordinary open file, and only a visit can read it.
+   */
+  async readAt(
+    fd: number,
+    offset: number,
+    length: number,
+    signal: AbortSignal,
+  ): Promise<Uint8Array<ArrayBuffer>> {
+    const { slot, visits } = this.world
+    await this.mustHaveContents(fd, signal)
     const into = new Uint8Array(length)
     let done = 0
-    while (done < length) {
-      const count = await this.onFiles("read a file", () =>
-        core.sure(core.read(slot, fd, into.subarray(done), offset + done)),
-      )
-      if (count === 0) return into.slice(0, done)
-      done += count
+    const copy = (bytes: Uint8Array): void => {
+      into.set(bytes, done)
+      done += bytes.length
     }
-    return into
+    // A visit that finds nothing more is at the end of the file.
+    for (let before = -1; done < length && done > before;) {
+      before = done
+      const most = Math.min(length - done, MOST_BYTES)
+      must(await visits.visit({ slot, fd }, offset + done, most, signal, copy), "read a file")
+    }
+    return done < length ? into.slice(0, done) : into
   }
   /** What is there, as soon as there is something. No bytes when nobody can write any more. */
   async readPipe(fd: number, most: number, isOver: IsOver): Promise<Uint8Array<ArrayBuffer>> {

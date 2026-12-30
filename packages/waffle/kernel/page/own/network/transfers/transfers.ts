@@ -55,6 +55,8 @@ export class Transfers {
   /** What makes or closes something. */
   private readonly running = new Set<Promise<unknown>>()
   private ending: Promise<void> | undefined
+  /** Aborted when the end begins, for whatever waits for a file. */
+  private readonly stopping = new AbortController()
 
   constructor(private readonly world: TransferWorld) {
     this.descriptors = new Descriptors(world)
@@ -64,7 +66,8 @@ export class Transfers {
     return (this.ending ??= this.stop())
   }
   private async stop(): Promise<void> {
-    const { running, transfers } = this
+    const { running, stopping, transfers } = this
+    stopping.abort(isEnded())
     for (const id of Array.from(transfers.keys())) void this.track(this.drop(id))
     while (running.size > 0) await Promise.allSettled(running)
     this.descriptors.stop()
@@ -103,9 +106,13 @@ export class Transfers {
     return transfer
   }
 
-  /** The user of the service has to be allowed to read it. Links are not followed. */
+  /**
+   * The user of the service has to be allowed to read it. Links are not followed. Contents that come later are brought first, which
+   * can take as long as a download, and there is no ID for a file that nobody could read.
+   */
   async openFile(place: SocketPlace): Promise<string> {
-    const [id] = await this.made(async () => [await this.descriptors.openFile(place)])
+    const { signal } = this.stopping
+    const [id] = await this.made(async () => [await this.descriptors.openFile(place, signal)])
     return id!
   }
   async createMemfd(bytes: Uint8Array, name: Uint8Array): Promise<string> {
@@ -175,9 +182,10 @@ export class Transfers {
     this.mustBeReadable(held.fd)
     if (offset < 0n || offset > BigInt(Number.MAX_SAFE_INTEGER - length))
       throw wrong(Errno.EINVAL, "No place in a file")
+    const { signal } = this.stopping
     const letGo = held.pin()
     try {
-      return await this.track(this.descriptors.readAt(held.fd, Number(offset), length))
+      return await this.track(this.descriptors.readAt(held.fd, Number(offset), length, signal))
     } finally {
       await letGo()
     }

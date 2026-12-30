@@ -20,11 +20,13 @@ export function openReadable(files: FilesInRust, row: number, place: SocketPlace
   if (row < 0) return row
   const folder = files.look(".", { from: row })
   if (typeof folder !== "object") return files.sure(folder)
+  if (!folder.stat) return -StoreErrno.NOENT
+  // Before the name is looked up. Whoever may not search a directory doesn't learn either which names are missing in it.
+  if (!may(folder.stat, place, MAY_SEARCH)) return -StoreErrno.ACCES
   const facts = files.look(place.name, { from: row })
   if (typeof facts !== "object") return files.sure(facts)
   const { stat } = facts
-  if (!folder.stat || !stat) return -StoreErrno.NOENT
-  if (!may(folder.stat, place, MAY_SEARCH)) return -StoreErrno.ACCES
+  if (!stat) return -StoreErrno.NOENT
   if (stat.type !== FileType.FILE) return -StoreErrno.NOTSUP
   if (!may(stat, place, MAY_READ)) return -StoreErrno.ACCES
   const beside = { acts: ActsAs.Itself, from: row, expected: stat, changed: stat }

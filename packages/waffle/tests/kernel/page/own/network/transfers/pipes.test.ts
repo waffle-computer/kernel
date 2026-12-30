@@ -5,7 +5,7 @@ import type { Transfers } from "../../../../../../kernel/page/own/network/transf
 import { isInRust } from "../../../../core/files.ts"
 import { LockKeeper } from "../../../../lock-keeper.ts"
 import { chooseForFile } from "../../../../scene.ts"
-import { codeOf, encoder, numberOf, patternOf, textOf, world } from "./world.ts"
+import { codeOf, encoder, isWaiting, numberOf, patternOf, textOf, world } from "./world.ts"
 
 await chooseForFile(afterAll)
 
@@ -15,14 +15,6 @@ const CHUNK = 65_536
 const KEEPER = 5
 const NO_NAME = new Uint8Array(0)
 
-/** Several turns of the page, in which a call that need not wait would be over. */
-async function isWaiting(work: Promise<unknown>): Promise<boolean> {
-  const over = work.then(
-    () => false,
-    () => false,
-  )
-  return Promise.race([over, Bun.sleep(20).then(() => true)])
-}
 /** Fills it until nothing more finds room. Answers how much that was. */
 async function fill(transfers: Transfers, write: string): Promise<number> {
   const first = await transfers.writePipe(write, patternOf(CHUNK - 100))

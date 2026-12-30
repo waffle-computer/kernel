@@ -1,20 +1,19 @@
 /** A listener's transfers on real tables, without a socket: a fork gets what the page has open, and a program opens what the page takes over. */
 import { afterEach } from "bun:test"
-import { Directories } from "../../../../../../kernel/page/own/directories.ts"
 import { KernelError } from "../../../../../../kernel/page/own/kernel-error.ts"
-import { Notices } from "../../../../../../kernel/page/own/notices.ts"
 import {
   type ReadableFile,
   Transfers,
 } from "../../../../../../kernel/page/own/network/transfers/transfers.ts"
+import { FileVisits } from "../../../../../../kernel/shared-memory/files/visit.ts"
 import { Outside } from "../../../../../../kernel/sockets/outside.ts"
 import { Errno as VfsErrno, VfsErrnoError } from "../../../../../../vfs/errno.ts"
 import { countsOf } from "../../../../audit/counts.ts"
 import { Callers } from "../../../../callers.ts"
 import { Domain, Errno, P, SocketType, StoreErrno, Task } from "../../../../core.ts"
 import { endProcess } from "../../../../processes.ts"
-import type { Someone } from "../../../beside.ts"
-import { machineOf } from "../../../api/life/machine.ts"
+import { patiently, type Someone } from "../../../beside.ts"
+import { sourcePage, type Wanted } from "../../../api/pixels/source-page.ts"
 
 export const FOLDER = "/tmp"
 export const encoder = new TextEncoder()
@@ -35,8 +34,12 @@ const nameIn = (numbers: object, errno: number): string | undefined =>
 function nameOf(error: unknown): string {
   if (error instanceof VfsErrnoError) return nameIn(VfsErrno, error.errno) ?? String(error)
   if (!(error instanceof KernelError)) return String(error)
-  const name = nameIn({ ...StoreErrno, ...Errno }, error.errno)
-  return name ? `E${name}` : String(error)
+  return errnoName(error.errno)
+}
+/** Of what a program's call has answered, without the sign. */
+export function errnoName(errno: number): string {
+  const name = nameIn({ ...StoreErrno, ...Errno }, errno)
+  return name ? `E${name}` : `errno ${errno}`
 }
 /** The name of the error that a call ends with, or `ok`. */
 export async function codeOf(work: () => unknown): Promise<string> {
@@ -48,23 +51,48 @@ export async function codeOf(work: () => unknown): Promise<string> {
   }
 }
 
+/** Several turns of the page, in which a call that need not wait would be over. */
+export async function isWaiting(work: Promise<unknown>): Promise<boolean> {
+  const over = work.then(
+    () => false,
+    () => false,
+  )
+  return Promise.race([over, Bun.sleep(20).then(() => true)])
+}
+
 export interface Peer {
   readonly program: Someone
   end(): void
 }
 
-export async function world() {
-  const { kernel, files, core, beside } = machineOf()
+/** A real page with everything but Workers. `hasDisk` and `tool` are those of `sourcePage`. */
+export async function world(wanted: Wanted = {}) {
+  const source = await sourcePage(wanted)
+  atEnd(() => source.end())
+  const { beside, page } = source
+  const started = await page.started
+  const { bring, core, files, image, kernel, notices } = started
   if (!core) throw new Error("only the core in Rust passes files")
+  // What is made there belongs to root too, so that the mode decides for everybody else.
+  await patiently(() => beside.root.mkdir(FOLDER, 0o755, { uid: 0, gid: 0 }))
   const outside = await Outside.start(kernel, { core })
   atEnd(() => outside.stop())
-  const notices = new Notices(kernel.words)
-  atEnd(() => notices.stop())
-  const directories = new Directories(files)
+  const directories = await page.directories()
   const { slot } = outside
   const listener = (): Transfers => {
-    const all = { core, kernel, files, notices, slot, directories: async () => directories }
-    const transfers = new Transfers(all)
+    const transfers = new Transfers({
+      bring,
+      core,
+      directories: page.directories,
+      files,
+      image,
+      kernel,
+      lost: page.life.ownership.lost,
+      notices,
+      slot,
+      supplies: page.supplies,
+      visits: new FileVisits(core, (step) => files.patient(step)),
+    })
     atEnd(() => transfers.end())
     return transfers
   }
@@ -99,6 +127,8 @@ export async function world() {
     listener,
     notices,
     outside,
+    /** The process of the page's sockets. */
+    own,
     /** Opens what a message would have brought. */
     arrived: beside.programIn(slot),
     peer,
@@ -110,6 +140,8 @@ export async function world() {
     place,
     root,
     slot,
+    source,
+    supplies: page.supplies,
     system,
   }
 }
