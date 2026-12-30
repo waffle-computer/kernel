@@ -142,7 +142,7 @@ export const planInRust = (dice: Dice): LivesPlan =>
   planOf(dice, { opening: 1600, all: 2100 }, DISK_STEPS_IN_RUST)
 export const lockLives: ThreadSuite<LivesPlan> = {
   name: "lock-lives",
-  program: join(import.meta.dir, "lives-program.ts"),
+  program: join(import.meta.dir, "typescript-program.ts"),
   always: Object.values<string>(LockProperty).concat(
     Object.values(LivesProperty),
     Object.values(ThreadProperty),
