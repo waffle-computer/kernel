@@ -359,6 +359,9 @@ const isForTypescript = (answer: number): boolean =>
 const orThere = (answer: number): number | undefined =>
   isForTypescript(answer) || answer === Answer.NEEDS ? undefined : answer
 
+/** Rust rejected the packed caller before starting a change. There is nothing to abandon. */
+export class InvalidCaller extends RangeError {}
+
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
 export abstract class HostCalls {
   abstract readonly kernel: WebAssembly.Exports
@@ -587,6 +590,7 @@ export abstract class HostCalls {
     try {
       return work()
     } catch (error) {
+      if (error instanceof InvalidCaller) throw error
       this.abandon()
       throw error
     }

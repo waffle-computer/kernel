@@ -12,6 +12,8 @@ use crate::word::Named;
 // these names.
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
+    #[link_name = "bad_caller"]
+    safe fn host_bad_caller(caller: u32);
     #[link_name = "now"]
     safe fn host_now() -> f64;
     #[link_name = "moment"]
@@ -44,6 +46,13 @@ unsafe extern "C" {
     safe fn host_closed(ticket: i32) -> i32;
     #[link_name = "random"]
     safe fn host_random(bytes: u32);
+}
+/// The host throws a RangeError before the call touches the tables. Even a returning import cannot continue the call.
+#[cold]
+#[inline(never)]
+pub fn bad_caller(caller: u32) -> ! {
+    host_bad_caller(caller);
+    crate::trap()
 }
 /// Milliseconds since the epoch, for the times of files.
 #[inline(always)]

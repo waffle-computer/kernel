@@ -1023,9 +1023,11 @@ export class Kernel extends Scheduler {
 
   /** The program of `slot` is over. With `THREAD_OVER` only a thread is, or else its whole process. */
   end(slot: number, status: number): void {
-    if (slot < 0) throw new RangeError(`no process ${slot}`)
     const isUnplaced = this.core?.end(slot, status)
-    if (isUnplaced === undefined) this.change(this, this.leaveLocked, slot, status)
+    if (isUnplaced === undefined) {
+      if (slot < 0) throw new RangeError(`no process ${slot}`)
+      this.change(this, this.leaveLocked, slot, status)
+    }
     if (isUnplaced) this.demandWorker()
   }
 

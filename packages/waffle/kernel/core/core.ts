@@ -11,7 +11,7 @@ import { TABLES_VERSION } from "../tables-version.ts"
 import { NO_PROGRAM } from "../worker/task/unfinished.ts"
 import { AREA, WANTED_NAME } from "./area.ts"
 import type { BrokenTables } from "./broken-tables.ts"
-import { type Contents, HostCalls, isOutOfStack } from "./host-calls.ts"
+import { type Contents, HostCalls, InvalidCaller, isOutOfStack } from "./host-calls.ts"
 import { THROWN } from "../abi/module-shape.ts"
 import { Part } from "./part.ts"
 import { Answer, Caller } from "./shared-numbers.ts"
@@ -182,6 +182,9 @@ export class RustCore extends HostCalls {
     this.held = new HeldPages(area, at)
     this.wanted = new Int32Array(area.buffer, area.byteOffset + AREA.WANTED, WANTED_NAME.WORDS)
     const host = {
+      bad_caller: (caller: number) => {
+        throw new InvalidCaller(`no process ${caller}`)
+      },
       now: () => this.now(),
       moment: () => this.moment(),
       of_wall: (ms: number) => toShared(ofWall(ms)),
