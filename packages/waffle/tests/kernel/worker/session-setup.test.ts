@@ -59,10 +59,10 @@ test("the parent puts two children in the first child's group", () => {
 test("restoring the default action with a pending fatal signal ends the caller", () => {
   const { by, kernel, seat, signals } = makeWorld()
   const caller = seat.proc
-  by.setSignal(caller, Signal.TERM, SignalMode.HANDLE)
-  signals.kill(caller.pid, Signal.TERM)
+  by.setSignal(caller, Signal.INT, SignalMode.HANDLE)
+  signals.kill(caller.pid, Signal.INT)
   expect(kernel.proc(caller.slot, P.Kill)).toBe(0)
-  expect(by.changeSignal(caller, Signal.TERM, SignalMode.DEFAULT)).toBe(GONE)
-  expect(kernel.proc(caller.slot, P.Kill)).toBe(Signal.TERM)
+  expect(by.changeSignal(caller, Signal.INT, SignalMode.DEFAULT)).toBe(GONE)
+  expect(kernel.proc(caller.slot, P.Kill)).toBe(Signal.INT)
   expect(seat.proc).toBe(caller)
 })
