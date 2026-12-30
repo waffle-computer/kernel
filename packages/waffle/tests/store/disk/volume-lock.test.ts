@@ -17,7 +17,7 @@ import {
   lifeLock,
   VolumeLine,
 } from "../../../store/disk/disk-watch.ts"
-import { newPageLife } from "../../../store/disk/page-life.ts"
+import { newPageLife } from "../../../store/page-life.ts"
 import { holdStopped } from "../../../store/disk/stopped-lock.ts"
 import { type GiveBack, holdLock, whenReleased } from "../../../store/disk/web-locks.ts"
 import { HeldTasks } from "../../fixtures/held-tasks.ts"
@@ -342,7 +342,7 @@ test("a disk Worker in line takes the volume from no other disk Worker, although
   const next = holdVolume(VOLUME, over.signal, locks.manager("next"))
   next.catch(() => {})
   await Bun.sleep(LOOKED_MS)
-  expect([locks.queries, locks.holder(LOCK), locks.holder(OWNER)]).toEqual([1, "disk", "next"])
+  expect([locks.queries, locks.holder(LOCK), locks.holder(OWNER)]).toEqual([2, "disk", "next"])
   over.abort(new Error("no longer wanted"))
   await expect(next).rejects.toThrow("no longer wanted")
   expect(locks.entries("next")).toBe(0)

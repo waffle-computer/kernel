@@ -194,10 +194,8 @@ export const mutants: readonly SuiteMutant[] = [
     // A page that only looks can be stopped with the lock beside the volume, too.
     name: "waits-for-a-page-that-looks",
     file: DISK_WATCH,
-    find: "    endVolume = await holdLock(locks, volumeLock(volume), eitherOf(late, unwanted), lose).finally(\n",
-    replace: `    await Promise.all(beside)
-    endVolume = await holdLock(locks, volumeLock(volume), eitherOf(late, unwanted), lose).finally(
-`,
+    find: "    endVolume = await holdLock(\n",
+    replace: "    await Promise.all(beside)\n    endVolume = await holdLock(\n",
     caughtBy: Rule.SETTLES,
   },
   {
@@ -457,8 +455,8 @@ export const mutants: readonly SuiteMutant[] = [
     // A clear came after it had compared the folder. Listed then, the old one breaks the site's files for everybody.
     name: "lists-the-folder-without-one-more-look",
     file: storeFile("disk-file.ts"),
-    find: "  await stopIfCleared(found)\n  const { own, older }",
-    replace: "  const { own, older }",
+    find: "  await stopIfCleared(found)\n  return { names: ",
+    replace: "  return { names: ",
     caughtBy: Rule.TELLS_WHY,
   },
   {

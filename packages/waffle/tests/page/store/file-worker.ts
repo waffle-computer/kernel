@@ -4,7 +4,7 @@ import { checksum } from "../../../store/log/checksum.ts"
 import { PAGE } from "../../../kernel/tables/store.ts"
 import { R } from "../../../store/disk/root.ts"
 import { holdFile, holdVolume, lifeLock } from "../../../store/disk/disk-watch.ts"
-import { newPageLife } from "../../../store/disk/page-life.ts"
+import { newPageLife } from "../../../store/page-life.ts"
 import { holdLock, locksBeside } from "../../../store/disk/web-locks.ts"
 import { Deed, type Order } from "./trouble.ts"
 

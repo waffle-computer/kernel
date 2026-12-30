@@ -24,7 +24,7 @@ import {
 import { MountOver } from "../../../../store/disk/disk-loop.ts"
 import type { Databases } from "../../../../store/database.ts"
 import { lifeLock } from "../../../../store/disk/disk-watch.ts"
-import { newPageLife } from "../../../../store/disk/page-life.ts"
+import { newPageLife } from "../../../../store/page-life.ts"
 import { type Sign, type SignBook, SiteSign } from "../../../../store/disk/site-sign.ts"
 import { holdLock } from "../../../../store/disk/web-locks.ts"
 import { keepForGoingBack } from "../../../store/disk/kept-pages.ts"

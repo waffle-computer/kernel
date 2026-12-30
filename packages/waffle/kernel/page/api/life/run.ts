@@ -5,7 +5,7 @@ import {
   type RuntimeReservations,
 } from "../../../../memory/reservations.ts"
 import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
-import { newPageLife } from "../../../../store/disk/page-life.ts"
+import { newPageLife } from "../../../../store/page-life.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-stage.ts"
 import { CountedMemory } from "../../memory/counted-memory.ts"

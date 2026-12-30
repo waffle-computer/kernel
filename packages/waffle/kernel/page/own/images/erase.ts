@@ -1,7 +1,7 @@
 /** Erases a volume that nobody can open any more, in a disk Worker that does nothing else. */
 import type { RuntimeOptions } from "../../../../runtime.ts"
 import { watchSign } from "../../../../store/disk/disk-watch.ts"
-import { newPageLife } from "../../../../store/disk/page-life.ts"
+import { newPageLife } from "../../../../store/page-life.ts"
 import { FIRST_LOOK_MS, type Sign } from "../../../../store/disk/site-sign.ts"
 import { KeptLock } from "../../../../store/disk/web-locks.ts"
 import { within } from "../../../../store/patience.ts"

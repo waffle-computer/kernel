@@ -1,7 +1,7 @@
 import { type Databases, isThere } from "../database.ts"
 import { LIMIT_MS, patiently } from "../patience.ts"
 import { doubtFile } from "./disk-hold.ts"
-import { isPageLife } from "./page-life.ts"
+import { isPageLife } from "../page-life.ts"
 import { openSign, readSign, type Sign, SITE_SIGN, youthLeft } from "./site-sign.ts"
 import { ASK_AGAIN_MS, askForStopped } from "./stopped-lock.ts"
 import {
@@ -43,8 +43,7 @@ const FILE = "file:"
 export const holdFile = async (
   path: string,
   locks: Pick<LockManager, "request"> = navigator.locks,
-): Promise<void> =>
-  void (await holdLock(locks, FILE + path + FILE_END + crypto.randomUUID()))
+): Promise<void> => void (await holdLock(locks, FILE + path + FILE_END + crypto.randomUUID()))
 /**
  * A page has this while it takes a volume's lock away. Nobody can tell the browser from whom, so it can hit whoever has got the volume
  * just then. That one waits for this lock, and then knows whether it still has the volume.
