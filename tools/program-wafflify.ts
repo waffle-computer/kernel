@@ -13,8 +13,11 @@ import { fileURLToPath } from "node:url"
 import type { PreparedReceipt } from "../packages/waffle/interrupt/prepared.ts"
 import {
   preparationContract,
+  storeNotesAddress,
+  wafflifyIdentity,
   wafflifyProcessOperation,
   type ProcessProgram,
+  type WafflifyOptions,
 } from "./program-preparation.ts"
 import { installRuntimeSourceResolution } from "./runtime-source.ts"
 
@@ -147,20 +150,15 @@ export const { programProfile, preparedInstrumentationImports, wafflifyPreparati
 export function preparedImportsOf(derivation: unknown): string[] {
   const operation = preparationStep(derivation)
   const receipt = preparingRuntime().prepared.parsePreparedReceipt(operation.receipt)
-  return preparedInstrumentationImports(receipt.profile, operation.storeNotes === true)
+  return preparedInstrumentationImports(
+    receipt.profile,
+    storeNotesAddress(operation.storeNotes) !== undefined,
+  )
 }
 
-/** What staged-program cache keys record about preparation: the tool revision and the interrupt
- * rewriter revision it embeds, not the CLI binary's hash. */
-export function wafflifyCacheIdentity(): {
-  readonly revision: number
-  readonly interruptRevision: number
-} {
-  const { prepared, rewriter } = preparingRuntime()
-  return {
-    revision: prepared.WAFFLIFY_REVISION,
-    interruptRevision: rewriter.INTERRUPT_REWRITER_REVISION,
-  }
+/** The tool revisions and any guest reservation embedded by the recipe. */
+export function wafflifyCacheIdentity(options: WafflifyOptions = {}) {
+  return wafflifyIdentity(preparingRuntime(), options)
 }
 
 function record(value: unknown): Record<string, unknown> {
