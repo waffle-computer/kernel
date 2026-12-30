@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all that the page, its Workers and the core have to agree about. Each of them has to say the same one.
-pub const VERSION: i32 = -1285632503;
+pub const VERSION: i32 = -299381487;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -342,7 +342,6 @@ crate::numbered! { FileKind
     Free = 0,
     PipeRead = 1,
     PipeWrite = 2,
-    Terminal = 4,
     Regular = 5,
     Directory = 6,
     Device = 7,
@@ -851,8 +850,6 @@ pub mod store {
 }
 pub mod terminal {
     pub const STATE: u32 = 0;
-    pub const INPUT: u32 = 4;
-    pub const OUTPUT: u32 = 8;
     pub const FOREGROUND: u32 = 12;
     pub const ROWS: u32 = 16;
     pub const COLUMNS: u32 = 20;

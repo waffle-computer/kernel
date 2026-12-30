@@ -409,7 +409,6 @@ fn handle_of(quiet: Quiet, file: FileId) -> Option<HandleId> {
         Behind::Fifo => Some(row.fifo_name(quiet)),
         Behind::Elsewhere => row.broken(ground::Place::InvalidOpenFileKind),
         Behind::Pipe(_)
-        | Behind::Terminal
         | Behind::Tty
         | Behind::Master
         | Behind::Event

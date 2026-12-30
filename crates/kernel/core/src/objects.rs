@@ -32,7 +32,6 @@ impl Object {
             FileKind::Free
             | FileKind::PipeRead
             | FileKind::PipeWrite
-            | FileKind::Terminal
             | FileKind::Regular
             | FileKind::Directory
             | FileKind::Device

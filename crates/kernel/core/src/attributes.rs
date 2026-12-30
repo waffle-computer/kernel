@@ -11,7 +11,7 @@ use crate::pipes::{held, pipe_time};
 use crate::proc;
 use crate::stat::{Head64, read_row};
 use crate::terminals::{self, TerminalName};
-use abi::layout::{Errno, FileType, file_system, may, set_time, store, terminal_device, told};
+use abi::layout::{Errno, FileType, file_system, may, set_time, store, told};
 use abi::{Answer, Refusal, follow};
 use core::arch::wasm32::v128;
 use ground::Place;
@@ -89,7 +89,6 @@ fn tell(quiet: Option<Quiet>, me: Caller, file: FileId) -> Result<&'static Found
         // An inherited file can change even when this process has only one thread.
         Behind::Pipe(_) | Behind::Socket if quiet.is_none() => return Err(ANOTHER_BY_NOW),
         Behind::Pipe(_)
-        | Behind::Terminal
         | Behind::Tty
         | Behind::Master
         | Behind::Event
@@ -135,11 +134,6 @@ fn tell_by_row(
             out.accessed().put(shared.accessed().get());
             out.modified().put(shared.modified().get());
             out.changed().put(shared.changed().get());
-        }
-        Behind::Terminal => {
-            tell_row(out, file.index(), file_system::TERMINALS, FileType::Char);
-            let device = terminal_device::PTY_MAJOR + row.terminal().get().index() as i32;
-            out.device_or_pages().put(device as u32);
         }
         Behind::Event
         | Behind::Timer

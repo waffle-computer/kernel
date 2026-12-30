@@ -114,7 +114,6 @@ fn close_file(me: Locked, file: FileId, behind: Behind) {
         Behind::Watching => notices::close(me, row.inotify().get()),
         Behind::Process => process_files::close(me, row.process().get()),
         Behind::Pipe(_)
-        | Behind::Terminal
         | Behind::Tty
         | Behind::Master
         | Behind::Socket

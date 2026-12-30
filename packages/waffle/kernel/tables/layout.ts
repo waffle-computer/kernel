@@ -363,7 +363,6 @@ export enum FileKind {
   Free = 0,
   PipeRead = 1,
   PipeWrite = 2,
-  Terminal = 4,
   /** From here on, `Target` is a handle of the file store. */
   Regular = 5,
   Directory = 6,
@@ -415,8 +414,6 @@ export enum I {
 export enum T {
   /** 1 when in use. */
   State = 0,
-  Input = 1,
-  Output = 2,
   Foreground = 3,
   Rows = 4,
   Columns = 5,

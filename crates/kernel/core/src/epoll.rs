@@ -80,7 +80,7 @@ fn control(
     };
     // All of this is in the order of Linux. These are always ready, and nobody may watch them.
     let behind = Behind::of(file.row().kind().get());
-    if matches!(behind, Behind::Store | Behind::Terminal | Behind::Folder) {
+    if matches!(behind, Behind::Store | Behind::Folder) {
         return Err(Errno::EPERM.into());
     }
     if !own.row().kind().is(FileKind::Epoll) || own == file {
