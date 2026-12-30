@@ -7,9 +7,9 @@ import { afterAll, expect, spyOn, test } from "bun:test"
 import { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 import { Undertaker } from "../../../kernel/page/burial.ts"
 import { DISK_OWNER, G, P, PROC_BASE, ProcState, ROOT_UID } from "../../../kernel/tables/layout.ts"
-import { LockTaken, noteWaiter, unlessTaken } from "../../../kernel/tables/lock.ts"
+import { LockTaken, noteWaiter, takenFrom, unlessTaken } from "../../../kernel/tables/lock.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
-import { Head, IS_RETIRED, LOCK_OWNER } from "../../../kernel/tables/store.ts"
+import { Head, LOCK_OWNER } from "../../../kernel/tables/store.ts"
 import { NO_THREAD, Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { auditFiles } from "../audit/files.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -101,11 +101,10 @@ class Rival {
   ) {
     this.owner = new TableOwner(store.page.memory, store.page.at, number)
   }
-  /** It waits when somebody has the lock who lives. From one that was told to stop it takes the lock at once. */
+  /** False when it would have to wait. From a Worker that was told to stop it takes the lock at once, as every waiter does. */
   begin(): boolean {
     const { page, words } = this.store
-    const holder = holderOf(page)
-    if (holder !== FREE && (words[Head.RETIRED + holder]! & IS_RETIRED) === 0) {
+    if (takenFrom(words, this.owner.mutex) === undefined) {
       noteWaiter(words)
       return false
     }
