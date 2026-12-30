@@ -1464,6 +1464,19 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => fill(h, 0, LONG_WRITE),
     several: true,
   },
+  // Its first step has moved the position over all of it. By the end something else is at the descriptor.
+  "give back the position of a write that has ended early": {
+    prepare: (h) => {
+      openAt(h, "/open/a", 0)
+      seek(h, 0, LONG_WRITE)
+    },
+    call: (h) =>
+      inRust(h, ({ written, leave_written }, caller) => {
+        const opened = written(caller, 0, 0)
+        if (typeof opened !== "bigint" || opened < 0n) throw new Error(`no open file: ${opened}`)
+        return leave_written(caller, opened, LONG_WRITE, 5000)
+      }),
+  },
   // TypeScript takes no pages before it has the bytes.
   [INTERRUPTED_WRITE]: {
     prepare: (h) => {
