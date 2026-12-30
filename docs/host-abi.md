@@ -2028,9 +2028,13 @@ changes made with `fchmod` and `futimens`. A Unix socket path starts with the
 socket's mode filtered by the process umask. Later changes to the path and
 the socket are independent.
 
-Use zero for `fds_count` and `fds_cap`. On a valid socket a nonzero
-`sendmsg` descriptor count gives `ENOTSUP`. `recvmsg` delivers no
-descriptors. See [Unix streams](unix-sockets.md).
+`fds_ptr` points to u32 descriptors. On a Unix stream `sendmsg` sends the
+`fds_count` open files with the first byte of the message. More than 253 give
+`EINVAL`, a number without an open file gives `EBADF` and sends nothing, and
+`ENOBUFS` means that more than 1,024 files are on their way already. Other
+sockets, and a message without bytes, ignore them. `recvmsg` writes at most `fds_cap` new
+descriptors. With `MSG_CMSG_CLOEXEC` (`0x40000000`) each one closes on `exec`.
+See [Unix streams](unix-sockets.md#open-files-in-messages).
 
 For these outputs, a zero pointer omits just that write. Each nonzero
 pointer must address a writable u32. A successful call still transfers
@@ -2039,8 +2043,8 @@ data when an output is omitted.
 | Output | Calls | Value |
 | --- | --- | --- |
 | `out_len_ptr` | `send`, `sendto`, `sendmsg`, `recv`, `recvfrom`, `recvmsg` | Byte count, subject to `MSG_TRUNC` below |
-| `out_flags_ptr` | `recvfrom`, `recvmsg` | `MSG_TRUNC` for a truncated datagram, otherwise 0 |
-| `out_fds_count_ptr` | `recvmsg` | 0 |
+| `out_flags_ptr` | `recvfrom`, `recvmsg` | `MSG_TRUNC` for a truncated datagram, `MSG_CTRUNC` (8) when files found no room, otherwise 0 |
+| `out_fds_count_ptr` | `recvmsg` | How many descriptors came |
 
 Datagram sockets (`DGRAM`) move one whole datagram per call:
 
@@ -2091,7 +2095,7 @@ bytes copied. `setsockopt` takes a byte count by value.
 | --- | --- |
 | `SO_TYPE` 3, `SO_ACCEPTCONN` 30, `SO_PROTOCOL` 38, `SO_DOMAIN` 39 | Read only. |
 | `SO_ERROR` 4 | Reading clears the pending error. |
-| `SO_PEERCRED` 17 | Read only on all socket types. Three 32-bit words, peer PID, zero, zero. The last two words do not identify the peer's user or group. |
+| `SO_PEERCRED` 17 | Read only on all socket types. Three 32-bit words: the PID, user and group of the peer. A client gets those of the program that called `listen`. A socket that isn't a connected or listening Unix socket has PID 0, user -1 and group -1. |
 | `SO_REUSEADDR` 2, `SO_BROADCAST` 6, `SO_KEEPALIVE` 9 | Set zero or nonzero. Reading returns 0 or 1. Setting the broadcast bit does not grant network access. |
 | `SO_SNDBUF` 7, `SO_RCVBUF` 8 | Setters succeed without changing the reported 65,536 bytes. |
 | `SO_LINGER` 13 | Two words, enabled and seconds. Enabled with zero seconds requests reset on close. |

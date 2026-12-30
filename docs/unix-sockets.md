@@ -6,11 +6,20 @@ a real node in Waffle's filesystem; an abstract name lives only in the runtime's
 travel through the same in-memory streams as loopback TCP. Nothing reaches the host operating
 system.
 
-This release does not support shared memory between programs, file descriptors in socket messages or `readRects`.
+This release does not support shared memory between programs or `readRects`.
 
 Use `waffle-sockets.o` from the [Waffle sysroot](wasi-libc.md).
-`sendmsg` with a nonzero file count fails with `ENOTSUP` on a valid stream.
-`recvmsg` reports zero descriptors.
+
+## Open files in messages
+
+`sendmsg` can send open files over a Unix stream, up to 253 with one message. They go with its first
+byte, and `recvmsg` gives the receiver new descriptors for the same open files. A receive ends behind
+the first message that brings files.
+
+- The sender may close its descriptors after the call. The files stay open in the socket's queue.
+- Files for which the receiver has no room are closed, and the call sets `MSG_CTRUNC`.
+- `read` and `recv` take the bytes of such a message and close its files.
+- A socket whose last reference is in a message that nobody can receive is closed too.
 
 ## Names
 
