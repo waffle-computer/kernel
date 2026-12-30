@@ -17,7 +17,7 @@ use crate::rights::expect_open;
 use crate::room::with_room;
 use crate::{events, pipes, proc, sockets, terminals};
 use abi::layout::{Device, Errno, FileKind, FileType, open_flag, told};
-use abi::{Numbered, Refusal, Reply, Stop, TO_SAVE};
+use abi::{IS_FILE, Numbered, Refusal, Reply, Stop, TO_SAVE};
 use ground::bytes::Bytes;
 use ground::edit::Edit;
 use ground::host;
@@ -32,7 +32,8 @@ use ground::word::Named;
 
 /// The first `bytes` of the stage go out, or as many as there is room for. More than the stage holds means that it is full, and
 /// that the program has so many in all. They go to `place`, as `pwrite` wants it, or where the position of the open file is when
-/// that is below 0. With `O_APPEND` it is always the end, as on Linux. [`TO_SAVE`] may be beside the count.
+/// that is below 0. With `O_APPEND` it is always the end, as on Linux. [`TO_SAVE`] may be beside the count, and [`IS_FILE`] beside
+/// `NotHere`: the bytes for a file go into it as one change, so what doesn't fit onto the stage begins with `take_pages`.
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
@@ -58,6 +59,9 @@ pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) 
     let is_terminal = kind == Some(FileKind::Tty) || kind == Some(FileKind::Master);
     if is_terminal && spot.is_position() {
         return terminals::write(caller, fd, bytes, step);
+    }
+    if kind == Some(FileKind::Regular) {
+        return Reply::with(Refusal::NotHere.into(), IS_FILE);
     }
     let look = Look { kind, own };
     write_elsewhere(&mut outside, me, look, fd, spot, bytes, step).into()
@@ -103,9 +107,6 @@ fn write_elsewhere(
     step: Step,
 ) -> Result<u32, Stop> {
     let kind = look.kind;
-    if kind == Some(FileKind::Regular) {
-        return Err(Refusal::NotHere.into());
-    }
     if !spot.is_position() {
         expect_still(outside, me.number(), look, fd, spot, step).unpack()?;
         return Err(Refusal::NotHere.into());

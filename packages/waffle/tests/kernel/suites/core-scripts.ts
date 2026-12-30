@@ -142,6 +142,10 @@ const SCRIPTS: readonly (readonly [script: string, core: Core, ...given: string[
   ["page-bytes", Core.RUST],
   ["long-renewals", Core.CHECKED],
   ["long-renewals", Core.RUST],
+  // Only this build stops before the looks that take no lock.
+  ["found-late", Core.LOADS],
+  ["found-late", Core.CHECKED],
+  ["found-late", Core.RUST],
   ["page-brings", Core.CHECKED],
   ["page-brings", Core.RUST],
   ["page-names", Core.CHECKED],
