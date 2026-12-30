@@ -78,7 +78,9 @@ class Side {
       throw new Asleep("it sleeps")
     }
     this.program.place.seat.dispatch = () => {
-      if (this.world.signals.claimSignal(task.slot) === 0) throw new Error("no signal to handle")
+      const claimed = this.world.signals.claimSignal(task.slot)
+      // No other signal of a meeting has a handler.
+      if (claimed !== Signal.INT) throw new Error(`the handler gets signal ${claimed}`)
       return 1
     }
   }
