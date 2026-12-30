@@ -29,6 +29,7 @@ fn check_processed(body: &str, expected_forks: u32) {
             interrupt: InterruptOptions {
                 policy,
                 interval: 7,
+                store_notes: None,
                 profile: Profile::Ordinary,
             },
             ..ProcessOptions::default()

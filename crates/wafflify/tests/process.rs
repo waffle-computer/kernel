@@ -380,6 +380,7 @@ fn a_module_without_the_intrinsic_is_only_instrumented() {
         interrupt: InterruptOptions {
             profile: Profile::Ordinary,
             interval: 7,
+            store_notes: None,
             policy: Policy::Entry,
         },
         ..ProcessOptions::default()
