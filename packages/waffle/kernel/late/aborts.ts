@@ -2,7 +2,7 @@
  * `work` with a signal of its own, which is aborted as soon as one of `signals` is. Nobody waits for `work` then. No
  * `AbortSignal.any`: WebKit keeps a page for good that listens to one.
  */
-export async function untilAborted<T>(
+export async function unlessAnyAborted<T>(
   signals: readonly AbortSignal[],
   work: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {

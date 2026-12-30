@@ -4,7 +4,7 @@
  * package brings them again. Those of any other program from outside are kept here, because its file can change or go while
  * it runs.
  */
-import { untilAborted } from "../../late/aborts.ts"
+import { unlessAnyAborted } from "../../late/aborts.ts"
 
 export interface ProgramSource {
   /** What one of its files still has, if these are the same bytes. */
@@ -106,7 +106,7 @@ async function broughtAgain(
     signal.throwIfAborted()
     if (leaving.aborted) continue
     try {
-      return await untilAborted([signal, leaving], again)
+      return await unlessAnyAborted([signal, leaving], again)
     } catch (error) {
       failure = error
     }
