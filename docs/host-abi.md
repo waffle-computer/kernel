@@ -129,6 +129,40 @@ Every guest address, length and count these imports and `wasi_snapshot_preview1`
 The runtime has no audio or media sessions yet. `runtime.audio()` and
 `runtime.media()` reject. Leave `audio` and `media` out of command options.
 
+A decoder refuses a chunk with `-EAGAIN` while the program holds 8 of its outputs (4 where shared
+memory has a budget, as on iPhone) or while that many chunks wait in the browser's queue. An output
+is held until it is released and its ranges are read. The limit applies to input only: every chunk that was
+accepted still delivers its outputs, so more than 8 can be held for a while, most of all during a
+flush. After `-EAGAIN`, release outputs or wait for replies, then send the same chunk again. When
+there is room for it, the reply `CODEC_READY` (5118) with the codec's ID comes, also if the decoder
+gave no output. Encoders do the same for `SUBMIT_FRAME`. `CODEC_READY` only says that the codec
+admits input again after a refused chunk or frame. It doesn't follow other commands that return
+`-EAGAIN`.
+
+One chunk of sound can give many outputs: WebKit on Apple systems cuts mono sound into pieces of
+2048 samples, so 256 KiB of 16-bit mono PCM becomes 64 outputs. All of them are delivered.
+
+A FLAC or Vorbis decoder uses the sample rate and channels in `description`, whatever the
+configuration says. A `description` that is missing, short or wrong gives `-ENOTSUP`. An AAC decoder
+keeps its configuration, because HE-AAC may double the rate and the channels. It gives `-ENOTSUP` if
+the configured rate times the channels is more than 128 times the rate in `description`.
+
+One video decoder can have at most 48 frames open, and one sound decoder about 34 MiB of decoded
+sound, where an output counts as at least 4 KiB. A program that stops at `-EAGAIN` and sends the
+chunks that its codec defines (for all codecs except PCM, A-law and mu-law that is one packet or
+frame) doesn't get there. Past the limit that decoder fails with `CODEC_ERROR` and `-ENOSPC`, its
+outputs are released, and the other codecs go on.
+
+Replies that don't fit in the completion queue wait and keep their order. Once 256 KiB of them wait,
+the program's next commands wait too, so `append` can block until `completions` has read some. A
+program with one thread has to read replies between batches of commands that fit in the command
+queue, or have another thread that reads. Otherwise it can wait in `append` for room that only its
+own reading makes, and a signal doesn't end that wait once part of the batch is written.
+
+`append` waits for room in the command queue. A signal ends that wait with `-EINTR` while nothing of
+the command is written, and the program can send it again. Once part of it is written, `append`
+finishes first.
+
 ## WebGPU presentation
 
 | `runtime_gpu` import | Result in guest memory |
