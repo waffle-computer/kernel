@@ -1,5 +1,5 @@
 /** A pipe or a connection and who is at its two ends, for the tests of long reads and writes. */
-import { setProcessWord } from "../processes.ts"
+import { comparisonKernel, setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
@@ -105,7 +105,7 @@ const hasBegun = (h: Hand, { slot }: Task): void =>
 /** A system whose tables count the ends of connections too. */
 export function newHand(): Hand {
   const h = new Hand(false)
-  if (!h.world.kernel.core) socketsOf(h.world.kernel)
+  if (!h.world.kernel.core) socketsOf(comparisonKernel(h.world.kernel))
   hasBegun(h, h.task)
   return h
 }

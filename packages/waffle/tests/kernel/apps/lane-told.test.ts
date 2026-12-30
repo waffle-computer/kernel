@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test"
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { Reply } from "../../../kernel/lane/layout.ts"
 import { asleepAt, LANES, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
-import { Head, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
+import { Head, IS_RETIRED, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { comes, openPrograms, type Programs, SIGNAL, SUSPEND } from "./lane-programs.ts"
 
 const HANG_MS = 30_000
@@ -42,9 +42,11 @@ test(
     // A call that only begins wants the lock too, but nothing would have to go on with that one.
     expect(await comes(sleeps)).toBe(true)
     const lock = kernel.at.base + Head.LOCK
+    const retired = kernel.at.base + Head.RETIRED + LANES + 1
     let isWaiting = false
     let waitThen: ReturnType<typeof wait> | undefined
-    await kernel.whenTaken(() => {
+    let isRetired = false
+    const tellUnderLock = (): void => {
       // The page always leaves this mark too. From here on it is there once somebody waits for the lock.
       Atomics.and(kernel.words, lock, ~LOCK_WAITERS)
       // For a signal with a handler the call wants the lock, and it can only wait for that.
@@ -55,10 +57,24 @@ test(
       waitThen = wait()
       // `condemn` itself sets this mark once it has the lock, but the call may get the lock before it.
       kernel.mutex.retire(LANES + 1)
+      isRetired = (Atomics.load(kernel.words, retired) & IS_RETIRED) !== 0
+    }
+    await kernel.mutex.whenTaken(() => {
+      kernel.take()
+      try {
+        tellUnderLock()
+      } finally {
+        kernel.mutex.drop()
+      }
     })
     condemn(kernel, LANES)
     // It is awake, and still in the same wait.
-    expect({ isWaiting, ...waitThen }).toEqual({ isWaiting: true, isSuspended: true, asleep: 0 })
+    expect({ isWaiting, isRetired, ...waitThen }).toEqual({
+      isWaiting: true,
+      isRetired: true,
+      isSuspended: true,
+      asleep: 0,
+    })
     const said = await Promise.race([why, Bun.sleep(NEVER_MS).then(() => "it goes on")])
     expect(said).toBeInstanceOf(Error)
     // Bun sends a source excerpt and a stack around the actual Worker error.
@@ -66,6 +82,8 @@ test(
       name: "Error",
       message: expect.stringMatching(/^error: this Worker was told to stop$/m),
     })
+    // The call that wanted the lock got no answer.
+    expect(await program.reply(1)).toBeUndefined()
   },
   HANG_MS,
 )
