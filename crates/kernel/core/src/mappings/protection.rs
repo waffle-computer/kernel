@@ -7,7 +7,7 @@ use super::{
 };
 use crate::calls::{Caller, begin};
 use abi::layout::Errno;
-use abi::mappings::{Fill, Finish, Operation, PartState, flags, protection::WRITE};
+use abi::mappings::{Fill, Finish, Operation, PartState, flags, protection::PROT_WRITE};
 use abi::{Answer, Numbered, Refusal};
 use core::num::NonZeroU32;
 use ground::free::Table;
@@ -34,7 +34,7 @@ pub(super) fn claim(
                 row.count().get().checked_add(1).ok_or(Errno::EOVERFLOW)?,
             );
         }
-        if let Some(twin) = writable.filter(|_| bits & flags::WRITE == 0) {
+        if let Some(twin) = writable.filter(|_| bits & flags::WRITABLE == 0) {
             bits |= UPGRADING;
             bits |= supply_twin(locked, first, id, twin);
         }
@@ -77,11 +77,11 @@ pub extern "C" fn mapping_fill(caller: u32, map: u32) -> Answer {
         }
         let mut bits = row.flags().load();
         let writing = bits & UPGRADING != 0 || bits & CREATING != 0 && !row.twin().is(0);
-        if bits & flags::FILLED != 0 && (!writing || bits & flags::WRITE != 0) {
+        if bits & flags::FILLED != 0 && (!writing || bits & flags::WRITABLE != 0) {
             return Ok(());
         }
         if writing {
-            bits |= flags::WRITE;
+            bits |= flags::WRITABLE;
         }
         // Busy orders publication. Journal both cursors in case a worker
         // stops while upgrading an already visible read-only copy.
@@ -125,7 +125,7 @@ fn settle(
     for id in Maps::allocation(first) {
         let row = id.row();
         let bits = row.flags().load();
-        if commit && (bits & flags::FILLED == 0 || write && bits & flags::WRITE == 0) {
+        if commit && (bits & flags::FILLED == 0 || write && bits & flags::WRITABLE == 0) {
             return Err(Errno::EIO.into());
         }
         if !commit && bits & CREATING != 0 {
@@ -140,7 +140,7 @@ fn settle(
             locked.set(row.twin(), 0);
         }
         if !commit && bits & UPGRADING != 0 || commit && op == Operation::Protect && !write {
-            keep &= !flags::WRITE;
+            keep &= !flags::WRITABLE;
         }
         change_flags(locked, id, keep);
     }
@@ -153,7 +153,7 @@ fn settle(
 fn available(caller: u32, first: MemoryMapId) -> Result<(), Refusal> {
     for id in Maps::allocation(first) {
         let part = part_of(id);
-        if part.part().busy().load() != turns::FREE {
+        if part.part().busy().load() != turns::UNHELD {
             Caller::of(caller)
                 .area()
                 .stage()
@@ -190,7 +190,7 @@ pub extern "C" fn mapping_finish(
         if op == Operation::Unmap && commit {
             return Ok(lifetime::release(locked, target));
         }
-        settle(locked, target, op, prot & WRITE != 0, commit)?;
+        settle(locked, target, op, prot & PROT_WRITE != 0, commit)?;
         if op != Operation::Remap {
             return Ok(false);
         }

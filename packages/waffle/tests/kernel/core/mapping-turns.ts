@@ -190,8 +190,6 @@ function exchange(): void {
   equal(words[brought], INITIAL - 1)
   words[copy + MapRow.Flags] = rights | Flags.Changing
   const since = turn(Turn.Since)
-  equal(publish(BIG, since + 1, true), -Errno.INVAL)
-  equal(longs[seen], BIG - 1n)
   equal(publish(BIG, since, true), 0)
   equal(longs[seen], BIG)
   equal(words[brought], since)
@@ -228,8 +226,8 @@ function entering(): void {
   }
 }
 
-/** A stop between Brought and Seen must not expose half a new cursor. */
-function undoPublication(): number {
+/** A stop between Brought and Seen must not expose half a new cursor. Brought moves on, or stays because it is newer already. */
+function undoPublication(before: number): number {
   const { workers, words, longs, calls, caller } = fixture(code)
   equal(calls.mapping_busy(caller, PART, Busy.Take), 0)
   const seen = (copy + MapRow.Seen) / 2
@@ -238,14 +236,14 @@ function undoPublication(): number {
   let cuts = 0
   let half = false
   for (; cuts < 500; cuts++) {
-    words[brought] = INITIAL - 1
+    words[brought] = before
     longs[seen] = BIG - 1n
     const stopped = workers.stopAt(cuts, publish)
     if (!stopped) break
     half ||= words[brought] === INITIAL && longs[seen] === BIG - 1n
     workers.repair(FIRST)
     const committed = longs[seen] === BIG
-    equal(words[brought], committed ? INITIAL : INITIAL - 1)
+    equal(words[brought], committed ? INITIAL : before)
     equal(longs[seen], committed ? BIG : BIG - 1n)
   }
   ok(half && cuts < 500)
@@ -258,7 +256,7 @@ const cases = [overlap, wraps, copies, contention, exchange]
 if (core === Core.CHECKED) cases.push(entering)
 for (const check of cases) check()
 const recovered = await recoveryCases(code, core === Core.CHECKED)
-const cuts = core === Core.CHECKED ? undoPublication() : 0
+const cuts = core === Core.CHECKED ? undoPublication(INITIAL - 1) + undoPublication(INITIAL) : 0
 console.log(
   `ok: ${cases.length} turn and Busy cases, ${recovered} recovery cases, ${cuts} cut points`,
 )

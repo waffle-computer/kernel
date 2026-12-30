@@ -2,12 +2,15 @@
 //! takes the returned turn and checks the published copies before any store.
 use super::{Maps, part_of, recovery};
 use crate::calls::{Caller, begin};
+use crate::memories::memory_of;
+use crate::memory_groups::group_of;
 use abi::layout::{Errno, MemoryObjectKind};
-use abi::mappings::{self, Busy, PIECE, PartState, Turn, flags};
+use abi::mappings::{self, Busy, InTurn, PIECE, PartState, Turn, flags};
 use abi::{Answer, Numbered, Refusal};
 use ground::free::Table;
 use ground::ids::{MemoryId, MemoryMapId, MemoryObjectId, Owner};
 use ground::lock::{self, Locked, Quiet};
+use ground::tables::processes::Process;
 use ground::word::{Named, Word};
 
 const _: mappings::MappingTurn = mapping_turn;
@@ -38,34 +41,82 @@ fn inside(memory: MemoryId, turn: u32) -> &'static Word<u32> {
     memory.row().in_next()
 }
 
+/// What the thread says of itself while it is counted there.
+fn side(turn: u32) -> InTurn {
+    if turn.is_multiple_of(2) {
+        InTurn::Even
+    } else {
+        InTurn::Odd
+    }
+}
+
 /// Changes of program and retirement are serialized by the lock. The counts
 /// also order stores against a Worker that looks for company under Busy.
 #[inline(always)]
-fn enter(locked: Locked, memory: MemoryId) -> Result<u32, Refusal> {
+fn enter(locked: Locked, thread: &Process, memory: MemoryId) -> Result<u32, Refusal> {
+    if !thread.in_turn().is(InTurn::Out) {
+        return Err(Errno::EINVAL.into());
+    }
     let turn = memory.row().turn();
     let now = turn.load();
     let count = inside(memory, now);
     let mut notes = locked.notes();
     notes.note(count);
-    notes.mark();
+    let own = notes.note(thread.in_turn());
+    let marked = notes.mark();
     count.without_lock().count(1);
+    marked.put(own, side(now));
     if now != turn.load() {
-        // Undo takes the count back. Retry outside the lock.
+        // Undo takes both back. Retry outside the lock.
         return Err(Refusal::Busy);
     }
     Ok(now)
 }
 
-fn leave(locked: Locked, memory: MemoryId, entered: u32) -> Result<(), Refusal> {
-    let count = inside(memory, entered);
-    if memory.row().turn().load().wrapping_sub(entered) > 1 || count.load() == 0 {
+fn leave(locked: Locked, thread: &Process, memory: MemoryId, entered: u32) -> Result<(), Refusal> {
+    let is_recent = memory.row().turn().load().wrapping_sub(entered) <= 1;
+    if !is_recent || !thread.in_turn().is(side(entered)) {
         return Err(Errno::EINVAL.into());
     }
+    take_back(locked, thread);
+    Ok(())
+}
+
+/// The thread stores nothing more. What it says of itself and its count
+/// change together, so whoever goes on after a cut finds both or neither, and
+/// a second call finds it out. An older turn empties before the next one
+/// begins, so even or odd is enough to name the count.
+pub(crate) fn take_back(locked: Locked, thread: &Process) {
+    let (Some(memory), Some(side)) = (memory_of(thread).get(), thread.in_turn().get()) else {
+        return;
+    };
+    let count = match side {
+        InTurn::Out => return,
+        InTurn::Even => memory.row().in_turn(),
+        InTurn::Odd => memory.row().in_next(),
+    };
     let mut notes = locked.notes();
     notes.note(count);
-    notes.mark();
+    let own = notes.note(thread.in_turn());
+    let marked = notes.mark();
     count.without_lock().count(-1);
-    Ok(())
+    marked.put(own, InTurn::Out);
+}
+
+/// Nobody runs in this memory. The process that had it is out as well.
+pub(super) fn reset(locked: Locked, process: &Process, memory: MemoryId) {
+    for count in [memory.row().in_turn(), memory.row().in_next()] {
+        locked.set(count, 0);
+        locked.confirm(count);
+    }
+    forget(locked, process);
+}
+
+/// The counts of its memory go as a whole, with this one's part in them.
+pub(super) fn forget(locked: Locked, process: &Process) {
+    if !process.in_turn().is(InTurn::Out) {
+        locked.set(process.in_turn(), InTurn::Out);
+    }
 }
 
 /// Every store from before the answer is visible, even across turn zero.
@@ -101,9 +152,9 @@ pub extern "C" fn mapping_turn(caller: u32, action: i32, value: u32) -> Answer {
         }
         let row = memory.row();
         let turn = match action {
-            Turn::In => enter(locked, memory)?,
+            Turn::In => enter(locked, me.thread, memory)?,
             Turn::Out => {
-                leave(locked, memory, value)?;
+                leave(locked, me.thread, memory, value)?;
                 row.turn().load()
             }
             Turn::Since => since(locked, memory),
@@ -228,7 +279,8 @@ pub extern "C" fn mapping_copy(caller: u32, after: u32) -> Answer {
 
 // Who can exchange a part
 
-pub(super) const FREE: i32 = 0;
+/// What `Busy` says while nobody has the part.
+pub(super) const UNHELD: i32 = 0;
 
 pub(super) fn known(part: MemoryObjectId, owner: Owner) -> &'static Word<u32> {
     let [low, high, other] = part.part().known();
@@ -247,7 +299,7 @@ pub(crate) fn holds(_: Quiet, owner: Owner, part: MemoryObjectId) -> bool {
 /// put back by an undo, even when the releasing Worker dies before returning.
 fn unlock(owner: Owner, part: MemoryObjectId) -> bool {
     let busy = part.part().busy();
-    if busy.load() != owner.word() || !busy.without_lock().replace(owner.word(), FREE) {
+    if busy.load() != owner.word() || !busy.without_lock().replace(owner.word(), UNHELD) {
         return false;
     }
     busy.notify(u32::MAX);
@@ -308,7 +360,7 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
     // wait the locked check must still precede the first access to its bytes.
     let took = action == Busy::Take
         && part.row().kind().load() == Some(MemoryObjectKind::Part)
-        && busy.without_lock().replace(FREE, me.worker.word());
+        && busy.without_lock().replace(UNHELD, me.worker.word());
     let answer: Result<_, Refusal> = lock::with(&mut outside, me.worker, |locked| {
         usable(locked.quiet(), me, part)?;
         let holder = busy.load();
@@ -320,7 +372,7 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
         if holder == me.worker.word() {
             return Err(Errno::EDEADLK.into());
         }
-        if holder == FREE {
+        if holder == UNHELD {
             return Err(Errno::EAGAIN.into());
         }
         Ok(holder)
@@ -329,6 +381,13 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
         unlock(me.worker, part);
     }
     answer.map_or_else(Answer::from, Answer::from_number)
+}
+
+/// Whether another thread can have written into this copy. A member of a
+/// group has company also when each of them has one thread.
+#[inline(always)]
+fn has_company(_: Quiet, me: Caller) -> bool {
+    !me.is_alone() || group_of(me.process).is_some()
 }
 
 /// Only the pre-call scan has a since value. A thread may have overwritten
@@ -355,24 +414,26 @@ pub extern "C" fn mapping_exchange(
         {
             return Err(Errno::EAGAIN.into());
         }
-        // This only bounds the supplied pre-scan value. Taking a fresh
-        // since here could skip notes written during the exchange.
-        if advance && (settled(memory).wrapping_sub(brought) as i32) < 0 {
-            return Err(Errno::EINVAL.into());
-        }
         let row = id.row();
+        // An exchange that waited brings an older turn than one that passed
+        // it. Neither can be ahead of now, so the nearer one is newer, also
+        // across zero and however far back the other one is. Taking a fresh
+        // since here could skip notes written during the exchange. The sum
+        // doesn't wrap, because the oldest turn would become the newest.
+        let now = settled(memory);
+        let company = u32::from(has_company(locked.quiet(), me));
+        let behind = now.wrapping_sub(brought).saturating_add(company);
+        let advances = advance && behind < now.wrapping_sub(row.brought().load());
         let mut notes = locked.notes();
-        if advance {
+        if advances {
             notes.note(row.brought());
         }
         notes.note(row.seen());
         notes.mark();
         // Busy orders publishers. Atomic stores also publish to threads
         // deciding whether they need to take Busy at all on entry.
-        if advance {
-            row.brought()
-                .without_lock()
-                .store(brought.wrapping_sub(u32::from(!me.is_alone())));
+        if advances {
+            row.brought().without_lock().store(now.wrapping_sub(behind));
         }
         row.seen().without_lock().store_long(seen);
         Ok(())
