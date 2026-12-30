@@ -77,12 +77,10 @@ async function openSystem() {
 }
 type Opened = Awaited<ReturnType<typeof openSystem>>
 function unlink(files: PageFiles, path: string): number {
-  const { inRust } = files
+  const inRust = files.inRust!
   return inRust.sure(inRust.unlink(path, { acts: ActsAs.Itself }))
-  files.actFor(0, 0)
-  return files.unlink(ROOT_INO, path)
 }
-/** With the lock uncontended Rust finishes freeing the file in unlink. The TypeScript page defers the remaining steps. */
+/** While nobody else wants the lock, the call that deletes a file frees all of it. */
 function removeLarge({ files, beside }: Opened): () => void {
   const { w, at } = files
   const large = beside.root.look("/large")

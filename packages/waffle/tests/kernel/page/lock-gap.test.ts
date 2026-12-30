@@ -13,7 +13,8 @@ import { System } from "../../../kernel/page/system.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile } from "../scene.ts"
 import { newTask, USERS } from "../world.ts"
-import { type Beside, workerOn } from "./beside.ts"
+import { workerOn } from "./beside.ts"
+import { leaveFileForPage } from "./left-file.ts"
 import { pageStore } from "./page-store.ts"
 import { auditKernel, auditLive } from "../audit/kernel.ts"
 import { auditFiles } from "../audit/files.ts"
@@ -29,20 +30,6 @@ const MOST_CHANGES = 6
 /** The page's file call comes just before the call that waits for the lock, or so many microtasks after it. */
 const BEFORE = -1
 const DELAYS = [BEFORE, 0, 1, 2, 3, 5, 8]
-
-/** Stop between the last close and its normal cleanup, as a lost Worker can. */
-function leaveFileForPage({ system, world }: Beside): void {
-  const { core } = world.kernel
-  if (!core || typeof core.kernel.close !== "function") throw new Error("missing Rust close")
-  const path = "/to-free"
-  const bytes = Uint8Array.of(42)
-  expect(system.write(path, bytes)).toBe(bytes.length)
-  const fd = system.open(path)
-  expect(fd).toBeGreaterThanOrEqual(0)
-  expect(system.unlink(path)).toBe(0)
-  expect(core.kernel.close(core.caller(system.task.slot), fd)).toBeGreaterThanOrEqual(0)
-  expect(world.store[Head.DYING]).toBeGreaterThan(0)
-}
 
 function scene(needsReap = false) {
   const { page, files, words, beside } = pageStore()
