@@ -192,7 +192,7 @@ testInRust(
   async () => {
     await boot()
     const inside = workerOf(system, SECOND)
-    inside.begin()
+    new WorkerJobs(inside).begin()
     const pid = system.kernel.proc(createHost(inside, SECOND), P.Pid)
     const processes = new Processes(system.kernel, new AbortController().signal)
     new LockKeeper(system, SECOND).take()
