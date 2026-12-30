@@ -346,6 +346,7 @@ export class System {
   /**
    * Ends the watch over the site's data. Later than `ended`: the last save can go on for a while, and the disk Worker has to close its
    * file as soon as the site is cleared. Chromium before 161 deletes what other pages have saved since when it closes only later.
+   * It also ends what the system itself still waits for from the browser about its Workers. The proof is then only for `endMemory`.
    */
   private readonly watchEnd = new AbortController()
 
@@ -562,7 +563,7 @@ export class System {
   /** Resolves when the disk Worker has ended, or has said that it does nothing any more. */
   private whenGone(own: OwnDisk | undefined): Promise<void> {
     const wait = this.holders.whenGone(lifeLock(this.pageLock.name))
-    const isReleased = unlessRefusedLate(wait, this.ended.signal)
+    const isReleased = whileNeeded(wait, this.ended.signal, this.watchEnd.signal)
     return own ? Promise.race([isReleased, own.whenLost]) : isReleased
   }
   /** Starts the disk Worker of a page without a volume, once one is needed. Settled when that one has ended. */
@@ -891,7 +892,9 @@ export class System {
     this.kernel.allow(number, NO_BIRTH)
     const worker = { terminate: () => this.endWorker(remote) }
     if (!mark) worker.terminate()
-    const target = { worker, number, gone: this.holders.whenGone(lockName) }
+    // The last save may still need this burial, and after that nobody does.
+    const gone = unlessAborted(this.holders.whenGone(lockName), this.watchEnd.signal)
+    const target = { worker, number, gone }
     const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
     this.burying.delete(number)
@@ -1302,12 +1305,17 @@ function holdersOf(
   return holders
 }
 /**
- * A refused answer is no end. Once the system is over nobody is told of it either, and `endMemory` asks once more. Apart from the system,
- * because the browser may never answer.
+ * What the system hears of its disk's lock. A refused answer is no end. Once the system is over nobody is told of it either, and
+ * `endMemory` asks once more. After the last save, at `over`, nobody needs any answer. The browser may never give one, and must not keep
+ * the system for it.
  */
-async function unlessRefusedLate(gone: Promise<void>, ended: AbortSignal): Promise<void> {
+async function whileNeeded(
+  gone: Promise<void>,
+  ended: AbortSignal,
+  over: AbortSignal,
+): Promise<void> {
   try {
-    await gone
+    await unlessAborted(gone, over)
   } catch (error) {
     if (!ended.aborted) throw error
     await new Promise<never>(() => {})
