@@ -17,6 +17,8 @@ await chooseForFile(afterAll)
 afterEach(endPages)
 
 const HANG_MS = 10_000
+/** Each look at the page's reason makes a new error. */
+const OVER = { message: "Runtime is disposed" }
 type Code = { readonly openPixels: (page: Page) => PixelReads }
 
 /** A page whose reader opens `file` for each path. */
@@ -129,7 +131,7 @@ test("the caller may change a request right after the call", async () => {
 // The end
 
 test("after the page's end nothing is loaded any more", async () => {
-  const { page, pixels, filesystem, download, end } = pageWith()
+  const { pixels, filesystem, download, end } = pageWith()
   await end()
   const late = [
     filesystem.openReadFileHandle("/image"),
@@ -137,19 +139,19 @@ test("after the page's end nothing is loaded any more", async () => {
     filesystem.createReadRectsPort(),
     pixels.load(),
   ]
-  for (const call of late) expect(await failureOf(call)).toBe(page.ending.reason)
+  for (const call of late) expect(await failureOf(call)).toMatchObject(OVER)
   expect(download).toHaveBeenCalledTimes(0)
 })
 test("an end while the reader loads ends the waiting calls and makes no reader", async () => {
-  const { page, pixels, filesystem, download, code, end } = pageWith()
+  const { pixels, filesystem, download, code, end } = pageWith()
   const { promise, resolve } = Promise.withResolvers<Code>()
   download.mockImplementation(() => promise)
   const opening = failureOf(filesystem.openReadFileHandle("/image"))
   const keeping = failureOf(pixels.load())
   await untilObserved(async () => download.mock.calls.length > 0, "the download", HANG_MS)
   await end()
-  expect(await opening).toBe(page.ending.reason)
-  expect(await keeping).toBe(page.ending.reason)
+  expect(await opening).toMatchObject(OVER)
+  expect(await keeping).toMatchObject(OVER)
   resolve(code)
   await Bun.sleep(0)
   expect(pixels.loaded).toBeUndefined()
@@ -171,13 +173,13 @@ test("the end closes files of the page and of listeners once, and one that arriv
   expect([file.closes, sent.closes, late.closes]).toEqual([1, 1, 1])
 })
 test("the end cancels a direct read and lets go of its file afterwards", async () => {
-  const { page, filesystem, file, end } = pageWith()
+  const { filesystem, file, end } = pageWith()
   const { entered } = gateOf(file)
   const handle = await filesystem.openReadFileHandle("/image")
   const reading = failureOf(filesystem.readRects({ ...image, handle }))
   await entered
   await end()
-  expect(await reading).toBe(page.ending.reason)
+  expect(await reading).toMatchObject(OVER)
   expect(file.closes).toBe(1)
 })
 
@@ -192,10 +194,10 @@ test("a lost port cancels its read, and the number still works for others", asyn
     filesystem.createReadRectsPort(),
   ])
   const client = new VfsReadRectsClient(lost)
-  const reading = client.readRects({ ...image, handle })
+  const reading = failureOf(client.readRects({ ...image, handle }))
   const signal = await entered
   client.close()
-  await expect(reading).rejects.toMatchObject({ errno: Errno.EBADF })
+  expect(await reading).toMatchObject({ errno: Errno.EBADF })
   await untilObserved(async () => signal.aborted, "the end of the read", HANG_MS)
   expect(file.closes).toBe(0)
   file.beforeVisit = undefined
@@ -216,8 +218,8 @@ test("a number that is closed during a read through a port keeps its file until 
     const reading = client.readRects({ ...image, handle })
     await entered
     const closing = filesystem.closeReadFileHandle(handle)
-    const refused = client.readRects({ ...image, handle })
-    await expect(refused).rejects.toMatchObject({ errno: Errno.EBADF })
+    const refused = await failureOf(client.readRects({ ...image, handle }))
+    expect(refused).toMatchObject({ errno: Errno.EBADF })
     expect(file.closes).toBe(0)
     open()
     expect(bytesOf(await reading)).toEqual(wanted)
