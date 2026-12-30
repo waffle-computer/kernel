@@ -10,10 +10,10 @@ use crate::pages::{
     Extent, Halt, Spared, give_back, missing_map, page_to_write, pages_of, place_of, small_step,
 };
 use crate::reads::mark_used;
-use crate::writes::{Stopped, write_edit};
+use crate::room::with_room;
 use abi::layout::{Errno, MemoryObjectKind};
 use abi::mappings::{MappingPages, PIECE, Pages, PartState};
-use abi::{Answer, Numbered, Refusal};
+use abi::{Answer, Numbered, Refusal, Small};
 use ground::bytes::Bytes;
 use ground::edit::Edit;
 use ground::free::Table;
@@ -26,6 +26,15 @@ use ground::tables::store::{PAGE_BYTES, Place};
 const PER_PIECE: u32 = PIECE / PAGE_BYTES;
 const _: () = assert!(PIECE.is_multiple_of(PAGE_BYTES));
 const _: MappingPages = mapping_pages;
+
+/// So many pages are done.
+struct Done(u32);
+impl Small for Done {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        self.0
+    }
+}
 
 /// Called after the disk Worker has stopped and its interrupted edit is undone.
 /// Its buffer cannot arrive any more, even if the send had already succeeded.
@@ -57,7 +66,7 @@ pub extern "C" fn mapping_pages(
     } else {
         host::now(&outside)
     };
-    let result = write_edit::<false, _>(&mut outside, me.worker, |edit| {
+    with_room::<false, _, Refusal>(&mut outside, me.worker, |edit| {
         let id = buffers::object(part)?;
         let step = Transfer::checked(edit, id, action, first, count, stamp)?;
         let outcome = match action {
@@ -65,13 +74,9 @@ pub extern "C" fn mapping_pages(
             Pages::Save => step.save(edit, ms),
             Pages::Reserve => step.reserve(edit, ms),
         };
-        outcome.map_err(|halt| step.stop(edit, halt).into())
-    });
-    match result {
-        Ok(done) => Answer::from_number(done as i32),
-        Err(Stopped::Halt(Halt::Refused(refusal))) => refusal.into(),
-        Err(Stopped::Room(_) | Stopped::Halt(Halt::Cold(_) | Halt::Torn)) => ground::trap(),
-    }
+        outcome.map(Done).map_err(|halt| step.stop(edit, halt))
+    })
+    .into()
 }
 
 #[derive(Clone, Copy)]
@@ -129,7 +134,6 @@ impl Transfer {
         let refusal = match halt {
             Halt::Cold(index) => Need::Page(self.inode, index).note(edit.worker().area()),
             Halt::Refused(refusal) => refusal,
-            Halt::Torn => ground::trap(),
         };
         if refusal == Refusal::Needs && is_disk_gone() {
             return Errno::EIO.into();

@@ -4,7 +4,6 @@
 use super::ranges::{self, Range, Space};
 use super::{part_of, parts, protection, turns};
 use crate::asks;
-use crate::attributes::node_behind;
 use crate::calls::{Caller, begin};
 use crate::memory_files::{object_id, seals};
 use abi::layout::{Errno, FileKind, Wants};
@@ -102,7 +101,7 @@ impl Request {
         if !access.may_read() || write && !access.may_write() {
             return Err(Errno::EACCES.into());
         }
-        let Node::Stored(inode) = node_behind(open)? else {
+        let Node::Stored(inode) = open.open_handle(quiet).open_node(quiet) else {
             return Err(Errno::ENODEV.into());
         };
         // Even a read-only home loads from store pages. A regular descriptor

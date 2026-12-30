@@ -54,10 +54,7 @@ pub extern "C" fn mapping_visit(
         if !file.row().kind().is(FileKind::Regular) {
             return Err(Errno::EINVAL.into());
         }
-        let reader = Reader::checked(quiet, file)?;
-        if !reader.is_file() {
-            return Err(Errno::EINVAL.into());
-        }
+        let reader = Reader::with_bytes(quiet, file);
         if write {
             seals::allow_write(quiet, reader.inode, pos as f64 + f64::from(length))?;
         }
@@ -104,10 +101,10 @@ fn visit(
 }
 
 #[inline(always)]
-fn missing(me: Caller, inode: InodeId, halt: Halt) -> Refusal {
+fn missing(me: Caller, inode: InodeId, halt: Halt<()>) -> Refusal {
     match halt {
         Halt::Cold(index) => Need::Page(inode, index).note(me.area()),
         Halt::Refused(refusal) => refusal,
-        Halt::Torn => Refusal::Busy,
+        Halt::Torn(()) => Refusal::Busy,
     }
 }

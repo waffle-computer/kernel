@@ -319,7 +319,7 @@ impl Write {
         let count = match route {
             Source::Pages(count) => count,
             Source::Home(count) => {
-                stage_prefix(first, area, count)?;
+                stage_prefix(first, area, count);
                 edit.open(inode);
                 if start > size
                     && let Some(page) = clear_past_end(edit, inode, size, start, Spared::NONE)?
@@ -451,9 +451,9 @@ pub extern "C" fn leave_written(caller: u32, opened: u64, whole: f64, end: f64) 
 /// The pages still belong to the caller, even after the destination changed
 /// during the copy. Move only the prefix that the stage can deliver.
 #[inline(never)]
-fn stage_prefix(first: HeldPage, area: &Area, count: u32) -> Result<(), Refusal> {
+fn stage_prefix(first: HeldPage, area: &Area, count: u32) {
     let held = area.held_from().get();
-    let mut page = after(first, held / PAGE_BYTES)?;
+    let mut page = after(first, held / PAGE_BYTES);
     let mut offset = page_part(held);
     let mut done = 0;
     while done < count {
@@ -465,10 +465,9 @@ fn stage_prefix(first: HeldPage, area: &Area, count: u32) -> Result<(), Refusal>
         if done == count {
             break;
         }
-        page = page.next().ok_or(Errno::EIO)?;
+        page = page.next().unwrap_or_else(|| too_few_held());
         offset = 0;
     }
-    Ok(())
 }
 
 /// The same as [`move_to`] without the lock. Nobody else looks at these pages, or gives them to anybody, as long as this Worker
