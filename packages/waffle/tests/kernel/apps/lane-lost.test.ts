@@ -78,9 +78,14 @@ async function open(): Promise<Scene> {
     },
   }
 }
-/** The next program that is over. As process number 1 it has ended the system too, with the same status. */
-async function endOf({ ended, kernel }: Scene, { pid }: Program): Promise<number> {
+/**
+ * How this program has ended, which is the next one that is over. As process number 1 it has ended the system too, with the same
+ * status. The page has heard all about it by then.
+ */
+async function endOf(scene: Scene, { pid, runner }: Program): Promise<number> {
+  const { ended, kernel, newsUntil } = scene
   const [who, status] = await ended()
+  await newsUntil(runner)
   expect(who).toBe(pid)
   if (pid !== INIT_PID) return status
   expect([kernel.words[G.Over], kernel.words[G.OverStatus]]).toEqual([Over.INIT, status])

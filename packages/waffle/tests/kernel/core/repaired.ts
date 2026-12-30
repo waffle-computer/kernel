@@ -583,8 +583,9 @@ const cases: Cases = {
     const atWrite = program.news(fd)
     f.equal("the file closes", program.close(file), 0)
     const atEnd = program.news(fd)
-    const ofTree = [atClose, atWrite, atEnd].filter((news) => String(news).startsWith("1:"))
-    f.equal("what the tree is told", ofTree.join(", "), "")
+    const told = [atClose, atWrite, atEnd].filter((news) => typeof news === "string")
+    const others = told.flatMap((news) => news.split(", ")).filter((one) => !one.startsWith("2:"))
+    f.equal("what others are told", others.join(", "), "")
     // On Linux the open file keeps the directory that it was opened in, so the watch hears of it until that file closes.
     const why =
       "a removed directory ends with its own last descriptor, and not with that of a file in it"
