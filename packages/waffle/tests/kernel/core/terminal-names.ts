@@ -6,18 +6,21 @@
 import { setProcessWord } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { FT_CHAR, Open, ENXIO } from "../../../kernel/abi/wire.ts"
-import { May } from "../../../kernel/tables/files.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { CONSOLE } from "../../../kernel/devices/number.ts"
 import { devices } from "../../../kernel/core/install/image-in-rust.ts"
 import { Device } from "../../../kernel/abi/file-calls.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
-import { PTMX, PTY_MAJOR } from "../../../kernel/tables/terminal.ts"
+import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
+import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
+import { May, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { PTMX, PTY_MAJOR, Y as TerminalRow } from "../../../kernel/tables/terminal.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
-import { makeForPage, makeTerminal, takeRest } from "./page-terminals.ts"
+import { makeForPage, makeTerminal, openSide, takeRest, terminalWord } from "./page-terminals.ts"
+import { coreOf, pageBeside, pageProcess } from "./page-world.ts"
 import { Program } from "./program.ts"
 import { Rights } from "./programs.ts"
 import { childOf } from "./relatives.ts"
@@ -291,6 +294,33 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("nobody may use it", program.chmod(FIRST_SIDE, 0), 0)
     has(f, program, FIRST_SIDE, { ...want, mode: 0 })
     isGood(f, h, ...CHANGES)
+  },
+  "a terminal that the page opens is free for the session of a program"(f) {
+    const [h, program] = scene()
+    const { kernel } = h.world
+    f.equal("its number", makeTerminal(kernel), 0)
+    const page = pageBeside(h.world)
+    const slot = pageProcess(page)
+    const files = new PageFilesInRust(coreOf(page), slot)
+    const isFree = (when: string): void => {
+      f.equal(`its session ${when}`, terminalWord(kernel, 0, TerminalRow.Session), 0)
+      f.equal(`the page's terminal ${when}`, kernel.proc(slot, P.Terminal), 0)
+    }
+    const beside = { acts: ActsAs.Itself, from: ROOT_INO }
+    for (const flags of [OpenFlag.READ, OpenFlag.READ | OpenFlag.WRITE]) {
+      // It is no file of the store, so it has no handle there.
+      f.equal("the page opens its name", files.open(FIRST_SIDE, flags, 0, beside), 0)
+      isFree("after that")
+      files.close(0)
+    }
+    const side = openSide(page.kernel, slot, 0)
+    f.isTrue(`the page opens it without a name: ${side}`, side >= 0)
+    isFree("after that too")
+    opens(f, program, FIRST_SIDE)
+    const session = terminalWord(kernel, 0, TerminalRow.Session)
+    f.equal("the session that has it", session, program.by!.pid)
+    opens(f, program, OWN)
+    isGood(f, h, "path_open_mode")
   },
   "the console is the terminal with which a system begins, and nothing after that is closed"(f) {
     const [h, program] = scene()

@@ -127,21 +127,29 @@ is held until it is released and its ranges are read. The limit applies to input
 accepted still delivers its outputs, so more than 8 can be held for a while, most of all during a
 flush. After `-EAGAIN`, release outputs or wait for replies, then send the same chunk again. When
 there is room for it, the reply `CODEC_READY` (5118) with the codec's ID comes, also if the decoder
-gave no output. Encoders do the same for `SUBMIT_FRAME`. `CODEC_READY` only says that the codec
-admits input again after a refused chunk, frame or `BEGIN_FRAME_UPLOAD`.
+gave no output. Encoders do the same for `SUBMIT_FRAME`, which they also refuse while the 30 MiB
+below are full.
+
+`CODEC_READY` is a hint that some of the work refused with `-EAGAIN` fits now. It doesn't belong to a
+command, so its request ID is 0, and it doesn't say which work it means. When it comes, send all
+refused work of that codec again: what still doesn't fit gets `-EAGAIN` and a later notice. It can
+also come when there is nothing left to send again, and then ignore it.
 
 All programs of a page share 30 MiB for frames sent in parts and for encoded outputs that wait. When
 that is full, `BEGIN_FRAME_UPLOAD` returns `-EAGAIN`, and `CODEC_READY` comes once the smallest
-refused upload fits, also when another program made the room. Then begin every refused upload again:
-one that still doesn't fit gets `-EAGAIN` and a later notice.
+refused upload fits, also when another program made the room.
 
 A page can have 32 configurations waiting for the browser's answer, and one program 16. Past that,
 `PROBE`, `CODEC_OPEN` with a configuration and `CODEC_CONFIGURE` return `-EAGAIN`. `CODEC_READY`
 with codec ID 0, which no codec has, comes when the program can send them again.
 
-Two places return `-EAGAIN` without a `CODEC_READY`. `arena_write` does when the upload arena is
-full: the reply to each command that used a range names the range it freed. `READ_FRAME` does when
-the download arena is full: the program frees that itself with `arena_read`.
+`READ_FRAME` returns `-EAGAIN` while its bytes don't fit in the download arena. `CODEC_READY` comes
+once the smallest refused read of the codec fits. `arena_read` makes room, and so does the end of a
+copy that `RESET` or `CODEC_CLOSE` cancelled. That end has no reply of its own.
+
+Only `arena_write` returns `-EAGAIN` without a `CODEC_READY`, when the upload arena is full. The reply
+to each command that used a range names the range, which is free by then. So try again after each
+`SUBMIT_ACK`, `STRIP_ACK` and `ABORT_ACK` for a range.
 
 One chunk of sound can give many outputs: WebKit on Apple systems cuts mono sound into pieces of
 2048 samples, so 256 KiB of 16-bit mono PCM becomes 64 outputs. All of them are delivered.
