@@ -10,6 +10,7 @@ export const lockSearches = {
 export const ONLY_IN_ORDERS = {
   "looked-at-then-taken-over": "last-win",
   "freed-for-a-stopped-one-and-nobody-told": "last-win",
+  "freed-for-a-stopped-one-and-nobody-woken": "last-win",
   "told-to-stop-and-tidies-up-under-the-lock": "tidies-after-last-win",
   "told-to-stop-and-wins-the-lock-again": "last-win",
   "told-to-stop-and-takes-the-lock-at-its-end": "last-win",

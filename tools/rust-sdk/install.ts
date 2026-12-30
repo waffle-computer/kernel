@@ -15,8 +15,10 @@ const offline = ["--locked", "--offline"]
 export const RUST_SDK_SUITES = [
   "target",
   "mixed",
+  "cpp",
   "abi",
   "external",
+  "inspect",
   "linux-parity",
   "ports",
   "getrandom",

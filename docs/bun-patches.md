@@ -248,6 +248,11 @@ locale proofs and accepted Python producer receipts remain unchanged. Optimized 
 is verified while names remain available; final hashes follow stripping. Python's
 separate derivation preserves its original producer identity.
 
+The Rust SDK supplies the expected private memory maximum to the same verifier.
+The stack check in `tools/program-fork-wasm.ts` reuses Waffle's Wasm reader to
+find the named stack pointer and verify its initializer before stripping.
+Both checks are original Waffle code.
+
 ## WebTransport CONNECT path
 
 The native relay server (`packages/waffle-relay/server`) serves WebTransport with `web-transport-quinn` 0.14.0 over quinn 0.11. Before it accepts a session it must check the request's route on the bytes the client sent. The pinned `web-transport-proto` 0.7.0 decoder builds `ConnectRequest::url` with `Url::parse`, which resolves dot segments, turns backslashes into slashes and drops tabs and newlines, and its QPACK decoder is private, so the original `:path` cannot be recovered from the public API.
