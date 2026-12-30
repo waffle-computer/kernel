@@ -506,6 +506,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   getsid: "it only reads",
   disposition: "it only reads",
   app_count: "it only reads",
+  input_demand: "it only reads the pipe behind the page's descriptor",
   closes_with_exec: "it only reads",
   fdstat: "it only reads",
   statfs: "it only reads",
