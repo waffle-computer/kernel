@@ -1,12 +1,5 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
-import {
-  giveJob,
-  beginWorker,
-  demandWorker,
-  nextJob,
-  roomForWorkers,
-  setSpare,
-} from "../worker-jobs.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
@@ -275,19 +268,21 @@ test.skipIf(!isInRust())(
         return bytesOf(file)
       }),
     })
-    const room = roomForWorkers(system.kernel)
+    const page = new WorkerJobs(system.kernel)
+    const room = page.room
     expect(room).toBeGreaterThan(0)
     for (let program = 1; program <= 3; program++) {
       await expect(system.openLanes()).rejects.toThrow("the server has it not")
       expect(errors).toEqual(Array<string>(program).fill("Error: the server has it not"))
-      expect(roomForWorkers(system.kernel)).toBe(room)
+      expect(page.room).toBe(room)
     }
   },
 )
 /** Gives that Worker a program and kills it, which only this Worker can finish. Answers whether it has to. */
 function giveAndKill({ kernel, memory, at }: System): boolean {
   const first = workerOf({ memory, at }, HOME)
-  beginWorker(first)
+  const jobs = new WorkerJobs(first)
+  jobs.begin()
   const start = packStart({
     path: "/usr/bin/bun",
     argv: ["bun"],
@@ -299,9 +294,9 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
   })
   const pid = startFor(kernel, createHost(kernel, PAGE_OWNER), start)
   expect(pid).toBeGreaterThan(0)
-  const slot = nextJob(first)
+  const slot = jobs.nextJob()
   expect(slot).toBeGreaterThanOrEqual(0)
-  giveJob(first, slot, LANES, first.takeJob(slot))
+  jobs.giveJob(slot, LANES, first.takeJob(slot))
   kernel.kill(pid, Signal.KILL)
   return kernel.dyingIn(LANES) === pid
 }
@@ -309,7 +304,7 @@ function giveAndKill({ kernel, memory, at }: System): boolean {
 async function pass({ kernel }: System, clock: PlayedClock, ms: number): Promise<void> {
   const { looks } = clock
   clock.now += ms
-  demandWorker(kernel)
+  new WorkerJobs(kernel).demandWorker()
   while (clock.looks === looks) await Bun.sleep(1)
   await Bun.sleep(1)
 }
@@ -683,8 +678,9 @@ test("a page hears once that it needs a reload, although a Worker of the system 
   const ofProgram = lastOf(RUNNER)
   isMute = true
   const asking = workerOf(system, HOME)
-  setSpare(asking, true)
-  demandWorker(asking)
+  const jobs = new WorkerJobs(asking)
+  jobs.setSpare(true)
+  jobs.demandWorker()
   while (workers.at(-1) === ofProgram) await Bun.sleep(1)
   for (const worker of [ofProgram, workers.at(-1)!]) worker.say({ otherLocks: true })
   await settle()

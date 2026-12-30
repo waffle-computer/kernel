@@ -1,5 +1,4 @@
 /** The code of the page's calls about files and programs comes later than what a first prompt needs. */
-import { beginWorker, finishJob, nextJob } from "../../worker-jobs.ts"
 import { afterAll, afterEach, expect, mock, test } from "bun:test"
 import { installPrograms } from "../../../../kernel/page/api/catalog.ts"
 import type { Download, LaterCode } from "../../../../kernel/page/api/later.ts"
@@ -53,11 +52,11 @@ test("a program that ends without a word is enough too", async () => {
   await process.start({ ...plan, descriptors }, new AbortController().signal)
   await settled()
   expect(download).toHaveBeenCalledTimes(0)
-  const { kernel: worker } = workerOn(kernel.memory, kernel.at, WORKER, [])
-  beginWorker(worker)
-  const slot = nextJob(worker)
+  const { kernel: worker, jobs } = workerOn(kernel.memory, kernel.at, WORKER, [])
+  jobs.begin()
+  const slot = jobs.nextJob()
   expect(slot).not.toBe(NONE)
-  finishJob(worker, slot)
+  jobs.finishJob(slot)
   endProcess(worker, slot, exited(0))
   await until(() => download.mock.calls.length > 0)
 })

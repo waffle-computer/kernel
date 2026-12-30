@@ -3,7 +3,7 @@
  * engine can put aside where there is one, as in a page. `suites/costs.ts` puts both versions of the core beside each other in
  * any engine, and `two-builds.ts` two builds of the one in Rust.
  */
-import { addProgram, beginWorker, finishJob, nextJob, setIdle } from "../worker-jobs.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { setProcessWord } from "../processes.ts"
 import type { Calls } from "../../../kernel/abi/calls.ts"
@@ -520,11 +520,12 @@ function wordsOfThreads(calls: CombinedCalls, first: Task, second: Task): Costs 
 }
 /** A thread starts and is over, while its process goes on. */
 function threadAndEnd(kernel: Kernel, home: number): () => number {
+  const jobs = new WorkerJobs(kernel)
   const core = kernel.core as RustCore | undefined
   return () => {
     if (kernel.spawnThread(home, 0, 0) < 0) throw new Error("no thread")
-    const slot = nextJob(kernel)
-    finishJob(kernel, slot)
+    const slot = jobs.nextJob()
+    jobs.finishJob(slot)
     if (!core) kernel.end(slot, THREAD_OVER)
     else if (core.end(slot, THREAD_OVER) === undefined)
       throw new Error("the end is not made in Rust")
@@ -577,12 +578,13 @@ function childWithThreads(
 ): readonly [first: Task, second: Task] {
   const { kernel } = calls
   const first = childOf(calls, parent)
-  addProgram(kernel, 0, Job.Thread)
-  beginWorker(kernel)
-  setIdle(kernel, false)
+  const jobs = new WorkerJobs(kernel)
+  jobs.addModule(0, Job.Thread)
+  jobs.begin()
+  jobs.setIdle(false)
   if (kernel.spawnThread(first.slot, 0, 0) < 0) throw new Error("no thread")
-  const slot = nextJob(kernel)
-  finishJob(kernel, slot)
+  const slot = jobs.nextJob()
+  jobs.finishJob(slot)
   first.threaded = true
   return [first, makeTask(slot, first.pid, first.slot, kernel.proc(slot, P.Thread))]
 }

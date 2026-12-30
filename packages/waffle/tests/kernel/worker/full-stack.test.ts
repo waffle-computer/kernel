@@ -2,7 +2,7 @@
  * What another Worker or the page sends begins on the stack of a program that is about to wait here, and that can be nearly
  * full. If the new one has to wait itself before it runs, nobody would hear what fails in there, or it would end with `ENOMEM`.
  */
-import { giveJob, addProgram, beginWorker, setIdle } from "../worker-jobs.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
 import { countPages } from "../given-memory.ts"
 import { expect } from "bun:test"
 import { sh } from "./driver.ts"
@@ -137,15 +137,16 @@ async function bootNarrow() {
 async function withSender(arrives = (_slot: number): void => {}) {
   const { host, other, memory } = await bootNarrow()
   const { kernel, image } = host
-  beginWorker(other)
+  const jobs = new WorkerJobs(other)
+  jobs.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
-  addProgram(other, dash, Job.Exec)
+  jobs.addModule(dash, Job.Exec)
   const { dispatchJob } = kernel
   kernel.dispatchJob = (slot, job, queue) => {
     if (!dispatchJob.call(kernel, slot, job, queue)) return false
     host.comes = () => {
-      giveJob(other, slot, kernel.worker, job)
-      setIdle(other, true)
+      jobs.giveJob(slot, kernel.worker, job)
+      jobs.setIdle(true)
       arrives(slot)
     }
     return true

@@ -1,5 +1,5 @@
 /** Commands as trees: their start in one step, their end, and their numbers. The tables only, no program runs. */
-import { beginWorker, finishJob, nextJob } from "../worker-jobs.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { appCount, endApp } from "./trees.ts"
 import { createHost, startFor } from "../processes.ts"
@@ -43,6 +43,7 @@ const page = stepped(PAGE_OWNER)
 /** The number of that Worker. Nobody else here has it. */
 const RUNNER = 4
 const worker = stepped(RUNNER)
+const jobs = new WorkerJobs(worker)
 /** Another Worker, which recovers what one has left. */
 const { kernel: other } = newWorker(world.kernel.memory, at, OTHER, tasks)
 const self = createHost(page, PAGE_OWNER)
@@ -76,13 +77,14 @@ const start = (more: Partial<StartRequest> = {}): number =>
   startFor(page, self, packStart({ ...REQUEST, ...more }))
 /** The process of a Worker that takes the next one from the queue. */
 function take(): number {
-  const slot = nextJob(worker)
-  finishJob(worker, slot)
+  const slot = jobs.nextJob()
+  jobs.finishJob(slot)
   return slot
 }
 function begin(more: Partial<StartRequest> = {}): { app: number; slot: number } {
-  beginWorker(worker)
+  jobs.begin()
   const app = start(more)
+  expect(app).toBeGreaterThan(0)
   return { app, slot: take() }
 }
 const wakes = (): number => page.proc(self, P.Wake)
@@ -225,10 +227,10 @@ test("a signal that nobody has is refused, and hits nobody", () => {
 })
 test("a start asks for another Worker only when none is free", () => {
   const demand = words[G.Demand]!
-  start()
+  expect(start()).toBeGreaterThan(0)
   expect(words[G.Demand]).toBe(demand + 1)
-  beginWorker(worker)
-  start()
+  jobs.begin()
+  expect(start()).toBeGreaterThan(0)
   expect(words[G.Demand]).toBe(demand + 1)
 })
 test("a command that no Worker has taken yet can be killed", () => {

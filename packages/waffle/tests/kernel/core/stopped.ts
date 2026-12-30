@@ -3,7 +3,6 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core, and
  * of a Worker that goes on after such a call, as when a stack is full.
  */
-import { giveJob, addProgram, beginWorker, finishJob, nextJob, setIdle } from "../worker-jobs.ts"
 import { LOCKED, replaceLocked, requireRanges } from "./locked-file.ts"
 import { requiredVolumes } from "./volume-calls.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
@@ -210,17 +209,17 @@ function child(h: Hand, worker: number = OTHER): Task {
 }
 function thread(h: Hand, runs: boolean): number {
   const { kernel } = h.world
-  addProgram(kernel, 0, Job.Thread)
-  beginWorker(kernel)
-  setIdle(kernel, false)
+  h.world.jobs.addModule(0, Job.Thread)
+  h.world.jobs.begin()
+  h.world.jobs.setIdle(false)
   const { slot } = h.task
   const number = kernel.spawnThread(slot, 0, 0)
   if (number < 0) throw new Error(`a thread: ${number}`)
   h.task.threaded = true
   if (!runs) return NONE
-  const at = nextJob(kernel)
+  const at = h.world.jobs.nextJob()
   if (at === NONE) throw new Error("nobody took the thread")
-  finishJob(kernel, at)
+  h.world.jobs.finishJob(at)
   return at
 }
 function as(h: Hand, task: Task): Hand {
@@ -1642,7 +1641,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "give a process to another Worker": {
     prepare: aChild,
-    call: (h) => giveJob(h.world.kernel, LAST.at, OTHER, START),
+    call: (h) => h.world.jobs.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
   "give a process whose program was a file to another Worker": {
@@ -1650,17 +1649,17 @@ const single: Readonly<Record<string, Stop>> = {
       aChild(h)
       runsFile(h.world, LAST.at)
     },
-    call: (h) => giveJob(h.world.kernel, LAST.at, OTHER, START),
+    call: (h) => h.world.jobs.giveJob(LAST.at, OTHER, START),
     wakes: true,
   },
   "take a process": {
     prepare: (h) => {
       aChild(h)
-      beginWorker(h.world.kernel)
-      giveJob(h.world.kernel, LAST.at, WORKER, START)
+      h.world.jobs.begin()
+      h.world.jobs.giveJob(LAST.at, WORKER, START)
     },
     call: (h) => {
-      const taken = nextJob(h.world.kernel)
+      const taken = h.world.jobs.nextJob()
       if (taken !== LAST.at) throw new Error(`took job ${taken} instead of ${LAST.at}`)
     },
   },
@@ -1671,16 +1670,16 @@ const single: Readonly<Record<string, Stop>> = {
       const bytes = 2 * BLOCK_BYTES
       const block = kernel.reserve(LAST.at, bytes)
       if (block === NONE) throw new Error("no blocks for the job")
-      giveJob(kernel, LAST.at, WORKER, { ...START, block, bytes })
+      h.world.jobs.giveJob(LAST.at, WORKER, { ...START, block, bytes })
     },
     call: (h) => {
       const { kernel } = h.world
       const before = kernel.words[G.Blocks]!
-      finishJob(kernel, LAST.at)
+      h.world.jobs.finishJob(LAST.at)
       if (before - kernel.words[G.Blocks]! !== 2) throw new Error("the job kept its blocks")
     },
   },
-  "learn a program": { call: (h) => addProgram(h.world.kernel, 77, Job.Exec) },
+  "learn a program": { call: (h) => h.world.jobs.addModule(77, Job.Exec) },
   "reserve blocks": { call: (h) => h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES) },
   "give blocks back": {
     prepare: (h) => void h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES),

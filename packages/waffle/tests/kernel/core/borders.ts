@@ -2,7 +2,6 @@
  * What went wrong once where the core in Rust ends and something else begins: a program's memory, the JavaScript around it, and
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
-import { setActive, dispatchJob, setIdle } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { setProcessWord } from "../processes.ts"
@@ -219,7 +218,7 @@ function leaveOneRunning(f: Findings, isOlderWaiting: boolean): void {
   const [older, newer] = [thread(h, process, true), thread(h, process, true)]
   const [waiting, running] = isOlderWaiting ? [older, newer] : [newer, older]
   const job = { kind: Job.Thread, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-  if (!dispatchJob(kernel, waiting, job, true)) throw new Error("no job for the waiting thread")
+  if (!h.world.jobs.dispatchJob(waiting, job, true)) throw new Error("no job for the waiting thread")
   const keepers = (): string =>
     [older, newer].filter((slot) => alarmOf(kernel, slot) !== Infinity).join()
   const what = isOlderWaiting ? "the older one waits" : "the newer one waits"
@@ -633,8 +632,8 @@ const cases: Readonly<Record<string, Case>> = {
     let heard = 0
     // As deep as what a page does then.
     const resumed = (): void => {
-      setActive(kernel, 1)
-      setIdle(kernel, false)
+      h.world.jobs.setActive(1)
+      h.world.jobs.setIdle(false)
     }
     const wake = (): void => {
       if (kernel.isStopped(slot)) return

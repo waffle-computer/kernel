@@ -1,5 +1,5 @@
 /** The first program of a command, started by a real Worker: what it finds, and why it could not begin. */
-import { queuedJobs, setRoom } from "../worker-jobs.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
 import { appCount, endApp } from "./trees.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
@@ -253,11 +253,12 @@ test(
   async () => {
     const left: number[] = []
     const askTurn = (turn: () => void): void => {
-      left.push(queuedJobs(kernel))
+      left.push(jobs.queued)
       setImmediate(turn)
     }
     const { start, ended, kernel, host } = await open({ askTurn })
-    setRoom(kernel, 1)
+    const jobs = new WorkerJobs(kernel)
+    jobs.setRoom(1)
     const end = async (pid: number): Promise<void> => {
       expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
       expect(await ended()).toEqual([pid, Signal.KILL])
@@ -279,14 +280,15 @@ test(
   "a command that waits for a Worker begins as soon as the one before it has ended",
   async () => {
     const { start, kernel, host } = await open({ sliceMs: Infinity })
-    setRoom(kernel, 1)
+    const jobs = new WorkerJobs(kernel)
+    jobs.setRoom(1)
     // The Worker also looks by itself every few milliseconds.
     const timers = spyOn(globalThis, "setTimeout").mockImplementation((() => 0) as never)
     try {
       for (let i = 0; i < 4; i++) start("/usr/bin/count")
-      expect(queuedJobs(kernel)).toBe(3)
-      for (let looks = 0; looks < 100 && queuedJobs(kernel) > 0; looks++) await nextTurn()
-      expect([queuedJobs(kernel), host.counters.turns]).toEqual([0, 0])
+      expect(jobs.queued).toBe(3)
+      for (let looks = 0; looks < 100 && jobs.queued > 0; looks++) await nextTurn()
+      expect([jobs.queued, host.counters.turns]).toEqual([0, 0])
     } finally {
       timers.mockRestore()
     }
@@ -297,7 +299,8 @@ test(
   "many commands that follow each other share a slice, and then messages have their turn",
   async () => {
     const { start, ended, kernel, host } = await open({ sliceMs: 1 })
-    setRoom(kernel, 1)
+    const jobs = new WorkerJobs(kernel)
+    jobs.setRoom(1)
     let ms = performance.now()
     // One command looks at the clock some ten times, so it is over long before its slice.
     const clock = spyOn(performance, "now").mockImplementation(() => (ms += 0.01))

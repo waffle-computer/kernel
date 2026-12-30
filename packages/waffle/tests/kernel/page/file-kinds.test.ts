@@ -1,5 +1,4 @@
 /** The page has every kind of open file that a Worker can have: it closes them for one that ends, and tells programs of changes. */
-import { beginWorker } from "../worker-jobs.ts"
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test"
 import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import "../../../kernel/core-install.ts"
@@ -69,7 +68,7 @@ async function scene() {
   })
   systems.push(system)
   const worker = workerOn(system.memory, system.at, WORKER, [])
-  beginWorker(worker.kernel)
+  worker.jobs.begin()
   const task = newTask(worker, USERS[0]!)
   worker.tasks.push(task)
   worker.root.mkdir(FOLDER)

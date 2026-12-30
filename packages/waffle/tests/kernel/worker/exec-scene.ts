@@ -66,8 +66,8 @@ function systemHere(): System {
 }
 /** What happens at each step of a Worker, by its number. */
 const steps = new Map<number, () => void>()
-const newKernel = (worker: number): Kernel =>
-  newWorker(systemHere().memory, at, worker, [], () => steps.get(worker)?.()).kernel
+const forWorker = (worker: number): World =>
+  newWorker(systemHere().memory, at, worker, [], () => steps.get(worker)?.())
 
 /** A process with three threads, each in a Worker of its own. The scene before it can't be used any more. */
 export function scene() {
@@ -75,47 +75,46 @@ export function scene() {
   words.fill(0)
   beginSystem(memory)
   formatFiles(memory, at, Durable.NO)
-  const page = newKernel(PAGE_OWNER)
+  const { kernel: page } = forWorker(PAGE_OWNER)
   page.mutex.mayPark = false
-  const begin = (worker: number, kind: Job): Kernel => {
-    const kernel = newKernel(worker)
-    kernel.begin()
-    kernel.addModule(PROGRAM, kind)
-    return kernel
+  const begin = (worker: number, kind: Job): World => {
+    const world = forWorker(worker)
+    world.jobs.begin()
+    world.jobs.addModule(PROGRAM, kind)
+    return world
   }
-  const starter = begin(STARTER, Job.Exec)
-  starter.setIdle(false)
+  const { kernel: starter, jobs: starterJobs } = begin(STARTER, Job.Exec)
+  starterJobs.setIdle(false)
   const parent = createHost(starter, STARTER)
   const slot = forkProcess(starter, parent)
   expect(slot).toBeGreaterThanOrEqual(0)
-  const home = begin(FIRST, Job.Exec)
+  const { kernel: home, jobs: homeJobs } = begin(FIRST, Job.Exec)
   // Else it gets the next program too.
-  home.setIdle(false)
+  homeJobs.setIdle(false)
   const job = start(Job.Exec)
-  if (starter.core) expect(starter.core.sendJob(slot, FIRST, job)).toBe(true)
-  else starter.giveJob(slot, FIRST, job)
-  const first: Thread = { slot: home.nextJob(), kernel: home }
+  starterJobs.giveJob(slot, FIRST, job)
+  const first: Thread = { slot: homeJobs.nextJob(), kernel: home }
   expect(first.slot).toBe(slot)
-  home.finishJob(slot)
+  homeJobs.finishJob(slot)
   const shared = giveMemory(home, slot, SOME_PAGES)
   const addThread = (worker: number): Thread => {
-    const kernel = begin(worker, Job.Thread)
+    const { kernel, jobs } = begin(worker, Job.Thread)
     kernel.learnMemory(shared)
     const tid = home.spawnThread(slot, PROGRAM, 0)
     expect(tid).toBeGreaterThan(0)
-    const thread = { slot: kernel.nextJob(), kernel }
+    const thread = { slot: jobs.nextJob(), kernel }
     expect(thread.slot).toBeGreaterThanOrEqual(0)
     expect(kernel.proc(thread.slot, P.Thread)).toBe(tid)
-    kernel.finishJob(thread.slot)
+    jobs.finishJob(thread.slot)
     return thread
   }
   const second = addThread(SECOND)
   const third = addThread(THIRD)
-  const next = begin(NEXT, Job.Exec)
+  const { kernel: next, jobs: nextJobs } = begin(NEXT, Job.Exec)
   const self = createHost(page, PAGE_OWNER)
   const pid = page.proc(slot, P.Pid)
   expect(pid).toBeGreaterThan(0)
-  return { page, self, starter, parent, next, slot, pid, first, second, third }
+  return { page, self, starter, parent, next, nextJobs, slot, pid, first, second, third }
 }
 export type Scene = ReturnType<typeof scene>
 
@@ -221,10 +220,10 @@ export const runs = (waiting = 0, blocked = 0, how = "runs"): string =>
   `the next program ${how}, waiting: ${signalsIn(waiting)}, blocked: ${signalsIn(blocked)}`
 
 /** What became of the process, once a Worker has begun with its next program if there is one. */
-export function outcome({ page, next, slot, parent }: Scene): string {
+export function outcome({ page, next, nextJobs, slot, parent }: Scene): string {
   if (page.proc(slot, P.State) !== ProcState.Zombie) {
-    expect(next.nextJob()).toBe(slot)
-    next.finishJob(slot)
+    expect(nextJobs.nextJob()).toBe(slot)
+    nextJobs.finishJob(slot)
     const kill = page.proc(slot, P.Kill)
     if (kill !== 0) endProcess(next, slot, signaled(kill))
   }

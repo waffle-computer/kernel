@@ -1,5 +1,4 @@
 /** Two Workers with the same tables. Only a Worker that has heard of a memory can use it. */
-import { dispatchJob, addProgram, beginWorker, nextJob, queuedJobs } from "../worker-jobs.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Job } from "../../../kernel/tables/layout.ts"
 import type { Kernel } from "../../../kernel/core.ts"
@@ -19,16 +18,16 @@ const MORE = 5
 const PROGRAM = 0
 
 function twoWorkers(limits = GROWTH_LIMITS) {
-  const { kernel, at, tasks } = makeWorld()
-  const beside = newWorker(kernel.memory, at, OTHER, tasks).kernel
+  const { kernel, at, tasks, jobs } = makeWorld()
+  const { kernel: beside, jobs: receiving } = newWorker(kernel.memory, at, OTHER, tasks)
   const images = (own: Kernel) => new SharedImages(own, new MemoryBudget(own, () => {}, limits), {})
-  return { kernel, beside, tasks, mine: images(kernel), other: images(beside) }
+  return { kernel, beside, tasks, jobs, receiving, mine: images(kernel), other: images(beside) }
 }
 
 test.each([Job.Resume, Job.ResumeWhole])(
   "a fork keeps running when the idle Worker has not received its memory (job %i)",
   (kind) => {
-    const { kernel, beside, tasks, mine, other } = twoWorkers()
+    const { kernel, jobs, receiving, tasks, mine, other } = twoWorkers()
     const [parent, child, ended] = tasks as [Task, Task, Task]
     const program = new Program("threads", PROGRAM)
     program.shared = true
@@ -40,18 +39,18 @@ test.each([Job.Resume, Job.ResumeWhole])(
     expect(mine.keep(parent.slot, wantedBy(program, FIRST))).toBeUndefined()
     memoryCalls(kernel).passKept(parent.slot, child.slot)
     expect(kernel.keptFor(child.slot)).toBe(number)
-    beginWorker(beside)
-    addProgram(beside, PROGRAM, kind)
+    receiving.begin()
+    receiving.addModule(PROGRAM, kind)
     const job = { kind, module: PROGRAM, block: 0, bytes: 0, value: 0, arena: 0, from: 0 }
     // The page may never deliver the message. The sender can still run the process here.
     for (const queue of [false, true]) {
-      expect(dispatchJob(kernel, child.slot, job, queue)).toBe(false)
-      expect(queuedJobs(kernel)).toBe(0)
+      expect(jobs.dispatchJob(child.slot, job, queue)).toBe(false)
+      expect(jobs.queued).toBe(0)
       expect(mine.memoryFor(program, child.slot, FIRST).memory.number).toBe(number)
     }
     other.learn(known)
-    expect(dispatchJob(kernel, child.slot, job, true)).toBe(true)
-    expect(nextJob(beside)).toBe(child.slot)
+    expect(jobs.dispatchJob(child.slot, job, true)).toBe(true)
+    expect(receiving.nextJob()).toBe(child.slot)
     expect(other.memoryFor(program, child.slot, FIRST).memory.number).toBe(number)
   },
 )

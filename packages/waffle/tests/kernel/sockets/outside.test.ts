@@ -1,5 +1,5 @@
 /** What the page is told of connections that it holds. */
-import { beginWorker } from "../worker-jobs.ts"
+import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { socketWord } from "../audit/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
@@ -224,7 +224,7 @@ test("a Worker that holds connections and runs nothing is not sent away", async 
   const { page, coreOf } = newPage(at)
   const one = new Kernel(page.memory, at, 0)
   const core = coreOf(one)
-  beginWorker(one)
+  new WorkerJobs(one).begin()
   const outside = await Outside.start(one, { core })
   expect(page.retire(0, page.restingSince(0))).toBe(false)
   await outside.stop()

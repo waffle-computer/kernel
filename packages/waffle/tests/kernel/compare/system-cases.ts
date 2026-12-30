@@ -1,5 +1,4 @@
 /** What the page asks for: its own process, the programs that it starts, the first process of a system, and the end of it all. */
-import { addProgram, beginWorker } from "../worker-jobs.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { appCount, endApp } from "../apps/trees.ts"
 import { tryCreateHost, startFor } from "../processes.ts"
@@ -224,9 +223,9 @@ const APPS: Cases = {
     isInPieces: true,
     prepare: (p) => {
       page(p)
-      const { kernel } = newWorker(p.kernel.memory, p.world.at, OTHER, p.world.tasks)
-      beginWorker(kernel)
-      addProgram(kernel, 0, Job.Begin)
+      const { jobs } = newWorker(p.kernel.memory, p.world.at, OTHER, p.world.tasks)
+      jobs.begin()
+      jobs.addModule(0, Job.Begin)
     },
     call: (p) => start(p),
   },

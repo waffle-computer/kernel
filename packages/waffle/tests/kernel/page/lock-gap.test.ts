@@ -36,7 +36,7 @@ function scene() {
   if (files.inRust) expect(files.inRust.isThere("/")).toBe(0)
   const undertaker = new Undertaker(page, files)
   const dead = workerOn(page.memory, page.at, DEAD, [])
-  dead.kernel.begin()
+  dead.jobs.begin()
   const task = newTask(dead, ROOT)
   dead.by.pipe(task)
   const { slot } = task

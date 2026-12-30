@@ -83,7 +83,7 @@ class FakeWorker {
 
   static start(world: World, programs: Readonly<Record<string, Behaviour>>): FakeWorker {
     const worker = new FakeWorker(world, programs)
-    world.kernel.begin()
+    world.jobs.begin()
     void worker.work()
     return worker
   }
@@ -92,7 +92,7 @@ class FakeWorker {
   }
   private async work(): Promise<void> {
     while (!this.isOver) {
-      for (let slot = this.kernel.nextJob(); slot !== NONE; slot = this.kernel.nextJob())
+      for (let slot = this.world.jobs.nextJob(); slot !== NONE; slot = this.world.jobs.nextJob())
         void this.live(slot)
       await Bun.sleep(1)
     }
@@ -101,7 +101,7 @@ class FakeWorker {
     const { kernel } = this
     const { block, bytes } = kernel.takeJob(slot)
     const { cwd, request } = unpackStart(kernel.data(block, bytes).slice())
-    kernel.finishJob(slot)
+    this.world.jobs.finishJob(slot)
     await this.play(slot, async () => {
       const found = await this.find(slot, cwd, request)
       if (typeof found === "number") return notStarted(-found)

@@ -1,5 +1,4 @@
 /** Other processes and threads for the cases. A Worker of a page needs these too, so nothing here asks for Bun or Node. */
-import { addProgram, beginWorker, finishJob, nextJob, setIdle } from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { setProcessWord } from "../processes.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -19,11 +18,11 @@ export const childOf = (h: Hand, task: Task, worker?: number): Task => {
 /** Another thread of a process, which has begun when it `runs`. Answers its row. */
 export function thread(h: Hand, task: Task, runs: boolean): number {
   const { kernel } = h.world
-  addProgram(kernel, 0, Job.Thread)
-  beginWorker(kernel)
-  setIdle(kernel, false)
+  h.world.jobs.addModule(0, Job.Thread)
+  h.world.jobs.begin()
+  h.world.jobs.setIdle(false)
   if (kernel.spawnThread(task.slot, 0, 0) < 0) throw new Error("no thread")
-  if (runs) finishJob(kernel, nextJob(kernel))
+  if (runs) h.world.jobs.finishJob(h.world.jobs.nextJob())
   return (kernel as unknown as { nextThread(slot: number): number }).nextThread(task.slot)
 }
 /** Another thread of a process, of the one that calls or of `first`, as somebody who can make calls too. From now on both keep the files that they use. */

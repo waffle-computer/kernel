@@ -1,20 +1,4 @@
 /** What a Worker asks the kernel for when it hands over a process or a thread, takes one, or begins another program. */
-import {
-  setLoad,
-  setActive,
-  allowWorker,
-  dispatchJob,
-  giveJob,
-  addProgram,
-  beginWorker,
-  demandWorker,
-  finishJob,
-  nextJob,
-  roomForWorkers,
-  setIdle,
-  setRoom,
-  setSpare,
-} from "../worker-jobs.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FOREIGN } from "../../../kernel/late/vouched.ts"
@@ -95,8 +79,8 @@ const START = job(Job.Exec)
 function comes(p: Program, ...kinds: readonly Job[]): World {
   const { kernel, at, tasks } = p.world
   const other = newWorker(kernel.memory, at, OTHER, tasks)
-  beginWorker(other.kernel)
-  for (const kind of kinds) addProgram(other.kernel, PROGRAM, kind)
+  other.jobs.begin()
+  for (const kind of kinds) other.jobs.addModule(PROGRAM, kind)
   return other
 }
 /** Its next program is a file, and is open for it already. */
@@ -105,11 +89,11 @@ function keepsProgram(p: Program): void {
 }
 /** This Worker has begun, and can do such jobs. */
 function begins(p: Program, ...kinds: readonly Job[]): void {
-  beginWorker(p.kernel)
-  for (const kind of kinds) addProgram(p.kernel, PROGRAM, kind)
+  p.world.jobs.begin()
+  for (const kind of kinds) p.world.jobs.addModule(PROGRAM, kind)
 }
 const send = (p: Program, request: JobRequest, queue = true): boolean =>
-  dispatchJob(p.kernel, p.task.slot, request, queue)
+  p.world.jobs.dispatchJob(p.task.slot, request, queue)
 /** Blocks for the caller. Answers the job that has its data there. */
 function withData(p: Program, bytes: number, kind = Job.Exec): JobRequest {
   const block = p.kernel.reserve(p.task.slot, bytes)
@@ -188,75 +172,75 @@ const JOBS: Cases = {
   },
   "give a process whose program was a file to a certain Worker": {
     prepare: (p) => runsFile(p.world, p.task.slot),
-    call: (p) => giveJob(p.kernel, p.task.slot, OTHER, START),
+    call: (p) => p.world.jobs.giveJob(p.task.slot, OTHER, START),
   },
   "give a process to a certain Worker": {
-    call: (p) => giveJob(p.kernel, p.task.slot, OTHER, START),
+    call: (p) => p.world.jobs.giveJob(p.task.slot, OTHER, START),
   },
   "learn programs": {
     call: (p) => {
       for (const kind of [Job.Exec, Job.Resume, Job.ResumeWhole])
-        addProgram(p.kernel, SECOND_PROGRAM, kind)
-      addProgram(p.kernel, PROGRAM, Job.Thread)
+        p.world.jobs.addModule(SECOND_PROGRAM, kind)
+      p.world.jobs.addModule(PROGRAM, Job.Thread)
     },
   },
   "take a process that was given to this Worker": {
-    prepare: (p) => giveJob(p.kernel, childOf(p).slot, WORKER, START),
-    call: (p) => [nextJob(p.kernel, false), nextJob(p.kernel, true)].join(),
+    prepare: (p) => p.world.jobs.giveJob(childOf(p).slot, WORKER, START),
+    call: (p) => [p.world.jobs.nextJob(false), p.world.jobs.nextJob(true)].join(),
   },
   "take the process that has waited longest": {
     prepare: (p) => {
       begins(p, Job.Exec)
       queue(p, 3, A_MINUTE_MS)
     },
-    call: (p) => [nextJob(p.kernel), nextJob(p.kernel)].join(),
+    call: (p) => [p.world.jobs.nextJob(), p.world.jobs.nextJob()].join(),
   },
   "take the first of two that have waited equally long": {
     prepare: (p) => {
       begins(p, Job.Exec)
       queue(p, 2, 0)
     },
-    call: (p) => nextJob(p.kernel),
+    call: (p) => p.world.jobs.nextJob(),
   },
   "take one that waits since a time to come": {
     prepare: (p) => {
       begins(p, Job.Exec)
       queue(p, 2, -(2 ** 31) + 1)
     },
-    call: (p) => nextJob(p.kernel),
+    call: (p) => p.world.jobs.nextJob(),
   },
   "take nothing from the queue": {
     prepare: (p) => {
       begins(p, Job.Exec)
       queue(p, 1, 0)
     },
-    call: (p) => nextJob(p.kernel, false),
+    call: (p) => p.world.jobs.nextJob(false),
   },
   "take nothing that this Worker does not know": {
     prepare: (p) => {
       begins(p, Job.Exec)
       queue(p, 1, 0, job(Job.Resume))
     },
-    call: (p) => nextJob(p.kernel),
+    call: (p) => p.world.jobs.nextJob(),
   },
   "take nothing before the Worker has begun": {
     prepare: (p) => {
-      addProgram(p.kernel, PROGRAM, Job.Exec)
+      p.world.jobs.addModule(PROGRAM, Job.Exec)
       queue(p, 1, 0)
     },
-    call: (p) => nextJob(p.kernel),
+    call: (p) => p.world.jobs.nextJob(),
   },
   "take one as a Worker that is busy": {
     prepare: (p) => {
       begins(p, Job.Exec)
-      setIdle(p.kernel, false)
+      p.world.jobs.setIdle(false)
       queue(p, 1, 0)
     },
-    call: (p) => nextJob(p.kernel),
+    call: (p) => p.world.jobs.nextJob(),
   },
   "finish a job": {
-    prepare: (p) => giveJob(p.kernel, p.task.slot, WORKER, withData(p, 2 * BLOCK_BYTES)),
-    call: (p) => finishJob(p.kernel, p.task.slot),
+    prepare: (p) => p.world.jobs.giveJob(p.task.slot, WORKER, withData(p, 2 * BLOCK_BYTES)),
+    call: (p) => p.world.jobs.finishJob(p.task.slot),
   },
   "reserve blocks": { call: (p) => p.kernel.reserve(p.task.slot, 2 * BLOCK_BYTES + 1) },
   "reserve blocks behind each other": {
@@ -627,13 +611,13 @@ const PAGES: Cases = {
   "what a Worker says about itself": {
     isInPieces: true,
     prepare: comes,
-    call: ({ kernel, task }) => {
-      beginWorker(kernel)
-      setLoad(kernel, 3)
-      setActive(kernel, 2)
-      setSpare(kernel, true)
+    call: ({ kernel, task, world: { jobs } }) => {
+      jobs.begin()
+      jobs.setLoad(3)
+      jobs.setActive(2)
+      jobs.setSpare(true)
       kernel.setRunning(task.slot, true)
-      demandWorker(kernel)
+      jobs.demandWorker()
       return [kernel.spareWorkers, kernel.missingWorkers(0)].join()
     },
   },
@@ -664,10 +648,10 @@ const PAGES: Cases = {
   },
   "a Worker that has nothing to do, and has": {
     isInPieces: true,
-    call: ({ kernel }) => {
-      beginWorker(kernel)
+    call: ({ kernel, world: { jobs } }) => {
+      jobs.begin()
       const rests = [true, false, true, true].map((idle) => {
-        setIdle(kernel, idle)
+        jobs.setIdle(idle)
         return kernel.restingSince(kernel.worker)
       })
       return rests.join()
@@ -677,18 +661,18 @@ const PAGES: Cases = {
     isInPieces: true,
     prepare: ({ world: { words }, kernel }) =>
       void (words[WORKER_BASE + kernel.worker * W.WORDS + W.State] = WorkerState.Dead),
-    call: ({ kernel }) => {
-      beginWorker(kernel)
-      setIdle(kernel, true)
-      setIdle(kernel, false)
+    call: ({ world: { jobs } }) => {
+      jobs.begin()
+      jobs.setIdle(true)
+      jobs.setIdle(false)
     },
   },
   "what the page says about its Workers": {
     isInPieces: true,
-    call: ({ kernel }) => {
-      setRoom(kernel, 5)
-      allowWorker(kernel, OTHER, 77)
-      return roomForWorkers(kernel)
+    call: ({ world: { jobs } }) => {
+      jobs.setRoom(5)
+      jobs.allow(OTHER, 77)
+      return jobs.room
     },
   },
   "ask all Workers for a memory": {

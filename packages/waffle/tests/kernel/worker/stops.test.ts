@@ -174,14 +174,14 @@ test("a thread that forks sleeps until the others stand still", async () => {
   const { host, kernel, p, inside } = await bareHost()
   giveMemory(kernel, p.slot, SOME_PAGES)
   // The second thread runs in another Worker.
-  const other = (await besideHost(host, 1)).kernel
-  other.begin()
-  other.addModule(PROGRAM, Job.Thread)
+  const { kernel: other, jobs } = await besideHost(host, 1)
+  jobs.begin()
+  jobs.addModule(PROGRAM, Job.Thread)
   other.learnMemory(kernel.memoryOf(p.slot))
   expect(kernel.spawnThread(p.slot, PROGRAM, 0)).toBeGreaterThan(0)
-  const thread = other.nextJob()
+  const thread = jobs.nextJob()
   expect(thread).toBeGreaterThanOrEqual(0)
-  other.finishJob(thread)
+  jobs.finishJob(thread)
   other.setRunning(thread, true)
   p.threaded = true
   expect(inside.mayRun(p)).toBe(true)

@@ -1,4 +1,5 @@
 /** The alarm belongs to the process: every thread can set, read and stop it, and it outlives the thread that has set it. As on Linux. */
+import { WorkerJobs } from "../worker-jobs.ts"
 import { endProcess, forkProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import { type AlarmSetting, alarmOf } from "../../../kernel/tables/alarms.ts"
@@ -156,7 +157,7 @@ test("when threads end by themselves, one of those that go on sees to it, and wa
 
 /** A new thread, which one Worker takes or which waits for one. */
 function spawn({ first, second, page }: Scene, state: ProcState): number {
-  second.kernel.setIdle(state === ProcState.Running)
+  new WorkerJobs(second.kernel).setIdle(state === ProcState.Running)
   const tid = first.kernel.spawnThread(first.slot, PROGRAM, 0)
   expect(tid).toBeGreaterThan(0)
   const slot = first.kernel.nextThread(first.slot)
@@ -174,7 +175,7 @@ test("one that still waits for a Worker doesn't get it while another one runs", 
   ]) {
     const all = scene()
     const { first, second, third, page, slot } = all
-    third.kernel.setIdle(false)
+    new WorkerJobs(third.kernel).setIdle(false)
     const threads = states.map((state) => spawn(all, state))
     for (const thread of [second, third]) endProcess(thread.kernel, thread.slot, THREAD_OVER)
     expect(threads.map((thread) => page.proc(thread, P.State))).toEqual(states)
@@ -205,8 +206,9 @@ test("one that is due while the threads leave ends the next program, which has n
   set(third, SOON_MS)
   exec(second)
   for (const thread of [third, first, second]) leave(thread)
-  expect(all.next.nextJob()).toBe(all.slot)
-  all.next.finishJob(all.slot)
+  const jobs = new WorkerJobs(all.next)
+  expect(jobs.nextJob()).toBe(all.slot)
+  jobs.finishJob(all.slot)
   ringOnceDue({ slot: all.slot, kernel: all.next })
   expect(all.page.proc(all.slot, P.Kill)).toBe(ALRM)
   endProcess(all.next, all.slot, ALRM)

@@ -3,7 +3,6 @@
  * several changes in Rust. Whoever finds it cut short buries that Worker again, and `ends` in `core/stopped.ts` shows that nothing
  * is lost by that.
  */
-import { setLoad, setActive, setSpare } from "../worker-jobs.ts"
 import { orphansOf } from "../audit/handles.ts"
 import { ALL_ROOM, giveMemory, needs, countPages, memoryCalls } from "../given-memory.ts"
 import {
@@ -63,9 +62,9 @@ function lives(p: Program): void {
   memoryCalls(kernel).expectKept(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
   memoryCalls(kernel).madeMemory(lost.slot, 2)
   if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
-  setLoad(kernel, SOME_PROCESSES)
-  setActive(kernel, SOME_PROCESSES)
-  setSpare(kernel, true)
+  theirs.world.jobs.setLoad(SOME_PROCESSES)
+  theirs.world.jobs.setActive(SOME_PROCESSES)
+  theirs.world.jobs.setSpare(true)
   countPages(kernel, SOME_PAGES)
 }
 /** Its program is to begin another one, whose arguments are in the blocks. The first thread has still to leave. */
