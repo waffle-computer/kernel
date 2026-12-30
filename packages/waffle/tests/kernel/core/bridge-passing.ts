@@ -1,9 +1,8 @@
 /** Open files that come with bytes, where the bridge moves the bytes some other way than one step over the stage. */
 import { Message, RING_BYTES } from "../../../kernel/abi/socket-wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { EAGAIN, Open } from "../../../kernel/abi/wire.ts"
+import { EAGAIN, Open, SignalMode } from "../../../kernel/abi/wire.ts"
 import { F, Signal } from "../../../kernel/tables/layout.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { BUFFER as WINDOW, Lanes, NET, OUT as LANE_OUT, RAN, SECRET, WASI } from "./behind-lanes.ts"
 import { coreNamed } from "./builds.ts"
@@ -151,14 +150,14 @@ const cases: Cases = {
     const pair = new Passing(f)
     const files = pair.files()
     const { one, h } = pair
-    const { kernel } = h.world
     pair.sends(RING_BYTES)
-    one.place.seat.dispatch = () => (kernel.claimSignal(h.task.slot) === Signal.INT ? RAN : 0)
-    kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    one.place.seat.dispatch = () =>
+      h.world.signals.claimSignal(h.task.slot) === Signal.INT ? RAN : 0
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     onWaits(
       one,
       () => pair.sends(RING_BYTES),
-      () => void kernel.kill(h.task.pid, Signal.INT),
+      () => void h.world.signals.kill(h.task.pid, Signal.INT),
     )
     const first = pair.receives(2 * RING_BYTES, MUCH, files.length, Message.WAITALL)
     f.equal("no files yet", first.files.length, 0)

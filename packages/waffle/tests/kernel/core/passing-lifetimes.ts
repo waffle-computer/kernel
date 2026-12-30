@@ -50,13 +50,13 @@ function exitWithFiles(f: Findings, exec: boolean): void {
   f.equal("all three are open", h.row(fd, F.Refs), 4)
   f.equal("received the right file", kernel.file(child.slot, copy), kernel.file(h.task.slot, fd))
   if (exec) {
-    kernel.prepareExec(child.slot)
+    h.world.programs.prepareExec(child.slot)
     f.equal("exec closes the peek", kernel.file(child.slot, copy), NONE)
     for (const got of [keep, other])
       f.equal("exec keeps the rest", kernel.file(child.slot, got), kernel.file(h.task.slot, fd))
     f.equal("one copy closed", h.row(fd, F.Refs), 3)
   }
-  kernel.end(child.slot, 0)
+  h.world.processes.end(child.slot, 0)
   f.equal("only the sender", h.row(fd, F.Refs), 1)
   f.equal("the receiver is gone", c.send(send, BYTE, 1, Message.NOSIGNAL), Errno.PIPE)
   c.checkCounts(0, 0)
@@ -190,7 +190,7 @@ export const lifetimes: Cases = {
     const child = childOf(h, h.task)
     const server = new Channel(f, h, child)
     server.must("listen", listener, 1)
-    h.world.kernel.end(child.slot, 0)
+    h.world.processes.end(child.slot, 0)
     const client = h.world.tasks[CLIENT]!
     const peer = new Channel(f, h, client)
     const fd = peer.socket(Domain.UNIX)

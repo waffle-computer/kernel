@@ -37,7 +37,7 @@ function pair(f: Findings) {
 
 function contend(lanes: Lanes, operation: Operation | undefined): () => void {
   if (!operation) return () => {}
-  const { disturb, waitEntries } = busyEveryOtherTry(lanes)
+  const { disturb, waits } = busyEveryOtherTry(lanes)
   let attempts = 0
   lanes.onCall = (name) => {
     if (name !== operation) return
@@ -46,7 +46,7 @@ function contend(lanes: Lanes, operation: Operation | undefined): () => void {
   }
   return () => {
     if (attempts < 2) throw new Error(`${operation} never retried`)
-    if (waitEntries() === 0) throw new Error(`${operation} never waited for the lock`)
+    if (waits() === 0) throw new Error(`${operation} never waited for the lock`)
   }
 }
 
