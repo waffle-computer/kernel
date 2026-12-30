@@ -3,7 +3,7 @@
  * alike: mark it, end its processes, stop it, wait for proof that it is gone, then use its number again.
  */
 import type { Files, Kernel } from "../core.ts"
-import { loseDisk } from "../../store/disk/disk-gone.ts"
+import { loseDisk } from "../../store/disk/answers.ts"
 
 export interface Mortal {
   readonly worker: Worker
