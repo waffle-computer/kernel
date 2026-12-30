@@ -41,7 +41,7 @@ test("a disk Worker has the site's folder before it asks for its first lock", as
 
 test("linking the disk leaves its area to its current owner and skips the bridge", async () => {
   const at = kernelLayout()
-  const modules = (await modulesFor(Core.RUST, coreFile, at))!
+  const modules = await modulesFor(Core.RUST, coreFile, at)
   let reads = 0
   const area = areaOf(modules, at, DISK_OWNER)
   const previous = 0xa5

@@ -29,7 +29,6 @@ import { sizeOf, valueOf } from "../../store/one-value.ts"
 import { reopens } from "../../store/disk/reopens.ts"
 import { checkDisk } from "../audit/disk.ts"
 import { check } from "../audit/store.ts"
-import { Core } from "../core/builds.ts"
 import { FileRows } from "../core/file-rows.ts"
 import { OwnPage } from "../core/own-page.ts"
 import { clockOf } from "../core/queued-close.ts"
@@ -41,9 +40,7 @@ import { memoryFor, type TestMemory } from "./api/memory.ts"
 import { mountedDisk } from "./disk/quiet-worker.ts"
 import { pageTables } from "./page-store.ts"
 
-const core = await chooseForFile(afterAll)
-// Rust frees such a file inside the call that lets it go. The page in TypeScript did it by itself afterwards.
-const inRust = test.skipIf(core === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 
 /** Three whole steps and a page. */
 const LARGE = 3 * STEP_PAGES + 1
@@ -177,7 +174,7 @@ function expectAllFree(scene: Scene, before: Before, file: Deleted): void {
   expect(check(world.files)).toEqual([])
 }
 
-inRust("the last close frees a long file in steps, and others change files between them", () => {
+test("the last close frees a long file in steps, and others change files between them", () => {
   const scene = mountedPage()
   const { page, root, kernel } = scene
   const before = roomOf(scene)
@@ -225,7 +222,7 @@ const FINISHERS: readonly Finisher[] = [
     },
   },
 ]
-inRust.each(FINISHERS)(
+test.each(FINISHERS)(
   "a close that has lost the lock is over, and the rest of its file goes when $what",
   ({ prepare }) => {
     for (const step of LEFT.keys()) {
@@ -259,7 +256,7 @@ inRust.each(FINISHERS)(
   },
 )
 
-inRust("without a disk its pages and its row are free as soon as somebody goes on with it", () => {
+test("without a disk its pages and its row are free as soon as somebody goes on with it", () => {
   for (const step of LEFT.keys()) {
     const at = layout()
     const tables = memoryFor(at)
@@ -370,7 +367,7 @@ function expectCleanMount(
   expect(check(store)).toEqual([])
 }
 
-inRust.each([true, false])(
+test.each([true, false])(
   "a system that ends right after such a close frees the rest before its last save (deletion saved before: %p)",
   async (isSaved) => {
     for (const step of LEFT.keys()) {
@@ -391,7 +388,7 @@ inRust.each([true, false])(
     }
   },
 )
-inRust(
+test(
   "a close that waits for the lock when the system ends is made, and frees the file",
   async () => {
     const scene = mountedPage()
@@ -427,7 +424,7 @@ inRust(
     expectCleanMount(scene, blocks, file, false)
   },
 )
-inRust("the first save of the next mount drops it when the lock never came back", async () => {
+test("the first save of the next mount drops it when the lock never came back", async () => {
   const scene = mountedPage()
   const blocks = blocksOfFiles(scene)
   const file = withDeleted(scene)

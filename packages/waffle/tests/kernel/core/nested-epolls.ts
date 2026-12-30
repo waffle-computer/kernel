@@ -347,18 +347,8 @@ const cases: Readonly<Record<string, Case>> = {
     isGood(f, h)
   },
 }
-/** In TypeScript the outer epoll hears of other things than on Linux, and the ways have no limit, so that two cases would take hours. */
-const ONLY_IN_RUST: ReadonlySet<string> = new Set([
-  LIMITED,
-  NEWS_ON_NEWS,
-  ASKED,
-  CHANGED,
-  CONNECTS,
-  MANY_WAYS,
-  MOST_WAYS,
-])
 
 stopClock()
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
-await runCases(cases, (name) => core === Core.TYPESCRIPT && ONLY_IN_RUST.has(name))
+await runCases(cases, () => false)

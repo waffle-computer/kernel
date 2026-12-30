@@ -120,10 +120,7 @@ function takenOver(): string[] {
   } = newWorker(memory, at, WORKER, tasks, () => {
     if (words[lock] === WORKER + 1) words[lock] = owner = other
   })
-  if (!core) {
-    if (answering.modules) throw new Error("this Worker has no Rust core")
-    return []
-  }
+  if (!core) throw new Error("missing test core")
   words[retired] = 1
   // Where it would wait for the lock, which the other one never gives back here, it throws.
   mutex.mayPark = false

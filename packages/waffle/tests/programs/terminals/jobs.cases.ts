@@ -216,7 +216,6 @@ const cases: readonly Case[] = [
       "O_RDONLY: /dev/tty ok, TIOCSCTTY ok, then /dev/tty ok, exited with 0",
       "status 0",
     ),
-    fails: { typescript: "it does, whatever it is opened for" },
   },
   {
     name: "who can't take a terminal or its foreground",
@@ -381,8 +380,6 @@ const cases: readonly Case[] = [
       "status 0",
     ),
     limitMs: 200_000,
-    onlyInRust:
-      "in TypeScript nobody wakes the thread that called when the first one takes the signal before it waits, and in some runs that never happens",
   },
 ]
 export default cases

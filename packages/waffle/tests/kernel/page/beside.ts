@@ -13,7 +13,7 @@ import { answering, newTask, newWorker, type User, type World } from "../world.t
 
 /** A Worker of the page's tables, with the core that the test file has chosen. */
 export function workerOn(...given: Parameters<typeof newWorker>): World {
-  if (!answering.isChosen) throw new Error("no core: call `chooseForFile` of scene.ts first")
+  if (!answering.modules) throw new Error("no core: call `chooseForFile` of scene.ts first")
   return newWorker(...given)
 }
 

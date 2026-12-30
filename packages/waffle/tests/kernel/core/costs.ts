@@ -29,21 +29,22 @@ import { makePlace } from "../../../kernel/worker/program.ts"
 import { bindOn } from "../../../kernel/core/host/bind.ts"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { type WorkerCalls, type WorkerKernel } from "../../../kernel/worker/task/binding.ts"
-import { type CombinedCalls, formatFiles } from "../core.ts"
+import { formatFiles } from "../core.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
 import { Job, P, THREAD_OVER, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
+import { fiveInRust } from "../selected-world.ts"
 import { AT_CWD, idle, newProgramMemory, newTask, USERS, WORKER, World } from "../world.ts"
 import { Command, Flock } from "./added.ts"
-import { AREAS, buildOf, type Core, type InRust, rustNamed } from "./builds.ts"
+import { AREAS, buildOf, type Core } from "./builds.ts"
 import { callerOf, type Made, type Turns } from "./caller.ts"
 import "./with-terminals.ts"
 import { type Name as SocketName, socketCosts, WANTED as FOR_SOCKETS } from "./costs-sockets.ts"
 import { EVENT_CALLS, eventCosts } from "./event-costs.ts"
 import { eventsOf } from "./eventful.ts"
 import { Rounds } from "./rounds.ts"
-import { answering, madeInRust } from "./version.ts"
+import { madeInRust } from "./version.ts"
 // For `sigtimedwait` in TypeScript.
 import "./timers.ts"
 
@@ -98,7 +99,7 @@ const [PAGES, PROCESSES] = [1024, 64]
 const DEEP = "/open/one/two/three/four"
 
 /** A kernel as a Worker of a page has it. The one of `../world.ts` can be stopped at each step, and that costs time. */
-async function newKernel(core: InRust, bytesOf: BytesOf): Promise<WorkerCalls> {
+async function newKernel(core: Core, bytesOf: BytesOf): Promise<WorkerCalls> {
   const at = kernelLayout({ pages: PAGES, processes: PROCESSES })
   const modules = await loadModules(modulesFrom(buildOf(core, bytesOf)), at, AREAS)
   const memory = wordsOf(modules)
@@ -587,15 +588,12 @@ function childWithThreads(calls: WorkerCalls, parent: Task): readonly [first: Ta
   return [first, makeTask(slot, first.pid, first.slot, kernel.proc(slot, P.Thread))]
 }
 /** The same system with a process of root, which works in `/open`. */
-function worldOf(given: WorkerCalls): World {
-  // `World` still declares the types of the comparison, see `newWorkerWith`.
-  const calls = given as CombinedCalls
+function worldOf(calls: WorkerCalls): World {
   const { files, kernel } = calls
   const tasks: Task[] = []
   const seat = newSeat(undefined as unknown as Task)
   const guest = new Guest()
   guest.bind(newProgramMemory())
-  const core = selectedCore(kernel) as RustCore
   const world = new World({
     seat,
     guest,
@@ -603,10 +601,10 @@ function worldOf(given: WorkerCalls): World {
     kernel,
     files,
     tasks,
-    five: answering.five(calls, seat, guest),
+    five: fiveInRust(calls, seat, guest),
     isForOneCall: false,
     stops: { meanwhile: undefined },
-    maker: (order) => madeInRust(core, order),
+    maker: (order) => madeInRust(calls.core, order),
   })
   world.root.mkdir("/open")
   tasks.push(newTask(world, USERS[0]!))
@@ -619,7 +617,7 @@ const ROUNDS = 15
 export type Times = Readonly<Record<string, number>>
 /** Nanoseconds for each thing. */
 export async function timesOf(core: Core, bytesOf: BytesOf): Promise<Times> {
-  const calls = await newKernel(rustNamed(core), bytesOf)
+  const calls = await newKernel(core, bytesOf)
   const all = costsOf(calls).concat(eventCostsOf(calls))
   const things = all.flatMap(({ memory, costs }) =>
     Object.entries(costs).map(([name, turns]) => {

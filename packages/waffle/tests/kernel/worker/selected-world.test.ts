@@ -160,7 +160,6 @@ test("a scene rejects a missing or foreign host before opening the seat", async 
 test("a missing host cannot replace the modules registered before the first seat", async () => {
   const { at, kernel: owner } = makeWorld()
   const modules = await modulesFor(chosen, coreFile, at)
-  if (!modules) throw new Error("expected Rust modules")
   const memory = wordsOf(modules)
   const kernel = new WorkerInRust(memory, at, owner.worker)
   await expect(besideHost({ kernel, core: undefined })).rejects.toThrow(

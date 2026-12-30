@@ -215,7 +215,7 @@ test("only a waiting disk Worker gets the core before its setup", async () => {
   first.begin(diskSource)
   const disk = from(DISK)[0]!
   const at = kernelLayout()
-  const modules = (await modulesFor(Core.RUST, coreFile, at))!
+  const modules = await modulesFor(Core.RUST, coreFile, at)
   const setup = { version: TABLES_VERSION, at, prepare: modules }
   first.make.prepareDisk!(diskSource, setup)
   expect(disk.linked).toEqual([modules])
@@ -232,7 +232,7 @@ test("a late preparation cannot send tables already given back", async () => {
   first.begin(diskSource)
   const disk = from(DISK)[0]!
   const at = kernelLayout()
-  const prepare = (await modulesFor(Core.RUST, coreFile, at))!
+  const prepare = await modulesFor(Core.RUST, coreFile, at)
   const platform = declareSharedMemoryPlatform({
     kind: "bounded",
     budgetBytes: bytes(budget),
@@ -255,7 +255,7 @@ test("a failed early send replaces only the disk Worker", async () => {
   const disk = from(DISK)[0]!
   disk.refuseModule = true
   const at = kernelLayout()
-  const modules = (await modulesFor(Core.RUST, coreFile, at))!
+  const modules = await modulesFor(Core.RUST, coreFile, at)
   first.make.prepareDisk!(diskSource, { version: TABLES_VERSION, at, prepare: modules })
   const next = first.make(diskSource)
   expect(endedOf(DISK)).toEqual([true, false])

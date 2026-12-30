@@ -12,12 +12,9 @@ import { sizeOf } from "../../store/one-value.ts"
 import type { Programs } from "../../store/programs.ts"
 import { checkDisk } from "../audit/disk.ts"
 import { check } from "../audit/store.ts"
-import { Core } from "../core/builds.ts"
 import { chooseForFile } from "../scene.ts"
 
-const core = await chooseForFile(afterAll)
-// In TypeScript such a read answers a part after so many waits.
-const inRust = test.skipIf(core === Core.TYPESCRIPT)
+await chooseForFile(afterAll)
 
 const SIZES = { inodes: 64, pages: 64 }
 /** The cache has no page 0. */
@@ -124,7 +121,7 @@ const MOST = USABLE - LEFT_BY_BUSY - 3
 /** With one more the write asks once when nothing saved can make the room. The disk writes what is unsaved then, and these come after. */
 const LAST_ASKED: Asked = { wanted: 20, left: 16, dirty: 44, dirtyAfter: 0 }
 const AFTER_THAT = MOST + 1 - LAST_ASKED.dirty
-inRust.each([28, MOST])(
+test.each([28, MOST])(
   "one read gets a whole file that doesn't fit beside %p unsaved pages, and nothing is saved for that",
   (unsaved) => {
     const { store, disk, handle, big, dirty, asked, loads, saves, saved, expectRight } =
@@ -148,7 +145,7 @@ inRust.each([28, MOST])(
     expectRight()
   },
 )
-inRust(
+test(
   "unsaved pages are written early only when no others can make the room, and a read after that still needs no save",
   () => {
     const { store, disk, handle, big, dirty, asked, loads, saves, saved, expectRight } = filled(

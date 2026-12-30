@@ -21,7 +21,6 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import type { RustCore } from "../../../kernel/core.ts"
 import { adapt } from "../check.ts"
-import { Files } from "../core.ts"
 import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { sceneOf } from "../scene.ts"
@@ -453,7 +452,7 @@ test(
   HANG_MS,
 )
 interface Swapping {
-  readonly options: Pick<LanesOptions, "Files" | "coreOf">
+  readonly options: Pick<LanesOptions, "coreOf">
   /** Whoever swaps them. Until it is there, nobody does. */
   scene: World | undefined
 }
@@ -470,14 +469,6 @@ function swapping(): Swapping {
     ] as const
     for (const [from, to] of moves) expect(scene.root.rename(from, to)).toBe(0)
   }
-  class SwappingFiles extends Files {
-    override open(...given: Parameters<Files["open"]>): number {
-      const [, path, flags] = given
-      // Whoever makes the files opens them too, but not like a start.
-      if (flags === OpenFlag.PATH && [LANE, PLAIN].includes(path)) swap()
-      return super.open(...given)
-    }
-  }
   const swappingCore = (OfBuild: AnyRustCore): AnyRustCore =>
     class extends OfBuild {
       override openProgram(
@@ -487,8 +478,7 @@ function swapping(): Swapping {
         return super.openProgram(...given)
       }
     }
-  const options = { Files: SwappingFiles, ...ownCore(swappingCore) }
-  const made: Swapping = { options, scene: undefined }
+  const made: Swapping = { options: ownCore(swappingCore), scene: undefined }
   return made
 }
 test.each([

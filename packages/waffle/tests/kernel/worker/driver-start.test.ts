@@ -11,7 +11,7 @@ import {
   ROOT_UID,
   Signal,
 } from "../../../kernel/tables/layout.ts"
-import { formatFiles, Files } from "../core.ts"
+import { formatFiles } from "../core.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
@@ -52,12 +52,7 @@ test("a stale birth cannot bind the test Worker or touch its area", () => {
   page.allow(number, BIRTH)
   const before = new Uint8Array(memory).slice()
   const bind = (birth: number) =>
-    fixtureBinding(
-      { memory, at, number, birth, bell: undefined },
-      core,
-      usualCore,
-      () => new Files(memory, at, number + 1),
-    )
+    fixtureBinding({ memory, at, number, birth, bell: undefined }, core, usualCore)
   expect(() => bind(BIRTH + 1)).toThrow(Condemned)
   expect(Buffer.compare(before, new Uint8Array(memory))).toBe(0)
   expect(bind(BIRTH).kernel.isAllowed(BIRTH)).toBe(true)

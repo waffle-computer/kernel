@@ -1,4 +1,4 @@
-/** One part of the contract test in this process or Worker, with one version of the core. */
+/** One part of the contract test in this process or Worker, with one build of the core. */
 import { PARTS, type PartResult, runPart } from "../../../../../lab/combined/core/parts.ts"
 import type { BytesOf } from "../core.ts"
 import { invalidArguments } from "../core/invalid-arguments.ts"
@@ -48,9 +48,8 @@ const STEPS = 1000
 const FEW_SHARES = 3
 const spread = (kind: string, among = SHARES): string[] =>
   Array.from({ length: among }, (_, at) => `${kind} ${at + 1}`)
-/** What each version is tried with. The build that a page gets has no place where it could be stopped. */
+/** What each build is tried with. The one that a page gets has no place where it could be stopped. */
 const TRIED: Readonly<Record<Core, readonly string[]>> = {
-  [Core.TYPESCRIPT]: PARTS.concat(spread(Kind.Stopped), spread(Kind.CutOff)),
   [Core.RUST]: PARTS.filter((part) => !part.startsWith("stops")).concat(Kind.Noted, Kind.Arguments),
   [Core.CHECKED]: PARTS.concat(
     Kind.Noted,

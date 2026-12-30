@@ -584,9 +584,6 @@ const starts: readonly Case[] = [
       `the parent's 3 is still open: ok, handlers ran: ${more ? 1 : 0}`,
     ),
     limitMs: HANG_MS,
-    fails: {
-      typescript: "a spawn doesn't wait for the other side, and then the other side waits for ever",
-    },
   })),
   ...[25, 340].map((count) =>
     scene(
@@ -667,7 +664,6 @@ const spent: readonly Case[] = [
       "a wrong address is EFAULT: 1",
       "the next program: 1",
     ),
-    fails: { typescript: "it doesn't know this call" },
   },
   scene(
     "a child that nobody waits for gives its time to nobody",
@@ -711,8 +707,6 @@ const SLEEPS = "S (sleeping)"
 const STOPPED = "T (stopped)"
 const KILLED = "ended by 9"
 const MACHINE = ["uptime", "loadavg", "stat", "meminfo", "cpuinfo", "sys/kernel/osrelease"]
-/** Linux makes most of its texts piece by piece, and refuses to look for their end. */
-const NO_SEQUENCES = "every file has an end that can be looked for"
 const proc: readonly Case[] = [
   {
     name: "/proc shows a script as its interpreter, under the script's own name",
@@ -745,7 +739,6 @@ const proc: readonly Case[] = [
       "  itself: deleted",
       "  others: deleted",
     ),
-    fails: { typescript: "it keeps the path by which the program was started" },
   },
   {
     name: "a program's name can't add a line to its status",
@@ -802,7 +795,6 @@ const proc: readonly Case[] = [
     name: "a process that has ended has an empty cmdline",
     script: "zombies cmdline",
     out: lines("ok, 0 bytes"),
-    fails: { typescript: "the file is gone, although one that was open before is empty" },
   },
   scene(
     "a process that has ended goes when its parent ends without collecting it",
@@ -856,7 +848,6 @@ const proc: readonly Case[] = [
     name: "a text of /proc that somebody has begun to read outlives its process",
     script: "proc-files begun",
     out: lines(KILLED, ALONE("proc-files", SLEEPS)),
-    fails: { typescript: "it ends there" },
   },
   {
     name: "the end of a file of /proc about a process is where Linux has it",
@@ -866,7 +857,6 @@ const proc: readonly Case[] = [
       "cmdline: 3 after the end is ok 3",
       KILLED,
     ),
-    fails: { typescript: NO_SEQUENCES },
   },
   scene(
     "a held link of /proc leads nowhere once its process has ended",
@@ -902,7 +892,6 @@ const proc: readonly Case[] = [
     name: "/proc says that a process computes",
     script: "proc-files computes",
     out: lines("it computes: R", "stopped by 19: T", "ended: Z", KILLED),
-    fails: { typescript: "it counts as asleep while it only waits for its turn" },
   },
   scene(
     "the files of /proc about the machine have no size, and nobody may write them",
@@ -913,7 +902,6 @@ const proc: readonly Case[] = [
     name: "the end of a file of /proc about the machine is where Linux has it",
     script: "machine ends",
     out: lines(...MACHINE.map((name) => `${name}: ${name.startsWith("sys/") ? "ok" : "EINVAL"}`)),
-    fails: { typescript: NO_SEQUENCES },
   },
   scene("uname and /proc say the same release", "machine release", "one release: 1"),
   {
@@ -924,7 +912,6 @@ const proc: readonly Case[] = [
       "sys/kernel: folder 1, mode 555, links 1",
       "sys/kernel/pid_max: folder 0, mode 644, links 1",
     ),
-    fails: { typescript: "it counts two links, and nobody may write pid_max" },
   },
   scene(
     "/proc still counts a process that has been collected",
@@ -945,7 +932,6 @@ echo looked`,
     script: "machine load",
     out: lines("somebody computes, and the load is above 0: 1"),
     limitMs: HANG_MS,
-    fails: { typescript: "it is always 0.00" },
   },
   scene(
     "the memory in /proc has the form of Linux",
@@ -1012,7 +998,6 @@ const threads: readonly Case[] = [
       "mine: the folder of its threads 1, a thread's file 1",
       "links: 5, and without one thread 4",
     ),
-    fails: { typescript: "it always has two" },
   },
   {
     name: "/proc has a thread under its own number too, without a list",
@@ -1026,7 +1011,6 @@ const threads: readonly Case[] = [
       "listed: 0",
       KILLED,
     ),
-    fails: { typescript: "it has a thread only below its process" },
   },
 ]
 

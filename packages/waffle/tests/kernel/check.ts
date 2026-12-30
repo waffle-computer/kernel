@@ -5,7 +5,7 @@ import { dirname, join } from "node:path"
 import { pathToFileURL } from "node:url"
 import { programCopySuffixes } from "../../../../tools/program-pack.ts"
 import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
-import { type Around, type CoreModules, RustCore, Files, formatFiles } from "./core.ts"
+import { type Around, type CoreModules, RustCore, formatFiles } from "./core.ts"
 import type { BellOf } from "../../kernel/tables/process.ts"
 import { type KernelLayout, kernelLayout } from "../../kernel/tables/memory.ts"
 import { newStat, ROOT_INO } from "../../kernel/tables/files.ts"
@@ -53,9 +53,8 @@ type Options = Partial<
       readonly disk: boolean
       /** Its number. The first Worker has 0. */
       readonly worker: number
-      /** A Worker that differs from the real one, or its files. */
+      /** A Worker that differs from the real one. */
       readonly Host: typeof ProgramHost<WorkerCalls>
-      readonly Files: typeof Files
       /** A core that differs from the real one. */
       readonly coreOf: (modules: CoreModules, around: Around) => RustCore
       /** A file of copies for `fork` of a program that the build has packed. */
@@ -114,18 +113,12 @@ export function joinHost(
   worker: number,
   bell?: BellOf,
   coreOf = usualCore,
-  OwnFiles = Files,
 ): Binding {
   const owner = pageTables(at, tables, undefined, bell)
   owner.page.allow(worker, BIRTH)
   if (bell) owner.page.allow(bell.worker, BIRTH)
   const { memory, core } = tables
-  const binding = fixtureBinding(
-    { memory, at, number: worker, bell, birth: BIRTH },
-    core,
-    coreOf,
-    () => new OwnFiles(memory, at, worker + 1),
-  )
+  const binding = fixtureBinding({ memory, at, number: worker, bell, birth: BIRTH }, core, coreOf)
   pagesOf.set(binding.files, owner)
   return binding
 }
@@ -180,7 +173,6 @@ export async function bootImage(
     disk = Boolean(process.env.LAB_DISK),
     worker = 0,
     Host = ProgramHost<WorkerCalls>,
-    Files: OwnFiles = Files,
     copiesOf = noCopies,
     coreOf = usualCore,
     ...more
@@ -194,7 +186,7 @@ export async function bootImage(
   })
   const tables = memoryFor(at)
   await openStore(tables.memory, at)
-  const binding = joinHost(at, tables, worker, bell, coreOf, OwnFiles)
+  const binding = joinHost(at, tables, worker, bell, coreOf)
   const { files } = binding
   await installImage(pageFor(files).files, image)
   for (const { name, paths } of image.entries)

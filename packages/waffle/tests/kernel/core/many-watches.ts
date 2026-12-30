@@ -170,4 +170,4 @@ const cases: Readonly<Record<string, Case>> = {
 
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
-await runCases(cases, (name) => core === Core.TYPESCRIPT && name === VERY_MANY)
+await runCases(cases, () => false)

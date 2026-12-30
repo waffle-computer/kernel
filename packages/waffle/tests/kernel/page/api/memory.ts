@@ -19,7 +19,6 @@ export interface TestMemory {
   readonly core: CoreModules
 }
 export function memoryFor(at: KernelLayout): TestMemory {
-  if (!compiled) throw new Error("missing test core")
   const core = { ...compiled, ...newTables(at, AREAS) }
   const memory = wordsOf(core)
   // Whoever plays a program on it needs the same tables.
