@@ -4,6 +4,7 @@ import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { socketWord } from "../audit/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
+import { auditEpolls, epollsIn } from "../audit/epolls.ts"
 import {
   comparisonKernel,
   createHost,
@@ -16,7 +17,7 @@ import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/ne
 import { NetConnectError } from "../../../browser/net/outbound.ts"
 import { inet, inet6 } from "../core/socket-steps.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
-import { P, PAGE_OWNER, WOULD_BLOCK, Errno } from "../../../kernel/tables/layout.ts"
+import { P, PAGE_OWNER, PROC_BASE, WOULD_BLOCK, Errno } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
@@ -33,6 +34,7 @@ import { Outside } from "../../../kernel/sockets/outside.ts"
 import { PAGE_DATAGRAM_BYTES, type Server } from "../../../kernel/sockets/tables.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { workerOn } from "../page/beside.ts"
+import { Sockets } from "../page/sockets.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
 import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
@@ -245,7 +247,7 @@ test.each(FAMILIES)(
   },
 )
 
-/** Rust has this holder only in the page. In a Worker its process, which is all that keeps the Worker, comes from the same call. */
+/** Such a process is all that is left in the Worker. Only TypeScript gives it connections there: Rust holds them in the page. */
 async function holdIn(worker: WorkerKernel): Promise<() => Promise<void>> {
   if (worker.core) {
     const slot = createHost(worker)
@@ -254,7 +256,7 @@ async function holdIn(worker: WorkerKernel): Promise<() => Promise<void>> {
   const outside = await Outside.start(comparisonKernel(worker))
   return () => outside.stop()
 }
-test("a Worker that holds connections and runs nothing is not sent away", async () => {
+test("a Worker whose only process has no program is not sent away", async () => {
   const { page } = newPage(at)
   const { kernel: one } = workerOn(page.memory, at, 0, [])
   new WorkerJobs(one).begin()
@@ -328,18 +330,41 @@ test("a gateway whose name server could not be loaded fails, and the next one lo
   await outside.stop()
 })
 
-test("a name server that finds its port taken gives its sockets back, and the next gateway has it", async () => {
-  const { page, core } = newPage(at)
-  const way = { resolve: () => Promise.reject(new Error("nobody asks")) }
-  // No program gets this port, so somebody else has a name server of its own.
-  const other = await Outside.start(page, { core })
-  await other.gateway(way)
-  const outside = await Outside.start(page, { core })
-  await expect(outside.gateway(way)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
-  await other.stop()
-  expect(await outside.gateway(way)).toBeGreaterThan(0)
-  await outside.stop()
-})
+const namesOnly = { resolve: () => Promise.reject(new Error("nobody asks")) }
+async function anotherServer(kernel: PageOwner, core?: PageInRust): Promise<() => Promise<void>> {
+  const other = await Outside.start(kernel, { core })
+  await other.gateway(namesOnly)
+  return () => other.stop()
+}
+/** No program gets the port of a name server, so only these can have it. Each answers how it gives the port back. */
+const HOLDERS = {
+  "another name server of the page": ({ page, core }: ReturnType<typeof newPage>) =>
+    anotherServer(page, core),
+  "a process in a Worker": async ({ page }: ReturnType<typeof newPage>) => {
+    const one = workerOn(page.memory, at, 0, [])
+    if (!one.kernel.core) return anotherServer(comparisonKernel(one.kernel))
+    // Rust has a name server only in the page, but this process may have the port too.
+    const slot = createHost(one.kernel)
+    const sockets = new Sockets(one, makeTask(slot, page.proc(slot, P.Pid)))
+    // Only for connections, so the name server has its socket for datagrams by the time that it fails.
+    const fd = sockets.open(Domain.INET4, SocketType.STREAM)
+    expect(sockets.bind(fd, here(DNS_PORT))).toBe(0)
+    return async () => endProcess(one.kernel, slot, 0)
+  },
+}
+test.each(Object.entries(HOLDERS))(
+  "a name server whose port %s has gives its sockets back, and the next gateway has it",
+  async (_, holds) => {
+    const tables = newPage(at)
+    const { page, core } = tables
+    const letGo = await holds(tables)
+    const outside = await Outside.start(page, { core })
+    await expect(outside.gateway(namesOnly)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
+    await letGo()
+    expect(await outside.gateway(namesOnly)).toBeGreaterThan(0)
+    await outside.stop()
+  },
+)
 
 /** A server of the page, and how a program connects to it. */
 async function serving() {
@@ -397,15 +422,22 @@ test("a connection that nobody would hear of is closed, and the listener goes on
   await until(() => taken === 1)
   await outside.stop()
 })
-test("a start that finds no room for its epoll set leaves no process behind", async () => {
+test("a start that finds no room for its epoll set leaves nothing behind, and neither does a stop", async () => {
   const { page, core } = newPage(at)
+  const before = countsOf(page)
   const full = isInRust()
     ? spyOn(EventsInRust.prototype, "epoll").mockReturnValue(-Errno.NFILE)
     : spyOn(addedTo(comparisonKernel(page)).epolls, "create").mockReturnValue(-Errno.NFILE)
   await expect(Outside.start(page, { core })).rejects.toThrow(`errno ${Errno.NFILE}`)
-  expect(countsOf(page).processes).toBe(0)
   full.mockRestore()
-  await (await Outside.start(page, { core })).stop()
+  expect(countsOf(page)).toEqual(before)
+  const outside = await Outside.start(page, { core })
+  expect(countsOf(page)).toEqual({ ...before, processes: 1, files: before.files + 1 })
+  expect(epollsIn(page)).toBe(1)
+  await outside.stop()
+  expect(countsOf(page)).toEqual(before)
+  expect(epollsIn(page)).toBe(0)
+  expect(auditEpolls(page)).toEqual([])
 })
 test("a write whose bytes the page sends away while it waits for room is over", async () => {
   const { outside, listener, dial } = await serving()
@@ -431,6 +463,21 @@ function afterTaken(page: PageOwner, after: AfterLook) {
   const plain = kernel.whenTaken.bind(kernel)
   return spyOn(kernel, "whenTaken").mockImplementationOnce((change) => after(plain(change)))
 }
+/** Does what wakes this process, and answers when the page has heard of that and sleeps until the next wake. */
+async function heardBy(page: PageOwner, slot: number, wake: () => void): Promise<void> {
+  const before = page.proc(slot, P.Wake)
+  const sleeps = spyOn(Atomics, "waitAsync")
+  try {
+    wake()
+    const now = page.proc(slot, P.Wake)
+    expect(now).not.toBe(before)
+    const word = PROC_BASE + slot * P.WORDS + P.Wake
+    // A look that a timer has begun doesn't count: the wake would still be on its way.
+    await until(() => sleeps.mock.calls.some(([, at, seen]) => at === word && Number(seen) === now))
+  } finally {
+    sleeps.mockRestore()
+  }
+}
 test("whoever found no room asks again when it came before the wait began", async () => {
   const { page, outside, listener, dial } = await serving()
   const program = dial()
@@ -439,23 +486,25 @@ test("whoever found no room asks again when it came before the wait began", asyn
   const looked = Promise.withResolvers<void>()
   const afterLook = async <T>(look: Promise<T>): Promise<T> => {
     const answer = await look
-    expect(program.take()).toBe(CHUNK)
-    // Whoever is told that the process was woken has heard of it by then.
-    await Bun.sleep(10)
+    // Nothing is left that would wake the write below, if it began to wait now.
+    await heardBy(page, outside.slot, () => expect(program.take()).toBe(CHUNK))
     looked.resolve()
     return answer
   }
   const look = isInRust() ? afterFree(page, afterLook) : afterTaken(page, afterLook)
-  let isWritten = false
-  const writing = connection.write(byte).then(() => (isWritten = true))
-  await looked.promise
-  // The next look at the tables comes with a timer, and none runs out in here.
-  for (let turn = 0; turn < MOST_TURNS; turn++) await Promise.resolve()
-  expect(isWritten).toBe(true)
-  await writing
-  look.mockRestore()
-  expect(program.take()).toBe(1)
-  await outside.stop()
+  try {
+    let isWritten = false
+    const writing = connection.write(byte).then(() => (isWritten = true))
+    // It fails here when the look does.
+    await Promise.race([looked.promise, writing])
+    // The next look at the tables comes with a timer, and none runs out in here.
+    for (let turn = 0; turn < MOST_TURNS; turn++) await Promise.resolve()
+    expect(isWritten).toBe(true)
+    expect(program.take()).toBe(1)
+  } finally {
+    look.mockRestore()
+    await outside.stop()
+  }
 })
 test("page datagrams preserve their length and reject oversized sends", async () => {
   const { page, beside, core } = newPage(at)

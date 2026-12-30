@@ -845,7 +845,9 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program] = programOf()
     const { kernel } = h.world
     const [epoll, event] = [program.epoll()!, program.eventfd(1)!]
-    program.watch(epoll, event)
+    f.equal("watch", program.watch(epoll, event), 0)
+    // It is told as long as the number is there, so there is something that can go.
+    tells(f, program, epoll, "its news before", `${event} in`)
     const file = kernel.file(h.task.home, event)
     // Another Worker has let go of it under the lock, and is lost before the watches are gone.
     new LockKeeper(kernel, OTHER).take()
