@@ -176,13 +176,17 @@ const KERNEL_ASSETS = {
   core: "kernel.wasm",
   /** `LANES_FILE` there. */
   lanes: "kernel-lanes.wasm",
+  /** `EXCHANGE_FILE` there. */
+  exchange: "exchange.wasm",
   checksums: "kernel.sha256",
   inputHash: "kernel.input-hash",
 } as const
+/** Independent of the Rust core, which the archive still excludes. */
+export const PACKAGED_KERNEL_MODULES: readonly string[] = [KERNEL_ASSETS.exchange]
 export const KERNEL: BuiltWasm = {
   name: "Kernel",
   folder: "kernel/core",
-  modules: [KERNEL_ASSETS.core, KERNEL_ASSETS.lanes],
+  modules: [KERNEL_ASSETS.core, KERNEL_ASSETS.lanes, KERNEL_ASSETS.exchange],
   checksums: KERNEL_ASSETS.checksums,
   inputHash: KERNEL_ASSETS.inputHash,
 }
@@ -198,9 +202,9 @@ export function prepareWafflify(root: string): void {
   if (isRepository(root)) return run(root, "scripts/build-wafflify.ts")
   verifyBuilt(root, WAFFLIFY)
 }
-/** Answers what `dist` gets of it, which is nothing where the archive has no core. */
+/** An extracted archive carries the Worker asset and needs no compiler. */
 export function prepareKernel(root: string): readonly string[] {
-  if (!isRepository(root)) return []
+  if (!isRepository(root)) return PACKAGED_KERNEL_MODULES
   // Without a compiler nothing may change what the files were made of.
   if (process.env.WAFFLE_KERNEL_PREBUILT !== "1") run(root, "tooling/kernel-tables.ts")
   run(root, "scripts/build-kernel-files.ts")

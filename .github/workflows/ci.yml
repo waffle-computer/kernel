@@ -640,6 +640,7 @@ jobs:
           path: |
             packages/waffle/kernel/core/kernel.wasm
             packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/exchange.wasm
             packages/waffle/kernel/core/kernel.sha256
             packages/waffle/kernel/core/kernel.input-hash
           key: ${{ steps.kernel-key.outputs.key }}
@@ -688,6 +689,7 @@ jobs:
           path: |
             packages/waffle/kernel/core/kernel.wasm
             packages/waffle/kernel/core/kernel-lanes.wasm
+            packages/waffle/kernel/core/exchange.wasm
             packages/waffle/kernel/core/kernel.sha256
             packages/waffle/kernel/core/kernel.input-hash
           if-no-files-found: error
@@ -1721,8 +1723,9 @@ jobs:
             ~/.cargo/registry
             crates/kernel/target
             crates/kernel/pauses/target
-          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**') }}
-          restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-
+            crates/kernel/exchange/target
+          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'crates/kernel/exchange/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**') }}
+          restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'crates/kernel/exchange/Cargo.lock', 'rust-toolchain.toml') }}-
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.98.1
