@@ -35,9 +35,12 @@ const TURNS = 6
 const nothing = (): void => {}
 const audit = ({ page, files }: PageStore): string[] =>
   auditKernel(page).concat(auditFiles(page, files))
-/** The rows of all processes. */
-const processes = ({ page }: PageStore): Int32Array =>
-  page.words.slice(PROC_BASE, PROC_BASE + page.at.processes * P.WORDS)
+/** The rows of all processes, but for the word that changes whenever somebody is woken. The page wakes everybody when a Worker goes. */
+function processes({ page }: PageStore): Int32Array {
+  const rows = page.words.slice(PROC_BASE, PROC_BASE + page.at.processes * P.WORDS)
+  for (let row = 0; row < rows.length; row += P.WORDS) rows[row + P.Wake] = 0
+  return rows
+}
 
 /** The core of one owner, and what happens at the lock while it makes a call. */
 class Watched {
@@ -119,6 +122,12 @@ class Rival {
     this.before = undefined
     mutex.drop()
   }
+  /** The page asks again and again until this one has finished. */
+  async finishDuring<T>(asking: Promise<T>): Promise<T> {
+    for (let turn = 0; turn < TURNS; turn++) await Bun.sleep(0)
+    this.finish()
+    return asking
+  }
 }
 /** The page tells a Worker to stop, and that one wins the lock once more and is cut off with it. */
 function stopWithTheLock({ page }: PageStore): void {
@@ -126,37 +135,37 @@ function stopWithTheLock({ page }: PageStore): void {
   expect(new LockKeeper(page, GONE).winOnceMore()).toBe(true)
 }
 
-inRust("the page takes the lock of an ended Worker only once, and never from a new owner", async () => {
-  let [stolen, later] = [0, 0]
-  await inEveryOrder(async (at) => {
-    const store = pageStore()
-    const { page } = store
-    stopWithTheLock(store)
-    const rival = new Rival(store)
-    let isStale = false
-    const watched = new Watched(store, page, at, () => {
-      isStale = holderOf(page) === GONE + 1
-      const hasBegun = rival.begin()
-      if (isStale) expect(hasBegun).toBe(true)
-      if (isStale) stolen++
-      else if (hasBegun) later++
+inRust(
+  "the page takes the lock of an ended Worker only once, and never from a new owner",
+  async () => {
+    let [stolen, later] = [0, 0]
+    await inEveryOrder(async (at) => {
+      const store = pageStore()
+      const { page } = store
+      stopWithTheLock(store)
+      const rival = new Rival(store)
+      let isStale = false
+      const watched = new Watched(store, page, at, () => {
+        isStale = holderOf(page) === GONE + 1
+        const hasBegun = rival.begin()
+        if (isStale) expect(hasBegun).toBe(true)
+        if (isStale) stolen++
+        else if (hasBegun) later++
+      })
+      const takeOver = spyOn(watched.core, "takeOver")
+      const recovered = await rival.finishDuring(page.recover(GONE))
+      expect(recovered).toEqual({ heldLock: !isStale, undone: 0 })
+      expect(takeOver).toHaveBeenCalledTimes(1)
+      await rival.finishDuring(page.revive(GONE))
+      expect(holderOf(page)).toBe(FREE)
+      expect(audit(store)).toEqual([])
+      return watched.hasMet
     })
-    const takeOver = spyOn(watched.core, "takeOver")
-    const recovering = page.recover(GONE)
-    // The page asks again and again meanwhile.
-    for (let turn = 0; turn < TURNS; turn++) await Bun.sleep(0)
-    rival.finish()
-    expect(await recovering).toEqual({ heldLock: !isStale, undone: 0 })
-    expect(takeOver).toHaveBeenCalledTimes(1)
-    await page.revive(GONE)
-    expect(holderOf(page)).toBe(FREE)
-    expect(audit(store)).toEqual([])
-    return watched.hasMet
-  })
-  // Before the look at the lock, and between that and the swap.
-  expect(stolen).toBe(2)
-  expect(later).toBeGreaterThan(0)
-})
+    // Before the look at the lock, and between that and the swap.
+    expect(stolen).toBe(2)
+    expect(later).toBeGreaterThan(0)
+  },
+)
 
 inRust.each([
   ["a Worker for programs", GONE],
@@ -191,32 +200,35 @@ inRust.each([
   },
 )
 
-inRust("a waiter leaves the lock to the next Worker with the number of the one it saw", async () => {
-  const store = pageStore()
-  const { page, words } = store
-  stopWithTheLock(store)
-  const seen = words[Head.LOCK]!
-  const waiter = new TableOwner(page.memory, page.at, OTHER)
-  waiter.mutex.mayPark = false
-  const { core } = new Watched(store, waiter)
-  const over: Promise<unknown>[] = []
-  let next: Rival | undefined
-  waiter.mutex.chaos = () => {
-    waiter.mutex.chaos = undefined
-    // The first step of each needs only the lock, so the number is free when they return.
-    over.push(page.recover(GONE), page.revive(GONE))
-    next = new Rival(store, GONE)
-    expect(next.begin()).toBe(true)
-  }
-  const before = processes(store)
-  expect(() => core.createHost(ROOT_UID, ROOT_UID)).toThrow(LockTaken)
-  expect(next!.owner.mutex.mine).not.toBe(seen)
-  next!.finish()
-  await Promise.all(over)
-  expect(processes(store)).toEqual(before)
-  expect(core.createHost(ROOT_UID, ROOT_UID)).toBeGreaterThanOrEqual(0)
-  expect(audit(store)).toEqual([])
-})
+inRust(
+  "a waiter leaves the lock to the next Worker with the number of the one it saw",
+  async () => {
+    const store = pageStore()
+    const { page, words } = store
+    stopWithTheLock(store)
+    const seen = words[Head.LOCK]!
+    const waiter = new TableOwner(page.memory, page.at, OTHER)
+    waiter.mutex.mayPark = false
+    const { core } = new Watched(store, waiter)
+    const over: Promise<unknown>[] = []
+    let next: Rival | undefined
+    waiter.mutex.chaos = () => {
+      waiter.mutex.chaos = undefined
+      // The first step of each needs only the lock, so the number is free when they return.
+      over.push(page.recover(GONE), page.revive(GONE))
+      next = new Rival(store, GONE)
+      expect(next.begin()).toBe(true)
+    }
+    const before = processes(store)
+    expect(() => core.createHost(ROOT_UID, ROOT_UID)).toThrow(LockTaken)
+    expect(next!.owner.mutex.mine).not.toBe(seen)
+    next!.finish()
+    await Promise.all(over)
+    expect(processes(store)).toEqual(before)
+    expect(core.createHost(ROOT_UID, ROOT_UID)).toBeGreaterThanOrEqual(0)
+    expect(audit(store)).toEqual([])
+  },
+)
 
 inRust.each([
   ["what a host does after an exception", (core: CheckedCore): unknown => core.abandon()],
@@ -251,70 +263,76 @@ inRust.each([
   },
 )
 
-inRust("a Worker that is told to stop while it gets the lock does all of its change or none", async () => {
-  const ends = { refused: 0, whole: 0, waited: 0 }
-  await inEveryOrder(async (at) => {
+inRust(
+  "a Worker that is told to stop while it gets the lock does all of its change or none",
+  async () => {
+    const ends = { refused: 0, whole: 0, waited: 0 }
+    await inEveryOrder(async (at) => {
+      const store = pageStore()
+      const { page } = store
+      const worker = new TableOwner(page.memory, page.at, GONE)
+      let isTold = false
+      const watched = new Watched(store, worker, at, () => {
+        isTold = unlessTaken(() => page.condemn(GONE)) !== undefined
+        if (!isTold) ends.waited++
+      })
+      const before = processes(store)
+      let slot: number | undefined
+      try {
+        slot = watched.core.createHost(ROOT_UID, ROOT_UID)
+      } catch (error) {
+        if (!(error instanceof Condemned)) throw error
+      }
+      expect(holderOf(page)).toBe(FREE)
+      // Whoever is told before it has the lock may not begin. The page can't say it in the middle of the change.
+      expect(slot === undefined).toBe(isTold)
+      if (slot === undefined) {
+        ends.refused++
+        expect(processes(store)).toEqual(before)
+      } else {
+        ends.whole++
+        expect(page.proc(slot, P.State)).toBe(ProcState.Running)
+      }
+      await new Undertaker(page).find({ number: GONE, gone: Promise.resolve() })
+      if (slot !== undefined) expect(page.proc(slot, P.State)).not.toBe(ProcState.Running)
+      expect(audit(store)).toEqual([])
+      return watched.hasMet
+    })
+    expect(ends.refused).toBeGreaterThan(0)
+    expect(ends.waited).toBeGreaterThan(0)
+    expect(ends.whole).toBe(ends.waited + 1)
+  },
+)
+
+inRust(
+  "a number can be used again and again, and each Worker that has it is told apart",
+  async () => {
     const store = pageStore()
     const { page } = store
-    const worker = new TableOwner(page.memory, page.at, GONE)
-    let isTold = false
-    const watched = new Watched(store, worker, at, () => {
-      isTold = unlessTaken(() => page.condemn(GONE)) !== undefined
-      if (!isTold) ends.waited++
-    })
-    const before = processes(store)
-    let slot: number | undefined
-    try {
-      slot = watched.core.createHost(ROOT_UID, ROOT_UID)
-    } catch (error) {
-      if (!(error instanceof Condemned)) throw error
+    const undertaker = new Undertaker(page)
+    const words = new Set<number>()
+    for (let turn = 0; turn < TURNS; turn++) {
+      const worker = new TableOwner(page.memory, page.at, GONE)
+      const { core, holders } = new Watched(store, worker)
+      expect(core.createHost(ROOT_UID, ROOT_UID)).toBeGreaterThanOrEqual(0)
+      // Rust and the host have the same word for it.
+      expect(Array.from(holders)).toEqual([worker.mutex.mine])
+      words.add(worker.mutex.mine)
+      expect(words.size).toBe(turn + 1)
+      // Every second one ends by itself, in the middle of a change.
+      const isAsked = turn % 2 === 0
+      if (isAsked) stopWithTheLock(store)
+      else {
+        const ended = new LockKeeper(page, GONE)
+        ended.take()
+        ended.cutOff(G.Blocks, HALF_MADE)
+      }
+      const { held, undone } = await undertaker.find({ number: GONE, gone: Promise.resolve() })
+      expect({ held, undone }).toEqual({ held: true, undone: isAsked ? 0 : 1 })
+      expect(audit(store)).toEqual([])
     }
-    expect(holderOf(page)).toBe(FREE)
-    // Whoever is told before it has the lock may not begin. The page can't say it in the middle of the change.
-    expect(slot === undefined).toBe(isTold)
-    if (slot === undefined) {
-      ends.refused++
-      expect(processes(store)).toEqual(before)
-    } else {
-      ends.whole++
-      expect(page.proc(slot, P.State)).toBe(ProcState.Running)
-    }
-    await new Undertaker(page).find({ number: GONE, gone: Promise.resolve() })
-    if (slot !== undefined) expect(page.proc(slot, P.State)).not.toBe(ProcState.Running)
-    expect(audit(store)).toEqual([])
-    return watched.hasMet
-  })
-  expect(ends.refused).toBeGreaterThan(0)
-  expect(ends.waited).toBeGreaterThan(0)
-  expect(ends.whole).toBe(ends.waited + 1)
-})
-
-inRust("a number can be used again and again, and each Worker that has it is told apart", async () => {
-  const store = pageStore()
-  const { page } = store
-  const undertaker = new Undertaker(page)
-  const words = new Set<number>()
-  for (let turn = 0; turn < TURNS; turn++) {
-    const worker = new TableOwner(page.memory, page.at, GONE)
-    const { core, holders } = new Watched(store, worker)
-    expect(core.createHost(ROOT_UID, ROOT_UID)).toBeGreaterThanOrEqual(0)
-    // Rust and the host have the same word for it.
-    expect(Array.from(holders)).toEqual([worker.mutex.mine])
-    words.add(worker.mutex.mine)
-    expect(words.size).toBe(turn + 1)
-    // Every second one ends by itself, in the middle of a change.
-    const isAsked = turn % 2 === 0
-    if (isAsked) stopWithTheLock(store)
-    else {
-      const ended = new LockKeeper(page, GONE)
-      ended.take()
-      ended.cutOff(G.Blocks, HALF_MADE)
-    }
-    const { held, undone } = await undertaker.find({ number: GONE, gone: Promise.resolve() })
-    expect({ held, undone }).toEqual({ held: true, undone: isAsked ? 0 : 1 })
-    expect(audit(store)).toEqual([])
-  }
-})
+  },
+)
 
 test("a change that would go on after it has returned is refused by the types", () => {
   const { page } = pageStore()
