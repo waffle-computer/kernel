@@ -55,6 +55,9 @@ export interface CodecOpsContext {
   readonly reapReleasedRanges: (slot: MediaCodecSlot) => void
 }
 
+/** Codec IDs start at 1. */
+const NO_CODEC_ID = 0
+
 function isValidCodecKind(value: unknown): value is MediaCodecKind {
   return (
     value === MediaCodecKind.VIDEO_DECODER ||
@@ -1170,13 +1173,21 @@ export function pumpSlotEncodedOutputs(ctx: CodecOpsContext, slot: MediaCodecSlo
 
 /** Wakes a program that waits after `EAGAIN`, also when the codec made room without any output. */
 export function announceInputRoom(ctx: CodecOpsContext, slot: MediaCodecSlot): void {
-  if (!ctx.slots.takeInputReady(slot, ctx.credit.availableStagingBytes)) return
+  if (ctx.slots.takeInputReady(slot, ctx.credit.availableStagingBytes)) emitReady(ctx, slot.id)
+}
+
+/** Wakes a program that waits because too many probes were open. It isn't about one codec. */
+export function announceProbeRoom(ctx: CodecOpsContext): void {
+  if (ctx.slots.takeProbeReady(ctx.connectionKey)) emitReady(ctx, NO_CODEC_ID)
+}
+
+function emitReady(ctx: CodecOpsContext, codecId: number): void {
   ctx.emit({
     opcode: MediaReplyOpcode.CODEC_READY,
     requestId: 0,
     status: 0,
     retryDisposition: RetryDisposition.NONE,
-    meta: { codecId: slot.id },
+    meta: { codecId },
   })
 }
 
