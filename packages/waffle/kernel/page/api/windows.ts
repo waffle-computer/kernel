@@ -4,8 +4,8 @@ import type { Runtime } from "../../../runtime.ts"
 import type { Program } from "../own/process.ts"
 import { loading } from "../runtime-files.ts"
 import type { RuntimeFilesystem } from "../types/files.ts"
-import { notBuiltLater } from "./not-built.ts"
 import type { Page } from "./page.ts"
+import { pixelsFor } from "./pixels/registry.ts"
 import type { OpenDisplay } from "./windows/open.ts"
 
 export type WindowsApi = Pick<Runtime, "display">
@@ -51,11 +51,16 @@ export function windowsOf(page: Page, load: LoadDisplay = loadDisplay): Windows 
     },
   }
 }
-export function pixelsOf(_page: Page): PixelsApi {
+export function pixelsOf(page: Page, pixels = pixelsFor(page)): PixelsApi {
   return {
-    openReadFileHandle: notBuiltLater("filesystem.openReadFileHandle"),
-    closeReadFileHandle: notBuiltLater("filesystem.closeReadFileHandle"),
-    readRects: notBuiltLater("filesystem.readRects"),
-    createReadRectsPort: notBuiltLater("filesystem.createReadRectsPort"),
+    openReadFileHandle: async (path) => (await pixels.load()).openReadFileHandle(path),
+    // A page that has loaded nothing has no file open either.
+    closeReadFileHandle: async (handle) => pixels.loaded?.closeReadFileHandle(handle),
+    readRects: async (request) => {
+      // A loaded reader copies the request before this returns. The caller may change it right after the call.
+      const reads = pixels.loaded ?? (await pixels.load())
+      return reads.readRects(request)
+    },
+    createReadRectsPort: async () => (await pixels.load()).createReadRectsPort(),
   }
 }
