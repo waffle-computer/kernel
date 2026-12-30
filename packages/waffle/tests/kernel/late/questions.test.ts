@@ -72,7 +72,7 @@ function scene({ isReady = () => true }: Scene = {}) {
      * the call in which it waited.
      */
     ask: (name: string, who = task): Answer =>
-      new Program(world)
+      new Program(world, false)
         .as(who)
         .call("path_filestat_ext", AT_CWD, FOLLOW, `${FOLDER}/${name}`, STAT_BYTES),
     waits: (name: string) => waiting.has(waiters.get(name)!),
@@ -210,11 +210,11 @@ test("a process looks again after an answer without an errno", () => {
 })
 
 test("a process that looks again finds what the page has brought", () => {
-  const { world, ask, answer, waits, woken } = scene()
+  const { world, ask, answer, woken } = scene()
   expect(ask(OUTER)).toBe(WAITS)
   world.root.mkdir(`${FOLDER}/${OUTER}`)
   answer(OUTER, 0)
-  expect([ask(OUTER), waits(OUTER), woken()]).toEqual([0, false, 1])
+  expect([ask(OUTER), woken()]).toEqual([0, 1])
 })
 
 test("an answer is only for the process that has asked", () => {

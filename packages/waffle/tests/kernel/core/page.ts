@@ -29,6 +29,7 @@ import { WatchesInRust } from "../../../kernel/core/watches-in-rust.ts"
 import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
 import { socketRows } from "../../../kernel/sockets/listening.ts"
 import { LocksInRust } from "../../../kernel/core/locks-in-rust.ts"
+import type { Root, Unmounted } from "../../../kernel/core/mounts-in-rust.ts"
 import { QuestionsInRust } from "../../../kernel/core/questions-in-rust.ts"
 import { CONSOLE_TERMINAL } from "../../../kernel/devices/number.ts"
 import { TerminalsInRust } from "../../../kernel/core/terminals-in-rust.ts"
@@ -69,7 +70,7 @@ import {
 } from "../../../kernel/worker/task/questions.ts"
 import { Steps } from "../../../kernel/page/own/files/steps.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
-import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
+import { pageFiles } from "../../../kernel/page/page-files.ts"
 import { LockErrno, LockKind, LockMode, NO_END } from "../../../kernel/tables/file-locks.ts"
 import { FileType, newStat, OpenFlag, type Stat } from "../../../kernel/tables/files.ts"
 import { LockKeeper } from "../lock-keeper.ts"
@@ -914,6 +915,9 @@ function newsOf(take: (into: Uint8Array) => number | undefined): string {
   }
   return news
 }
+/** Another Worker changes something. Whoever has had the lock looks after the terminals when it gives that back. */
+const looksAfter = ({ other, task }: Hand): void =>
+  works(other.by.mkdir(task, AT_CWD, "/open/any", 0o755))
 /** What is watched, by one watcher after the other. Some of it can't be. */
 const WATCHED: readonly (readonly [path: string, mask: number])[] = [
   ["/open", ALL_CHANGES | Bit.RECURSIVE | Bit.MASK_ADD],
@@ -1022,7 +1026,7 @@ class Swapped {
     f.equal("the size before", this.sizeSeen, PAGE)
     h.as(STRANGER)
     works(h.other.by.symlink(h.task, OF_SYSTEM, AT_CWD, LINK))
-    this.links = h.look(LINK, { follow: false }).ino
+    this.links = h.look(LINK, { nofollow: true }).ino
   }
   /** As the page sees it. */
   get sizeSeen(): number {
@@ -1041,7 +1045,7 @@ class Swapped {
     const { f, h, ofSystem } = this
     const { root } = h.world
     f.equal("swaps", this.swaps, 1)
-    f.equal("what has the name", h.look(NAME, { follow: false }).ino, this.links)
+    f.equal("what has the name", h.look(NAME, { nofollow: true }).ino, this.links)
     f.equal("where it leads", root.readlink(NAME), OF_SYSTEM)
     f.equal(`bytes in ${OF_SYSTEM}`, ofSystem.length, 10)
     f.equal(`what is in ${OF_SYSTEM}`, root.read(OF_SYSTEM).join(), ofSystem.join())
@@ -1063,11 +1067,19 @@ class OwnVolumes {
   }
   async unmount(name: string): Promise<number> {
     const { files, rust } = this.own
-    const root = await rust.mounts.rootAt(files, name)
+    const root = await this.rootAt(name)
     if (typeof root === "number") return root
     const { errno } = await rust.mounts.unmount(files, root.row)
     await rust.mounts.free(files)
     return errno
+  }
+  rootAt(name: string): Promise<Root | number> {
+    const { files, rust } = this.own
+    return rust.mounts.rootAt(files, name)
+  }
+  /** It is over when this returns, whatever the promise waits for: it is tried once, and the files stay. */
+  unmountAtOnce({ row }: Root): Promise<Unmounted> {
+    return this.own.rust.mounts.unmount({ patient: async (work) => work() }, row)
   }
 }
 /** All bytes that the first descriptor of the page still has. */
@@ -1355,14 +1367,17 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("no file", page.files.textOf(0), -Errno.BADF)
     f.isWhole(h)
   },
-  async "the page has no process of its own for mounts through /proc/self"(f) {
+  async "the page mounts nothing through /proc/self, where it has no process of its own"(f) {
     const h = new Hand(false)
     h.addProc()
-    const volumes = new OwnVolumes(h.world)
     const path = "/proc/self/cwd/d"
-    f.equal("mount", await volumes.mount(path), -Errno.NOENT)
+    const { volumes: bare } = pageOf(h.world, pageProcess(h.world))
+    f.equal("the bare mount", bare.mount(path, 0o755, FEW_PAGES), -Errno.NOENT)
+    f.equal("the bare unmount", bare.unmount(path), -Errno.NOENT)
+    const volumes = new OwnVolumes(h.world)
+    f.equal("mount", await volumes.mount(path), -Errno.ACCES)
     f.isTrue("mount by name", (await volumes.mount(PLACE)) > 0)
-    f.equal("unmount", await volumes.unmount(path), -Errno.NOENT)
+    f.equal("unmount", await volumes.unmount(path), -Errno.XDEV)
     f.equal("unmount by name", await volumes.unmount(PLACE), 0)
     f.isWhole(h)
   },
@@ -1370,15 +1385,17 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { kernel } = h.world
     const volumes = new OwnVolumes(h.world)
-    const beside = pageOf(h.world, pageProcess(h.world))
     f.isTrue("mount", (await volumes.mount(PLACE)) > 0)
+    const root = await volumes.rootAt(PLACE)
+    if (typeof root === "number") throw new Error(`no volume at ${PLACE}: ${root}`)
     const path = `${PLACE}/long`
     makeFarApart(h, path)
     if (!(kernel.core instanceof TimedCore)) throw new Error("no clock for the cut")
-    const between: (number | undefined)[] = []
-    kernel.core.afterFirstStep(() => between.push(beside.volumes.unmount(PLACE)))
+    const between: Promise<Unmounted>[] = []
+    kernel.core.afterFirstStep(() => between.push(volumes.unmountAtOnce(root)))
     f.equal("cut", truncate(h, path, 1), 0)
-    f.equal("unmount in between", between.join(), String(-Errno.BUSY))
+    const said = (await Promise.all(between)).map(({ errno }) => errno)
+    f.equal("unmount in between", said.join(), String(-Errno.BUSY))
     f.equal("its size", h.look(path).size, 1)
     f.equal("unmount after that", await volumes.unmount(PLACE), 0)
     f.isWhole(h)
@@ -1883,6 +1900,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("typed", page.type("x\r"), 2)
     f.equal("the echo before anybody has looked after it", page.look(), "")
     keeper.drop()
+    looksAfter(h)
     f.equal("the echo afterwards", page.look(), "x\r\n")
     f.equal("the line", page.read(0), 2)
     f.equal("the next one", page.read(0), BLOCK)
@@ -1932,6 +1950,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (let count = -1; count !== 0; sent += count) count = page.type(keys.slice(sent % 100))
     f.isTrue(`all of it: ${sent}`, sent > 0 && sent < 100_000)
     keeper.drop()
+    looksAfter(h)
     let came = 0
     for (let count = page.read(0); count !== BLOCK; count = page.read(0)) {
       came += count
