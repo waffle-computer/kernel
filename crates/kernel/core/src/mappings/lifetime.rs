@@ -1,15 +1,15 @@
 //! The last copy leaves its part for a save. Only retirement can release
 //! the inode, after the bytes are safe or nobody can read them again.
-use super::{Maps, change_flags, part_of, parts, unlink_part};
+use super::{Maps, buffers, change_flags, part_of, parts, turns, unlink_part};
 use crate::calls::begin;
 use abi::layout::{Errno, MemoryObjectKind};
 use abi::mappings::{PartState, Retire, flags};
 use abi::{Answer, Refusal};
 use ground::edit::edit;
 use ground::free::Table;
-use ground::ids::{MemoryMapId, MemoryObjectId, Owner};
+use ground::ids::{MemoryMapId, Owner};
 use ground::lock::Locked;
-use ground::word::{Named, OrZero, Word};
+use ground::word::{OrZero, Word};
 
 type Link = Word<OrZero<MemoryMapId>>;
 
@@ -70,8 +70,8 @@ const _: Retire = mapping_retire;
 pub extern "C" fn mapping_retire(caller: u32, part: u32, lost: bool) -> Answer {
     let (me, mut outside) = begin(caller);
     edit(&mut outside, me.worker, |edit| {
-        let id = MemoryObjectId::from_word(part as i32).ok_or(Errno::EINVAL)?;
-        if part > MemoryObjectId::MOST || !id.row().kind().is(MemoryObjectKind::Part) {
+        let id = buffers::object(part)?;
+        if !id.row().kind().is(MemoryObjectKind::Part) {
             return Err(Refusal::from(Errno::EINVAL));
         }
         let row = id.part();
@@ -80,11 +80,13 @@ pub extern "C" fn mapping_retire(caller: u32, part: u32, lost: bool) -> Answer {
             return Ok(false);
         }
         let file = row.of_file().get().ok_or(Errno::EIO)?;
-        if !file.row().waiters().is(0) {
+        // A refused part never had a buffer a futex could see. The attached
+        // parts still hold the file open until their waiters leave.
+        if state != PartState::Refused && !file.row().waiters().is(0) {
             return Ok(false);
         }
         if matches!(state, PartState::Ready | PartState::Full)
-            && row.busy().load() != me.worker.word()
+            && !turns::holds(edit.quiet(), me.worker, id)
         {
             return Err(Errno::EBUSY.into());
         }

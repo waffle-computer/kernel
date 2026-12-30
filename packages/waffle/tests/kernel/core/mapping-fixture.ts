@@ -5,18 +5,29 @@ import { RIGHT_READ, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
 import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import type { Imports } from "../../../kernel/core/core.ts"
+import type { KernelExports } from "../../../kernel/core/host-calls.ts"
 import {
   MAX_MEMORY_OBJECTS,
-  MEMORY_MAP_BASE,
-  MEMORY_OBJECT_BASE,
   MemoryMap,
   MemoryObjectKind,
   MemoryPart,
 } from "../../../kernel/core/regions.ts"
-import { Durable, Errno, FOLLOW, formatFiles, kernelLayout, M, MEMORY_BASE, RustCore } from "../core.ts"
+import {
+  Durable,
+  Errno,
+  FOLLOW,
+  formatFiles,
+  kernelLayout,
+  M,
+  MEMORY_BASE,
+  PAGE_OWNER,
+  RustCore,
+} from "../core.ts"
 import { giveMemory } from "../given-memory.ts"
 import { programTask } from "../processes.ts"
 import { AT_CWD, FURNITURE, newWorker, tablesFor, WORKER, type World } from "../world.ts"
+import { Busy, Flags, mapBase as mapAt, partBase as partAt, State } from "./mapping-table.ts"
+import type { GroupCalls } from "./memory-groups/workers.ts"
 import { withTheRest } from "./files.ts"
 
 export const PAGE = 65536
@@ -28,10 +39,13 @@ export const NONE = -1
 export const OUT = 64
 export const Operation = { Map: 1, Remap: 2, Protect: 3, Unmap: 4, Sync: 5 } as const
 export const Work = { Prepare: 1, Exchange: 2, Sync: 3, Sweep: 4, Wait: 5 } as const
-const State = { Asked: 1, Full: 3, Leaving: 4 } as const
-const FILLED = 1
-const WRITABLE = 2
+export const BufferAction = { Share: 1, Ready: 2, Refuse: 3, Drop: 4, Free: 5 } as const
+const LOAD = 1
+const STORE_PAGES_PER_PIECE = 4
+const PIECES_PER_PAGE = 4
 const ALLOW_SEALING = 2
+export const FREE = 0
+export { mapAt, partAt }
 
 interface Request {
   op?: number
@@ -47,15 +61,28 @@ interface Request {
   out?: number
 }
 
-interface Calls {
+interface Calls
+  extends
+    Pick<GroupCalls, "enter_wait" | "leave_wait" | "finish_job">,
+    Pick<KernelExports, "spawn_thread" | "add_program" | "next_job"> {
+  mapping_begin(caller: number, op: number, fd: number, offset: bigint, ...args: number[]): number
+  mapping_copy(caller: number, after: number): number
+  mapping_next(caller: number, after: number): number
+  mapping_split(caller: number, mover: number): number
+  mapping_busy(caller: number, part: number, action: number): number
+  mapping_pages(
+    caller: number,
+    part: number,
+    action: number,
+    first: number,
+    count: number,
+    stamp: bigint,
+  ): number
   mapping_fill(caller: number, id: number): number
   mapping_retire(caller: number, part: number, lost: number): number
   add_seals(caller: number, fd: number, seals: number): number
   memfd_create(caller: number, bytes: number, flags: number): number
 }
-
-export const mapAt = (id: number): number => MEMORY_MAP_BASE + (id - 1) * MemoryMap.WORDS
-export const partAt = (id: number): number => MEMORY_OBJECT_BASE + (id - 1) * MemoryPart.WORDS
 
 function worker(): World {
   const at = kernelLayout({ pages: 256, processes: 64 })
@@ -73,6 +100,12 @@ export class Guest {
   readonly world = worker()
   readonly core = this.world.kernel.core as RustCore
   readonly words = this.world.words
+  private readonly page = newWorker(
+    this.world.kernel.memory,
+    this.world.at,
+    PAGE_OWNER,
+    this.world.tasks,
+  ).kernel.core
   readonly kernel = this.core.kernel as unknown as Calls
   readonly caller = this.core.caller(this.world.seat.proc.slot)
   readonly memory = new WebAssembly.Memory({ initial: PAGES, maximum: PAGES, shared: true })
@@ -177,43 +210,81 @@ export class Guest {
       this.parts.add(part)
       const error = this.beforeFill?.(id, part) ?? 0
       if (error !== 0) return error
-      const flags = this.words[at + MemoryMap.Flags]!
-      const enough = (flags & FILLED) !== 0 && (!(prot & WRITE) || (flags & WRITABLE) !== 0)
-      if (!enough) this.fill(id, part)
-      left -= this.words[partAt(part) + MemoryPart.Pieces]! * (PAGE / 4)
+      this.fill(id, part, prot)
+      left -= this.words[partAt(part) + MemoryPart.Pieces]! * (PAGE / PIECES_PER_PAGE)
       id = this.words[at + MemoryMap.NextOfMemory]!
     }
     assert.equal(left, 0)
     return 0
   }
 
-  private fill(map: number, part: number): void {
-    const at = partAt(part)
-    const busy = at + MemoryPart.Busy
-    const state = at + MemoryPart.State
-    assert.ok(this.words[state] === State.Asked || this.words[state] === State.Full)
-    assert.equal(this.kernel.mapping_fill(this.caller, map), -Errno.BUSY)
-    this.words[state] = State.Full
-    assert.equal(Atomics.compareExchange(this.words, busy, 0, this.core.worker + 1), 0)
+  buffer(part: number, action: number, owner = 0): number {
+    assert.ok(this.page instanceof RustCore)
+    const call = this.page.kernel.mapping_buffer
+    assert.ok(typeof call === "function")
+    const result: unknown = call(this.page.caller(this.world.seat.proc.slot), part, action, owner)
+    assert.ok(typeof result === "number")
+    return result
+  }
+
+  withBusy(part: number, work: () => void): void {
+    const word = partAt(part) + MemoryPart.Busy
+    const holder = this.core.worker + 1
+    assert.equal(Atomics.compareExchange(this.words, word, FREE, holder), FREE)
     try {
-      assert.equal(this.kernel.mapping_fill(this.caller, map), 0)
+      assert.equal(this.kernel.mapping_busy(this.caller, part, Busy.Check), 0)
+      work()
     } finally {
-      Atomics.store(this.words, busy, 0)
+      assert.equal(Atomics.compareExchange(this.words, word, holder, FREE), holder)
     }
   }
 
-  private sweep(): number {
+  ready(part: number): void {
+    assert.equal(this.buffer(part, BufferAction.Share, this.core.worker), 1)
+    assert.equal(this.buffer(part, BufferAction.Ready), 0)
+    this.withBusy(part, () => {
+      const pieces = this.words[partAt(part) + MemoryPart.Pieces]!
+      for (let piece = 0; piece < pieces; piece++) this.loadPiece(part, piece)
+    })
+    assert.equal(this.words[partAt(part) + MemoryPart.State], State.Full)
+  }
+
+  private loadPiece(part: number, piece: number): void {
+    const end = (piece + 1) * STORE_PAGES_PER_PIECE
+    const batch = 2
+    for (let first = end - STORE_PAGES_PER_PIECE; first < end; first += batch) {
+      assert.equal(this.kernel.mapping_pages(this.caller, part, LOAD, first, batch, 0n), batch)
+    }
+    assert.equal(this.kernel.mapping_pages(this.caller, part, LOAD, end, 0, 0n), 0)
+  }
+
+  private fill(map: number, part: number, prot: number): void {
+    assert.equal(this.kernel.mapping_fill(this.caller, map), -Errno.BUSY)
+    if (this.words[partAt(part) + MemoryPart.State] === State.Asked) this.ready(part)
+    this.withBusy(part, () => {
+      const flags = this.words[mapAt(map) + MemoryMap.Flags]!
+      if ((flags & Flags.Filled) !== 0 && (!(prot & WRITE) || (flags & Flags.Write) !== 0)) return
+      assert.equal(this.kernel.mapping_fill(this.caller, map), 0)
+    })
+  }
+
+  sweep(): number {
     for (let part = 1; part <= MAX_MEMORY_OBJECTS; part++) {
       const at = partAt(part)
       if (this.words[at + MemoryPart.Kind] !== MemoryObjectKind.Part) continue
-      if (this.words[at + MemoryPart.State] === State.Leaving) continue
-      const busy = at + MemoryPart.Busy
-      assert.equal(Atomics.compareExchange(this.words, busy, 0, this.core.worker + 1), 0)
-      const retired = this.kernel.mapping_retire(this.caller, part, 0)
-      Atomics.store(this.words, busy, 0)
-      assert.ok(retired === 0 || retired === 1)
-      if (retired) assert.equal(this.words[at + MemoryPart.State], State.Leaving)
+      const state = this.words[at + MemoryPart.State]
+      if (state === State.Leaving || this.words[at + MemoryPart.Maps] !== 0) continue
+      if (Atomics.load(this.words, at + MemoryPart.Busy) !== FREE) continue
+      if (state === State.Ready || state === State.Full)
+        this.withBusy(part, () => this.retire(part))
+      else this.retire(part)
     }
     return 0
+  }
+
+  private retire(part: number): void {
+    const retired = this.kernel.mapping_retire(this.caller, part, 0)
+    assert.ok(retired === 0 || retired === 1)
+    if (retired) assert.equal(this.words[partAt(part) + MemoryPart.State], State.Leaving)
   }
 }
