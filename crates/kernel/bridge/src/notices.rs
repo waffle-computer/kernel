@@ -3,7 +3,7 @@ use crate::events::make;
 use crate::program::{Path, bad_address};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, finish, turns};
-use crate::{once_free, or_negative, registers};
+use crate::{once_free, or_negative, or_no_answer, registers};
 use abi::layout::FileKind;
 use abi::start;
 
@@ -24,10 +24,10 @@ pub extern "C" fn inotify_init1(flags: i32) -> Done {
 pub extern "C" fn inotify_add_watch(fd: i32, path: u32, bytes: u32, mask: i32) -> Done {
     turns(bytes);
     let added = Path::of(path, bytes).map_or_else(bad_address, |path| {
-        Starts::at(start::AT_CWD).find(|directory, _| {
+        or_no_answer(Starts::at(start::AT_CWD).find(|directory, _| {
             path.send();
             registers::watch_file(directory, fd, mask, path).result()
-        })
+        }))
     });
     finish(Call::InotifyAddWatch, bytes, or_negative(added))
 }
