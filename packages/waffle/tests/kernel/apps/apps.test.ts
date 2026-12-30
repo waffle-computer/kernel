@@ -18,11 +18,10 @@ import {
   PROC_BASE,
   ProcState,
 } from "../../../kernel/tables/layout.ts"
-import type { Kernel } from "../core.ts"
 import { Start } from "../../../kernel/tables/apps.ts"
 import { copyOf, differences, restore, tablesOf } from "../compared-tables.ts"
 import { chooseForFile, testSteps } from "../scene.ts"
-import { broken, makeWorld, newWorker, OTHER } from "../world.ts"
+import { broken, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 import { auditKernel } from "../audit/kernel.ts"
 
 await chooseForFile(afterAll)
@@ -231,7 +230,9 @@ test("one that is being killed has no more children, and one that got another si
 test("a signal that nobody has is refused, and hits nobody", () => {
   const { app, slot } = begin()
   for (const signal of [-1, 32, 33, 64]) expect(endApp(page, app, signal)).toBe(-Errno.INVAL)
-  expect([page.proc(slot, P.Kill), page.waitingSignals(slot)]).toEqual([0, 0])
+  const home = page.proc(slot, P.Home)
+  const signals = [page.proc(slot, P.Kill), page.proc(slot, P.Pending), page.proc(home, P.Shared)]
+  expect(signals).toEqual([0, 0, 0])
   expect(endApp(page, app, 0)).toBe(0)
 })
 test("a start asks for another Worker only when none is free", () => {
@@ -280,7 +281,7 @@ test("nobody gets the number of a tree that still has somebody", () => {
 
 /** What `work` does to the tables when it is cut short at its step `n`, by a throw or by the end of its Worker. */
 class Cut extends Error {}
-function cutAt(kernel: Kernel, n: number, work: () => unknown): boolean {
+function cutAt(kernel: World["kernel"], n: number, work: () => unknown): boolean {
   let steps = 0
   let isCut = false
   step = () => {
@@ -337,11 +338,18 @@ testSteps.each(Object.entries(COUNTED))(
 test("a Worker that ends takes its processes out of their trees", async () => {
   const { app, slot } = begin()
   processes.fork(slot)
-  const before = wakes()
+  /** Nobody gets the row of a process while the Worker that ran it may still write there. */
+  const held = (): number =>
+    Array.from({ length: at.processes }, (_, row) => page.proc(row, P.HeldBy)).filter(
+      (holder) => holder === RUNNER + 1,
+    ).length
+  const [before, deaths] = [wakes(), words[G.Deaths]!]
   page.condemn(RUNNER)
+  expect([held(), words[G.Deaths]]).toEqual([2, deaths])
   expect(appCount(page, app)).toBe(0)
   expect(wakes()).toBeGreaterThan(before)
   await other.recover(RUNNER)
+  expect([held(), words[G.Deaths]]).toEqual([0, deaths + 1])
   expect(auditKernel(page)).toEqual([])
 })
 
