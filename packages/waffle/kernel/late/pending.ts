@@ -8,6 +8,7 @@ import {
   type PageFilesInRust,
   type Question,
   type QuestionsInRust,
+  unlessTold,
 } from "../core.ts"
 import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
@@ -114,7 +115,7 @@ export class Pending {
       waiting: [waiter],
     }
     this.downloads.set(key, download)
-    void this.run(download, question)
+    this.run(download, question).catch(unlessTold)
   }
   private async run(download: Download, question: Question): Promise<void> {
     this.running++

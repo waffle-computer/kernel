@@ -16,6 +16,7 @@ import {
   newMemory,
   wordsOf,
   type Sizes,
+  unlessTold,
 } from "../core.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
@@ -35,6 +36,7 @@ import {
 import { reservedFor } from "../worker/settled.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
+import { brokenTable } from "./own/broken-table.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { EBADF, ENODEV } from "../abi/wire.ts"
 import { Ask, type Desk, type Gone, type GraphicsRequest } from "../graphics/messages.ts"
@@ -153,6 +155,8 @@ export interface SystemOptions extends Sizes {
   readonly forkFileMs?: number
   /** Hears of what no call can answer with. `console.error` when nobody listens. */
   readonly onError?: (error: unknown) => void
+  /** The tables are broken, and this system has ended itself. `onError` hears of it too. */
+  readonly onBroken?: ((error: Error) => void) | undefined
   /** No Worker can be started any more, see `NeedsReload`. Programs go on in those that there are. */
   readonly onNeedsReload?: (error: NeedsReload) => void
 }
@@ -244,6 +248,7 @@ function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Ke
   addFeatures()
   const kernel = new Kernel(memory, at, PAGE_OWNER, bell)
   kernel.mutex.mayPark = false
+  kernel.broken.errorOf = brokenTable
   return kernel
 }
 /**
@@ -369,6 +374,7 @@ export class System {
     const { saveLimitMs = SAVE_LIMIT_MS } = options
     const { lastCalls = new LastCalls(saveLimitMs, this.ended.signal) } = options
     this.kernel.pageCore = core
+    kernel.broken.onFound = (error) => this.endBroken(error)
     this.files = new PageFiles(memory, at, lastCalls, this.core?.files)
     // The page changes files that programs watch, and closes what an ended Worker had open.
     watchesFor(this.kernel, this.files)
@@ -402,8 +408,7 @@ export class System {
     }
   }
   private static async begin(options: FullOptions): Promise<System> {
-    const { signal, counted, core: source, onError = console.error } = options
-    const { firstPrograms, volume } = options
+    const { signal, counted, core: source, firstPrograms, volume } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
@@ -466,14 +471,15 @@ export class System {
       for (const [program, { copies }] of rows.entries())
         if (copies) system.forkFiles.place(program, copies)
       await system.openWithDisk()
+      page.kernel.broken.mustBeWhole()
     } catch (error) {
-      // What goes wrong there doesn't hide why the start failed.
-      if (system) await system.stop().catch(onError)
+      const broken = page.kernel.broken.found()
+      if (system) await system.stopFailedStart()
       else void endMemory(options, [lifeLock(pageLock.name)])
       pageLock.release()
-      throw error
+      throw broken ?? error
     }
-    void system.watch()
+    system.watch().catch(unlessTold)
     return system
   }
   /**
@@ -490,7 +496,7 @@ export class System {
     } catch (error) {
       // The disk Worker marks its end before this page hears of it, and the stop that follows would keep it from being told. That
       // stop also ends the wait for the lock, which somebody may keep for good.
-      if (hasLostVolume(this.files)) void this.tellDiskLost()
+      if (hasLostVolume(this.files)) this.tellDiskLost().catch(unlessTold)
       throw error
     }
   }
@@ -498,11 +504,11 @@ export class System {
     const { volume, warm = FEWEST, tellStage, startLimit } = this.options
     if (volume) {
       this.diskGone = this.whenGone(this.own)
-      this.diskLost = this.diskGone.then(() => this.tellDiskLost())
+      this.diskLost = this.diskGone.then(() => this.tellDiskLost()).catch(unlessTold)
       if (!this.options.startDisk) this.openSite()
       tellStage?.(Stage.StorageReady)
     } else {
-      this.diskLost = this.keepInMemory()
+      this.diskLost = this.keepInMemory().catch(unlessTold)
     }
     const installing = installImage(this.files, new SystemImage(this.image), this.ended.signal)
     await within(installing, "the disk", startLimit)
@@ -574,7 +580,8 @@ export class System {
       failure = error
     }
     // It may have gone with the lock, and the end of this system waits for that.
-    if (signal.aborted || (this.stopped && !undertaker.hasLock(DISK_OWNER))) return
+    if (this.kernel.broken.found() || signal.aborted) return
+    if (this.stopped && !undertaker.hasLock(DISK_OWNER)) return
     await undertaker.loseDisk(DISK_OWNER)
     if (!this.stopped) this.tellFailure(failure)
   }
@@ -607,7 +614,7 @@ export class System {
     }
   }
   private async tellDiskLost(): Promise<void> {
-    if (this.stopped) return
+    if (this.kernel.broken.found() || this.stopped) return
     this.loss = lossOf(this.files.w, this.own?.trouble)
     // Marked first. So whoever hears of it finds no file any more, also in the same moment.
     const marking = this.undertaker.loseDisk(DISK_OWNER)
@@ -655,6 +662,7 @@ export class System {
     }
     this.remotes.set(number, remote)
     worker.onerror = (event) => {
+      if (this.kernel.broken.found()) return
       const error = new Error(`Worker ${number}: ${reasonOf(source, event)}`)
       // That changes nothing once it was ready.
       giveUp(error)
@@ -664,6 +672,8 @@ export class System {
       if (remote.works) this.tellFailure(error)
     }
     worker.onmessage = ({ data }: MessageEvent<FromLaneWorker>) => {
+      // Whatever a Worker still says comes too late then.
+      if (this.kernel.broken.found()) return
       if ("ready" in data) settle(true)
       else if (isRunnerNews(data)) this.hearAboutRunner(remote, data)
       else if ("otherLocks" in data) settle(false)
@@ -832,14 +842,24 @@ export class System {
    */
   async kill(number: number, mark = true): Promise<Burial> {
     const remote = this.remotes.get(number)!
-    const { worker, lockName } = remote
+    const { worker } = remote
     this.remotes.delete(number)
-    this.forkFiles.forget(worker)
-    this.sayRoom()
-    this.fail(workerEnded(number), number)
     this.burying.add(number)
+    this.forkFiles.forget(worker)
+    this.fail(workerEnded(number), number)
     remote.settle(true)
     if (number === LANES) this.lanes?.stop()
+    try {
+      return await this.bury(remote, mark)
+    } catch (error) {
+      // As when a table is broken. The end of the system ends only the Workers in the list, and this one has left that.
+      worker.terminate()
+      throw error
+    }
+  }
+  /** What needs the tables, and the lock. */
+  private async bury({ worker, number, lockName }: Remote, mark: boolean): Promise<Burial> {
+    this.sayRoom()
     // A Worker looks at this once it has its lock. So whoever finds the lock free from here on has the proof: the Worker
     // is gone, or it never began and won't.
     this.kernel.allow(number, NO_BIRTH)
@@ -877,9 +897,11 @@ export class System {
   }
   /** Start Workers when processes wait for one, and end those that have had nothing to do for long. */
   private async watch(): Promise<void> {
-    const { words } = this.kernel
+    const { words, broken } = this.kernel
     while (!this.stopped) {
       const now = Atomics.load(words, G.Demand)
+      // A Worker that finds a broken table wakes this page, and says nothing else.
+      if (broken.found()) return
       // Also when nobody has asked: there may have been no room when somebody did.
       this.startMissing()
       this.endResting()
@@ -893,11 +915,11 @@ export class System {
     if (!this.starts.isPossible || this.isEnding) return
     // The pause after a failed start may just have ended. Until programs hear of that, they share Workers and ask for none.
     this.sayRoom()
-    if (this.lacks(LANES)) void this.startOrPause(LANES)
+    if (this.lacks(LANES)) this.startOrPause(LANES).catch(unlessTold)
     const free = this.limit - this.count
     const needed = Math.max(Number(this.lacks(HOME)), this.kernel.missingWorkers(this.starting))
     const missing = Math.min(free, needed)
-    for (let i = 0; i < missing; i++) void this.startOne()
+    for (let i = 0; i < missing; i++) this.startOne().catch(unlessTold)
   }
   /** Also when no program waits for it. */
   private lacks(number: number): boolean {
@@ -934,7 +956,7 @@ export class System {
       if (!this.isEnding) this.tellFailedStart(error)
       throw error
     }
-    if (this.isEnding) throw new Error(GIVEN_UP)
+    if (this.isEnding) throw this.givenUp
     return this.lanes
   }
   /** No Worker has failed when a file is missing, so the others start without a pause. */
@@ -998,7 +1020,7 @@ export class System {
     this.dying = { pid, looks: this.dying.looks + 1, at: now }
     if (this.dying.looks < DEAF_LOOKS) return
     this.lost.add(LANES)
-    void this.kill(LANES)
+    this.kill(LANES).catch(unlessTold)
   }
   /** Programs go on in the Workers that there are. */
   private tellFailure(error: unknown): void {
@@ -1030,7 +1052,7 @@ export class System {
         now - remote.rest.since >= (this.options.restMs ?? REST_MS) &&
         spare-- > 0
       )
-        void this.endIfResting(remote)
+        this.endIfResting(remote).catch(unlessTold)
     }
   }
   /** The page waits for an answer from it. */
@@ -1082,15 +1104,15 @@ export class System {
     number = HOME,
     signal?: AbortSignal,
   ): Promise<T> {
-    if (this.stopped) return Promise.reject(new Error(GIVEN_UP))
+    if (this.stopped) return Promise.reject(this.givenUp)
     const remote = this.remotes.get(number)
     if (!remote) return Promise.reject(new Error(`there is no Worker ${number} now`))
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (remote.works) return this.postCall(remote, op, args, onText)
     // The replacement can receive messages while it still waits for its Web Locks.
     return unlessAborted(remote.ready, signal).then((seesPage) => {
+      if (this.stopped) throw this.givenUp
       signal?.throwIfAborted()
-      if (this.stopped) throw new Error(GIVEN_UP)
       if (!seesPage) throw startFailed(number)
       if (!remote.works || this.remotes.get(number) !== remote) throw workerEnded(number)
       return this.postCall<T>(remote, op, args, onText)
@@ -1134,9 +1156,23 @@ export class System {
   }
   /** It was given up without the lock, which nobody gives back any more. A disk Worker that somebody else brought may wait for it for good, so its owner has to end it. */
   isCutShort = false
+  /** What a call says that comes too late. */
+  private get givenUp(): Error {
+    return this.kernel.broken.error ?? new Error(GIVEN_UP)
+  }
   /** Whatever a program still asks for, no Worker is started for it. */
   private get isEnding(): boolean {
     return this.stopped || this.options.signal?.aborted === true
+  }
+  /**
+   * Each Worker for programs is ended before anybody hears of it, also one that has the lock. One that is being ended already goes with
+   * the next look of `kill`. The disk Worker saves nothing more by itself.
+   */
+  private endBroken(error: Error): void {
+    this.endAtOnce(true)
+    this.stop().catch(unlessTold)
+    this.options.onBroken?.(error)
+    this.tellFailure(error)
   }
   /**
    * Give everything up. No Worker that was told to stop can change anything, so nobody waits until the browser has ended them.
@@ -1144,6 +1180,11 @@ export class System {
    */
   stop(): Promise<boolean> {
     return (this.stopping ??= this.giveUp())
+  }
+  /** What goes wrong there doesn't hide why the start failed. */
+  async stopFailedStart(): Promise<void> {
+    const { onError = console.error } = this.options
+    await this.stop().catch(unlessTold).catch(onError)
   }
   private async giveUp(): Promise<boolean> {
     try {
@@ -1165,26 +1206,34 @@ export class System {
     this.ended.abort()
     // Else `watch` finds out with its next look, and has a timer until then.
     Atomics.notify(kernel.words, G.Demand)
+    // Nobody can tell what else is wrong in the tables. So nothing is saved from them, and nobody has to give the lock back.
+    if (kernel.broken.found()) return false
     // Whoever has the lock finishes its change first. If it never does, what is in memory is not fit to be saved.
     let isWhole = false
     try {
       isWhole = (await kernel.whenFree(() => (kernel.dismissAll(), true), LAST_LOCK_MS)) ?? false
     } finally {
       // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
-      this.isCutShort = !isWhole
-      this.keeperEnd.abort()
-      this.endWorkers()
+      this.endAtOnce(!isWhole)
     }
     // Files that are only in memory end here, so there was nothing to save.
     if (!this.options.volume) return true
-    return isWhole && (await this.closeVolume())
+    const isSaved = isWhole && (await this.closeVolume())
+    // The last save can be the first to find a broken table.
+    kernel.broken.mustBeWhole()
+    return isSaved
+  }
+  private endAtOnce(isCutShort: boolean): void {
+    this.isCutShort = isCutShort
+    this.keeperEnd.abort()
+    this.endWorkers()
   }
   private endWorkers(): void {
     for (const { worker, number, settle } of this.remotes.values()) {
       worker.terminate()
       settle(true)
       this.forkFiles.forget(worker)
-      this.fail(new Error(GIVEN_UP), number)
+      this.fail(this.givenUp, number)
     }
     this.lanes?.stop()
   }

@@ -64,10 +64,15 @@ export class PageTurns {
 
   private async finish(step: Step): Promise<number> {
     const { files, page } = this
+    const look = (): number | undefined => {
+      // Also for a step that only waits, as for the disk Worker, which is ended then.
+      files.mustBeWhole()
+      return tryStep(step)
+    }
     let delay = FIRST_MS
     for (;;) {
       const asked = files.asked
-      const result = tryStep(step) ?? (await page.lock.again(() => tryStep(step)))
+      const result = look() ?? (await page.lock.again(look))
       if (result !== BLOCK) return result
       // The last answer made progress. Look again before the disk can evict what it just brought.
       if (files.asked !== asked) delay = FIRST_MS

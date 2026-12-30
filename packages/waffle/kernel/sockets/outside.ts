@@ -25,6 +25,7 @@ import {
   Shut,
   type Sockets,
   SocketType,
+  unlessTold,
 } from "../core.ts"
 import { ECANCELED } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
@@ -244,10 +245,13 @@ export class Outside {
     this.lookout.stop()
     const all = Array.from(this.open.values())
     this.open.clear()
-    // When somebody keeps the lock, the system ends without this too.
-    await whenFree(this.kernel, this.patience, () => this.kernel.end(this.slot, 0))
-    for (const connection of all) connection.tell()
-    this.goOn()
+    try {
+      // When somebody keeps the lock, the system ends without this too.
+      await whenFree(this.kernel, this.patience, () => this.kernel.end(this.slot, 0))
+    } finally {
+      for (const connection of all) connection.tell()
+      this.goOn()
+    }
   }
 
   // The tables. The page may not sleep, so it waits for the lock in its own way.
@@ -305,13 +309,14 @@ export class Outside {
   private look(): void {
     if (this.handOut() || this.isAsking) return
     this.isAsking = true
-    void this.kernel.mutex.again(() => {
+    const again = this.kernel.mutex.again(() => {
       // Before the work, which may throw.
       this.isAsking = false
       if (this.handOut()) return true
       this.isAsking = true
       return undefined
     })
+    again.catch(unlessTold)
   }
   /** Hands out what has happened. False when somebody else has the lock. */
   private handOut(): boolean {
