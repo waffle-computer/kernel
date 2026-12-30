@@ -1,6 +1,6 @@
 //! Detach at the last thread, before closing files can publish the end.
 //! A child returning a loan instead leaves the memory and its copies together.
-use super::{drop_map, recovery};
+use super::{drop_map, recovery, turns};
 use crate::memory_groups::group_of;
 use ground::free::Table;
 use ground::ids::{MemoryId, MemoryMapId, Slot};
@@ -20,13 +20,20 @@ pub(crate) fn pass(locked: Locked, from: Slot, to: Slot) {
         locked.set(target.pending_maps(), Some(first));
     } else {
         locked.set(target.memory(), resident);
+        // Whoever has the memory goes on where the other one was in it.
+        if let Some(side) = source.in_turn().get()
+            && !target.in_turn().is(side)
+        {
+            locked.set(target.in_turn(), side);
+        }
     }
+    turns::forget(locked, source);
     locked.set(source.memory(), None);
     if target.parent().is(Some(from)) || !target.kill().is(None) {
         return;
     }
     if let Some(memory) = resident {
-        recovery::restore(locked, memory);
+        recovery::restore(locked, target, memory);
     }
 }
 
@@ -42,6 +49,7 @@ pub(crate) fn detach(locked: Locked, process: &Process) {
         return;
     };
     if group_of(process).is_none() {
+        turns::forget(locked, process);
         detach_memory(locked, memory);
     }
 }

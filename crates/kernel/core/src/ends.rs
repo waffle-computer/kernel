@@ -12,6 +12,7 @@ use crate::futexes::stop_waiting;
 use crate::groups::leave_groups;
 use crate::locks;
 use crate::long_times::{add_time, time_of};
+use crate::mappings::turns::take_back;
 use crate::memories::{free_kept, free_memory};
 use crate::memory_groups::{self, Writer};
 use crate::names::use_less;
@@ -336,6 +337,7 @@ fn finish(me: Locked, home: Slot) {
 }
 /// The row stays, because it is also the one of the process.
 fn leave_first(me: Locked, row: &Process, status: Status) {
+    end_turn(me, row);
     me.set(row.first_left(), Left::FirstThread);
     me.set(row.worker(), Lives::Nowhere);
     pass_alarm_on(me, row.home().get());
@@ -344,8 +346,16 @@ fn leave_first(me: Locked, row: &Process, status: Status) {
         me.set(row.blocked(), SignalSet::ALL);
     }
 }
+/// It stores nothing more in the memory of its process, which goes on. A thread that was lost may still, and ends its process with it.
+fn end_turn(me: Locked, row: &Process) {
+    if !memory_groups::has_writer(row, None) {
+        take_back(me, row);
+    }
+}
 fn drop_thread(me: Locked, slot: Slot) {
     let row = slot.row();
+    // As long as it still has its home, which says in which memory it is counted.
+    end_turn(me, row);
     let home = row.home().get();
     let process = home.row();
     pass_alarm_on(me, slot);

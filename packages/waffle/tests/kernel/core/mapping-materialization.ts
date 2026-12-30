@@ -6,7 +6,7 @@ import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Access } from "../../../kernel/abi/wire.ts"
+import { Access, Signal } from "../../../kernel/abi/wire.ts"
 import type { Imports } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import {
@@ -435,12 +435,15 @@ function interruptedByHandler(): void {
 function endedMeanwhile(): void {
   const [g, fd] = promised()
   const { kernel, seat } = g.world
-  g.act = () => endProcess(kernel, seat.proc.slot, 0)
+  // The other Worker signals the waiting process. Its own Worker ends it only after the guest unwinds.
+  g.act = () => assert.equal(g.own.kernel.kill(seat.proc.pid, Signal.KILL), 0)
   assert.throws(
     () => g.request({ ...long, fd }),
     (error: unknown) => error === LEAVE,
   )
   assert.ok(g.world.calls.gone(seat.proc))
+  assert.equal(g.waits, 1)
+  endProcess(kernel, seat.proc.slot, 0)
   assert.deepEqual(Array.from(g.output), NOT_TOLD)
   assert.deepEqual(g.work, [])
   assert.equal(g.countParts(), 0)

@@ -127,6 +127,7 @@ export const CALLS = [
   "fd_get_seals",
   "fd_add_seals",
   "fd_allocate",
+  "mmap_shared",
 ] as const
 export interface Counted {
   /** Answered without JavaScript. */

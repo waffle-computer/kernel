@@ -4,6 +4,7 @@ use super::{group_of, is_over, kind_in, member};
 use crate::calls::{Caller, begin};
 use crate::ends::{finish_or_go_on, go_on_after_cut};
 use crate::futexes::stop_waiting;
+use crate::mappings::{gate, turns};
 use crate::signals::kill;
 use crate::workers::demand_if_queued;
 use abi::layout::{Errno, GroupRowKind, Job, MemoryState, Pinned};
@@ -27,13 +28,26 @@ pub extern "C" fn open_group(caller: u32) -> Answer {
             return Err(Errno::ENOSYS.into());
         }
         let memory = me.process.memory().get().ok_or(Errno::EINVAL)?;
-        if group_of(me.process).is_some() {
+        if group_of(me.process).is_some() || me.has_threads() || is_borrowed(me.process) {
             return Err(Refusal::from(Errno::EINVAL));
+        }
+        // It may have lost a thread, which is counted in this memory until the process has ended.
+        if !me.thread.kill().is(None) {
+            return Err(Errno::EAGAIN.into());
         }
         locked.add(memory.group().row().members(), 1);
         Ok(())
     })
     .into()
+}
+/// Whether the memory is that of a waiting parent, which a group would take with it. The parent has none itself until it gets this
+/// one back or goes on in another, and one that has been killed waits as well. A child that has begun a program has given it back.
+/// The page has no memory and lends none.
+///
+/// A copy looks the same when the parent has no memory for another reason. So such a child begins a program first.
+fn is_borrowed(process: &Process) -> bool {
+    let may_lend = |parent: Slot| parent.row().memory().is(None) && !parent.row().is_page().get();
+    process.executed().is(0) && process.parent().get().is_some_and(may_lend)
 }
 /// A new process becomes a member of the group of its parent, in the change that makes it. So the group stays also when the parent
 /// ends first.
@@ -98,6 +112,7 @@ fn leave(me: Locked, slot: Slot, proven: Option<Writer>) {
     drop_uses(me, memory, slot);
     clean(me, memory, gone);
     if gone.is_some() {
+        turns::take_back(me, process);
         forget(me, slot, memory);
     }
 }
@@ -245,6 +260,8 @@ fn forget(me: Locked, slot: Slot, memory: MemoryId) {
 
 /// The Worker with this number has provably stopped, or it never had the memory. If its program was not over, the process ends as
 /// one whose Worker is lost. If the next one waited for this, it begins.
+///
+/// It says nothing of a copy that is half done, because no runner makes one. `Busy` names a Worker, and both numbers begin at 1.
 #[unsafe(no_mangle)]
 pub extern "C" fn runner_gone(caller: u32, runner: u32, now: Moment) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -257,6 +274,10 @@ pub extern "C" fn runner_gone(caller: u32, runner: u32, now: Moment) -> Answer {
         let row = slot.row();
         let was_over = is_over(row);
         let is_replaced = !row.after().is(Job::None);
+        // Before this one may forget which memory it was.
+        if let Some(memory) = row.memory().get() {
+            gate::wake_members(locked, memory);
+        }
         writer_gone(locked, slot, Writer::Runner);
         locked.set(row.runner(), None);
         if is_replaced {

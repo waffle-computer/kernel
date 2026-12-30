@@ -42,6 +42,8 @@ mod kill;
 mod limits;
 mod listing;
 mod locks;
+#[cfg(not(feature = "lane"))]
+mod mappings;
 mod memory_files;
 mod messages;
 mod names;

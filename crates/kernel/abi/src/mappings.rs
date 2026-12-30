@@ -1,7 +1,7 @@
 //! The guest gives the bridge addresses, never row numbers. Between trusted
 //! callers references are one-based, as in the tables. Zero means absent.
-use crate::Answer;
 use crate::layout::group;
+use crate::{Answer, Reply};
 
 pub const PAGE: u32 = group::PAGE_BYTES as u32;
 pub const PIECE: u32 = 16 * 1024;
@@ -35,6 +35,11 @@ crate::numbered! { Turn
     Renew = 3,
     Start = 4,
     Torn = 5,
+}
+crate::numbered! { InTurn
+    Out = 0,
+    Even = 1,
+    Odd = 2,
 }
 crate::numbered! { Busy
     Take = 1,
@@ -84,6 +89,7 @@ pub type Fill = extern "C" fn(u32, u32) -> Answer;
 pub type Finish = extern "C" fn(u32, u32, u32, i32, u32, bool) -> Answer;
 pub type Retire = extern "C" fn(u32, u32, bool) -> Answer;
 pub type MappingWork = extern "C" fn(u32, Work, u32, u32, u32) -> i32;
+pub type MappingWait = extern "C" fn(u32, u32) -> Reply;
 pub type MappingTurn = extern "C" fn(u32, i32, u32) -> Answer;
 pub type Find = extern "C" fn(u32, u32, u32) -> Answer;
 pub type Next = extern "C" fn(u32, u32) -> Answer;

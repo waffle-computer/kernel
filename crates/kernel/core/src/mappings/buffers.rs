@@ -42,8 +42,8 @@ fn stored(inode: InodeId) -> bool {
 
 mod snapshot {
     const SLOT: u32 = size_of::<u64>() as u32;
-    pub const FILE: u32 = 0;
-    pub const FROM: u32 = FILE + SLOT;
+    pub const OF_FILE: u32 = 0;
+    pub const FROM: u32 = OF_FILE + SLOT;
     pub const PIECES: u32 = FROM + SLOT;
     pub const FILLED: u32 = PIECES + SLOT;
     pub const BRINGS: u32 = FILLED + SLOT;
@@ -67,7 +67,7 @@ pub extern "C" fn mapping_part(caller: u32, part: u32) -> Answer {
         let file = row.of_file().get().filter(|_| state != PartState::Leaving);
         let node = file.and_then(|_| inode(locked.quiet(), row));
         let stage = me.area().stage();
-        stage.put_long(snapshot::FILE, file.map_or(0, |id| id.word() as u64));
+        stage.put_long(snapshot::OF_FILE, file.map_or(0, |id| id.word() as u64));
         stage.put_long(snapshot::FROM, row.from().get().into());
         stage.put_long(snapshot::PIECES, row.pieces().get().into());
         stage.put_long(snapshot::FILLED, row.filled().get().into());

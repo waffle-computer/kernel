@@ -54,6 +54,7 @@ type ProcessCalls = Pick<
   | "create_host"
   | "fork"
   | "spawn_child"
+  | "prepare_exec"
   | "replace"
   | "finish_job"
   | "end"

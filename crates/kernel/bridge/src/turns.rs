@@ -335,6 +335,8 @@ pub enum Call {
     GetSeals = 115,
     AddSeals = 116,
     Allocate = 117,
+    #[cfg(not(feature = "lane"))]
+    MapShared = 118,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

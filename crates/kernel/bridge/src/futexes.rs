@@ -1,21 +1,28 @@
 //! `memory.atomic.wait32`, `wait64` and `notify` of a program with threads. A prepared program calls these instead of the
 //! instructions, because a signal handler may have to run while it waits, and because a Worker may have other programs to run.
-use crate::program::Span;
+use crate::program::{Span, take_long};
 use crate::turns::{Call, Done, caller, elsewhere, finish, returns_quietly, taken, turns};
 use crate::waits::{Handled, Tried, Tries, deadline};
 use crate::{host, once_free, or_negative};
-use abi::layout::WaitResult;
+use abi::layout::{Errno, WaitResult};
 
 mod kernel {
     use abi::{Answer, Reply};
     // SAFETY: the kernel's module offers functions with these types. They take numbers.
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
+        pub safe fn mapping_find(caller: u32, address: u32, size: u32) -> Answer;
         pub safe fn enter_wait(caller: u32, address: u32) -> Answer;
         pub safe fn waited(caller: u32, how: u32) -> Reply;
         pub safe fn leave_wait(caller: u32) -> Answer;
         pub safe fn wake_at(caller: u32, address: u32, count: u32) -> Answer;
     }
+}
+// SAFETY: the host reads one naturally aligned word in the part named by
+// the kernel, synchronously, before this Worker can give up its buffer.
+#[link(wasm_import_module = "host")]
+unsafe extern "C" {
+    safe fn mapping_futex(caller: u32, part: u32, offset: u32, bytes: u32) -> u64;
 }
 /// The imports as they were. Each has the name of the export that stands in for it.
 mod slow {
@@ -76,7 +83,7 @@ fn wait(width: Width, address: u32, expected: u64, timeout: i64, offset: u32) ->
     let Some((at, span)) = place(width, address, offset) else {
         return finish(width.call(), 0, TRAP);
     };
-    match wait_while(at, timeout, || width.load(span) == expected) {
+    match wait_while(width, at, span, expected, timeout) {
         Some(result) => finish(width.call(), 0, result),
         None => elsewhere(width.call(), 0, 0, || match width {
             Width::Word => slow::wait32(address, expected as u32, timeout, offset),
@@ -94,12 +101,30 @@ fn place(width: Width, address: u32, offset: u32) -> Option<(u32, Span)> {
 
 /// Waits until another thread wakes `at`, or answers at once when the program expects something else there.
 #[inline(always)]
-fn wait_while(at: u32, timeout: i64, is_still: impl Fn() -> bool) -> Option<i32> {
+fn wait_while(width: Width, at: u32, span: Span, expected: u64, timeout: i64) -> Option<i32> {
     let mut tries = Tries::new(Handled::Ends).until(end_of(timeout));
-    while is_still() {
-        once_free(|| kernel::enter_wait(caller(), at))?.ok()?;
-        // Whoever has changed it before this look may have found nobody to wake.
-        if !is_still() {
+    loop {
+        // Only a private word can reject a wait without registering.
+        // No resident memory also means there are no mapped words.
+        let private = match once_free(|| kernel::mapping_find(caller(), at, width.bytes()))? {
+            Ok(id) => id == 0,
+            // Otherwise enter_wait rechecks the mapping and Torn under the lock.
+            Err(error) => error.is(Errno::ENOTSUP),
+        };
+        if private && width.load(span) != expected {
+            return Some(WaitResult::Changed as i32);
+        }
+        let Ok(part) = once_free(|| kernel::enter_wait(caller(), at))? else {
+            return Some(TRAP);
+        };
+        // Whoever changed the word before registration may have found
+        // nobody to wake. Only this load can decide whether to sleep.
+        let actual = if part == 0 {
+            width.load(span)
+        } else {
+            mapping_futex(caller(), part, take_long(0) as u32, width.bytes())
+        };
+        if actual != expected {
             return leave();
         }
         let result = sleep(&mut tries)?;
@@ -107,7 +132,6 @@ fn wait_while(at: u32, timeout: i64, is_still: impl Fn() -> bool) -> Option<i32>
             return Some(result);
         }
     }
-    Some(WaitResult::Changed as i32)
 }
 /// On the clock of `host::now`. A time below 0 is none.
 #[inline(always)]
@@ -143,7 +167,10 @@ fn leave() -> Option<i32> {
 /// woken.
 #[unsafe(export_name = "wake")]
 pub extern "C" fn wake(address: u32, count: u32, offset: u32) -> Done {
-    let woken = once_free(|| kernel::wake_at(caller(), address.wrapping_add(offset), count));
+    let Some((at, _)) = place(Width::Word, address, offset) else {
+        return returns_quietly(TRAP);
+    };
+    let woken = once_free(|| kernel::wake_at(caller(), at, count));
     taken(Call::Wake);
     returns_quietly(woken.map_or(0, or_negative))
 }

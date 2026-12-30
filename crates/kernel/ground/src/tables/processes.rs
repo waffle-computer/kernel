@@ -8,6 +8,7 @@ use crate::abi::layout::{
     ChildNews, Futex, Job, Left, MemoryState, ProcessState, WorkerState, child_status, command,
     kernel, knows, memory, proc, signal, worker,
 };
+use crate::abi::mappings::InTurn;
 use crate::abi::stored::Stored;
 use crate::abi::stored_as;
 use crate::abi::times::{Milliseconds, Moment};
@@ -181,6 +182,8 @@ row! {
         runner: Word<OrZero<RunnerId>> = RUNNER;
         /// Which loss of a member its own was. None while it isn't over.
         lost_at: Word<Loss> = LOST_AT;
+        /// Where the thread is counted in its memory.
+        in_turn: Word<InTurn> = IN_TURN;
         /// The command or app that it belongs to.
         app: Word<OrZero<AppId>> = APP;
         /// It is the page's own agent, which may take the last rows.

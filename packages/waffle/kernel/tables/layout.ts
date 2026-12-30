@@ -286,6 +286,8 @@ export enum P {
   Cuts = 91,
   /** The wait list of this thread's blocking file call in Rust, or zero between calls. */
   WaitList = 92,
+  /** Whether the thread is counted in its memory for the turn that it has entered: 0 when it is out, 1 at an even turn, 2 at an odd one. */
+  InTurn = 93,
   /**
    * Behind the others, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the
    * processor's cache, and so is the length: otherwise two processes in different Workers would write to one cache line. Between

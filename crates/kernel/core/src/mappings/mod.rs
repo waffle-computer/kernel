@@ -6,6 +6,7 @@ mod buffers;
 pub(crate) mod disk;
 pub(crate) mod fork;
 pub(crate) mod futex;
+pub(crate) mod gate;
 pub(crate) mod lifecycle;
 mod lifetime;
 mod parts;

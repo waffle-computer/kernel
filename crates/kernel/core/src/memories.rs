@@ -1,7 +1,7 @@
 //! The shared memories of programs with threads. An engine may never give one back, so they are used again by programs that come
 //! later. A Worker can use only those that somebody has sent it.
 use crate::calls::{Caller, begin, worker_of};
-use crate::mappings::{fork, lifecycle};
+use crate::mappings::{fork, gate, lifecycle};
 use crate::memory_groups::{group_of, leave_group};
 use abi::layout::MemoryState;
 use abi::mappings::INITIAL_TURN;
@@ -182,7 +182,10 @@ pub fn forget_memories(me: Locked, gone: WorkerId) {
             continue;
         }
         put_bit(me, row.known(), gone.index(), false);
-        put_bit(me, row.lost(), gone.index(), false);
+        if has_bit(row.lost(), gone.index()) {
+            gate::wake_members(me, memory);
+            put_bit(me, row.lost(), gone.index(), false);
+        }
         me.savepoint();
     }
 }
