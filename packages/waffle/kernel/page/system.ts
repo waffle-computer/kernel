@@ -715,6 +715,7 @@ export class System {
       // Without memory for the message this throws.
       if (number === LANES) this.lanes!.begin(worker, setup)
       else this.send(remote, { setup })
+      this.options.counted?.sentToWorker()
       isReady = await this.whenReady(remote, limit)
       if (isReady) {
         if (this.remotes.get(number) === remote) this.welcome(remote)

@@ -16,7 +16,8 @@ export class CountedMemory {
   private isUsed = false
   private isOver = false
   private readonly pending = new Set<Worker>()
-  private diskHasLock = false
+  /** Somebody has the memory whose lock the system observes. Only the release of that lock proves that it is gone. */
+  private isShared = false
 
   constructor(readonly ledger: RuntimeReservations) {}
 
@@ -54,9 +55,13 @@ export class CountedMemory {
     this.mustGoOn()
     this.pending.add(worker)
   }
+  /** A Worker for programs has the memory from now on. */
+  sentToWorker(): void {
+    this.isShared = true
+  }
   /** From go-ahead the system observes the disk's lifetime lock like those of the other Workers. */
   diskTookOver(worker: Worker): void {
-    if (this.pending.delete(worker)) this.diskHasLock = true
+    if (this.pending.delete(worker)) this.isShared = true
   }
   /** Before go-ahead a reply returns the references. Only a Worker that got setup could hold a lock. */
   endDisk(worker: Worker, whenGone?: (over: AbortSignal) => Promise<void>): void {
@@ -92,15 +97,15 @@ export class CountedMemory {
       stop()
     }
   }
-  /** The system is over. An unobservable holder keeps its charge. */
+  /** The system is over. Memory that somebody had counts for good when nobody can prove that all of them are gone. */
   end(locksReleased = true): void {
     if (this.isOver) return
     this.isOver = true
-    if (locksReleased) this.diskHasLock = false
+    if (locksReleased) this.isShared = false
     this.releaseIfOver()
   }
   private releaseIfOver(): void {
-    if (!this.isOver || this.pending.size || this.diskHasLock) return
+    if (!this.isOver || this.pending.size || this.isShared) return
     for (const buffer of this.made.splice(0)) this.ledger.release(LABEL, buffer)
     this.ledger.dispose()
   }
