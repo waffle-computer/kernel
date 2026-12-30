@@ -143,6 +143,11 @@ export interface BlockingImport {
   ) => number
   /** Defer handlers at this check. The answer can change between a wait and the end of the call. */
   readonly isQuiet?: (a: number) => boolean
+  /**
+   * The program goes on with the answer at once, also when its turn is over or it is stopped. Its next call makes up for that.
+   * For an answer that is only true until others run.
+   */
+  readonly keepsTurn?: boolean
   /** How many i32 arguments the import has. */
   readonly arity: number
   /** Its arguments when they are not all i32, see `gate.ts`. */
@@ -478,7 +483,7 @@ export function promisedWaits<P>(calls: TurnCalls<P>, wait: (p: P) => Promise<vo
       if (result === GONE) throw LEAVE
       endCall(seat)
       // One that is stopped runs its handlers when it goes on.
-      if (calls.spent(seat.proc)) await rest(seat.proc)
+      if (!spec.keepsTurn && calls.spent(seat.proc)) await rest(seat.proc)
       let ran = 0
       // Others run between the end of `handlers` and here, and may have sent more. A thread that leaves would take that with it.
       while (isDue(calls, seat, spec, a)) {
@@ -505,7 +510,8 @@ export function promisedWaits<P>(calls: TurnCalls<P>, wait: (p: P) => Promise<vo
     if (spec.holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
     const result = spec.call(a, b, c, d, e)
     if (result === GONE) throw LEAVE
-    if (result !== BLOCK && !isDue(calls, seat, spec, a) && !calls.spent(seat.proc)) return result
+    const goesOn = result !== BLOCK && !isDue(calls, seat, spec, a)
+    if (goesOn && (spec.keepsTurn || !calls.spent(seat.proc))) return result
     return finish(seat, spec, result, a, b, c, d, e)
   }
   async function again(seat: Seat<P>, waits: SeldomWaits): Promise<number> {
@@ -630,7 +636,7 @@ export function jspiPlacement<P>(
         "i",
       ),
     blocking(seat, spec) {
-      const { call, quick, holdsBack } = spec
+      const { call, quick, holdsBack, keepsTurn } = spec
       const signature = signatureOf(spec)
       if (quick)
         return gate(
@@ -649,8 +655,8 @@ export function jspiPlacement<P>(
         }
         const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
-        if (result !== BLOCK && !isDue(calls, seat, spec, a) && !calls.spent(seat.proc))
-          return result
+        const goesOn = result !== BLOCK && !isDue(calls, seat, spec, a)
+        if (goesOn && (keepsTurn || !calls.spent(seat.proc))) return result
         first = result
         return SLOW
       }
@@ -757,7 +763,7 @@ export function parkPlacement<P>(calls: TurnCalls<P>, park: (p: P) => void): Pla
       }
       if (result === GONE) throw LEAVE
       endCall(seat)
-      rest(seat.proc)
+      if (!spec.keepsTurn) rest(seat.proc)
       const ran = isDue(calls, seat, spec, a) ? handlers(seat) : 0
       return spec.settled
         ? spec.settled(
@@ -817,14 +823,14 @@ export function parkPlacement<P>(calls: TurnCalls<P>, park: (p: P) => void): Pla
         seat.broken,
       ),
     blocking(seat, spec) {
-      const { call, quick, holdsBack } = spec
+      const { call, quick, holdsBack, keepsTurn } = spec
       const whole: SystemCall = (a, b, c, d, e) => {
         const first = quick ? quick(a, b, c, d, e) : SLOW
         if (first !== SLOW) return first
         if (holdsBack?.(a, b, c, d, e)) return finish(seat, spec, NOT_MADE, a, b, c, d, e)
         const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
-        if (result !== BLOCK) rest(seat.proc)
+        if (result !== BLOCK && !keepsTurn) rest(seat.proc)
         if (result !== BLOCK && !isDue(calls, seat, spec, a)) return result
         return finish(seat, spec, result, a, b, c, d, e)
       }

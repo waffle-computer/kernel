@@ -393,6 +393,9 @@ export class PageCore {
       go_on_from() {},
       // `alarm` is for programs.
       alarm_is_set: never,
+      // The page has no memory that a file could be mapped into.
+      mapping_work: never,
+      mapping_futex: never,
       handles: never,
       // `enter` gives each call more than it can use up.
       pause: never,

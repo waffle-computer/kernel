@@ -5,6 +5,7 @@ import { wrapped } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import type { Beside, RustCore } from "../core.ts"
+import { NO_MAPPINGS } from "../core/waits.ts"
 import { Doing, NONE } from "../tables/layout.ts"
 import type { Task, ThreadEntry } from "./task/task.ts"
 import { makeGuestImports } from "../calls/imports.ts"
@@ -290,9 +291,12 @@ export function makePlace(
       () => guest.pages(),
       imports,
       placement.budget,
-      core.waitsOf(seat, calls, placement, (fd, at, left, how, socket, until, before): number =>
-        beside!.resumeTransfer(fd, at, left, how, socket, until, before),
-      ),
+      {
+        ...core.waitsOf(seat, calls, placement, (fd, at, left, how, socket, until, before): number =>
+          beside!.resumeTransfer(fd, at, left, how, socket, until, before),
+        ),
+        ...NO_MAPPINGS,
+      },
       seat.broken,
     )
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }

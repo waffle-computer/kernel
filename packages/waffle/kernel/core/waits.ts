@@ -46,7 +46,9 @@ export type Waits = Readonly<
     | "broken_pipe"
     | "progress"
     | "go_on_from"
-    | "pause",
+    | "pause"
+    | "mapping_work"
+    | "mapping_futex",
     WebAssembly.ImportValue
   >
 >
@@ -54,6 +56,14 @@ export type Waits = Readonly<
 /** The thread has set or stopped the alarm of its process, so its Worker has to know when it rings. */
 export function seeToAlarm({ kernel }: WorkerCalls, p: Task): void {
   p.alarm = alarmOf(kernel, p.slot)
+}
+const never = (): never => {
+  throw new Error("nothing is mapped here")
+}
+/** For a Worker whose programs map no file. */
+export const NO_MAPPINGS: Pick<Waits, "mapping_work" | "mapping_futex"> = {
+  mapping_work: never,
+  mapping_futex: never,
 }
 const interrupted = (): number => EINTR
 /** The bridge ignores the result at the end of a call, but needs it before a masked wait. */
@@ -95,7 +105,7 @@ export function waitsOf(
   calls: WorkerCalls,
   placement: Placement<Task>,
   resume: ResumeTransfer,
-): Waits {
+): Omit<Waits, "mapping_work" | "mapping_futex"> {
   const letGo = (): void => calls.kernel.releaseFiles(seat.proc.slot)
   // A wait is a part of the program's call and not its end, so it is an import that seldom waits: that one leaves alone what the
   // call has noted. Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more. After an

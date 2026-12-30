@@ -108,10 +108,38 @@ struct Change {
     prot: u32,
 }
 
+/// So many exchanges one call makes at most. A program that keeps making calls on the same file can
+/// make each of them sleep, and would hold the caller and its signal handlers for as long as it goes
+/// on. The first exchange has brought every store that is ordered before the call. The others only
+/// shorten the time in which an unordered one is lost, so a few are enough.
+const MOST_EXCHANGES: u32 = 8;
+
 impl Change {
     #[inline(always)]
-    fn finish(self, commit: bool) -> Result<u32, Failure> {
+    fn work(self, work: Work, bytes: u32) -> Result<(), Failure> {
+        let status = mapping_work(caller(), work, self.first, bytes, self.prot);
+        Failure::from_wait(status)
+    }
+
+    /// Exchanges until that has not slept, because a sibling can store meanwhile. At most `left`
+    /// times, and then goes on after one that has slept.
+    #[inline(always)]
+    fn exchange(self, bytes: u32, left: &mut u32) -> Result<(), Failure> {
+        while *left > 0 {
+            *left -= 1;
+            let answer = self.work(Work::Exchange, bytes);
+            if !answer.is_err_and(|error| error.is(Errno::EAGAIN)) {
+                return answer;
+            }
+        }
+        Ok(())
+    }
+
+    /// Exchanges before every try, so that no wait comes between the two. `exchanges` is for all.
+    #[inline(always)]
+    fn finish(self, commit: bool, bytes: u32, mut exchanges: u32) -> Result<u32, Failure> {
         loop {
+            self.exchange(bytes, &mut exchanges)?;
             let result = once_free(|| {
                 mapping_finish(
                     caller(),
@@ -131,17 +159,34 @@ impl Change {
         }
     }
 
+    /// Whether the program can no longer store where it could before.
+    #[inline(always)]
+    fn takes_writing(self) -> bool {
+        match self.op {
+            Operation::Remap | Operation::Unmap => true,
+            Operation::Protect => self.prot & mappings::protection::PROT_WRITE == 0,
+            Operation::Map | Operation::Sync => false,
+        }
+    }
+
     #[inline(always)]
     fn run(self, bytes: u32) -> Result<u32, Failure> {
-        let work = match self.op {
-            Operation::Map | Operation::Remap | Operation::Protect => Work::Prepare,
-            Operation::Sync => Work::Sync,
-            Operation::Unmap => Work::Exchange,
+        let prepared = match self.op {
+            Operation::Map | Operation::Remap | Operation::Protect => {
+                self.work(Work::Prepare, bytes)
+            }
+            Operation::Sync => self.work(Work::Sync, bytes),
+            Operation::Unmap => Ok(()),
         };
-        let status = mapping_work(caller(), work, self.first, bytes, self.prot);
-        let answer = Failure::from_wait(status).and_then(|()| self.finish(true));
+        // A sibling can store there for as long as the preparation or a try waits.
+        let exchanges = if self.takes_writing() {
+            MOST_EXCHANGES
+        } else {
+            0
+        };
+        let answer = prepared.and_then(|()| self.finish(true, bytes, exchanges));
         if answer.is_err() {
-            self.finish(false)?;
+            self.finish(false, bytes, 0)?;
         }
         if answer.is_err() || matches!(self.op, Operation::Unmap | Operation::Remap) {
             // Retirement owns any deferred save. The guest must never retry

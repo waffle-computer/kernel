@@ -50,6 +50,8 @@ const old = { fd: NONE, old: BASE, oldLength: PAGE }
 const grow = { ...old, op: Operation.Remap, length: 2 * PAGE }
 const larger = { ...grow, copy: 4 * PAGE, twin: 12 * PAGE, capacity: 2 * PAGE }
 const protect = { ...old, op: Operation.Protect }
+/** A mapping, and then the end of it that has to wait once. */
+const EXCHANGED_AGAIN = [Work.Prepare, Work.Exchange, Work.Wait, Work.Exchange, Work.Sweep]
 
 function invalid(): void {
   const g = new Guest()
@@ -284,14 +286,16 @@ function exchangeDuringUnmap(): void {
   assert.equal(g.request(fresh), 0)
   const first = g.first
   const part = g.words[mapAt(first) + MemoryMap.Part]!
-  g.beforeFinish = () =>
+  g.beforeFinish = () => {
+    delete g.beforeFinish
     holdUntilWait(g, part, () => {
       assert.equal(g.first, first)
       assert.equal(g.kernel.mapping_copy(g.caller, 0), first)
       assert.equal(g.seal(SEAL_WRITE), -Errno.BUSY)
     })
+  }
   g.release(BASE)
-  assert.deepEqual(g.work, [Work.Prepare, Work.Exchange, Work.Wait, Work.Sweep])
+  assert.deepEqual(g.work, EXCHANGED_AGAIN)
   assert.deepEqual(Array.from(g.output), [PAGE, 0, BASE, TWIN, 1])
   assert.equal(g.first, 0)
   assert.equal(g.seal(SEAL_WRITE), 0)
@@ -303,13 +307,15 @@ function tornAfterWait(): void {
   const row = mapAt(g.first)
   const part = g.words[row + MemoryMap.Part]!
   const flags = g.words[row + MemoryMap.Flags]
-  g.beforeFinish = () =>
+  g.beforeFinish = () => {
+    delete g.beforeFinish
     holdUntilWait(g, part, () => {
       // Recovery invalidates the memory before it releases the dead holder.
       Atomics.store(g.words, g.memoryAt + M.Torn, TORN)
     })
+  }
   assert.equal(g.request({ ...old, op: Operation.Unmap, length: 0, prot: 0 }), Errno.INTR)
-  assert.deepEqual(g.work, [Work.Prepare, Work.Exchange, Work.Wait, Work.Sweep])
+  assert.deepEqual(g.work, EXCHANGED_AGAIN)
   assert.equal(g.words[row + MemoryMap.Part], part)
   assert.equal(g.words[row + MemoryMap.Flags], flags)
   assert.equal(g.request(), Errno.INTR)
