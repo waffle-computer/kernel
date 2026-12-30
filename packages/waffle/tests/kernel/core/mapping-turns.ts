@@ -165,7 +165,13 @@ function contention(): void {
   equal(words[busy], 0)
   words[lock] = 0
   equal(take(), 0)
+  words[lock] = SECOND + 1
+  equal(calls.mapping_busy(caller, FILE, Busy.Release), -Errno.PERM)
   equal(calls.mapping_busy(caller, PART, Busy.Release), 0)
+  equal(words[busy], 0)
+  equal(calls.mapping_busy(caller, PART, Busy.Release), -Errno.PERM)
+  equal(words[lock], SECOND + 1)
+  words[lock] = 0
 }
 
 function exchange(): void {

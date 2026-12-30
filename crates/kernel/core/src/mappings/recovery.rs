@@ -2,7 +2,8 @@
 //! No thread can trust the pair again until the memory has been handed back.
 use super::{Maps, change_flags, turns};
 use crate::jobs::running_in;
-use crate::memories::{has_bit, lose_memory, memory_of};
+use crate::memories::{has_bit, lose_memory};
+use crate::memory_groups::group_of;
 use abi::layout::{MemoryObjectKind, MemoryState};
 use abi::mappings::flags;
 use ground::free::Table;
@@ -50,15 +51,21 @@ fn tear(locked: Locked, memory: MemoryId) {
 /// running elsewhere keep their rows until the ordinary last-thread exit.
 pub(crate) fn recover(locked: Locked, gone: WorkerId) {
     for slot in running_in(gone) {
-        if let Some(memory) = memory_of(slot.row()).get() {
+        let process = slot.row().home().get().row();
+        if let Some(memory) = process.memory().get()
+            && (!memory.row().maps().is(None) || group_of(process).is_none())
+        {
             tear(locked, memory);
         }
     }
-    // A thread with no mappings may already have left at condemn. Its
-    // siblings can still be running in that same memory.
+    // An unmapped group can lose a member at condemn. Its private words
+    // and future mappings do not depend on a copy or twin from that member.
     for id in MemoryId::first(MemoryId::MOST) {
         let row = id.row();
-        if row.state().is(MemoryState::Used) && has_bit(row.lost(), gone.index()) {
+        if row.state().is(MemoryState::Used)
+            && !row.maps().is(None)
+            && has_bit(row.lost(), gone.index())
+        {
             tear(locked, id);
         }
     }

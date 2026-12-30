@@ -54,6 +54,7 @@ interface Calls
   mapping_split(caller: number, mover: number): number
   mapping_copy(caller: number, after: number): number
   mapping_next(caller: number, after: number): number
+  mapping_find(caller: number, address: number, bytes: number): number
   mapping_busy(caller: number, part: number, action: number): number
   mapping_fill(caller: number, map: number): number
 }
@@ -62,6 +63,7 @@ function lifecycle(calls: GroupCalls): asserts calls is Calls {
   if (!(
     "mapping_copy" in calls &&
     "mapping_next" in calls &&
+    "mapping_find" in calls &&
     "mapping_busy" in calls &&
     "mapping_fill" in calls &&
     "mapping_split" in calls
@@ -104,10 +106,10 @@ function scene(count = PARTS) {
   expect(words[memory(M.Turn)]).toBe(INITIAL_TURN)
   words[memory(M.Turn)] = TURN
   words[memory(M.Notes)] = NOTES
-  words[memory(M.Maps)] = 1
+  words[memory(M.Maps)] = count === 0 ? 0 : 1
   const file = words.subarray(MEMORY_OBJECT_BASE, MEMORY_OBJECT_BASE + File.WORDS)
   file[File.Kind] = Kind.File
-  file[File.Parts] = 2
+  file[File.Parts] = count === 0 ? 0 : 2
   const parts = Math.min(count, MOST_PARTS)
   file[File.Writers] = parts
   const part = (id: number) => MEMORY_OBJECT_BASE + id * Part.WORDS
@@ -455,6 +457,25 @@ inRust("only the last group member releases a memory's mappings", () => {
   expect(words[memory(M.Maps)]).toBe(0)
   expect(words[memory(M.Notes)]).toBe(0)
   expect(file[File.Writers]).toBe(0)
+  expect(workers.stateOf(original)).toBe(MemoryState.Free)
+})
+
+inRust("losing an unmapped group member leaves the surviving memory usable", () => {
+  const { calls, parent, workers, words, memory, original } = scene(0)
+  expect(calls.open_group(parent)).toBe(0)
+  const child = calls.spawn_child(parent, NOW, SpawnHow.SHARES_MEMORY, 0, 0, 0)
+  expect(child).toBeGreaterThan(PARENT)
+  workers.put(child, P.Worker, SECOND)
+  const [other, caller] = workers.by(child)
+  expect(other.learn_memory(caller, original)).toBe(0)
+  const [page, owner] = workers.page
+  expect(page.condemn(owner, SECOND, NOW)).toBe(0)
+  workers.repair(SECOND)
+  expect(page.bury(owner, SECOND, NOW)).toBe(0)
+  expect(words[memory(M.Torn)]).toBe(0)
+  expect(calls.mapping_find(parent, COPY, 4)).toBe(0)
+  expect(calls.mapping_next(parent, 0)).toBe(0)
+  expect(calls.end(parent, 0, NOW)).toBe(0)
   expect(workers.stateOf(original)).toBe(MemoryState.Free)
 })
 

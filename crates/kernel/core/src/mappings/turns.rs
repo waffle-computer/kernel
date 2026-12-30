@@ -182,7 +182,11 @@ fn describe(me: Caller, map: Option<MemoryMapId>) -> i32 {
 pub extern "C" fn mapping_find(caller: u32, address: u32, size: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| -> Result<_, Refusal> {
-        let memory = current(locked.quiet(), me)?;
+        let memory = me.process.memory().get().ok_or(Errno::ENOTSUP)?;
+        if memory.row().maps().is(None) {
+            return Ok(0);
+        }
+        intact(locked.quiet(), memory)?;
         Ok(describe(me, find(locked.quiet(), memory, address, size)))
     })
     .map_or_else(Answer::from, Answer::from_number)
@@ -243,7 +247,7 @@ pub(crate) fn holds(_: Quiet, owner: Owner, part: MemoryObjectId) -> bool {
 /// put back by an undo, even when the releasing Worker dies before returning.
 fn unlock(owner: Owner, part: MemoryObjectId) -> bool {
     let busy = part.part().busy();
-    if !busy.without_lock().replace(owner.word(), FREE) {
+    if busy.load() != owner.word() || !busy.without_lock().replace(owner.word(), FREE) {
         return false;
     }
     busy.notify(u32::MAX);
@@ -289,17 +293,23 @@ pub extern "C" fn mapping_busy(caller: u32, reference: u32, action: i32) -> Answ
     }
     let part = MemoryObjectId::at(reference - 1);
     let busy = part.part().busy();
+    // A held part cannot be freed until Busy is clear. Releasing must not
+    // wait on a different Worker that has the kernel lock.
+    if action == Busy::Release {
+        if lock::is_retired(me.worker) {
+            return Refusal::Busy.into();
+        }
+        if part.row().kind().load() != Some(MemoryObjectKind::Part) || !unlock(me.worker, part) {
+            return Refusal::from(Errno::EPERM).into();
+        }
+        return Answer::from_number(0);
+    }
     // Take Busy first. A delivered buffer pins its row via Known. After any
     // wait the locked check must still precede the first access to its bytes.
     let took = action == Busy::Take
         && part.row().kind().load() == Some(MemoryObjectKind::Part)
         && busy.without_lock().replace(FREE, me.worker.word());
     let answer: Result<_, Refusal> = lock::with(&mut outside, me.worker, |locked| {
-        if action == Busy::Release {
-            return release(locked.quiet(), me.worker, part)
-                .then_some(0)
-                .ok_or(Errno::EPERM.into());
-        }
         usable(locked.quiet(), me, part)?;
         let holder = busy.load();
         if action == Busy::Check || took {
