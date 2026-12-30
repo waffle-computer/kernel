@@ -1,7 +1,7 @@
 /**
- * What the page does with its sockets in the tables of the kernel. Each core has its own class for that, and an object is for one
- * process of the page. A call answers a number from 0 on, `BLOCK` when it would have to wait, or a negative errno. `Outside` makes
- * them, and waits.
+ * What the page does with its sockets in the tables of the kernel. An object is for one process of the page, and each call takes the
+ * lock by itself. A call answers a number from 0 on, `BLOCK` when it would have to wait, or a negative errno. `Outside` makes them, and
+ * waits.
  */
 import type { SocketLook } from "../core/host-calls.ts"
 import type { Ctl } from "../tables/events.ts"
@@ -28,9 +28,6 @@ export interface Arrived extends Here {
 export type Server = Omit<Listening, "address">
 
 export interface PageSockets {
-  /** Whether each call takes the lock by itself. Otherwise the caller has it already, but for `news` and `isListening`. */
-  readonly takesLock: boolean
-
   // News of all of them come to one `epoll`.
 
   openNews(): number

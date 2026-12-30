@@ -7,7 +7,6 @@ import { PipesInRust } from "./pipes-in-rust.ts"
 import { SocketsInRust } from "./sockets-in-rust.ts"
 import { TerminalsInRust } from "./terminals-in-rust.ts"
 import { WatchesInRust } from "./watches-in-rust.ts"
-import type { Kernel } from "../core.ts"
 import { ring } from "../lane/layout.ts"
 import { CommandReader } from "../tables/commands.ts"
 import { PAGE_OWNER, W, WORKER_BASE } from "../tables/layout.ts"
@@ -17,10 +16,8 @@ import { Scheduler } from "./host/scheduler.ts"
 import { required } from "./starting-in-rust.ts"
 import type { SocketRows } from "../sockets/listening.ts"
 
-export type PageOwner = Kernel | RustPageOwner
-
 /** Only the page can grant a Worker its birth stamp or revoke it. Its calls share the page's instance. */
-export class RustPageOwner extends Scheduler {
+export class PageOwner extends Scheduler {
   readonly commands = new CommandReader(this.words, this.at.processes)
   readonly page: PageInRust
 
@@ -71,8 +68,6 @@ export class RustPageOwner extends Scheduler {
 }
 
 export class PageInRust extends PageCore {
-  /** The comparison build has no imports of this implementation. */
-  static readonly Owner = RustPageOwner
   readonly files = new PageFilesInRust(this)
   readonly questions = this.files.questions
   readonly watches = new WatchesInRust(this)

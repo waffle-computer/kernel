@@ -1,12 +1,8 @@
 /** The page's side of files and names that come when a program first wants them. */
-import { Errno, newStat, ROOT_INO } from "../tables/files.ts"
-import {
-  type Files,
-  type Kernel,
-  type PageFilesInRust,
-  type QuestionsInRust,
-  unlessTold,
-} from "../core.ts"
+import { Errno, newStat } from "../tables/files.ts"
+import type { Tables } from "../tables/readers.ts"
+import { unlessTold } from "../core.ts"
+import type { PageFiles } from "../page/page-files.ts"
 import type { Question } from "../worker/task/questions.ts"
 import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
@@ -45,12 +41,11 @@ export type Fill = (
   signal?: AbortSignal,
 ) => Promise<number>
 
-/** The page's own files, with the calls in Rust when the system has that core. */
-type LateFiles = Pick<Files, "patient" | "hold" | "close" | "fstat" | "identityOf"> &
-  (
-    | { readonly inRust: PageFilesInRust }
-    | (Pick<Files, "actFor" | "stat" | "pathOf" | "questions"> & { readonly inRust?: undefined })
-  )
+/** What this needs of the page's files. */
+type LateFiles = Pick<
+  PageFiles,
+  "patient" | "hold" | "close" | "fstat" | "identityOf" | "inRust"
+>
 interface Download {
   readonly key: string
   /** The row of the file, or of the directory. */
@@ -87,15 +82,12 @@ export class Pending {
   private readonly waiting: Waiting
 
   constructor(
-    kernel: Pick<Kernel, "proc" | "wakeProcess">,
+    kernel: Pick<Tables, "proc">,
     private readonly files: LateFiles,
     private readonly supplier: Supplier,
     private readonly fill: Fill,
-    /** The same tables through the core in Rust, in a system that has it. */
-    inRust?: QuestionsInRust,
   ) {
-    const questions = files.inRust ? files.inRust.questions : files.questions
-    this.waiting = new Waiting(kernel, inRust ?? questions)
+    this.waiting = new Waiting(kernel, files.inRust.questions)
   }
 
   /** A process waits for something. All that want the same share one download. */
@@ -223,7 +215,6 @@ export class Pending {
     signal: AbortSignal,
   ): Promise<number> {
     const { files, supplier } = this
-    const { inRust } = files
     // The directory has left memory, and its row belongs to another one. The program looks again, and asks with the new row.
     const isAnother = (): boolean => files.identityOf(dir) !== number
     if (isAnother()) return 0
@@ -233,20 +224,14 @@ export class Pending {
     if (!supplier.name) return -Errno.NOENT
     const path = `${above === "/" ? "" : above}/${name}`
     await supplier.name(path, signal)
-    return files.patient(() => {
-      if (inRust) return inRust.isThere(path)
-      files.actFor(0, 0)
-      return files.stat(ROOT_INO, path, false, newStat())
-    })
+    return files.patient(() => files.inRust.isThere(path))
   }
   /** Where the directory with this row is now, or a negative errno. */
   private async placeOf(row: number): Promise<string | number> {
     const { files } = this
-    const { inRust } = files
-    if (!inRust) return files.pathOf(row)
     let place = ""
     const errno = await files.patient(() => {
-      const now = inRust.placeOf(HERE, { from: row })
+      const now = files.inRust.placeOf(HERE, { from: row })
       if (typeof now === "number") return now
       place = now
       return 0

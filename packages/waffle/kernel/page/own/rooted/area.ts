@@ -6,25 +6,24 @@
  * link that nobody follows, because a link and its text are made in one change too. So the directory tells after a crash how
  * far the page came: when a record's file still waits here, nothing has happened, and when it is gone, all has.
  */
-import { inTypeScript } from "../files-in-typescript.ts"
 import { Errno } from "../../../../vfs/errno.ts"
-import { ActsAs, type Files, type PageFilesInRust } from "../../../core.ts"
+import { ActsAs, type PageFilesInRust } from "../../../core.ts"
 import { FIRST_VOLUME, MountField } from "../../../tables/store.ts"
 import {
   FileType,
-  newStat,
   OpenFlag,
   ROOT_INO,
   Errno as StoreErrno,
   type Stat as StoreStat,
 } from "../../../tables/files.ts"
 import { mountRow } from "../../../tables/mounts.ts"
+import type { PageFiles } from "../../page-files.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
 import { failure, isErrno, must, type Steps } from "../files/steps.ts"
 import { byName } from "./folder.ts"
 import { End, Links } from "./walk.ts"
-import { walkerOf } from "./walker.ts"
+import { WalkInRust } from "./walk-in-rust.ts"
 
 const NAME = ".waffle-replace"
 const Kind = { FILE: "s", RECORD: "r" } as const
@@ -32,7 +31,7 @@ const Kind = { FILE: "s", RECORD: "r" } as const
 const FORGOTTEN = "forgotten"
 /** Only files that got their names count. */
 const MOST_RECORDS = 256
-const Mode = { OWN: 0o700, OTHERS: 0o077, CREATED: 0o777, REST: 0o7000 } as const
+const Mode = { OWN: 0o700, OTHERS: 0o077 } as const
 const DIRECTORY = OpenFlag.READ | OpenFlag.DIRECTORY | OpenFlag.NOFOLLOW
 /** Nobody hears of a file that has no name yet. */
 const NEW_FILE =
@@ -68,29 +67,25 @@ const isOwn = ({ type, uid, mode }: StoreStat): boolean =>
 const anyName = (): string => crypto.randomUUID()
 
 /** The directory at the root of a volume. */
-const rootOf = (files: Pick<Files, "w">, volume: number): number =>
+const rootOf = (files: Pick<PageFiles, "w">, volume: number): number =>
   volume === FIRST_VOLUME ? ROOT_INO : files.w[mountRow(volume) + MountField.ROOT]!
 
 /** Opens the directory, which it makes when there is none. Nothing when the name belongs to somebody else. */
 async function openAt(steps: Steps, root: number, name: string): Promise<number | undefined> {
   const { files } = steps
-  const walk = walkerOf(files)
+  const walk = new WalkInRust(files.inRust)
   const start = { row: root, ino: 0, links: Links.NONE, user: ROOT }
   const look = (): number => {
     const user = walk.to(start, name, End.ITSELF)
     return user < 0 || !walk.isThere || isOwn(walk.found) ? user : -StoreErrno.EXIST
   }
-  const change = (): number =>
-    walk.isThere
-      ? inTypeScript(files).open(root, name, DIRECTORY, 0)
-      : inTypeScript(files).mkdir(root, name, Mode.OWN)
-  const inRust = (rust: PageFilesInRust): number | undefined =>
+  const change = (rust: PageFilesInRust): number | undefined =>
     walk.again((path, asked) =>
       walk.isThere
         ? rust.open(path, DIRECTORY, 0, byName(asked))
         : rust.mkdir(path, Mode.OWN, byName(asked)),
     )
-  const handle = await steps.lookAndChange(look, change, inRust)
+  const handle = await steps.lookAndChange(look, change)
   if (handle === -StoreErrno.EXIST) return undefined
   return must(handle, name) || openAt(steps, root, name)
 }
@@ -186,37 +181,25 @@ export class Area {
   private async read(name: string): Promise<Receipt | undefined> {
     const { row, steps } = this
     let text = ""
-    const keep = <T>(target: string | T): T | 0 => {
+    const errno = await steps.call((rust) => {
+      const target = rust.readlink(name, row)
       if (typeof target !== "string") return target
       text = target
       return 0
-    }
-    await steps.step(
-      name,
-      () => keep(inTypeScript(steps.files).readlink(row, name)),
-      ROOT,
-      (rust) => keep(rust.readlink(name, row)),
-    )
+    })
+    must(errno, name)
     return receiptOf(text)
   }
   /** What waits here, or an errno. For a step of the page as root. */
   look(name: string): StoreStat | number {
-    const { files } = this.steps
-    const { inRust } = files
-    const found = newStat()
-    if (!inRust) {
-      const errno = files.stat(this.row, name, false, found)
-      return errno < 0 ? errno : found
-    }
+    const { inRust } = this.steps.files
     const facts = inRust.look(name, { from: this.row })
     if (typeof facts !== "object") return inRust.sure(facts)
     return facts.stat ?? -StoreErrno.NOENT
   }
   /** Makes a link here, in a step of the page as root. */
   private symlink(text: string, name: string): number {
-    const { files } = this.steps
-    const { inRust } = files
-    if (!inRust) return files.symlink(text, this.row, name)
+    const { inRust } = this.steps.files
     return inRust.sure(inRust.symlink(text, name, { acts: ActsAs.Itself, from: this.row }))
   }
 
@@ -224,25 +207,11 @@ export class Area {
 
   async createFile(mode: number): Promise<{ readonly name: string; readonly handle: number }> {
     const { row, steps } = this
-    const { files } = steps
     const name = Kind.FILE + anyName()
-    const handle = await steps.step(
-      name,
-      () => inTypeScript(files).open(row, name, NEW_FILE, mode & Mode.CREATED),
-      ROOT,
-      (rust, acts) => rust.open(name, NEW_FILE, mode, { acts, from: row }),
+    const handle = await steps.call((rust, acts) =>
+      rust.open(name, NEW_FILE, mode, { acts, from: row }),
     )
-    // Rust gives a new file all of them.
-    const isBare = (mode & Mode.REST) !== 0 && !files.inRust
-    try {
-      if (isBare) await steps.step(name, () => inTypeScript(files).chmodOpen(handle, mode))
-    } catch (error) {
-      // What went wrong first is what the caller hears of.
-      await steps.attempt(() => files.close(handle))
-      await steps.attempt(() => inTypeScript(files).unlink(row, name))
-      throw error
-    }
-    return { name, handle }
+    return { name, handle: must(handle, name) }
   }
   async createLink(target: string): Promise<string> {
     const name = Kind.FILE + anyName()
@@ -251,10 +220,8 @@ export class Area {
   }
   /** Nothing happens when it is not here any more. */
   private async remove(name: string): Promise<void> {
-    const errno = await this.steps.attempt(
-      () => inTypeScript(this.steps.files).unlink(this.row, name),
-      ROOT,
-      (rust, acts) => rust.unlink(name, { acts, from: this.row }),
+    const errno = await this.steps.call((rust, acts) =>
+      rust.unlink(name, { acts, from: this.row }),
     )
     if (errno !== -StoreErrno.NOENT) must(errno, name)
   }
@@ -268,7 +235,7 @@ export class Area {
   newReceipt(request: string, file: string): Omit<Receipt, "version"> {
     return { order: this.last + 1, request, file }
   }
-  /** Inside a hold of the lock, as root. */
+  /** In a step of the page as root. */
   write(id: string, receipt: Receipt): number {
     return this.symlink(textOf(receipt), Kind.RECORD + id)
   }

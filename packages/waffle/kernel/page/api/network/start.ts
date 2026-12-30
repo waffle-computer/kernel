@@ -35,7 +35,7 @@ export async function startNetwork(
       ending.mustGoOn()
       return local.listen(bind)
     },
-    lookup: lookupIn(later, ending, core !== undefined),
+    lookup: lookupIn(later, ending),
     getListenerSnapshot: () => servers.look(),
     subscribeListeners: (callback) => {
       ending.mustGoOn()

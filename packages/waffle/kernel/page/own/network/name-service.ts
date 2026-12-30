@@ -23,14 +23,7 @@ const OWN_MAPPED = mappedIpv6(OWN_V4)
 export class NameService {
   private readonly questions = new Questions()
 
-  /**
-   * `hasMapped` says whether a socket of IPv6 that talks to an address of IPv4 has one in that form too, as on Linux. With the
-   * core in TypeScript it has `::1`.
-   */
-  constructor(
-    private readonly contents: Contents,
-    private readonly hasMapped: boolean,
-  ) {}
+  constructor(private readonly contents: Contents) {}
 
   /** The lookup ends early when `stop` is aborted. What it rejects with then says nothing. */
   find(
@@ -66,12 +59,13 @@ export class NameService {
    */
   private sourceFor(egress: NetworkEgress | undefined): ConnectSource {
     return (address) => {
-      if (isOwnAddress(address)) return this.ownFor(address)
+      if (isOwnAddress(address)) return ownFor(address)
       return egress?.datagram && new Uint8Array(address.length)
     }
   }
-  private ownFor(address: Uint8Array): Uint8Array {
-    if (address.length !== IPV6_BYTES) return OWN_V4
-    return this.hasMapped && isMapped(address) ? OWN_MAPPED : OWN_V6
-  }
+}
+/** As on Linux, a socket of IPv6 that talks to an address of IPv4 has one in that form too. */
+function ownFor(address: Uint8Array): Uint8Array {
+  if (address.length !== IPV6_BYTES) return OWN_V4
+  return isMapped(address) ? OWN_MAPPED : OWN_V6
 }
