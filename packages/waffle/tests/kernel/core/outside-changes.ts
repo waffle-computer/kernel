@@ -32,7 +32,7 @@ const place = ({ task }: Hand): Where => ({
   umask: 0,
   device: 0,
 })
-const hasFolder = (h: Hand): void => void (last.directory = mountOutside(h.world.files))
+const hasFolder = (h: Hand): void => void (last.directory = mountOutside(h.world))
 function hasPlace(h: Hand): void {
   hasFolder(h)
   const reserved = coreOf(h).reserve(place(h), TICKET, WANTED)

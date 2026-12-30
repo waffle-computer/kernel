@@ -2,6 +2,7 @@
  * What the walk of the kernel's core has to answer when a path leads into a directory whose files are not in the tables, such as a
  * folder of the computer in Node: where it left the tables, and what is left of the path. Whoever knows those files goes on there.
  */
+import { requiredVolumes } from "./volume-calls.ts"
 import { ENOTSUP, FT_DIR } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
@@ -18,14 +19,13 @@ import {
   Access,
   F,
   FILE_ACCESS,
-  type Files,
+  MountField,
+  mountRow,
   type Kernel,
   Kind,
   modules,
   OpenFlag,
-  ROOT_INO,
   type RustCore,
-  Volumes,
 } from "../core.ts"
 import type { Root } from "../callers.ts"
 import type { World } from "../world.ts"
@@ -127,12 +127,11 @@ export function mountProc(root: Root): void {
   root.make({ kind: Making.MOUNT, path: "/proc", mode: 0o555, pages: 0, isComputed: true })
 }
 /** The inode of the folder. */
-export function mountOutside(files: Files): number {
-  files.actFor(0, 0)
-  const volume = new Volumes(files).mount(FOLDER, { outside: true })
-  if (volume < 0) throw new Error(`no folder: ${volume}`)
-  files.find(ROOT_INO, FOLDER, true)
-  return files.paths.outside.directory
+export function mountOutside(world: Pick<World, "files" | "kernel">): number {
+  const volumes = requiredVolumes(world)
+  if (!world.kernel.core) world.files.actFor(0, 0)
+  const volume = volumes.mount(FOLDER, { outside: true })
+  return world.files.w[mountRow(volume) + MountField.ROOT]!
 }
 /** What is open there, and for whom. */
 interface Inside {
