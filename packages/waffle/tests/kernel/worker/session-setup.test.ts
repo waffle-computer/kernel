@@ -24,9 +24,11 @@ test("the child handler can decline both waits and stop notifications", () => {
 test("a session starts in the child selected by the caller", () => {
   const { by, kernel, seat } = makeWorld()
   const parent = seat.proc
+  by.expectSessionLeader(parent)
   const slot = forkProcess(kernel, parent.slot)
   expect(slot).toBeGreaterThanOrEqual(0)
   const shell = makeTask(slot, kernel.proc(slot, P.Pid))
+  expect(() => by.expectSessionLeader(shell)).toThrow("does not lead its session and group")
   by.beginSession(shell)
   expect(kernel.proc(slot, P.Session)).toBe(shell.pid)
   expect(seat.proc).toBe(parent)

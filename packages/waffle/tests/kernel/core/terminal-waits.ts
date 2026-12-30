@@ -95,7 +95,7 @@ function jobInBackground(
   h: Hand,
 ): { shell: Program; slave: number; job: Task; program: Program } {
   const [shell, program] = [new Program(h), new Program(h)]
-  h.world.by.beginSession(h.task)
+  h.world.by.expectSessionLeader(h.task)
   const [master, slave] = shell.terminal()
   const job = childOf(h, h.task, WORKER)
   h.world.by.setGroup(h.task, job.pid, job.pid)
@@ -493,7 +493,7 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const { kernel } = h.world
     const shell = new Program(h)
-    h.world.by.beginSession(h.task)
+    h.world.by.expectSessionLeader(h.task)
     const [master, slave] = shell.terminal()
     const job = childOf(h, h.task, WORKER)
     h.world.by.setGroup(h.task, job.pid, job.pid)
@@ -993,7 +993,7 @@ const cases: Readonly<Record<string, Case>> = {
       const h = new Hand(false)
       const { kernel } = h.world
       const program = new Program(h)
-      h.world.by.beginSession(h.task)
+      h.world.by.expectSessionLeader(h.task)
       const fd = pageTerminal(h, true)
       h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
       // The page types without the lock, so nobody has looked at these keys when the call begins.

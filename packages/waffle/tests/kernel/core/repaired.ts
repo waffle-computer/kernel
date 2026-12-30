@@ -695,7 +695,7 @@ const cases: Cases = {
       const h = new Hand(false)
       const { calls, kernel } = h.world
       const [shell, program] = [new Program(h), new Program(h)]
-      h.world.by.beginSession(h.task)
+      h.world.by.expectSessionLeader(h.task)
       const [, slave] = shell.terminal()
       f.equal("TOSTOP", shell.ioctl(slave, Ioctl.TCSETS, toStop()), 0)
       const job = childOf(h, h.task, WORKER)
@@ -724,7 +724,7 @@ const cases: Cases = {
     const { kernel } = h.world
     const program = new Program(h)
     const terminal = (): number => kernel.proc(h.task.slot, P.Terminal)
-    h.world.by.beginSession(h.task)
+    h.world.by.expectSessionLeader(h.task)
     const [, slave] = program.terminal(PtyFlag.WRONLY)
     f.equal("after it was opened", terminal(), 0)
     setProcessWord(kernel, h.task.slot, P.Uid, USERS[OWNER]!.uid)
