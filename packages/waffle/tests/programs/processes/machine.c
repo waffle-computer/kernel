@@ -1,10 +1,11 @@
 /* The files of `/proc` that speak of the whole machine. */
 #include "common.h"
 #include <signal.h>
+#include <sys/sysinfo.h>
 #include <sys/utsname.h>
 
 static const char *const files[] = {"uptime", "loadavg", "stat", "meminfo", "cpuinfo", "sys/kernel/osrelease"};
-enum { FILES = sizeof files / sizeof *files, LOOKS_MS = 11000 };
+enum { FILES = sizeof files / sizeof *files, LOOKS_MS = 11000, KIB = 1024 };
 static const char *path_at(const char *name) {
   static char path[64];
   snprintf(path, sizeof path, "/proc/%s", name);
@@ -105,9 +106,20 @@ static void memory(char **args) {
   printf("begins with MemTotal: %d, free within the total: %d, available too: %d\n", strncmp(text, "MemTotal:", 9) == 0,
          free_now > 0 && free_now <= total, available > 0 && available <= total);
 }
+/* A program that asks how much memory the machine has gets one answer from both. */
+static void total(char **args) {
+  (void)args;
+  static char text[TEXT];
+  struct sysinfo about;
+  must(sysinfo(&about), "sysinfo");
+  read_path("/proc/meminfo", text, sizeof text);
+  long long said = atoll(field_of(text, "MemTotal:")) * KIB, told = (long long)about.totalram * about.mem_unit;
+  if (said != told) printf("/proc says %lld, and sysinfo %lld\n", said, told);
+  printf("one size: %d\n", said == told);
+}
 
 int main(int count, char **args) {
   (void)count;
-  return play((const struct scene[]){{"modes", modes}, {"ends", ends}, {"folders", folders}, {"release", release}, {"memory", memory}, {"counts", counts},
+  return play((const struct scene[]){{"modes", modes}, {"ends", ends}, {"folders", folders}, {"release", release}, {"memory", memory}, {"total", total}, {"counts", counts},
                                      {"load", load}, {0}}, args);
 }

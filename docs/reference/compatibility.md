@@ -60,6 +60,10 @@ IndexedDB, [are not found](#workspaces-that-are-not-found).
 A site has one origin, and only pages of that origin reach its workspaces. So the app with the old
 version has to run at the same address, for example as a second page that you keep for this.
 
+If 0.0.212 opens the workspace but shows none of its files, use 0.0.204. This happens on a site
+where 0.0.204 or an older version ran after a newer one, for example because the app went back to it.
+From 0.0.205 on, a new site has its workspaces in another folder, and 0.0.212 looks only there.
+
 1. In the app with the old version, back the folder up and let the person save the file. Stop the
    programs that write into it first. [`move-workspace.ts`](../../packages/waffle/examples/move-workspace.ts)
    has `backUp` and `restore`. Copy the file into both apps, and import the type `RootedFilesystem`
