@@ -8,6 +8,7 @@ import type { LaneCore as InRust } from "./lane-core.ts"
 
 /** What the disk Worker does in the tables that programs use too. */
 export interface DiskParts {
+  readonly core?: RustCore
   readonly make: MakeHelpers
   /** Wakes everybody who waits for the disk. */
   readonly answered: () => void

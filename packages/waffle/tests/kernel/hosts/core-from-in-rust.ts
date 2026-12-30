@@ -18,6 +18,6 @@ export const diskFrom: typeof shippedForDisks = (modules, around) => {
     // The previous Worker may have ended halfway through a call.
     area.fill(0)
     const core = new DiskCore(instance)
-    return { make: inRust(core), answered: () => core.answered() }
+    return { core: instance, make: inRust(core), answered: () => core.answered() }
   }
 }
