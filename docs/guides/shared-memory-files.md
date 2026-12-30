@@ -101,23 +101,28 @@ This example requires a host that implements `readRects` and file handles.
 For a 128 by 128 image at `/dev/shm/frame`, it returns the top left 16 by 16 pixels.
 
 ```ts
-import { VfsReadRectsClient } from "@waffle-os/runtime";
+import { VfsReadRectsClient } from "@waffle-os/runtime"
 
-const fs = runtime.filesystem;
-const client = new VfsReadRectsClient(await fs.createReadRectsPort());
+const fs = runtime.filesystem
+const client = new VfsReadRectsClient(await fs.createReadRectsPort())
 try {
-  const handle = await fs.openReadFileHandle("/dev/shm/frame");
+  const handle = await fs.openReadFileHandle("/dev/shm/frame")
   try {
     const pixels = await client.readRects({
-      handle, offset: 0, width: 128, height: 128, stride: 512, bytesPerPixel: 4,
+      handle,
+      offset: 0,
+      width: 128,
+      height: 128,
+      stride: 512,
+      bytesPerPixel: 4,
       rects: [{ x: 0, y: 0, width: 16, height: 16 }],
-    });
-    console.log(pixels.byteLength);
+    })
+    console.log(pixels.byteLength)
   } finally {
-    await fs.closeReadFileHandle(handle);
+    await fs.closeReadFileHandle(handle)
   }
 } finally {
-  client.close();
+  client.close()
 }
 ```
 
