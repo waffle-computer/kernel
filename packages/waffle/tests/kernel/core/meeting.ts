@@ -5,17 +5,18 @@
  * `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/meeting.ts [CASE...]`
  */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
-import { Kind } from "../../../kernel/tables/kinds.ts"
+import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Head } from "../../../kernel/tables/store.ts"
-import { P, Signal, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
+import { Errno, P, Signal, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { broken, makeWorld, newWorker, stopClock, type World } from "../world.ts"
 import { auditAdded, Command, FIFO, Flock, makeFifo } from "./added.ts"
-import { coreNamed } from "./builds.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
 import { childOf } from "./relatives.ts"
@@ -27,6 +28,11 @@ const MOST_STEPS = 5000
 const MOST_TURNS = 20
 const LOCKED = "/open/a"
 const { READ, WRITE, NONE: UNLOCK } = LockMode
+const chosen = coreNamed(process.env.LAB_CORE)
+/** The second step of an `open` of a FIFO, as the part beside a program calls it after each wait. */
+interface FinishesOpen {
+  finish_open(caller: number, closesWithExec: number): bigint
+}
 
 class Side {
   readonly world: World
@@ -36,8 +42,6 @@ class Side {
   asleep: { seen: number; before: number } | undefined
   /** The call that sleeps, and what became of the last one that slept. */
   last: (() => number | undefined) | undefined
-  /** An `open` of a FIFO can't be made again, so its tables are asked. */
-  opens = false
   answer: number | undefined
   hasLeft = false
   constructor(
@@ -70,11 +74,11 @@ class Side {
     const word = WORKER_BASE + this.worker * W.WORDS + W.Woken + (slot >>> 5)
     return (this.world.kernel.words[word]! & (1 << (slot % 32))) !== 0
   }
-  does(call: () => number | undefined, opens = false): number | undefined {
+  /** The whole of an `open` can't be made again while it waits, so it goes on with `next`. */
+  does(call: () => number | undefined, next = call): number | undefined {
     if (this.hasLeft) return undefined
     this.asleep = undefined
-    this.last = call
-    this.opens = opens
+    this.last = next
     try {
       this.answer = call()
     } catch (error) {
@@ -92,12 +96,23 @@ class Side {
     this.asleep = undefined
     this.world.processes.end(this.task.slot, 0)
   }
-  /** Whether the `open` that sleeps has met somebody by now. Its thread keeps the open file. */
-  get hasMet(): boolean {
+  /** What the `open` of a FIFO does after a wait. `undefined` when it has met nobody yet, and waits on. */
+  finishesOpen(): number | undefined {
     const { kernel } = this.world
-    const file = kernel.proc(this.task.slot, P.Uses) - 1
-    const fifos = kernel.types[Kind.FIFO] as unknown as { hasMet(file: number): boolean }
-    return file >= 0 && fifos.hasMet(file)
+    const { slot } = this.task
+    // Its handler ends the call before that looks again.
+    if (kernel.deliverable(slot)) return Errno.INTR
+    const { core } = kernel
+    if (!core) throw new Error("only Rust opens a FIFO in two steps")
+    const reply = (core.kernel as unknown as FinishesOpen).finish_open(core.caller(slot), 0)
+    const answer = answerOf(reply)
+    if (answer === BLOCK) {
+      this.asleep = { seen: valueOf(reply) | 0, before: this.bell }
+      return undefined
+    }
+    if (answer !== 0) throw new Error(`the open that waited ends with ${answer}`)
+    kernel.releaseFiles(slot)
+    return answer
   }
 }
 type Who = "one" | "two" | "three" | "four"
@@ -122,7 +137,10 @@ const lock =
 const open =
   (who: Who, rights: Rights, flags = 0): Act =>
   (sides) =>
-    sides[who].does(() => sides[who].program.open(FIFO, rights, flags), true)
+    sides[who].does(
+      () => sides[who].program.open(FIFO, rights, flags),
+      () => sides[who].finishesOpen(),
+    )
 const close =
   (who: Who): Act =>
   (sides) =>
@@ -352,11 +370,6 @@ function goesOn(f: Findings, name: string, who: string, side: Side): boolean {
     side.ends()
     return true
   }
-  if (side.opens) {
-    // It is woken in vain when a signal is there or nobody has come. Then it would sleep again, on the list that it is on.
-    side.asleep = undefined
-    return false
-  }
   side.does(side.last!)
   return true
 }
@@ -366,8 +379,6 @@ function mayRest(f: Findings, name: string, who: string, side: Side): void {
   const { task, world } = side
   if (!noteOf(side)) return
   f.isTrue(`${name}: ${who} has to end and sleeps`, world.kernel.proc(task.slot, P.Kill) === 0)
-  if (side.opens)
-    return f.isTrue(`${name}: ${who} sleeps, though it has met somebody`, !side.hasMet)
   const answer = side.does(side.last!)
   f.equal(`${name}: ${who} sleeps, though its call would go on with`, answer, undefined)
 }
@@ -392,12 +403,12 @@ function meet(
   const { base, sides } = sidesOf(fifo)
   const all = Object.values(sides)
   before?.(sides)
-  const kept = all.map(({ asleep, last, opens }) => ({ asleep, last, opens }))
+  const kept = all.map(({ asleep, last }) => ({ asleep, last }))
   const live = tablesOf(base)
   const start = copyOf(live)
   const lockWord = base.at.base + Head.LOCK
   const { words } = base
-  let runs = 0
+  let [runs, between] = [0, 0]
   const run = (steps: readonly number[]): boolean => {
     restore(live, start)
     all.forEach((side, i) => {
@@ -412,6 +423,7 @@ function meet(
       step++
       if (next >= steps.length || step < steps[next]! || words[lockWord] !== 0) return
       isInside = true
+      between++
       inner[next++]!(sides)
       isInside = false
     }
@@ -432,6 +444,7 @@ function meet(
     for (let second = first; second < MOST_STEPS && f.wrong.length < 5; second++)
       if (!run([first, second])) break
   }
+  if (chosen === Core.CHECKED) f.isTrue(`${name}: nobody acted in the middle`, between > 0)
   return `${runs} orders`
 }
 const cases: Readonly<Record<string, Case>> = Object.fromEntries(
@@ -441,5 +454,5 @@ const cases: Readonly<Record<string, Case>> = Object.fromEntries(
   ]),
 )
 stopClock()
-await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
-await runCases(cases, () => false)
+await chooseCore(chosen, coreFile)
+await runCases(cases, (name) => chosen === Core.TYPESCRIPT && meetings[name]!.fifo === true)

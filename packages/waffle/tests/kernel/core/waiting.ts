@@ -58,13 +58,13 @@ import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
 import { ColdFile } from "./cold-file.ts"
-import { type Case, type Findings, runCases } from "./findings.ts"
+import { type Case, type Findings, onWaits, runCases } from "./findings.ts"
 import { kill, Rights, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore, watch } from "./version.ts"
-import { onWaits, Talker } from "./talker.ts"
+import { Talker } from "./talker.ts"
 import { inet } from "./socket-steps.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
@@ -170,15 +170,8 @@ function handles(h: Hand, program: Program, answer: number, act = (): void => {}
   }
   return () => handled
 }
-/** The first wait runs `act`, and the program is not there to wait for more. */
-function onFirstWait(program: Program, act: () => void): () => number {
-  let waits = 0
-  program.onPark = () => {
-    if (++waits > 1) throw new Asleep("it waits again")
-    act()
-  }
-  return () => waits
-}
+/** The first wait runs `act`, which has to end it, and the program is not there to wait for more. */
+const onFirstWait = (program: Program, act: () => void): (() => number) => onWaits(program, act)
 /** A signal in a mask of the program. */
 const bitOf = (signal: number): bigint => 1n << BigInt(signal - 1)
 /** The program's mask, as `sigprocmask` has it. */
@@ -269,12 +262,13 @@ const SAVES: Readonly<Record<string, (program: Program, fd: number) => number | 
 function opensSaving({ task, world: { by } }: Hand, flag: number, path = SAVED): number {
   return by.open(task, AT_CWD, path, true, Open.CREAT, Access.WRITE, flag, 0o644)
 }
-/** What the disk Worker says to all who have asked so far. */
-function answersSaves(f: Findings, { world: { files } }: Hand, errno = 0): void {
+/** What the disk Worker says to all who have asked so far, and wakes. */
+function answersSaves(f: Findings, { world: { files, wakes } }: Hand, errno = 0): void {
   const wanted = Atomics.load(files.w, Head.SYNC_WANT)
   f.isTrue("nobody asked the disk", wanted !== Atomics.load(files.w, Head.SYNC_DONE))
   Atomics.store(files.w, Head.SYNC_ERRNO, errno)
   Atomics.store(files.w, Head.SYNC_DONE, wanted)
+  wakes.diskAnswered()
 }
 /** Where threads wait for each other. */
 const [OUTER, INNER] = [64, 128] as const
@@ -298,25 +292,21 @@ function waitsInHandler(f: Findings, isWokenBefore: boolean): void {
   const { first, second } = twoThreads(h)
   let inner: number | undefined
   const handled = handles(h, first, RAN, () => void (inner = first.waitAt(INNER)))
-  const acts = [
-    (): void => {
+  const sleeps = onWaits(
+    first,
+    () => {
       if (isWokenBefore) f.equal("threads woken before the signal", second.wakeAt(OUTER, ALL), 1)
       send(h)
     },
-    (): void => {
+    () => {
       f.equal("threads that still wait outside", second.wakeAt(OUTER, ALL), 0)
       f.equal("threads that wait in the handler", second.wakeAt(INNER, ALL), 1)
     },
-  ]
-  first.onPark = () => {
-    const act = acts.shift()
-    if (!act) throw new Asleep("nobody would wake it")
-    act()
-  }
+  )
   f.equal("the wait outside", first.waitAt(OUTER), WaitResult.Woken)
   f.equal("the wait in the handler", inner, WaitResult.Woken)
   f.equal("handlers that ran", handled(), 1)
-  f.equal("times that it slept", 2 - acts.length, 2)
+  f.equal("times that it slept", sleeps(), 2)
   f.equal("threads that wait", waitersOf(h), 0)
   f.isWhole(h)
   isInRust(f, h, WAIT)
@@ -588,7 +578,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("dup2", h.world.by.dup(h.task, next.shift()!, fd, true, false), fd)
     })
     const waits = onWaits(
-      sockets,
+      reader,
       () => send(h),
       () => send(h),
       () => {
@@ -916,12 +906,19 @@ const cases: Readonly<Record<string, Case>> = {
       if (h.world.kernel.core instanceof CheckedCore) h.world.kernel.core.tally.clear()
       const file = new ColdFile(h, "/open/cold", cold)
       const handled = handles(h, program, RAN)
-      let waits = 0
-      program.onPark = () => {
+      const isAsked = (): void =>
         f.isTrue(`${name}: nobody has asked for page ${cold}`, file.isAsked)
-        if (++waits === 1) send(h)
-        else file.answer()
-      }
+      const waits = onWaits(
+        program,
+        () => {
+          isAsked()
+          send(h)
+        },
+        () => {
+          isAsked()
+          file.answer()
+        },
+      )
       // It begins in the middle of the first page, so a write needs what that one has.
       const count = (cold === 0 ? 1 : PAGES) * PAGE - 2 * LITTLE
       f.equal("seek", program.seekTo(fd, LITTLE), 0)
@@ -930,7 +927,7 @@ const cases: Readonly<Record<string, Case>> = {
       const what = `${name} that waits for page ${cold}`
       f.equal(what, call(program, fd), 0)
       f.equal(`${what}, its count`, program.moved, count)
-      f.equal(`${what}, its waits`, waits, 2)
+      f.equal(`${what}, its waits`, waits(), 2)
       f.equal(`${what}, handlers that ran`, handled(), 1)
       const byte = name === "read" ? OLD : NEW
       const other = program.bytes.subarray(BUFFER, BUFFER + count - LITTLE)
@@ -952,21 +949,21 @@ const cases: Readonly<Record<string, Case>> = {
         const fd = h.open("/open/saved", { flags: Open.CREAT, write: true })
         writes(f, program, fd, OLD)
         const handled = handles(h, program, RAN)
-        let waits = 0
-        program.onPark = () => {
-          f.equal(
-            `${name}: how often somebody has asked`,
-            w[Head.SYNC_WANT]! - w[Head.SYNC_DONE]!,
-            1,
-          )
-          if (++waits === 1) return send(h)
-          w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
-          w[Head.SYNC_ERRNO] = errno
-          h.world.wakes.diskAnswered()
-        }
+        const asked = (): number => w[Head.SYNC_WANT]! - w[Head.SYNC_DONE]!
+        const waits = onWaits(
+          program,
+          () => {
+            f.equal(`${name}: how often somebody has asked`, asked(), 1)
+            send(h)
+          },
+          () => {
+            f.equal(`${name}: how often somebody has asked by then`, asked(), 1)
+            answersSaves(f, h, errno)
+          },
+        )
         const want = name === "sync" ? 0 - errno : errno
         f.equal(`${name} that ends with ${errno}`, save(program, fd), want)
-        f.equal(`${name}, its waits`, waits, 2)
+        f.equal(`${name}, its waits`, waits(), 2)
         f.equal(`${name}, handlers that ran`, handled(), 1)
         f.isWhole(h)
         isInRust(f, h, name)
@@ -982,18 +979,15 @@ const cases: Readonly<Record<string, Case>> = {
       const { store: w } = h.world
       const fd = h.open(SAVED, { flags: Open.CREAT, write: true })
       allSaved(h)
-      let waits = 0
-      program.onPark = () => {
-        waits++
-        w[Head.DOUBTS_SETTLED] = w[Head.FILE_DOUBTS]!
-        w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
-        h.world.wakes.diskAnswered()
-      }
       const waitsAfter = (doubts: number): number => {
-        waits = 0
+        const waits = onWaits(program, () => {
+          w[Head.DOUBTS_SETTLED] = w[Head.FILE_DOUBTS]!
+          w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+          h.world.wakes.diskAnswered()
+        })
         w[Head.FILE_DOUBTS]! += doubts
         f.equal(`${name} after ${doubts} doubts`, save(program, fd), 0)
-        return waits
+        return waits()
       }
       // The third one finds a doubt that was looked into, and then another.
       f.equal(`${name}, its waits`, [0, 1, 2, 0].map(waitsAfter).join(), "0,1,1,0")
@@ -1038,18 +1032,17 @@ const cases: Readonly<Record<string, Case>> = {
     const program = new Program(h)
     const fd = opensSaving(h, FdFlag.SYNC)
     const handled = handles(h, program, RAN)
-    let [waits, errno] = [0, 0]
-    program.onPark = () => {
-      // The handler runs, and the call waits on.
-      if (++waits === 1) return send(h)
-      answersSaves(f, h, errno)
-    }
     program.list([BUFFER, LITTLE])
-    for (errno of [Errno.IO, Errno.NOSPC, 0]) {
-      waits = 0
+    for (const errno of [Errno.IO, Errno.NOSPC, 0]) {
+      // The handler runs, and the call waits on.
+      const waits = onWaits(
+        program,
+        () => send(h),
+        () => answersSaves(f, h, errno),
+      )
       f.equal(`the disk says ${errno}`, program.write(fd), errno)
       f.equal(`the disk says ${errno}, the count`, program.moved, errno === 0 ? LITTLE : undefined)
-      f.equal(`the disk says ${errno}, the waits`, waits, 2)
+      f.equal(`the disk says ${errno}, the waits`, waits(), 2)
     }
     f.equal("handlers that ran", handled(), 3)
     // As on Linux, the file has what could not be saved.
@@ -1066,15 +1059,15 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("the write of the handler", other.write(plain), 0)
       f.equal("the write of the handler, the count", other.moved, 3 * LITTLE)
     })
-    let waits = 0
-    program.onPark = () => {
-      if (++waits === 1) return send(h)
-      answersSaves(f, h)
-    }
+    const waits = onWaits(
+      program,
+      () => send(h),
+      () => answersSaves(f, h),
+    )
     program.list([BUFFER, LITTLE])
     f.equal("the write", program.write(fd), 0)
     f.equal("the write, the count", program.moved, LITTLE)
-    f.equal("the write, the waits", waits, 2)
+    f.equal("the write, the waits", waits(), 2)
     f.equal("handlers that ran", handled(), 1)
     f.equal("its size", h.look(SAVED).size, LITTLE)
     f.isWhole(h)
@@ -1656,17 +1649,15 @@ const cases: Readonly<Record<string, Case>> = {
   "a thread waits for a word until another one wakes it"(f) {
     const h = new Hand(false)
     const { first, second } = twoThreads(h)
-    let waits = 0
-    first.onPark = () => {
-      // The first time it goes on for nothing, and waits on.
-      if (++waits === 1) return
+    // The first time it goes on for nothing, and waits on.
+    const waits = onWaits(first, { unheard: () => {} }, () => {
       setWord(second, OUTER, 1)
       f.equal("threads woken elsewhere", second.wakeAt(INNER, ALL), 0)
       f.equal("threads woken", second.wakeAt(OUTER, 1), 1)
       f.equal("threads woken once more", second.wakeAt(OUTER, 1), 0)
-    }
+    })
     f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
-    f.equal("waits", waits, 2)
+    f.equal("waits", waits(), 2)
     f.equal("a wait after that", first.waitAt(OUTER), WaitResult.Changed)
     f.equal("threads that wait", waitersOf(h), 0)
     f.isWhole(h)
@@ -1949,13 +1940,11 @@ const cases: Readonly<Record<string, Case>> = {
     const timer = timing.create()
     timing.set(timer, LONG_SLEEP_MS)
     const sleeps: number[] = []
-    const sets = [() => timing.set(timer, LONG_SLEEP_MS / 2), () => timing.set(timer, undefined)]
-    const last = (): void => timing.set(timer, -1)
-    program.onPark = () => {
+    const sets = [LONG_SLEEP_MS / 2, undefined, -1].map((ms) => () => {
       sleeps.push(sleepsFor(h.task))
-      const set = sets.shift() ?? last
-      set()
-    }
+      timing.set(timer, ms)
+    })
+    onWaits(program, ...sets)
     f.equal("read", readsTimer(program, timer), 0)
     f.equal("how often it was due", ticksOf(program), 1)
     const [first = 0, second = 0, third = 0] = sleeps
@@ -2962,7 +2951,6 @@ const cases: Readonly<Record<string, Case>> = {
     const wokenBy = (what: string, act: () => number | undefined, ...wanted: Task[]): void => {
       woken.clear()
       f.equal(what, act(), 0)
-      kernel.update(() => {})
       f.equal(`woken by ${what}`, namesOf(Array.from(woken)), namesOf(wanted.map((t) => t.slot)))
     }
     const sleeps = (task: Task, epoll: number): void => {
