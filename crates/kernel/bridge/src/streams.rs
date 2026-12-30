@@ -9,7 +9,7 @@ use crate::program::{Lent, Pieces, Shown, Span};
 use crate::saves::errno_of_saving;
 use crate::turns::{Call, Done, begins_anew, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries, let_go_of_files};
-use crate::{Here, again, errno_of, host, once_free, once_free_long};
+use crate::{Here, again, errno_of, homes, host, once_free, once_free_long};
 use abi::layout::{Errno, area, kernel as limits, moved, step, wire};
 use abi::{Answer, Reply, TO_SAVE};
 
@@ -46,6 +46,7 @@ mod kernel {
         pub safe fn read_at(caller: u32, fd: i32, position: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn take_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
         pub safe fn write_pages(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply;
+        pub safe fn give_pages_back(caller: u32) -> Answer;
     }
 }
 /// The imports as they were. Each has the name of the export that stands in for it.
@@ -238,7 +239,8 @@ pub extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> Done {
             if let Some(taken) = taken {
                 return taken.read(fd, done, how);
             }
-            let reply = crate::onward::on_file(fd, kernel::read(caller(), fd, wanted, how));
+            let reply = homes::reading(how, |how| kernel::read(caller(), fd, wanted, how));
+            let reply = crate::onward::on_file(fd, reply);
             if done == 0 && (wanted > area::STAGE_BYTES || needs_more(reply)) {
                 taken = Taken::by(reply);
             }
@@ -336,7 +338,9 @@ impl Taken {
     fn read(self, fd: i32, done: u32, how: u32) -> Reply {
         match self.bytes - done {
             0 => Reply::with(Answer::DONE, 0),
-            left => kernel::read_at(caller(), fd, self.at + done as f64, left, how),
+            left => homes::reading(how, |how| {
+                kernel::read_at(caller(), fd, self.at + done as f64, left, how)
+            }),
         }
     }
     /// The call is over, after so many bytes.
@@ -367,10 +371,10 @@ pub extern "C" fn fd_pread(fd: i32, pieces: u32, count: u32, position: i64, out:
         total,
         EndsWith::Less,
         |done, wanted, how| {
-            crate::onward::on_file(
-                fd,
-                kernel::read_at(caller(), fd, from + done as f64, wanted, how),
-            )
+            let reply = homes::reading(how, |how| {
+                kernel::read_at(caller(), fd, from + done as f64, wanted, how)
+            });
+            crate::onward::on_file(fd, reply)
         },
     );
     settle(Call::ReadAt, fd, out_there, tries, moved, make)
@@ -605,10 +609,10 @@ fn write_at(tries: &mut Tries, fd: i32, from: f64, list: Pieces, total: u32) -> 
         }
     }
     write_pieces(tries, None, list, total, |done, wanted, how| {
-        crate::onward::on_file(
-            fd,
-            kernel::write(caller(), fd, from + done as f64, wanted, how),
-        )
+        let reply = homes::changing(how, |how| {
+            kernel::write(caller(), fd, from + done as f64, wanted, how)
+        });
+        crate::onward::on_file(fd, reply)
     })
 }
 #[inline(always)]
@@ -630,7 +634,10 @@ fn write_at_position(tries: &mut Tries, fd: i32, pieces: Pieces, total: u32) -> 
         is_socket: false,
     });
     write_pieces(tries, stream, pieces, total, |_, wanted, how| {
-        crate::onward::on_file(fd, kernel::write(caller(), fd, AT_POSITION, wanted, how))
+        let reply = homes::changing(how, |how| {
+            kernel::write(caller(), fd, AT_POSITION, wanted, how)
+        });
+        crate::onward::on_file(fd, reply)
     })
 }
 
@@ -707,17 +714,37 @@ fn write_long(
     };
     (moved, taken)
 }
-/// The second half of a step. The bytes stay in the pages while it waits for the lock.
+/// The second half of a step. The bytes stay in the pages while it waits for the lock. When it has to wait for a part of the file, the
+/// pages go back first, because others need them meanwhile. It is done with 0 bytes then, and the step begins anew. They go back too when
+/// it fails: the kernel hears nothing of an errno that JavaScript has for the part.
 #[inline(always)]
 fn put_into_file(tries: &mut Tries, fd: i32, at: f64, wanted: u32) -> Tried {
     loop {
         // The first half has kept the open file.
         let how = tries.how() | step::AGAIN;
-        let tried = tries.after(kernel::write_pages(caller(), fd, at, wanted, how));
-        if !matches!(tried, Tried::Again) {
-            return tried;
+        let reply = homes::changing(how, |how| {
+            kernel::write_pages(caller(), fd, at, wanted, how)
+        });
+        let begins_anew = homes::waits_for_part(reply);
+        if begins_anew {
+            give_pages_back();
+        }
+        match tries.after(reply) {
+            Tried::Again if begins_anew => return Tried::Done(0),
+            Tried::Again => {}
+            Tried::Failed(failure) => {
+                give_pages_back();
+                return Tried::Failed(failure);
+            }
+            tried => return tried,
         }
     }
+}
+/// It may have none.
+#[cold]
+#[inline(never)]
+fn give_pages_back() {
+    let _ = once_free(|| kernel::give_pages_back(caller()));
 }
 /// Where a write goes that may be to a pipe or a connection. `is_socket` when it may be nothing else.
 #[derive(Clone, Copy)]

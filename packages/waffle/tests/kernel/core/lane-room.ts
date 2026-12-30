@@ -37,6 +37,7 @@ import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios
 import { AREA } from "../../../kernel/core/area.ts"
 import { type Imports, offeredBy, type RustCore } from "../../../kernel/core/core.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import { Pages } from "../../../kernel/shared-memory/calls.ts"
 import { WINDOW_BYTES } from "../../../kernel/lane/layout.ts"
 import { copiesOf, unsigned } from "../../../kernel/lane/room.ts"
 import { Kind, type Part, SHAPES } from "../../../kernel/lane/shapes.ts"
@@ -48,10 +49,11 @@ import { AT_CWD } from "../world.ts"
 import { Command } from "./added.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, runCases } from "./findings.ts"
+import { File } from "./mapping-pages/file.ts"
 import { mountProc } from "./outside.ts"
 import { copyCrates, CRATES, REPOSITORY } from "./planted.ts"
 import { atMoment, inTime, putQuestions, toRead } from "./polling.ts"
-import { makeFarApart } from "./programs.ts"
+import { makeFarApart, resize } from "./programs.ts"
 import { childOf } from "./relatives.ts"
 import type { Site } from "./sim.ts"
 import { inet } from "./socket-steps.ts"
@@ -98,7 +100,7 @@ const [BYTES, MODE] = [100, 0o666]
 const LONG_PIECE = AREA.STAGE_BYTES - 50
 /** Parts of that step that end in the second piece too. A long write into a file gets pages for the longer one, and all but the last ten bytes go out. */
 const [SHORT, IN_PAGES] = [LONG_PIECE + 10, LONG_PIECE + 20]
-const [LONG_FILE, FAR_APART] = ["/open/long", "/open/apart"]
+const [LONG_FILE, FAR_APART, SHARED] = ["/open/long", "/open/apart", "/open/shared"]
 const LONG_BYTES = 3 * AREA.STAGE_BYTES
 const RIGHTS = BigInt(RIGHT_READ | RIGHT_WRITE)
 const WASI = "wasi_snapshot_preview1"
@@ -113,6 +115,9 @@ const READ = `${WASI}.fd_read`
 /** The calls that look for something by its path, and a path that nobody follows without the lock. */
 const goesByPath = (call: string): boolean => call.includes(".path_") || call === `${FS}.chdir`
 const THROUGH_PROC = "/proc/self/cwd/a"
+/** Those of them that can empty a file which is mapped. */
+const TRUNCATE = `${FS}.path_truncate`
+const EMPTIES = [`${WASI}.path_open`, `${FS}.path_open_mode`, TRUNCATE]
 /** Those that may do a part before they wait. */
 const MESSAGES = [`${NET}.send`, `${NET}.recv`]
 /** No open files go with a message yet, so nobody looks where they are. */
@@ -286,6 +291,10 @@ class Room {
   private isInTheWay = false
   private hasLock = false
   private hasWaited = false
+  /** The next call finds its file mapped, and what it misses first is the part. */
+  private isMapped = false
+  private missesPart = false
+  private hadPart = false
   /** Runs before the module loads something from the list of pieces. */
   private beforeList: () => void = () => {}
   private readonly file = this.openLong()
@@ -492,6 +501,7 @@ class Room {
           "handles",
           "hands_on",
           "before_mask",
+          "file_wait",
           "go_on_from",
           "alarm_is_set",
         ].map((name) => [name, () => 0]),
@@ -501,6 +511,13 @@ class Room {
         this.done = 0
         return done
       },
+      file_need: () => Number(this.missesPart),
+      file_take: () => {
+        this.missesPart = false
+        this.hadPart = true
+        return 0
+      },
+      file_finish: () => {},
       now: () => 0,
       of_shared: (moment: number) => moment,
       of_wall: (moment: number) => moment,
@@ -739,9 +756,15 @@ class Room {
     this.numbers()
     const blocked = exports[`${PROC}.signal_mask`]!(MaskChange.Block, INFO, 0)
     const handles = exports[`${PROC}.signal`]!(Signal.INT, SignalMode.HANDLE)
-    if (locked || blocked || handles) this.errors.push(`to prepare: ${[locked, blocked, handles]}`)
     // A second child, because locks go with their process.
     h.world.kernel.end(childOf(h, h.task).slot, 0)
+    // A program has the first part of this one mapped. That comes last: nobody forks while a mapping is made.
+    const shared = h.open(SHARED, { flags: Open.CREAT, write: true })
+    const sized = resize(h, shared, PAGE)
+    new File(h, shared, PAGE).run(Pages.Load)
+    h.world.five.close(shared)
+    const all = [locked, blocked, handles, sized]
+    if (all.some((errno) => errno !== 0)) this.errors.push(`to prepare: ${all}`)
   }
   /**
    * The numbers that a call finds at an address: a second and no signal, limits that anybody may set again, the signal that is
@@ -789,6 +812,8 @@ class Room {
     this.done = this.behind
     this.wakes = wakes
     this.hasWaited = false
+    this.missesPart = this.isMapped
+    this.hadPart = false
     if (this.isInTheWay) this.keeper.take()
     this.hasLock = this.isInTheWay
     let answer: number | undefined
@@ -951,6 +976,25 @@ class Room {
       if (!this.hasWaited) this.errors.push(`${address}: the call does not wait for the lock`)
     this.isInTheWay = false
   }
+  /**
+   * A call that has to empty a file which is mapped. The module takes the path once more when it has the part. The kernel knows that
+   * nobody has it, so it says the same again. That passes for a need of the disk, which brings nothing: the file stays as it is.
+   */
+  private withPart(call: string): void {
+    const { parts } = SHAPES.get(call)!
+    const { at, count } = parts.find(({ kind }) => kind === Kind.Input)!
+    // The size, or the flags.
+    const empties = call === TRUNCATE ? 0n : Open.TRUNC
+    const args = this.rightsOf(call)[0]!
+      .args.with(at, THIRD)
+      .with(count, SHARED.length)
+      .with(count + 1, empties)
+    const before = (): void => void this.path(THIRD, SHARED)
+    this.isMapped = true
+    for (const address of this.all(call, { args, before }))
+      if (!this.hadPart) this.errors.push(`${address}: the call does not take the part`)
+    this.isMapped = false
+  }
   private rightsOf(call: string): readonly Right[] {
     return [this.rights[call] ?? []].flat()
   }
@@ -981,6 +1025,7 @@ class Room {
     addresses.add(this.cutShort(LIST_NAMES))
     addresses.add(this.emptied(READ))
     this.way = SHORT_WAY
+    for (const call of EMPTIES) this.withPart(call)
     mountProc(this.h.world.root)
     for (const call of calls.filter(goesByPath)) this.triedAgain(call)
     for (const call of this.undone) this.errors.push(`${call}: its answer is copied over`)

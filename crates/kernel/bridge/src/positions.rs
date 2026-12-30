@@ -5,7 +5,7 @@ use crate::program::{Path, Span, bad_address};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
-use crate::{Here, errno_of, once_free_long, registers};
+use crate::{Here, errno_of, homes, once_free_long, registers};
 use abi::MORE;
 use abi::layout::{Whence, step};
 
@@ -88,10 +88,8 @@ pub fn empty(fd: i32) {
 #[inline(always)]
 fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
     loop {
-        match tries.after(crate::onward::on_file(
-            fd,
-            kernel::truncate(caller(), fd, size, tries.how()),
-        )) {
+        let reply = homes::changing(tries.how(), |how| kernel::truncate(caller(), fd, size, how));
+        match tries.after(crate::onward::on_file(fd, reply)) {
             // It moves no bytes.
             Tried::Done(MORE) => tries.goes_on(0),
             Tried::Done(_) => return Some(Ok(())),
@@ -118,8 +116,12 @@ fn resize(mut led: Led, directory: i32, path: Path, size: i64) -> Here<()> {
     let mut starts = Starts::at(directory);
     let mut is_later = false;
     let resized = loop {
-        let left = starts.find(|directory, _| {
-            registers::truncate_at(directory, size, is_later, led.first(path)).result()
+        let left = starts.find_to_change(|directory, _| {
+            homes::changing_at(
+                || led.first(path),
+                |path| registers::truncate_at(directory, size, is_later, path),
+            )
+            .result()
         })?;
         match left {
             Ok(MORE) => is_later = true,
