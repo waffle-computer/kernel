@@ -144,6 +144,8 @@ export class MediaSlotTable {
   readonly #slotsByConn = new Map<string, Map<number, MediaCodecSlot>>()
   readonly #nextCodecIdByConn = new Map<string, number>()
   readonly #pendingProbesByConn = new Map<string, number>()
+  /** Connections whose last probe got `EAGAIN` and that don't know yet that there is room again. */
+  readonly #probeRefused = new Set<string>()
   #totalCodecs = 0
   #totalPendingProbes = 0
 
@@ -179,13 +181,25 @@ export class MediaSlotTable {
     return this.connectionCodecCount(connectionKey) < this.maxCodecsPerConnection
   }
 
-  tryBeginProbe(connectionKey: string): boolean {
+  #hasProbeRoom(connectionKey: string): boolean {
     if (this.#totalPendingProbes >= this.maxPendingProbesRuntime) return false
-    const current = this.#pendingProbesByConn.get(connectionKey) ?? 0
-    if (current >= this.maxPendingProbesPerConnection) return false
+    return this.connectionPendingProbes(connectionKey) < this.maxPendingProbesPerConnection
+  }
+
+  tryBeginProbe(connectionKey: string): boolean {
+    if (!this.#hasProbeRoom(connectionKey)) {
+      this.#probeRefused.add(connectionKey)
+      return false
+    }
+    const current = this.connectionPendingProbes(connectionKey)
     this.#pendingProbesByConn.set(connectionKey, current + 1)
     this.#totalPendingProbes++
     return true
+  }
+
+  /** True once after refused probes, as soon as the connection can start one. */
+  takeProbeReady(connectionKey: string): boolean {
+    return this.#hasProbeRoom(connectionKey) && this.#probeRefused.delete(connectionKey)
   }
 
   endProbe(connectionKey: string): void {
@@ -518,6 +532,7 @@ export class MediaSlotTable {
   ): void {
     const slots = this.connectionSlots(connectionKey)
     for (const slot of slots) this.closeSlot(slot, invalidateReadyRange)
+    this.#probeRefused.delete(connectionKey)
     const probes = this.#pendingProbesByConn.get(connectionKey) ?? 0
     if (probes > 0) {
       this.#pendingProbesByConn.delete(connectionKey)

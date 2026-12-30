@@ -128,13 +128,20 @@ accepted still delivers its outputs, so more than 8 can be held for a while, mos
 flush. After `-EAGAIN`, release outputs or wait for replies, then send the same chunk again. When
 there is room for it, the reply `CODEC_READY` (5118) with the codec's ID comes, also if the decoder
 gave no output. Encoders do the same for `SUBMIT_FRAME`. `CODEC_READY` only says that the codec
-admits input again after a refused chunk, frame or `BEGIN_FRAME_UPLOAD`. It doesn't follow other
-commands that return `-EAGAIN`.
+admits input again after a refused chunk, frame or `BEGIN_FRAME_UPLOAD`.
 
 All programs of a page share 30 MiB for frames sent in parts and for encoded outputs that wait. When
 that is full, `BEGIN_FRAME_UPLOAD` returns `-EAGAIN`, and `CODEC_READY` comes once the smallest
 refused upload fits, also when another program made the room. Then begin every refused upload again:
 one that still doesn't fit gets `-EAGAIN` and a later notice.
+
+A page can have 32 configurations waiting for the browser's answer, and one program 16. Past that,
+`PROBE`, `CODEC_OPEN` with a configuration and `CODEC_CONFIGURE` return `-EAGAIN`. `CODEC_READY`
+with codec ID 0, which no codec has, comes when the program can send them again.
+
+Two places return `-EAGAIN` without a `CODEC_READY`. `arena_write` does when the upload arena is
+full: the reply to each command that used a range names the range it freed. `READ_FRAME` does when
+the download arena is full: the program frees that itself with `arena_read`.
 
 One chunk of sound can give many outputs: WebKit cuts decoded sound into pieces of 2048 samples, so
 256 KiB of 16-bit mono PCM becomes 64 outputs. All of them are delivered.

@@ -31,6 +31,7 @@ import {
 import { MediaSlotTable, rangeKeyOf, type MediaCodecSlot } from "./slots.js"
 import {
   announceInputRoom,
+  announceProbeRoom,
   handleCodecClose,
   handleCodecConfigure,
   handleCodecOpen,
@@ -385,6 +386,7 @@ export class MediaService {
 
   #reclaimAndPumpOutputs(conn: MediaConnectionOwner): void {
     const opsCtx = this.#codecOpsContext(conn)
+    announceProbeRoom(opsCtx)
     for (const slot of this.#slots.connectionSlots(conn.key)) {
       pumpSlotEncodedOutputs(opsCtx, slot)
       announceInputRoom(opsCtx, slot)
