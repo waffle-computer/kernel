@@ -20,7 +20,7 @@ look at an open file of one byte and one page
 
 look at an open file in a thread
   fd_filestat_ext → 0, of /home/u/file, dev 4, type 4, names 1, size 9000, read then, written then, changed then, says 7, mode 0644, uid 1000, gid 100, blocks 24, device 0
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 look at an open file that has no name any more
   fd_filestat_ext → 0, of file 24 without a name, dev 4, type 4, names 0, size 4096, read then, written then, changed then, says 7, mode 0666, uid 0, gid 0, blocks 8, device 0
@@ -332,7 +332,7 @@ go to a place in a file that two descriptors have
 go to a place in a thread
   fd_seek → 0, 77
   root fd 0: at none → 77
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 go to a place in a directory
   fd_seek → 0, 2
@@ -362,7 +362,7 @@ read much at a place
 read at a place in a thread
   fd_pread → 0, 30000, 30000 bytes #3b2d82b2
   may stop with: root: uses none → /open/file (for reading and writing)
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 read at a place behind the end
   fd_pread → 0, 0, nothing

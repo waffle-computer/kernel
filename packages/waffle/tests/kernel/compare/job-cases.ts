@@ -1,5 +1,20 @@
 /** What a Worker asks the kernel for when it hands over a process or a thread, takes one, or begins another program. */
-import { setLoad, setActive, allowWorker, dispatchJob, giveJob, addProgram, beginWorker, demandWorker, finishJob, nextJob, roomForWorkers, setIdle, setRoom, setSpare } from "../worker-jobs.ts"
+import {
+  setLoad,
+  setActive,
+  allowWorker,
+  dispatchJob,
+  giveJob,
+  addProgram,
+  beginWorker,
+  demandWorker,
+  finishJob,
+  nextJob,
+  roomForWorkers,
+  setIdle,
+  setRoom,
+  setSpare,
+} from "../worker-jobs.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import { FOREIGN } from "../../../kernel/late/vouched.ts"
 import {

@@ -1579,16 +1579,26 @@ const single: Readonly<Record<string, Stop>> = {
       beginWorker(h.world.kernel)
       giveJob(h.world.kernel, LAST.at, WORKER, START)
     },
-    call: (h) => nextJob(h.world.kernel),
+    call: (h) => {
+      const taken = nextJob(h.world.kernel)
+      if (taken !== LAST.at) throw new Error(`took job ${taken} instead of ${LAST.at}`)
+    },
   },
   "finish a job": {
     prepare: (h) => {
       const { kernel } = h.world
       aChild(h)
-      const [block, bytes] = [kernel.reserve(LAST.at, 2 * BLOCK_BYTES), 2 * BLOCK_BYTES]
+      const bytes = 2 * BLOCK_BYTES
+      const block = kernel.reserve(LAST.at, bytes)
+      if (block === NONE) throw new Error("no blocks for the job")
       giveJob(kernel, LAST.at, WORKER, { ...START, block, bytes })
     },
-    call: (h) => finishJob(h.world.kernel, LAST.at),
+    call: (h) => {
+      const { kernel } = h.world
+      const before = kernel.words[G.Blocks]!
+      finishJob(kernel, LAST.at)
+      if (before - kernel.words[G.Blocks]! !== 2) throw new Error("the job kept its blocks")
+    },
   },
   "learn a program": { call: (h) => addProgram(h.world.kernel, 77, Job.Exec) },
   "reserve blocks": { call: (h) => h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES) },

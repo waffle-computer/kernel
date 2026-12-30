@@ -60,7 +60,7 @@ work in a directory, all threads
   path_filestat_ext → 0, of /home, dev 4, type 3, names 4, size 0, read then, written then, changed then, says 7, mode 0755, uid 0, gid 0, blocks 0, device 0
   answers 0,0,0
   root: works in /open → /home/u
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 work in a file
   chdir → ENOTDIR

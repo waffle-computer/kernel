@@ -2,7 +2,23 @@ import { afterAll, expect, test } from "bun:test"
 import { G, Job, NONE, P, W, WORKER_BASE, WorkerState } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { START } from "../core/relatives.ts"
-import { setLoad, setActive, allowWorker, giveJob, dispatchJob, addProgram, setIdle, beginWorker, demandWorker, finishJob, nextJob, queuedJobs, roomForWorkers, setRoom, setSpare } from "../worker-jobs.ts"
+import {
+  setLoad,
+  setActive,
+  allowWorker,
+  giveJob,
+  dispatchJob,
+  addProgram,
+  setIdle,
+  beginWorker,
+  demandWorker,
+  finishJob,
+  nextJob,
+  queuedJobs,
+  roomForWorkers,
+  setRoom,
+  setSpare,
+} from "../worker-jobs.ts"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 
 await chooseForFile(afterAll)
@@ -83,7 +99,7 @@ test("a job addressed to one Worker bypasses the queue", () => {
   expect(queuedJobs(kernel)).toBe(0)
   expect(nextJob(other, false)).toBe(slot)
   expect(kernel.proc(slot, P.Worker)).toBe(OTHER)
-  expect(other.takeJob(slot).kind).toBe(Job.Exec)
+  expect(other.takeJob(slot)).toEqual(START)
   finishJob(other, slot)
   expect(kernel.proc(slot, P.Job)).toBe(Job.None)
 })
@@ -93,11 +109,13 @@ test("a job that needs an idle Worker waits only when queuing is allowed", () =>
   const { slot } = seat.proc
   expect(dispatchJob(kernel, slot, START, false)).toBe(false)
   expect(queuedJobs(kernel)).toBe(0)
+  expect(kernel.proc(slot, P.Job)).toBe(Job.None)
   expect(dispatchJob(kernel, slot, START, true)).toBe(true)
   expect(queuedJobs(kernel)).toBe(1)
   beginWorker(kernel)
   addProgram(kernel, START.module, START.kind)
   expect(nextJob(kernel)).toBe(slot)
+  expect(kernel.takeJob(slot)).toEqual(START)
   expect(queuedJobs(kernel)).toBe(0)
   finishJob(kernel, slot)
 })

@@ -1,6 +1,17 @@
 /** Workers that a test plays on the program's own tables. */
 import { JobFor } from "../../kernel/core/shared-numbers.ts"
-import { G, Job, type JobRequest, type Kernel, NONE, P, ProcState, W, WORKER_BASE, WorkerState } from "./core.ts"
+import {
+  G,
+  Job,
+  type JobRequest,
+  type Kernel,
+  NONE,
+  P,
+  ProcState,
+  W,
+  WORKER_BASE,
+  WorkerState,
+} from "./core.ts"
 
 function completed(reply: boolean | void, what: string): void {
   if (reply !== true) throw new Error(`the host did not ${what}`)
@@ -103,7 +114,12 @@ export function giveJob(kernel: Kernel, slot: number, worker: number, job: JobRe
     throw new Error(`no job for Worker ${worker}`)
 }
 
-export function dispatchJob(kernel: Kernel, slot: number, job: JobRequest, queue: boolean): boolean {
+export function dispatchJob(
+  kernel: Kernel,
+  slot: number,
+  job: JobRequest,
+  queue: boolean,
+): boolean {
   const { core } = kernel
   if (!core) return kernel.dispatchJob(slot, job, queue)
   const sent = core.sendJob(slot, queue ? JobFor.ANYBODY : JobFor.IDLE, job)

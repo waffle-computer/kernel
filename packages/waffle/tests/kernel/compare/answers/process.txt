@@ -82,7 +82,7 @@ spawn a child of a thread
   the system: next pid 7 → 8
   process 7 is new: state runs, pid 7, group 7, worker 2, blocked TERM, umask 022, thread 1, last thread 2, session 2, parent root, user 0:0, began now, works in /open
   may stop with: the system: next pid 7 → 8; process 7 is new: state runs, pid 7, group 7, worker 1, blocked TERM, umask 022, thread 1, last thread 2, session 2, parent root, user 0:0, began now, works in /open
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 spawn a child when all numbers have rows
   answers -6
@@ -275,7 +275,7 @@ send a signal to a program with threads
   thread 2 of child 1: state runs → is killed by TERM
   thread 3 of child 1 is gone
   the system: queued 1 → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 end a program whose last thread has not begun
   kill → 0
@@ -285,7 +285,7 @@ end a program whose last thread has not begun
   thread 2 of child 1 is gone
   child 1 fd 0 is gone
   the system: queued 1 → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 end a program whose last thread has not begun, with a file of /proc
   kill → 0
@@ -300,13 +300,13 @@ end a program whose last thread has not begun, with a file of /proc
 stop a program before its next one
   kill → 0
   child 1: shared none → STOP
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 end a program before its next one
   kill → 0
   wakes child 1 and Worker 2
   child 1: exit status 0 → signal TERM, after exec → none
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 send a signal to somebody else's program
   kill → EPERM
@@ -495,7 +495,7 @@ raise a signal in a thread
   signal → 0
   wakes root
   root: pending none → TERM
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 the numbers of threads
   thread_id → 2
@@ -504,7 +504,7 @@ the numbers of threads
   thread_id_of → 7
   thread_id_of → ESRCH
   answers 2,2,6,7,-71
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 the number of a thread below 1
   thread_id_of → EINVAL
@@ -515,23 +515,23 @@ send a thread a signal
   wakes root and root's thread
   root: state runs → is killed by TERM, exit none → signal TERM
   thread 2 of root: state runs → is killed by TERM
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 send a thread a signal that all hold back
   thread_kill → 0
   wakes root's thread
   thread 2 of root: pending none → TERM
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 ask whether a thread is there
   thread_kill → 0
   thread_kill → ESRCH
   answers 0,-71
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 send a thread a signal that there is not
   thread_kill → EINVAL
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 the last call of a thread
   thread_exit → 0
@@ -542,7 +542,7 @@ the last call of a thread
   root: its threads 2 → 0
   thread 2 of root is gone
   thread 0 of root is new: state runs, pid 6, group 6, worker 1, blocked all but none, umask 022, session 6, began then
-  no Linux has checked this: `world.kernel.addModule`
+  no Linux has checked this: `world.kernel.core`
 
 the last call of a thread that has to end
   thread_exit → left

@@ -1,5 +1,12 @@
 /** The Workers for programs that bring JavaScript along: when a page has them, and what it tells them. All of its Workers are played. */
-import { giveJob, beginWorker, demandWorker, nextJob, roomForWorkers, setSpare } from "../worker-jobs.ts"
+import {
+  giveJob,
+  beginWorker,
+  demandWorker,
+  nextJob,
+  roomForWorkers,
+  setSpare,
+} from "../worker-jobs.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
