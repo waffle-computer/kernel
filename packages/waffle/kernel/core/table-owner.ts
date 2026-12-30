@@ -1,14 +1,14 @@
 /** One participant in the shared tables. A lock belongs to a particular life of its Worker number. */
-import { BrokenTables } from "../core/broken-tables.ts"
-import type { HostCalls } from "../core/host-calls.ts"
-import { BrokenWord } from "../core/shared-numbers.ts"
-import { type Doing, G, MAX_WORKERS, W, WORKER_BASE } from "./layout.ts"
-import type { UnderLock } from "./lock.ts"
-import type { KernelLayout } from "./memory.ts"
-import { type BellOf, Condemned } from "./process.ts"
-import { Tables } from "./readers.ts"
-import { SharedLock } from "./shared-lock.ts"
-import { settle } from "./undo.ts"
+import { BrokenTables } from "./broken-tables.ts"
+import type { HostCalls } from "./host-calls.ts"
+import { BrokenWord } from "./shared-numbers.ts"
+import { type Doing, G, MAX_WORKERS, W, WORKER_BASE } from "../tables/layout.ts"
+import type { UnderLock } from "../tables/lock.ts"
+import type { KernelLayout } from "../tables/memory.ts"
+import { type BellOf, Condemned } from "../tables/process.ts"
+import { Tables } from "../tables/readers.ts"
+import { SharedLock } from "../tables/shared-lock.ts"
+import { settle } from "../tables/undo.ts"
 
 export class TableOwner extends Tables {
   readonly mutex: SharedLock

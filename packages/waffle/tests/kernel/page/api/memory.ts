@@ -7,7 +7,7 @@ import { AREAS, Core, coreNamed, modulesFor } from "../../core/builds.ts"
 import { CheckedCore } from "../../core/checked.ts"
 import { coreFile } from "../../core/files.ts"
 import { memories } from "../../core/version.ts"
-import type { TableOwner } from "../../../../kernel/tables/owner.ts"
+import type { TableOwner } from "../../../../kernel/core/table-owner.ts"
 import { type CoreModules, newMemory, PageInRust, wordsOf } from "../../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 

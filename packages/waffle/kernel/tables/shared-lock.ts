@@ -2,6 +2,7 @@ import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_OWNER, LOCK_WAITERS, ownerWord } fr
 import { sleep } from "./sleep.ts"
 import {
   LockTaken,
+  NO_HOLDER,
   type UnderLock,
   holderOf,
   isRetired,
@@ -95,9 +96,9 @@ export class SharedLock {
    * to stop leaves nothing open, because nobody says so to one in the middle of a change. So then the lock is all that it has.
    */
   take(): boolean {
-    const before = Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine)
+    const before = Atomics.compareExchange(this.words, Head.LOCK, NO_HOLDER, this.mine)
     const isLeft = (before & LOCK_OWNER) === this.mine
-    if (before !== 0 && !isLeft) this.win()
+    if (before !== NO_HOLDER && !isLeft) this.win()
     if (this.words[Head.RETIRED + this.owner] !== this.alive) this.leave()
     // It may have been cut short before it noted its work, or after it noted the end.
     this.noteWork(isLeft ? this.owner : 0)
@@ -106,7 +107,7 @@ export class SharedLock {
 
   /** Takes the lock if it is free this moment. Never waits, so a page may use it at any time. */
   tryTake(): boolean {
-    if (Atomics.compareExchange(this.words, Head.LOCK, 0, this.mine) !== 0) return false
+    if (Atomics.compareExchange(this.words, Head.LOCK, NO_HOLDER, this.mine) !== NO_HOLDER) return false
     if (this.words[Head.RETIRED + this.owner] !== this.alive) {
       this.releaseFor(this.owner)
       return false
@@ -158,7 +159,7 @@ export class SharedLock {
     this.watchPage()
     const word = Atomics.exchange(this.words, Head.AT_WORK, this.mine)
     const before = word & LOCK_NUMBER
-    if (before !== 0 && before !== gone)
+    if (before !== NO_HOLDER && before !== gone)
       this.onMisused(
         `${this.owner} has the lock, and ${before} is at work under it${this.historyOf(word)}`,
       )
@@ -168,7 +169,7 @@ export class SharedLock {
   noteEnd(): void {
     if (!isChecked) return
     this.mustHold()
-    const before = Atomics.exchange(this.words, Head.AT_WORK, 0) & LOCK_NUMBER
+    const before = Atomics.exchange(this.words, Head.AT_WORK, NO_HOLDER) & LOCK_NUMBER
     if (before !== this.owner)
       this.onMisused(`${this.owner} gives the lock back, and ${before} is at work under it`)
   }
@@ -210,8 +211,8 @@ export class SharedLock {
     for (let i = 0; i < SPINS; i++) {
       pause()
       if (
-        Atomics.load(w, Head.LOCK) === 0 &&
-        Atomics.compareExchange(w, Head.LOCK, 0, this.mine) === 0
+        Atomics.load(w, Head.LOCK) === NO_HOLDER &&
+        Atomics.compareExchange(w, Head.LOCK, NO_HOLDER, this.mine) === NO_HOLDER
       )
         return
     }
@@ -298,7 +299,7 @@ export class SharedLock {
 
   drop(): void {
     this.noteEnd()
-    if ((Atomics.exchange(this.words, Head.LOCK, 0) & LOCK_WAITERS) !== 0) this.wakeOne()
+    if ((Atomics.exchange(this.words, Head.LOCK, NO_HOLDER) & LOCK_WAITERS) !== 0) this.wakeOne()
     this.onDropped?.()
   }
   private wakeOne(): void {

@@ -12,7 +12,7 @@ import {
 } from "../tables/store.ts"
 import { TYPE_SHIFT } from "../../store/log/records.ts"
 import { Errno, FileType, SOURCE_WORDS } from "../tables/files.ts"
-import type { TableOwner } from "../tables/owner.ts"
+import type { TableOwner } from "./table-owner.ts"
 
 export class PageFileRows {
   private readonly w: Int32Array

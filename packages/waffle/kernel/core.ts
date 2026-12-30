@@ -21,7 +21,7 @@ export {
 } from "./core-ts/combined/more-calls.ts"
 export { ProgramFiles } from "./core-ts/combined/program-files.ts"
 export { Changes } from "./core-ts/files/src/shared/changes.ts"
-export { failForGood, loseDisk } from "./tables/disk-loss.ts"
+export { failForGood, loseDisk } from "../store/disk/loss.ts"
 export { SharedLock } from "./tables/shared-lock.ts"
 export { FROM_ELSEWHERE, type Outside } from "./core-ts/files/src/shared/lookup.ts"
 export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"

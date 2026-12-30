@@ -3,7 +3,7 @@ import { inTypeScript } from "../../../store/disk/helpers.ts"
 import { diskFrom, type DiskParts, Kernel } from "../../core.ts"
 import type { DiskSetup } from "../../page/disk-messages.ts"
 import { DISK_OWNER } from "../../tables/layout.ts"
-import { TableOwner } from "../../tables/owner.ts"
+import { TableOwner } from "../table-owner.ts"
 
 export interface DiskStart {
   readonly kernel: TableOwner

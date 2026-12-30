@@ -1,15 +1,15 @@
 /** What is different here from the code that ships, and the files in which faults are planted. */
 import { join } from "node:path"
 import type { Mutant, SuiteMutant, ThreadSuite } from "../engine.ts"
-import { coreFile, kernelFile, tableFile } from "../disk/sources.ts"
+import { coreFile, diskFile, kernelFile, tableFile } from "../disk/sources.ts"
 
 const PACKAGE = join(import.meta.dir, "..", "..", "..")
 export const Source = {
   LOCK: kernelFile("tables", "shared-lock.ts"),
   LAYOUT: kernelFile("tables", "store.ts"),
-  OWNER: kernelFile("tables", "owner.ts"),
+  OWNER: kernelFile("core", "table-owner.ts"),
   WAIT: kernelFile("tables", "lock.ts"),
-  DISK_STATE: kernelFile("tables", "disk-loss.ts"),
+  DISK_STATE: diskFile("loss.ts"),
   STORE: tableFile("shared-store.ts"),
   KERNEL: coreFile("combined", "kernel", "kernel.ts"),
   BURIAL: kernelFile("page", "burial.ts"),

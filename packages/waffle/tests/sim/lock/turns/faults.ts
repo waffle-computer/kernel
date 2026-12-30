@@ -13,7 +13,7 @@ export const faults = [
     "taken-in-two-steps",
     ALONE,
     LOCK,
-    "Atomics.compareExchange(w, Head.LOCK, 0, this.mine) === 0",
+    "Atomics.compareExchange(w, Head.LOCK, NO_HOLDER, this.mine) === NO_HOLDER",
     "Atomics.store(w, Head.LOCK, this.mine)",
   ),
   fault(

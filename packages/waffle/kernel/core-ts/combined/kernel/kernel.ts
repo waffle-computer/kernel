@@ -22,7 +22,7 @@ import { Answer, JobFor, WaitHow } from "../../../core/shared-numbers.ts"
 import type { Runs } from "../../../tables/commands.ts"
 import { ring } from "../../../lane/layout.ts"
 import { PIPE_TAG, QUARANTINE_TAG, MaskChange, Disposition, WaitEvent, WaitFor, Ready, WaitResult, type MemoryNeeds, type MemoryLimits, type MemoryRoom, type JobRequest, type ChildStart, type BellOf } from "../../../tables/process.ts"
-import { TableOwner } from "../../../tables/owner.ts"
+import { TableOwner } from "../../../core/table-owner.ts"
 const WORD_BITS = 32
 
 /** Blocks from `first` up to `end`. */

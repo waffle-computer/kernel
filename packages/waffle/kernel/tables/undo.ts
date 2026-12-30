@@ -6,6 +6,7 @@
 import { Head, InodeField as I, type Layout } from "./store.ts"
 
 const store = Atomics.store
+const EMPTY_LOG = 0
 
 /** Whether `address`, in the whole memory, is a word that is odd while something changes. */
 export function isSequenceWord(at: Layout, address: number): boolean {
@@ -48,6 +49,6 @@ export function settle(all: Int32Array, at: Layout): number {
   const count = Atomics.load(all, at.base + Head.UNDO)
   if (count < 0) closeSequences(all, at, -count)
   else undoAll(all, at, count)
-  store(all, at.base + Head.UNDO, 0)
+  store(all, at.base + Head.UNDO, EMPTY_LOG)
   return count
 }
