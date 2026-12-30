@@ -79,6 +79,7 @@ function lateSuite(name: string, dangers: Dangers, ...witnesses: readonly string
   return searchSuite({
     name,
     program: "late-program.ts",
+    usesStore: true,
     input: lateInput(dangers),
     checks: Object.values(LateCheck),
     witnesses: witnesses.concat(TOLD, UNREADABLE),
