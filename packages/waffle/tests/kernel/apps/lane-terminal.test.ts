@@ -7,7 +7,7 @@ import { Guest } from "../../../kernel/abi/wire.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
 import type { ToWaiting } from "../../../kernel/lane/lane-host.ts"
 import { ALWAYS } from "../../../kernel/lane/shapes.ts"
-import { Errno, exited } from "../../../kernel/tables/layout.ts"
+import { Errno, exited, Signal, signaled } from "../../../kernel/tables/layout.ts"
 import { FlowCall, Flush, Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -90,8 +90,8 @@ class Program {
     return [master, end]
   }
 }
-/** A page starts a program behind a lane, whose Worker this thread plays. Answers how it has ended, and what it found wrong. */
-async function played(run: (program: Program) => void): Promise<void> {
+/** A page starts a program behind a lane, whose Worker this thread plays. It leads a session, and ends with `status`. */
+async function played(run: (program: Program) => void, status = exited(SEVEN)): Promise<void> {
   let wrong: unknown
   lanes = await openLanes({ lane: PROGRAM }, ["lane"], {
     wanted: (_, _number, { lane, port }) => {
@@ -115,7 +115,7 @@ async function played(run: (program: Program) => void): Promise<void> {
   const pid = lanes.start(LANE)
   const ended = await lanes.ended()
   if (wrong) throw wrong
-  expect(ended).toEqual([pid, exited(SEVEN)])
+  expect(ended).toEqual([pid, status])
   expect(auditKernel(lanes.kernel)).toEqual([])
 }
 /** It has found something wrong, and its command still has to end. */
@@ -141,16 +141,15 @@ test(
   HANG_MS,
 )
 test(
-  "a leader that asks for the other end without O_NOCTTY has it as its terminal",
+  "a leader that opens the other end without O_NOCTTY has it as its terminal, and is hung up with it",
   () =>
     played((program) => {
       const [master, end] = program.openpty()
       expect(program.close(end)).toBe(0)
       const other = program.ioctl(master, Ioctl.TIOCGPTPEER, 0)
       expect(program.ioctl(other, Ioctl.TIOCGSID, OUT)).toBe(0)
-      expect(program.ioctl(other, Ioctl.TIOCNOTTY, 0)).toBe(0)
-      expect(program.ioctl(other, Ioctl.TIOCGSID, OUT)).toBe(-Errno.NOTTY)
-    }),
+      program.close(master)
+    }, signaled(Signal.HUP)),
   HANG_MS,
 )
 test(
