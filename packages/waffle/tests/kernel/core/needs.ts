@@ -1904,6 +1904,8 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "a thread gets no answer that was for the one that had its number before",
   "a write that waited for a save still ignores the previous thread's disk error",
   "a save is waited for whose number would say that there is nothing to save",
+  // The calls of `inotify` in TypeScript come with a file of their own, which isn't loaded here. They keep the directory.
+  "a watch is on what the path led to where the call began, wherever another thread goes while it waits",
 ])
 /** The build that a page gets doesn't tell its steps. */
 const isLeftOut = (name: string): boolean =>

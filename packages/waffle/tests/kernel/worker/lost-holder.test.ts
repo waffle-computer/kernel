@@ -34,7 +34,7 @@ await chooseForFile(afterAll)
 const HANG_MS = 20_000
 /** The Worker that is lost. */
 const LOST = 1
-const RETURN = Uint8Array.of(13)
+const NEWLINE = Uint8Array.of(10)
 
 async function until(isSo: () => boolean): Promise<void> {
   while (!isSo()) await Bun.sleep(1)
@@ -77,7 +77,7 @@ testReleased(
       hasHeld = other.kernel.holdThreads(thread)
       replace(...given)
     }
-    keys!.type(RETURN)
+    keys!.type(NEWLINE)
     await until(
       () => kernel.proc(slot, P.After) !== Job.None && kernel.proc(slot, P.FirstLeft) !== 0,
     )
