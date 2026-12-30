@@ -296,10 +296,7 @@ write a file in memory when the cache gets full
   volume 1: pages 0 → 1
   root fd 0: at 28572 → 28672
   the disk: its Worker is idle → awake
-  may stop with: /open/d/file: size 0 → 28672, holds nothing → 28672 bytes #7be36641, contents changed then → now, written then → now, changed then → now; volume 0: pages 0 → 1; volume 1: pages 0 → 1; root fd 0: at 28572 → 28672
-  with a disk:
-    - may stop with: /open/d/file: size 0 → 28672, holds nothing → 28672 bytes #7be36641, contents changed then → now, written then → now, changed then → now; volume 0: pages 0 → 1; volume 1: pages 0 → 1; root fd 0: at 28572 → 28672
-    + may stop with: the disk: its Worker is idle → awake
+  may stop with: the disk: its Worker is idle → awake
   no Linux has checked this: `world.by`
 
 write a file in memory when the maps of such files take half of the cache

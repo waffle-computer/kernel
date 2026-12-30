@@ -292,6 +292,7 @@ export const FILE_CASES: Cases = {
       w[Head.DISK_IDLE] = DiskState.IDLE
     },
     call: (p) => p.write(0, 100),
+    isDiskWokenByRust: true,
   },
   // The disk Worker can keep pages of such files, but not their maps.
   "write a file in memory when the maps of such files take half of the cache": {
