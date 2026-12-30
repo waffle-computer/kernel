@@ -254,19 +254,22 @@ export class Driver {
     return checked(await calls.files.patient(open, by), "/dev/null")
   }
 
-  private feeder(fd: number, bytes: Uint8Array): () => boolean {
+  private writer(fd: number): (bytes: Uint8Array) => number {
     const { pipes, kernel, slot } = this
+    if (pipes) return (bytes) => required(pipes.write(fd, bytes))
     const pipe = kernel.fileWord(kernel.file(slot, fd), F.Target)
+    return (bytes) => comparisonKernel(kernel).writePipe(slot, pipe, false, bytes)
+  }
+
+  private feeder(fd: number, bytes: Uint8Array): () => boolean {
+    const write = this.writer(fd)
     let fed = 0
     return () => {
-      if (fed < bytes.length) {
-        const left = bytes.subarray(fed)
-        const n = pipes
-          ? required(pipes.write(fd, left))
-          : comparisonKernel(kernel).writePipe(slot, pipe, false, left)
-        if (n === BLOCK) return false
-        if (n > 0) fed += n
-        if (n > 0 && fed < bytes.length) return false
+      const n = fed === bytes.length ? 0 : write(bytes.subarray(fed))
+      if (n === BLOCK) return false
+      if (n !== -Errno.PIPE) {
+        fed += checked(n, "write")
+        if (fed < bytes.length) return false
       }
       this.close(fd)
       return true

@@ -2,7 +2,7 @@
 import { expect, spyOn, test } from "bun:test"
 import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import { KernelError } from "../../../kernel/tables/kernel-error.ts"
-import { Errno, FD_PREOPEN, G, P, ROOT_UID, Signal } from "../../../kernel/tables/layout.ts"
+import { Errno, FD_PREOPEN, G, NO_BIRTH, P, ROOT_UID, Signal } from "../../../kernel/tables/layout.ts"
 import { formatFiles, Files, Kernel } from "../core.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Condemned } from "../../../kernel/tables/process.ts"
@@ -53,6 +53,8 @@ test("a stale birth cannot bind the test Worker or touch its area", () => {
   expect(() => bind(BIRTH + 1)).toThrow(Condemned)
   expect(Buffer.compare(before, new Uint8Array(memory))).toBe(0)
   expect(bind(BIRTH).kernel.isAllowed(BIRTH)).toBe(true)
+  page.allow(number, NO_BIRTH)
+  expect(() => bind(NO_BIRTH)).toThrow(Condemned)
 })
 
 testReleased(
@@ -133,6 +135,21 @@ testReleased("missing executables, EOF and fatal signals leave the next shell us
   }
 })
 
+testReleased("a pipe that fills many times delivers the last byte and EOF", async () => {
+  const host = await bootReleased()
+  const clean = inventory(host)
+  try {
+    const text = "abcdefghijklmno\n".repeat(12_000) + "end"
+    const stdin = new TextEncoder().encode(text)
+    expect(await sh(host, "cat", { stdin })).toMatchObject({ out: text, err: "", status: 0 })
+    clean()
+    expect(await sh(host, "echo done", { stdin })).toMatchObject({ out: "done\n", err: "", status: 0 })
+    clean()
+  } finally {
+    host.stop()
+  }
+})
+
 testReleased("an early terminal close releases the master and all three gifts", async () => {
   const host = await bootReleased()
   const clean = inventory(host)
@@ -204,3 +221,24 @@ for (const [reason, reply, errno] of [
     }
   })
 }
+
+testInRust("an exception after reserving the start request leaves PID 1 available", async () => {
+  const host = await bootReleased()
+  const clean = inventory(host)
+  const interrupted = new Error("interrupted handoff")
+  const start = spyOn(host.core!, "startFor").mockImplementationOnce(() => {
+    throw interrupted
+  })
+  try {
+    await expect(sh(host, "echo never", { isFirst: true })).rejects.toBe(interrupted)
+    expect(start).toHaveBeenCalledTimes(1)
+    expect(host.kernel.words[G.First]).toBe(0)
+    clean()
+    const first = await sh(host, "echo $$", { isFirst: true })
+    expect(first).toMatchObject({ out: `${FIRST_PID}\n`, err: "", status: 0 })
+    clean()
+  } finally {
+    start.mockRestore()
+    host.stop()
+  }
+})
