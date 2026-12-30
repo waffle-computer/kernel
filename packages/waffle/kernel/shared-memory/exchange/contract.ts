@@ -1,3 +1,6 @@
+/** A program Worker loads this only when a guest shares mapped files. */
+export const EXCHANGE_FILE = "exchange.wasm"
+
 // Mappings are whole 64 KiB pages. All pointers, sizes and piece indices are unsigned.
 // The Worker uses >>> 0 on i32 addresses before indexing a view, including above 2 GiB.
 export const StoreNotes = {

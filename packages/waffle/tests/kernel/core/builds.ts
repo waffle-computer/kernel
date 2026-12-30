@@ -3,7 +3,8 @@
  * variable or a file, because pages load it too.
  */
 import type { CoreModules, BytesOf, KernelLayout } from "../core.ts"
-import { CORE_FILE, EXCHANGE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
+import { EXCHANGE_FILE } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { loadModules, modulesFrom } from "../../../kernel/core/load.ts"
 import type { Areas } from "../../../kernel/core/tables.ts"
 

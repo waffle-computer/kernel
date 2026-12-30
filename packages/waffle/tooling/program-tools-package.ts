@@ -176,7 +176,7 @@ const KERNEL_ASSETS = {
   core: "kernel.wasm",
   /** `LANES_FILE` there. */
   lanes: "kernel-lanes.wasm",
-  /** `EXCHANGE_FILE` there. */
+  /** `EXCHANGE_FILE` in `kernel/shared-memory/exchange/contract.ts`. */
   exchange: "exchange.wasm",
   checksums: "kernel.sha256",
   inputHash: "kernel.input-hash",

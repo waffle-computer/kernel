@@ -11,7 +11,8 @@ import { execFileSync } from "node:child_process"
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { BRIDGE_SECTION } from "../kernel/abi/module-shape.ts"
-import { CORE_FILE, EXCHANGE_FILE, LANES_FILE } from "../kernel/core/source.ts"
+import { CORE_FILE, LANES_FILE } from "../kernel/core/source.ts"
+import { EXCHANGE_FILE } from "../kernel/shared-memory/exchange/contract.ts"
 import {
   type Allowed,
   finishModule,

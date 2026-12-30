@@ -1,6 +1,6 @@
-import { StoreNotes, type Exchange, type ExchangeImports } from "./contract.ts"
+import { EXCHANGE_FILE, StoreNotes, type Exchange, type ExchangeImports } from "./contract.ts"
 import type { Guest } from "../../abi/guest.ts"
-import { EXCHANGE_FILE, type ModuleOf } from "../../core/source.ts"
+import type { ModuleOf } from "../../core/source.ts"
 import {
   ABSENT,
   threadOf,

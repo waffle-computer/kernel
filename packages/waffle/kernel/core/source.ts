@@ -10,8 +10,6 @@ import type { PageInRust } from "./page-in-rust.ts"
 export const CORE_FILE = "kernel.wasm"
 /** The small module for programs behind lanes, which a page loads with the first of them. */
 export const LANES_FILE = "kernel-lanes.wasm"
-/** A program Worker loads this only when a guest shares mapped files. */
-export const EXCHANGE_FILE = "exchange.wasm"
 /** Gets the bytes of one module. A page and a process have different ways. */
 export type BytesOf = (file: string) => Promise<BufferSource>
 /** Gets one of them compiled. */
