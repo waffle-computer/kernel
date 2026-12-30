@@ -542,6 +542,48 @@ const cases: Cases = {
     f.equal("nothing is told", program.news(fd), Errno.AGAIN)
     f.isWhole(h)
   },
+  "nothing is lost when a file is written whose directory is gone"(f) {
+    const [h, program] = watching()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    f.equal("a directory", mkdir(h, "/open/one"), 0)
+    const file = h.open("/open/one/file", { write: true, flags: Open.CREAT })
+    f.equal("the tree is watched", program.observe(fd, "/open", Change.WRITTEN | Bit.RECURSIVE), 1)
+    const writes = (): void => {
+      program.list([BUFFER, 1])
+      f.equal("write", program.write(file), 0)
+    }
+    f.equal("the file goes", unlink(h, "/open/one/file"), 0)
+    writes()
+    f.equal("its directory is there", program.news(fd), "1:2 one/file")
+    f.equal("the directory goes", rmdir(h, "/open/one"), 0)
+    f.equal("nothing is written yet", program.news(fd), Errno.AGAIN)
+    writes()
+    f.equal("nobody is told that something is lost", program.news(fd), Errno.AGAIN)
+    f.equal("what is wrong", auditWatches(h.world.kernel).join("; "), "")
+    f.isWhole(h)
+  },
+  "a directory that is gone but open hears of its files, and the tree above it doesn't"(f) {
+    const [h, program] = watching()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    for (const path of ["/open/one", "/open/one/two"]) f.equal(path, mkdir(h, path), 0)
+    const file = h.open("/open/one/two/file", { write: true, flags: Open.CREAT })
+    const directory = h.open("/open/one/two")
+    f.isTrue(`it is open: ${directory}`, directory >= 0)
+    f.equal("the tree", program.observe(fd, "/open", Change.WRITTEN | Bit.RECURSIVE), 1)
+    f.equal("the directory", program.observe(fd, "/open/one/two", Change.WRITTEN), 2)
+    f.equal("the file goes", unlink(h, "/open/one/two/file"), 0)
+    for (const path of ["/open/one/two", "/open/one"]) f.equal(`${path} goes`, rmdir(h, path), 0)
+    program.news(fd)
+    program.list([BUFFER, 1])
+    f.equal("write", program.write(file), 0)
+    f.equal("only the directory is told", program.news(fd), "2:2 file")
+    f.equal("it closes", program.close(directory), 0)
+    f.equal("its watch ends", program.news(fd), `2:${Bit.IGNORED.toString(16)}`)
+    f.equal("write again", program.write(file), 0)
+    f.equal("nobody is told", program.news(fd), Errno.AGAIN)
+    f.equal("what is wrong", auditWatches(h.world.kernel).join("; "), "")
+    f.isWhole(h)
+  },
   "a read for no bytes says whether there is something to tell"(f) {
     const [h, program] = watching()
     const fd = program.inotify(Flag.NONBLOCK)!
