@@ -39,9 +39,9 @@ interface Next {
   readonly before?: (b: Scene) => void
   readonly act: (b: Scene) => void
 }
-const OTHER_PATH = "/open/other"
+export const OTHER_PATH = "/open/other"
 /** Behind the parts of the first file. */
-const PLACE = 10
+export const PLACE = 10
 const growsAll = (b: Scene): void => {
   b.f.equal("the other file: grow", b.resize(BOTH), 0)
   b.shows("the other file", 0, BOTH, 0)
@@ -115,9 +115,9 @@ function anotherAfter(
   return isStopped
 }
 
-const LONG = "/open/long"
+export const LONG = "/open/long"
 /** One change can't look at so many places, so a cut of it takes two. */
-function makeLong({ f, h, host }: Scene): void {
+export function makeLong({ f, h, host }: Scene): void {
   const { calls, caller } = host
   const fd = open(h, LONG, Open.CREAT)
   for (let at = 0; at <= STEP_LOOKS + PAGE_WORDS; at += PAGE_WORDS) {
@@ -208,22 +208,25 @@ export function besideCut(f: Findings): void {
   }
 }
 
-/** The handler jumps out of the long cut. The thread keeps that file then, until its next `truncate` by a path. */
-export function afterJump(f: Findings): void {
-  const s = new Scene(f, { bytes: PIECE })
-  leaveBehindEnd(s, PIECE)
-  makeLong(s)
+/** A handler jumps out of the long cut. The thread keeps that file then, until its next `truncate` by a path. */
+export function jumpsOut(s: Scene): void {
   const jump = (): never => {
     throw new Lost()
   }
   try {
     betweenCuts(s, jump)
-    f.isTrue("it has jumped", false)
+    s.f.isTrue("it has jumped", false)
   } catch (error) {
     if (!(error instanceof Lost)) throw error
   }
-  f.equal("let go", s.host.calls.let_go(s.host.caller), 0)
+  s.f.equal("let go", s.host.calls.let_go(s.host.caller), 0)
   keeps(s, "after the jump", Owner.ToCut, LONG)
+}
+export function afterJump(f: Findings): void {
+  const s = new Scene(f, { bytes: PIECE })
+  leaveBehindEnd(s, PIECE)
+  makeLong(s)
+  jumpsOut(s)
   f.equal("grow", s.resize(BOTH), 0)
   s.shows("the mapped file", PIECE, BOTH, 0)
   keeps(s, "after the growth", Owner.ToCut, LONG)

@@ -155,20 +155,6 @@ pub fn drop_charged(caller: u32) -> Result<(), Refusal> {
     }
     Ok(())
 }
-/// The thread resizes this file now. One of the page stops without a word when somebody has the lock, and then the next can be about
-/// another file. What the first has charged goes before that, in steps of their own. Answers whether this was one.
-#[inline(always)]
-pub fn drop_other(edit: Edit, thread: &Process, inode: InodeId) -> bool {
-    let has_other = thread
-        .cuts()
-        .get()
-        .charged()
-        .is_some_and(|other| other != inode);
-    if has_other {
-        drop_step(edit, thread);
-    }
-    has_other
-}
 /// [`drop_charged`] for a thread whose Worker is gone, all under one lock.
 #[inline(always)]
 pub fn drop_charged_of(edit: Edit, thread: &Process) {

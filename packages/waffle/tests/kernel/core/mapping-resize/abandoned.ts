@@ -58,9 +58,10 @@ export interface Caller {
 }
 type Grow = (s: Scene, by: Caller, size: number) => number
 export const byDescriptor: Grow = (_, { host, fd }, size) => host.resize(fd, size)
+const FAR = "a far pwrite"
 const ways: Readonly<Record<string, Grow>> = {
   ftruncate: byDescriptor,
-  "a far pwrite": (_, { host, fd }, size) => host.write(fd, size - 1, filled(1, 0)) - 1,
+  [FAR]: (_, { host, fd }, size) => host.write(fd, size - 1, filled(1, 0)) - 1,
   truncate: (s, { host, slot }, size) => byPath(s, host, slot, size),
 }
 /** How long the file is, and how long it would be. The first ones need no page of the map. */
@@ -222,7 +223,7 @@ export function goesOn(f: Findings): void {
       [PIECE, BOTH],
       [BOTH, PIECE],
     ] as const) {
-      if (to < from && grow !== byDescriptor) continue
+      if (to < from && name === FAR) continue
       for (let at = 1; returnsAfter(f, name, grow, from, to, at); at++) continue
     }
 }
@@ -247,7 +248,7 @@ function returnsAfter(
     f.equal("let go", host.calls.let_go(host.caller), 0)
   }
   const by = callerOf(s)
-  const call = (): number => (to < from ? host.resize(s.fd, to) : grow(s, by, to))
+  const call = (): number => grow(s, by, to)
   const what = `${name} from ${from} to ${to}, a handler after step ${at}`
   const errno = call()
   f.equal(what, errno, isAnew ? -Errno.BADF : 0)

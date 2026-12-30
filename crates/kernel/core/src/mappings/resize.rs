@@ -8,8 +8,9 @@
 //! a Worker may stop between any two steps.
 use super::access::{self, Part};
 use super::backing::Exposed;
+use crate::asks::identity;
 use crate::calls::{Caller, begin};
-use crate::cuts::{drop_charged, drop_other, end_charged, end_cut, note_charged};
+use crate::cuts::{drop_charged, end_charged, end_cut, note_charged};
 use crate::held::{Step, opened};
 use crate::inodes::{dirty_inode, lacks_room, no_room};
 use crate::memory_files::seals;
@@ -28,6 +29,7 @@ use ground::lock::{self, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::Area;
 use ground::tables::store::{Inode, PAGE_BYTES};
+use ground::word::Named;
 
 /// Beside the two numbers for one part, see `needs`.
 pub(crate) const RESIZE: i32 = TRANSFER + 1;
@@ -37,18 +39,35 @@ const READY: i32 = RESIZE + 1;
 const PREPARED: i32 = READY + 1;
 
 /// The thread keeps the file of a `truncate` by its path. When a handler has
-/// run since and pages were charged, it keeps none. Nothing has changed by
-/// then, and that call begins anew.
+/// run since, it can keep none or another one. Until the last length is there,
+/// that call begins anew.
 const KEPT: i32 = -1;
 
 const _: MappingResize = mapping_resize;
 
+/// Which file a call is for. Another can be behind the descriptor when a
+/// handler comes back, even in the same row, but no other has this number.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Whose {
+    inode: InodeId,
+    number: i32,
+}
+impl Whose {
+    #[inline(always)]
+    fn of(inode: InodeId) -> Whose {
+        Whose {
+            inode,
+            number: identity(inode.row()),
+        }
+    }
+}
+
 /// Says that `mapping_resize` has to do this. The host begins at once.
 #[inline(always)]
-pub(super) fn ask(area: &Area, goal: Goal, end: f64) {
+pub(super) fn ask(area: &Area, inode: InodeId, goal: Goal, end: f64) {
     put(area, goal as u32, end);
-    area.need_of().put(None);
-    area.need_count().put(0);
+    area.need_of().put(Some(inode));
+    area.need_count().put(Whose::of(inode).number as u32);
     area.need_first().put(RESIZE);
 }
 #[inline(always)]
@@ -119,6 +138,7 @@ pub(super) fn is_prepared(
 /// The host keeps this between two steps, all 64 bytes of it on the stage.
 #[derive(Clone, Copy)]
 struct Plan {
+    file: Whose,
     goal: Goal,
     end: u64,
     /// The size that the plan is for, or for `Clear` how far old bytes go.
@@ -143,14 +163,24 @@ const NOWHERE: u64 = u64::MAX;
 
 mod slot {
     const BYTES: u32 = size_of::<u64>() as u32;
+    /// The upper half has the row of the file.
     pub const GOAL: u32 = 0;
     pub const END: u32 = BYTES;
     pub const OLD: u32 = 2 * BYTES;
     pub const CURSOR: u32 = 3 * BYTES;
+    /// The upper half has the number of the file.
     pub const LOSSES: u32 = 4 * BYTES;
     pub const SINCE: u32 = 5 * BYTES;
     pub const OWN: u32 = 6 * BYTES;
     pub const CHANGED: u32 = 7 * BYTES;
+}
+#[inline(always)]
+fn pair(low: u32, high: i32) -> u64 {
+    u64::from(high as u32) << u32::BITS | u64::from(low)
+}
+#[inline(always)]
+fn high(pair: u64) -> i32 {
+    (pair >> u32::BITS) as i32
 }
 
 impl Plan {
@@ -160,6 +190,8 @@ impl Plan {
         if !area.need_first().is(RESIZE) {
             return Err(Errno::EINVAL);
         }
+        let inode = area.need_of().get().ok_or(Errno::EINVAL)?;
+        let number = area.need_count().get() as i32;
         let (goal, end) = taken(area);
         let goal = Goal::from_number(goal as i32).ok_or(Errno::EINVAL)?;
         let mut end = end as u64;
@@ -171,6 +203,7 @@ impl Plan {
             seen = Seen::NOTHING;
         }
         let plan = Plan {
+            file: Whose { inode, number },
             goal,
             end,
             old: 0,
@@ -184,11 +217,16 @@ impl Plan {
     #[inline(always)]
     fn load(area: &Area) -> Result<Plan, Errno> {
         let stage = area.stage();
+        let (goal, losses) = (stage.long(slot::GOAL), stage.long(slot::LOSSES));
         Ok(Plan {
-            goal: Goal::from_number(stage.long(slot::GOAL) as i32).ok_or(Errno::EINVAL)?,
+            file: Whose {
+                inode: InodeId::from_word(high(goal)).ok_or(Errno::EINVAL)?,
+                number: high(losses),
+            },
+            goal: Goal::from_number(goal as i32).ok_or(Errno::EINVAL)?,
             end: stage.long(slot::END),
             old: stage.long(slot::OLD),
-            losses: stage.long(slot::LOSSES) as u32,
+            losses: losses as u32,
             cursor: stage.long(slot::CURSOR),
             seen: Seen::load(area),
         })
@@ -196,11 +234,12 @@ impl Plan {
     #[inline(always)]
     fn save(&self, area: &Area) {
         let stage = area.stage();
-        stage.put_long(slot::GOAL, self.goal as u64);
+        let Whose { inode, number } = self.file;
+        stage.put_long(slot::GOAL, pair(self.goal as u32, inode.word()));
         stage.put_long(slot::END, self.end);
         stage.put_long(slot::OLD, self.old);
         stage.put_long(slot::CURSOR, self.cursor);
-        stage.put_long(slot::LOSSES, self.losses.into());
+        stage.put_long(slot::LOSSES, pair(self.losses, number));
         self.seen.save(area);
     }
 }
@@ -249,31 +288,34 @@ impl Seen {
     }
 }
 
-/// The file of the call, which its thread keeps from the first step on.
+/// The file of the call, and the open file if it has one.
 #[derive(Clone, Copy)]
 struct Target {
     inode: InodeId,
     handle: Option<HandleId>,
 }
+/// None when a handler has put something else there, or closed it. Only the
+/// first step has looked at the kind of the file and at the rights, so nothing
+/// else may be changed. One of `O_TRUNC` needs no right.
 #[inline(always)]
-fn target_of(me: Caller, fd: i32) -> Result<Target, Refusal> {
-    if fd == KEPT {
-        let inode = me.thread.cuts().get().inode().ok_or(Errno::EBADF)?;
-        return Ok(Target {
-            inode,
+fn target_of(me: Caller, fd: i32, file: Whose) -> Option<Target> {
+    let target = if fd == KEPT {
+        Target {
+            inode: me.thread.cuts().get().inode()?,
             handle: None,
-        });
-    }
-    // The first step has looked at the rights. One of `O_TRUNC` needs none.
-    let file = opened(me, fd, Step(step::LATER))?.row();
-    let handle = file.handle().get().ok_or(Errno::EBADF)?;
-    let Some(Node::Stored(inode)) = handle.row().node().get() else {
-        return Err(Errno::EBADF.into());
+        }
+    } else {
+        let handle = opened(me, fd, Step(step::LATER)).ok()?.row().handle();
+        let handle = handle.get()?;
+        let Some(Node::Stored(inode)) = handle.row().node().get() else {
+            return None;
+        };
+        Target {
+            inode,
+            handle: Some(handle),
+        }
     };
-    Ok(Target {
-        inode,
-        handle: Some(handle),
-    })
+    (Whose::of(target.inode) == file).then_some(target)
 }
 
 /// 1 while there is more to do. With `TRANSFER` the host clears that range of
@@ -288,6 +330,10 @@ fn run(outside: &mut Outside, me: Caller, fd: i32, action: i32) -> Result<bool, 
     let area = me.area();
     let action = Resize::from_number(action).ok_or(Errno::EINVAL)?;
     if action == Resize::Begin {
+        // One of the page stops without a word when somebody has the lock. The
+        // pages of that go first, or nobody would know of them any more. The
+        // tag is still there when this has to be made again.
+        drop_charged(me.number())?;
         // It has no part yet, and a need would lose the state. So this only
         // keeps the plan, before the step takes the tag away.
         Plan::begin(me)?;
@@ -295,11 +341,19 @@ fn run(outside: &mut Outside, me: Caller, fd: i32, action: i32) -> Result<bool, 
         return Ok(true);
     }
     access::begin_step(area);
-    match action {
-        Resize::Abandon => return give_up(me.number(), fd).map(|()| false),
-        Resize::Ready => return arm(me, fd).map(|()| false),
-        Resize::Begin | Resize::Continue => {}
+    let caller = me.number();
+    let done = match action {
+        Resize::Abandon => return give_up(caller, fd).map(|()| false),
+        Resize::Ready => arm(me, fd).map(|()| false),
+        Resize::Begin | Resize::Continue => go_on(outside, me, fd),
+    };
+    if matches!(done, Err(Refusal::Errno(_))) {
+        give_up(caller, fd)?;
     }
+    done
+}
+#[inline(always)]
+fn go_on(outside: &mut Outside, me: Caller, fd: i32) -> Result<bool, Refusal> {
     let caller = me.number();
     let ms = host::now(outside);
     let done = write_edit::<false, _>(outside, me.worker, |edit| {
@@ -307,16 +361,11 @@ fn run(outside: &mut Outside, me: Caller, fd: i32, action: i32) -> Result<bool, 
             .unpack()
             .map_err(Stopped::from)
     });
-    let refusal = match done {
-        Ok(more) => return Ok(more),
-        Err(Stopped::Room(_)) => Errno::ENOSPC.into(),
-        Err(Stopped::Halt(Halt::Refused(refusal))) => refusal,
-        Err(Stopped::Halt(Halt::Cold(_) | Halt::Torn)) => ground::trap(),
-    };
-    if matches!(refusal, Refusal::Errno(_)) {
-        give_up(caller, fd)?;
-    }
-    Err(refusal)
+    done.map_err(|stopped| match stopped {
+        Stopped::Room(_) => Errno::ENOSPC.into(),
+        Stopped::Halt(Halt::Refused(refusal)) => refusal,
+        Stopped::Halt(Halt::Cold(_) | Halt::Torn) => ground::trap(),
+    })
 }
 
 /// The plan stays on the stage between two calls. A function of its own: the
@@ -328,10 +377,15 @@ fn take_step(edit: Edit, caller: u32, fd: i32, ms: f64) -> Packed<Result<bool, H
 #[inline(always)]
 fn one_step(edit: Edit, me: Caller, fd: i32, ms: f64) -> Result<bool, Halt> {
     let mut plan = Plan::load(me.area())?;
-    let target = target_of(me, fd)?;
-    if drop_other(edit, me.thread, target.inode) {
-        return Ok(true);
-    }
+    let Some(target) = target_of(me, fd, plan.file) else {
+        if plan.goal != Goal::Clear {
+            return Err(Errno::EBADF.into());
+        }
+        // The file has its length. What is left in the homes goes with the
+        // next growth.
+        end_charged(*edit, me.thread);
+        return Ok(false);
+    };
     let more = plan.step(edit, me, target, ms).map_err(|halt| match halt {
         Halt::Cold(page) => Need::Page(target.inode, page).note(me.area()).into(),
         halt => halt,
@@ -347,6 +401,10 @@ fn one_step(edit: Edit, me: Caller, fd: i32, ms: f64) -> Result<bool, Halt> {
 fn give_up(caller: u32, fd: i32) -> Result<(), Refusal> {
     drop_charged(caller)?;
     let (me, mut outside) = begin(caller);
+    let Plan { file, seen, .. } = Plan::load(me.area())?;
+    if target_of(me, fd, file).is_none() {
+        return Ok(());
+    }
     if fd == KEPT {
         // The page names no version beside a path.
         return lock::with(&mut outside, me.worker, |locked| {
@@ -354,13 +412,15 @@ fn give_up(caller: u32, fd: i32) -> Result<(), Refusal> {
             Ok(())
         });
     }
-    let Seen { since, own, .. } = Seen::load(me.area());
+    let Seen { since, own, .. } = seen;
     if since == own {
         return Ok(());
     }
     // Nobody has changed the file, and the page can make the same call again.
     edit(&mut outside, me.worker, |edit| {
-        let inode = target_of(me, fd)?.inode;
+        let Some(Target { inode, .. }) = target_of(me, fd, file) else {
+            return Ok(());
+        };
         let contents = inode.row().contents();
         if contents.is(own) {
             edit.open(inode);
@@ -381,9 +441,13 @@ fn arm(me: Caller, fd: i32) -> Result<(), Refusal> {
         return Err(Errno::EINVAL.into());
     }
     let Plan {
-        end, old, losses, ..
+        file,
+        end,
+        old,
+        losses,
+        ..
     } = plan;
-    let inode = target_of(me, fd)?.inode;
+    let Target { inode, .. } = target_of(me, fd, file).ok_or(Errno::EBADF)?;
     put(area, losses, old as f64);
     area.need_of().put(Some(inode));
     area.need_count().put(pages_of(end as f64));

@@ -223,7 +223,7 @@ pub(crate) fn write(
     // the bytes too: they come into it after this edit.
     if pos > old && first(quiet, inode, old, end)?.is_some() {
         if !resize::is_prepared(quiet, me.area(), inode, end)? {
-            resize::ask(me.area(), Goal::Gap, end as f64);
+            resize::ask(me.area(), inode, Goal::Gap, end as f64);
             return Err(Refusal::Needs.into());
         }
         // With this edit the pages that were charged for it are in the file. A
@@ -271,7 +271,7 @@ fn change_size(edit: Edit, me: Caller, inode: InodeId, size: f64, ms: f64) -> Re
     // A longer file shows a home only after that is clear, and a Worker can be
     // gone between the edit and the transfer.
     if size > old || first(quiet, inode, part.end, high)?.is_some() {
-        resize::ask(me.area(), Goal::Size, size);
+        resize::ask(me.area(), inode, Goal::Size, size);
         return Ok(true);
     }
     part.require(quiet, me)?;

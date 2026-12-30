@@ -31,6 +31,12 @@ import {
   lostOverEnd,
   mappedLater,
 } from "./mapping-resize/lost-write.ts"
+import {
+  otherBehindDescriptor,
+  otherByPath,
+  otherInSameRow,
+  sameFileAgain,
+} from "./mapping-resize/other-file.ts"
 import { appendsBetween, beginsAgain } from "./mapping-resize/page-version.ts"
 import {
   filled,
@@ -442,6 +448,10 @@ const cases: Cases = {
   "a call that ends between any two steps leaves nothing charged": abandoned,
   "a call goes on after a handler has let go of its file": goesOn,
   "a call stops without a word before one for another file": thenAnother,
+  "a call stops without a word before a shorter one for the same file": sameFileAgain,
+  "a handler puts another file behind the descriptor": otherBehindDescriptor,
+  "a handler puts a new file into the row of the first": otherInSameRow,
+  "a handler cuts another file by its path": otherByPath,
   "a handler in the middle of a long cut stops a resize of its own": besideCut,
   "a resize works after a handler has jumped out of a long cut": afterJump,
   "another thread charges anew what goes with an abandoned call": besideAnother,
