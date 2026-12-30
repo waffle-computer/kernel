@@ -176,10 +176,20 @@ function checkSlots(
 function addSource(store: Tables, ino: number, slots: Set<number>, say: Say): void {
   const { w, at } = store
   const r = at.inode + ino * I.WORDS
-  const all = slotsFrom(store, w[r + I.AUX]!)
+  const all = sourceOf(store, ino)
   for (const slot of all) slots.add(slot)
   const hasPages = w.subarray(r + I.DIRECT, r + I.DOUBLE + 1).some((place) => place !== 0)
   if (all.size > (hasPages ? 2 : 1)) say(`file ${ino} has ${all.size} slots for its source`)
+}
+/** The slots of what stands for the contents of a file. */
+function sourceOf(store: Pick<Tables, "w" | "at">, ino: number): ReadonlySet<number> {
+  return slotsFrom(store, store.w[store.at.inode + ino * I.WORDS + I.AUX]!)
+}
+/** Whether a file can still have pages of the contents before these. They go by a size that it doesn't have any more. */
+export function hasFormerPages(store: Pick<Tables, "w" | "at">, ino: number): boolean {
+  const { w, at } = store
+  const isFile = w[at.inode + ino * I.WORDS + I.MODE]! >>> TYPE_SHIFT === FileType.FILE
+  return isFile && sourceOf(store, ino).size > 1
 }
 /** The slots from `first` on, one behind the other. It ends where a wrong list would go round or leave the table. */
 function slotsFrom({ w, at }: Pick<Tables, "w" | "at">, first: number): ReadonlySet<number> {
