@@ -205,6 +205,7 @@ type HostCalls<P> = Pick<
   | "leaveSpawn"
   | "signal"
   | "wouldHoldBack"
+  | "putMaskAside"
   | "preopen"
   | "argv"
   | "environ"
@@ -566,13 +567,6 @@ function comparisonImports<P>(
     return 0
   }
 
-  seat.notes.push({
-    putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing,
-    // Whoever waits with a mask puts the old one back, also after the wait of a call that then goes on.
-    forget: nothing,
-    // After a jump out of a handler nobody does, and the program has the mask that it has set itself.
-    leave: () => void calls.putMaskAside?.(seat.proc),
-  })
   /** `poll` with another signal mask while it waits. Its errors are negative. */
   function maskedPoll(
     inPtr: number,
@@ -933,9 +927,22 @@ export function makeImports<P>(
   wanted: readonly GuestImport[],
   seat: Seat<P>,
   guest: GuestMemory,
-  calls: Calls<P> | HostCalls<P>,
+  calls: Calls<P>,
   placement: Placement<P>,
   jobs?: () => ReturnType<typeof releasedImports>,
+): WebAssembly.Imports {
+  return hostImports(wanted, seat, guest, calls, placement, jobs ?? (() => releasedImports(seat, guest, calls)), calls)
+}
+
+/** Only the host callbacks are shared with a Worker whose descriptors and waits live in Wasm. */
+export function hostImports<P>(
+  wanted: readonly GuestImport[],
+  seat: Seat<P>,
+  guest: GuestMemory,
+  calls: HostCalls<P>,
+  placement: Placement<P>,
+  jobs: () => ReturnType<typeof releasedImports>,
+  comparisonCalls?: Calls<P>,
 ): WebAssembly.Imports {
   const store = (ptr: number, result: number): number => {
     if (result < 0) return -result
@@ -992,8 +999,15 @@ export function makeImports<P>(
       ? calls.tick(seat.proc)
       : calls.signal(seat.proc, signal, mode)
   const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
+  seat.notes.push({
+    putAside: () => calls.putMaskAside?.(seat.proc) ?? nothing,
+    // Whoever waits with a mask puts the old one back, also after the wait of a call that then goes on.
+    forget: nothing,
+    // After a jump out of a handler nobody does, and the program has the mask that it has set itself.
+    leave: () => void calls.putMaskAside?.(seat.proc),
+  })
   const comparison =
-    "read" in calls ? comparisonImports(seat, guest, calls, store, storeLong, isHeld) : undefined
+    comparisonCalls && comparisonImports(seat, guest, comparisonCalls, store, storeLong, isHeld)
   const blocking: Record<string, BlockingImport> = {
     "wasi_snapshot_preview1.random_get": waits(2, random, Restart.NOINTR),
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
@@ -1077,8 +1091,7 @@ export function makeImports<P>(
     const wait = blocking[key] ?? comparison?.blocking[key]
     const call = plain[key] ?? comparison?.plain[key]
     const known = wait ?? call
-    if (!known && module === "runtime_proc")
-      old ??= jobs?.() ?? ("read" in calls ? releasedImports(seat, guest, calls) : undefined)
+    if (!known && module === "runtime_proc") old ??= jobs()
     const spec = wait ?? old?.blocking[key]
     const direct = call ?? old?.plain[key]
     if (spec) space[name] = blockingImport(placement, seat, spec)
