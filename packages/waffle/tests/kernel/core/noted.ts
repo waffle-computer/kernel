@@ -7,6 +7,7 @@
  * A Worker that was told to stop may win the lock once more, and anybody may take it from there. So before it gives the lock
  * back, it has to look whether that is still its own.
  */
+import { forkChild } from "../processes.ts"
 import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
@@ -21,7 +22,7 @@ type Prepare = (h: Hand) => void
 const nothing: Prepare = () => {}
 const child = (h: Hand): Task => {
   const { kernel } = h.world
-  const slot = kernel.fork(h.task.slot)
+  const slot = forkChild(kernel, h.task.slot)
   return makeTask(slot, kernel.proc(slot, P.Pid))
 }
 const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand) => unknown]>> = {
@@ -46,14 +47,14 @@ const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand)
     },
     (h) => read(h, 0, 100),
   ],
-  fork: [nothing, (h) => h.world.kernel.fork(h.task.slot)],
+  fork: [nothing, (h) => h.world.processes.fork(h.task.slot)],
   exit: [
     (h) => {
       h.world.seat.proc = child(h)
     },
-    (h) => h.world.kernel.end(h.task.slot, 0),
+    (h) => h.world.processes.end(h.task.slot, 0),
   ],
-  wait: [(h) => h.world.kernel.end(child(h).slot, 0), (h) => wait(h)],
+  wait: [(h) => h.world.processes.end(child(h).slot, 0), (h) => wait(h)],
   "wait in vain": [(h) => void child(h), (h) => wait(h)],
 }
 

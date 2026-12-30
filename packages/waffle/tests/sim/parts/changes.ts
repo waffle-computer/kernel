@@ -6,6 +6,7 @@ import { Source as OfLock } from "../lock/changes.ts"
 const kernel = (name: string): string => coreFile("terminals", "kernel", name)
 export const Source = {
   KERNEL: OfLock.KERNEL,
+  OWNER: OfLock.OWNER,
   FAST: coreFile("combined", "core", "fast.ts"),
   EPOLL: kernel("epoll.ts"),
   EVENTS: kernel("events.ts"),

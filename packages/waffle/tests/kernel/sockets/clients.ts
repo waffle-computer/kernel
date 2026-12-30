@@ -58,7 +58,7 @@ export class Client {
     return new Line(this, fd)
   }
   end(): void {
-    this.beside.world.kernel.end(this.slot, 0)
+    this.beside.world.processes.end(this.slot, 0)
   }
 }
 

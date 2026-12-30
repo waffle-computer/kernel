@@ -3,6 +3,7 @@
  * file, and gets the row of the one before. The call is for the file before, or for what is at the descriptor now, and never for the
  * file of that process. Its position stays, and its kind, its rights and its volume count for nobody else. `between.ts` runs these.
  */
+import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/abi/file-calls.ts"
@@ -299,7 +300,7 @@ function tryRace(eachStep: typeof atEachStep, race: Race, then: Then, bad: strin
     if (errno !== 0) throw new Error(`${name}: it stays`)
     // Then the program has it open once, as a file that nobody shares.
     if (theirs !== undefined) by.close(helper, theirs)
-    if (then === Then.Ends) kernel.end(helper.slot, THREAD_OVER)
+    if (then === Then.Ends) endProcess(kernel, helper.slot, THREAD_OVER)
     const foreign = foreigners[foreigner](other)
     if (foreign < 0 || kernel.file(other.task.slot, foreign) !== row)
       throw new Error(`${name}: the row goes to nobody`)

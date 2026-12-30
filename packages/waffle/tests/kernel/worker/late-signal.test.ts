@@ -2,6 +2,7 @@
  * A signal for the process has come, and a thread that let it through stops doing so. Then its handler has run before, or
  * another thread that lets it through is woken for it.
  */
+import { HostSignals } from "../host-signals.ts"
 import { endProcess } from "../processes.ts"
 import { afterAll, expect, test } from "bun:test"
 import { SLOW } from "../../../kernel/abi/gate.ts"
@@ -58,8 +59,10 @@ function takerOf(all: Scene, sends: () => void): { taker: Thread; sleeper: Threa
 }
 
 const HOLDS: Readonly<Record<string, (thread: Thread, all: Scene) => void>> = {
-  "blocks it": ({ kernel, slot }) => kernel.changeMask(slot, MaskChange.Block, bits(USR1)),
-  "waits with another mask": ({ kernel, slot }) => void kernel.suspend(slot, bits(USR1)),
+  "blocks it": ({ kernel, slot }) =>
+    new HostSignals(kernel).changeMask(slot, MaskChange.Block, bits(USR1)),
+  "waits with another mask": ({ kernel, slot }) =>
+    void new HostSignals(kernel).suspend(slot, bits(USR1)),
   // The thread is still there after that call. Its end wakes somebody too, so that would hide what the call forgets.
   "makes its last call": (thread, all) => expect(retire(all, thread)).toBe(0),
   "puts its signals off and is gone": endByItself,
@@ -73,22 +76,22 @@ for (const [name, hold] of Object.entries(HOLDS))
     hold(taker, all)
     expect(wakesOf(all, sleeper)).not.toBe(before)
     expect(deliverable(sleeper)).toBe(true)
-    expect(sleeper.kernel.claimSignal(sleeper.slot)).toBe(USR1)
+    expect(new HostSignals(sleeper.kernel).claimSignal(sleeper.slot)).toBe(USR1)
   })
 test("another thread is woken for a signal that comes as a wait ends, whose old mask holds it back", () => {
   const all = caught()
   const sends = (): void => void send(all, USR1)
   const { taker, sleeper } = takerOf(all, sends)
-  expect(taker.kernel.claimSignal(taker.slot)).toBe(USR1)
+  expect(new HostSignals(taker.kernel).claimSignal(taker.slot)).toBe(USR1)
   mask(taker, USR1)
-  taker.kernel.suspend(taker.slot, 0)
+  new HostSignals(taker.kernel).suspend(taker.slot, 0)
   const before = wakesOf(all, sleeper)
   sends()
   expect(wakesOf(all, sleeper)).toBe(before)
-  taker.kernel.endSuspend(taker.slot)
+  new HostSignals(taker.kernel).endSuspend(taker.slot)
   expect(deliverable(taker)).toBe(false)
   expect(wakesOf(all, sleeper)).not.toBe(before)
-  expect(sleeper.kernel.claimSignal(sleeper.slot)).toBe(USR1)
+  expect(new HostSignals(sleeper.kernel).claimSignal(sleeper.slot)).toBe(USR1)
 })
 test("another thread is woken for the second of two signals that the handler of the first holds back", () => {
   const all = caught()
@@ -100,12 +103,13 @@ test("another thread is woken for the second of two signals that the handler of 
   })
   const before = wakesOf(all, sleeper)
   // As the C library runs a handler.
-  taker.kernel.critical(taker.slot, 1)
-  const first = taker.kernel.claimSignal(taker.slot)
-  taker.kernel.changeMask(taker.slot, MaskChange.Block, bits(USR1, USR2))
-  taker.kernel.critical(taker.slot, -1)
+  const signals = new HostSignals(taker.kernel)
+  signals.critical(taker.slot, true)
+  const first = signals.claimSignal(taker.slot)
+  signals.changeMask(taker.slot, MaskChange.Block, bits(USR1, USR2))
+  signals.critical(taker.slot, false)
   expect(wakesOf(all, sleeper)).not.toBe(before)
-  const taken = [first, sleeper.kernel.claimSignal(sleeper.slot)]
+  const taken = [first, new HostSignals(sleeper.kernel).claimSignal(sleeper.slot)]
   expect(new Set(taken)).toEqual(new Set([USR1, USR2]))
 })
 test("nobody is woken when a thread blocks a signal that has not come", () => {
@@ -113,7 +117,7 @@ test("nobody is woken when a thread blocks a signal that has not come", () => {
   const { second, third } = all
   send(all, USR1)
   const before = wakesOf(all, third)
-  second.kernel.changeMask(second.slot, MaskChange.Block, bits(USR2))
+  new HostSignals(second.kernel).changeMask(second.slot, MaskChange.Block, bits(USR2))
   expect(second.kernel.proc(second.slot, P.Blocked)).toBe(bits(USR2))
   expect(deliverable(second)).toBe(true)
   expect(wakesOf(all, third)).toBe(before)
@@ -135,7 +139,7 @@ test("a wait holds signals back when its mask lets none of those through that ar
   send(all, USR2)
   expect(holdsBack(all.second, bits(USR1))).toBe(false)
   expect(holdsBack(all.second, bits(USR1, USR2))).toBe(true)
-  kernel.critical(slot, 1)
+  new HostSignals(kernel).critical(slot, true)
   expect(holdsBack(all.second, -1)).toBe(false)
 })
 test("nothing is held back while the process is stopped, whatever the mask is", () => {
@@ -202,7 +206,7 @@ test("a pending signal is seen across a stop and resume", () => {
     expect(holdsBack(second)).toBe(true)
   } else resumeDuringLook(all)
   expect(second.kernel.isStopped(second.slot)).toBe(false)
-  expect(second.kernel.claimSignal(second.slot)).toBe(USR1)
+  expect(new HostSignals(second.kernel).claimSignal(second.slot)).toBe(USR1)
 })
 
 /** A thread blocks a signal without the lock, and `happens` comes at the given step of that. */
@@ -228,7 +232,7 @@ test.skipIf(isInRust)(
     const { result } = quickly(all, second, 0, () => {})
     expect(result).toBe(SLOW)
     expect(all.page.proc(second.slot, P.Blocked)).toBe(0)
-    expect(second.kernel.claimSignal(second.slot)).toBe(USR1)
+    expect(new HostSignals(second.kernel).claimSignal(second.slot)).toBe(USR1)
     expect(quickly(all, second, 0, () => {}).result).toBe(0)
     expect(all.page.proc(second.slot, P.Blocked)).toBe(bits(USR1))
   },
@@ -244,7 +248,7 @@ test.skipIf(!isInRust)(
     expect(all.page.proc(taker.slot, P.Blocked)).toBe(bits(USR1))
     expect(deliverable(taker)).toBe(false)
     expect(wakesOf(all, sleeper)).not.toBe(before)
-    expect(sleeper.kernel.claimSignal(sleeper.slot)).toBe(USR1)
+    expect(new HostSignals(sleeper.kernel).claimSignal(sleeper.slot)).toBe(USR1)
   },
 )
 testSteps(
@@ -277,7 +281,7 @@ testSteps("a signal that comes in the middle of that change is not lost either",
     const all = caught()
     // It lets the signal through until the change, and would be asked first.
     const { taker, sleeper } = takerOf(all, () => void send(all, USR1))
-    expect(taker.kernel.claimSignal(taker.slot)).toBe(USR1)
+    expect(new HostSignals(taker.kernel).claimSignal(taker.slot)).toBe(USR1)
     const before = wakesOf(all, sleeper)
     const quick = quickly(all, taker, step, () => void send(all, USR1))
     isInside = quick.isInside

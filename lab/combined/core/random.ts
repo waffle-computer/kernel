@@ -191,8 +191,8 @@ function otherStep(dice: Dice): Step {
     case 7: return make(`chmod ${path} ${mode}`, ({ by, seat }) => by.chmod(seat.proc, dir, path, mode), ({ model, process }) => model.chmodAt(process, dir, path, mode))
     case 8: return make(`chown ${path} ${user.uid}`, (world) => world.tryMaking({ kind: Making.ATTRIBUTES, path, owner: user }), ({ model }) => model.make({ kind: Making.ATTRIBUTES, path, owner: user }))
     case 9: return make(`chdir ${path}`, ({ by, seat }) => by.chdir(seat.proc, path), ({ model, process }) => model.chdir(process, path))
-    case 10: return make(`kill ${signal}`, ({ kernel, seat }) => kernel.kill(seat.proc.pid, signal), ({ model, process }) => model.raise(process, signal))
-    case 11: return make(`dispose ${signal} ${how}`, ({ kernel, seat }) => kernel.dispose(seat.proc.slot, signal, how, false), ({ model, process }) => model.dispose(process, signal, how))
+    case 10: return make(`kill ${signal}`, ({ signals, seat }) => signals.kill(seat.proc.pid, signal), ({ model, process }) => model.raise(process, signal))
+    case 11: return make(`dispose ${signal} ${how}`, ({ by, seat }) => by.changeSignal(seat.proc, signal, how), ({ model, process }) => model.dispose(process, signal, how))
     case 12: return make(`limit ${limit}`, ({ kernel, seat }) => void setProcessWord(kernel, seat.proc.slot, P.FileLimit, limit), ({ process }) => void (process.limit = limit))
     case 13: return make(`write ${fd}`, ({ by, seat }) => by.write(seat.proc, fd, new Uint8Array(size).fill(size)), ({ model, process }) => model.write(process, fd, size))
     default: return make(`umask ${mode}`, ({ by, seat }) => by.umask(seat.proc, mode & 0o77), ({ model, process }) => model.umask(process, mode & 0o77))
@@ -260,7 +260,7 @@ function run(seed: number, steps: number, every: number, from: number): RandomRe
     const task = tasks[who]!
     // A process that a signal ended makes no more calls. Another one takes its place.
     if (world.calls.gone(task)) {
-      world.kernel.end(task.slot, 0)
+      world.processes.end(task.slot, 0)
       tasks[who] = newTask(world, USERS[who]!)
       processes[who] = model.newProcess(USERS[who]!)
     }
