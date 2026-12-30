@@ -6,7 +6,7 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { wrapped } from "../../../kernel/abi/gate.ts"
 import { Jspi } from "../../../kernel/abi/placement.ts"
 import { Clock, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
-import { Errno, P } from "../../../kernel/tables/layout.ts"
+import { Errno, Futex, P } from "../../../kernel/tables/layout.ts"
 import { WaitResult } from "../../../kernel/tables/process.ts"
 import { sharedNow, setShared, toShared } from "../../../store/clock.ts"
 import { CheckedCore, TimedCore } from "../core/checked.ts"
@@ -175,6 +175,7 @@ testInRust(
       }
       expect(await resultOf(program, () => program.stat(PATH))).toBe(answer)
       expect(handled()).toBe(1)
+      expect(page.waits).toBe(answer === 0 ? 2 : 1)
       expect(page.questions.length).toBe(1)
       expectWhole(h, STAT)
     }
@@ -246,7 +247,15 @@ function twoThreads() {
   const second = new Program(h, 1, memory)
   second.by = secondThread(h)
   h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
-  const claims = (): void => expect(h.world.signals.claimSignal(h.task.slot)).toBe(Signal.INT)
+  let handled = 0
+  /** The first thread looks for its handler, takes the signal and does this. */
+  const onSignal = (act: () => number | Promise<number>): void => {
+    first.place.seat.dispatch = () => {
+      handled++
+      expect(h.world.signals.claimSignal(h.task.slot)).toBe(Signal.INT)
+      return act()
+    }
+  }
   const send = (): void => void h.world.signals.kill(h.task.pid, Signal.INT)
   /** What happens each time that it sleeps. */
   const acts: (() => void)[] = []
@@ -257,29 +266,31 @@ function twoThreads() {
   }
   const wait = (address: number, expected = 0): Promise<number> =>
     first.result(() => first.waitAt(address, expected))
+  /** Each of these waits had one signal, and no wake is left of it that the next wait would take for its own. */
   const isOver = (): void => {
     expect(acts).toEqual([])
+    expect(handled).toBe(1)
     expect(h.world.kernel.proc(h.task.slot, P.Waiters)).toBe(0)
+    expect(h.world.kernel.proc(h.task.slot, P.Futex)).toBe(Futex.None)
     expectWhole(h, WAIT)
   }
-  return { h, first, second, claims, send, acts, wait, isOver }
+  return { h, second, onSignal, send, acts, wait, isOver }
 }
 
 testInRust.each([
   ["sleeps until its own wake", false],
   ["sleeps until its own wake, also when the thread was woken before", true],
 ] as const)("the handler of a thread that is put aside %s", async (_, isWokenBefore) => {
-  const { first, second, claims, send, acts, wait, isOver } = twoThreads()
+  const { second, onSignal, send, acts, wait, isOver } = twoThreads()
   const inner: number[] = []
-  first.place.seat.dispatch = async () => {
-    claims()
+  onSignal(async () => {
     acts.push(() => {
       expect(second.wakeAt(OUTER, ALL)).toBe(0)
       expect(second.wakeAt(INNER, ALL)).toBe(1)
     })
     inner.push(await wait(INNER))
     return RAN
-  }
+  })
   acts.push(() => {
     if (isWokenBefore) expect(second.wakeAt(OUTER, ALL)).toBe(1)
     send()
@@ -292,13 +303,12 @@ testInRust.each([
 testInRust(
   "the handler of a thread that is put aside doesn't sleep when its word has changed",
   async () => {
-    const { first, claims, send, acts, wait, isOver } = twoThreads()
+    const { onSignal, send, acts, wait, isOver } = twoThreads()
     const inner: number[] = []
-    first.place.seat.dispatch = async () => {
-      claims()
+    onSignal(async () => {
       inner.push(await wait(INNER, 1))
       return RAN
-    }
+    })
     acts.push(send)
     expect(await wait(OUTER)).toBe(WaitResult.Woken)
     expect(inner).toEqual([WaitResult.Changed])
@@ -309,12 +319,9 @@ testInRust(
 testInRust(
   "a thread that is put aside keeps a wake that came before a signal whose handler doesn't run",
   async () => {
-    const { first, second, claims, send, acts, wait, isOver } = twoThreads()
+    const { second, onSignal, send, acts, wait, isOver } = twoThreads()
     // Another thread takes the signal first.
-    first.place.seat.dispatch = async () => {
-      claims()
-      return 0
-    }
+    onSignal(async () => 0)
     acts.push(() => {
       expect(second.wakeAt(OUTER, ALL)).toBe(1)
       send()
@@ -328,13 +335,10 @@ testInRust(
 testInRust(
   "a thread that is put aside keeps a wake that comes while it leaves its wait for a handler",
   async () => {
-    const { h, first, second, claims, send, acts, wait, isOver } = twoThreads()
+    const { h, second, onSignal, send, acts, wait, isOver } = twoThreads()
     const core = h.world.kernel.core!
     const leave = core.endWaitAt
-    first.place.seat.dispatch = async () => {
-      claims()
-      return 0
-    }
+    onSignal(async () => 0)
     let woken = 0
     acts.push(() => {
       send()

@@ -420,7 +420,8 @@ const cases: Readonly<Record<string, Case>> = {
     const [program, watching, timing] = [new Program(h), new Watching(h), new Timing(h)]
     const [timer, inner] = [timing.create(), watching.create()]
     watching.control(inner, Ctl.ADD, timer, Ready.In)
-    const asked = [timer, inner, timer, inner, timer, inner].map(toRead)
+    const copies = [timer, inner].map((fd) => program.dup(fd, 0)!)
+    const asked = [timer, inner].concat(copies, timer, inner).map(toRead)
     const all = asked.map((_, index) => `${index + 1} in`).join(", ")
     const heard = new Set<string>()
     // The clock goes on with each look at it, so the timer comes due between two looks, sooner or later in a poll.

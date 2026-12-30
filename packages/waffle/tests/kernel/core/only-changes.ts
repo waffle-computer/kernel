@@ -68,6 +68,33 @@ function hearsChanges(f: Findings, program: EventProgram, fd: number, isBetween 
   return epoll
 }
 
+/** A poll takes nothing, and says of a timer whether there is something to read. */
+function looks(
+  f: Findings,
+  program: EventProgram,
+  timer: number,
+  when: string,
+  isDue: boolean,
+): void {
+  f.equal(`${when}: a poll`, program.poll(toRead(timer), inTime(Clock.MONOTONIC, 0)), 0)
+  f.equal(`${when}: the answer`, program.heard, isDue ? "1 in" : "2 time")
+}
+/** Just before and just after each of the first two times of a timer. The clock stands meanwhile, and goes on only when it is set. */
+function comesTwice(f: Findings, program: EventProgram, timer: number): void {
+  f.equal("set", program.setTime(timer, inMs(LONG_MS, LONG_MS)), 0)
+  const epoll = hearsChanges(f, program, timer)
+  for (const time of [1, 2]) {
+    setShared(performance.timeOrigin + time * LONG_MS - 1)
+    looks(f, program, timer, `just before time ${time}`, false)
+    tells(f, program, epoll, `just before time ${time}`, "")
+    setShared(performance.timeOrigin + time * LONG_MS + 1)
+    tells(f, program, epoll, `time ${time}`, "0 in")
+    for (const when of ["once", "twice"]) looks(f, program, timer, `time ${time}, ${when}`, true)
+    f.equal("it counts it too", program.take(timer), 1n)
+    looks(f, program, timer, `after read ${time}`, false)
+  }
+}
+
 /** One has heard of the timer and sleeps, and then another one makes the `act`. Of the next time it has to hear again. */
 const sleepsOn =
   (isBetween: boolean, act: (other: EventProgram, timer: number) => unknown): Case =>
@@ -151,31 +178,11 @@ const cases: Readonly<Record<string, Case>> = {
   [TOLD](f) {
     const [h, program] = programOf()
     const timer = program.timerfd(Clock.MONOTONIC)!
-    // A poll takes nothing, and says of a timer whether there is something to read.
-    const looks = (when: string, isDue: boolean): void => {
-      f.equal(`${when}: a poll`, program.poll(toRead(timer), inTime(Clock.MONOTONIC, 0)), 0)
-      f.equal(`${when}: the answer`, program.heard, isDue ? "1 in" : "2 time")
+    try {
+      everyLook(0, () => comesTwice(f, program, timer))
+    } finally {
+      setShared(performance.timeOrigin)
     }
-    // The clock stands, and goes on only when it is set.
-    const passes = (ms: number): void => setShared(performance.timeOrigin + ms)
-    everyLook(0, () => {
-      try {
-        f.equal("set", program.setTime(timer, inMs(LONG_MS, LONG_MS)), 0)
-        const epoll = hearsChanges(f, program, timer)
-        for (const time of [1, 2]) {
-          passes(time * LONG_MS - 1)
-          looks(`just before time ${time}`, false)
-          tells(f, program, epoll, `just before time ${time}`, "")
-          passes(time * LONG_MS + 1)
-          tells(f, program, epoll, `time ${time}`, "0 in")
-          for (const when of ["once", "twice"]) looks(`time ${time}, ${when}`, true)
-          f.equal("it counts it too", program.take(timer), 1n)
-          looks(`after read ${time}`, false)
-        }
-      } finally {
-        setShared(performance.timeOrigin)
-      }
-    })
     // It counts only as many as there is room for, whether somebody has been told or not. A read gets the others too.
     const epoll = hearsChanges(f, program, timer)
     for (const isTold of [false, true]) {
@@ -183,7 +190,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("set", program.setTime(timer, often), 0)
       comesDue(h, timer)
       if (isTold) tells(f, program, epoll, "it came very often", "0 in")
-      looks("it came very often", true)
+      looks(f, program, timer, "it came very often", true)
       f.isTrue("it lost some", (program.take(timer) as bigint) > 2n ** 32n)
     }
     isGood(f, h)
