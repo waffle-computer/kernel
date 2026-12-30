@@ -3,7 +3,7 @@ import {
   StoreNotes,
   type Exchange,
   type ExchangeImports,
-} from "../../../../../crates/kernel/exchange/contract.ts"
+} from "../../../kernel/shared-memory/exchange/contract.ts"
 import type { FileAtomic } from "../../../kernel/shared-memory/exchange/exchange.ts"
 import { copy, fileOf, page, piece, scene, wasm } from "./fixture.ts"
 

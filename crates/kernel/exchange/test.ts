@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { StoreNotes, type Exchange, type ExchangeImports } from "./contract.ts"
+import { StoreNotes, type Exchange, type ExchangeImports } from "../../../packages/waffle/kernel/shared-memory/exchange/contract.ts"
 
 const wasm = new WebAssembly.Module(readFileSync(0))
 const { piece, batch, staged } = StoreNotes

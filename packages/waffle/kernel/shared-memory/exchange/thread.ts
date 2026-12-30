@@ -1,8 +1,4 @@
-import {
-  StoreNotes,
-  type Exchange,
-  type NotedProgram,
-} from "../../../../../crates/kernel/exchange/contract.ts"
+import { StoreNotes, type Exchange, type NotedProgram } from "./contract.ts"
 import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
 import type { Guest } from "../../abi/guest.ts"
 

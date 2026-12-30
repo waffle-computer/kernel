@@ -1,7 +1,7 @@
 // Run by store_notes.rs. Each memory is sparse, with one test region above the signed boundary.
 import assert from "node:assert/strict"
 import { modulePair } from "./module-pair.ts"
-import { StoreNotes } from "../../kernel/exchange/contract.ts"
+import { StoreNotes } from "../../../packages/waffle/kernel/shared-memory/exchange/contract.ts"
 
 const [plain, program] = modulePair()
 const area = 65536

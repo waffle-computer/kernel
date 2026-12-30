@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { StoreNotes } from "../../../../../crates/kernel/exchange/contract.ts"
+import { StoreNotes } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { batch, bind, copy, fileOf, first, page, piece, programAt, scene, turn } from "./fixture.ts"
 
 test("each thread notes kernel writes with the turn after re-entry, including the last piece", () => {

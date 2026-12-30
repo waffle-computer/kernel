@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { StoreNotes } from "../../kernel/exchange/contract.ts"
+import { StoreNotes } from "../../../packages/waffle/kernel/shared-memory/exchange/contract.ts"
 import { modulePair } from "./module-pair.ts"
 
 const [program, companion] = modulePair()

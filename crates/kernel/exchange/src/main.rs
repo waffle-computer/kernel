@@ -1,5 +1,5 @@
 //! Emit a module with no stack, data, or Rust references into concurrently writable memory.
-//! The host owns the file and holds its lock throughout exchange. See contract.ts.
+//! The host owns the file and holds its lock throughout exchange. See packages/waffle/kernel/shared-memory/exchange/contract.ts.
 #![forbid(unsafe_code)]
 mod merge;
 mod pick;

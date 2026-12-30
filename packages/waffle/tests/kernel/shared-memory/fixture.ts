@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process"
 import { resolve } from "node:path"
-import { StoreNotes, type NotedProgram } from "../../../../../crates/kernel/exchange/contract.ts"
+import { StoreNotes, type NotedProgram } from "../../../kernel/shared-memory/exchange/contract.ts"
 import { PAGE_BYTES } from "../../../memory/wasm-pages.ts"
 import { Guest } from "../../../kernel/abi/guest.ts"
 import { loadExchange } from "../../../kernel/shared-memory/exchange/exchange.ts"

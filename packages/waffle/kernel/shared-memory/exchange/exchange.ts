@@ -1,8 +1,4 @@
-import {
-  StoreNotes,
-  type Exchange,
-  type ExchangeImports,
-} from "../../../../../crates/kernel/exchange/contract.ts"
+import { StoreNotes, type Exchange, type ExchangeImports } from "./contract.ts"
 import type { Guest } from "../../abi/guest.ts"
 import type { ModuleOf } from "../../core/source.ts"
 import {
