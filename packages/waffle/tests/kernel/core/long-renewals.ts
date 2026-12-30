@@ -39,6 +39,8 @@ const [OLD, NEW, THIRD, EMPTY] = [0, 1, 2, 3]
 const SIZES = [2 * STEP_PAGES * PAGE + 100, 7000, STEP_PAGES * PAGE + 1, 0]
 const image = new Image(SIZES.map((size, seed) => programOf(size, seed + 1)))
 const TEXT = new Uint8Array(20).fill(0x77)
+/** What the page leaves of a file. Its map has no page of its own then. */
+const PART = 3 * PAGE + 5
 const LATER_MS = 1000
 
 /** The page's file at `TOOL`, with its bytes in the store: somebody had it open to write, and wrote nothing. */
@@ -351,8 +353,35 @@ const cases: Cases = {
       if (looks >= busy) lock.drop()
       f.equal(`busy at look ${busy}: the file`, scene.facts, `${expected}, here`)
       f.equal(`busy at look ${busy}: it is open`, handle !== undefined, expected === EMPTY)
-      if (handle !== undefined) ok(page.rust.close(handle))
+      if (handle !== undefined) f.equal("close", page.rust.close(handle), 0)
       scene.isWhole(f, `busy at look ${busy}`)
+    }
+  },
+  "the page cuts a long file to a part of it, or leaves it as it is when somebody has the lock"(f) {
+    for (const [busy, expected] of [
+      [1, `${OLD}, here`],
+      [2, `${PART} bytes, here`],
+    ] as const) {
+      const scene = new Scene()
+      const { page, world, clock: time } = scene
+      const handle = page.rust.open(TOOL, OpenFlag.WRITE, 0, AS_ITSELF)!
+      const lock = new LockKeeper({ memory: world.kernel.memory, at: world.at }, OTHER)
+      let looks = 0
+      time.beforeTime = () => {
+        if (++looks === busy) lock.take()
+      }
+      const errno = unlessTaken(() => page.rust.truncate(handle, PART))
+      time.beforeTime = undefined
+      if (looks >= busy) lock.drop()
+      const when = `busy at look ${busy}`
+      f.equal(`${when}: the file`, scene.facts, expected)
+      f.equal(`${when}: the answer`, errno, busy === 1 ? undefined : 0)
+      f.equal(`${when}: close`, page.rust.close(handle), 0)
+      const bytes = world.root.read(TOOL)
+      const isStart = Buffer.compare(bytes, image.programs[OLD]!.subarray(0, bytes.length)) === 0
+      f.isTrue(`${when}: other bytes`, isStart)
+      if (busy > 1) f.equal(`${when}: pages`, scene.pages, Math.ceil(PART / PAGE))
+      scene.isWhole(f, when)
     }
   },
   "somebody renames a long file while the page writes a text there"(f) {
