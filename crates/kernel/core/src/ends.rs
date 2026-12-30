@@ -496,14 +496,17 @@ fn tell_parent_of_end(me: Locked, slot: Slot) {
     me.set(above.child_pid(), row.pid().get());
     me.set(above.child_status(), row.status().get());
     me.set(row.worker(), Lives::Nowhere);
-    let is_unwanted = above.no_child_wait().get() || above.ignored().get().has(Signal::CHLD);
-    if is_unwanted {
+    let is_ignored = above.ignored().get().has(Signal::CHLD);
+    if is_ignored || above.no_child_wait().get() {
         vacate(me, slot);
     } else {
         me.set(row.state(), ProcessState::Zombie);
         tell_of_life(me, row.pid().get(), Life::Ended);
     }
-    send(me, parent, Signal::CHLD);
+    // As on Linux, not even one that blocks it finds it waiting then.
+    if !is_ignored {
+        send(me, parent, Signal::CHLD);
+    }
     wake_threads(me, parent);
 }
 /// Who gets the children of `slot`, which is over: process number 1, if it still runs.
