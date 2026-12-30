@@ -181,7 +181,7 @@ export class Page {
     this.state = 0
   }
   wake(): void {
-    this.own.kernel.wakeProcess(this.h.task.slot)
+    this.own.wakes.wakeProcess(this.h.task.slot)
   }
   /** Mounts a volume whose root has the number that the folder has in the first one. */
   mount(): void {

@@ -962,7 +962,7 @@ const cases: Readonly<Record<string, Case>> = {
           if (++waits === 1) return send(h)
           w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
           w[Head.SYNC_ERRNO] = errno
-          h.world.kernel.wakeDiskWaiters()
+          h.world.wakes.diskAnswered()
         }
         const want = name === "sync" ? 0 - errno : errno
         f.equal(`${name} that ends with ${errno}`, save(program, fd), want)
@@ -987,7 +987,7 @@ const cases: Readonly<Record<string, Case>> = {
         waits++
         w[Head.DOUBTS_SETTLED] = w[Head.FILE_DOUBTS]!
         w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
-        h.world.kernel.wakeDiskWaiters()
+        h.world.wakes.diskAnswered()
       }
       const waitsAfter = (doubts: number): number => {
         waits = 0
@@ -1867,7 +1867,7 @@ const cases: Readonly<Record<string, Case>> = {
     let waits = 0
     program.onPark = () => {
       if (++waits > 3) throw new Asleep("it waits again")
-      h.world.kernel.wakeProcess(h.task.slot)
+      h.world.wakes.wakeProcess(h.task.slot)
     }
     f.equal("sleep", program.sleep(Clock.MONOTONIC, LONG_SLEEP_MS, true), undefined)
     f.equal("waits", waits, 4)

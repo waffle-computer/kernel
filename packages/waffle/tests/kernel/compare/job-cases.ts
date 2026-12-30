@@ -635,12 +635,12 @@ const PAGES: Cases = {
   },
   "a thread falls asleep, is woken and goes on": {
     isInPieces: true,
-    call: ({ kernel, task: { slot } }) => {
+    call: ({ kernel, task: { slot }, world: { wakes } }) => {
       const isAsleep = (): boolean =>
         kernel.proc(slot, P.Asleep) === asleepAt(kernel.proc(slot, P.Wake))
       kernel.fallsAsleep(slot, kernel.proc(slot, P.Wake))
       const seen = [isAsleep()]
-      kernel.wakeProcess(slot)
+      wakes.wakeProcess(slot)
       seen.push(isAsleep())
       kernel.fallsAsleep(slot, kernel.proc(slot, P.Wake))
       kernel.wakesUp(slot)

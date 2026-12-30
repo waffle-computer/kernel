@@ -685,7 +685,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const [index, slot] of rows.entries()) {
       kernel.fallsAsleep(slot, kernel.proc(slot, P.Wake))
       f.equal("one sleeps", states(), ["SR", "RS"][index])
-      kernel.wakeProcess(slot)
+      look.h.world.wakes.wakeProcess(slot)
       f.equal("somebody has woken it", states(), "RR")
       kernel.wakesUp(slot)
       f.equal("it goes on", states(), "RR")

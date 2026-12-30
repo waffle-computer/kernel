@@ -3,6 +3,7 @@ import { openedProgram } from "./program-files.ts"
 import { programsFor } from "../../kernel/worker/starting.ts"
 import { HostSignals } from "./host-signals.ts"
 import { ProgramStarts } from "./program-start.ts"
+import { Wakes } from "./wakes.ts"
 import { WorkerJobs } from "./worker-jobs.ts"
 import { endProcess, ProcessCalls, programTask, setProcessWord } from "./processes.ts"
 import { GONE as HAS_LEFT } from "../../kernel/abi/calls.ts"
@@ -123,6 +124,7 @@ export class World implements Parts {
   readonly by = new Callers(this)
   readonly processes: ProcessCalls
   readonly signals: HostSignals
+  readonly wakes: Wakes
   readonly jobs: WorkerJobs
   readonly programs: ProgramStarts
   /** What root does, and what was there before a test begins. */
@@ -146,6 +148,7 @@ export class World implements Parts {
     this.kernel = kernel
     this.processes = new ProcessCalls(kernel)
     this.signals = new HostSignals(kernel)
+    this.wakes = new Wakes(kernel)
     this.jobs = new WorkerJobs(kernel)
     this.programs = new ProgramStarts(kernel)
     this.files = files

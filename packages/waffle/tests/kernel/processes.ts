@@ -1,9 +1,10 @@
 /** Process setup on the same tables and with the same host as the program under test. */
 import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
 import { type Kernel, startLocked } from "../../kernel/core.ts"
-import { P, PROC_BASE, ProcState, ROOT_UID } from "../../kernel/tables/layout.ts"
+import { Over } from "../../kernel/tables/apps.ts"
+import { G, P, PROC_BASE, ProcState, ROOT_UID } from "../../kernel/tables/layout.ts"
 import { completed } from "./host-reply.ts"
-import { StartingInRust } from "../../kernel/core/starting-in-rust.ts"
+import { required, StartingInRust } from "../../kernel/core/starting-in-rust.ts"
 import { startFirst } from "../../kernel/page/own/first.ts"
 
 /** A small kernel starts synchronously. A real page keeps the request until the lock is free. */
@@ -107,4 +108,13 @@ export class ProcessCalls {
   end(slot: number, status: number): void {
     endProcess(this.kernel, slot, status)
   }
+}
+
+/** The Rust host acquires the lock itself. The caller must be outside any change. */
+export function stopSystem(kernel: Kernel): void {
+  const { core } = kernel
+  if (!core) return kernel.forceStop()
+  const result = required({ kernel, forNotes: core }, "stop the system", (rust) => rust.forceStop())
+  if (result !== 0 || Atomics.load(kernel.words, G.Over) === Over.NO)
+    throw new Error(`system did not stop: ${result}`)
 }

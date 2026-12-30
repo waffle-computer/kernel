@@ -222,7 +222,7 @@ const cases: Readonly<Record<string, Case>> = {
       program,
       () => {
         until = h.task.deadline
-        h.world.kernel.wakeProcess(h.task.slot)
+        h.world.wakes.wakeProcess(h.task.slot)
       },
       () => {
         f.equal("until when it waits after a wake for nothing", h.task.deadline, until)
@@ -250,7 +250,7 @@ const cases: Readonly<Record<string, Case>> = {
       next(() => void typist.writeText(master, "a")),
       next(() => {
         until = h.task.deadline
-        h.world.kernel.wakeProcess(h.task.slot)
+        h.world.wakes.wakeProcess(h.task.slot)
       }),
       next(() => {
         f.equal("until when it waits after a wake for nothing", h.task.deadline, until)

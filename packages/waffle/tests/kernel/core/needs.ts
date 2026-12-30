@@ -164,10 +164,10 @@ class Cold {
   }
   /** The disk Worker is gone, as the page finds out. */
   lose(): void {
-    const { at, kernel } = this.h.world
+    const { at, wakes } = this.h.world
     this.isLost = true
     loseDisk(this.words, at, DISK_OWNER + 1)
-    kernel.wakeDiskWaiters()
+    wakes.diskAnswered()
   }
   /** From now on the disk has no room for more. `isNews`: something has changed since it found that out. */
   fillUp(isNews: boolean): void {
@@ -190,7 +190,7 @@ class Cold {
     this.f.isTrue("the program has a question", this.isAsked)
     words[question + LoadField.ERRNO] = errno
     words[question + LoadField.STATE] = LoadState.DONE
-    this.h.world.kernel.wakeDiskWaiters()
+    this.h.world.wakes.diskAnswered()
   }
   look(path: string): ReturnType<Hand["look"]> {
     this.f.equal(

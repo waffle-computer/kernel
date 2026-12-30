@@ -613,7 +613,7 @@ const cases: Cases = {
       [USR1, 0],
     ] as const) {
       const lanes = new Lanes()
-      const { files, kernel, root } = lanes.h.world
+      const { files, wakes, root } = lanes.h.world
       const questions: Question[] = []
       const what = `signal ${signal}`
       root.awaitNames(BROUGHT)
@@ -637,7 +637,7 @@ const cases: Cases = {
       await lanes.settle()
       f.equal(`${what}: handlers`, handled, 1)
       root.mkdir(`${BROUGHT}/new`)
-      if (files.questions.answer(questions[0]!, 0)) kernel.wakeProcess(program.seat.proc.slot)
+      if (files.questions.answer(questions[0]!, 0)) wakes.wakeProcess(program.seat.proc.slot)
       f.equal(`${what}: stat`, await lanes.through(looking), answer)
       f.equal(`${what}: questions`, questions.map((question) => question.name).join(), "new")
       f.equal(`${what}: calls in TypeScript`, lanes.missed.join(), "")
@@ -1213,7 +1213,7 @@ const cases: Cases = {
   // Made from the start again, it would add its bytes twice.
   async "a write that waits until the disk has it is made once"(f) {
     const { lanes, first, disturb } = two(new Lanes(true))
-    const { files, kernel } = lanes.h.world
+    const { files, wakes } = lanes.h.world
     const flags = FdFlag.APPEND | FdFlag.SYNC
     f.equal("open", await first.open(SAVED, RIGHT_WRITE, Open.CREAT, flags), 0)
     const fd = first.out
@@ -1240,7 +1240,7 @@ const cases: Cases = {
         disturb()
         files.w[Head.SYNC_ERRNO] = errno
         files.w[Head.SYNC_DONE] = wanted
-        kernel.wakeDiskWaiters()
+        wakes.diskAnswered()
         f.equal(what, await lanes.through(writing), errno)
         f.equal(`${what}: its count`, first.out, errno === 0 ? 10 : 0)
       }

@@ -391,7 +391,7 @@ function aColdDirectory(h: Hand): void {
 /** The first process waits for the disk, and is woken without what it needs. */
 function askDisk(h: Hand): void {
   awaitDisk(h)
-  h.world.kernel.wakeDiskWaiters()
+  h.world.wakes.diskAnswered()
 }
 /** One of its two threads makes the next call, in a directory whose names the page brings. */
 function worksWhereNamesCome(h: Hand): void {

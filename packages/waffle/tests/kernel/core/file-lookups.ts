@@ -148,13 +148,13 @@ const saving: Use = {
   name: "fsync",
   before: saved(Errno.IO, 1),
   call(h, fd) {
-    const { store, kernel } = h.world
+    const { store, wakes } = h.world
     const before = store[Head.SYNC_WANT]!
     const program = new Program(h)
     program.onPark = () => {
       store[Head.SYNC_DONE] = store[Head.SYNC_WANT]!
       store[Head.SYNC_ERRNO] = Errno.IO
-      kernel.wakeDiskWaiters()
+      wakes.diskAnswered()
     }
     const errno = program.sync(fd)!
     if (tallies.at(-1)?.calls.fd_sync?.missed !== 0) return "it goes on to TypeScript"

@@ -1,4 +1,7 @@
 /** For a tab that finds less in its volume than was saved, or that can't read all of it. */
+import { LANES } from "../../packages/waffle/kernel/tables/layout.ts"
+import { isDirty } from "../../packages/waffle/kernel/tables/disk.ts"
+import { LockKeeper, type Tables } from "../../packages/waffle/tests/kernel/lock-keeper.ts"
 import { PAGE } from "../../packages/waffle/kernel/tables/store.ts"
 import { Records } from "../../packages/waffle/kernel/tabs/record.ts"
 import { FileInMemory } from "../../packages/waffle/store/disk/memory-file.ts"
@@ -36,4 +39,13 @@ export async function loseCommit(volume: string): Promise<void> {
   const position = firstCommit(new Uint8Array(await (await file.getFile()).arrayBuffer()))
   await out.write({ type: "write", position, data: new Uint8Array(PAGE) })
   await out.close()
+}
+
+/** Tabs here never start lanes. Stand in for the absent Worker only after taking its lock. */
+export function stopIfUnsaved(tables: Tables, words: Int32Array): LockKeeper | undefined {
+  const worker = new LockKeeper(tables, LANES)
+  if (!worker.tryTake()) return undefined
+  if (isDirty(words)) return worker
+  worker.drop()
+  return undefined
 }

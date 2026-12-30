@@ -3,16 +3,13 @@ import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { playDisk } from "../faults/hold-disk.ts"
 import { Head } from "../../packages/waffle/kernel/tables/store.ts"
-import { MAX_WORKERS } from "../../packages/waffle/kernel/tables/layout.ts"
 import { failForGood } from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
-import { isDirty, isSaved } from "../../packages/waffle/kernel/tables/disk.ts"
+import { isSaved } from "../../packages/waffle/kernel/tables/disk.ts"
 import { watchDevice } from "./device.ts"
-import { filledPage, loseCommit } from "./lose-commit.ts"
+import { filledPage, loseCommit, stopIfUnsaved } from "./lose-commit.ts"
 import type { System } from "../../packages/waffle/kernel/page/system.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 
-/** The number in the lock of a Worker that no tab ever starts, so nobody takes it for its own. */
-const LAST_WORKER = MAX_WORKERS
 /** A Worker whose program never waits gives no answer. */
 const ANSWER_MS = 1000
 const noAnswer = (): Promise<string> =>
@@ -169,13 +166,8 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
    */
   async standStill(script: string) {
     const { kernel, files } = tab!.system!
-    const stopIfUnsaved = (): boolean => {
-      const isUnsaved = isDirty(files.w)
-      if (isUnsaved) Atomics.store(files.w, Head.LOCK, LAST_WORKER)
-      return isUnsaved
-    }
     do await tab!.sh(script)
-    while (!(await kernel.whenTaken(stopIfUnsaved)))
+    while (!stopIfUnsaved(kernel, files.w))
   },
   async numbers() {
     return tab!.system!.diskNumbers()
