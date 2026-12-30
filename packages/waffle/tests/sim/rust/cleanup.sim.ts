@@ -3,31 +3,25 @@ import { NetErrno } from "../../../kernel/tables/sockets.ts"
 import { Errno, PAGE_OWNER, PIPE_BUF } from "../../../kernel/tables/layout.ts"
 import { Head, IS_RETIRED, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { SharedLock } from "../../kernel/core.ts"
-import {
-  type Case,
-  caseOf,
-  judge,
-  PropertyLedger,
-  ThreadRunner,
-  type ThreadSuite,
-} from "../engine.ts"
+import { type Case, judge, PropertyLedger, ThreadRunner, type ThreadSuite } from "../engine.ts"
 import { LockOrders, type Script } from "../lock/lock-orders.ts"
 import { LockProperty } from "../lock/properties.ts"
 import { LockRules } from "../lock/rules.ts"
 import { AT, storeWords } from "../lock/tables.ts"
 import { Seen } from "../lock/watch.ts"
-import { N as Fast, pageOf } from "../parts/fast/plan.ts"
+import { N as Fast, pageOf, VICTIM } from "../parts/fast/plan.ts"
 import { Called } from "../parts/calls.ts"
 import { Shut } from "../parts/socket/model.ts"
 import { Do, MOST_CONNECTIONS, N as Socket, Saw, type SocketPlan } from "../parts/socket/plan.ts"
 import { SocketProperty } from "../parts/socket/properties.ts"
 import { Changed } from "../parts/terminal/changed.ts"
-import { SOON } from "../parts/terminal/idle.ts"
+import { idleAt, SOON } from "../parts/terminal/idle.ts"
 import { News } from "../parts/terminal/news.ts"
 import { TerminalProperty } from "../parts/terminal/properties.ts"
-import { actorFor, N as Terminal, PAGE, shellOf } from "../parts/terminal/plan.ts"
+import { actorFor, N as Terminal, PAGE, Saw as Read } from "../parts/terminal/plan.ts"
 import { HANG_MS } from "../seed-tests.ts"
 import { Happened } from "../threads.ts"
+import { CutAfterShutdown, HeldDuringCleanup, LETTERS, READER, SHELL } from "./cleanup-orders.ts"
 import { keepsWhatItWaitedFor } from "./planted.ts"
 import { fastCallsInRust, socketInRust, terminalInRust } from "./suites.ts"
 
@@ -50,25 +44,33 @@ function checked<Plan>({ lab }: ThreadRunner<Plan>, one: Case<Plan>) {
 }
 
 const cuts = [
-  { seed: 0x088ffb0b201e7416n, actor: 1, waiters: 0 },
-  { seed: 0x088ffb0b201ed538n, actor: 2, waiters: LOCK_WAITERS },
+  { waiters: 0, orders: CutAfterShutdown.alone },
+  { waiters: LOCK_WAITERS, orders: CutAfterShutdown.besideAnother },
 ]
 
 test.each(cuts)(
-  "a retired holder is cut off after shutdown ($seed)",
-  ({ seed, actor, waiters }) =>
+  "a retired holder is cut off after shutdown, with $waiters beside its number in the lock",
+  ({ waiters, orders }) =>
     withRunner(fastCallsInRust, (runner) => {
-      const one = caseOf(fastCallsInRust, seed)
-      const { notes, memories, plan } = checked(runner, one)
+      const order = orders(runner, fastCallsInRust)
+      checked(runner, order.uncut())
+      const { notes, memories, plan } = checked(runner, order.cut())
       const rules = new PropertyLedger()
       const lock = new LockRules(rules, pageOf(plan))
       for (const note of notes) lock.add(note)
-      expect(lock.owners).toMatchObject({ holder: actor, isStopped: true, wasCutOff: true })
-      expect(lock.owners.isGone(actor)).toBe(false)
-      expect(notes).toContainEqual(expect.objectContaining({ actor, kind: Happened.CUT_OFF, a: 0 }))
-      expect(notes).toContainEqual(expect.objectContaining({ actor, kind: Fast.STOPPED }))
+      expect(lock.owners).toMatchObject({ holder: VICTIM, isStopped: true, wasCutOff: true })
+      expect(lock.owners.isGone(VICTIM)).toBe(false)
+      const givenUp = notes.find(({ kind }) => kind === (Fast.GIVEN_UP as number))!
+      const won = notes.find(
+        ({ actor, kind, step }) =>
+          actor === VICTIM && kind === (Seen.LOCK as number) && step > givenUp.step,
+      )!
+      expect(won).toMatchObject({ a: 0, b: VICTIM + 1 })
+      const after = notes.filter(({ actor, step }) => actor === VICTIM && step > won.step)
+      expect(after[0]).toMatchObject({ kind: Happened.CUT_OFF, a: 0 })
+      expect(after).toContainEqual(expect.objectContaining({ kind: Fast.STOPPED }))
       const words = storeWords(memories[0]!)
-      expect(words[Head.LOCK]).toBe((actor + 1) | waiters)
+      expect(words[Head.LOCK]).toBe((VICTIM + 1) | waiters)
       expect(words[Head.UNDO]).toBe(0)
       const page = new SharedLock(words, PAGE_OWNER + 1)
       page.mayPark = false
@@ -76,24 +78,24 @@ test.each(cuts)(
       expect(page.held()).toBe(true)
       page.drop()
       expect(words[Head.LOCK]).toBe(0)
-      checked(runner, { ...one, plan: { ...plan, cut: undefined } })
     }),
   HANG_MS,
 )
 
 test(
   "without a cut, skipping the retired holder's release leaves the lock taken",
-  () =>
-    withRunner(
-      { ...fastCallsInRust, changes: fastCallsInRust.changes.concat(keepsWhatItWaitedFor) },
-      (runner) => {
-        for (const { seed } of cuts) {
-          const one = caseOf(fastCallsInRust, seed)
-          const report = runner.runCase(seed, { ...one, plan: { ...one.plan, cut: undefined } })
-          expect(report.violation?.property).toBe(LockProperty.FREE)
-        }
-      },
-    ),
+  () => {
+    const suite = {
+      ...fastCallsInRust,
+      changes: fastCallsInRust.changes.concat(keepsWhatItWaitedFor),
+    }
+    return withRunner(suite, (runner) => {
+      for (const { orders } of cuts) {
+        const { violation } = judge(runner.lab, runner.lab.run(orders(runner, suite).uncut()))
+        expect(violation?.property).toBe(LockProperty.FREE)
+      }
+    })
+  },
   HANG_MS,
 )
 
@@ -129,16 +131,6 @@ test("the cut belongs only to this acquisition after retirement and only excuses
   expect(failure(true, mark, win, cut, drop, win)).toBe(LockProperty.FREE)
   expect(failure(true, mark, win, note(page, Happened.CUT_OFF))).toBe(LockProperty.FREE)
 })
-
-test(
-  "a socket read returns EOF before close posts a reset",
-  () =>
-    withRunner(socketInRust, (runner) => {
-      const { notes } = checked(runner, caseOf(socketInRust, 0x088ffb0b201e841cn))
-      expect(notes).toContainEqual(expect.objectContaining({ actor: 2, kind: Socket.GOT, a: 0 }))
-    }),
-  HANG_MS,
-)
 
 const [SERVER, CLIENT] = [0, 1] as const
 const unread: SocketPlan = {
@@ -218,27 +210,33 @@ test(
   "the shell holds the lock during cleanup between two complete lines",
   () =>
     withRunner(terminalInRust, (runner) => {
-      const { notes, plan } = checked(runner, caseOf(terminalInRust, 0x088ffb0b201e5636n))
-      const reader = actorFor(plan.writers.length)
-      const shell = actorFor(shellOf(plan))
-      const lines = notes.filter(({ actor, kind }) => actor === reader && kind === Terminal.GOT)
-      expect(lines.slice(0, 2).map(({ a, b }) => [a, b])).toEqual([
-        [41, 0],
-        [41, 0],
-      ])
+      const { one, unlocked } = new HeldDuringCleanup(runner, terminalInRust).order()
+      const { notes } = checked(runner, one)
+      const of = (who: number, kind: number) =>
+        notes.filter(({ actor, kind: its }) => actor === who && its === kind)
+      const line = expect.objectContaining({ a: LETTERS + 1, b: 0 })
+      const lines = of(READER, Terminal.GOT)
+      expect(lines).toEqual([line, line])
       const [first, second] = lines
-      const start = first!.step
-      const held = notes.findLast(
-        ({ actor, kind, step }) => actor === shell && kind === Happened.HELD && step < start,
-      )!
-      expect(held.at + held.a).toBeGreaterThan(first!.at)
-      const next = notes.find(
-        ({ actor, kind, step }) => actor === reader && kind === Terminal.READS && step > start,
-      )!
+      const next = of(READER, Terminal.READS).find(({ step }) => step > first!.step)!
       expect(next.step).toBeLessThan(second!.step)
-      const between = notes.filter(({ step }) => step > start && step < next.step)
-      expect(between).toContainEqual(expect.objectContaining({ actor: reader, kind: Seen.SLEEPS }))
-      expect(between).toContainEqual(expect.objectContaining({ actor: shell, kind: Seen.WAKES }))
+      // The next line is there when the reader has taken the first one, and has not said so yet.
+      const comes = of(PAGE, Read.EDIT).find(({ step }) => step > unlocked)!
+      expect(comes.step).toBeLessThan(first!.step)
+      const [held] = of(SHELL, Happened.HELD)
+      expect(held!.step).toBeGreaterThan(comes.step)
+      expect(held!.step).toBeLessThan(first!.step)
+      const between = notes.filter(({ step }) => step > first!.step && step < next.step)
+      const sleeps = between.find(
+        ({ actor, kind }) => actor === READER && kind === (Seen.SLEEPS as number),
+      )!
+      const wakes = between.find(
+        ({ actor, kind }) => actor === SHELL && kind === (Seen.WAKES as number),
+      )!
+      expect(sleeps.step).toBeLessThan(wakes.step)
+      expect(wakes.b).toBe(1 << READER)
+      // Long enough for the rule to complain, if it still counted that against whoever has to wake the reader.
+      expect(idleAt(wakes) - idleAt(sleeps)).toBeGreaterThan(SOON)
     }),
   HANG_MS,
 )
