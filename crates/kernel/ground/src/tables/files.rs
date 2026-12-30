@@ -20,7 +20,6 @@ const WORD: u32 = 4;
 row! {
     /// An open file. Several descriptors may share it, also of several processes.
     File at file, file::WORDS, aligned 4 {
-        /// Nothing for a kind of file that only TypeScript knows.
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;

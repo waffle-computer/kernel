@@ -134,16 +134,10 @@ pub fn usual_mode() -> Mode {
 /// A side belongs to whoever has opened the master.
 #[inline(always)]
 fn rights_of(terminal: &Terminal) -> Rights {
-    let mode = terminal.mode().get();
     Rights {
         uid: terminal.owner().get(),
         gid: GROUP,
-        // One without any permissions still says that it is a device.
-        mode: if mode == Mode::FREE {
-            usual_mode()
-        } else {
-            mode
-        },
+        mode: terminal.mode().get(),
     }
 }
 /// Everybody may open these, and what they get is their own.

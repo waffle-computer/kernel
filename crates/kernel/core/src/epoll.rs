@@ -136,8 +136,8 @@ fn look_at_quiet(locked: Locked, thread: Slot, now: Now, epoll: EpollId) -> Resu
         let row = watch.row();
         let ready = readiness(locked, thread, now, row.file().get(), Want::READ).unpack()?;
         let news = row.events().get().of(ready);
-        // Looking at a timer that is due tells its list, and so does whoever sends a signal. Only TypeScript sends some and tells
-        // nobody. Whoever wants to hear only of changes doesn't hear of those.
+        // Looking at a timer that is due tells its list, and so does whoever sends a signal. So whoever wants to hear only of changes
+        // hears of those there.
         let is_known = row.is_ready().get() || row.events().get().is_edge();
         if news.is_any() && !is_known {
             make_ready(locked, watch);

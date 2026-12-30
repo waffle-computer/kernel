@@ -66,7 +66,6 @@ row! {
         /// The thread whose `read` has waited longest. Others get nothing until that is over, whoever wakes first. On Linux a `read`
         /// has `atomic_read_lock` for that.
         reader: Word<OrZero<Slot>> = READER;
-        /// The core in TypeScript, which makes some terminals before this one can, leaves it empty.
         mode: Word<Mode> = MODE;
     }
 }

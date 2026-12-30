@@ -4,7 +4,7 @@
 //! [`lists_of`] which lists somebody has to be on to hear when that may have changed. Whoever changes such a file calls
 //! [`wake_waiters`](crate::waits::wake_waiters) for these lists. What the answers rest on is in the file of the feature.
 //!
-//! Rust knows every kind there is. For a file that is closed, [`Behind::Elsewhere`], TypeScript makes the whole call.
+//! A file that is closed is [`Behind::Elsewhere`], and has no answer.
 use crate::calls::{Behind, Caller};
 use crate::pipes::{self, End};
 use crate::waits::look_again_at;
@@ -40,7 +40,7 @@ impl Now {
 /// Why a file has no answer.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Unsaid {
-    /// It is of no kind that Rust knows, so TypeScript makes the call.
+    /// The file is closed by now.
     Elsewhere,
     /// It has to know what time it is.
     NeedsClock,
