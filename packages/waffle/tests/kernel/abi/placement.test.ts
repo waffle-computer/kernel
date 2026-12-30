@@ -8,6 +8,7 @@ import {
   parkPlacement,
   Restart,
 } from "../../../kernel/abi/placement.ts"
+import { SLOW } from "../../../kernel/abi/gate.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 
 interface Proc {
@@ -319,6 +320,29 @@ describe.each(["placement", "parked"] as const)("a quiet call that waits, %s", (
     const call = begins[kind](placements[kind].blocking(seat, twice({ isQuiet })))
     await expect((async () => call(0, 0))()).rejects.toBe(LEAVE)
     expect(did).toEqual({ asked: 0, waits: 1, ticks: 0 })
+  })
+})
+describe.each(["placement", "parked"] as const)("a call that keeps its turn, %s", (kind) => {
+  const answers = { call: () => 5 }
+  test.each([
+    ["at once", 0, answers],
+    ["at once, after a quick try", 0, { ...answers, quick: () => SLOW }],
+    ["after a wait", 1, {}],
+  ])("goes on with its answer %s, and the next call rests", async (_when, slept, more) => {
+    let [looks, waits] = [0, 0]
+    // Its turn is over, or it is stopped.
+    const calls = { ...quiet, spent: () => ++looks > 0 } as Calls<Proc>
+    const seat = newSeat<Proc>({ name: "a" })
+    const placement = {
+      placement: jspiPlacement<Proc>(calls, async () => void waits++),
+      parked: parkPlacement<Proc>(calls, () => void waits++),
+    }[kind]
+    const make = (spec: BlockingImport): unknown =>
+      begins[kind](placement.blocking(seat, spec))(0, 5)
+    expect(await make(once(0, { ...more, keepsTurn: true }))).toBe(5)
+    expect([looks, waits]).toEqual([0, slept])
+    expect(await make(once(0, answers))).toBe(5)
+    expect(looks).toBeGreaterThan(0)
   })
 })
 describe.each(["placement", "parked"] as const)("a signal that nobody takes, %s", (kind) => {
