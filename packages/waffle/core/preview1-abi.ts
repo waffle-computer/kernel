@@ -292,7 +292,7 @@ const WASI_THREADS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new 
   [WasiThreads.Spawn, fn([I32])],
 ])
 
-const DEFAULT_NAMESPACES: ReadonlyMap<string, ReadonlyMap<string, WasmFunctionSignature>> = new Map(
+export const DEFAULT_NAMESPACES: ReadonlyMap<string, ReadonlyMap<string, WasmFunctionSignature>> = new Map(
   [
     [WasmImportModule.WasiPreview1, WASI_PREVIEW1_SIGNATURES],
     [WasmImportModule.RuntimeFs, RUNTIME_FS_SIGNATURES],
