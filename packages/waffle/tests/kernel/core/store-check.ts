@@ -5,9 +5,14 @@
  * can name those that no test has come to.
  */
 import {
+  MAX_MEMORY_MAPS,
+  MEMORY_MAP_BASE,
+  MemoryMap,
   MAX_MEMORY_OBJECTS,
   MEMORY_OBJECT_BASE,
   MemoryObject,
+  MemoryObjectKind,
+  MemoryPart,
 } from "../../../kernel/core/regions.ts"
 import {
   F,
@@ -203,6 +208,7 @@ interface Rows {
 }
 /** The tables for `Fresh::of`. Whoever gives a new one `HasState` adds it here. */
 const ROWS: readonly Rows[] = [
+  { first: MEMORY_MAP_BASE, words: MemoryMap.WORDS, count: MAX_MEMORY_MAPS, state: MemoryMap.Part },
   {
     first: MEMORY_OBJECT_BASE,
     words: MemoryObject.WORDS,
@@ -318,6 +324,21 @@ export const readSites = async (module = "kernel"): Promise<readonly Site[]> =>
     new TextDecoder().decode(await coreFile(`checked/${module}-sites.json`)),
   ) as readonly Site[]
 
+/** Busy is a separate lock. Its owner can return it without the kernel
+ * lock. Burial also returns it after committing Torn. Undo cannot put a
+ * dead owner back once a waiter has been notified. Check the exact field
+ * and atomic instruction, including the row kind shared with file rows. */
+function partLock(site: Site, word: number, words: Int32Array): boolean {
+  if (word < MEMORY_OBJECT_BASE || word >= MEMORY_MAP_BASE) return false
+  if ((word - MEMORY_OBJECT_BASE) % MemoryPart.WORDS !== MemoryPart.Busy) return false
+  if (site.op !== "I32AtomicRmwCmpxchg") return false
+  if (words[word - MemoryPart.Busy + MemoryPart.Kind] !== MemoryObjectKind.Part) return false
+  return (
+    site.within.includes("mappings::turns::unlock") ||
+    site.within.includes("mappings::turns::mapping_busy")
+  )
+}
+
 /** Only the build for tests can be asked. */
 export async function checkStores(core: string | undefined): Promise<void> {
   if (core !== Core.CHECKED) return
@@ -364,6 +385,7 @@ export async function checkStores(core: string | undefined): Promise<void> {
         return
       }
       if (isPrivate(address)) return
+      if (partLock(site, word, words)) return
       if (!isMine()) {
         if (!isIn(WITHOUT_LOCK, site)) say("without the lock")
         return

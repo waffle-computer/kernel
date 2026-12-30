@@ -43,7 +43,7 @@ const ELEM_MODE_PASSIVE = 1
 const NameSubsection = { Function: 1, Global: 7 } as const
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 
-class BinaryReader {
+export class BinaryReader {
   offset = 0
   readonly bytes: Uint8Array
   constructor(bytes: Uint8Array) {
@@ -190,7 +190,7 @@ function skipLimits(reader: BinaryReader, path: string, sharedAllowed: boolean):
   if (flags & 1) reader.integer()
 }
 
-function skipConstExpr(reader: BinaryReader, path: string, addressTaken: Set<number>): void {
+export function skipConstExpr(reader: BinaryReader, path: string, addressTaken: Set<number>): void {
   for (;;) {
     const opcode = reader.byte()
     if (opcode === WasmOp.End) return

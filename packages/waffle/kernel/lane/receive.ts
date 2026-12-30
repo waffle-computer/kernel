@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** The Worker that answers all lanes. */
+import { workerBuffers } from "../shared-memory/delivery/worker.ts"
 import { admissionBy } from "../worker/admission/office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
@@ -61,6 +62,8 @@ async function start(
   await host.open()
 }
 function take(message: ToLaneWorker): void {
+  if ("home" in message || "forgetPart" in message || "answeredPart" in message)
+    return host!.core && workerBuffers(host!.core).receive(message)
   if ("compiled" in message) host!.learn(message.compiled)
   if ("compiledFile" in message) host!.learnFile(message.compiledFile)
   if ("lost" in message) host!.lose(message)

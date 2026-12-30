@@ -9,9 +9,10 @@ use wafflify::interrupt::Profile;
 use wafflify::lazy::TargetOrdinals;
 use wafflify_cli::{check_cutoff, receipt_json};
 
-fn prepare(input: &[u8], profile: Profile) -> Result<(Vec<u8>, String), String> {
+fn prepare(input: &[u8], profile: Profile, notes: u32) -> Result<(Vec<u8>, String), String> {
     let mut options = ProcessOptions::default();
     options.interrupt.profile = profile;
+    options.interrupt.store_notes = (notes != 0).then_some(notes);
     let result = wafflify::process(input, &options).map_err(|error| error.to_string())?;
     check_cutoff(
         result.cutoff_breaches,
@@ -23,7 +24,7 @@ fn prepare(input: &[u8], profile: Profile) -> Result<(Vec<u8>, String), String> 
 
 /// The message is the receipt on success or a UTF-8 diagnostic on failure.
 #[unsafe(no_mangle)]
-pub extern "C" fn process(supervised: bool) -> bool {
+pub extern "C" fn process(supervised: bool, notes: u32) -> bool {
     let profile = if supervised {
         Profile::Supervised
     } else {
@@ -31,7 +32,7 @@ pub extern "C" fn process(supervised: bool) -> bool {
     };
     with_call(|call| {
         let input = core::mem::take(&mut call.input);
-        match prepare(&input, profile) {
+        match prepare(&input, profile, notes) {
             Ok((bytes, receipt)) => {
                 call.output = bytes;
                 call.message = receipt;

@@ -6,6 +6,7 @@ pub mod fifos;
 pub mod files;
 pub mod global;
 pub mod locks;
+pub mod mappings;
 pub mod memory_groups;
 pub mod memory_objects;
 pub mod mounts;

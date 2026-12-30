@@ -112,6 +112,7 @@ pub extern "C" fn replace(
 pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     let row = home.row();
     me.savepoint();
+    crate::mappings::lifecycle::detach(me, row);
     begin_program(me, row);
     // Such a signal has ended it, so nothing follows.
     if row.after().is(Job::None) {

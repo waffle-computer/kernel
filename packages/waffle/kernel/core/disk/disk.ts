@@ -312,6 +312,8 @@ export const inRust =
 
 /** What the disk Worker does in the tables that programs use too. */
 export interface DiskParts {
+  /** Nothing where the core is in TypeScript. */
+  readonly core?: RustCore
   readonly make: MakeHelpers
   /** Wakes everybody who waits for the disk. */
   readonly answered: () => void
@@ -331,6 +333,6 @@ export function diskFrom(
     // A host-side unlock must serve the same terminal notes as an unlock inside Rust.
     around.mutex.onDropped = () => instance.lookAfter()
     const core = new DiskCore(instance)
-    return { make: inRust(core), answered: () => core.answered() }
+    return { core: instance, make: inRust(core), answered: () => core.answered() }
   }
 }

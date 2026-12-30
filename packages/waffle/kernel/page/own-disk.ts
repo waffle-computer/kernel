@@ -147,6 +147,7 @@ export class OwnDisk {
     }
   }
   private hear(data: FromDisk): void {
+    if ("bufferNews" in data) return
     this.erasing?.moved()
     if ("here" in data) this.here.resolve()
     else if ("stage" in data) this.hooks.tellStage(data.stage, data.detail)

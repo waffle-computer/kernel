@@ -659,6 +659,12 @@ fn life(worker: Owner) -> i32 {
 fn life_of(worker: Owner) -> &'static Word<i32> {
     head().retired().at(worker.word() as u32)
 }
+/// A stopped Worker leaves outstanding part ownership to burial, which
+/// invalidates the copies before waking the next holder.
+#[inline(always)]
+pub fn is_retired(worker: Owner) -> bool {
+    life_of(worker).load() & store::IS_RETIRED != 0
+}
 /// What the lock says when this Worker has it, as `ownerWord` in TypeScript. The next one with the same number has another word.
 /// So who has looked at the lock and swaps later doesn't take it from that one by mistake.
 #[inline(always)]

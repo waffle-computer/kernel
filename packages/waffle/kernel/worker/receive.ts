@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
+import { workerBuffers } from "../shared-memory/delivery/worker.ts"
 import { admissionBy } from "./admission/office.ts"
 import type { WorkerCalls } from "./task/binding.ts"
 import type { KnownMemory } from "./shared-images.ts"
@@ -95,6 +96,8 @@ export function workerWith<C extends WorkerCalls>(build: Bind<C>) {
       host.open()
       return
     }
+    if ("home" in data || "forgetPart" in data || "answeredPart" in data)
+      return host.core && workerBuffers(host.core).receive(data)
     if ("id" in data) return serve(data.id, ops[data.op as keyof typeof ops], data.args)
     if ("graphics" in data) return page.hear(data)
     if ("forkFile" in data) return takeForkFile(data)

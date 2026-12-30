@@ -24,6 +24,7 @@ export interface OpenVolume {
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
   readonly kernel: TableOwner
+  readonly receiveMessages?: boolean
   readonly disk: SharedDisk
   readonly file: OpenFile
   /** Gives its lock back to other tabs, and gets it again. */
@@ -42,6 +43,7 @@ export async function keepSaving(open: OpenVolume): Promise<void> {
     disk,
     file,
     sleep: diskSleep(w, kernel),
+    receiveMessages: open.receiveMessages,
     takeLock: async (signal) => void (giveBack = await take(signal)),
     giveLockBack: () => giveBack(),
   })

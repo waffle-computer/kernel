@@ -4,6 +4,8 @@ import type { BellOf } from "../tables/process.ts"
 import { type Kernel, newMemory, wordsOf, unlessTold } from "../core.ts"
 import { DISK_OWNER, G, HOME, LANES, NO_BIRTH, NONE } from "../tables/layout.ts"
 import { type KernelLayout, kernelLayout, type Sizes } from "../tables/memory.ts"
+import type { PageBuffers } from "../shared-memory/delivery/page.ts"
+import { systemBuffers } from "../shared-memory/delivery/system.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import type { CoreModules } from "../core/core.ts"
@@ -349,6 +351,7 @@ export class System {
   readonly core: PageInRust | undefined
   readonly files: PageFiles
   readonly watches: ReturnType<typeof attachHandles>
+  readonly buffers: PageBuffers | undefined
   readonly remotes = new Map<number, Remote>()
   /** Settled when the disk Worker is gone, however it ended. */
   private diskGone: Promise<void> | undefined
@@ -426,6 +429,7 @@ export class System {
     this.memory = memory
     this.kernel = kernel
     this.core = core
+    this.buffers = core && systemBuffers(this, core, this.watchEnd.signal)
     const { forkTool } = options.sources
     this.forkFiles = new ForkFiles({
       tool: forkTool,
@@ -713,6 +717,7 @@ export class System {
       else if ("notLinked" in data) giveUp(new WebAssembly.LinkError(data.notLinked))
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
+      else if ("wantPart" in data || "leavingPart" in data) this.buffers?.receive(remote, data)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
       else if ("graphics" in data) this.hearAboutGraphics(remote, data)
@@ -754,6 +759,7 @@ export class System {
   }
   private welcome(remote: Remote): void {
     remote.works = true
+    this.buffers?.welcome(remote)
     this.starts.succeeded()
     this.sayRoom()
     void this.watchOver(remote)
@@ -1253,7 +1259,8 @@ export class System {
       this.watchEnd.abort()
       const isFree = this.own?.end()
       this.pageLock.release()
-      void endMemory(this.options, this.lockNames)
+      this.buffers?.stop()
+      void endMemory(this.options, this.lockNames, this.buffers)
       // Else a start right after this one hears that somebody has the volume.
       await isFree
     }
@@ -1339,10 +1346,13 @@ export class System {
 async function endMemory(
   { counted, locks = navigator.locks }: SystemOptions,
   names: Iterable<string>,
+  buffers?: PageBuffers,
 ): Promise<void> {
   if (!counted) return
   const exits = await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
-  counted.end(exits.every(({ status }) => status === "fulfilled"))
+  const proven = exits.every(({ status }) => status === "fulfilled")
+  buffers?.end(proven)
+  counted.end(proven)
 }
 function imageBytes({ bytes, vouched, adapted }: ImageData): number {
   return bytes.byteLength + (vouched?.byteLength ?? 0) + (adapted?.byteLength ?? 0)

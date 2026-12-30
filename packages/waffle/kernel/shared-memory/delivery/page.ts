@@ -1,0 +1,210 @@
+import { bytes } from "../../../memory/platform.ts"
+import {
+  SharedMemoryAdmissionError,
+  type RuntimeReservations,
+} from "../../../memory/reservations.ts"
+import { Answer, DISK_OWNER, Errno, type RustCore } from "../../core.ts"
+import { BufferAction, PartState } from "../calls.ts"
+import { StoreNotes } from "../exchange/contract.ts"
+import type { FromPage, Recipient, ToPage } from "./mail.ts"
+import { known, PageTable, pause } from "./table.ts"
+
+const LABEL = "control"
+const PIECE_BYTES = StoreNotes.piece + BigUint64Array.BYTES_PER_ELEMENT
+const SHARED = 1
+
+interface Destinations {
+  all(): Iterable<Recipient>
+  current(target: Recipient): boolean
+  wake(owner: number): void
+  failed(error: unknown): void
+}
+
+export class PageBuffers {
+  private readonly homes = new Map<number, SharedArrayBuffer>()
+  private readonly tails = new Map<number, Promise<number>>()
+  private readonly table: PageTable
+
+  constructor(
+    page: { readonly ready: RustCore | undefined },
+    private readonly ledger: RuntimeReservations | undefined,
+    private readonly workers: Destinations,
+  ) {
+    this.table = new PageTable(page)
+  }
+
+  get(part: number): SharedArrayBuffer | undefined {
+    return this.homes.get(part)
+  }
+
+  request(part: number): Promise<number> {
+    return this.queue(part, () => this.deliver(part))
+  }
+
+  /** Only after the Worker has joined. A rejected start never acquires a bit. */
+  welcome(target: Recipient): void {
+    for (const part of this.homes.keys()) void this.queue(part, () => this.deliver(part, target))
+  }
+
+  receive(target: Recipient, message: ToPage): void {
+    if (!this.workers.current(target)) return
+    if ("leavingPart" in message) return this.leaving(message.leavingPart)
+    const { wantPart: part, request } = message
+    const result = this.queue(part, () => this.deliver(part, target))
+    void result.then((errno) => {
+      if (!this.table.closed && this.workers.current(target))
+        this.post(target, { answeredPart: part, request, errno })
+    })
+  }
+
+  /** After the save owner has entered Leaving and let go of Busy. */
+  leaving(part: number): void {
+    void this.queue(part, () => this.retire(part))
+  }
+
+  /** Stop accepting work before waiting for physical exits. */
+  stop(): void {
+    this.table.stop()
+  }
+
+  end(proven: boolean): void {
+    this.stop()
+    for (const buffer of this.homes.values()) {
+      if (proven) this.ledger?.release(LABEL, buffer)
+      else this.ledger?.charge(LABEL, buffer)?.unproven()
+    }
+    this.homes.clear()
+  }
+
+  /** Only requests for the same row have to wait for one another. */
+  private queue(part: number, work: () => Promise<number>): Promise<number> {
+    const before = this.tails.get(part) ?? Promise.resolve()
+    const next: Promise<number> = before
+      .then(work)
+      .catch((error: unknown) => {
+        this.workers.failed(error)
+        return Errno.IO
+      })
+      .finally(() => {
+        if (this.tails.get(part) === next) this.tails.delete(part)
+      })
+    this.tails.set(part, next)
+    return next
+  }
+
+  private async deliver(part: number, target?: Recipient): Promise<number> {
+    const { state, row } = await this.table.read(part)
+    if (target && !this.workers.current(target)) return Errno.AGAIN
+    if (state < 0) return -state
+    if (!row || state === PartState.Leaving) return Errno.AGAIN
+    if (state === PartState.Refused) return Errno.NOMEM
+    if (target?.number === DISK_OWNER && !row.stored) return Errno.AGAIN
+    if (state !== PartState.Asked) {
+      const buffer = this.homes.get(part)
+      if (!buffer) return Errno.IO
+      return target ? this.share(part, buffer, target) : Answer.DONE
+    }
+    return this.publish(part, row.pieces, target)
+  }
+
+  private async publish(part: number, pieces: number, target?: Recipient): Promise<number> {
+    let buffer = this.allocate(pieces)
+    if (!buffer && (await this.makeRoom())) buffer = this.allocate(pieces)
+    if (!buffer) {
+      const answer = await this.table.change(part, BufferAction.Refuse)
+      return answer === Answer.DONE ? Errno.NOMEM : -answer
+    }
+    this.homes.set(part, buffer)
+    let error: number = Answer.DONE
+    for (const recipient of this.workers.all()) {
+      const result = await this.share(part, buffer, recipient)
+      if (recipient.worker === target?.worker) error = result
+    }
+    const ready = await this.table.change(part, BufferAction.Ready)
+    if (ready === -Errno.AGAIN) this.leaving(part)
+    return ready === Answer.DONE ? error : -ready
+  }
+
+  private allocate(pieces: number): SharedArrayBuffer | undefined {
+    if (!this.ledger || this.table.closed) return
+    try {
+      return this.ledger.buffer(LABEL, {
+        kind: "fixed-buffer",
+        length: bytes(pieces * PIECE_BYTES),
+      })
+    } catch (error) {
+      if (!(error instanceof SharedMemoryAdmissionError || error instanceof RangeError)) throw error
+      return undefined
+    }
+  }
+
+  private async makeRoom(): Promise<boolean> {
+    for (const [part, home] of Array.from(this.homes)) {
+      const { state } = await this.table.read(part)
+      if (home !== this.get(part)) return true
+      if (state !== PartState.Leaving) continue
+      await this.queue(part, () => this.retire(part))
+      return true
+    }
+    return false
+  }
+
+  private async share(part: number, buffer: SharedArrayBuffer, target: Recipient): Promise<number> {
+    const owner = target.number
+    const result = await this.table.step((calls, caller) => {
+      if (!this.workers.current(target)) return -Errno.AGAIN
+      const sent = calls.call("mapping_buffer", caller, part, BufferAction.Share, owner)
+      if (sent !== SHARED) return sent
+      return this.post(target, { home: part, buffer }) ? Answer.DONE : SHARED
+    })
+    if (result !== SHARED) return result === Answer.DONE ? Answer.DONE : -result
+    // The post threw. Nobody received this instance, and this row's next
+    // delivery cannot start before we have undone this particular Share.
+    const undone = await this.table.change(part, BufferAction.Drop, owner)
+    if (undone !== Answer.DONE && !this.table.closed)
+      throw new Error(`cannot undo delivery of mapped part ${part} (${undone})`)
+    return Errno.IO
+  }
+
+  private post({ number, worker }: Recipient, message: FromPage): boolean {
+    try {
+      worker.postMessage(message)
+    } catch (error) {
+      this.workers.failed(error)
+      return false
+    }
+    this.workers.wake(number)
+    return true
+  }
+
+  private async retire(part: number): Promise<number> {
+    const { state, row } = await this.table.read(part)
+    if (state !== PartState.Leaving || !row) return Errno.AGAIN
+    for (const target of this.workers.all()) {
+      if (!known(row, target.number)) continue
+      await this.recall(part, target)
+    }
+    for (;;) {
+      const result = await this.table.change(part, BufferAction.Free)
+      if (result !== -Errno.BUSY) {
+        if (result === Answer.DONE) this.release(part)
+        return Math.abs(result)
+      }
+      await pause()
+    }
+  }
+
+  private async recall(part: number, target: Recipient): Promise<void> {
+    while (!this.table.closed && this.workers.current(target)) {
+      if (this.post(target, { forgetPart: part })) return
+      await pause()
+    }
+  }
+
+  private release(part: number): void {
+    const buffer = this.homes.get(part)
+    if (!buffer) return
+    this.homes.delete(part)
+    this.ledger?.release(LABEL, buffer)
+  }
+}

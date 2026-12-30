@@ -6,6 +6,7 @@ use crate::entries::free_pieces;
 use crate::held::{Step, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::{ends_before, stop_of};
+use crate::mappings::access::{self, Source};
 use crate::needs::Need;
 use crate::notices::tell_open;
 use crate::pages::{
@@ -37,6 +38,7 @@ use ground::word::Named;
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, place: f64, bytes: u32, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
+    access::begin_step(me.area());
     let (step, spot) = (Step(how), Spot(place));
     let is_alone = me.is_alone();
     let file = match opened(me, fd, step) {
@@ -472,6 +474,7 @@ fn write_from(
     if count == 0 {
         return Err(Errno::EFBIG.into());
     }
+    let route = access::write(edit, me, inode, start, count)?;
     let spared = Spared::by(edit, from.len().div_ceil(PAGE_BYTES));
     edit.open(inode);
     let cleared = if start > size {
@@ -479,7 +482,13 @@ fn write_from(
     } else {
         None
     };
-    let replaced = copy_in(edit, inode, from.part(0, count), start, size, spared)?;
+    let (count, replaced) = match route {
+        Source::Pages(count) => {
+            let replaced = copy_in(edit, inode, from.part(0, count), start, size, spared)?;
+            (count, replaced)
+        }
+        Source::Home(count) => (count, Replaced::NONE),
+    };
     replaced.before(cleared).end(edit);
     let end = start + count as f64;
     if spot.is_position() {
@@ -605,8 +614,11 @@ pub fn clear_past_end(
     };
     let index = page_index(size);
     let offset = page_offset(size, index);
+    if offset == 0 || access::mapped(edit.quiet(), inode, size as u64)? {
+        return Ok(None);
+    }
     let old = place_of(inode.row(), index);
-    if offset == 0 || old == Place::Hole {
+    if old == Place::Hole {
         return Ok(None);
     }
     let page = page_to_write(edit, inode, index, EXTENT, spared).unpack()?;
@@ -621,6 +633,7 @@ pub fn clear_past_end(
 #[unsafe(no_mangle)]
 pub extern "C" fn truncate(caller: u32, fd: i32, size: i64, how: u32) -> Reply {
     let (me, mut outside) = begin(caller);
+    access::begin_step(me.area());
     resize_open(&mut outside, me, fd, size, Step(how)).into()
 }
 #[inline(always)]
@@ -645,7 +658,7 @@ fn resize_open(
             return Ok(false);
         }
         let Target { handle, inode, .. } = target_of(Some(edit.quiet()), me, fd, step)?;
-        let is_more_left = resize_far(edit, me.process, inode, size, ms)?;
+        let is_more_left = access::resize(edit, me.number(), inode, size, ms).unpack()?;
         keep(*edit, me, file, step);
         // Once for the whole call.
         if !is_more_left {
@@ -667,7 +680,7 @@ fn cut_on(edit: Edit, me: Caller, file: FileId, size: f64, ms: f64) -> Result<bo
     let inode = bytes_at(Some(quiet), handle)?;
     let row = inode.row();
     let has_more = row.aux().is(0) && row.size().get() >= size;
-    let is_more_left = has_more && resize(edit, me.process, inode, size, ms)?;
+    let is_more_left = has_more && access::resize(edit, me.number(), inode, size, ms).unpack()?;
     if !is_more_left {
         tell_open(*edit, told::WRITTEN, inode, handle);
     }

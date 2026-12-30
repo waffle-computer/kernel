@@ -89,6 +89,8 @@ export interface DiskJob {
   readonly disk: SharedDisk
   readonly file: OpenFile
   readonly sleep?: DiskSleep
+  /** A stored volume can receive mapped buffers even while no file request is pending. */
+  readonly receiveMessages?: boolean | undefined
   /** The volume's lock: take it, which can take as long as another tab lives, or give it back. The signal ends the wait. */
   takeLock(signal: AbortSignal): Promise<void>
   giveLockBack(): Promise<void>
@@ -255,7 +257,8 @@ class DiskLoop {
   /** Sleeps. As long as the browser owes an answer, it does so in a way that lets this Worker hear it. */
   private async restInReach(wake: number, limitMs: number): Promise<void> {
     const { asking } = this
-    if (!asking && !this.job.file.looking) return this.rest(wake, limitMs)
+    if (!asking && !this.job.file.looking && !this.job.receiveMessages)
+      return this.rest(wake, limitMs)
     this.tellUnsaved()
     const woken = this.wokenOrLate(wake, limitMs)
     // `looking` isn't waited for. Where databases always fail it stays open while programs save, and would remember each such wait.

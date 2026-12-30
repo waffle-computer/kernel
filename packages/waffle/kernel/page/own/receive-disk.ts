@@ -28,6 +28,7 @@ import type {
 } from "../disk-messages.ts"
 import { foundIn, mountVolume } from "../disk-mount.ts"
 import { lookFirst, openOwn, openThere, type OwnVolume, takeAgain } from "../disk-open.ts"
+import { DiskInbox, type ToDisk as BufferMail } from "../../shared-memory/delivery/disk.ts"
 import { type DiskStart, diskStart } from "../../core/disk/parts.ts"
 import { progressTeller, ToldFile } from "../disk-progress.ts"
 import { diskSleep, keepSaving, STORE_OWNER } from "../disk-sleep.ts"
@@ -52,8 +53,10 @@ function prepare({ version, prepare: core, at, bell }: PrepareDisk): void {
     // A failed speculation is retried with the actual setup, where the page can hear the error.
   }
 }
-type ToDisk = Setup | EraseSetup | GoAhead | PrepareDisk | DropDisk
+const inbox = new DiskInbox()
+type ToDisk = BufferMail | Setup | EraseSetup | GoAhead | PrepareDisk | DropDisk
 export const receiveDisk = ({ data }: MessageEvent<ToDisk>) => {
+  if ("bufferMail" in data) return inbox.receive(data)
   if ("prepare" in data) return prepare(data)
   if ("erase" in data) return void erase(data)
   if ("goAhead" in data) {
@@ -115,7 +118,7 @@ async function tellSign(look: FirstLook): Promise<void> {
 async function serveVolume(
   setup: OwnDiskSetup,
   kernel: TableOwner,
-  { make, answered }: DiskParts,
+  { make, answered, core }: DiskParts,
   { file: opened, giveBack }: OwnVolume,
 ): Promise<void> {
   const { memory, at, name, checkpointAt, memoryPages, programs } = setup
@@ -133,7 +136,21 @@ async function serveVolume(
   const [ready, found] = [performance.now() - started, foundIn(disk)]
   post({ ready, lostSince: lostSince(w), isInDoubt, found })
   const take = (signal: AbortSignal): Promise<GiveBack> => takeAgain(name, signal)
-  await keepSaving({ memory, at, kernel, disk, file, giveBack, take })
+  const unmount = core && inbox.mount(name, core)
+  try {
+    await keepSaving({
+      memory,
+      at,
+      kernel,
+      disk,
+      file,
+      giveBack,
+      take,
+      receiveMessages: Boolean(core),
+    })
+  } finally {
+    unmount?.()
+  }
 }
 /** The same with a file that is only here. */
 async function serveMemory(

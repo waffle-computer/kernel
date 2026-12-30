@@ -4,6 +4,7 @@
  * From then on it saves for one system after the other, gives the file up and takes it back when the page says so.
  */
 import "../core-install.ts"
+import { DiskInbox, type ToDisk as BufferMail } from "../shared-memory/delivery/disk.ts"
 import { diskStart } from "../core/disk/parts.ts"
 import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
@@ -22,6 +23,7 @@ import { DiskNews, type FromDisk, type LineUp, type Lost, type ToDisk } from "./
 /** After this long the page is told what it waits for. */
 const SAY_SO_MS = 1000
 
+const inbox = new DiskInbox()
 let line: Line
 let file: VolumeFile
 
@@ -58,7 +60,7 @@ async function mount(setup: DiskSetup): Promise<void> {
   const { kernel, begin } = diskStart(setup)
   const w = new Int32Array(setup.memory, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
   const started = performance.now()
-  const { make, answered } = begin()
+  const { make, answered, core } = begin()
   const disk = await openForStart(setup, file, { make })
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = answered
@@ -66,8 +68,10 @@ async function mount(setup: DiskSetup): Promise<void> {
   disk.onDoubt = () => tell(DiskNews.IN_DOUBT, { lost: lostIn(w, disk) })
   const mountMs = performance.now() - started
   tell(DiskNews.MOUNTED, { mountMs, lost: lostIn(w, disk) })
+  const unmount = core && inbox.mount(setup.name, core)
   try {
     await runDisk({
+      receiveMessages: Boolean(core),
       w,
       at: setup.at,
       owner: STORE_OWNER,
@@ -82,6 +86,8 @@ async function mount(setup: DiskSetup): Promise<void> {
   } catch (error) {
     answered()
     if (!(error instanceof MountOver)) throw error
+  } finally {
+    unmount?.()
   }
 }
 
@@ -91,7 +97,8 @@ function fail(error: unknown): void {
   console.error(error)
   tell(DiskNews.FAILED, { error: String(error) })
 }
-addEventListener("message", ({ data }: MessageEvent<ToDisk>) => {
+addEventListener("message", ({ data }: MessageEvent<ToDisk | BufferMail>) => {
+  if ("bufferMail" in data) return inbox.receive(data)
   if ("lineUp" in data) lineUp(data.lineUp).catch(fail)
   else mount(data.mount).catch(fail)
 })

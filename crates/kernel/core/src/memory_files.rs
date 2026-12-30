@@ -32,7 +32,12 @@ pub const ANONYMOUS: i32 = store::MAX_VOLUMES;
 const KNOWN: u32 = CLOEXEC | ALLOW_SEALING | HUGETLB | NOEXEC_SEAL | EXEC;
 
 #[inline(always)]
-pub fn object(_: Quiet, inode: InodeId) -> Option<&'static MemoryObject> {
+pub fn object(quiet: Quiet, inode: InodeId) -> Option<&'static MemoryObject> {
+    object_id(quiet, inode).map(Table::row)
+}
+
+#[inline(always)]
+pub fn object_id(_: Quiet, inode: InodeId) -> Option<MemoryObjectId> {
     let mode = inode.row().mode().get();
     if !mode.has(mode_flag::MEMORY_OBJECT) || !mode.is(FileType::File) {
         return None;
@@ -42,11 +47,11 @@ pub fn object(_: Quiet, inode: InodeId) -> Option<&'static MemoryObject> {
 
 /// Only marked files pay for this search.
 #[inline(never)]
-fn find_object(inode: InodeId) -> Option<&'static MemoryObject> {
+fn find_object(inode: InodeId) -> Option<MemoryObjectId> {
     for id in MemoryObjectId::first(MemoryObjectId::MOST) {
         let row = id.row();
         if row.kind().is(MemoryObjectKind::File) && row.file().is(Some(inode)) {
-            return Some(row);
+            return Some(id);
         }
     }
     None

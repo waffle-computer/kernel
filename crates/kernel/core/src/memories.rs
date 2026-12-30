@@ -1,16 +1,18 @@
 //! The shared memories of programs with threads. An engine may never give one back, so they are used again by programs that come
 //! later. A Worker can use only those that somebody has sent it.
 use crate::calls::{Caller, begin, worker_of};
+use crate::mappings::{fork, lifecycle};
 use crate::memory_groups::{group_of, leave_group};
 use abi::layout::MemoryState;
+use abi::mappings::INITIAL_TURN;
 use abi::{Answer, Refusal};
 use ground::Cut;
 use ground::free::Fresh;
 use ground::ids::{MemoryId, Slot, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
-use ground::tables::processes::Process;
-use ground::word::{OrZero, Word};
+use ground::tables::processes::{Memory, Process, Resident};
+use ground::word::Word;
 
 /// The page publishes changes to its budget even while a Worker has the lock.
 /// Zero means no limit. The signed table reader subtracts one from the stored word.
@@ -108,7 +110,7 @@ pub fn has_memory(worker: WorkerId, memory: Option<MemoryId>) -> bool {
 /// The word that says in which shared memory a thread runs. All threads of a process share one, so it is in the row of the process.
 /// Everybody asks here for it, so that this is the place where a thread could get a memory of its own.
 #[inline(always)]
-pub fn memory_of(thread: &Process) -> &'static Word<OrZero<MemoryId>> {
+pub fn memory_of(thread: &Process) -> &'static Word<Resident> {
     thread.home().get().row().memory()
 }
 /// Whether nobody else can look into the memory of a program while it is in this call. The answer stays so until the call is over:
@@ -168,7 +170,7 @@ pub fn free_kept(me: Locked, home: Slot) {
 /// The Worker may still write into the memory of this thread, and into the one that is kept for it, so no other program gets them yet.
 pub fn lose_memory(me: Locked, thread: &Process, gone: WorkerId) {
     let kept = thread.home().get().row().kept_memory();
-    for memory in [memory_of(thread), kept].into_iter().filter_map(Word::get) {
+    for memory in [memory_of(thread).get(), kept.get()].into_iter().flatten() {
         put_bit(me, memory.row().lost(), gone.index(), true);
     }
 }
@@ -188,6 +190,7 @@ pub fn forget_memories(me: Locked, gone: WorkerId) {
 pub extern "C" fn release_memory(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
+        lifecycle::detach(locked, me.process);
         free_memory(locked, me.thread.home().get());
         Ok::<_, Refusal>(())
     })
@@ -326,6 +329,7 @@ fn keep(locked: Locked, me: Caller, needs: Needs, tables: u32, room: Room) -> bo
     }
     if let Some(new) = Fresh::of(locked.quiet(), memory) {
         new.clear(locked.quiet());
+        locked.fill(new.field(Memory::turn), INITIAL_TURN);
     }
     locked.set(row.state(), MemoryState::Kept);
     locked.set(row.maximum(), maximum);
@@ -359,6 +363,7 @@ pub extern "C" fn use_memory(caller: u32) -> Answer {
         let kept = me.process.kept_memory();
         if let Some(memory) = kept.get() {
             let row = memory.row();
+            fork::install(locked, me.process, memory);
             locked.set(me.process.memory(), Some(memory));
             locked.set(kept, None);
             locked.set(row.state(), MemoryState::Used);
@@ -459,12 +464,10 @@ pub extern "C" fn learn_memory(caller: u32, memory: u32) -> Answer {
 pub extern "C" fn pass_memory(caller: u32, to: u32) -> Answer {
     let (me, mut outside) = begin(caller);
     lock::with(&mut outside, me.worker, |locked| {
-        let own = me.process.memory();
-        if let Some(memory) = own.get() {
-            let target = Slot::at(to).row().home().get();
-            locked.set(target.row().memory(), Some(memory));
-            locked.set(own, None);
+        let target = Slot::at(to).row().home().get();
+        if me.process.memory().get().is_some() || me.process.pending_maps().get().is_some() {
             free_kept(locked, target);
+            lifecycle::pass(locked, me.thread.home().get(), target);
         }
         Ok::<_, Refusal>(())
     })

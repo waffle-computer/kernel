@@ -1,4 +1,4 @@
-//! A Worker that the page gives up, or that is gone. `condemn` tells it to stop and ends its programs for everybody. But until it
+//! A Worker that the page gives up, or that is gone. `condemn` tells it to stop. With mappings even exit waits for `bury`. Until it
 //! has stopped, it may still store what takes no lock: into its blocks, into the memories and rows of its processes, and the
 //! position of a file that only one process has. So all of that is kept from others until `bury`, which the page calls when the
 //! Worker has provably stopped. `revive` gives its number to another one.
@@ -9,6 +9,7 @@ use crate::ends::{
 };
 use crate::jobs::{forget_wish, running_in};
 use crate::long_writes::free_held;
+use crate::mappings::recovery;
 use crate::memories::{forget_memories, lose_memory};
 use crate::terminals;
 use crate::waits::wake_waiters;
@@ -24,15 +25,17 @@ use ground::tables::global;
 use ground::tables::processes::{Programs, Signal, Status};
 use ground::tables::store::HandleOwner;
 
-/// Nobody has to wait for the browser to stop the Worker `gone`. It is not in the middle of a change now, because this has the
-/// lock, and it looks whether it was told to stop each time that it gets the lock.
+/// Retirement blocks new locked operations. A Worker may still be in the
+/// middle of an exchange, so keep all its programs until it stops in that case.
 #[unsafe(no_mangle)]
 pub extern "C" fn condemn(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
     for_everybody(caller, |locked| {
         locked.retire(gone);
         locked.set(gone.row().state(), WorkerState::Dead);
-        end_programs(locked, gone, true, now);
+        if !recovery::defer(locked, gone) {
+            end_programs(locked, gone, true, now);
+        }
         go_on_after_cut(locked, now);
         Ok(())
     })
@@ -64,6 +67,7 @@ pub unsafe extern "C" fn take_over(caller: u32, gone: u32) -> i32 {
 pub extern "C" fn bury(caller: u32, gone: u32, now: Moment) -> Answer {
     let gone = WorkerId::at(gone);
     for_everybody(caller, |locked| {
+        recovery::recover(locked, gone);
         close_orphans(locked, Some(InFolder::told_by(gone.into())));
         terminals::recover_page(locked);
         locked.set(gone.row().state(), WorkerState::Dead);
@@ -207,9 +211,13 @@ fn close_orphans(me: Locked, theirs: Option<InFolder>) {
     }
 }
 /// The lock was with a change that was cut off, and that is undone up to its last savepoint. Before that a file may have lost its last
-/// holder, or a process its descriptor, and not all that goes with it is gone.
+/// holder, or a process its descriptor, and not all that goes with it is gone. Closing it wakes others. So a Worker that has stopped
+/// first loses its trust in what its programs have mapped, as in `bury`, which may come much later.
 #[unsafe(no_mangle)]
-fn finish_interrupted(me: Locked, _: Owner) {
+fn finish_interrupted(me: Locked, gone: Owner) {
+    if gone != me.worker() && gone.index() < WorkerId::MOST {
+        recovery::recover(me, gone.as_worker());
+    }
     close_orphans(me, None);
     for slot in Slot::first(Slot::count()) {
         let row = slot.row();

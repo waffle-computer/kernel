@@ -10,6 +10,7 @@ pub mod fdstat;
 #[allow(dead_code)]
 pub mod layout;
 pub mod locks;
+pub mod mappings;
 pub mod questions;
 pub mod stored;
 pub mod times;

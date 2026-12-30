@@ -460,6 +460,10 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
 }
 /** Another script stops in the middle of these. */
 const STOPPED_BY: Readonly<Record<string, string>> = {
+  mapping_begin: "mapping-stops.ts stops admission before each store",
+  mapping_fill: "mapping-stops.ts stops publication under Busy",
+  mapping_finish: "mapping-stops.ts stops rollback of a filled mapping",
+  mapping_retire: "mapping-stops.ts stops retirement of the final part",
   memfd_create: "page.ts stops creation before and after each store",
   add_seals: "page.ts stops the change of seals",
   allocate: "page.ts stops allocation across the first indirect page",

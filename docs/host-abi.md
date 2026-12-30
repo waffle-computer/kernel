@@ -44,7 +44,7 @@ The following calls return `-ENOSYS` in `runtime_proc` or positive
 `ENOSYS` in `runtime_fs` and `runtime_shm`.
 
 - Not built yet in `runtime_proc`: `spawn_error`, `fork_begin`, `fork_restore`, `fork_exit`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `sigqueue`, `default_signal`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`
-- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
+- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `mmap_shared`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
 - Not built yet in `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 
 ### Calling conventions
@@ -290,6 +290,36 @@ Only use receipts from a build you trust. A digest identifies the bytes.
 It cannot prove that the build put a checkpoint in every loop.
 [Program loading](architecture.md#which-programs-the-kernel-trusts) explains
 when a later page can run a saved copy.
+
+#### Store notes for shared mappings
+
+A recipe can pass `{ storeNotes: address }` to `loadWafflifyPreparation` or use
+`wafflify process --profile supervised-thread --store-notes ADDRESS`. This requires
+a shared imported `env.memory` and a host that implements the mapped atomic import.
+Ordinary preparation keeps its existing output and revision.
+
+Reserve a zeroed, 16-byte-aligned region of 2,129,936 bytes at a positive byte
+address in initial memory. Keep it outside the stack, static data and heap. For
+example, a link with a 1 MiB stack and `--global-base=4194304` can use 1048576.
+The compiler checks alignment and fit. The recipe owns the linker layout.
+
+The first two u32 words hold the lowest and highest mapped byte addresses,
+inclusive. A zero high word means no mappings. The immutable i32 export
+`store_notes` points 16 bytes into the reservation, to one u32 per 16 KiB
+of the wasm32 address space. Then come 33 work areas of 32 KiB each. The
+host sets the mutable i32 export `note_turn` to the thread's current turn at
+every thread entry and also whenever a call into the host returns, because the
+turn can move during the call. A store records that turn before writing. A
+crossing store marks its first piece and the exchange checks the next 16 bytes.
+Bulk operations mark every destination piece, including after an interrupt
+splits a long copy or fill.
+
+The extra import is `runtime_proc.__waffle_atomic(i32, i32, i64, i64) -> i64`.
+The arguments are the WebAssembly threads subopcode, effective byte address
+and up to two operands. The compiler extends i32 operands with zeros and supplies
+zeros for absent arguments. A fence uses subopcode 3 with all other arguments
+zero and still runs the local fence. Stores and fences return zero. The host
+checks the mapping and permissions independently of the guest's bounds and notes.
 
 ### Continuation fork
 
@@ -1499,6 +1529,8 @@ runtime_fs.cwd_route() -> i32
 runtime_fs.getcwd(buf_ptr: u32, capacity: u32, used_ptr: u32) -> errno
 runtime_fs.fd_get_seals(fd: u32, out_seals_ptr: u32) -> errno
 runtime_fs.fd_add_seals(fd: u32, seals: u32) -> errno
+runtime_fs.mmap_shared(op: i32, fd: i32, offset: i64, length: u32, prot: u32, old: u32,
+  old_length: u32, copy: u32, twin: u32, capacity: u32, out: u32) -> errno
 ```
 
 The five `sem_*` imports are in [Named semaphores](#named-semaphores).
@@ -1750,11 +1782,55 @@ and `fd_add_seals(fd, seals)` adds some. Both return `EINVAL` for anything but a
 `memfd_create` or of a memory mount such as `/dev/shm`. A file that has a name in a directory allows no seals: it reports `F_SEAL_SEAL` alone.
 
 `F_SEAL_SHRINK` and `F_SEAL_GROW` block changes of the size. Both `F_SEAL_WRITE` and
-`F_SEAL_FUTURE_WRITE` block writes. Neither seal alone prevents `ftruncate` or `posix_fallocate`.
+`F_SEAL_FUTURE_WRITE` block writes and new writable `MAP_SHARED` mappings. Neither seal alone
+prevents `ftruncate` or `posix_fallocate`. Adding `F_SEAL_WRITE` fails with `EBUSY` while a
+`MAP_SHARED` mapping can be made writable, even if it is read-only now. With
+`F_SEAL_FUTURE_WRITE`, existing writable mappings can keep writing until unmapped.
 `F_SEAL_EXEC` keeps the execute bits as they are.
 
-`mmap_shared_attach` and `mmap_shared_detach` return `ENOSYS`. See
-[file sharing limits](guides/shared-memory-files.md).
+#### Shared mappings
+
+`runtime_fs.mmap_shared` serves both read-only and writable `MAP_SHARED` requests.
+The guest imports shared `env.memory` even when it has no pthread entry. A private
+linear memory gets `ENOTSUP`. Libc handles `MAP_PRIVATE` locally. For an anonymous
+shared mapping it creates a memfd, sizes it, maps it and closes the descriptor.
+
+Lengths are positive multiples of 64 KiB after libc rounds them up. The file offset
+is a nonnegative multiple of 64 KiB. Protection bits are read (`1`) and write (`2`).
+Zero and other bits are invalid. A mapping needs a readable regular file. A writable
+mapping also needs write access and must respect the file's seals.
+
+| `op`        | Request                                                                                             |
+| ----------- | --------------------------------------------------------------------------------------------------- |
+| `1` Map     | `fd`, `offset`, `length` and `prot` describe the new mapping. Both old fields are zero.             |
+| `2` Remap   | `length` is the new size. `prot` keeps the current access. A failure leaves the old mapping intact. |
+| `3` Protect | `length` equals `old_length`. The new `prot` applies to all aliases of the allocation.              |
+| `4` Unmap   | Release one reference. Libc tracks partial unmaps until no part of the request remains.             |
+| `5` Sync    | Exchange changes and flush the covered parts of the file. Libc checks the `msync` flags.            |
+
+After Map, calls identify the request by its returned address in `old` and its
+original rounded size in `old_length`. They pass `fd = -1` and `offset = 0`.
+The file and permission to upgrade survive descriptor close. Unmap and Sync take
+one call with `length`, `prot`, `copy`, `twin` and `capacity` all zero.
+
+On success, `out` receives five consecutive little-endian u32 words, in order.
+`bytes` covers all file parts that intersect the request. `bias` is the byte
+offset of the request within that allocation. `base` is the guest copy's base
+address. `shadow` is the base of its twin, the last exchanged contents, or zero
+if it has none. Only `released = 1` lets libc free the old allocation and its twin.
+
+Map, Remap and Protect first query with `copy = twin = capacity = 0`. This reserves
+nothing. Libc reuses the returned addresses and allocates a 64 KiB aligned copy
+if `base` is zero. A writable request also needs an aligned twin if `shadow` is
+zero. Libc repeats the request with the addresses and `capacity = bytes`.
+On `EAGAIN` it drops its new buffers and queries again. On success it keeps
+the returned buffers, frees unused proposals and uses `base + bias` as the
+address. Repeated mappings can share the same allocation.
+
+The file holds the shared bytes. [Store notes](#store-notes-for-shared-mappings)
+track changes to each guest copy. Calls, barriers and mapped atomic instructions
+exchange changes with the file. Read-only copies receive changes without publishing
+stores. Separate copies need synchronization to observe each other's changes.
 
 ## Threaded program imports
 

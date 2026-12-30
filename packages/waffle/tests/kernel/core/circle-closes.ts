@@ -21,7 +21,9 @@ import {
   Errno,
   F,
   FileKind,
+  M,
   MAX_FILES,
+  MEMORY_BASE,
   P,
   PAGE_OWNER,
   THREAD_OVER,
@@ -32,6 +34,7 @@ import { Head } from "../../../kernel/tables/store.ts"
 import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import type { Kernel, RustCore } from "../core.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
+import { giveMemory } from "../given-memory.ts"
 import { countsOf } from "../audit/counts.ts"
 import { GONE, newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
@@ -408,6 +411,9 @@ const cases: Cases = {
   },
 }
 
+const memoryTorn = ({ kernel }: World, slot: number): number =>
+  Atomics.load(kernel.words, MEMORY_BASE + kernel.memoryOf(slot) * M.WORDS + M.Torn)
+
 /** A Worker whose calls are cut off wherever `isHere` holds. */
 class CutOff {
   readonly world: World
@@ -596,6 +602,33 @@ const interrupted: Cases = {
       }
       f.isTrue(`${what}: the lock was never kept`, kept > 0)
     }
+  },
+  /** The files wake others when they close, and `bury` may come much later. */
+  "a lost Worker's memories are torn before what it was closing wakes anybody"(f) {
+    let steps = 0
+    for (let at = 0; ; at++) {
+      const h = new Hand(false)
+      const { kernel, at: tables, tasks } = h.world
+      watchedRing(f)(h)
+      giveMemory(kernel, h.task.slot, 1)
+      f.equal("whole before", memoryTorn(h.world, h.task.slot), 0)
+      let left = at
+      const stopped = new Error("stopped")
+      const doomed = newWorker(kernel.memory, tables, WORKER, tasks, () => {
+        if (left-- <= 0) throw stopped
+      })
+      const program = new Channel(f, h.with(doomed)).program
+      left = at
+      if (!endsIn(stopped, () => program.close(LEADS_IN))) break
+      const judge = newWorker(kernel.memory, tables, OTHER, tasks)
+      if (judge.lockHolder !== WORKER + 1) continue
+      steps++
+      repair.with(judge, WORKER)
+      f.equal(`torn after step ${at}`, memoryTorn(judge, h.task.slot), 1)
+      f.equal(`finished after step ${at}`, isFinished(judge).join(), "")
+      if (f.wrong.length > 0) return
+    }
+    f.isTrue("it never had the lock", steps > 0)
   },
 }
 function endsIn(stopped: Error, act: () => void): boolean {

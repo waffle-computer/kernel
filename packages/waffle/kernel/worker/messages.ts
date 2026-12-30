@@ -1,4 +1,5 @@
 /** What the page, the Workers that run programs and the one that checks large programs send each other. */
+import type { FromPage, ToPage } from "../shared-memory/delivery/mail.ts"
 import type { Question } from "./task/questions.ts"
 import type { GraphicsReply, GraphicsRequest } from "../graphics/messages.ts"
 import type { ForkFileReply, ForkFileRequest } from "./fork-files.ts"
@@ -9,6 +10,7 @@ import type { KnownMemory } from "./shared-images.ts"
 
 /** From the page. */
 export type ToWorker =
+  | FromPage
   | { readonly setup: WorkerSetup }
   | { readonly compiled: Compiled }
   | { readonly compiledFile: CompiledFile }
@@ -18,6 +20,7 @@ export type ToWorker =
   | { readonly id: number; readonly op: string; readonly args: readonly unknown[] }
 /** To the page. */
 export type FromWorker =
+  | ToPage
   | { readonly ready: true }
   /** Its script and the page have other tables. It does nothing. */
   | { readonly otherBuild: true }

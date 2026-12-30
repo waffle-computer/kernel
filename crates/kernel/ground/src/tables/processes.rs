@@ -14,12 +14,45 @@ use crate::abi::times::{Milliseconds, Moment};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    AppId, BlockId, Fd, FileId, InodeId, MemoryId, Owner, ProgramId, Slot, TerminalId, WorkerId,
+    AppId, BlockId, Fd, FileId, InodeId, MemoryId, MemoryMapId, MemoryObjectId, Owner, ProgramId,
+    Slot, TerminalId, WorkerId,
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::word::{Named, OneMore, OrMinusOne, OrNever, OrZero, Word};
 
 const WORD: u32 = 4;
+
+/// A process either has a resident memory or holds copies for a future one.
+/// Read the sign before decoding a table id, whose constructor masks high bits.
+pub struct Resident;
+impl Stored for Resident {
+    type Bits = i32;
+    type Read = Option<MemoryId>;
+    type Written = Option<MemoryId>;
+    #[inline(always)]
+    fn read(bits: i32) -> Self::Read {
+        MemoryId::from_word(bits.max(0))
+    }
+    #[inline(always)]
+    fn bits(value: Self::Written) -> i32 {
+        value.map_or(0, Named::word)
+    }
+}
+
+pub struct PendingMaps;
+impl Stored for PendingMaps {
+    type Bits = i32;
+    type Read = Option<MemoryMapId>;
+    type Written = Option<MemoryMapId>;
+    #[inline(always)]
+    fn read(bits: i32) -> Self::Read {
+        MemoryMapId::from_word(bits.saturating_neg().max(0))
+    }
+    #[inline(always)]
+    fn bits(value: Self::Written) -> i32 {
+        -value.map_or(0, Named::word)
+    }
+}
 
 row! {
     /// A process, or a thread of one. It fills whole cache lines, because its neighbours belong to other Workers.
@@ -104,13 +137,16 @@ row! {
         asleep: Word<i32> = ASLEEP;
         /// The thread that waits until no other one runs.
         still: Word<OrZero<Slot>> = STILL;
-        memory: Word<OrZero<MemoryId>> = MEMORY;
+        memory: Word<Resident> = MEMORY;
+        /// While a fork moves, the negative of the detached mapping list head.
+        pending_maps: Word<PendingMaps> = MEMORY;
         /// The one in which it goes on or begins its next program. That one is `Kept` until then.
         kept_memory: Word<OrZero<MemoryId>> = KEPT_MEMORY;
         pages: Word<u32> = PAGES;
         /// Whether it waits for a word of its memory, for which, and in which turn it came.
         futex: Word<Futex> = FUTEX;
         futex_at: Word<u32> = FUTEX_AT;
+        futex_in: Word<OrZero<MemoryObjectId>> = FUTEX_IN;
         futex_turn: Word<u32> = FUTEX_TURN;
         /// How many threads of the process do that, and how many turns there were.
         waiters: Word<u32> = WAITERS;
@@ -571,6 +607,12 @@ row! {
         /// How many pages the memory itself has, or 0 until a Worker has made it, and how many count for it.
         size: Word<u32> = SIZE;
         counts: Word<u32> = COUNTS;
+        turn: Word<u32> = TURN;
+        in_turn: Word<u32> = IN;
+        in_next: Word<u32> = IN_NEXT;
+        torn: Word<bool> = TORN;
+        notes: Word<u32> = NOTES;
+        maps: Word<OrZero<MemoryMapId>> = MAPS;
     }
 }
 pub type Workers = [Word<u32>; (kernel::MAX_WORKERS as u32 / u32::BITS) as usize];
