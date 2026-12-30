@@ -2,22 +2,19 @@
 import { SignalMode } from "../../../kernel/abi/wire.ts"
 import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
+import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { AskField, fileAt, LoadField, Head } from "../../../kernel/tables/store.ts"
-import {
-  newStat,
-  ROOT_INO,
-  SOURCE_WORDS,
-  type Stat as StoreStat,
-} from "../../../kernel/tables/files.ts"
+import { SOURCE_WORDS, type Stat as StoreStat } from "../../../kernel/tables/files.ts"
 import { P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import type { Question } from "../../../kernel/worker/task/questions.ts"
+import { NO_PROGRAM, NO_THREAD, Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, newWorker, OTHER, type World } from "../world.ts"
 import type { Findings } from "./findings.ts"
+import { OwnPage } from "./own-page.ts"
 import { Asleep, Program } from "./program.ts"
 import { thread } from "./relatives.ts"
 
@@ -42,6 +39,20 @@ export enum Way {
   REUSES = "gives its number to another one",
 }
 
+/**
+ * Another Worker puts these contents into the file with this row, as the one does that has them. It takes as many steps as that needs,
+ * and the file has to be left with contents of its own.
+ */
+export function filledBy(worker: World, row: number, source: Int32Array, bytes: Uint8Array): void {
+  const { kernel } = worker
+  const rows = new PageFileRows(kernel)
+  const by = new Unfinished(NO_THREAD)
+  by.filling = { row, file: rows.identityOf(row), program: NO_PROGRAM, first: 0 }
+  const errno = (kernel.core as RustCore).bring(by, { bytes, source })
+  if (errno !== 0) throw new Error(`it cannot be filled: ${errno}`)
+  if (rows.sourceSlot(row) !== 0) throw new Error("the file still waits for its contents")
+}
+
 /** A page that brings names into one folder, and the program that wants them. */
 export class Page {
   readonly h = new Hand(false)
@@ -50,11 +61,15 @@ export class Page {
   /** What it does when the program sleeps. */
   act: (question: Question) => void = () => {}
   waits = 0
+  /** Another Worker. */
   readonly own: World
+  /** The page's files, with the process that the page has for its calls. */
+  readonly page: OwnPage
   constructor() {
     const { kernel, at, tasks } = this.h.world
     this.own = newWorker(kernel.memory, at, OTHER, tasks)
     this.own.root.awaitNames(FOLDER)
+    this.page = new OwnPage(this.h.world)
     this.hears((question) => this.questions.push(question))
     this.program.onPark = () => {
       this.waits++
@@ -79,10 +94,7 @@ export class Page {
     this.fill({ ino: row, source })
   }
   look(path: string): StoreStat {
-    const stat = newStat()
-    const errno = this.own.files.stat(ROOT_INO, path, true, stat)
-    if (errno < 0) throw new Error(`${path} is not there: ${errno}`)
-    return stat
+    return this.page.factsOf(path)
   }
   /** Only what the file is like is there, and its contents come when somebody wants them. */
   promise(): void {
@@ -90,8 +102,10 @@ export class Page {
     this.own.make([{ kind: Making.LATER, path: PATH, mode: 0o666, size: CONTENTS.length, source }])
   }
   fill({ ino, source }: Pick<Question, "ino" | "source">): void {
-    const errno = this.own.files.fillContents(ino, source!, CONTENTS)
+    const { files } = this.page
+    const errno = files.fillContents(ino, source!, CONTENTS)
     if (errno !== 0) throw new Error(`it cannot be filled: ${errno}`)
+    if (files.isElsewhere(ino)) throw new Error("the file still waits for its contents")
   }
   /** The process works there from now on, as another thread of it has said. */
   goTo(path: string): void {
@@ -198,11 +212,10 @@ export class Page {
     signal: number = USR1,
     flags = RAN,
   ): void {
-    const { calls } = this.own
     const { task } = this.h
     this.own.by.setSignal(task, signal, SignalMode.HANDLE)
     this.program.place.seat.dispatch = () => {
-      if (calls.claim(task, new SignalInfo()) !== signal) return 0
+      if (this.program.claimSignal() !== signal) return 0
       handler()
       return flags
     }
