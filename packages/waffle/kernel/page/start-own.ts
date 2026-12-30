@@ -7,7 +7,7 @@ import { excuse } from "./needs-reload.ts"
 import { type DiskHooks, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
 import { type StartLimit, withSecond } from "./start-limit.ts"
 
-export interface DiskStart extends Pick<DiskHooks, "source" | "onGoAhead" | "counted"> {
+export interface DiskStart extends Pick<DiskHooks, "source" | "onSent" | "onGoAhead" | "counted"> {
   readonly makeWorker?: MakeWorker | undefined
   readonly startLimit?: StartLimit
   readonly tellStage?: TellStage
@@ -40,7 +40,7 @@ async function tryStart(
   const whenGone = (over: AbortSignal): Promise<void> =>
     whenReleased(locks ?? navigator.locks, lifeLock(setup.life), over)
   try {
-    const { source, makeWorker, signal, onGoAhead } = options
+    const { source, makeWorker, signal, onSent, onGoAhead } = options
     const hooks = {
       source,
       makeWorker,
@@ -50,6 +50,7 @@ async function tryStart(
       signal,
       startLimit,
       whenGone,
+      onSent,
       onGoAhead,
     }
     return await OwnDisk.start(setup, hooks)

@@ -2,6 +2,7 @@
  * How the page ends a Worker without leaving anything half done, for the kernel's tables and the file store
  * alike: mark it, end its processes, stop it, wait for proof that it is gone, then use its number again.
  */
+import { pause } from "../../store/disk/web-locks.ts"
 import { loseDisk, type Files, type Kernel } from "../core.ts"
 
 export interface Mortal {
@@ -27,6 +28,15 @@ const unburied = (overMs = Infinity): Burial => ({
   goneMs: Infinity,
 })
 const LOCK_LIMIT_MS = 10_000
+/** Keeps nothing of whoever asks, because the browser may never answer. A failure is for those who wait. */
+function watched(gone: Promise<void>): { isGone: boolean } {
+  const seen = { isGone: false }
+  void gone.then(
+    () => (seen.isGone = true),
+    () => {},
+  )
+  return seen
+}
 /** While a Worker is being ended the page looks each millisecond at first, and then each time after a tenth of the time that has passed. */
 const FIRST_LOOK_MS = 1
 const LAST_LOOK_MS = 250
@@ -48,12 +58,11 @@ export class Undertaker {
     const { kernel } = this
     const { number } = target
     const started = performance.now()
-    let gone = false
-    void target.gone.then(() => (gone = true))
+    const seen = watched(target.gone)
     const overMs = await kernel.whenFree(
       () => (kernel.condemn(number), performance.now() - started),
       LOCK_LIMIT_MS,
-      () => gone || this.isOver,
+      () => seen.isGone || this.isOver,
     )
     if (overMs === undefined) {
       // Perhaps this very Worker has the lock, and stands still or has just ended by itself. Then its end is the way to get it.
@@ -61,21 +70,31 @@ export class Undertaker {
       return this.find(target)
     }
     target.worker.terminate()
-    while (!gone) {
+    while (!seen.isGone) {
       if (this.isOver) return unburied(overMs)
       const { core } = kernel
       if (core) core.releaseFor(number)
       else kernel.mutex.releaseFor(number + 1)
       const pauseMs = pauseAfter(performance.now() - started)
-      await Promise.race([target.gone, new Promise((resolve) => setTimeout(resolve, pauseMs))])
+      await this.sees(Promise.race([target.gone, pause(pauseMs)]))
     }
     return this.bury(number, started, overMs)
   }
   /** After a Worker that ended without a warning. Others may wait for a lock that it held until this is done. */
   async find({ number, gone }: Pick<Mortal, "number" | "gone">): Promise<Burial> {
     const started = performance.now()
-    await gone
+    if (!(await this.sees(gone))) return unburied()
     return this.bury(number, started, undefined)
+  }
+  /** False when the browser refuses to answer and the system is over by then. Nobody here needs the answer any more, and `endMemory` asks once more. */
+  private async sees(gone: Promise<void>): Promise<boolean> {
+    try {
+      await gone
+      return true
+    } catch (error) {
+      if (this.isOver) return false
+      throw error
+    }
   }
 
   private async bury(number: number, started: number, overMs: number | undefined): Promise<Burial> {

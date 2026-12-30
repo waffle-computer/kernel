@@ -22,6 +22,9 @@ await chooseForFile(afterAll)
 const UNFINISHED = 77
 const HOUR_MS = 3_600_000
 
+const until = async (isTrue: () => boolean): Promise<void> => {
+  while (!isTrue()) await Bun.sleep(1)
+}
 /** A page, and a Worker that has begun. */
 function burying(lastCalls?: LastCalls) {
   const { page, files, beside } = pageStore(lastCalls)
@@ -98,6 +101,33 @@ test("a burial ends when the system is given up while another Worker keeps the l
   expect(wait).toHaveBeenCalled()
   expect(undertaker.isOver).toBe(true)
   expect(holderOf(page)).toBe(OTHER + 2)
+})
+
+const REFUSED = "no locks any more"
+test.each([
+  { outcome: "ends without a proof", isOver: true, held: false },
+  {
+    outcome: "ends without a proof, also when the page has never got the lock",
+    isOver: true,
+    held: true,
+  },
+  { outcome: "fails when the system goes on", isOver: false, held: false },
+])("a burial whose proof the browser refuses $outcome", async ({ isOver, held }) => {
+  const { page, undertaker, lock } = burying()
+  if (held) lock.take()
+  const { promise: gone, reject } = Promise.withResolvers<void>()
+  let isEnded = false
+  const worker = { terminate: () => (isEnded = true) } as unknown as Worker
+  const ending = undertaker.condemn({ worker, number: OTHER, gone })
+  if (!held) await until(() => isEnded)
+  undertaker.isOver = isOver
+  if (held) await until(() => isEnded)
+  const recover = spyOn(page, "recover")
+  reject(new DOMException(REFUSED, "SecurityError"))
+  if (isOver) expect((await ending).goneMs).toBe(Infinity)
+  else await expect(ending).rejects.toThrow(REFUSED)
+  expect(recover).not.toHaveBeenCalled()
+  recover.mockRestore()
 })
 
 test("a file that a lost Worker had open for itself is closed, however long another Worker keeps the lock", async () => {
