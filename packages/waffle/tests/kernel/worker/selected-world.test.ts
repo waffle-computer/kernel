@@ -173,4 +173,24 @@ inRust("a missing counter reply, an errno and success without a change all fail"
   } finally {
     count.mockRestore()
   }
+  expect(countPages(kernel, 1)).toBe(1)
+  expect(kernel.memoryHeld()).toBe(1)
+  expect(countPages(kernel, -1)).toBe(0)
+  expect(kernel.memoryHeld()).toBe(0)
+})
+
+inRust("the selected host decides whether an idle Worker can retire", () => {
+  const { kernel, at, jobs, tasks } = makeWorld()
+  const other = newWorkerWith(newProgramMemory(), kernel.memory, at, OTHER, tasks)
+  other.jobs.begin()
+  const stamp = kernel.restingSince(OTHER)
+  const retire = spyOn(kernel.core!, "endResting").mockReturnValueOnce(false)
+  try {
+    expect(jobs.retire(OTHER, stamp)).toBe(false)
+    expect(kernel.restingSince(OTHER)).toBe(stamp)
+    expect(jobs.retire(OTHER, stamp)).toBe(true)
+    expect(retire).toHaveBeenCalledTimes(2)
+  } finally {
+    retire.mockRestore()
+  }
 })
