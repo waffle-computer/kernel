@@ -65,7 +65,11 @@ function set(target: Elements, index: number, value: number): number {
 }
 /** For a?.b[i], neither the field nor the index is evaluated when the base is absent. */
 function maybe(read: typeof get) {
-  return (target: Elements | null | undefined, index: () => number, field?: (base: Elements) => Elements) => {
+  return (
+    target: Elements | null | undefined,
+    index: () => number,
+    field?: (base: Elements) => Elements,
+  ) => {
     if (target === null || target === undefined) return undefined
     return read(field ? field(target) : target, index())
   }

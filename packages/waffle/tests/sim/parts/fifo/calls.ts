@@ -108,7 +108,7 @@ interface Opens {
 }
 
 function inRust(kernel: WorkerInRust, slot: number, memory: WebAssembly.Memory): Calls {
-  const core = kernel.core!
+  const core = kernel.changes
   const exports = core.kernel as unknown as Opens
   const program = new ProgramInRust(kernel, slot)
   const caller = core.caller(slot)

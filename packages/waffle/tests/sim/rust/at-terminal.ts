@@ -2,7 +2,7 @@
  * The calls of a program at its terminal, on the kernel's core in Rust. A signal may stop or end that program between two tries of a
  * call, and it looks for that by itself. So these don't sleep, as those of `ProgramInRust` do: each makes one try.
  */
-import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import type { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer, NEEDS_MORE, Step } from "../../../kernel/core/shared-numbers.ts"
@@ -34,12 +34,12 @@ export class AtTerminalInRust implements TerminalCalls {
   /** The thread may still have the open file of its call, or its turn at the terminal. */
   private isKept = false
   constructor(
-    private readonly kernel: WorkerKernel,
+    private readonly kernel: WorkerInRust,
     private readonly slot: number,
     private readonly fd: number,
     private readonly again: () => void,
   ) {
-    this.core = kernel.core!
+    this.core = kernel.changes
     this.calls = this.core.kernel as unknown as TerminalExports
     this.stage = this.core.stage
   }

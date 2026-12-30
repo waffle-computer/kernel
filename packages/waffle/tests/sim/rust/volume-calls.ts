@@ -21,7 +21,7 @@ import { Head, LoadField, PAGE } from "../../../kernel/tables/store.ts"
 import { PageInRust, RustPageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { diskStart } from "../../../kernel/core/disk/parts.ts"
 import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
-import { pageFiles } from "../../../kernel/page/page-files.ts"
+import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import {
@@ -132,12 +132,18 @@ class SteppedCore extends RustCore {
 }
 /** For what Rust leaves, and `FilesInRust` then does in another way, so that its answer would not show it. */
 class PageAlone extends PageInRust {
-  constructor(
-    readonly watch: CallWatch,
-    readonly stepped: SteppedCore,
-    ...of: ConstructorParameters<typeof PageInRust>
-  ) {
-    super(...of)
+  readonly watch: CallWatch
+  readonly stepped: SteppedCore
+  constructor(owner: TableOwner, modules: CoreModules, planted: number, check: Check) {
+    onlyWaits(owner)
+    const core = new SteppedCore(modules, owner, planted)
+    const fail = (error: unknown): never => {
+      throw error
+    }
+    super(owner, modules, fail, () => core)
+    this.stepped = core
+    const question = Head.LOADS + (FIRST_PROCESS_LOAD + core.slot) * LoadField.WORDS
+    this.watch = new CallWatch(owner, question, check)
   }
   /** Without an answer it becomes a short one. */
   override writeLong(...of: Parameters<PageCore["writeLong"]>): number | undefined {
@@ -173,7 +179,8 @@ class CallsInRust implements Calls {
   private bringing: Bringing | undefined
   private readonly kernel: RustPageOwner
   private readonly core: SteppedCore
-  private readonly page: PageCore
+  private readonly page: PageAlone
+  readonly pageFiles: PageFiles
   private readonly files: FilesInRust
   private readonly lists: ListsInRust
   private readonly rows: FileRows
@@ -190,29 +197,19 @@ class CallsInRust implements Calls {
     check: Check,
   ) {
     const { memory, at } = tables
-    this.kernel = new RustPageOwner(memory, at, undefined, (owner) => {
-      onlyWaits(owner)
-      const core = new SteppedCore(modules, owner, planted)
-      const question = Head.LOADS + (FIRST_PROCESS_LOAD + core.slot) * LoadField.WORDS
-      const watch = new CallWatch(tables, question, check)
-      const fail = (error: unknown): never => {
-        throw error
-      }
-      return new PageAlone(watch, core, owner, modules, fail, () => core)
-    })
+    this.kernel = new RustPageOwner(memory, at, undefined, (owner) =>
+      new PageAlone(owner, modules, planted, check),
+    )
     const { page } = this.kernel
     if (!(page instanceof PageAlone)) throw new Error("missing volume call observer")
     this.page = page
+    this.pageFiles = pageFiles(memory, at, new LastCalls(Infinity), page.files)
     this.core = page.stepped
     this.slot = this.core.slot
     this.watch = page.watch
     this.files = new FilesInRust(this.page, this.slot)
     this.lists = new ListsInRust(this.page)
     this.rows = new FileRows(tables)
-  }
-  askSync(): number {
-    const { memory, at } = this.tables
-    return pageFiles(memory, at, new LastCalls(Infinity), this.kernel.page.files).askSync()
   }
   set afterStep(step: () => void) {
     this.core.afterStep = step

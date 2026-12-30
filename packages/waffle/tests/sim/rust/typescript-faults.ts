@@ -89,7 +89,7 @@ export const InTypeScript = {
     "a nonblocking lock",
     TERMINAL,
     "    const words = await kernel.whenFree(() => look!(ROW, T.Rules))",
-    `    if (kernel.mutex.tryTake() && (read(kernel, ROW), true)) return
+    `    if (kernel.mutex.tryTake()) return read(kernel, ROW)
     const words = await kernel.whenFree(() => look!(ROW, T.Rules))`,
   ),
 } as const

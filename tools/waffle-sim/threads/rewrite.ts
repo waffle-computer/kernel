@@ -68,7 +68,11 @@ export function rewriteAccesses(text: string): string {
       if (isReached || isCalled || !elementOf(node)) continue
       if (node !== chain.expression) cannot(chain)
       const member = node.object as Any
-      if (!node.optional && !(member.optional && member.type === "MemberExpression" && !member.computed)) cannot(chain)
+      if (
+        !node.optional &&
+        !(member.optional && member.type === "MemberExpression" && !member.computed)
+      )
+        cannot(chain)
       optional.add(node)
     }
   }

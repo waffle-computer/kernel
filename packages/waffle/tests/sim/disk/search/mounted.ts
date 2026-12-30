@@ -138,7 +138,7 @@ export function useRust(core: BuiltCore, check: Check): void {
       // The page requests a receipt even on a clean volume. A program's save_all may finish without a ticket.
       askSync() {
         const before = this.w[Head.SYNC_WANT]!
-        const ticket = calls.askSync()
+        const ticket = calls.pageFiles.askSync()
         if (ticket !== before + 1 || this.w[Head.SYNC_WANT] !== ticket)
           throw new Error("the page did not request a save")
         return ticket

@@ -29,7 +29,11 @@ export interface WithFiles {
   readonly kernel: Kernel
   readonly files: Files
 }
-export type Tables = WithFiles | { readonly kernel: WorkerInRust; readonly files?: undefined }
+export interface RustTables {
+  readonly kernel: WorkerInRust
+  readonly files?: undefined
+}
+export type Tables = WithFiles | RustTables
 export type PageTables = WithFiles | { readonly kernel: RustPageOwner; readonly files: PageFiles }
 type Actor = Pick<Context<unknown>, "me" | "memories" | "wasm">
 function withFiles(memory: SharedArrayBuffer, number: number): WithFiles {

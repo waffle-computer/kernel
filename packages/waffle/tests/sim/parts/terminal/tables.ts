@@ -11,7 +11,7 @@ import { Kernel, KernelRows, Terminals } from "../../../kernel/core.ts"
 import type { Context } from "../../threads.ts"
 import {
   type HasWords,
-  type Tables as OfPart,
+  type RustTables,
   tablesFor,
   tablesForPage,
   type WithFiles,
@@ -21,7 +21,7 @@ import { Mode, SHELLS_GROUP, type TerminalPlan } from "./plan.ts"
 const { T, TERMINAL_BASE } = KernelRows
 export type Tables =
   | (WithFiles & { readonly terminals: Terminals })
-  | (Extract<OfPart, { files?: undefined }> & { readonly terminals?: undefined })
+  | (RustTables & { readonly terminals?: undefined })
 /** The only one. */
 export const TERMINAL = 0
 export const ROW = TERMINAL_BASE + TERMINAL * T.WORDS

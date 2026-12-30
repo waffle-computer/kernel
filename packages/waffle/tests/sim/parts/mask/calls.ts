@@ -112,7 +112,7 @@ class InRust implements SignalCalls {
   putOff(handle: () => void): void {
     // `claim` asks the module whether a handler is due.
     handle()
-    this.kernel.core!.critical(this.slot, true)
+    this.kernel.changes.critical(this.slot, true)
   }
   sleep(): void {
     this.program.untilCalled()
