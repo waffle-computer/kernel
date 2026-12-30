@@ -42,6 +42,8 @@ const PAGES = copy / PAGE + 8
 const HANDLED = 1
 const PART = 1
 const NONE_MAPPED = 0
+/** By then a program that waits for a wake never gets one. */
+const HANG_MS = 10_000
 const MAP: GuestImport = { module: FS, name: "mmap_shared" }
 const CALLS: readonly GuestImport[] = [
   { module: WASI, name: "fd_read" },
@@ -230,8 +232,11 @@ export class Rig {
     // Whoever has to wake it does that first.
     await new Promise((resolve) => setTimeout(resolve, 0))
     this.onSleep?.()
-    while (this.isPatient && kernel.proc(this.task.slot, P.Wake) === seen)
+    const longest = performance.now() + HANG_MS
+    while (this.isPatient && kernel.proc(this.task.slot, P.Wake) === seen) {
+      if (performance.now() > longest) throw new Error("Nobody wakes the program")
       await new Promise((resolve) => setTimeout(resolve, 1))
+    }
   }
 
   /** From now on something is mapped, or nothing. */
