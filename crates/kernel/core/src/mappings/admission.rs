@@ -2,7 +2,7 @@
 //! Only the second half acquires ownership. A stale sizing answer can never
 //! authorize a write or move the end of a guest allocation.
 use super::ranges::{self, Range, Space};
-use super::{part_of, parts, protection, turns};
+use super::{gate, part_of, parts, protection, turns};
 use crate::asks;
 use crate::attributes::node_behind;
 use crate::calls::{Caller, begin};
@@ -140,6 +140,9 @@ fn admit(edit: Edit, me: Caller, request: Request, space: Space) -> Result<Outco
     let memory = me.process.memory().get().ok_or(Errno::ENOTSUP)?;
     turns::intact(edit.quiet(), memory)?;
     let source = request.source(edit.quiet(), me, memory)?;
+    if request.op == Operation::Map {
+        gate::pass(edit.quiet(), me.process, memory)?;
+    }
     let range = source.request.cover(source.file);
     let bytes = range.bytes()?;
     let bias = (source.request.from - range.from) * PIECE;

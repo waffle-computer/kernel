@@ -2,13 +2,15 @@
 //! takes the returned turn and checks the published copies before any store.
 use super::{Maps, part_of, recovery};
 use crate::calls::{Caller, begin};
+use crate::memories::memory_of;
 use crate::memory_groups::group_of;
 use abi::layout::{Errno, MemoryObjectKind};
-use abi::mappings::{self, Busy, PIECE, PartState, Turn, flags};
+use abi::mappings::{self, Busy, InTurn, PIECE, PartState, Turn, flags};
 use abi::{Answer, Numbered, Refusal};
 use ground::free::Table;
 use ground::ids::{MemoryId, MemoryMapId, MemoryObjectId, Owner};
 use ground::lock::{self, Locked, Quiet};
+use ground::tables::processes::Process;
 use ground::word::{Named, Word};
 
 const _: mappings::MappingTurn = mapping_turn;
@@ -39,34 +41,87 @@ fn inside(memory: MemoryId, turn: u32) -> &'static Word<u32> {
     memory.row().in_next()
 }
 
+/// What the thread says of itself while it is counted there.
+fn side(turn: u32) -> InTurn {
+    if turn.is_multiple_of(2) {
+        InTurn::Even
+    } else {
+        InTurn::Odd
+    }
+}
+
 /// Changes of program and retirement are serialized by the lock. The counts
 /// also order stores against a Worker that looks for company under Busy.
 #[inline(always)]
-fn enter(locked: Locked, memory: MemoryId) -> Result<u32, Refusal> {
+fn enter(locked: Locked, thread: &Process, memory: MemoryId) -> Result<u32, Refusal> {
+    if !thread.in_turn().is(InTurn::Out) {
+        return Err(Errno::EINVAL.into());
+    }
     let turn = memory.row().turn();
     let now = turn.load();
     let count = inside(memory, now);
     let mut notes = locked.notes();
     notes.note(count);
-    notes.mark();
+    let own = notes.note(thread.in_turn());
+    let marked = notes.mark();
     count.without_lock().count(1);
+    marked.put(own, side(now));
     if now != turn.load() {
-        // Undo takes the count back. Retry outside the lock.
+        // Undo takes both back. Retry outside the lock.
         return Err(Refusal::Busy);
     }
     Ok(now)
 }
 
-fn leave(locked: Locked, memory: MemoryId, entered: u32) -> Result<(), Refusal> {
-    let count = inside(memory, entered);
-    if memory.row().turn().load().wrapping_sub(entered) > 1 || count.load() == 0 {
+fn leave(
+    locked: Locked,
+    thread: &Process,
+    memory: MemoryId,
+    entered: u32,
+) -> Result<(), Refusal> {
+    let is_recent = memory.row().turn().load().wrapping_sub(entered) <= 1;
+    if !is_recent || !thread.in_turn().is(side(entered)) {
         return Err(Errno::EINVAL.into());
     }
+    take_back(locked, thread);
+    Ok(())
+}
+
+/// The thread stores nothing more. What it says of itself and its count
+/// change together, so whoever goes on after a cut finds both or neither, and
+/// a second call finds it out. An older turn empties before the next one
+/// begins, so even or odd is enough to name the count.
+pub(crate) fn take_back(locked: Locked, thread: &Process) {
+    let (Some(memory), Some(side)) = (memory_of(thread).get(), thread.in_turn().get()) else {
+        return;
+    };
+    let count = match side {
+        InTurn::Out => return,
+        InTurn::Even => memory.row().in_turn(),
+        InTurn::Odd => memory.row().in_next(),
+    };
     let mut notes = locked.notes();
     notes.note(count);
-    notes.mark();
+    let own = notes.note(thread.in_turn());
+    let marked = notes.mark();
     count.without_lock().count(-1);
-    Ok(())
+    marked.put(own, InTurn::Out);
+}
+
+/// Nobody runs in this memory. The process that had it is out as well.
+pub(super) fn reset(locked: Locked, process: &Process, memory: MemoryId) {
+    for count in [memory.row().in_turn(), memory.row().in_next()] {
+        locked.set(count, 0);
+        locked.confirm(count);
+    }
+    forget(locked, process);
+}
+
+/// The counts of its memory go as a whole, with this one's part in them.
+pub(super) fn forget(locked: Locked, process: &Process) {
+    if !process.in_turn().is(InTurn::Out) {
+        locked.set(process.in_turn(), InTurn::Out);
+    }
 }
 
 /// Every store from before the answer is visible, even across turn zero.
@@ -102,9 +157,9 @@ pub extern "C" fn mapping_turn(caller: u32, action: i32, value: u32) -> Answer {
         }
         let row = memory.row();
         let turn = match action {
-            Turn::In => enter(locked, memory)?,
+            Turn::In => enter(locked, me.thread, memory)?,
             Turn::Out => {
-                leave(locked, memory, value)?;
+                leave(locked, me.thread, memory, value)?;
                 row.turn().load()
             }
             Turn::Since => since(locked, memory),

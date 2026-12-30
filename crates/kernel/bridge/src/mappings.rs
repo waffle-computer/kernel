@@ -3,14 +3,16 @@
 use crate::program::{Span, take_long};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, finish, turns};
+use crate::waits::{Handled, Tries};
 use crate::{errno_of, once_free};
 use abi::layout::Errno;
 use abi::layout::kernel::NONE;
 use abi::mappings::{self, Operation, Work, result};
-use abi::{Answer, Failure, Numbered};
+use abi::{Answer, Failure, Numbered, Reply};
 
 const _: mappings::Begin = mapping_begin;
 const _: mappings::Finish = mapping_finish;
+const _: mappings::MappingWait = mapping_wait;
 const _: mappings::MappingWork = mapping_work;
 
 // SAFETY: the core exports these signatures. All arguments are numbers.
@@ -37,6 +39,7 @@ unsafe extern "C" {
         prot: u32,
         commit: bool,
     ) -> Answer;
+    safe fn mapping_wait(caller: u32, how: u32) -> Reply;
 }
 
 // SAFETY: the host takes only kernel references and counts. It verifies
@@ -79,6 +82,22 @@ impl Admission {
         Starts::at(NONE)
             .find(|_, _| begin().result().map(Admission::take))
             .unwrap_or(Err(Errno::EIO.into()))
+    }
+
+    /// The same for a first mapping whose size the guest only asks for. A lost member of its group may still store into the memory,
+    /// so the call waits until nobody can. It has nothing in hand meanwhile and begins anew after each wait. An attach has a place
+    /// from an older answer, so the guest hears `EAGAIN` and asks for the size again.
+    #[inline(always)]
+    fn after_the_lost(begin: impl Fn() -> Answer) -> Result<Admission, Failure> {
+        loop {
+            match Admission::of(&begin) {
+                Err(failure) if failure.is(Errno::EAGAIN) => {}
+                over => return over,
+            }
+            Tries::new(Handled::Restarts)
+                .until_over(|how| mapping_wait(caller(), how))
+                .unwrap_or(Err(Errno::EIO.into()))?;
+        }
     }
 }
 
@@ -158,7 +177,7 @@ pub extern "C" fn mmap_shared(
         if twin != 0 {
             Span::of(twin, capacity).ok_or(Errno::EFAULT)?;
         }
-        let admission = Admission::of(|| {
+        let begin = || {
             mapping_begin(
                 caller(),
                 op,
@@ -172,7 +191,12 @@ pub extern "C" fn mmap_shared(
                 twin,
                 capacity,
             )
-        })?;
+        };
+        let admission = if operation == Operation::Map && capacity == 0 {
+            Admission::after_the_lost(begin)
+        } else {
+            Admission::of(begin)
+        }?;
         let mut released = admission.released;
         if admission.first != 0 {
             released = Change {
