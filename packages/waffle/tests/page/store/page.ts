@@ -24,6 +24,8 @@ const PAUSES = new Set<Trouble>(PLACES)
   .add(Trouble.PAUSE_READ)
   .add(Trouble.PAUSE_SAVE)
   .add(Trouble.PAUSE_CLOSE)
+  .add(Trouble.SIGN_FOUND)
+  .add(Trouble.SIGN_AFTER_GO)
 let trouble: Trouble | undefined
 /** The names go into the tree on the disk soon after every commit, so that the next start has to read them there. */
 let areTreesWritten = false
@@ -181,6 +183,10 @@ const ops = {
   },
   async write(path: string, text: string): Promise<void> {
     await runtime!.filesystem.writeFile(path, text)
+  },
+  /** Over once the browser has saved it. */
+  async save(path: string, text: string): Promise<void> {
+    await runtime!.filesystem.writeFileDurable(path, text)
   },
   /** The last thing that is written before the page is hidden, and gives its volume to others. */
   async writeAndHide(path: string, text: string): Promise<void> {

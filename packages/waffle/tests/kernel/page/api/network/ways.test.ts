@@ -7,7 +7,7 @@ import {
   type NetConnect,
   type NetworkEgress,
 } from "../../../../../browser/net/outbound.ts"
-import { addedTo } from "../../../../../kernel/core-install.ts"
+import { listenersOf } from "../../../audit/sockets.ts"
 import { PageProcess } from "../../../../../kernel/page/own/process.ts"
 import type { CommandResult } from "../../../../../kernel/page/types/commands.ts"
 import { Outside, SocketError } from "../../../../../kernel/sockets/outside.ts"
@@ -68,10 +68,7 @@ function world(): World {
   made.push(all)
   const { beside, worker } = all
   const open = (): number => countsOf(worker).files - beside.openFiles
-  const ports = (): number[] => {
-    const { sockets } = addedTo(worker)
-    return sockets.listeners().map(({ port }) => port)
-  }
+  const ports = (): number[] => listenersOf(worker).map(({ port }) => port)
   return { ...all, open, ports }
 }
 async function asked({ world }: Beside, { slot, argv, calls }: FakeProgram): Promise<string> {

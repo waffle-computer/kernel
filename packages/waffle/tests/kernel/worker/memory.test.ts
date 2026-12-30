@@ -10,8 +10,9 @@ import { ENOMEM } from "../../../kernel/abi/wire.ts"
 import { besideHost, sceneOf } from "../scene.ts"
 import { sh } from "./driver.ts"
 import { brokenRules } from "../audit/rules.ts"
-import { Task } from "../core.ts"
-import { sizeOf, spareMemory } from "../../../kernel/worker/program.ts"
+import { Doing, PAGE_OWNER, Task } from "../core.ts"
+import { condemn } from "./children.ts"
+import { dropLarge, engine, sizeOf, spareMemory } from "../../../kernel/worker/program.ts"
 import { EMPTY_TABLE, MOST_ENTRIES } from "../../../kernel/worker/long-work.ts"
 import type { MemoryLimits } from "../../../kernel/worker/instances/memory-budget.ts"
 import { NoRoom } from "../../../kernel/worker/instances/refusal.ts"
@@ -125,8 +126,6 @@ testReleased(
     }
     const probe = await once()
     stopHosts()
-    // The newest host counts the buffer that all hosts of a process share.
-    await bootReleased()
     expect(await holderAmong([probe])).toBeUndefined()
   },
 )
@@ -163,6 +162,34 @@ testReleased(
 const GROWS = "y=0123456789abcdef; for i in $(seq 20); do y=$y$y; done"
 /** It forks three times. */
 const FORKS = `${GROWS}; for i in 1 2 3; do x=$(echo $i); done; echo $x \${#y}`
+testReleased("stopping an older host leaves the newest host's fork buffer alone", async () => {
+  const older = await bootReleased({ kept: RESTS_LONG })
+  const host = await bootReleased({ kept: RESTS_LONG })
+  const { kernel, slots } = host
+  expect((await sh(host, FORKS)).out).toBe("3 16777216\n")
+  const held = kernel.memoryHeld()
+  expect(held).toBeGreaterThan(slots.held)
+  older.stop()
+  engine.doing(Doing.NewInstance)
+  expect(kernel.doing(Doing.Other)).toBe(Doing.NewInstance)
+  expect(kernel.memoryHeld()).toBe(held)
+  host.stop()
+  expect(kernel.memoryHeld()).toBe(slots.held)
+})
+
+testReleased("a retired host drops the spare fork buffer without changing its row", async () => {
+  const host = await bootReleased({ kept: RESTS_LONG })
+  const { kernel, slots } = host
+  const page = await besideHost(host, PAGE_OWNER)
+  expect((await sh(host, FORKS)).out).toBe("3 16777216\n")
+  expect(kernel.memoryHeld()).toBeGreaterThan(slots.held)
+  condemn(page.kernel, kernel.worker)
+  const held = kernel.memoryHeld()
+  host.stop()
+  expect(kernel.memoryHeld()).toBe(held)
+  expect(dropLarge()).toBe(false)
+})
+
 testReleased(
   "what a large program that forks leaves for its next fork counts, and goes when others need room",
   async () => {
@@ -180,16 +207,20 @@ testReleased(
       left += pages
       most = Math.max(most, left)
     }
-    expect((await sh(host, FORKS)).out).toBe("3 16777216\n")
-    expect(most).toBeGreaterThan(0)
-    expect(kernel.memoryHeld()).toBe(slots.held + left)
-    older.slots.rest()
-    expect([left, kernel.memoryHeld()]).toEqual([0, slots.held])
+    try {
+      expect((await sh(host, FORKS)).out).toBe("3 16777216\n")
+      expect(most).toBeGreaterThan(0)
+      expect(kernel.memoryHeld()).toBe(slots.held + left)
+      older.slots.rest()
+      expect([left, kernel.memoryHeld()]).toEqual([0, slots.held])
 
-    await sh(host, FORKS)
-    slots.makeRoom()
-    expect([left, kernel.memoryHeld()]).toEqual([0, 0])
-    isRight(host)
+      await sh(host, FORKS)
+      slots.makeRoom()
+      expect([left, kernel.memoryHeld()]).toEqual([0, 0])
+      isRight(host)
+    } finally {
+      spareMemory.counts = counts
+    }
   },
   60_000,
 )

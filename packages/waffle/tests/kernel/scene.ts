@@ -5,7 +5,8 @@
 import { endProcess, programTask } from "./processes.ts"
 import { type afterAll, test } from "bun:test"
 import type { SuspendHost } from "../../kernel/worker/suspend-host.ts"
-import { Access, HandleField, Head, type Kernel } from "./core.ts"
+import { nsAt } from "../../store/time.ts"
+import { Access, FileSystem, HandleField, Head, InodeField, type Kernel, keyOf } from "./core.ts"
 import { Core, coreNamed } from "./core/builds.ts"
 import { coreFile } from "./core/files.ts"
 import { chooseCore, forgetCore, memories } from "./core/version.ts"
@@ -84,6 +85,15 @@ export function resize({ by, tasks: [root] }: World, path: string, bytes: number
   const errno = fd < 0 ? fd : by.truncate(root!, fd, bytes)
   if (errno !== 0) throw new Error(`${path} can't have ${bytes} bytes: ${errno}`)
   by.close(root!, fd)
+}
+/** Under what a Worker keeps the program in a file. */
+export async function keyOfFile(host: Hosted, path: string): Promise<string> {
+  const scene = await sceneOf(host)
+  const { store, at, root } = scene
+  const file = root.look(path)
+  const row = at.inode + scene.rowOf(file) * InodeField.WORDS
+  const version = nsAt(store, row + InodeField.CONTENTS)
+  return keyOf({ volume: file.dev - FileSystem.FILES, ino: file.ino, version })
 }
 /** How many files are open in the whole system, by programs or by the Workers themselves. */
 export function openFiles({ store, at }: World): number {

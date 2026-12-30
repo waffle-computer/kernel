@@ -84,7 +84,7 @@ class Scene {
   }
   get isElsewhere(): boolean {
     const { world } = this.h
-    return world.files.isElsewhere(world.rowOf(PATH))
+    return this.page.rust.rows.sourceSlot(world.rowOf(PATH)) !== 0
   }
   /** Another file takes all pages but so many, which are enough for it to go on without a wait. */
   leaves(pages: number): void {
@@ -119,7 +119,7 @@ class Scene {
     let first = 0
     this.waits = 0
     while (steps.length < most) {
-      const filling = { row, file: world.files.identityOf(row), program: NO_PROGRAM, first }
+      const filling = { row, file: rust.rows.identityOf(row), program: NO_PROGRAM, first }
       const next = rust.fill(filling, what)
       if (next === undefined) throw new Error("the page has no process for it")
       if (next === BLOCK) {
@@ -128,6 +128,9 @@ class Scene {
       }
       rust.over()
       if (next < 0) return { steps, errno: next }
+      if (next === 0 && this.isElsewhere) throw new Error("the file still waits after the copy")
+      if (next !== 0 && !(first < next && next < this.pages))
+        throw new Error(`invalid next page: ${next}`)
       steps.push((next || this.pages) - first)
       if (next === 0) break
       first = next
@@ -197,7 +200,9 @@ const cases: Readonly<Record<string, Case>> = {
         const scene = new Scene(f, PAGES, isLimited ? { limit: PAGES + 1 } : {})
         if (!isLimited) scene.leaves(PAGES + 1 + LEAST)
         const what = `cut off after ${cutAfter} steps, ${isLimited ? "a volume" : "the memory"} is full`
-        f.equal(`${what}: the first copy`, scene.copy(cutAfter).steps.length, cutAfter)
+        const partial = scene.copy(cutAfter)
+        if (partial.errno !== 0 || partial.steps.length !== cutAfter || !scene.isElsewhere)
+          throw new Error(`${what}: no partial copy`)
         const { steps, errno } = scene.copy()
         f.equal(`${what}: the copy`, errno, 0)
         f.equal(
