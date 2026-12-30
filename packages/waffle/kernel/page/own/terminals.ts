@@ -1,7 +1,9 @@
 /** The terminals that the page has made in its kernel. Only the first need of one loads this file. */
+import type { PageOwner } from "../../core/page-in-rust.ts"
 import { Access, FD_CLOEXEC, FILE_ACCESS, USER } from "../../tables/layout.ts"
-import type { Kernel, PageInRust, Terminals, TerminalsInRust } from "../../core.ts"
+import type { PageInRust, Terminals, TerminalsInRust } from "../../core.ts"
 import type { UnderLock } from "../../tables/lock.ts"
+import { inTypeScript } from "./page-in-typescript.ts"
 import { addedTo } from "../../core-install.ts"
 import { type Screen, Screens } from "../../terminals/screen.ts"
 import type { Input } from "../../terminals/typed.ts"
@@ -15,7 +17,7 @@ export interface Size {
 }
 /** What this needs of the page's process. */
 export interface Owner {
-  readonly kernel: Kernel
+  readonly kernel: PageOwner
   readonly slot: number
   readonly notices: Notices
   /** Nothing in a system whose core is in TypeScript. */
@@ -35,7 +37,7 @@ const NO_KEYS: Input = { isEmpty: true, pour: () => false }
 
 export class PageTerminals {
   private get terminals(): Terminals {
-    return addedTo(this.owner.kernel).terminals
+    return addedTo(inTypeScript(this.owner.kernel)).terminals
   }
   private readonly inRust: TerminalsInRust | undefined
   private readonly screens: Screens
@@ -100,7 +102,7 @@ export class PageTerminals {
   private takeRest(terminal: number, pieces: Uint8Array<ArrayBuffer>[], leave: () => void): void {
     const { inRust, owner } = this
     if (inRust) return inRust.drain(owner.slot, terminal, pieces, leave)
-    owner.kernel.update(() => {
+    inTypeScript(owner.kernel).update(() => {
       leave()
       pieces.push(...this.rest(terminal))
       this.terminals.hangUp(terminal)
@@ -122,7 +124,7 @@ export class PageTerminals {
     const { call, kernel } = this.owner
     const made = await call(() => {
       mustGoOn?.()
-      return this.inRust ? inRust(this.inRust) : kernel.update(inTypeScript)
+      return this.inRust ? inRust(this.inRust) : inTypeScript(kernel).update(inTypeScript)
     })
     if (made < 0) throw new KernelError(-made, "no terminal")
     return made

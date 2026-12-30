@@ -2,7 +2,7 @@
  * The servers of programs, as `network()` shows them. Each question looks at the tables, so the answer is right however a
  * server has ended, and whoever has its listener now. The array stays the same one as long as nothing has changed.
  */
-import type { Kernel } from "../../../core.ts"
+import type { PageOwner } from "../../../core/page-in-rust.ts"
 import { Network, NETWORK_BASE } from "../../../tables/rows.ts"
 import { ownersOf } from "../../../preview/owner.ts"
 import { routeTo } from "../../../preview/route.ts"
@@ -35,7 +35,7 @@ export class ServerList {
 
   constructor(
     private readonly runtimeId: string,
-    private readonly kernel: Kernel,
+    private readonly kernel: PageOwner,
     private readonly outside: Outside,
     private readonly notices: Notices,
   ) {}
