@@ -1,5 +1,5 @@
 /** Programs that fault, overflow, grow and never stop, and what others notice of it. */
-import type { BrokenCall } from "../../../../../lab/combined/broken-call.ts"
+import type { BrokenCall, Fault } from "../../../../../lab/combined/broken-call.ts"
 import { HEADER_BYTES, I32, Section, sections, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { isInRust } from "../core/files.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
@@ -220,8 +220,13 @@ const LOOK_MS = 20
 const JOBS = 3
 /** What the program ends with, and the one call that breaks down. In Rust that is in the middle of its change. */
 function brokenOnce(): BrokenCall {
-  const call = isInRust() ? "path_remove_directory" : "spawn"
-  const fault = { call, isReady: true, isLocked: true, hasChanged: isInRust(), isAwaited: true }
+  const fault: Fault = {
+    call: isInRust() ? "path_remove_directory" : "spawn",
+    isReady: true,
+    isLocked: true,
+    hasChanged: isInRust(),
+    isAwaited: true,
+  }
   return { code: 1, signal: 0, faults: [fault], releases: [true] }
 }
 /** Takes the lock again and again, and goes on when the page has heard how the other program has ended. */
