@@ -108,8 +108,11 @@ const handles: Prepare = async (_, program) => {
   expect(await program.call(SIGNAL, HANDLED, SignalMode.RAISE)).toBe(Reply.Handle)
   await claims(program)
 }
-const claims = async (program: Program): Promise<void> =>
-  void expect(await program.call(CLAIM, WINDOW_START)).toBe(Reply.Done)
+/** What the C library does before it calls a handler. Other signals can come from then on. */
+async function claims(program: Program): Promise<void> {
+  expect(await program.call(CLAIM, WINDOW_START)).toBe(Reply.Done)
+  expect(await program.call(SIGNAL, 0, SignalMode.CRITICAL_EXIT)).toBe(Reply.Done)
+}
 /** Code of the program could still run after what it has said last. */
 const LOST: Readonly<Record<string, Prepare>> = {
   "has a Worker and has not said a word": () => {},
