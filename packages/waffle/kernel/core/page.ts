@@ -553,6 +553,12 @@ export class PageCore {
   get forNotes(): RustCore | undefined {
     return (this.instance ?? this.start())?.core
   }
+  /** The ledger publishes synchronously, even when this page already holds the lock. */
+  limitMemories(pages: number): void {
+    const host = this.forNotes
+    if (!host) throw noCore(this.trouble)
+    host.limitMemories(pages)
+  }
   /** Makes what the first call would have to wait for. That uses nothing of the store, so there need not be one yet. */
   makeReady(): void {
     try {

@@ -299,6 +299,7 @@ export interface WithoutLock {
   release_retired(caller: number, gone: number): undefined
   count_memory(caller: number, pages: number): number
   count_memories(caller: number, change: number): number
+  limit_memories(pages: number): undefined
   reserve_memory(caller: number, pages: number, most: number): number
   set_memory_pages(memory: number, pages: number): undefined
   grow_memory(memory: number, from: number, to: number): number
@@ -1314,6 +1315,9 @@ export abstract class HostCalls {
   }
   countMemories(change: number): number | undefined {
     return this.withoutLock("count_memories", this.caller(0), change)
+  }
+  limitMemories(pages: number): void {
+    this.withoutLock("limit_memories", pages)
   }
   reserveMemory(pages: number, most: number): boolean {
     return this.withoutLock("reserve_memory", this.caller(0), pages, most) !== 0

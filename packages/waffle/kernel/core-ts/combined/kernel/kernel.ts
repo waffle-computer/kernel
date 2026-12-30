@@ -2498,6 +2498,8 @@ export class Kernel extends Tables {
   }
   /** For the page: they may become so large together. */
   limitMemories(pages: number): void {
+    const core = this.core
+    if (core) return core.limitMemories(pages)
     Atomics.store(this.words, G.MemoryLimit, Math.max(0, Math.min(pages, MOST_LIMIT)) + 1)
   }
   /** This Worker has received that memory. */
