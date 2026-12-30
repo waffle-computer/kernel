@@ -276,12 +276,10 @@ function loadPage(ground: Ground): Promise<[Programs, RustPage | undefined]> {
       Promise.all([
         firstPrograms?.() ?? loadPrograms(load, options, asked.resolve),
         source &&
-          whileProgramsCome(
-            source,
-            modulesOf(source, load, options.getModule),
-            ground,
-            { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
-          ),
+          whileProgramsCome(source, modulesOf(source, load, options.getModule), ground, {
+            asked: asked.promise,
+            admit: (bytes) => admit(bytes, over),
+          }),
       ]),
     options,
   ).catch((error: unknown) => {
@@ -443,13 +441,7 @@ export class System {
     let opening: Promise<OpenFiles> | undefined
     const cancel = volume && source && !options.startDisk ? new AbortController() : undefined
     try {
-      const { bytes, vouched, adapted } = image
-      counted?.add(
-        bytes.byteLength +
-          (vouched?.byteLength ?? 0) +
-          (adapted?.byteLength ?? 0) +
-          (inRust ? 0 : bell.words.byteLength),
-      )
+      counted?.add(imageBytes(image) + (inRust ? 0 : bell.words.byteLength))
       const allowance = new PageAllowance(counted, "modules" in page ? page.core : page.kernel)
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
@@ -468,17 +460,7 @@ export class System {
     } catch (error) {
       const broken = page.kernel.broken.found()
       if (system) await system.stopFailedStart()
-      else {
-        cancel?.abort()
-        // The disk may already have opened. An externally supplied Worker stays with its owner.
-        void opening
-          ?.then(
-            ({ own }) => own?.end(),
-            () => {},
-          )
-          .catch(options.onError ?? console.error)
-        void endMemory(options, [lifeLock(pageLock.name)])
-      }
+      else discardOpening(options, pageLock, opening, cancel)
       pageLock.release()
       throw broken ?? error
     }
@@ -1298,6 +1280,27 @@ async function endMemory(
   if (!counted) return
   const exits = await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
   counted.end(exits.every(({ status }) => status === "fulfilled"))
+}
+function imageBytes({ bytes, vouched, adapted }: ImageData): number {
+  return bytes.byteLength + (vouched?.byteLength ?? 0) + (adapted?.byteLength ?? 0)
+}
+
+/** A failure before the System took ownership can race a disk that has already opened. */
+function discardOpening(
+  options: FullOptions,
+  pageLock: KeptLock,
+  opening: Promise<OpenFiles> | undefined,
+  cancel: AbortController | undefined,
+): void {
+  cancel?.abort()
+  // An externally supplied Worker stays with its owner.
+  void opening
+    ?.then(
+      ({ own }) => own?.end(),
+      () => {},
+    )
+    .catch(options.onError ?? console.error)
+  void endMemory(options, [lifeLock(pageLock.name)])
 }
 function duringOpen(cancel: AbortController, signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, cancel.signal]) : cancel.signal
