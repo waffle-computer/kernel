@@ -42,9 +42,10 @@ function scene(): readonly [h: Hand, program: Program] {
   const h = new Hand(false)
   const { root } = h.world
   h.addProc()
+  // The small kernel has one that is root's alone, and a device that is there keeps its owner.
+  const gone = root.unlink(OWN)
+  if (gone !== 0) throw new Error(`remove ${OWN}: ${gone}`)
   h.world.make(devices())
-  // It was there before, and keeps its owner then.
-  root.give(OWN, { uid: 0, gid: TTY })
   root.device(CONSOLE_NAME, CONSOLE)
   const program = new Program(h)
   program.by = childOf(h, h.task, WORKER)

@@ -145,7 +145,8 @@ function pageMeanwhile(h: Hand) {
   /** All that is left, piece by piece. The last piece comes with the end of the terminal. */
   const drain = (): string => {
     let text = ""
-    while (isHeld(h)) text += new TextDecoder().decode(takeRest(kernel, h.task.slot, FIRST, OUT_RING))
+    while (isHeld(h))
+      text += new TextDecoder().decode(takeRest(kernel, h.task.slot, FIRST, OUT_RING))
     return text
   }
   const type = (keys: string): number => terminals.type(FIRST, new TextEncoder().encode(keys))
@@ -196,7 +197,7 @@ const cases: Readonly<Record<string, Case>> = {
     byChild(h, typist)
     const waits = onWaits(
       shell,
-      () => f.equal("type half a line", typist.writeText(master, "hal"), 0),
+      { unheard: () => f.equal("type half a line", typist.writeText(master, "hal"), 0) },
       () => f.equal("type the rest", typist.writeText(master, "f\rmore"), 0),
     )
     f.equal("read", shell.readText(slave), "half\n")
@@ -674,10 +675,12 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("type on the other one", one.writeText(otherMaster, "keep this"), 0)
       const waits = onWaits(
         two,
-        () => {
-          // Its echo finds no room, so it waits for the next one who looks, and could send a signal.
-          f.equal("type a key", typist.writeText(master, "k"), 0)
-          f.equal("dup2", by.dup(h.task, other, slave, true, false), slave)
+        {
+          unheard: () => {
+            // Its echo finds no room, so it waits for the next one who looks, and could send a signal.
+            f.equal("type a key", typist.writeText(master, "k"), 0)
+            f.equal("dup2", by.dup(h.task, other, slave, true, false), slave)
+          },
         },
         () => jumpOut(writer.place.seat),
       )
@@ -977,7 +980,9 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h)
   },
-  "a poll finds the end of the input where nobody ever types, and the page gets what was printed"(f) {
+  "a poll finds the end of the input where nobody ever types, and the page gets what was printed"(
+    f,
+  ) {
     const h = new Hand(false)
     const { kernel } = h.world
     const program = new Program(h)
