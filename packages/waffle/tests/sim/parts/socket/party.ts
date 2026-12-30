@@ -43,8 +43,11 @@ export class Call {
   }
   /** Somebody who sleeps may do so at this moment. */
   mayWait(): boolean {
-    const { comes } = this.look(true)
-    return comes === Comes.WAITS || (comes === Comes.MOVES && this.isShort())
+    const result = this.look(true)
+    if (result.comes === Comes.WAITS) return true
+    if (this.does !== N.WRITES) return false
+    // Even the bytes that would draw a reset after shutdown need room before the writer is woken.
+    return (result.comes === Comes.MOVES || result.answer > 0) && this.isShort()
   }
 }
 export class Party {
