@@ -99,7 +99,7 @@ test.each(["bun", "node"])(
       let links = 0
       WebAssembly.Instance = new Proxy(WebAssembly.Instance, {
         construct(target, given) {
-          if (++links === 1) throw foreign
+          if (given[1]?.kernel && ++links === 1) throw foreign
           return Reflect.construct(target, given)
         },
       })
