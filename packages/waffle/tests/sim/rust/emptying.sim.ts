@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { Errno, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
-import { Durable, STEP_PAGES } from "../../../kernel/tables/store.ts"
+import { Durable, PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
 import { check } from "../../kernel/audit/store.ts"
 import { formatFiles } from "../../kernel/core.ts"
 import { BYTES, LONGEST, PAGES, PATH, SOURCE, testEmptying, type World } from "../disk/emptying.ts"
@@ -18,7 +18,7 @@ function unexpected(): never {
   throw new Error("a file in memory asked for the disk")
 }
 const noDisk = { serve: unexpected, save: unexpected }
-function callsFor(length: number) {
+function callsFor(pendingLength?: number) {
   const tables = rustTables(
     core,
     (rule, holds, cause, detail) => {
@@ -31,7 +31,7 @@ function callsFor(length: number) {
   const reads = tables.callsWith(noDisk)
   const empties = tables.callsWith(noDisk)
   const fills = tables.callsWith(noDisk)
-  expect(reads.pend(PATH, SOURCE, length)).toBe(0)
+  if (pendingLength !== undefined) expect(reads.pend(PATH, SOURCE, pendingLength)).toBe(0)
   const facts = () => {
     const found = newStat()
     expect(reads.stat(PATH, found)).toBe(0)
@@ -65,6 +65,12 @@ function look({ facts, reads, audit }: ReturnType<typeof callsFor>): Uint8Array 
     expect(size).toBe(BYTES.length)
     return undefined
   }
+  const bytes = readBytes(reads, size)
+  audit()
+  return bytes
+}
+
+function readBytes(reads: Calls, size: number): Uint8Array {
   const handle = reads.open(PATH, OpenFlag.READ, 0)
   expect(handle).toBeGreaterThan(0)
   const bytes = new Uint8Array(size)
@@ -74,7 +80,6 @@ function look({ facts, reads, audit }: ReturnType<typeof callsFor>): Uint8Array 
     done += count
   }
   expect(reads.close(handle)).toBe(0)
-  audit()
   return bytes
 }
 
@@ -110,11 +115,7 @@ function world(there: number): World {
 
 testEmptying(world)
 
-test("a file of the longest size with few pages is emptied at once", () => {
-  const { fills, facts, empties, empty, audit } = callsFor(LONGEST)
-  const waiting = facts()
-  expect(waiting.size).toBe(LONGEST)
-  expect(fills.fillPart(waiting, BYTES, 0)).toBe(-Errno.IO)
+function checkEmptying({ empties, empty, facts, audit }: ReturnType<typeof callsFor>): number {
   let steps = 0
   empties.afterStep = () => void steps++
   empty()
@@ -122,4 +123,32 @@ test("a file of the longest size with few pages is emptied at once", () => {
   const { size, aux } = facts()
   expect([size, aux]).toEqual([0, 0])
   audit()
+  return steps
+}
+
+test("a 4 GiB pending file can be emptied after a refused fill", () => {
+  const calls = callsFor(LONGEST)
+  const waiting = calls.facts()
+  expect(waiting.size).toBe(LONGEST)
+  expect(calls.fills.fillPart(waiting, BYTES, 0)).toBe(-Errno.IO)
+  checkEmptying(calls)
+})
+
+test("emptying a sparse 4 GiB file takes steps for its 576 resident pages", () => {
+  const calls = callsFor()
+  const { fills, reads, facts } = calls
+  const prefix = BYTES.subarray(0, 576 * PAGE)
+  const handle = fills.open(PATH, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  expect(handle).toBeGreaterThan(0)
+  for (let done = 0; done < prefix.length;) {
+    const count = fills.write(handle, prefix.subarray(done), done)
+    expect(count).toBeGreaterThan(0)
+    expect(count).toBeLessThanOrEqual(prefix.length - done)
+    done += count
+  }
+  expect(fills.truncate(handle, LONGEST)).toBe(0)
+  expect(fills.close(handle)).toBe(0)
+  expect(facts().size).toBe(LONGEST)
+  expect(Buffer.compare(readBytes(reads, prefix.length), prefix)).toBe(0)
+  expect(checkEmptying(calls)).toBeGreaterThan(0)
 })
