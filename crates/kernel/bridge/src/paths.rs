@@ -1,6 +1,7 @@
 //! Calls with a path: `path_open`, `path_open_mode` and `path_filestat_ext`.
 use crate::attributes::told_of_path;
 use crate::fifos;
+use crate::homes::Reached;
 use crate::onward::{Led, through};
 use crate::program::{Path, Span};
 use crate::registers::{self, Found};
@@ -168,21 +169,30 @@ impl Wanted {
         if makes_directory(self.flags) {
             return refuse(Errno::EINVAL);
         }
-        let here = |led, path| self.open::<HAS_MODE>(led, path, out).map(errno_of);
+        let reached = Reached::nothing();
+        let here = |led, path| {
+            self.open::<HAS_MODE>(led, &reached, path, out)
+                .map(errno_of)
+        };
         through(call, self.path, self.bytes, 0, here, there)
     }
     #[inline(always)]
-    fn open<const HAS_MODE: bool>(&self, mut led: Led, path: Path, out: Span) -> Here<()> {
+    fn open<const HAS_MODE: bool>(
+        &self,
+        mut led: Led,
+        reached: &Reached,
+        path: Path,
+        out: Span,
+    ) -> Here<()> {
         let how = self.how();
         let mut starts = Starts::at(self.directory);
         loop {
             let opened = match again::done_before() {
                 Some(opened) => Ok(opened),
                 None => starts.find_to_change(|directory, _| {
-                    homes::changing_at(
-                        || led.first(path),
-                        |path| registers::open(directory, self.flags, how, self.mode, path),
-                    )
+                    homes::changing_at(&mut led, reached, path, |path| {
+                        registers::open(directory, self.flags, how, self.mode, path)
+                    })
                     .result()
                 })?,
             };

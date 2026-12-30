@@ -1,4 +1,5 @@
 //! Where a file is read and written next, and how long it is: `fd_seek`, `fd_tell`, `fd_filestat_set_size` and `path_truncate`.
+use crate::homes::Reached;
 use crate::names::reap;
 use crate::onward::{Led, through};
 use crate::program::{Path, Span, bad_address};
@@ -102,26 +103,26 @@ fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
 }
 #[unsafe(export_name = "runtime_fs.path_truncate")]
 pub extern "C" fn path_truncate(directory: i32, path: u32, bytes: u32, size: i64) -> Done {
+    let reached = Reached::nothing();
     through(
         Call::SetSize,
         path,
         bytes,
         0,
-        |led, path| resize(led, directory, path, size).map(errno_of),
+        |led, path| resize(led, &reached, directory, path, size).map(errno_of),
         || slow::path_truncate(directory, path, bytes, size),
     )
 }
 /// A long file takes several steps. The kernel keeps the file until the last one, because the path may lead to another one by then.
 #[inline(always)]
-fn resize(mut led: Led, directory: i32, path: Path, size: i64) -> Here<()> {
+fn resize(mut led: Led, reached: &Reached, directory: i32, path: Path, size: i64) -> Here<()> {
     let mut starts = Starts::at(directory);
     let mut is_later = false;
     let resized = loop {
         let left = starts.find_to_change(|directory, _| {
-            homes::changing_at(
-                || led.first(path),
-                |path| registers::truncate_at(directory, size, is_later, path),
-            )
+            homes::changing_at(&mut led, reached, path, |path| {
+                registers::truncate_at(directory, size, is_later, path)
+            })
             .result()
         })?;
         match left {

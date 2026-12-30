@@ -10,10 +10,12 @@
 //! Nothing waits between 2 and 4, and the program's memory is left alone there. When the part is in use the call waits as for the disk,
 //! and is made again from its start.
 use crate::host;
+use crate::onward::Led;
 use crate::program::Path;
 use crate::turns::caller;
 use abi::layout::{answer, step};
 use abi::{Answer, Reply};
+use core::cell::Cell;
 
 /// What JavaScript copies for the call: from the home onto the stage, or from there into the home.
 #[derive(Clone, Copy)]
@@ -114,37 +116,61 @@ fn begin(how: u32, before: u32) -> Reply {
         errno => Reply::with(Answer::from_number(-errno), 0),
     }
 }
-/// Makes a call that changes a file which it finds by a path. When the part is in use the answer is still `Needs`, and
-/// `Starts::find_to_change` waits. `path` puts the path where the kernel looks for it, and does so again for each try: a walk may have
-/// written over what the host had left of it.
-#[inline(always)]
-pub fn changing_at(mut path: impl FnMut() -> Path, call: impl Fn(Path) -> Answer) -> Answer {
-    let mut before = NO_PART;
-    let mut part = NO_PART;
-    loop {
-        // The program's memory is left alone once this has the part.
-        let path = path();
-        let turn = if part == NO_PART {
-            HELD
+/// The part that a path has come to behind a folder of the computer, see [`changing_at`]. For all rounds of `onward::through`.
+pub struct Reached(Cell<u32>);
+impl Reached {
+    #[inline(always)]
+    pub fn nothing() -> Reached {
+        Reached(Cell::new(NO_PART))
+    }
+    /// Takes it, if nobody has to wait for that. Otherwise the call says once more that it needs it.
+    #[inline(always)]
+    fn take(&self) -> u32 {
+        let part = self.0.get();
+        if part != NO_PART && take(part, NO_PART) == HELD {
+            part
         } else {
-            take(part, before)
-        };
-        match turn {
-            HELD => {}
-            IN_USE => return NEEDS,
-            errno => return Answer::from_number(-errno),
+            NO_PART
         }
-        let answer = call(path);
+    }
+}
+/// Makes a call that changes a file which it finds by a path. When the part is in use the answer is still `Needs`, and
+/// `Starts::find_to_change` waits. The path goes where the kernel looks for it before each try: a walk may have written over what was
+/// left of it.
+///
+/// So a path that goes on behind a folder of the computer does that for one try only. The next one begins with the whole path, and
+/// stops at the folder. `reached` tells the one after that, which goes on behind the folder again, which part it needs. Otherwise
+/// each round would only find that out.
+#[inline(always)]
+pub fn changing_at(
+    led: &mut Led,
+    reached: &Reached,
+    path: Path,
+    call: impl Fn(Path) -> Answer,
+) -> Answer {
+    let is_led = led.leads_first();
+    let mut sent = led.first(path);
+    let mut part = if is_led { reached.take() } else { NO_PART };
+    loop {
+        let answer = call(sent);
         if part != NO_PART {
             end(part, answer, Way::In);
         }
         if !needs(answer) {
             return answer;
         }
-        before = part;
+        let before = part;
         part = needed();
         if part == NO_PART {
             return answer;
+        }
+        reached.0.set(part);
+        // The program's memory is left alone once this has the part.
+        sent = led.first(path);
+        match take(part, before) {
+            HELD => {}
+            IN_USE => return NEEDS,
+            errno => return Answer::from_number(-errno),
         }
     }
 }
