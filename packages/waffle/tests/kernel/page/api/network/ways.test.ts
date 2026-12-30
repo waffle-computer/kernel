@@ -1,4 +1,5 @@
 /** `networkEgress`: a command reaches other computers in the way it was given, and no other command does. */
+import { countsOf } from "../../../audit/counts.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { DNS_PORT } from "../../../../../browser/net/net-constants.ts"
 import {
@@ -66,7 +67,7 @@ function world(): World {
   const all = makeRuntime(programs)
   made.push(all)
   const { beside, worker } = all
-  const open = (): number => worker.counts().files - beside.openFiles
+  const open = (): number => countsOf(worker).files - beside.openFiles
   const ports = (): number[] => {
     const { sockets } = addedTo(worker)
     return sockets.listeners().map(({ port }) => port)

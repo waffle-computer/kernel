@@ -21,7 +21,7 @@ use crate::pages::{
 use crate::reads::NO_FILE;
 use crate::writes::{
     Spot, Stopped, Target, clear_past_end, fitting, is_appending, start_of, target_of,
-    wait_to_write,
+    wait_to_write, write_edit,
 };
 use abi::layout::{Errno, FileKind, page_state, store, told};
 use abi::{Answer, Refusal, Reply, Stop};
@@ -197,7 +197,7 @@ fn write(
     let mut has_moved = false;
     let mut most = u32::MAX;
     let halt = loop {
-        let written = edit(outside, me.worker, |edit| {
+        let written = write_edit::<false, _>(outside, me.worker, |edit| {
             let Some(first) = first_held(*edit, me.worker) else {
                 return Ok(Written::All(0));
             };
@@ -301,7 +301,12 @@ impl Write {
             if bytes > MOVED_WITH_LOCK && !self.has_moved {
                 return Ok(Written::Elsewhere(from));
             }
-            move_to(first, area, from)?;
+            if !move_to(first, area, from)? {
+                // O_APPEND can be set after a positioned write took no spare pages.
+                // Give this loan back and let the caller copy the same step at the new place.
+                free_all(*edit, edit.worker(), Some(first), unused);
+                return Ok(Written::All(0));
+            }
         }
         let spare = area.held_from().get() / PAGE_BYTES;
         edit.open(inode);
@@ -373,22 +378,23 @@ fn page_part(place: u32) -> u32 {
     place % PAGE_BYTES
 }
 /// Moves the bytes towards the start until they begin at `from` of a page.
-#[inline(never)]
-fn move_to(first: HeldPage, area: &Area, from: u32) -> Result<(), Refusal> {
+#[inline(always)]
+fn move_to(first: HeldPage, area: &Area, from: u32) -> Result<bool, Refusal> {
     let held = area.held_from().get();
     let by = page_part(held + PAGE_BYTES - from);
-    // Without a page in front nobody else can have moved the place.
-    let start = held.checked_sub(by).ok_or(Refusal::NotHere)?;
+    let Some(start) = held.checked_sub(by) else {
+        return Ok(false);
+    };
     move_left(
         after(first, start / PAGE_BYTES)?,
         by,
         from + area.copied().get(),
     );
     area.held_from().put(start);
-    Ok(())
+    Ok(true)
 }
 /// Moves what is on these pages by less than a page towards the start, until the first `bytes` are right.
-#[inline(always)]
+#[inline(never)]
 fn move_left(first: HeldPage, by: u32, bytes: u32) {
     let mut page = Some(first);
     let mut done = 0;

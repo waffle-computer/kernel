@@ -59,7 +59,7 @@ export async function startSystem(
     await furnish(new AsRoot(files), { zones, machineId: plan.machineId, signal, onError })
   } catch (error) {
     lostChanges?.end()
-    await system.stop().catch(onError)
+    await system.stopFailedStart()
     throw error
   }
   return {
@@ -108,6 +108,7 @@ async function boot(
     makeWorker,
     getModule,
     getManifest,
+    onBroken,
   }: Life,
 ): Promise<System> {
   try {
@@ -127,6 +128,7 @@ async function boot(
       counted: memory,
       onLost: (loss) => ownership.lose(loss),
       onError,
+      onBroken,
       onNeedsReload: onError,
     })
   } catch (cause) {

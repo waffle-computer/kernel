@@ -135,6 +135,10 @@ export class PageFiles extends Files {
     const { inRust } = this
     return inRust?.descriptorOf(handle) && inRust.sure(call(inRust))
   }
+  /** Throws why no file can be used any more, when the kernel's tables are broken. */
+  mustBeWhole(): void {
+    this.inRust?.mustBeWhole()
+  }
   /** The base for a relative range must be fixed before the lock can wait. */
   override seekBase(handle: number, whence: number): number {
     const { inRust } = this
