@@ -56,13 +56,13 @@ export class ProgramBytes {
   async bytesOf(program: number, signal: AbortSignal): Promise<Uint8Array | undefined> {
     if (!this.lacking.has(program)) return undefined
     const sources = this.sourcesOf(program)
-    // A file that is gone by the time it is read has left its bytes here.
-    const bytes = this.kept.get(program) ?? (await fromFiles(sources)) ?? this.kept.get(program)
+    const bytes = this.kept.get(program) ?? (await fromFiles(sources))
     if (bytes) return bytes
     try {
       return await broughtAgain(sources, signal)
     } catch (error) {
       if (signal.aborted || !this.hasMore(program, sources)) throw error
+      // A file that went while it was read has left its bytes here.
       return this.bytesOf(program, signal)
     }
   }

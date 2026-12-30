@@ -139,6 +139,33 @@ for (const [what, files] of [
       expect(await has(all)).toBe(BYTES)
     }
   })
+test("a fork that asks while the page still reads the last file finds the bytes", async () => {
+  const all = new ProgramBytes()
+  const { source, leave } = sourceWith()
+  const file = Promise.withResolvers<Uint8Array>()
+  const end = all.offer(PROGRAM, { ...source, atHand: () => file.promise })
+  all.heard(PROGRAM, true, undefined)
+  leave()
+  const ended = end()
+  const got = has(all)
+  file.resolve(BYTES)
+  await ended
+  expect(await got).toBe(BYTES)
+})
+test("a fork whose own look at the file came too late finds what the page has read before", async () => {
+  const all = new ProgramBytes()
+  const { source, leave } = sourceWith()
+  const late = Promise.withResolvers<undefined>()
+  let looks = 0
+  const atHand = async (): Promise<Uint8Array | undefined> => (looks++ === 0 ? late.promise : BYTES)
+  const end = all.offer(PROGRAM, { ...source, atHand })
+  all.heard(PROGRAM, true, undefined)
+  const got = has(all)
+  leave()
+  await end()
+  late.resolve(undefined)
+  expect(await got).toBe(BYTES)
+})
 test("one who leaves while another is asked is not asked any more", async () => {
   const all = new ProgramBytes()
   const [first, second] = [sourceWith(), sourceWith({ server: BYTES })]
