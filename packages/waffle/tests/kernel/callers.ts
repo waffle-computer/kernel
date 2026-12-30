@@ -15,7 +15,14 @@ import {
 } from "../../kernel/abi/wire.ts"
 import { Making, type Order, type Owner } from "../../kernel/core/making.ts"
 import { failureOf } from "../../kernel/lane/shapes.ts"
-import { type Answer, Ended, type Given, importOf, type InWorld, Program } from "./compare/program.ts"
+import {
+  type Answer,
+  Ended,
+  type Given,
+  importOf,
+  type InWorld,
+  Program,
+} from "./compare/program.ts"
 import { Access, Errno } from "../../kernel/tables/layout.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../kernel/abi/file-calls.ts"
 import type { Task } from "../../kernel/worker/task/task.ts"
