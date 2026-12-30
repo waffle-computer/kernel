@@ -14,7 +14,7 @@ import {
   SharedMemoryAdmissionError,
 } from "../../../../../memory/reservations.ts"
 import type { Runtime } from "../../../../../runtime.ts"
-import { MAX_WORKERS } from "../../../../../kernel/core.ts"
+import { MAX_WORKERS } from "../../../../../kernel/tables/layout.ts"
 import { makeRuntime } from "../fake-worker.ts"
 import { startLater } from "../start-later.ts"
 import { chooseForFile } from "../../../scene.ts"

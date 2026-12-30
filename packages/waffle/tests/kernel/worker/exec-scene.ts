@@ -2,28 +2,25 @@
  * A process with three threads, of which one runs another program while all of them leave the old one. One thread plays the page and
  * all Workers, so each case has exactly one order.
  */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { signalFrom } from "./children.ts"
 import { createHost, endProcess, forkProcess } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { expect } from "bun:test"
 import {
   Job,
-  type JobRequest,
-  type Kernel,
   LEAVING,
-  MaskChange,
   P,
   PAGE_OWNER,
   ProcState,
   THREAD_OVER,
-  Task,
-  begin as beginSystem,
-  kernelLayout,
   signaled,
-  valueOf,
-  Durable,
-  formatFiles,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { type JobRequest, MaskChange } from "../../../kernel/tables/process.ts"
+import { type Kernel, formatFiles } from "../core.ts"
+import { begin as beginSystem, kernelLayout } from "../../../kernel/tables/memory.ts"
+import { valueOf } from "../../../kernel/abi/child-status.ts"
+import { Durable } from "../../../kernel/tables/store.ts"
 import { newWorker, tablesFor, type World } from "../world.ts"
 import "../../../kernel/core-install.ts"
 import { SLOW } from "../../../kernel/abi/gate.ts"
@@ -134,7 +131,7 @@ export const exec = ({ slot, kernel }: Thread): void =>
 /** The Worker of a thread once more, where the thread makes calls as its program does. */
 export function placeOf({ page: { memory, at } }: Scene, { slot, kernel }: Thread): World {
   const home = kernel.proc(slot, P.Home)
-  const caller = new Task(slot, kernel.proc(home, P.Pid), home)
+  const caller = makeTask(slot, kernel.proc(home, P.Pid), home)
   return newWorker(memory, at, kernel.worker, [caller], () => {})
 }
 /** What the program of a thread calls, by the name of the import. */
@@ -194,7 +191,7 @@ export function changeMask(
   const interrupt = (): void => {
     if (mutex.holder === 0 && --left === 0) happens()
   }
-  const caller = new Task(slot, pid, home)
+  const caller = makeTask(slot, pid, home)
   const { five, guest, kernel } = newWorker(memory, at, worker, [caller], interrupt)
   const awaitLock = kernel.awaitLock.bind(kernel)
   kernel.awaitLock = () => {

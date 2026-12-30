@@ -1,16 +1,15 @@
 import {
   FileType,
-  Head,
   newStat,
   OpenFlag,
-  PAGE,
   SOURCE_WORDS,
-  StoreErrno as Errno,
-  type StoreStat as Stat,
+  Errno,
+  type Stat,
   Time,
-  checksum,
-  stepPages,
-} from "../../kernel/core.ts"
+} from "../../../kernel/tables/files.ts"
+import { Head, PAGE } from "../../../kernel/tables/store.ts"
+import { checksum } from "../../../store/log/checksum.ts"
+import { stepPages } from "../../kernel/core.ts"
 import { nsAt } from "../../../store/time.ts"
 import { Damaged } from "../../../store/disk/damage.ts"
 import { VolumeFile, type SiteStorage } from "../../../store/disk/disk-file.ts"

@@ -28,6 +28,7 @@ import { leftCases } from "./life/left-cases.ts"
 import { lostCases } from "./life/lost-cases.ts"
 import { nameCases } from "./life/names-cases.ts"
 import { noteCases } from "./life/note-cases.ts"
+import { waitingCases } from "./life/waiting-cases.ts"
 import { mountCases } from "./mounts/cases.ts"
 import { networkCases } from "./network/cases.ts"
 import { outsideCases } from "../../../page/network/cases.ts"
@@ -67,6 +68,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
     lostCases,
     nameCases,
     noteCases,
+    waitingCases,
   ),
   mounts: mountCases,
   network: networkCases,

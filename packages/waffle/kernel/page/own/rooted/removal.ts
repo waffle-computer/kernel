@@ -2,7 +2,8 @@
  * What goes from a folder: a file, a link, or a directory with all that is in it. No link is followed, neither in the path nor in the
  * tree. What is below the name is emptied as by `filesystem.remove()`.
  */
-import { type PageFilesInRust, StoreErrno } from "../../../core.ts"
+import type { PageFilesInRust } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../tables/files.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { Emptying, TO_EMPTY } from "../files/emptying.ts"
 import type { Steps } from "../files/steps.ts"

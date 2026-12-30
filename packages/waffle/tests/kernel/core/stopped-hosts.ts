@@ -1,40 +1,34 @@
 /** What a Worker asks the kernel for itself, and what the page asks, for `stopped.ts`: no program makes these calls. */
+import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { endApp } from "../apps/trees.ts"
 import { createHost, startFor, setProcessWord } from "../processes.ts"
 import { RebootCommand } from "../../../core/control/boot-types.ts"
 import { type FileAction, FileActionKind } from "../../../kernel/abi/calls.ts"
 import { Access, FdFlag } from "../../../kernel/abi/wire.ts"
-import type { ChildStart } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
-import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import { type ChildStart, Disposition, MaskChange } from "../../../kernel/tables/process.ts"
+import { App, APP_BASE } from "../../../kernel/tables/rows.ts"
+import type { PipePair } from "../../../kernel/core/host-calls.ts"
 import { InputDemand } from "../../../kernel/core/shared-numbers.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { Stop } from "../../../../../lab/combined/core/stops.ts"
+import { hasBegun, type Kernel, ProgramFiles, ringAlarm, setAlarm } from "../core.ts"
 import {
-  Disposition,
   F,
   FileKind,
   I,
-  hasBegun,
-  type Kernel,
-  LibcOpen,
-  MaskChange,
   NONE,
   P,
   PAGE_OWNER,
   PIPE_BASE,
-  type PipePair,
-  type ProgramFacts,
-  ProgramFiles,
   ProcState,
-  ringAlarm,
-  setAlarm,
   Signal,
   W,
   WORKER_BASE,
   WorkerState,
-  Unfinished,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import type { ProgramFacts } from "../../../kernel/worker/task/program-facts.ts"
+import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, newWorker, OTHER, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { makeTerminal } from "./page-terminals.ts"
@@ -77,7 +71,7 @@ const opens = (path: string, oflags: number): FileAction => ({
   mode: 0,
 })
 function act({ task, world: { calls } }: Hand, action: FileAction): void {
-  calls.act(task, action, new Unfinished(task.slot))
+  applyAction(calls, task, action, new Unfinished(task.slot))
 }
 const OPENS: Readonly<Record<string, Stop>> = {
   "open a file for a child": {

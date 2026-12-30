@@ -1,15 +1,9 @@
 /** Servers and clients at one listener, each in a Worker of its own, and the page, which ends the process of everybody who is lost. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import {
-  BLOCK_BYTES,
-  Errno,
-  KernelRows as K,
-  MAX_SOCKETS,
-  ModuleRows as M,
-  NetErrno,
-  P,
-  ProcState,
-} from "../../../kernel/core.ts"
+import { BLOCK_BYTES, Errno, P, ProcState } from "../../../../kernel/tables/layout.ts"
+import { KernelRows as K, ModuleRows as M } from "../../../kernel/core.ts"
+import { MAX_SOCKETS } from "../../../../kernel/tables/rows.ts"
+import { NetErrno } from "../../../../kernel/tables/sockets.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
 import { SocketProgram, SocketScene } from "../../rust/socket-calls.ts"

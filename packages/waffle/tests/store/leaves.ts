@@ -1,6 +1,7 @@
 /** Volumes with files in every node of the tree, and what a test needs to hurt one of those nodes. */
 import { expect } from "bun:test"
-import { newStat, PAGE } from "../kernel/core.ts"
+import { newStat } from "../../kernel/tables/files.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import type { SharedDisk } from "../../store/disk/disk.ts"
 import type { Emptied } from "../../store/disk/emptied.ts"
 import { APART } from "../../store/disk/flushes.ts"

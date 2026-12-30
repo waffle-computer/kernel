@@ -3,15 +3,15 @@
  * file adds them to every kernel that is made afterwards.
  */
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { modules } from "../../../kernel/core.ts"
+import { modules } from "../../../kernel/modules.ts"
 import {
   LOCK_WAIT_BASE,
   LockWait,
   MAX_SIGNAL_FILES,
   SIGNAL_BASE,
   SignalFile,
-} from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { G, P, PROC_BASE } from "../core.ts"
+} from "../../../kernel/tables/rows.ts"
+import { G, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
 import { addFifoCalls, fifoImports } from "../../../kernel/core-ts/terminals/fifo-calls.ts"
 import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
 import { Locks } from "../../../kernel/core-ts/terminals/kernel/locks.ts"

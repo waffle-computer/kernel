@@ -11,18 +11,12 @@ import { computer } from "../../../../../../kernel/node/folder/computer.ts"
 import { Program } from "../../../../compare/program.ts"
 import { Core } from "../../../../core/builds.ts"
 import { FOLDER } from "../../../../core/outside.ts"
-import {
-  Access,
-  FIRST_PROCESS_LOAD,
-  Head,
-  InodeField,
-  Ioctl,
-  LoadField,
-  LoadState,
-  LockMode,
-  P,
-  type RustCore,
-} from "../../../../core.ts"
+import { Access, P } from "../../../../../../kernel/tables/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../../../../../../kernel/tables/memory.ts"
+import { Head, InodeField, LoadField, LoadState } from "../../../../../../kernel/tables/store.ts"
+import { Ioctl } from "../../../../../../kernel/tables/termios.ts"
+import { LockMode } from "../../../../../../kernel/tables/file-locks.ts"
+import type { RustCore } from "../../../../core.ts"
 import { chooseForFile } from "../../../../scene.ts"
 import { AT_CWD, makeWorld, newWorker, OTHER, type World } from "../../../../world.ts"
 import { mountIn } from "./in-world.ts"

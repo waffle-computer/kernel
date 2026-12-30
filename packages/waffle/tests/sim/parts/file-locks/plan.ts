@@ -1,6 +1,6 @@
 /** Programs in Workers of their own that lock the same files, or bytes of them, wait for each other, and end with what they have. */
 import type { Checked } from "../../lock/changes.ts"
-import type { LockKind, LockMode } from "../../../kernel/core.ts"
+import type { LockKind, LockMode } from "../../../../kernel/tables/file-locks.ts"
 import { FIRST_OF_PART } from "../calls.ts"
 
 /** The last byte that a request can name. One that ends there has no end. */

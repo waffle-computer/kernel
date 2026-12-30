@@ -1,5 +1,5 @@
 /** Which open file and which rows belong to which side of a connection, and whether a change of the tables is what a call has to do. */
-import { SMALL_PIPE_BYTES } from "../../../kernel/core.ts"
+import { SMALL_PIPE_BYTES } from "../../../../kernel/tables/layout.ts"
 import type { Note, Rules } from "../../threads.ts"
 import type { Changes, Committed } from "./changes.ts"
 import { Comes, End, type Listener, type Result } from "./model.ts"

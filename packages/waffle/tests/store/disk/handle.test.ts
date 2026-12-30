@@ -5,22 +5,18 @@ import {
   DiskHold,
   FileState,
   Head,
-  isInDoubt,
   InodeField,
   LOAD_ROOM,
   LoadField,
   LoadState,
-  kernelLayout,
-  DISK_OWNER,
   PAGE,
-  failForGood,
-  type StoreSizes as Sizes,
-  StoreErrno as Errno,
-  newStat,
-  OpenFlag,
-  ROOT_INO,
-  type StoreStat as Stat,
-} from "../../kernel/core.ts"
+  type Sizes,
+} from "../../../kernel/tables/store.ts"
+import { isInDoubt } from "../../../kernel/tables/disk.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
+import { DISK_OWNER } from "../../../kernel/tables/layout.ts"
+import { failForGood } from "../../kernel/core.ts"
+import { Errno, newStat, OpenFlag, ROOT_INO, type Stat } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost, SiteCleared } from "../../../store/disk/disk-file.ts"
 import {

@@ -1,21 +1,18 @@
 /** The system calls of sockets, `runtime_net` in docs/host-abi.md. Each answers a positive errno, or 0. */
 import { isOwnAddress, isWildcard } from "../../../browser/net/own-address.ts"
-import { BLOCK, GONE } from "../abi/calls.ts"
-import { type BlockingImport, Restart, type Seat, type SystemCall } from "../abi/placement.ts"
-import {
-  EADDRINUSE, EAFNOSUPPORT, EALREADY, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINPROGRESS, EINTR, EINVAL, ENAMETOOLONG, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest,
-} from "../abi/wire.ts"
-import {
-  INET4_BYTES, INET6_BYTES, IPV6_V6ONLY, LINGER_BYTES, LONGEST_ADDRESS, Message, OptionLevel, Protocol, RING_BYTES, SocketOption, TCP_NODELAY, TIMEVAL_BYTES, TypeFlag,
-} from "../../abi/socket-wire.ts"
+import { BLOCK, GONE } from "../../abi/calls.ts"
+import { type BlockingImport, Restart, type Seat, type SystemCall } from "../../abi/placement.ts"
+import { EADDRINUSE, EAFNOSUPPORT, EALREADY, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINPROGRESS, EINTR, EINVAL, ENAMETOOLONG, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest } from "../../abi/wire.ts"
+import { INET4_BYTES, INET6_BYTES, IPV6_V6ONLY, LINGER_BYTES, LONGEST_ADDRESS, Message, OptionLevel, Protocol, RING_BYTES, SocketOption, TCP_NODELAY, TIMEVAL_BYTES, TypeFlag } from "../../abi/socket-wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
-import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
-import { F, P } from "../combined/kernel/layout.ts"
-import type { AddedImport } from "../combined/modules.ts"
-import type { Task } from "../combined/task.ts"
-import { Kind } from "./kernel/kinds.ts"
-import { type Address, Domain, LONGEST_NAME, newAddress, newReceived, Option, type Sockets, SocketState, SocketType } from "./kernel/sockets.ts"
-import { Socket as K } from "./kernel/rows.ts"
+import { FileType, newStat, ROOT_INO } from "../../tables/files.ts"
+import { F, P } from "../../tables/layout.ts"
+import type { AddedImport } from "../../modules.ts"
+import type { Task } from "../../worker/task/task.ts"
+import { Kind } from "../../tables/kinds.ts"
+import { type Address, Domain, newAddress, newReceived, Option, SocketState, SocketType } from "../../tables/sockets.ts"
+import { LONGEST_NAME, type Sockets } from "./kernel/sockets.ts"
+import { Socket as K } from "../../tables/rows.ts"
 
 /** Of one without a name. */
 const SOCKET_MODE = 0o777

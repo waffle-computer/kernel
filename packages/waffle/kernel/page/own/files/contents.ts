@@ -1,7 +1,13 @@
 /** Whole files: reading and writing them, and changes that ask for the contents first. */
 import { Errno } from "../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../types/files.ts"
-import { FileType, OpenFlag, Proc, StoreErrno, type StoreStat } from "../../../core.ts"
+import {
+  FileType,
+  OpenFlag,
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../tables/files.ts"
+import { Proc } from "../../../core.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { above, bare, fromStore, toStore } from "./paths.ts"
 import { ROOT } from "./rights.ts"

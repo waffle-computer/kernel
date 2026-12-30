@@ -2,7 +2,7 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { LockRequest, RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { USER } from "../core.ts"
+import { USER } from "../../../kernel/tables/layout.ts"
 import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { Disk, errnoOf } from "./api/files/file-runtime.ts"

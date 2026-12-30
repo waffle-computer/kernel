@@ -1,5 +1,6 @@
 import { R } from "../../store/disk/root.ts"
-import { checksum, PAGE } from "../kernel/core.ts"
+import { checksum } from "../../store/log/checksum.ts"
+import { PAGE } from "../../kernel/tables/store.ts"
 import type { MemoryFile } from "./memory-file.ts"
 
 const SUM_SEED = 1

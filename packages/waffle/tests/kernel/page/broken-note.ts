@@ -1,6 +1,7 @@
 /** The note that the core in Rust leaves when it finds a broken table, as a test writes it for a Worker. */
 import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
-import { G, type Kernel } from "../core.ts"
+import { G } from "../../../kernel/tables/layout.ts"
+import type { Kernel } from "../core.ts"
 
 /** `ground::Place`, and any row. */
 const [ENTRY_WITHOUT_CHILD, ROW] = [1, 7] as const

@@ -1,16 +1,8 @@
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../../kernel/audit/store.ts"
 import { checkDisk } from "../../kernel/audit/disk.ts"
-import {
-  fileAt,
-  Head,
-  stayBit,
-  stayWord,
-  StoreErrno as Errno,
-  FileType,
-  newStat,
-  OpenFlag,
-} from "../../kernel/core.ts"
+import { fileAt, Head, stayBit, stayWord } from "../../../kernel/tables/store.ts"
+import { Errno, FileType, newStat, OpenFlag } from "../../../kernel/tables/files.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { MemoryFile } from "../memory-file.ts"

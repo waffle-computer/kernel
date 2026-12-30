@@ -3,9 +3,9 @@ import {
   InodeField as I,
   DentryField as D,
   PageField as P,
-  HandleField as H,
   END,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { HandleField as H } from "../core.ts"
 import type { Say, Tables } from "./tables.ts"
 
 export function listsOf({ w, at }: Tables, say: Say) {

@@ -1,7 +1,8 @@
 /** Listing, looking up, moving and removing files. */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { FileSystem, Volumes } from "../../../core.ts"
+import { FileSystem } from "../../../../../kernel/abi/file-calls.ts"
+import { Volumes } from "../../../core.ts"
 import { onceAfter, onceBefore } from "./around.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 import { chooseForFile } from "../../../scene.ts"

@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { check } from "../kernel/audit/store.ts"
-import { DISK_OWNER, Head, InodeField, PageField, PageState } from "../kernel/core.ts"
+import { DISK_OWNER } from "../../kernel/tables/layout.ts"
+import { Head, InodeField, PageField, PageState } from "../../kernel/tables/store.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { makeWorld, OTHER, takesPages, type World } from "../kernel/world.ts"
 

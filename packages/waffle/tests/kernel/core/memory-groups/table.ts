@@ -12,8 +12,17 @@ import {
   Pinned,
   UNIT_BYTES,
 } from "../../../../kernel/core/memory-groups.ts"
-import { Futex, MemoryState } from "../../../../kernel/core-ts/combined/kernel/layout.ts"
-import { M, MAX_MEMORIES, MEMORY_BASE, P, PROC_BASE, ProcState, WORD_BYTES } from "../../core.ts"
+import {
+  Futex,
+  MemoryState,
+  M,
+  MAX_MEMORIES,
+  MEMORY_BASE,
+  P,
+  PROC_BASE,
+  ProcState,
+  WORD_BYTES,
+} from "../../../../kernel/tables/layout.ts"
 
 const Kind = GroupRowKind
 export interface Row {

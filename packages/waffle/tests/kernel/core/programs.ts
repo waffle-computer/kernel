@@ -15,21 +15,16 @@ import {
   WaitOption,
   Whence,
 } from "../../../kernel/abi/wire.ts"
-import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
+import { App, APP_BASE } from "../../../kernel/tables/rows.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import {
-  FOLLOW,
-  LockKind,
-  LockMode,
-  P,
-  type Signal,
-  STAT_BYTES,
-  STEP_LOOKS,
-  type Task,
-} from "../core.ts"
+import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import { LockKind, LockMode } from "../../../kernel/tables/file-locks.ts"
+import { P, type Signal } from "../../../kernel/tables/layout.ts"
+import { STEP_LOOKS } from "../../../kernel/tables/store.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
 import { StillWaits } from "../still-waits.ts"
 import { AT_CWD, type World } from "../world.ts"
 import { Command, Flock } from "./added.ts"

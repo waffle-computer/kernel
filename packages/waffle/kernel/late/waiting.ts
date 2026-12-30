@@ -1,5 +1,7 @@
 /** Who waits for something that the page brings, also while a signal handler of theirs waits for something else. */
-import { type Kernel, P, ProcState, type Question } from "../core.ts"
+import type { Kernel } from "../core.ts"
+import { P, ProcState } from "../tables/layout.ts"
+import type { Question } from "../worker/task/questions.ts"
 
 export interface Waiter {
   readonly question: Question

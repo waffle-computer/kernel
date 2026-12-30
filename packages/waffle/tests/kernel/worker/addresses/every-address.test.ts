@@ -16,6 +16,7 @@ import {
   PROGRAM_MAX_MEMORY_PAGES,
   SHARED_MEMORY_MAX_PAGES,
 } from "../../../../memory/shared-memory-limits.ts"
+import { holderAmong, RetentionProbe } from "../../../precise-retainers.ts"
 import { bootReleased } from "../../check.ts"
 import { testReleased } from "../../program-tests.ts"
 import { sceneOf } from "../../scene.ts"
@@ -180,6 +181,32 @@ async function answers(
   }))
 }
 
+/** Let the host and its shared memory go before the next case or file starts. */
+async function checkAddresses(room: Room): Promise<RetentionProbe[]> {
+  const probes: RetentionProbe[] = []
+  const host = await bootReleased({
+    checked: true,
+    shareMemory: ({ memory }) => void probes.push(new RetentionProbe(memory)),
+  })
+  try {
+    const { root } = await sceneOf(host)
+    root.mkdir("/work")
+    root.symlink("file", Name.LINK)
+    const all: { at: string; said: number[] }[] = []
+    for (const name of Object.keys(CALLS)) all.push(...(await answers(host, name, room)))
+    const wrong = all.filter(({ said: [low, last, behind, far] }) => low !== last || behind !== far)
+    expect(wrong).toEqual([])
+    // A call that is refused for another reason may say nothing about its address.
+    const goWell = all.filter(({ said: [low] }) => low === 0)
+    expect(goWell.length).toBeGreaterThan(all.length * MOST)
+    if (room.shape?.shared) expect(probes.length).toBeGreaterThan(0)
+    probes.push(new RetentionProbe(host))
+    return probes
+  } finally {
+    host.stop()
+  }
+}
+
 testReleased("each import that takes an address has a call here", () => {
   const takesOne = Array.from(SHAPES).flatMap(([key, { parts }]) =>
     parts.some(({ kind }) => kind !== Kind.I32 && kind !== Kind.I64) ? [key.split(".")[1]!] : [],
@@ -193,17 +220,8 @@ testReleased.each([
 ])(
   "each address may be in the page that the program got last, and none behind it, in %s",
   async (_, room) => {
-    const host = await bootReleased({ checked: true })
-    const { root } = await sceneOf(host)
-    root.mkdir("/work")
-    root.symlink("file", Name.LINK)
-    const all: { at: string; said: number[] }[] = []
-    for (const name of Object.keys(CALLS)) all.push(...(await answers(host, name, room)))
-    const wrong = all.filter(({ said: [low, last, behind, far] }) => low !== last || behind !== far)
-    expect(wrong).toEqual([])
-    // A call that is refused for another reason may say nothing about its address.
-    const goWell = all.filter(({ said: [low] }) => low === 0)
-    expect(goWell.length).toBeGreaterThan(all.length * MOST)
+    const stopped = await checkAddresses(room)
+    expect(await holderAmong(stopped)).toBeUndefined()
   },
   600_000,
 )

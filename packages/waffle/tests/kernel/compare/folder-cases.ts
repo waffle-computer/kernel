@@ -1,6 +1,6 @@
 /** Where a process works. What a relative path names afterwards tells whether it went there. */
 import { Open } from "../../../kernel/abi/wire.ts"
-import { FOLLOW } from "../core.ts"
+import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { OTHER } from "../world.ts"
 import {
   as,

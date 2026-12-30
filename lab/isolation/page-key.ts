@@ -1,5 +1,6 @@
 /** A key that the page itself writes into the tables, as it will when it draws the terminal. `delay-ops.ts` sends one as a message. */
-import { I, type Kernel, MAX_TERMINALS, PIPE_BASE, T } from "../../packages/waffle/kernel/core.ts"
+import { I, MAX_TERMINALS, PIPE_BASE, T } from "../../packages/waffle/kernel/tables/layout.ts"
+import type { Kernel } from "../../packages/waffle/kernel/core.ts"
 
 const KEY = new Uint8Array([120])
 const { port1, port2 } = new MessageChannel()

@@ -1,12 +1,8 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test"
-import {
-  DiskHold,
-  failForGood,
-  FileState,
-  Head,
-  isInDoubt,
-  StoreErrno,
-} from "../../../kernel/core.ts"
+import { DiskHold, FileState, Head } from "../../../kernel/tables/store.ts"
+import { failForGood } from "../../../kernel/core.ts"
+import { isInDoubt } from "../../../kernel/tables/disk.ts"
+import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { DiskNews } from "../../../kernel/tabs/news.ts"
 import { TabState } from "../../../kernel/tabs/tab.ts"
 import { PlayedBrowser, settle } from "./played-browser.ts"

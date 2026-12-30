@@ -1,5 +1,5 @@
+import { BLOCK_BASE, KernelRows, MAX_FILES, TERMINAL_BASE } from "../core.ts"
 import {
-  BLOCK_BASE,
   BLOCK_BYTES,
   F,
   FD_CLOEXEC,
@@ -10,11 +10,8 @@ import {
   G,
   I,
   Job,
-  KernelRows,
-  Kind,
   LEAVING,
   MAX_FDS,
-  MAX_FILES,
   MAX_SIGNAL,
   MAX_TERMINALS,
   MAX_WORKERS,
@@ -26,15 +23,12 @@ import {
   Signal,
   SMALL_PIPE_BYTES,
   T,
-  TERMINAL_BASE,
   W,
   WORKER_BASE,
   WorkerState,
-  Head,
-  IS_RETIRED,
-  LOCK_NUMBER,
-  UNDO_PAIRS,
-} from "../core.ts"
+} from "../../../kernel/tables/layout.ts"
+import { Kind } from "../../../kernel/tables/kinds.ts"
+import { Head, IS_RETIRED, LOCK_NUMBER, UNDO_PAIRS } from "../../../kernel/tables/store.ts"
 import { type KernelTables, processRow } from "./processes.ts"
 import type { Tables } from "./tables.ts"
 import { LAST_OWNER, Rule, type Say, within } from "./rule.ts"

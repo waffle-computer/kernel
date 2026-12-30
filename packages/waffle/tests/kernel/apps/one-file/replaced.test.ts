@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test"
 import { ETXTBSY } from "../../../../kernel/abi/wire.ts"
 import { isSameSource, sourceOf } from "../../../../kernel/late/source.ts"
-import { Errno, NONE } from "../../core.ts"
+import { Errno, NONE } from "../../../../kernel/tables/layout.ts"
 import { sceneOf } from "../../scene.ts"
 import { loading } from "../page.ts"
 import { clear, later, put } from "./changes.ts"

@@ -1,5 +1,7 @@
 import { afterAll, expect, test } from "bun:test"
-import { F, FILE_BASE, G, HandleField, Head, M, MEMORY_BASE, P, PROC_BASE } from "../core.ts"
+import { F, FILE_BASE, G, M, MEMORY_BASE, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
+import { HandleField } from "../core.ts"
+import { Head } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../scene.ts"
 import { holderOf } from "../lock-keeper.ts"
 import { makeWorld } from "../world.ts"

@@ -1,4 +1,5 @@
-import { ROOT_INO, USER } from "../../core.ts"
+import { ROOT_INO } from "../../tables/files.ts"
+import { USER } from "../../tables/layout.ts"
 import { CONSOLE } from "../../devices/number.ts"
 import type { AsRoot } from "./as-root.ts"
 

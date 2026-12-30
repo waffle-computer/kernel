@@ -1,4 +1,4 @@
-import { PAGE } from "../../../kernel/core.ts"
+import { PAGE } from "../../../../kernel/tables/store.ts"
 import { SEGMENT } from "../../../../store/disk/space.ts"
 
 const MIB = 1 << 20

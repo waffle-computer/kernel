@@ -7,16 +7,18 @@ import { FileRows } from "./file-rows.ts"
 import {
   COMPUTED,
   DentryField as D,
-  Errno,
   Head,
   InodeField as I,
   LONGEST_NAME,
   ModeFlag,
+} from "../../../kernel/tables/store.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import {
   newStat,
   ROOT_INO,
-  StoreErrno,
-  type StoreStat,
-} from "../core.ts"
+  Errno as StoreErrno,
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
 import type { World } from "../world.ts"
 
 const SEARCH = { OWNER: 0o100, GROUP: 0o010, OTHER: 0o001 } as const

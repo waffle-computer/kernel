@@ -6,14 +6,9 @@
  * make it again: it is done once, and answered the same way each time, for as long as its volume remembers the operation.
  */
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
-import {
-  ActsAs,
-  FileType,
-  Head,
-  type PageFilesInRust,
-  StoreErrno,
-  type StoreStat,
-} from "../../../core.ts"
+import { ActsAs, type PageFilesInRust } from "../../../core.ts"
+import { FileType, Errno as StoreErrno, type Stat as StoreStat } from "../../../tables/files.ts"
+import { Head } from "../../../tables/store.ts"
 import type { EntryVersion } from "../../types/rooted.ts"
 import { ROOT } from "../files/rights.ts"
 import type { Saved } from "../files/saving.ts"

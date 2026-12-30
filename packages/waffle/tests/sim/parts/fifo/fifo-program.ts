@@ -1,6 +1,7 @@
 /** Programs at one name and a page that takes back the files of a lost Worker. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import { Access, Fifos, P, ProcState, Signal } from "../../../kernel/core.ts"
+import { Access, P, ProcState, Signal } from "../../../../kernel/tables/layout.ts"
+import { Fifos } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called } from "../calls.ts"

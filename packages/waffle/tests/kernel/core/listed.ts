@@ -525,6 +525,7 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   dismiss_all: "it only tells all Workers to stop, and nobody uses the tables after that",
   count_memory: "one word of the Worker's own, which is cleared when somebody buries it",
   count_memories: "another word of the same kind",
+  limit_memories: "one word published by the page, checked in page/counted-memory.test.ts",
   reserve_memory: "the same word as `count_memory`",
   set_memory_pages: "one word, which only the programs in the memory use",
   grow_memory: "the same word",

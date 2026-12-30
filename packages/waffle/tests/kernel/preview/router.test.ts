@@ -8,7 +8,7 @@ import type {
   PreviewHostOutput,
   PreviewHostRelay,
 } from "../../../preview/preview-host.ts"
-import { NetErrno } from "../core.ts"
+import { NetErrno } from "../../../kernel/tables/sockets.ts"
 import { bytesOf, Place, textOf, until } from "./place.ts"
 import { serverOf } from "./product.ts"
 import { chooseForFile } from "../scene.ts"

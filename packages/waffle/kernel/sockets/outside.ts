@@ -8,25 +8,12 @@ import {
   type NetOutboundStream,
   type NetworkEgress,
 } from "../../browser/net/outbound.ts"
-import {
-  type Kernel,
-  Ready,
-  Errno,
-  P,
-  PAGE_OWNER,
-  PROC_BASE,
-  WOULD_BLOCK,
-  type Settled,
-  type UnderLock,
-  Ctl,
-  EpollBit,
-  Domain,
-  NetErrno,
-  Shut,
-  type Sockets,
-  SocketType,
-  unlessTold,
-} from "../core.ts"
+import { type Kernel, type Sockets, unlessTold } from "../core.ts"
+import { Ready } from "../tables/process.ts"
+import { Errno, P, PAGE_OWNER, PROC_BASE, WOULD_BLOCK } from "../tables/layout.ts"
+import type { Settled, UnderLock } from "../tables/lock.ts"
+import { Ctl, EpollBit } from "../tables/events.ts"
+import { Domain, NetErrno, Shut, SocketType } from "../tables/sockets.ts"
 import { ECANCELED } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
 import { IpFamily, IPV4_BYTES } from "../../browser/net/net-constants.ts"

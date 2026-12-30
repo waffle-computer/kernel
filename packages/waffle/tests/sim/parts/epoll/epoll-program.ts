@@ -1,14 +1,9 @@
 /** The program that changes an epoll, its parent that waits for news, and the page that ends one of them and writes. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
-import {
-  EpollBit,
-  Epolls,
-  Errno,
-  type Kernel,
-  KernelRows,
-  ModuleRows,
-  Ready,
-} from "../../../kernel/core.ts"
+import { EpollBit } from "../../../../kernel/tables/events.ts"
+import { Epolls, type Kernel, KernelRows, ModuleRows } from "../../../kernel/core.ts"
+import { Errno } from "../../../../kernel/tables/layout.ts"
+import { Ready } from "../../../../kernel/tables/process.ts"
 import { Seen } from "../../lock/watch.ts"
 import { pipesOfPage } from "../../rust/core.ts"
 import type { Context, Rules, Subject } from "../../threads.ts"

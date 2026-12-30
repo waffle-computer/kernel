@@ -4,23 +4,17 @@
  * thread gives to a second file always stands for one of the two. It takes the build that pauses before loads too. The TypeScript has
  * no such pauses.
  */
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { ENOTSOCK, Open, Whence } from "../../../kernel/abi/wire.ts"
-import { Device } from "../../../kernel/core-ts/combined/devices.ts"
-import {
-  HandleField,
-  InodeField,
-  PAGE,
-  STEP_PAGES,
-} from "../../../kernel/core-ts/files/src/shared/layout.ts"
-import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
-import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Domain, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
-import { PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { Device, DupFlag } from "../../../kernel/abi/file-calls.ts"
+import { HandleField, InodeField, PAGE, STEP_PAGES, Head } from "../../../kernel/tables/store.ts"
+import { Flag } from "../../../kernel/tables/events.ts"
+import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
+import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
-import { THREAD_OVER } from "../../../kernel/core-ts/combined/kernel/layout.ts"
-import { Errno, F, Head, P, Task } from "../core.ts"
+import { THREAD_OVER, Errno, F, P } from "../../../kernel/tables/layout.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import { newProgramMemory, newWorker, newWorkerWith, OTHER, WORKER } from "../world.ts"
 import { makeFifo } from "./added.ts"
@@ -112,7 +106,7 @@ function readOn(wanted: number): Act {
     wanted,
     prepare: (h) => {
       const slot = h.world.kernel.fork(h.task.slot)
-      return new Task(slot, h.world.kernel.proc(slot, P.Pid))
+      return makeTask(slot, h.world.kernel.proc(slot, P.Pid))
     },
     act: (other, child) => {
       const into = new Uint8Array(THEIRS)
@@ -873,7 +867,7 @@ function seekTogether(bad: string[]): string {
   fill(h, PATH, text(Kind.Old))
   h.open(PATH)
   const slot = h.world.kernel.fork(h.task.slot)
-  const child = new Task(slot, h.world.kernel.proc(slot, P.Pid))
+  const child = makeTask(slot, h.world.kernel.proc(slot, P.Pid))
   let moves = 0
   const move = (other: Hand): void => {
     moves += THEIR

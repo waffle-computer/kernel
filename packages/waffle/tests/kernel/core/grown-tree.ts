@@ -1,6 +1,6 @@
 /** Trees and paths by chance, for the scripts of this folder that compare how both versions follow a path. */
 import { Making } from "../../../kernel/core/making.ts"
-import { USER } from "../core.ts"
+import { USER } from "../../../kernel/tables/layout.ts"
 import { AT_CWD, type World } from "../world.ts"
 import type { Dice } from "./dice.ts"
 

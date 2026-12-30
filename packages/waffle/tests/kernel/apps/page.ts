@@ -1,4 +1,5 @@
 /** A page beside a real Worker, in one thread: it starts commands and hears how they end. */
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Pending, type Supplier } from "../../../kernel/late/pending.ts"
 import { fillOnPage } from "../../../kernel/page/own/fill-on-page.ts"
 import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
@@ -6,7 +7,8 @@ import { PageFiles } from "../../../kernel/page/page-files.ts"
 import { createHost, startFor } from "../processes.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
-import { Kernel, NONE, P, PAGE_OWNER, type PageInRust, Signal, Task, USER } from "../core.ts"
+import { Kernel, type PageInRust } from "../core.ts"
+import { NONE, P, PAGE_OWNER, Signal, USER } from "../../../kernel/tables/layout.ts"
 import { pageCore } from "../page/api/memory.ts"
 import { childNews, signalFrom } from "../worker/children.ts"
 import { sceneOf } from "../scene.ts"
@@ -31,7 +33,7 @@ export async function pageOn(host: SuspendHost): Promise<Page> {
   const core = pageCore(kernel, host.core?.modules)
   const self = createHost(kernel, PAGE_OWNER)
   const { by } = await sceneOf(host)
-  const task = new Task(self, kernel.proc(self, P.Pid))
+  const task = makeTask(self, kernel.proc(self, P.Pid))
   if (by.chdir(task, "/") !== 0) throw new Error("the page could not enter /")
   const collect = childNews(kernel, self)
   const usual = {

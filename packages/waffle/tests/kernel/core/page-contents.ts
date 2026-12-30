@@ -8,17 +8,15 @@ import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Access, Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { ActsAs } from "../../../kernel/core/shared-numbers.ts"
+import { DIRECT_PAGES, Head } from "../../../kernel/tables/store.ts"
+import { DISK_OWNER, Errno } from "../../../kernel/tables/layout.ts"
 import {
-  DIRECT_PAGES,
-  DISK_OWNER,
-  Errno,
   FileType,
-  Head,
-  NO_PROGRAM,
   OpenFlag,
   ROOT_INO,
-  type StoreStat,
-} from "../core.ts"
+  type Stat as StoreStat,
+} from "../../../kernel/tables/files.ts"
+import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { TimedCore } from "./checked.ts"
 import {
   answering,

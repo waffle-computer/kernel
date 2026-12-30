@@ -1,7 +1,7 @@
 /** The name of a socket of the page in the file tree. Only the page makes and removes it, and each core does that in its own way. */
 import { EADDRINUSE, EBADF } from "../../../../core/control/errno.ts"
 import type { SocketName } from "../../../core/host-calls.ts"
-import { StoreErrno } from "../../../core.ts"
+import { Errno as StoreErrno } from "../../../tables/files.ts"
 import type { Connection, Outside } from "../../../sockets/outside.ts"
 import type { Directories } from "../directories.ts"
 import { KernelError } from "../kernel-error.ts"

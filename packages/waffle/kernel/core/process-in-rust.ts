@@ -1,6 +1,6 @@
 /** The process that owns the page's pipes and starts its programs. Each change takes its lock in Rust. */
-import { WaitEvent, WaitFor } from "../core-ts/combined/kernel/kernel.ts"
-import { USER, WOULD_BLOCK } from "../core-ts/combined/kernel/layout.ts"
+import { WaitEvent, WaitFor } from "../tables/process.ts"
+import { USER, WOULD_BLOCK } from "../tables/layout.ts"
 import { EventsInRust } from "./events-in-rust.ts"
 import type { PipePair } from "./host-calls.ts"
 import type { PageCore } from "./page.ts"

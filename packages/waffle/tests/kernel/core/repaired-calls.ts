@@ -1,11 +1,11 @@
 /** The cases of `repaired.ts` for small calls that ask about the system, a file or the alarm. */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { Ioctl, PtyFlag } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
+import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { CWD, OWNER } from "../compare/case.ts"
 import { Program } from "../compare/program.ts"
 import { clock, USERS } from "../world.ts"
-import { Errno, P, W, WORKER_BASE } from "../core.ts"
+import { Errno, P, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import type { Cases } from "./findings.ts"
 import { childOf, secondThread } from "./relatives.ts"
 import { still } from "./still-clock.ts"

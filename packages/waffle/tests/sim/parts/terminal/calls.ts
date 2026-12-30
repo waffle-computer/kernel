@@ -1,12 +1,7 @@
 /** What a program calls at its terminal, whichever core the kernel has. */
-import {
-  Access,
-  type Ioctl,
-  type Kernel,
-  newRead,
-  type Terminals,
-  WORD_BYTES,
-} from "../../../kernel/core.ts"
+import { Access, WORD_BYTES } from "../../../../kernel/tables/layout.ts"
+import type { Ioctl } from "../../../../kernel/tables/termios.ts"
+import { type Kernel, newRead, type Terminals } from "../../../kernel/core.ts"
 import { AtTerminalInRust } from "../../rust/at-terminal.ts"
 import type { Writer } from "./plan.ts"
 import { FD, type Tables, TERMINAL } from "./tables.ts"

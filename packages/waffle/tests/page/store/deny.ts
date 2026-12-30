@@ -35,13 +35,32 @@ let given: Gate | undefined
 void gate.then((all) => (given = all))
 /** Snapshot the Worker's actual lookup at the gate, before a late answer can change it. */
 let sign: SiteSign | undefined
-function observeSign(): void {
+function observeSign(onFound = (): void => {}): void {
   const find = SiteSign.find
   // Keep the same factory alive until the Worker asks. WebKit can otherwise replace the patched object.
   const databases = indexedDB
   SiteSign.find = async (site = databases, mostMs) => {
     sign = await find(site, mostMs)
+    void sign?.found.then(onFound)
     return sign
+  }
+}
+function tellFound(): void {
+  void gate.then(({ gate: port }) => port.postMessage(sign?.isFound))
+}
+function askAfterGo(): void {
+  observeSign()
+  const { show } = holdSign()
+  void gate.then(({ gate: port }) => (port.onmessage = show))
+}
+/** The Worker asks for its file only once it knows the sign. A busy browser may tell that after a clear, and it is the new one then. */
+function openSigned(): void {
+  observeSign()
+  const { prototype } = FileSystemFileHandle
+  const { createSyncAccessHandle } = prototype
+  prototype.createSyncAccessHandle = async function () {
+    await sign?.found
+    return createSyncAccessHandle.call(this)
   }
 }
 /** Only the first call waits. */
@@ -247,10 +266,18 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.PAUSE_OPEN]: () => pauseAt(FileSystemFileHandle.prototype, "createSyncAccessHandle"),
   [Trouble.PAUSE_OPENED]: () => pauseOnceOpen(false),
   [Trouble.PAUSE_OPENED_LATE]: () => pauseOnceOpen(true),
-  [Trouble.PAUSE_HELD]: pauseAtRefusal,
-  [Trouble.PAUSE_READ]: pauseInRead,
+  [Trouble.PAUSE_HELD]: () => {
+    pauseAtRefusal()
+    openSigned()
+  },
+  [Trouble.PAUSE_READ]: () => {
+    pauseInRead()
+    openSigned()
+  },
   [Trouble.PAUSE_SAVE]: pauseInSave,
   [Trouble.PAUSE_CLOSE]: pauseInClose,
+  [Trouble.SIGN_FOUND]: () => observeSign(tellFound),
+  [Trouble.SIGN_AFTER_GO]: askAfterGo,
   [Trouble.LATE_SIGN]: () => {
     observeSign()
     holdSign(releaseAfterStop())

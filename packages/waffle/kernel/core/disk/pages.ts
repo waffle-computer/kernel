@@ -1,9 +1,10 @@
 /** Pages that are saved leave memory and come back, with the core in Rust. Which ones, and what the disk has of them, is said here. */
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import type { Given, Helpers } from "../../../store/disk/helpers.ts"
-import { checksum, StoreErrno as Errno, Head, PAGE, PAGE_WORDS } from "../../core.ts"
-import { COLD_MAP, MapPage } from "../../core-ts/files/src/shared/layout.ts"
-import { firstOf, LOAD_AHEAD, mapFor } from "../../core-ts/files/src/shared/page-cache.ts"
+import { checksum } from "../../../store/log/checksum.ts"
+import { Errno } from "../../tables/files.ts"
+import { Head, PAGE, PAGE_WORDS, COLD_MAP, MapPage } from "../../tables/store.ts"
+import { firstOf, LOAD_AHEAD, mapFor } from "../../tables/disk.ts"
 import type { DiskCore, PagesExpected } from "./disk.ts"
 import type { MemoryInRust } from "./memory.ts"
 

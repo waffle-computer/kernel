@@ -8,7 +8,7 @@ import { ChangesLost } from "../../../../kernel/page/disk-errors.ts"
 import { fileState, letGo } from "../../../../store/disk/disk-hold.ts"
 import { R, readRoots } from "../../../../store/disk/root.ts"
 import { HesitatingFile } from "../../../store/hesitating-file.ts"
-import { FileState } from "../../core.ts"
+import { FileState } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
 import { isInVolume, NAME, type Page, Site } from "./played-pages.ts"
 

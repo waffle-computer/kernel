@@ -1,13 +1,7 @@
 /** What the disk Worker does on a disk that takes nothing more: when it tries again, and what a power cut shows meanwhile. */
 import { afterAll, expect, spyOn, test } from "bun:test"
-import {
-  Head,
-  layoutOf,
-  newStat,
-  PAGE,
-  PERMISSIONS,
-  StoreErrno as Errno,
-} from "../../kernel/core.ts"
+import { Head, layoutOf, PAGE, PERMISSIONS } from "../../../kernel/tables/store.ts"
+import { newStat, Errno } from "../../../kernel/tables/files.ts"
 import { Answers } from "../../../store/disk/answers.ts"
 import { Retries } from "../../../store/disk/retries.ts"
 import { type Day, type DayProgram, liveDay, LoopFile, synced, afterPowerCut } from "../disk-day.ts"

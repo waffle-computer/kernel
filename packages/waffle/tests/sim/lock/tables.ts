@@ -1,13 +1,8 @@
 /** The kernel's real tables, as small as they can be, because every run begins with all of them. */
-import {
-  Durable,
-  formatFiles,
-  G,
-  HandleField,
-  Head,
-  kernelLayout,
-  WORD_BYTES,
-} from "../../kernel/core.ts"
+import { Durable, Head } from "../../../kernel/tables/store.ts"
+import { formatFiles, HandleField } from "../../kernel/core.ts"
+import { G, WORD_BYTES } from "../../../kernel/tables/layout.ts"
+import { kernelLayout } from "../../../kernel/tables/memory.ts"
 
 export const AT = kernelLayout({ pages: 64, processes: 32, pipes: 16, blocks: 32, rows: 64 })
 export const TABLES_BYTES = AT.base * WORD_BYTES + AT.bytes

@@ -3,19 +3,17 @@ import { FdFlag, Open, Whence } from "../../../kernel/abi/wire.ts"
 import {
   COLD_MAP,
   DiskState,
-  DupFlag,
-  Errno,
   FIRST_VOLUME,
-  FOLLOW,
   Head,
   InodeField,
   ModeFlag,
   MountField,
-  mountRow,
   PAGE,
   PLACES_LOST_LEAST,
-  STAT_BYTES,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { DupFlag, FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
+import { Errno } from "../../../kernel/tables/layout.ts"
+import { mountRow } from "../../../kernel/tables/mounts.ts"
 import { telling } from "../core/eventful.ts"
 import { keepInMemory, LONG } from "../world.ts"
 import {

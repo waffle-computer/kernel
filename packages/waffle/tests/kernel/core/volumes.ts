@@ -13,13 +13,11 @@ import {
   InodeField,
   ModeFlag,
   MountField,
-  mountRow,
   MountState,
   PERMISSIONS,
-  type MountOptions,
-  type RustCore,
-  volumesOf,
-} from "../core.ts"
+} from "../../../kernel/tables/store.ts"
+import { mountRow, type MountOptions, volumesOf } from "../../../kernel/tables/mounts.ts"
+import type { RustCore } from "../core.ts"
 import { changes, OrderAnswers, type OrderWriter } from "./order-answers.ts"
 import { copyOf, tablesOf } from "../compared-tables.ts"
 import { AT_CWD, broken, clock, LONG, stopClock } from "../world.ts"

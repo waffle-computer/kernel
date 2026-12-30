@@ -6,7 +6,7 @@ import { sceneOf } from "../scene.ts"
 import { computedMs } from "../computed.ts"
 import { sh } from "./driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
-import { ProcState, P } from "../core.ts"
+import { ProcState, P, Signal } from "../../../kernel/tables/layout.ts"
 import { NAP_MS, putNap } from "./nap.ts"
 import { computes } from "./threaded.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
@@ -37,8 +37,11 @@ async function jobTimes(
   const stdout = (): void => {
     onWrite()
     for (let slot = 0; slot < kernel.at.processes; slot++) {
-      if (kernel.proc(slot, P.State) === ProcState.Running && kernel.isBackground(slot))
-        times.push(kernel.proc(slot, P.Cpu))
+      if (kernel.proc(slot, P.State) !== ProcState.Running) continue
+      // These shells have no terminal. A background job inherits ignored SIGINT, including its threads.
+      const home = kernel.proc(slot, P.Home)
+      if (kernel.proc(home, P.Terminal)) throw new Error("unexpected controlling terminal")
+      if (kernel.proc(home, P.Ignored) & (1 << Signal.INT)) times.push(kernel.proc(slot, P.Cpu))
     }
   }
   const { status } = await sh(host, script, { stdout, atOnce: true })
@@ -60,12 +63,12 @@ for (const [what, command] of [
         sliceMs: SLICE_MS,
         lentSliceMs: LENT_SLICE_MS,
       })
-      const [before, after, ...more] = await jobTimes(
+      const times = await jobTimes(
         host,
         `${command}; ${ENDLESS} echo; ${command}; echo; kill $!; wait $! || :`,
       )
-      expect(more).toEqual([])
-      expect(after).toBe(before!)
+      expect(times).toHaveLength(2)
+      expect(times[1]).toBe(times[0]!)
     },
   )
 }

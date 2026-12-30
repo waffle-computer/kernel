@@ -4,11 +4,10 @@ import {
   CC_BYTE,
   defaultTermios,
   Iflag,
-  KernelRows,
   Lflag,
-  Terminals,
   TermiosWord,
-} from "../../../kernel/core.ts"
+} from "../../../../kernel/tables/termios.ts"
+import { KernelRows, Terminals } from "../../../kernel/core.ts"
 import type { Context } from "../../threads.ts"
 import {
   type HasWords,

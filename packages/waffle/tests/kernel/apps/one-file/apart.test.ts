@@ -1,7 +1,7 @@
 /** One Worker looks at the file of a program, and another one starts it. */
 import { expect, test } from "bun:test"
 import { ETXTBSY } from "../../../../kernel/abi/wire.ts"
-import { Signal } from "../../core.ts"
+import { Signal } from "../../../../kernel/tables/layout.ts"
 import { CHANGES } from "./changes.ts"
 import { LOOKED_AT } from "./programs.ts"
 import { everyStep, EXECS, HANG_MS, KILLED, rowsOf, SPAWNS } from "./world.ts"
