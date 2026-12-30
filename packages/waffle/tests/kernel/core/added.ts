@@ -11,7 +11,16 @@ import {
   SIGNAL_BASE,
   SignalFile,
 } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { G, P, PROC_BASE } from "../core.ts"
+import {
+  G,
+  MAX_SOCKETS,
+  P,
+  PROC_BASE,
+  Socket,
+  SOCKET_BASE,
+  SocketState,
+  WORD_BYTES,
+} from "../core.ts"
 import { addFifoCalls, fifoImports } from "../../../kernel/core-ts/terminals/fifo-calls.ts"
 import { Fifos } from "../../../kernel/core-ts/terminals/kernel/fifos.ts"
 import { Locks } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
@@ -34,13 +43,38 @@ modules.imports.push((seat, guest, calls) => {
   const { fifos, locks } = addedTo(calls.kernel)
   return { ...fifoImports(seat, guest, calls, fifos), ...lockImports(seat, guest, calls, locks) }
 })
-/** What is wrong with the tables of both, with the mark up to which a signal looks for a `signalfd`, and what a thread keeps after its call. */
+/** Check the extra tables and the resources held by calls in progress. */
 export function auditAdded(kernel: World["kernel"]): readonly string[] {
   return auditFifos(kernel).concat(
     auditLocks(kernel),
     auditSignalFiles(kernel.words),
     auditCuts(kernel),
+    auditConnects(kernel),
   )
+}
+/** WaitSite::connect tags the word-aligned socket number for both starters and joiners. */
+const CONNECT = 1
+function auditConnects({ words, at }: World["kernel"]): readonly string[] {
+  const claims = new Int32Array(MAX_SOCKETS)
+  const wrong: string[] = []
+  for (let slot = 0; slot < at.processes; slot++) {
+    const site = words[PROC_BASE + slot * P.WORDS + P.WaitList]! >>> 0
+    if (!(site & CONNECT)) continue
+    const socket = Math.floor(site / WORD_BYTES)
+    if (socket >= MAX_SOCKETS) {
+      wrong.push(`thread ${slot} waits on invalid socket ${socket}`)
+      continue
+    }
+    claims[socket]!++
+  }
+  for (let socket = 0; socket < MAX_SOCKETS; socket++) {
+    const row = SOCKET_BASE + socket * Socket.WORDS
+    const count = claims[socket]!
+    const noted =
+      words[row + Socket.State] === SocketState.FREE ? 0 : words[row + Socket.Connectors]
+    if (noted !== count) wrong.push(`socket ${socket} counts ${noted} of ${count} waiting connects`)
+  }
+  return wrong
 }
 function auditCuts({ words, at }: World["kernel"]): readonly string[] {
   const wrong: string[] = []

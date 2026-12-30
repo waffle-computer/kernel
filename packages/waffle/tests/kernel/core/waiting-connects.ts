@@ -22,7 +22,7 @@ import { handles, interrupt, onWaits, onWakes, Talker, two } from "./talker.ts"
 export const HERE = inet(5010)
 const NOW = inTime(Clock.MONOTONIC, 0)
 const DEADLINE = 1000
-const RAN = 1
+export const RAN = 1
 const QUICK = SocketType.STREAM | TypeFlag.NONBLOCK
 
 export function full(server: Talker): number {

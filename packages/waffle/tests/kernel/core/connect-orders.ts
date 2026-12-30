@@ -3,14 +3,14 @@ import { SocketOption } from "../../../kernel/abi/socket-wire.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
 import { countsOf } from "../audit/counts.ts"
 import { auditEpolls } from "../audit/epolls.ts"
-import { Errno, NetErrno, Ready, Shut } from "../core.ts"
+import { Errno, NetErrno, Ready, Shut, Signal } from "../core.ts"
 import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram } from "./eventful-program.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { secondThread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
-import { onWakes, type Talker, two } from "./talker.ts"
-import { blocked, full, HERE } from "./waiting-connects.ts"
+import { handles, interrupt, onWaits, onWakes, type Talker, two } from "./talker.ts"
+import { blocked, full, HERE, RAN } from "./waiting-connects.ts"
 
 enum Change {
   Admit,
@@ -21,7 +21,7 @@ enum Change {
 }
 
 const { CONNABORTED, CONNREFUSED, CONNRESET, INPROGRESS, ISCONN } = NetErrno
-const { PIPE } = Errno
+const { INTR, PIPE } = Errno
 const AGAIN = inet(5012)
 const BOTH = [false, true] as const
 // Linux results before and after reading SO_ERROR, in wake order.
@@ -118,7 +118,55 @@ function watched(f: Findings, copies: number): void {
   f.isWhole(h)
 }
 
+/** Nobody waits any more, so a refusal belongs to the next connect. */
+function hearsRefusal(server: Talker, fd: number, listener: number): void {
+  const { f, h } = server
+  f.equal("close listener", server.program.close(listener), 0)
+  f.equal("set nonblocking", h.world.by.setFlags(server.program.by!, fd, FdFlag.NONBLOCK), 0)
+  f.equal("refusal", server.connect(fd, HERE), CONNREFUSED)
+}
+
 export const connectOrders: Cases = {
+  "waiting connect woken in vain and interrupted leaves no claim"(f) {
+    const [h, client, server] = two(f)
+    const listener = full(server)
+    const fd = client.socket()
+    const handled = handles(client, Signal.INT, RAN)
+    const check = (): void => f.isWhole(h)
+    const waits = onWaits(client, check, check, () => interrupt(h))
+    f.equal("interrupted", client.connect(fd, HERE), INTR)
+    f.equal("waited", waits(), 3)
+    f.equal("one handler", handled(), 1)
+    hearsRefusal(server, fd, listener)
+    f.isWhole(h)
+  },
+  async "waiting connect that failed for both callers leaves no claim"(f) {
+    const [h, client, server] = two(f)
+    const listener = full(server)
+    const fd = client.socket()
+    const first = await blocked(client, h.task, fd)
+    const second = await blocked(client, secondThread(h), fd)
+    f.isWhole(h)
+    f.equal("close listener", server.program.close(listener), 0)
+    f.equal("first", await first(), CONNREFUSED)
+    f.isWhole(h)
+    f.equal("second", await second(), PIPE)
+    const next = full(server)
+    f.equal("set nonblocking", h.world.by.setFlags(h.task, fd, FdFlag.NONBLOCK), 0)
+    f.equal("new attempt", server.connect(fd, HERE), INPROGRESS)
+    hearsRefusal(server, fd, next)
+    f.isWhole(h)
+  },
+  async "waiting connect hears nothing of the listener that its socket became"(f) {
+    const [h, client, server] = two(f)
+    full(server)
+    const fd = client.socket()
+    const resume = await blocked(client, h.task, fd)
+    server.must("shutdown", fd, Shut.BOTH)
+    server.must("listen", fd, 0)
+    f.equal("the old attempt ended", await resume(), PIPE)
+    f.isWhole(h)
+  },
   "waiting connect with 264 watches can be cancelled": (f) => watched(f, 33),
   "waiting connect with every watch can be cancelled": (f) => watched(f, 256),
   async "waiting connect orders after admission, refusal, reset or shutdown"(f) {
