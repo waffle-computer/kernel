@@ -2,6 +2,7 @@
  * What another Worker or the page sends begins on the stack of a program that is about to wait here, and that can be nearly
  * full. If the new one has to wait itself before it runs, nobody would hear what fails in there, or it would end with `ENOMEM`.
  */
+import { HostSignals } from "../host-signals.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { countPages } from "../given-memory.ts"
 import { expect } from "bun:test"
@@ -209,11 +210,11 @@ testReleased(
     const { host, other, waitFor } = await withSender((slot) => {
       stopped = other.proc(slot, P.Pid)
       shell = other.proc(slot, P.Parent)
-      other.kill(stopped, Signal.STOP, shell)
+      new HostSignals(other).kill(stopped, Signal.STOP, shell)
     })
     host.stands = () => {
       count++
-      setTimeout(() => other.kill(stopped, Signal.CONT, shell), STOPPED_MS)
+      setTimeout(() => new HostSignals(other).kill(stopped, Signal.CONT, shell), STOPPED_MS)
       // This Worker has something to look at when that begins to wait.
       other.starve(false)
     }

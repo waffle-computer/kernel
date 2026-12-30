@@ -5,18 +5,18 @@
  * its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
 import { handlesOf } from "../audit/handles.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
-import { FdFlag } from "../../../kernel/abi/wire.ts"
+import { FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { PAGE_ITSELF } from "../../../kernel/core/page.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
-import { Condemned, Disposition } from "../../../kernel/tables/process.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
 import { DentryField as D, Head } from "../../../kernel/tables/store.ts"
 import { Errno, G, P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import type { Kernel } from "../core.ts"
@@ -80,12 +80,10 @@ const countOf = (program: Program, byte: number): number =>
     .subarray(BUFFER, BUFFER + LONG)
     .reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
 /** Runs `handler` for each signal that comes. */
-function handles(
-  { task: { slot }, world: { kernel } }: Hand,
-  program: Program,
-  handler: () => void,
-): void {
-  kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+function handles(h: Hand, program: Program, handler: () => void): void {
+  const { kernel } = h.world
+  const { slot } = h.task
+  h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
   program.place.seat.dispatch = () => {
     for (const field of [P.Pending, P.Shared]) kernel.setProc(slot, field, 0)
     handler()
@@ -116,7 +114,7 @@ function interrupt(h: Hand, writer: Program, reader: Program, begins = (): void 
   writer.list([BUFFER, PIPE_BYTES - ROOM])
   writer.write(1)
   writer.list([BUFFER, LONG])
-  writer.onPark = () => void h.world.kernel.kill(h.task.pid, Signal.INT)
+  writer.onPark = () => void h.world.signals.kill(h.task.pid, Signal.INT)
   const { seat } = writer.place
   const { dispatch } = seat
   seat.dispatch = () => {
@@ -153,7 +151,7 @@ function jumpOut(
 const endsSoon =
   ({ world: { kernel } }: Hand, other: number) =>
   (): void =>
-    atSecondCopy(() => kernel.end(other, THREAD_OVER))
+    atSecondCopy(() => endProcess(kernel, other, THREAD_OVER))
 /** The same write, whose process loses its other thread before it waits. The handler comes back, and the write says what it has moved. */
 function waitsAlone(
   f: Findings,
@@ -184,7 +182,7 @@ function stepsUntilAsleep(f: Findings, isAfterLeft: boolean): number {
     throw JUMP
   })
   if (isAfterLeft) {
-    program.onPark = () => void kernel.kill(h.task.pid, Signal.INT)
+    program.onPark = () => void h.world.signals.kill(h.task.pid, Signal.INT)
     f.isTrue(
       "the handler jumped",
       isLeft(() => program.read(0)),
@@ -260,8 +258,8 @@ function bury(f: Findings, h: Hand, ...threads: readonly number[]): void {
   ;(kernel.core as RustCore | undefined)?.abandon()
   kernel.abandon()
   f.equal("the lock", kernel.mutex.holder, 0)
-  for (const slot of threads.slice(1)) kernel.end(slot, THREAD_OVER)
-  kernel.end(threads[0]!, 0)
+  for (const slot of threads.slice(1)) endProcess(kernel, slot, THREAD_OVER)
+  endProcess(kernel, threads[0]!, 0)
   f.isWhole(h)
 }
 /** A process with two threads breaks down in `call`. The host ends it, and another one of this Worker makes its calls. */
@@ -314,7 +312,7 @@ function leaderOf(h: Hand): number {
   setProcessWord(kernel, slot, P.IsPage, 0)
   kernel.update(() => kernel.giveTerminal!(slot, terminal))
   thread(h, h.task, false)
-  kernel.end(slot, THREAD_OVER)
+  endProcess(kernel, slot, THREAD_OVER)
   return terminal
 }
 /** False when the call is over before that step. */
@@ -517,7 +515,7 @@ const cases: Readonly<Record<string, Case>> = {
     const other = begin(h, writer)
     reader.by = childOf(h, h.task, WORKER)
     jumpOut(f, h, writer, reader, endsSoon(h, other))
-    h.world.kernel.end(reader.by.slot, 0)
+    h.world.processes.end(reader.by.slot, 0)
     reader.by = undefined
     h.world.five.close(1)
     reader.list([BUFFER, LONG])
@@ -557,7 +555,7 @@ const cases: Readonly<Record<string, Case>> = {
     const other = begin(h, program)
     const fd = fileOf(h, program, OWN)
     jumpOut(f, h, program, reader)
-    h.world.kernel.end(other, THREAD_OVER)
+    h.world.processes.end(other, THREAD_OVER)
     f.equal("threads are left", h.world.kernel.hasThreads(h.task.slot), false)
     program.fill(0)
     f.equal("the read of the file", program.read(fd), 0)
@@ -636,7 +634,7 @@ const cases: Readonly<Record<string, Case>> = {
     begin(h, writer)
     reader.by = childOf(h, h.task, WORKER)
     jumpOut(f, h, writer, reader)
-    kernel.end(reader.by.slot, 0)
+    endProcess(kernel, reader.by.slot, 0)
     const stale = kernel.file(h.task.slot, 1)
     for (const end of [0, 1]) five.close(end)
     writer.pipe()

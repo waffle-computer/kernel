@@ -11,7 +11,7 @@ import {
   STEP_LOOKS,
 } from "../../../kernel/tables/store.ts"
 import { freePage } from "../core.ts"
-import { Job, NONE } from "../../../kernel/tables/layout.ts"
+import { Job, Kept, NONE, P, ProcState } from "../../../kernel/tables/layout.ts"
 import { LIBC_CANCEL } from "../../../kernel/abi/process.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -155,6 +155,24 @@ export function childOf(p: Program): Task {
   const child = p.fork()
   if (typeof child === "number") throw new Error(`no child: ${child}`)
   return child
+}
+/** Keep the Linux comparison until its sandbox says that it has no more processes. */
+export function fillProcessRows(p: Program): void {
+  const children = new Set<number>()
+  for (;;) {
+    const child = p.fork()
+    if (typeof child === "number") {
+      if (child !== -EAGAIN) throw new Error(`unexpected fork refusal: ${child}`)
+      break
+    }
+    if (children.has(child.slot)) throw new Error(`repeated child slot ${child.slot}`)
+    children.add(child.slot)
+  }
+  // A fork by a program leaves the last rows available to the page.
+  const { kernel } = p
+  for (let slot = 0; slot < kernel.at.processes - Kept.Procs; slot++)
+    if (kernel.proc(slot, P.State) === ProcState.Free)
+      throw new Error(`fork stopped with an unused process slot: ${slot}`)
 }
 /** What `call` does as somebody else. */
 export function as(p: Program, caller: Parameters<Program["as"]>[0], call: () => unknown): void {

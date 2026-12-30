@@ -27,13 +27,13 @@
  * a ready plan is installed only when some function reaches a tier-up check. In a process whose
  * code is already optimized nothing does, so each pass first installs every ready plan.
  *
- * Installed code holds things too. Code of a function that had only one closure has that closure's
- * scope as a constant, and while a word on a stack keeps the closure, the engine marks the code as a
- * root of its own. A snapshot then shows a precise root that leads to what the scope has, such as
- * `this`, although nobody holds it. So when something stays after the first passes, `Bun.shrink()`
- * asks the engine to drop all compiled code before each further pass, and it is asked at least once.
- * The engine does so when no JavaScript and no collection runs, so never for a caller that Bun waits
- * for within a synchronous call.
+ * Installed code leads to things too. Code of a function that had only one closure has that closure's
+ * scope as a constant. The engine keeps the code only while a word on a stack or the like keeps the
+ * closure, so it holds nothing by itself. But a snapshot often shows it behind its function, which
+ * a module still has, and then something precise seems to lead to what the scope has, such as `this`.
+ * So when something stays after the first passes, `Bun.shrink()` asks the engine to drop all compiled
+ * code before each further pass, and it is asked at least once. The engine does so when no JavaScript
+ * and no collection runs, so never for a caller that Bun waits for within a synchronous call.
  */
 export async function collectGarbage(
   settled: () => boolean = () => true,

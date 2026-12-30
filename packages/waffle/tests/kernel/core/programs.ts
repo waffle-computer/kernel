@@ -351,8 +351,8 @@ export function lock(
 }
 /** From now on a handler of the program takes the signal, and the call that it runs in ends with that. */
 export function handles(h: Hand, signal: Signal): void {
-  const { kernel } = h.world
-  placeOf(h.world).seat.dispatch = () => (kernel.claimSignal(h.task.slot) === signal ? 1 : 0)
+  placeOf(h.world).seat.dispatch = () =>
+    h.world.signals.claimSignal(h.task.slot) === signal ? 1 : 0
 }
 export const pipe = (h: Hand, flags = 0): number => made(h, PROC, "pipe2", OUT, flags)
 export const read = (h: Hand, fd: number, ...lengths: number[]): number =>
