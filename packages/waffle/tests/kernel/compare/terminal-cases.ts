@@ -136,7 +136,7 @@ function child(p: Program): Exclude<ReturnType<Program["fork"]>, number> {
 }
 const isOwn = (p: Program, signal: number, mode: SignalMode): unknown =>
   p.call("signal", signal, mode)
-const end = (p: Program): void => p.kernel.end(p.task.slot, STATUS)
+const end = (p: Program): void => p.end(p.task.slot, STATUS)
 /** The caller gets a terminal of the page as descriptor 0. */
 function ofPage(p: Program): void {
   lead(p)
@@ -162,7 +162,7 @@ function firstInLine(p: Program): void {
 /** The first thread of `task` has left, and the only other one has nobody who begins it. So a signal ends the process at once. */
 function leavesOne(p: Program, task: Child): void {
   as(p, task, () => thread(p, false))
-  p.kernel.end(task.slot, THREAD_OVER)
+  p.end(task.slot, THREAD_OVER)
 }
 /** A Worker that was told to stop and may still write. */
 const CONDEMNED = 9
@@ -179,7 +179,7 @@ function waitsForNext(p: Program, task: Child): void {
     })
     p.setProcessWord(task.slot, P.Worker, CONDEMNED)
     kernel.condemn(CONDEMNED)
-    kernel.end(second, 0)
+    p.end(second, 0)
   })
 }
 /** The caller has only the master, and a child leads the session of the terminal. Then `leaves` says what becomes of the child. */

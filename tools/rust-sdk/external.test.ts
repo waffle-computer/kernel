@@ -1,3 +1,5 @@
+import { checkPrebuild } from "./prebuild.ts"
+import { checkLimits } from "./external-limits.ts"
 import { checkCache } from "./external-cache.ts"
 import assert from "node:assert/strict"
 import { afterAll, beforeAll, beforeEach, test } from "bun:test"
@@ -146,9 +148,12 @@ test(
       "out",
       "--locked",
     ]
-    const result = await run(base, example)
+    const result = await run(base, example.concat("-vv", json))
     assert.match(result.stderr, /instead of locked 0.2.189/)
-    await execute(join(base.cwd, "out", privateTarget, "debug/examples/probe.wasm"), "42\n")
+    assert.match(result.stderr, /\[app 0\.1\.0\] cargo:rustc-link-lib=static=answer/)
+    const path = join(base.cwd, "out", privateTarget, "debug/examples/probe.wasm")
+    assert.equal(commands(result)[0].executable, path)
+    await execute(path, "42\n")
     for (const cwd of [ws.cwd, join(ws.cwd, "app")])
       await invoke({ ...base, cwd }, ["--features", "probe", "--locked"])
     const threaded = await run(base, example.concat("--target", threadsTarget))
@@ -489,3 +494,15 @@ test("option forwarding stops at the Cargo separator and keeps the order of repe
   for (const flag of ["--example=check", "--examples", "--tests", "--benches", "--all-targets"])
     assert.ok(selection([flag]).development)
 })
+
+test(
+  "private limits relink, survive fresh hits and reject stale commands and competing flags",
+  () => checkLimits(input("limits")),
+  TEST_CAP_MS,
+)
+
+test(
+  "a CMake prebuild uses the resolved SDK config and links into a Rust command",
+  () => checkPrebuild(input("prebuild")),
+  TEST_CAP_MS,
+)

@@ -144,7 +144,7 @@ export const wasiTarget = DEFAULT_WASI_TARGET
 export { ForkProfileMode, WASI_THREADS_TARGET }
 
 const WASM_PAGE_BYTES = 65_536
-/** Default program limit. A shared-memory recipe can declare another admitted maximum. */
+/** Default program limit. A recipe can require a different exact maximum. */
 export const PROGRAM_MAX_MEMORY_BYTES = PROGRAM_MAX_MEMORY_PAGES * WASM_PAGE_BYTES
 
 /** Limits flag bits of a memory type: core's maximum bit and the threads proposal's shared bit. */
@@ -202,6 +202,8 @@ export interface WasiGuestVerification {
    * `env.memory`, defines none, imports `wasi.thread-spawn` and exports `wasi_thread_start`.
    */
   readonly target?: WasiTarget
+  /** Exact maximum on defined private memory, in Wasm pages. Defaults to the program ceiling. */
+  readonly privateMaximumPages?: number
   /** Exact maximum on imported shared memory, in Wasm pages. Defaults to the program ceiling. */
   readonly threadMaximumPages?: number
   /** Verify the non-threaded shared-memory `wasm32-wasip1` profile (imported shared `env.memory`). */
@@ -324,7 +326,7 @@ function commandFlags(
   // Section GC can discard the spawn import even when the archive member was extracted.
   if (threaded)
     cLinkFlags.push(PTHREAD, `-Wl,--export=__wasi_thread_spawn,--export=${WasiThreads.Start}`)
-  // C callers and Rust target specifications already supply their own memory declarations.
+  // C callers and the Rust SDK already supply their own memory declarations.
   const memory = threaded
     ? `-Wl,--import-memory,--export-memory,--max-memory=${THREAD_MAX_MEMORY_BYTES}`
     : `-Wl,--max-memory=${PROGRAM_MAX_MEMORY_BYTES}`
@@ -1318,7 +1320,7 @@ function memoryLimits(bytes: Uint8Array) {
   return { imported, defined }
 }
 
-function verifyCappedMemory(path: string, bytes: Uint8Array) {
+function verifyCappedMemory(path: string, bytes: Uint8Array, maximum: number) {
   const { imported, defined } = memoryLimits(bytes)
   // Guests own their only memory; a host-provided memory escapes the cap checked here.
   assert.equal(imported.length, 0, `${path}: guest memory must not be imported`)
@@ -1330,7 +1332,7 @@ function verifyCappedMemory(path: string, bytes: Uint8Array) {
     MemoryLimitsFlag.HasMaximum,
     `${path}: guest memory must declare an unshared maximum`,
   )
-  assert.equal(memory.maximum, PROGRAM_MAX_MEMORY_PAGES, `${path}: guest memory cap changed`)
+  assert.equal(memory.maximum, maximum, `${path}: guest memory cap changed`)
 }
 
 /** The wasi-threads shape the default launcher admits, with the program memory cap. */
@@ -1419,11 +1421,15 @@ function verifyProgramMemory(
   module: WebAssembly.Module,
   options: WasiGuestVerification,
 ) {
-  if (options.target === WASI_THREADS_TARGET) {
-    assert.ok(
-      !options.sharedMemory && options.sharedMemoryMaximumPages === undefined,
-      "sharedMemory options apply only to non-threaded wasm32-wasip1 guests",
+  const shared = options.sharedMemory === true || options.sharedMemoryMaximumPages !== undefined
+  if (options.target === WASI_THREADS_TARGET || shared)
+    assert.equal(
+      options.privateMaximumPages,
+      undefined,
+      "privateMaximumPages requires private memory",
     )
+  if (options.target === WASI_THREADS_TARGET) {
+    assert.ok(!shared, "sharedMemory options apply only to non-threaded wasm32-wasip1 guests")
     const maximum = options.threadMaximumPages ?? PROGRAM_MAX_MEMORY_PAGES
     assert.ok(
       Number.isSafeInteger(maximum) && maximum > 0 && maximum <= SHARED_MEMORY_MAX_PAGES,
@@ -1437,7 +1443,7 @@ function verifyProgramMemory(
     undefined,
     "threadMaximumPages requires a threads target",
   )
-  if (options.sharedMemory || options.sharedMemoryMaximumPages !== undefined) {
+  if (shared) {
     const maximum = options.sharedMemoryMaximumPages ?? PROGRAM_MAX_MEMORY_PAGES
     assert.ok(
       Number.isSafeInteger(maximum) && maximum > 0 && maximum <= SHARED_MEMORY_MAX_PAGES,
@@ -1446,8 +1452,13 @@ function verifyProgramMemory(
     verifySharedMemory(path, bytes, module, maximum)
     return `shared ${(maximum * WASM_PAGE_BYTES) / (1024 * 1024)} MiB cap`
   }
-  verifyCappedMemory(path, bytes)
-  return "256 MiB cap"
+  const maximum = options.privateMaximumPages ?? PROGRAM_MAX_MEMORY_PAGES
+  assert.ok(
+    Number.isSafeInteger(maximum) && maximum > 0 && maximum <= 2 ** 32 / WASM_PAGE_BYTES,
+    `${path}: invalid private memory cap ${maximum}`,
+  )
+  verifyCappedMemory(path, bytes, maximum)
+  return `${(maximum * WASM_PAGE_BYTES) / (1024 * 1024)} MiB cap`
 }
 
 // Source tools live in tools/, packaged tools in [dist/]tooling/program/.

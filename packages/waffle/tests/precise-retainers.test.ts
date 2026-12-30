@@ -97,7 +97,9 @@ function optimizedClosure(target: Target): () => number {
   // A text of its own each time. The engine shares the code of equal texts, and after a second closure it has no such constants.
   const text = `return () => target.value // ${closures++}`
   const make = new Function("target", text) as (of: Target) => () => number
-  const closure = make(target)
+  return optimized(make(target))
+}
+function optimized(closure: () => number): () => number {
   noInline(closure)
   noFTL(closure)
   expect(numberOfDFGCompiles(closure)).toBe(0)
@@ -142,23 +144,159 @@ test("an optimized closure that a timer has is still reported", async () => {
   }
 })
 
-// Such a word can keep an object through every collection, and that is no leak.
-test("nobody holds what only a word on the thread's stack points to", async () => {
+test("a function that is held doesn't hold what its optimized closure has", async () => {
+  const text = `return () => target.value // held maker ${closures++}`
+  const makers = [new Function("target", text) as (of: Target) => () => number]
+  const start = (): [RetentionProbe, () => Promise<void>] => {
+    const [probe, target] = probed()
+    return [probe, waitingWith(optimized(makers[0]!(target))).finish]
+  }
+  const [probe, finish] = start()
+  expect(await holderAmong([probe], SHORT_MS)).toContain("a suspended program")
+  await finish()
+  expect(await holderAmong([probe])).toBeUndefined()
+  expect(makers.length).toBe(1)
+})
+
+// Compiled code also hangs behind its function, by an edge like any other. So it must be gone before a snapshot decides.
+test("a collection drops compiled code when something stays", async () => {
+  const [probe, target] = probed()
+  const closure = optimizedClosure(target)
+  expect(await holderAmong([probe], SHORT_MS)).toBeDefined()
+  expect(numberOfDFGCompiles(closure)).toBe(0)
+  expect(closure()).toBe(1)
+})
+
+/** What the probe says of a target that only a frame of this thread has, through what `hold` returns, and whether it is gone. */
+function seenOnStack(hold: (target: Target) => object): unknown[] {
   const seen: unknown[] = []
   const look = async (probe: RetentionProbe): Promise<void> => {
     // From here on nothing but the frame that waits below has the target.
     await Bun.sleep(1)
     seen.push(await holderAmong([probe], SHORT_MS), probe.collected())
   }
-  const holdOnStack = (): number => {
+  const start = (): [RetentionProbe, object] => {
     const [probe, target] = probed()
+    return [probe, hold(target)]
+  }
+  const holdOnStack = (): object => {
+    const [probe, word] = start()
     // Bun lets everything else run within this call until the promise is settled.
     void expect(look(probe)).resolves.toBeUndefined()
-    return target.value
+    return word
   }
-  expect(holdOnStack()).toBe(1)
-  expect(seen).toEqual([undefined, false])
+  expect(holdOnStack()).toBeObject()
+  return seen
+}
+
+// Such a word can keep an object through every collection, and that is no leak.
+test("nobody holds what only a word on the thread's stack points to", () => {
+  expect(seenOnStack((target) => target)).toEqual([undefined, false])
 })
+
+class Key {
+  other: unknown
+}
+const known = new WeakMap<Key, object>()
+
+test("the value of a WeakMap is not held when only a word on the stack points to its key", () => {
+  const keyOf = (target: Target): Key => {
+    const key = new Key()
+    known.set(key, { target })
+    return key
+  }
+  expect(seenOnStack(keyOf)).toEqual([undefined, false])
+})
+
+test("nor is what its key has when the value leads back to the key", () => {
+  const keyOf = (target: Target): Key => {
+    const key = new Key()
+    key.other = { target }
+    known.set(key, { key })
+    return key
+  }
+  expect(seenOnStack(keyOf)).toEqual([undefined, false])
+})
+
+test("nor is what listens to an object that only the stack points to", () => {
+  const eventsOf = (target: Target): EventTarget => {
+    const events = new EventTarget()
+    events.addEventListener("retained", () => console.log("heard", target.value))
+    return events
+  }
+  expect(seenOnStack(eventsOf)).toEqual([undefined, false])
+})
+
+/** Has `target` only in the value of a key. */
+function keyFor(target: Target): Key {
+  const key = new Key()
+  known.set(key, { target })
+  return key
+}
+
+test("the value of a WeakMap is held when its key is, also through a second map", async () => {
+  const keys: Key[] = []
+  const start = (): RetentionProbe[] => {
+    const [first, one] = probed()
+    const [second, two] = probed()
+    keys.push(keyFor(one))
+    // The key of the second entry is the value of the first.
+    const between = keyFor(two)
+    const outer = new Key()
+    known.set(outer, between)
+    keys.push(outer)
+    return [first, second]
+  }
+  const [first, second] = start()
+  expect(await holderAmong([first!], SHORT_MS)).toEndWith(
+    "Key -value in a WeakMap-> Object -target-> target",
+  )
+  expect(await holderAmong([second!], SHORT_MS)).toEndWith(
+    "Key -value in a WeakMap-> Key -value in a WeakMap-> Object -target-> target",
+  )
+  keys.length = 0
+  expect(await holderAmong([first!, second!])).toBeUndefined()
+})
+
+interface HeldValue {
+  readonly start: (key: Key) => object
+  readonly end: (value: object) => void
+}
+/** What Bun holds by itself, although it is also the value of a key that nothing else leads to. */
+const HELD_VALUES: Readonly<Record<string, HeldValue>> = {
+  "a timer": {
+    start: (key) => setTimeout(() => console.log("time", key.other), 100_000),
+    end: (timer) => clearTimeout(timer as Timer),
+  },
+  "an open channel": {
+    start: (key) => {
+      const channel = new BroadcastChannel("precise-retainers")
+      channel.onmessage = () => console.log("message", key.other)
+      return channel
+    },
+    end: (channel) => (channel as BroadcastChannel).close(),
+  },
+}
+test.each(Object.entries(HELD_VALUES))(
+  "%s is still reported when it is the value of a WeakMap too",
+  async (_, { start, end }) => {
+    const hold = (): [RetentionProbe, WeakRef<object>] => {
+      const [probe, target] = probed()
+      const key = new Key()
+      key.other = target
+      const value = start(key)
+      known.set(key, value)
+      return [probe, new WeakRef(value)]
+    }
+    const [probe, value] = hold()
+    try {
+      expect(await holderAmong([probe], SHORT_MS)).toEndWith("Key -other-> target")
+    } finally {
+      end(value.deref()!)
+    }
+    expect(await holderAmong([probe])).toBeUndefined()
+  },
+)
 
 /** Copies of arrays that nobody has any more. */
 function keepCopies(kept: Uint8Array[], length: number): void {
