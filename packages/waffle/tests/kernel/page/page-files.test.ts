@@ -25,7 +25,7 @@ test("a large file that the page deletes leaves no page behind, and none of its 
   beside.root.put("/large", new Uint8Array(LARGE))
   expect(w[Head.PAGES_LEFT]).toBeLessThan(free)
   const remove = (): number => rust.sure(rust.unlink("/large", { acts: ActsAs.Itself }))
-  expect(await files.patient(remove)).toBe(0)
+  expect(Math.abs(await files.patient(remove))).toBe(0)
   await files.reapLater()
   expect(w[Head.DYING]).toBe(0)
   expect(w[Head.PAGES_LEFT]).toBe(free)

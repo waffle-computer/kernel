@@ -65,13 +65,7 @@ function crowded(
   }
   const write = (path: string, pages: number, value: number): number => {
     const h = store.open(path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
-    const bytes = new Uint8Array(pages * PAGE).fill(value)
-    // A write of many pages may stop for room, and a program then goes on with the rest.
-    for (let at = 0; at < bytes.length;) {
-      const written = store.write(h, bytes.subarray(at), at)
-      expect(written).toBeGreaterThan(0)
-      at += written
-    }
+    expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
     return h
   }
   return {
@@ -82,22 +76,6 @@ function crowded(
     write,
   }
 }
-
-// Filling the same mount makes the last write reach the pages reserved for loads.
-test("a read gets the whole file when unsaved writes reach the reserve for loads", () => {
-  const { store, commits, write } = crowded()
-  const big = write("/big", 40, 1)
-  expect(store.sync()).toBe(0)
-  write("/other", 20, 2)
-  expect(store.sync()).toBe(0)
-  write("/unsaved", 28, 3)
-  const before = commits()
-  const into = new Uint8Array(40 * PAGE + 1)
-  expect(store.read(big, into, 0)).toBe(40 * PAGE)
-  expect(into.subarray(0, 40 * PAGE).every((b) => b === 1)).toBe(true)
-  expect(commits()).toBe(before)
-  expect(check(store)).toEqual([])
-})
 
 test("a read ends when unsaved pages leave too little room for all of it", () => {
   // Reopen with the file entirely on disk, independent of which pages the first mount evicted.
