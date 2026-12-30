@@ -307,13 +307,23 @@ sysroot. Omit `-e normal,build` to include development dependencies.
 lint code selected only on the host. Only `cargo waffle build` verifies
 executable output.
 
-## Troubleshooting
+## Resolve a host name
 
-- If the Rust compiler or sources are missing, run `bun "$sdk/tools/rust-sdk/install-nightly.ts"`. The SDK uses its pinned compiler even in a project with a toolchain file.
-- For a C SDK mismatch, check `VERSION` under `WASI_SDK_PATH`. To use local Waffle C builds, set `WAFFLE_DEV_SYSROOT` to the directory containing the two C target directories.
-- For a cold offline build, run the same build online once. Keep the SDK on a local filesystem that supports file locks and atomic rename.
-- Remove guest linker, CC, CXX, AR, RANLIB, CFLAGS, CXXFLAGS, CXXSTDLIB and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
-- For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
+Use `std::net::ToSocketAddrs` for ordinary lookups. The runtime needs a
+DNS route for external names. Resolving a name grants no connection rights
+to the returned addresses. The [socket example](../../tools/rust-sdk/unix/src/bin/sockets.rs)
+also runs on loopback. For explicit IPv4-mapped IPv6 results, see the
+[`getaddrinfo` probe](../../tools/rust-sdk/abi/src/sockets.rs).
+
+## Start a child in a new session
+
+Use `libc::posix_spawnattr_setflags` with `libc::POSIX_SPAWN_SETSID` before
+calling `libc::posix_spawn`. The child's PID becomes its session ID and
+process group ID. To keep the parent's session and start a new group,
+use `libc::POSIX_SPAWN_SETPGROUP` with a group ID of zero instead. The
+[spawn example](../../tools/rust-sdk/process/src/spawn.rs) also sets the
+child's signal mask, swaps two descriptors and closes the higher ones
+with `posix_spawn_file_actions_addclosefrom_np`.
 
 ## Watch a directory
 
@@ -327,6 +337,14 @@ is followed by `len` bytes of name and padding. Match `IN_MOVED_FROM` and
 `IN_MOVED_TO` by their cookie, even across reads. The
 [watch test](../../tools/rust-sdk/abi/src/events.rs) shows registration,
 rename and removal.
+
+## Troubleshooting
+
+- If the Rust compiler or sources are missing, run `bun "$sdk/tools/rust-sdk/install-nightly.ts"`. The SDK uses its pinned compiler even in a project with a toolchain file.
+- For a C SDK mismatch, check `VERSION` under `WASI_SDK_PATH`. To use local Waffle C builds, set `WAFFLE_DEV_SYSROOT` to the directory containing the two C target directories.
+- For a cold offline build, run the same build online once. Keep the SDK on a local filesystem that supports file locks and atomic rename.
+- Remove guest linker, CC, CXX, AR, RANLIB, CFLAGS, CXXFLAGS, CXXSTDLIB and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
+- For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
 ## Check the installation
 
