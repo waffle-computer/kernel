@@ -3,7 +3,7 @@
  * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
  */
 import { orphansOf } from "../audit/handles.ts"
-import { setProcessWord, endProcess, forkChild } from "../processes.ts"
+import { setProcessWord, endProcess, forkChild, ProcessCalls } from "../processes.ts"
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
 import { DASH, ENV, run, sh, type Terminal } from "./driver.ts"
@@ -287,11 +287,11 @@ test("a program that breaks down while it starts another one leaves those alone 
     ended.push(slot)
     // There is no program for that job, so nobody may take it.
     setProcessWord(kernel, sent, P.Job, Job.None)
-    kernel.forgetChild(slot)
+    new ProcessCalls(kernel).forgetChild(slot)
   }
   expect(await runIt(host, () => {})).toEqual(BROKEN)
   expect(ended).toEqual([made])
-  kernel.forgetChild(sent)
+  new ProcessCalls(kernel).forgetChild(sent)
   endProcess(kernel, sent, 0)
   await untilLeft(host, count)
   expect(auditKernel(kernel)).toEqual([])

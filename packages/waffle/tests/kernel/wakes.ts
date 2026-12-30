@@ -1,12 +1,14 @@
 /** A process is waiting for the page, or a disk reply has arrived between two calls. */
-import { diskSide } from "./disk-side.ts"
 import type { Kernel } from "../../kernel/core.ts"
 import { Futex, P } from "../../kernel/tables/layout.ts"
 import { completed } from "./host-reply.ts"
 
 export class Wakes {
   private answer?: () => void
-  constructor(private readonly kernel: Kernel) {}
+  constructor(
+    private readonly kernel: Kernel,
+    private readonly openDisk: () => () => void,
+  ) {}
   wakeProcess(slot: number): void {
     const { kernel } = this
     const { core } = kernel
@@ -35,8 +37,7 @@ export class Wakes {
 
   /** A disk export must run as the disk Worker, on its own stage. */
   diskAnswered(): void {
-    const { memory, at } = this.kernel
-    this.answer ??= diskSide(memory, at).answered
+    this.answer ??= this.openDisk()
     this.answer()
   }
 }

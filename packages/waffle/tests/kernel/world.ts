@@ -45,7 +45,7 @@ import { ROOT_INO, SOURCE_WORDS, FileType, OpenFlag } from "../../kernel/tables/
 import type { BellOf } from "../../kernel/tables/process.ts"
 import type { Lifecycle } from "../../kernel/worker/task/spawn.ts"
 import { Device, FileSystem, type FiveCalls } from "../../kernel/abi/file-calls.ts"
-import { P } from "../../kernel/tables/layout.ts"
+import { DISK_OWNER, P } from "../../kernel/tables/layout.ts"
 import { makeTask, type Task } from "../../kernel/worker/task/task.ts"
 import { NO_THREAD, Unfinished } from "../../kernel/worker/task/unfinished.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
@@ -148,7 +148,8 @@ export class World implements Parts {
     this.kernel = kernel
     this.processes = new ProcessCalls(kernel)
     this.signals = new HostSignals(kernel)
-    this.wakes = new Wakes(kernel)
+    const { disk } = answering
+    this.wakes = new Wakes(kernel, () => diskWorker(kernel.memory, kernel.at, disk).side.answered)
     this.jobs = new WorkerJobs(kernel)
     this.programs = new ProgramStarts(kernel)
     this.files = files
@@ -251,6 +252,11 @@ interface MakesRoom {
 /** Nobody but a test names a single page. */
 export const cacheOf = <Cache>(disk: SharedDisk): Cache =>
   (disk as unknown as { readonly cache: Cache }).cache
+/** The disk stage belongs to its own Worker, even when the test plays every Worker on one thread. */
+export function diskWorker(memory: SharedArrayBuffer, at: KernelLayout, select = answering.disk) {
+  const kernel = new Kernel(memory, at, DISK_OWNER)
+  return { kernel, side: select(kernel) }
+}
 export interface DiskSide {
   readonly make: MakeHelpers
   /** The disk has answered, and whoever waits for it looks again. */
