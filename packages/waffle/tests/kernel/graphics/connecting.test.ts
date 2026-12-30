@@ -1,5 +1,8 @@
 /** Whether a program that connects to a service of the page may use the graphics card, on real tables. A test plays the programs. */
 import { afterAll, afterEach, expect, type Mock, spyOn, test } from "bun:test"
+import { G, NONE, P, ProcState } from "../../../kernel/tables/layout.ts"
+import { Domain } from "../../../kernel/tables/sockets.ts"
+import { appOf } from "../../../kernel/tables/apps.ts"
 import { createDisplayOwner, type GraphicsSession } from "../../../browser/display/owner.ts"
 import { ENODEV } from "../../../kernel/abi/wire.ts"
 import { Ask, type Image, Tell } from "../../../kernel/graphics/messages.ts"
@@ -17,7 +20,8 @@ import {
   mockDomEnvironment,
 } from "../../fixtures/display/mock-display.ts"
 import * as gpu from "../../../browser/gpu/service.ts"
-import { appOf, Domain, G, KernelRows, NONE, P, ProcState, Task } from "../core.ts"
+import { makeTask, type Task } from "../../../kernel/worker/task/task.ts"
+import { KernelRows } from "../core.ts"
 import { unix } from "../core/socket-steps.ts"
 import { machineOf } from "../page/api/life/machine.ts"
 import { endProcess, setProcessWord } from "../processes.ts"
@@ -85,9 +89,9 @@ async function world() {
   const peer = async () => outside.peerOf(await outside.accept(listener))
 
   const other = beside.world.kernel
-  const taskOf = (pid: number): Task => new Task(kernel.find(pid), pid)
+  const taskOf = (pid: number): Task => makeTask(kernel.find(pid), pid)
   /** The next program of a process begins, as in the Worker that has read it. */
-  const execute = ({ slot }: Task): void => other.prepareExec(slot)
+  const execute = ({ slot }: Task): void => beside.world.programs.prepareExec(slot)
   const start = async (session?: GraphicsSession): Promise<Started> =>
     begun((await process.start(PLAN, signal))!, session)
   /** Process number 1, as `boot` starts it. */

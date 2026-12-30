@@ -312,7 +312,7 @@ const cases: Cases = {
         2,
       )
       c.checkCounts(RING, RING)
-      if (how === "exit") kernel.end(child.slot, 0)
+      if (how === "exit") c.h.world.processes.end(child.slot, 0)
       if (how === "condemn") kernel.condemn(GONE)
       if (how !== "lost") nothingLeft(c)
       if (how !== "exit") await kernel.recover(GONE)
@@ -348,7 +348,7 @@ const cases: Cases = {
       const sent = writer.send(first, BYTE, BLOCK_BYTES + 1)
       f.equal(`${how}: what the write says`, sent, how === "the call" ? 0 : undefined)
       f.equal(`${how}: waits`, waits(), 1)
-      if (how === "the thread") kernel.end(task.slot, THREAD_OVER)
+      if (how === "the thread") c.h.world.processes.end(task.slot, THREAD_OVER)
       c.checkCounts(0, 0)
       f.equal(`${how}: the reader, and the row of its peer`, c.socketCount(), 2)
       c.close(reader)
@@ -537,7 +537,7 @@ const interrupted: Cases = {
           child.slot = childOf(h, h.task).slot
           new Channel(f, h).close(LEADS_IN)
         },
-        call: (h) => h.world.kernel.end(child.slot, 0),
+        call: (h) => h.world.processes.end(child.slot, 0),
       },
       isFinished,
     ),
