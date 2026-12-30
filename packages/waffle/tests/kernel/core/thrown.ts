@@ -114,6 +114,8 @@ function handles(h: Hand, program: Program, handler: () => void): () => number {
   program.place.seat.dispatch = () => {
     const signal = signals.claimSignal(slot)
     if (signal !== Signal.INT) throw new Error(`the handler gets signal ${signal}`)
+    const more = signals.claimSignal(slot)
+    if (more !== 0) throw new Error(`signal ${more} still waits after that`)
     handled++
     handler()
     return 1
@@ -390,7 +392,8 @@ function leaderOf(h: Hand): number {
   by.expectSessionLeader(h.task)
   const terminal = makeTerminal(kernel)
   const fd = openSide(kernel, slot, terminal)
-  if (fd < 0 || kernel.proc(slot, P.Terminal) !== terminal + 1)
+  const isOpen = fd >= 0 && kernel.proc(slot, P.Terminal) === terminal + 1
+  if (!isOpen)
     throw new Error(`the session has no terminal: ${fd}`)
   thread(h, h.task, false)
   endProcess(kernel, slot, THREAD_OVER)
@@ -556,6 +559,8 @@ const cases: Readonly<Record<string, Case>> = {
         )
         f.equal("the lock", kernel.mutex.holder, 0)
         f.equal("words of the change that are left", store[Head.UNDO], 0)
+        // The next Worker would wait for a lock that never comes back.
+        if (f.wrong.length > 0) return
         // The page hasn't ended this Worker yet.
         findBroken(h.with(newWorker(kernel.memory, at, THIRD_WORKER, tasks)), "b")
         f.equal("the place after somebody else has found another one", words[G.Broken], first)
