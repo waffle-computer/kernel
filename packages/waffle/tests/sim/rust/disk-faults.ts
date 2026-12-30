@@ -130,7 +130,7 @@ const inPrograms: readonly DiskDefect[] = [
     caughtBy: DiskCheck.GIVES,
     foundIn: "old-contents-had-begun-to-arrive",
     file: Crate.MAKING,
-    find: "        let left = clear_pages(edit, file, self.ms, None);\n",
+    find: "        let left = cut_pages(edit, file, most_named(row), 0);\n",
     replace: "        let left = 0;\n",
   },
   {

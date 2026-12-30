@@ -2,7 +2,8 @@
 //! the order says otherwise. So the same list can be made again, from its start or from where it has stopped, and ends the same.
 //!
 //! Each order is a change of its own. A directory that is missing on the way is one too, and so is each step of a long file that
-//! is emptied. Whoever is cut off in between leaves whole ones.
+//! is emptied. Whoever is cut off in between leaves whole ones. All steps of one file are in the same hold of the lock: its path may lead
+//! to another one after that.
 //!
 //! The list comes from the page, which acts as root here. It is a part of the area where no walk writes, so a long one comes in several
 //! parts. See `kernel/core/making.ts` for what an order says.
@@ -15,17 +16,20 @@ use crate::missed::{Missed, missing_here};
 use crate::mounts::{Room, as_directory, hide};
 use crate::needs::Need;
 use crate::notices::tell_found;
-use crate::pages::{Extent, Halt, LARGEST, Spared, give_back, page_to_write, place_of};
+use crate::pages::{
+    Extent, Halt, LARGEST, Spared, cut_pages, give_back, most_named, page_to_write, place_of,
+};
 use crate::path::{
     Everywhere, Goal, Miss, Name, Rule, Who, charge_links, count_links_anew, is_in_pieces, same,
     size_of_link, walk_by,
 };
 use crate::proc;
+use crate::renewals;
 use crate::room::with_room;
 use crate::rooted::rooted;
 use crate::shares::{count_rows, may_have};
 use crate::stat::{Head64, Question};
-use crate::writes::{clear_pages, empty};
+use crate::writes::empty_far;
 use abi::layout::{
     Errno, FileType, Making, dentry, making_how, mode_flag, order, overflow, store, told,
 };
@@ -83,7 +87,7 @@ fn make_orders(edit: Edit, caller: u32, ms: f64, bytes: u32) -> Packed<Result<()
         next.put((at + step) as i32);
     }
 }
-/// How long the order is, or 0 when this has brought it nearer, but not to its end. The files are whole then too.
+/// How long the order is, or 0 when this has made some of its directories, but not all.
 #[inline(always)]
 fn make_order(edit: Edit, caller: u32, ms: f64, at: u32, bytes: u32) -> Result<u32, Refusal> {
     let list = Caller::of(caller).area().aside();
@@ -108,7 +112,7 @@ fn make_directories(edit: Edit, caller: u32, ms: f64, at: u32) -> Packed<Result<
 #[inline(never)]
 fn make_file(edit: Edit, caller: u32, ms: f64, at: u32) -> Packed<Result<bool, Refusal>> {
     let (work, order) = Work::at(edit, caller, ms, at);
-    Packed::new(order.and_then(|order| work.make_file(order)))
+    Packed::new(order.and_then(|order| work.make_file(order).map(|()| true)))
 }
 #[inline(never)]
 fn mount(edit: Edit, caller: u32, ms: f64, at: u32) -> Packed<Result<bool, Refusal>> {
@@ -485,13 +489,13 @@ impl Work<'_> {
     // Everything else
 
     #[inline(always)]
-    fn make_file(self, order: Order) -> Result<bool, Refusal> {
+    fn make_file(self, order: Order) -> Result<(), Refusal> {
         let path = self.lay_out(order.path);
         let is_seen = order.has(making_how::AS_SEEN);
         let end = order.path.len();
         // A trailing slash asks for a directory, even when replacing text. An existing directory stays.
         if !is_seen && without_slashes(path, end) < end {
-            return self.walk(end).map(|_| true);
+            return self.walk(end).map(|_| ());
         }
         let (directory, last, by) = if is_seen {
             let (directory, last, question) = self.seen(order)?;
@@ -503,7 +507,7 @@ impl Work<'_> {
             let found = find(self.edit.quiet(), area, looks, end, true, Finding::Last);
             match found.unpack() {
                 Ok(Node::Stored(file)) => return self.rewrite(file, order),
-                Ok(Node::Computed(_)) => return Ok(true),
+                Ok(Node::Computed(_)) => return Ok(()),
                 Err(Refusal::Errno(Errno::ENOENT)) => {}
                 Err(refusal) => return Err(refusal),
             }
@@ -522,7 +526,7 @@ impl Work<'_> {
             };
             // In `/proc` nobody can make anything. What is there stays as everywhere.
             let Node::Stored(directory) = above else {
-                return self.walk_to(end, false).map(|_| true);
+                return self.walk_to(end, false).map(|_| ());
             };
             (directory, Last::of(path.part(from, end - from)), Who::ROOT)
         };
@@ -531,7 +535,7 @@ impl Work<'_> {
             if is_seen {
                 return Err(Errno::EEXIST.into());
             }
-            return Ok(true);
+            return Ok(());
         };
         // Both ways end in the same call, as with two of them this function would need a stack.
         match self.child(directory, name)? {
@@ -544,7 +548,6 @@ impl Work<'_> {
                     order.owner().unwrap_or(owner_of(directory))
                 };
                 self.make_new(directory, name, order, by, owner)
-                    .map(|()| true)
             }
         }
     }
@@ -604,52 +607,50 @@ impl Work<'_> {
     }
     /// Something has the name already.
     #[inline(always)]
-    fn keep(self, there: InodeId, order: Order) -> Result<bool, Refusal> {
+    fn keep(self, there: InodeId, order: Order) -> Result<(), Refusal> {
         let row = there.row();
         let mode = row.mode().get();
+        let is_of_image = mode.is(FileType::File) && mode.has(mode_flag::OF_IMAGE);
+        let is_unchanged_link = mode.is(FileType::Link) && row.modified().is(0);
         match order.kind {
-            Making::Later if order.has(making_how::OF_IMAGE) => {
-                if mode.is(FileType::File) && mode.has(mode_flag::OF_IMAGE) {
-                    self.renew(there, order)
-                } else {
-                    Ok(true)
-                }
+            Making::Later if order.has(making_how::OF_IMAGE) && is_of_image => {
+                self.renew(there, order)
             }
-            Making::Link if order.has(making_how::IS_OURS) => {
-                if mode.is(FileType::Link) && row.modified().is(0) {
-                    self.lead_elsewhere(there, order.text)?;
-                }
-                Ok(true)
+            Making::Link if order.has(making_how::IS_OURS) && is_unchanged_link => {
+                self.lead_elsewhere(there, order.text)
             }
-            _ => Ok(true),
+            _ => Ok(()),
         }
     }
-    /// A program of the system becomes the one of the order. From the first step on its bytes are elsewhere, so nobody takes a part of
-    /// the old ones for it. Until the last step they don't fit its size, so the same order goes on here.
+    /// A program of the system becomes the one of the order, with the first change. See `renewals` for the pages that it has from before.
     #[inline(always)]
-    fn renew(self, file: InodeId, order: Order) -> Result<bool, Refusal> {
+    fn renew(self, file: InodeId, order: Order) -> Result<(), Refusal> {
+        let edit = self.edit;
+        // Those of a renewal that was cut off.
+        renewals::finish(edit, file);
         let row = file.row();
         let first = row.source().get();
         let is_same = first.is_some() && is_in_pieces(first, order.text);
         if is_same && row.size().get() == order.size() {
-            return Ok(true);
+            return Ok(());
         }
-        let edit = self.edit;
         edit.open(file);
         self.put_text(file, row.source(), order.text)?;
-        let left = clear_pages(edit, file, self.ms, None);
+        let times = Times::take(edit.quiet(), self.ms);
+        touch_file(edit, file, order.size(), times, None);
         // That takes it for a change by somebody else.
         let bits = row.mode().get().bits() | mode_flag::OF_IMAGE as u32;
         edit.set(row.mode(), Mode::new(FileType::File, bits));
+        let left = cut_pages(edit, file, most_named(row), 0);
         if left == 0 {
-            edit.set(row.size(), order.size());
-            return Ok(true);
+            return Ok(());
         }
-        // What is left may be just as long as the new program, which would look whole then.
-        if row.size().get() == order.size() {
-            edit.set(row.size(), order.size() + 1.0);
+        if let Some(behind) = renewals::behind_source(file) {
+            // What it says doesn't matter.
+            self.put_text(file, behind, order.text)?;
         }
-        Ok(false)
+        renewals::drop_former(edit, file, left);
+        Ok(())
     }
     /// Gives a link another text.
     #[inline(always)]
@@ -670,28 +671,30 @@ impl Work<'_> {
     }
     /// Give an existing file the bytes of the order unless it has them. A device stays.
     #[inline(always)]
-    fn rewrite(self, file: InodeId, order: Order) -> Result<bool, Refusal> {
+    fn rewrite(self, file: InodeId, order: Order) -> Result<(), Refusal> {
         let row = file.row();
         let mode = row.mode().get();
         if mode.is(FileType::Dir) {
             return Err(Errno::EISDIR.into());
         }
         if !mode.is(FileType::File) || self.has_bytes(file, order.text)? {
-            return Ok(true);
+            return Ok(());
         }
         let edit = self.edit;
-        edit.open(file);
-        let source = row.source().get();
-        let is_short = source.is_none() && row.size().get() <= PAGE_BYTES as f64;
-        if is_short && !order.text.is_empty() {
-            self.fill(file, order.text)?;
-            let times = Times::take(edit.quiet(), self.ms);
-            touch_file(edit, file, order.text.len() as f64, times, None);
-            return Ok(true);
+        let is_short = row.source().get().is_none() && row.size().get() <= PAGE_BYTES as f64;
+        if !is_short || order.text.is_empty() {
+            empty_far(edit, file, self.ms);
+            // The pages that are free now can be taken again only after this change.
+            edit.savepoint();
         }
-        let left = empty(edit, file, self.ms, None);
-        // The bytes come with the next step.
-        Ok(left == 0 && order.text.is_empty())
+        if order.text.is_empty() {
+            return Ok(());
+        }
+        edit.open(file);
+        self.fill(file, order.text)?;
+        let times = Times::take(edit.quiet(), self.ms);
+        touch_file(edit, file, order.text.len() as f64, times, None);
+        Ok(())
     }
     /// Whether these are all bytes of a file.
     #[inline(always)]

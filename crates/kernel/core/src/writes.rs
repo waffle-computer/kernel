@@ -12,6 +12,7 @@ use crate::pages::{
     Extent, Halt, LARGEST, MAPS_OF_A_STEP, Spared, cut_pages, give_back, page_index, page_offset,
     page_to_write, pages_of, place_of, small_step,
 };
+use crate::renewals;
 use crate::rights::expect_open;
 use crate::room::with_room;
 use crate::{events, pipes, proc, sockets, terminals};
@@ -631,7 +632,7 @@ fn resize_open(
             return Ok(false);
         }
         let Target { handle, inode, .. } = target_of(me, fd, step)?;
-        let is_more_left = resize(edit, me.process, inode, size, ms)?;
+        let is_more_left = resize_far(edit, me.process, inode, size, ms)?;
         keep(*edit, me, file, step);
         // Once for the whole call.
         if !is_more_left {
@@ -721,23 +722,45 @@ pub fn resize(edit: Edit, by: &Process, inode: InodeId, size: f64, ms: f64) -> R
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), Some(by));
     Ok(is_more_left)
 }
+/// The same with all steps of whoever may not wait between two of them. That is the page. It would have to say that the file is cut only
+/// in part when somebody else has the lock before the next one. So nobody gets the lock before the file is as long as it should be. A
+/// step takes some microseconds.
+#[inline(always)]
+pub fn resize_far(
+    edit: Edit,
+    by: &Process,
+    inode: InodeId,
+    size: f64,
+    ms: f64,
+) -> Result<bool, Halt> {
+    loop {
+        let is_more_left = resize(edit, by, inode, size, ms)?;
+        if !is_more_left || edit.worker() != Owner::PAGE {
+            return Ok(is_more_left);
+        }
+        edit.savepoint();
+    }
+}
 /// Takes a file's bytes away, or of a long one as many as one change can. Answers how many pages are left. Contents that are elsewhere are
 /// gone with the first step: what is left of the file is as good as any other then.
 #[inline(always)]
 pub fn empty(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
+    renewals::finish(edit, inode);
     edit.open(inode);
     if source_of(inode).is_some() {
         forget_source(edit, inode);
     }
-    clear_pages(edit, inode, ms, by)
-}
-/// Discard old pages while keeping the source installed by an image update.
-#[inline(always)]
-pub fn clear_pages(edit: Edit, inode: InodeId, ms: f64, by: Option<&Process>) -> u32 {
     let left = cut_pages(edit, inode, pages_of(inode.row().size().get()), 0);
     let size = left as f64 * PAGE_BYTES as f64;
     touch_file(edit, inode, size, Times::take(edit.quiet(), ms), by);
     left
+}
+/// Takes all of them away in this hold of the lock, for the page, as [`resize_far`].
+#[inline(never)]
+pub fn empty_far(edit: Edit, inode: InodeId, ms: f64) {
+    while empty(edit, inode, ms, None) > 0 {
+        edit.savepoint();
+    }
 }
 /// Nothing stands for its contents any more.
 #[inline(never)]
