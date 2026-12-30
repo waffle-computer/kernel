@@ -337,7 +337,8 @@ const hasRoom = (side: Side, now: Now, place = 0): boolean => {
   const { dev, size } = seenAt(look, fd)
   if (dev === FileSystem.FILES + FIRST_VOLUME) return true
   // One that is open only as a name has no position, and the write fails.
-  const position = look.by.seek(look.task, fd, 0, Whence.CUR)
+  const position = hasFile(side, now) ? look.by.seek(look.task, fd, 0, Whence.CUR) : 0
+  if (position < 0) throw new Error(`no position of descriptor ${fd}: ${position}`)
   const furthest = Math.max(place, position, size) + FILE_WRITE
   return look.roomOf(fd) >= MOST_PAGES + (furthest > FIRST_MAP ? MOST_MAPS : 0)
 }
