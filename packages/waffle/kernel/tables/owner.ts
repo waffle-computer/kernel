@@ -2,7 +2,7 @@
 import { BrokenTables } from "../core/broken-tables.ts"
 import type { HostCalls } from "../core/host-calls.ts"
 import { BrokenWord } from "../core/shared-numbers.ts"
-import { Doing, G, MAX_WORKERS, W, WORKER_BASE } from "./layout.ts"
+import { type Doing, G, MAX_WORKERS, W, WORKER_BASE } from "./layout.ts"
 import type { UnderLock } from "./lock.ts"
 import type { KernelLayout } from "./memory.ts"
 import { type BellOf, Condemned } from "./process.ts"
@@ -32,13 +32,24 @@ export class TableOwner extends Tables {
     return (this.ownCore ?? this.pageCore) !== undefined
   }
 
-  constructor(memory: SharedArrayBuffer, at: KernelLayout, readonly worker: number, readonly bell?: BellOf) {
+  constructor(
+    memory: SharedArrayBuffer,
+    at: KernelLayout,
+    readonly worker: number,
+    readonly bell?: BellOf,
+  ) {
     super(memory, at)
-    this.mutex = new SharedLock(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
+    this.mutex = new SharedLock(
+      new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT),
+      worker + 1,
+    )
     this.mutex.onRetired = () => {
       throw new Condemned("this Worker was told to stop")
     }
-    this.broken = new BrokenTables(this.words, () => new Condemned("the kernel's tables are broken"))
+    this.broken = new BrokenTables(
+      this.words,
+      () => new Condemned("the kernel's tables are broken"),
+    )
   }
 
   /** The Worker asks this once it has its Web Lock. If the page says no later, it sees that lock taken and waits for it. */
@@ -52,7 +63,8 @@ export class TableOwner extends Tables {
 
   /** Says what this Worker does now, and answers what it did before. */
   doing(what: Doing): Doing {
-    const at = this.worker < MAX_WORKERS ? WORKER_BASE + this.worker * W.WORDS + W.Doing : G.DiskDoing
+    const at =
+      this.worker < MAX_WORKERS ? WORKER_BASE + this.worker * W.WORDS + W.Doing : G.DiskDoing
     const before = this.words[at] as Doing
     this.words[at] = what
     return before
@@ -85,8 +97,16 @@ export class TableOwner extends Tables {
 
   /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. Rust makes it, if it can. */
   whenFree<T>(change: UnderLock<T>): Promise<T>
-  whenFree<T>(change: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined>
-  whenFree<T>(change: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined> {
+  whenFree<T>(
+    change: UnderLock<T>,
+    limitMs?: number,
+    isPointless?: () => boolean,
+  ): Promise<T | undefined>
+  whenFree<T>(
+    change: UnderLock<T>,
+    limitMs?: number,
+    isPointless?: () => boolean,
+  ): Promise<T | undefined> {
     return this.mutex.whenFree(change, limitMs, isPointless)
   }
 
@@ -96,5 +116,4 @@ export class TableOwner extends Tables {
     Atomics.add(this.words, G.Demand, 1)
     Atomics.notify(this.words, G.Demand)
   }
-
 }

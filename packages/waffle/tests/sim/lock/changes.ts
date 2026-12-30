@@ -9,7 +9,7 @@ export const Source = {
   LAYOUT: kernelFile("tables", "store.ts"),
   OWNER: kernelFile("tables", "owner.ts"),
   WAIT: kernelFile("tables", "lock.ts"),
-  DISK_STATE: tableFile("disk-state.ts"),
+  DISK_STATE: kernelFile("tables", "disk-loss.ts"),
   STORE: tableFile("shared-store.ts"),
   KERNEL: coreFile("combined", "kernel", "kernel.ts"),
   BURIAL: kernelFile("page", "burial.ts"),
