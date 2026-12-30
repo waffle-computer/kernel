@@ -71,7 +71,7 @@ export class PageInRust {
     return kernel.whenFree(() => {
       const deaths = kernel.words[G.Deaths]!
       const buried = kernel.core!.bury(who)
-      if (buried !== true || kernel.words[G.Deaths] !== deaths + 1)
+      if (!buried || kernel.words[G.Deaths] !== deaths + 1)
         throw new Error("the page did not bury the Worker")
       return buried
     })
