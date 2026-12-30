@@ -242,11 +242,10 @@ function readsInVain(h: Hand): void {
 
 /** Somebody else takes all blocks that are to be had. What comes back gives them back. */
 function takeBlocks(h: Hand): () => void {
-  const { kernel, at, words } = h.world
+  const { jobs, at, words } = h.world
   const bytes = (at.blocks - KEPT_BLOCKS - words[G.Blocks]!) * BLOCK_BYTES
-  const first = kernel.reserve(child(h).slot, bytes)
-  if (first === NONE) throw new Error("the blocks are not free")
-  return () => kernel.releaseBlocks(first, bytes)
+  const first = jobs.reserve(child(h).slot, bytes)
+  return () => jobs.releaseBlocks(first, bytes)
 }
 
 /** The caller and another process each have the same file open, as the first descriptor. */
@@ -1666,11 +1665,9 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "finish a job": {
     prepare: (h) => {
-      const { kernel } = h.world
       aChild(h)
       const bytes = 2 * BLOCK_BYTES
-      const block = kernel.reserve(LAST.at, bytes)
-      if (block === NONE) throw new Error("no blocks for the job")
+      const block = h.world.jobs.reserve(LAST.at, bytes)
       h.world.jobs.giveJob(LAST.at, WORKER, { ...START, block, bytes })
     },
     call: (h) => {
@@ -1681,10 +1678,10 @@ const single: Readonly<Record<string, Stop>> = {
     },
   },
   "learn a program": { call: (h) => h.world.jobs.addModule(77, Job.Exec) },
-  "reserve blocks": { call: (h) => h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES) },
+  "reserve blocks": { call: (h) => h.world.jobs.reserve(h.task.slot, 3 * BLOCK_BYTES) },
   "give blocks back": {
-    prepare: (h) => void h.world.kernel.reserve(h.task.slot, 3 * BLOCK_BYTES),
-    call: (h) => h.world.kernel.releaseBlocks(0, 3 * BLOCK_BYTES),
+    prepare: (h) => void h.world.jobs.reserve(h.task.slot, 3 * BLOCK_BYTES),
+    call: (h) => h.world.jobs.releaseBlocks(0, 3 * BLOCK_BYTES),
   },
   "begin a program": {
     prepare: (h) => {
@@ -2135,7 +2132,7 @@ const ends: Readonly<Record<string, End>> = {
       const { kernel } = h.world
       const { slot } = h.task
       giveMemory(kernel, slot, 100)
-      if (kernel.reserve(slot, 3 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
+      h.world.jobs.reserve(slot, 3 * BLOCK_BYTES)
       const program = kernel.file(slot, h.open("/etc/passwd"))
       setProcessWord(kernel, slot, P.Program, program + 1)
       setProcessWord(kernel, slot, P.Fds, 0)

@@ -9,7 +9,7 @@ import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
-import { BLOCK_BYTES, G, KEPT_BLOCKS, NONE, P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
+import { BLOCK_BYTES, G, KEPT_BLOCKS, P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { KernelRows } from "../core.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
@@ -151,9 +151,9 @@ const ONLOOKERS: Readonly<Record<string, Onlooker>> = {
 }
 /** Somebody else takes all blocks that are to be had, so the next pipe gets the one of an empty pipe. */
 function takeBlocks(h: Hand): void {
-  const { kernel, at, words } = h.world
+  const { jobs, at, words } = h.world
   const bytes = (at.blocks - KEPT_BLOCKS - words[G.Blocks]!) * BLOCK_BYTES
-  if (kernel.reserve(childOf(h, h.task).slot, bytes) === NONE) throw new Error("no blocks")
+  jobs.reserve(childOf(h, h.task).slot, bytes)
 }
 /** The empty pipe at one place of its stream is at another one now, as if others had used it for long. */
 function goesOn(h: Hand, from: number, to: number): void {

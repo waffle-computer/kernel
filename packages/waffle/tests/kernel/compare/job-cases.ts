@@ -97,8 +97,7 @@ const send = (p: Program, request: JobRequest, queue = true): boolean =>
   p.world.jobs.dispatchJob(p.task.slot, request, queue)
 /** Blocks for the caller. Answers the job that has its data there. */
 function withData(p: Program, bytes: number, kind = Job.Exec): JobRequest {
-  const block = p.kernel.reserve(p.task.slot, bytes)
-  if (block === NONE) throw new Error("no blocks")
+  const block = p.world.jobs.reserve(p.task.slot, bytes)
   return job(kind, { block, bytes })
 }
 /** Children that wait for a Worker, each for `more` milliseconds longer than the one before. */
@@ -243,16 +242,16 @@ const JOBS: Cases = {
     prepare: (p) => p.world.jobs.giveJob(p.task.slot, WORKER, withData(p, 2 * BLOCK_BYTES)),
     call: (p) => p.world.jobs.finishJob(p.task.slot),
   },
-  "reserve blocks": { call: (p) => p.kernel.reserve(p.task.slot, 2 * BLOCK_BYTES + 1) },
+  "reserve blocks": { call: (p) => p.world.jobs.tryReserve(p.task.slot, 2 * BLOCK_BYTES + 1) },
   "reserve blocks behind each other": {
     prepare: (p) => {
       const firsts = [1, 1, 3, 1].map((blocks) =>
-        p.kernel.reserve(p.task.slot, blocks * BLOCK_BYTES),
+        p.world.jobs.reserve(p.task.slot, blocks * BLOCK_BYTES),
       )
-      p.kernel.releaseBlocks(firsts[0]!, BLOCK_BYTES)
-      p.kernel.releaseBlocks(firsts[2]!, 3 * BLOCK_BYTES)
+      p.world.jobs.releaseBlocks(firsts[0]!, BLOCK_BYTES)
+      p.world.jobs.releaseBlocks(firsts[2]!, 3 * BLOCK_BYTES)
     },
-    call: (p) => p.kernel.reserve(p.task.slot, 2 * BLOCK_BYTES),
+    call: (p) => p.world.jobs.tryReserve(p.task.slot, 2 * BLOCK_BYTES),
   },
   "reserve blocks that empty pipes have": {
     prepare: (p) => {
@@ -262,18 +261,18 @@ const JOBS: Cases = {
       p.read(0, 60_000)
       takeBlocks(p)
     },
-    call: (p) => p.kernel.reserve(p.task.slot, 1),
+    call: (p) => p.world.jobs.tryReserve(p.task.slot, 1),
   },
   "reserve more blocks than there are": {
     prepare: takeBlocks,
-    call: (p) => p.kernel.reserve(p.task.slot, 1),
+    call: (p) => p.world.jobs.tryReserve(p.task.slot, 1),
   },
   "reserve blocks that are kept for the page": {
     prepare: (p) => {
       takeBlocks(p)
       p.setProcessWord(p.task.slot, P.IsPage, 1)
     },
-    call: (p) => p.kernel.reserve(p.task.slot, 1),
+    call: (p) => p.world.jobs.tryReserve(p.task.slot, 1),
   },
   "reserve blocks for the first program of the page": {
     prepare: (p) => {
@@ -281,16 +280,22 @@ const JOBS: Cases = {
       p.setProcessWord(p.task.slot, P.IsPage, 1)
       childOf(p)
     },
-    call: (p) => p.kernel.reserve(p.children[0]!.slot, 1),
+    call: (p) => p.world.jobs.tryReserve(p.children[0]!.slot, 1),
   },
   "give blocks back": {
-    prepare: (p) => p.kernel.reserve(p.task.slot, 2 * BLOCK_BYTES),
-    call: (p) => p.kernel.releaseBlocks(0, 2 * BLOCK_BYTES),
+    prepare: (p) => p.world.jobs.reserve(p.task.slot, 2 * BLOCK_BYTES),
+    call: (p) => p.world.jobs.releaseBlocks(0, 2 * BLOCK_BYTES),
   },
 }
 /** All that programs may have. */
 function takeBlocks(p: Program): void {
-  while (p.kernel.reserve(p.task.slot, BLOCK_BYTES) !== NONE);
+  const reserved = new Set<number>()
+  for (;;) {
+    const first = p.world.jobs.tryReserve(p.task.slot, BLOCK_BYTES)
+    if (first === NONE) return
+    if (reserved.has(first)) throw new Error(`block ${first} was given out twice`)
+    reserved.add(first)
+  }
 }
 
 /** The caller has another thread, which runs here. */

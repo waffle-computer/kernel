@@ -105,6 +105,24 @@ export class ProcessCalls {
     return forkProcess(this.kernel, parent)
   }
 
+  reboot(command: number): number {
+    const { kernel } = this
+    const answer = (kernel.core ?? kernel).reboot(command)
+    if (answer === undefined) throw new Error("missing reboot reply")
+    return answer
+  }
+
+  forceStop(): void {
+    stopSystem(this.kernel)
+  }
+
+  endEverybody(): void {
+    const { kernel } = this
+    if (!kernel.core) return kernel.endEverybody()
+    const answer = kernel.core.endEverybody()
+    if (answer !== 0) throw new Error(`could not end all programs: ${answer}`)
+  }
+
   forgetChild(slot: number): void {
     const { kernel } = this
     if (!kernel.core) return kernel.forgetChild(slot)

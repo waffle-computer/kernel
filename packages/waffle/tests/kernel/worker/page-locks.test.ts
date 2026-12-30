@@ -1,6 +1,5 @@
 import { afterAll, expect, spyOn, test } from "bun:test"
-import { auditStore } from "../../../../../lab/late/audit-store.ts"
-import { stopIfUnsaved } from "../../../../../lab/tabs/lose-commit.ts"
+import { auditStore, stopIfUnsaved } from "../page-locks.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
 import { KernelError } from "../../../kernel/page/own/kernel-error.ts"
 import { Errno, G, LANES } from "../../../kernel/tables/layout.ts"

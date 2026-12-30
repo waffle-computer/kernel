@@ -530,7 +530,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const { slot } = childOf(h, h.task)
     const before = kernel.proc(slot, P.Wake)
-    kernel.dismissAll()
+    h.world.jobs.dismissAll()
     f.isTrue("a process that sleeps is woken", kernel.proc(slot, P.Wake) !== before)
     f.isTrue("another Worker doesn't get the lock", !h.other.kernel.mutex.tryTake())
   },

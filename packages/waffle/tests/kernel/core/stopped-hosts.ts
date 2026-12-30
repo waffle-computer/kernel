@@ -288,7 +288,7 @@ const PAGES: Readonly<Record<string, Stop>> = {
     prepare: ({ world: { words } }) => {
       words[WORKER_BASE + RESTING * W.WORDS + W.State] = WorkerState.Idle
     },
-    call: ({ world: { kernel } }) => kernel.retire(RESTING, kernel.restingSince(RESTING)),
+    call: ({ world }) => world.jobs.retire(RESTING, world.kernel.restingSince(RESTING)),
   },
   "the page signals one process": {
     prepare: (h) => void childOf(h, h.task, OTHER),
@@ -336,19 +336,19 @@ const PAGES: Readonly<Record<string, Stop>> = {
   "be the first process": { call: (h) => h.world.programs.beFirst(h.task.slot) },
   "turn a system off": {
     prepare: system,
-    call: (h) => h.world.kernel.reboot(RebootCommand.POWER_OFF),
+    call: (h) => h.world.processes.reboot(RebootCommand.POWER_OFF),
     several: true,
     wakes: true,
   },
   "stop a system": {
     prepare: system,
-    call: (h) => h.world.kernel.forceStop(),
+    call: (h) => h.world.processes.forceStop(),
     several: true,
     wakes: true,
   },
   "end all programs": {
     prepare: system,
-    call: (h) => h.world.kernel.endEverybody(),
+    call: (h) => h.world.processes.endEverybody(),
     several: true,
     wakes: true,
   },

@@ -1,6 +1,6 @@
 /** Kills Workers at random moments while shells run commands and change files, and checks everything afterwards. */
 import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
-import { auditStore } from "../late/audit-store.ts"
+import { auditStore } from "../../packages/waffle/tests/kernel/page-locks.ts"
 import type { Burial } from "./burial.ts"
 import { Mishap, stuckAt } from "./core/mishap.ts"
 import type { Result } from "./driver.ts"

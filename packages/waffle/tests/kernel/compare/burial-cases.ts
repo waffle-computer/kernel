@@ -10,7 +10,6 @@ import {
   F,
   FILE_BASE,
   Job,
-  NONE,
   P,
   PROC_BASE,
 } from "../../../kernel/tables/layout.ts"
@@ -61,7 +60,7 @@ function lives(p: Program): void {
   giveMemory(kernel, lost.slot, SOME_PAGES)
   memoryCalls(kernel).expectKept(lost.slot, needs({ pages: 2, most: SOME_PAGES }), ALL_ROOM)
   memoryCalls(kernel).madeMemory(lost.slot, 2)
-  if (kernel.reserve(lost.slot, 2 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
+  theirs.world.jobs.reserve(lost.slot, 2 * BLOCK_BYTES)
   theirs.world.jobs.setLoad(SOME_PROCESSES)
   theirs.world.jobs.setActive(SOME_PROCESSES)
   theirs.world.jobs.setSpare(true)
@@ -71,12 +70,10 @@ function lives(p: Program): void {
 function goesOn(p: Program): void {
   pipe(p)
   const [lost, theirs] = childIn(p)
-  const { kernel } = theirs
   const slot = thread(theirs)
   const bytes = BLOCK_BYTES + 1
-  if (kernel.reserve(lost.slot, 1) === NONE) throw new Error("no first block")
-  const block = kernel.reserve(lost.slot, bytes)
-  if (block === NONE) throw new Error("no blocks")
+  theirs.world.jobs.reserve(lost.slot, 1)
+  const block = theirs.world.jobs.reserve(lost.slot, bytes)
   const job = { kind: Job.Exec, module: 0, block, value: 0, bytes, arena: 0, from: 0 }
   theirs.world.programs.replace(slot, job, {
     path: "/bin/next",

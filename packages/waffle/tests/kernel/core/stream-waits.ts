@@ -233,7 +233,7 @@ const cases: Cases = {
     onWaits(one, read, () => {
       f.equal("dup", other.dup(replacement, to, DupFlag.EXACT), to)
       f.equal("end", other.endThread(), 0)
-      h.world.kernel.end(other.by!.slot, THREAD_OVER)
+      h.world.processes.end(other.by!.slot, THREAD_OVER)
       read()
     })
     f.equal("write", one.write(to), 0)

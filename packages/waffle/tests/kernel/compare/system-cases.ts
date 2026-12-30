@@ -44,8 +44,8 @@ function rests({ world: { words } }: Program): void {
   words[WORKER_BASE + RESTING * W.WORDS + W.State] = WorkerState.Idle
   words[WORKER_BASE + RESTING * W.WORDS + W.Used] = SINCE
 }
-const endResting = ({ kernel }: Program, stamp: number = SINCE): Answer =>
-  Number(kernel.retire(RESTING, stamp))
+const endResting = ({ world }: Program, stamp: number = SINCE): Answer =>
+  Number(world.jobs.retire(RESTING, stamp))
 const HOSTS: Cases = {
   "a process of the page": { call: host },
   "a process of the page for a user": { call: (p) => tryCreateHost(p.kernel, WORKER, 1000, 100) },
@@ -112,9 +112,9 @@ const GROUPS: Cases = {
 }
 
 const first = (p: Program): number => p.world.programs.tryBeFirst(p.task.slot)
-const off = (p: Program): number => p.kernel.reboot(RebootCommand.POWER_OFF)
-const stop = ({ kernel }: Program): void => kernel.forceStop()
-const endAll = ({ kernel }: Program): void => kernel.endEverybody()
+const off = (p: Program): number => p.world.processes.reboot(RebootCommand.POWER_OFF)
+const stop = ({ world }: Program): void => world.processes.forceStop()
+const endAll = ({ world }: Program): void => world.processes.endEverybody()
 /** The first process and some children, one of which holds all back. */
 function system(p: Program): void {
   p.world.programs.beFirst(p.task.slot)
@@ -130,11 +130,11 @@ const SYSTEMS: Cases = {
   },
   "restart a system": {
     prepare: system,
-    call: (p) => p.kernel.reboot(RebootCommand.AUTOBOOT),
+    call: (p) => p.world.processes.reboot(RebootCommand.AUTOBOOT),
   },
   "halt a system": {
     prepare: system,
-    call: (p) => p.kernel.reboot(RebootCommand.HALT_SYSTEM),
+    call: (p) => p.world.processes.reboot(RebootCommand.HALT_SYSTEM),
   },
   "turn a system off": { prepare: system, call: off },
   "turn a system off twice": {
@@ -147,7 +147,7 @@ const SYSTEMS: Cases = {
   "turn off what is no system": { call: off },
   "do something with a system that there is not": {
     prepare: system,
-    call: (p) => p.kernel.reboot(0),
+    call: (p) => p.world.processes.reboot(0),
   },
   "a program restarts the system": {
     prepare: system,
