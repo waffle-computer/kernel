@@ -49,7 +49,7 @@ const ADAPTER_FILES: Entries = Object.fromEntries(
 const newEntries = (more: Entries): Entries => ({
   "page.js": join(HOSTS, "new-page.ts"),
   "worker.js": join(TERMINALS, "worker.ts"),
-  "disk-worker.js": join(TERMINALS, "disk-worker.ts"),
+  "disk-worker.js": join(LAB, "combined/disk-worker.ts"),
   "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
   "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
   "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
