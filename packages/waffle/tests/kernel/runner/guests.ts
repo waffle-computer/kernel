@@ -63,7 +63,7 @@ const NEEDS: readonly Need[] = [
   },
   { when: /<signal\.h>|\bfork\s*\(/, flags: ["-D_WASI_EMULATED_SIGNAL", "-lwasi-emulated-signal"] },
   {
-    when: /<sys\/times\.h>|\bclock\s*\(/,
+    when: /<sys\/times\.h>|\b(?:clock|getrusage)\s*\(/,
     flags: ["-D_WASI_EMULATED_PROCESS_CLOCKS", "-lwasi-emulated-process-clocks"],
   },
   { when: /<sys\/mman\.h>/, flags: ["-D_WASI_EMULATED_MMAN", "-lwasi-emulated-mman"] },
