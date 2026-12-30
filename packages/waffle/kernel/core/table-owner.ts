@@ -2,7 +2,7 @@
 import { BrokenTables } from "./broken-tables.ts"
 import type { HostCalls } from "./host-calls.ts"
 import { BrokenWord } from "./shared-numbers.ts"
-import { type Doing, G, MAX_WORKERS, W, WORKER_BASE } from "../tables/layout.ts"
+import { type Doing, G, Left, MAX_WORKERS, P, PROC_BASE, W, WORKER_BASE } from "../tables/layout.ts"
 import type { UnderLock } from "../tables/lock.ts"
 import type { KernelLayout } from "../tables/memory.ts"
 import { type BellOf, Condemned } from "../tables/process.ts"
@@ -80,12 +80,10 @@ export class TableOwner extends Tables {
   /**
    * A busy call has not changed anything. Wait for the lock, then let the caller retry on its own. When the lock is ours, a call was cut
    * off, and so was `abandon` after it. Then Rust does that once more: only it knows what else a call of it has left to do, such as the
-   * rest of an end or the news for a terminal. `take` can't ask for that. A page may have taken the lock ahead for several changes, and
-   * giving it back there would let somebody else in between.
+   * rest of an end or the news for a terminal.
    */
   awaitLock(): void {
-    const rust = this.ownCore ?? this.pageCore?.forNotes
-    if (rust && this.mutex.held()) return rust.abandon()
+    if (this.mutex.held() && this.rust) return this.rust.abandon()
     this.take()
     this.finishWait()
   }
@@ -100,13 +98,36 @@ export class TableOwner extends Tables {
     // An update of ours threw and even its undo ran out of stack, or this is the page, which took the lock ahead.
     // The update may have been over but for the wakes, so they stay for the end of the next one. To wake somebody for nothing does no harm.
     this.words[G.WordsUndone]! += Math.abs(this.mend())
-    if (this.words[G.Broken] === BrokenWord.NONE) return
+    if (this.words[G.Broken] === BrokenWord.NONE) {
+      if (this.goOnAfterCut()) this.mutex.take()
+      return
+    }
     // The call that was cut off has found a broken table. Nothing is changed after that.
     this.mutex.drop()
     this.broken.mustBeWhole()
   }
   protected mend(): number {
     return settle(this.words, this.at)
+  }
+  /** Also while the page has the lock. */
+  private get rust(): Pick<HostCalls, "abandon"> | undefined {
+    return this.ownCore ?? this.pageCore?.forNotes
+  }
+  /**
+   * The lock was ours already. A process that is half ended was left by a call that was cut off, as was `abandon` after it, and only Rust
+   * can go on with that. Then this gives the lock back and answers true. A page that has taken the lock ahead for several changes keeps
+   * it: no process is half ended between two of them.
+   */
+  goOnAfterCut(): boolean {
+    const rust = this.isHalfEnded() ? this.rust : undefined
+    rust?.abandon()
+    return rust !== undefined
+  }
+  private isHalfEnded(): boolean {
+    const end = PROC_BASE + this.words[G.ProcHigh]! * P.WORDS
+    for (let row = PROC_BASE; row < end; row += P.WORDS)
+      if (this.words[row + P.FirstLeft] === Left.AllThreads) return true
+    return false
   }
 
   /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. Rust makes it, if it can. */

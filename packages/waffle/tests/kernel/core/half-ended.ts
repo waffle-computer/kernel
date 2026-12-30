@@ -280,13 +280,21 @@ const cutAgain =
     if (f.wrong.length === 0) f.isTrue(`only ${again} steps more`, again > FEW_STEPS)
   }
 const nextCallRepairs = cutAgain((h, _, { world }) => kill(h.with(world).as(0), h.task.pid, 0))
-/** The page has its core only from call to call, and none while it has the lock. */
-const pageRepairs = cutAgain((_, __, { world }) => {
-  const { kernel } = world
-  kernel.pageCore = coreOf(world)
-  kernel.core = undefined
-  kernel.awaitLock()
-})
+/** No descriptor of these programs. */
+const NOT_OPEN = 9
+/** What the page calls next. It has its core only from call to call, and none while it has the lock. */
+const NEXT_OF_PAGE: Readonly<Record<string, (kernel: World["kernel"]) => unknown>> = {
+  "it waits for the lock": (kernel) => kernel.awaitLock(),
+  "it makes a call in Rust": (kernel) => kernel.close(PARENT, NOT_OPEN),
+  "it makes a change in TypeScript": (kernel) => kernel.update(() => {}),
+}
+const pageRepairs = (next: (kernel: World["kernel"]) => unknown): Tried =>
+  cutAgain((_, __, { world }) => {
+    const { kernel } = world
+    kernel.pageCore = coreOf(world)
+    kernel.core = undefined
+    next(kernel)
+  })
 const burialRepairs = cutAgain(async (_, tries) => {
   const page = tries.other(PAGE_OWNER)
   repair.with(page, WORKER)
@@ -374,9 +382,10 @@ const cases: Record<string, Case> = {
   "the page is cut off at any step of a burial, and the next one finds a program that goes on with another":
     buried(() => beginNext(GONE), nextProgram),
 }
-cases[
-  "SIGKILL of the page is cut off, and so is the repair at any step, and its next call makes up for it"
-] = afterEnd(ENDS.SIGKILL!, pageRepairs, PAGE_OWNER)
+for (const [what, next] of Object.entries(NEXT_OF_PAGE))
+  cases[
+    `SIGKILL of the page is cut off, and so is the repair at any step, and the page makes up for it when ${what}`
+  ] = afterEnd(ENDS.SIGKILL!, pageRepairs(next), PAGE_OWNER)
 for (const [name, end] of Object.entries(ENDS))
   for (const [fate, tried] of Object.entries(FATES)) cases[`${name} ${fate}`] = afterEnd(end, tried)
 for (const [name, prepare] of Object.entries(BURIED))

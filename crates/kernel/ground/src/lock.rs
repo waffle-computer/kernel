@@ -203,6 +203,9 @@ impl Held {
     }
     /// The lock that this Worker has kept with [`Held::keep`], or else as [`Held::take_rarely`]. A call that was cut off leaves it
     /// behind too, and then the change of that is still on the list.
+    ///
+    /// Only the disk Worker keeps it. That runs no program and buries nobody, so no call of it that was cut off leaves a process half
+    /// ended behind, which somebody would have to go on with here.
     #[inline(always)]
     pub(crate) fn take_kept(outside: &mut Outside, worker: Owner) -> Option<Held> {
         if is_owned_as(owner_word(worker, life(worker))) && head().undo().is(0) {
