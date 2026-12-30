@@ -92,6 +92,7 @@ static void parents_of_links(void) {
   show("far/../file");
   show("a/up/../file");
   show("through");
+  show("named");
   show("a////////////////////////////////////////////////////////////////..////through");
   show("a/b/chain/../file");
   show("a/file/../file");
@@ -133,6 +134,34 @@ static void changes_of_folder(void) {
   go("loop");
   go("near/missing");
   go("a/file/..");
+}
+static void renamed_folder(void) {
+  puts("-- the working folder gets another name");
+  TRY(mkdir("old", 0755));
+  TRY(mkdir("old/in", 0755));
+  go("old/in");
+  TRY(rename("../in", "../inner"));
+  where();
+  TRY(rename(in_top("old"), "../../near/new"));
+  where();
+  TRY(make("file"));
+  type("../../new/inner/file");
+  TRY(rename("../../../../missing", "../../../../old"));
+  where();
+  TRY(unlink("file"));
+  go_in_top("");
+  TRY(rmdir("near/new/inner"));
+  TRY(rmdir("near/new"));
+}
+static void rights_from_elsewhere(void) {
+  puts("-- rights, from a folder that the program was not given");
+  TRY(chdir("/"));
+  TRY(access(in_top("a/file"), F_OK));
+  TRY(access(in_top("a/file"), R_OK));
+  TRY(access(in_top("a/file"), R_OK | W_OK));
+  TRY(access(in_top("a/"), R_OK));
+  TRY(access(in_top("a/missing"), R_OK));
+  go_in_top("");
 }
 static void absolute_links(void) {
   puts("-- absolute links");
@@ -252,6 +281,8 @@ int main(int count, char **args) {
   TRY(symlink("ping", "pong"));
   parents_of_links();
   changes_of_folder();
+  renamed_folder();
+  rights_from_elsewhere();
   absolute_links();
   loops();
   slashes();

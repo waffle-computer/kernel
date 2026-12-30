@@ -257,10 +257,20 @@ export class StockPaths<Host extends object> {
     return this.cwd
   }
 
-  /** `access` asks for the rights of the directory that a path starts from. */
+  /** The working directory goes along when it is renamed, or one above it. Where a descriptor leads isn't known here. */
+  private moveHere(from: Place, to: Place): void {
+    const { names } = this.here()
+    if (from.fd !== undefined || to.fd !== undefined || !isWithin(names, from.names)) return
+    this.cwd = { names: to.names.concat(names.slice(from.names.length)) }
+  }
+
+  /**
+   * `access` asks for the rights of the working directory, also for an absolute path. That directory may be in no folder,
+   * and Node gives all of them the same rights.
+   */
   private fdstat(fd: number, output: number): number {
-    const from = fd === AT_FDCWD ? this.find(this.here())?.fd : fd
-    return from === undefined ? ENOENT : this.ask("fd_fdstat_get", [from, output])
+    const from = fd === AT_FDCWD ? (this.find(this.here())?.fd ?? FIRST_FOLDER_FD) : fd
+    return this.ask("fd_fdstat_get", [from, output])
   }
 
   private bytes(): Uint8Array {
@@ -401,8 +411,10 @@ export class StockPaths<Host extends object> {
       .map(({ at }) => range(numbers[at[1]], numbers[at[2]]! >>> 0))
       .concat(uses?.(numbers) ?? [])
     if (name === "path_open") this.limitRights(args, used)
+    // It has to be followed while its names still lead there.
+    if (name === "path_rename") this.here()
     const all = Buffer.concat(names)
-    return borrow(this.bytes(), all.length, used, (start) => {
+    const errno = borrow(this.bytes(), all.length, used, (start) => {
       this.bytes().set(all, start)
       let place = start
       for (const [index, { at }] of paths.entries()) {
@@ -412,5 +424,7 @@ export class StockPaths<Host extends object> {
       }
       return this.ask(name, args)
     })
+    if (name === "path_rename" && errno === SUCCESS) this.moveHere(found[0]!, found[1]!)
+    return errno
   }
 }

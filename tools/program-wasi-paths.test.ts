@@ -103,6 +103,22 @@ test("a path cannot leave the directory of its descriptor", () => {
   assert.deepEqual(seen, ["unlink 9 b"])
 })
 
+test("the directories above a folder are there, and nothing else in them", () => {
+  const { memory, bytes, seen, calls } = host()
+  const paths = new StockPaths(
+    () => calls,
+    () => memory,
+    "/",
+    ["/above/more/work"],
+  )
+  const unlink = paths.calls.path_unlink_file!
+  assert.equal(unlink(AT_FDCWD, ...put(bytes(), 0, "/above/more/work/file")), 0)
+  assert.equal(paths.chdir(...put(bytes(), 0, "above/more")), 0)
+  assert.equal(unlink(AT_FDCWD, ...put(bytes(), 0, "work/other")), 0)
+  assert.equal(unlink(AT_FDCWD, ...put(bytes(), 0, "other")), ENOENT)
+  assert.deepEqual(seen, ["unlink 3 file", "unlink 3 other"])
+})
+
 test("the answer of a call is not lost with the memory that was lent", () => {
   const { memory, bytes, calls } = host({
     path_filestat_get: (_fd, _flags, _at, _length, output) => {
