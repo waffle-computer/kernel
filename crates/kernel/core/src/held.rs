@@ -25,8 +25,8 @@ impl Step {
         Step(self.0 | IS_PART)
     }
     #[inline(always)]
-    pub fn is_of_a_part(self) -> bool {
-        self.0 & IS_PART != 0
+    pub fn part_bit(self) -> u32 {
+        self.0 & IS_PART
     }
     #[inline(always)]
     pub fn is_later(self) -> bool {

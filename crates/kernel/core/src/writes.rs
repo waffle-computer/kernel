@@ -299,8 +299,9 @@ fn write_file(
         let target = target_of(me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
         let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
-        if count < bytes || step.is_of_a_part() {
-            hold(*edit, me, opened(me, fd, step)?);
+        // One comparison, because every short write makes it. A count never has the bit of a part.
+        if count != bytes | step.part_bit() {
+            keep_for_rest(edit, me.number(), fd, step);
         }
         Ok(count | target.to_save())
     });
@@ -315,6 +316,17 @@ fn write_file(
         Err(Stopped::Halt(halt)) => halt,
     };
     Err::<u32, Stop>(wait_to_write(halt, outside, me, fd, spot, step)).into()
+}
+/// The write has more steps, and all of them are for the file of this one. Not inlined: with this in it, a short write that is done at
+/// once takes longer.
+#[cold]
+#[inline(never)]
+fn keep_for_rest(edit: Edit, caller: u32, fd: i32, step: Step) {
+    let me = Caller::of(caller);
+    // This edit has found it already.
+    if let Ok(file) = opened(me, fd, step) {
+        hold(*edit, me, file);
+    }
 }
 /// A page can lose the lock between the last close and freeing the file. Check for
 /// that only on a space refusal, under the same lock as the budget check. Looking
