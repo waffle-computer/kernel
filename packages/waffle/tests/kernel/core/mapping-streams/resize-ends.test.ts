@@ -2,7 +2,7 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
-import { EAGAIN, EIO } from "../../../../core/control/errno.ts"
+import { EAGAIN, EINTR, EIO } from "../../../../core/control/errno.ts"
 import { FdFlag, Open } from "../../../../kernel/abi/wire.ts"
 import { AREA, ASKED } from "../../../../kernel/core/area.ts"
 import { LockTaken } from "../../../../kernel/core-ts/files/src/shared/lock.ts"
@@ -16,6 +16,7 @@ import { CREATE, PAGE } from "../disk-volume.ts"
 import { PART } from "../mapping-resize/host.ts"
 import { BUFFER, Program } from "../program.ts"
 import { rename } from "../programs.ts"
+import { secondThread } from "../relatives.ts"
 import { Take } from "./homes.ts"
 import { BOTH, filled, OTHER_PATH } from "./mapped-file.ts"
 import {
@@ -261,6 +262,49 @@ for (const [name, cut] of Object.entries(CUTS)) {
     }
   })
 }
+
+/** How the steps of a call can end, beside at once. The answer is that of a file which grows, and of one that is cut. */
+const ENDS: readonly (readonly [grown: number, cut: number, prepare: (file: Mappings) => void])[] =
+  [
+    [0, 0, () => {}],
+    [0, 0, (file) => void allInUse(file)],
+    [EIO, EIO, (file) => refuseSecond(file, EIO)],
+    [
+      EINTR,
+      0,
+      (file) => {
+        file.homes.maySleep = false
+        file.homes.onWait = () => EINTR
+        refuseSecond(file, Take.IN_USE)
+      },
+    ],
+  ]
+function refuseSecond({ homes, parts }: Mappings, refusal: number): void {
+  homes.refuses = (part) => (part === parts[1]!.part ? refusal : Take.HELD)
+}
+const GROWS = Object.entries(WAYS).map(([name, [, call]]): [string, Way[1]] => [
+  `${name} that grows`,
+  call,
+])
+for (const [name, call] of GROWS.concat(Object.entries(CUTS)))
+  inRust(`${name} keeps no file of a thread, however its steps end`, () => {
+    const isCut = Object.hasOwn(CUTS, name)
+    for (const [grown, cut, prepare] of ENDS) {
+      const file = two(isCut ? PART + SIZE : SIZE)
+      const { h, homes } = file
+      secondThread(h)
+      prepare(file)
+      let hasKept = false
+      homes.after = (step) => {
+        if (step === "mapping_resize") hasKept ||= h.world.kernel.proc(h.task.slot, P.Uses) !== 0
+      }
+      toWrite(homes, 4)
+      expect(call(file)).toBe(isCut ? cut : grown)
+      // A path has its file in another place.
+      expect(hasKept).toBe(!name.startsWith("truncate"))
+      homes.over()
+    }
+  })
 
 inRust("the steps begin with what the page has said beside the truncate", () => {
   const file = two()
