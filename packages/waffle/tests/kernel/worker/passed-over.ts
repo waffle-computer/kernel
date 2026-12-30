@@ -61,7 +61,9 @@ class Watch {
   }
   private comes(p: Task): Place {
     if (this.running === p) this.computing.add(p)
-    const ahead = Array.from(this.inLine.keys()).filter((other) => !this.onlyCompute.has(other)).length
+    const ahead = Array.from(this.inLine.keys()).filter(
+      (other) => !this.onlyCompute.has(other),
+    ).length
     const place = { hadSlice: this.computing.has(p), since: this.slices, ahead }
     this.inLine.set(p, place)
     return place
