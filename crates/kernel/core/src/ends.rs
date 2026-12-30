@@ -234,6 +234,7 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     end_cut(me, row);
     // Its process may go on with another program, and that waits for nobody.
     locks::stop_waiting(me, slot);
+    stop_waiting(me, row);
     if is_over {
         return finish(me, home, status);
     }
@@ -241,7 +242,6 @@ pub fn leave(me: Locked, slot: Slot, status: Status, now: Moment) {
     if status != Status::THREAD_OVER {
         dismiss(me, home, status, Reason::Leaving);
     }
-    stop_waiting(me, row);
     me.set(row.active(), false);
     pass_on(me, home, SignalSet::ALL.without(row.blocked().get()));
     if slot == home {
@@ -385,6 +385,7 @@ fn is_reason(row: &Process, why: Reason) -> bool {
 pub fn end_process(me: Locked, slot: Slot, status: Status) {
     let row = slot.row();
     unqueue(me, row);
+    crate::mappings::lifecycle::detach(me, row);
     finish_closing(me, row);
     for fd in 0..row.fd_high().get() {
         let place = row.fds().at(fd);
