@@ -34,6 +34,7 @@ bun tools/rust-sdk/install-nightly.ts
 CARGO_TARGET_DIR=.build/cargo-waffle cargo install --offline --locked --path tools/rust-sdk/cargo-waffle
 ```
 
+The installer adds rust-src and Clippy to the pinned nightly.
 The host tool has no registry dependencies. It remembers the checkout path
 so it can start the SDK with Bun. If you move the checkout, reinstall with
 `--force` or set `WAFFLE_SDK_ROOT` to the new absolute path.
@@ -58,9 +59,28 @@ on stderr, including fresh outputs. Library-only builds can finish without
 a command. Use `--message-format=json` for Cargo events on stdout.
 
 The private target defines memory with a 256 MiB maximum. The threaded
-target imports shared memory with a 32 MiB maximum. Both produce raw Wasm.
+target imports shared memory with a 32 MiB maximum. Both start with a
+1 MiB main stack and produce raw Wasm.
 See [running a program](../guides/run-a-wasi-program.md) and
 [preparing a command for fork](../guides/threads-and-fork.md#resume-both-sides-of-fork).
+
+## Set the private memory and stack limits
+
+This command allows growth up to 1 GiB and gives the main thread an 8 MiB stack.
+
+```sh
+cargo waffle build --release --max-memory 1073741824 --stack-size 8388608
+```
+
+Both options take positive decimal byte counts. Use a multiple of 65,536 for
+`--max-memory`, up to 4 GiB, and a multiple of 16 for `--stack-size`. Leave
+room for static data above the stack. The maximum limits growth. It doesn't
+reserve a heap of that size or guarantee that the runtime can supply it.
+
+Pass each option at most once. The SDK rejects both on the threads target
+and rejects competing linker arguments from build scripts. It checks the
+private memory declaration and initial stack pointer even when Cargo reuses
+the command.
 
 ## Dependencies and linking
 
@@ -76,21 +96,122 @@ builds, [use cc-rs](../../tools/rust-sdk/mixed/build.rs). The SDK sets
 target-specific Clang, archiver and C flags and exposes `WAFFLE_C_SYSROOT`.
 Host build scripts and procedural macros compile for the host.
 
+### Link a C++ library
+
+Add `--cpp` when a guest dependency uses C++. The SDK installs the matching
+C++ headers and libraries, sets the guest compiler to Clang++ and disables
+C++ exceptions. Wasm exception handling stays enabled for `setjmp` and
+`longjmp`. A [cc-rs build script](../../tools/rust-sdk/cpp/build.rs) can use
+`.cpp(true)` to build its own archive.
+
+```sh
+cargo waffle build --cpp --max-memory 1073741824 --stack-size 8388608
+```
+
+Let the SDK supply libc++, libc++abi and the process clock archive at the
+final link. A guest build script that asks Cargo to bundle these libraries
+can mix two runtimes. The SDK checks build-script output and the link map.
+Host dependencies retain their own C++ runtime.
+
+Use `HOST_CFLAGS` and `HOST_CXXFLAGS` for flags that apply only to host
+builds. The SDK rejects unqualified and `TARGET_` forms of `CFLAGS`,
+`CXXFLAGS`, `ARFLAGS` and `RANLIBFLAGS` because cc-rs adds those flags to
+the guest build as well. Unset `CPATH`, `C_INCLUDE_PATH` and
+`CPLUS_INCLUDE_PATH` in the shell and remove them from Cargo configuration.
+Cargo can turn an empty relative value into a project directory that Clang
+searches before the SDK headers. Add project headers to the
+library that needs them with `cc::Build::include` or `target_include_directories`.
+
+### Build a native archive before Cargo runs
+
+Run `cargo waffle config` in the project with the same options as the build.
+It prepares the SDK and prints JSON without compiling a command. The output
+includes the Rust target specification, C target, sysroot and its source,
+tool paths, compiler argument arrays and a local SDK cache identity. Use
+that identity to invalidate prebuilt archives when the SDK settings change.
+Track the library's own sources and options separately.
+
+With `--cpp`, pass the `cmake` array to CMake 3.31 or later as separate
+arguments. For example, from a Cargo project with a static library in
+`native/`, run the following in Bash.
+
+```sh
+options=(--cpp --max-memory 1073741824 --stack-size 8388608)
+cargo waffle config "${options[@]}" > sdk.json
+python3 -c 'import json, subprocess
+sdk = json.load(open("sdk.json"))
+subprocess.run(["cmake", "-S", "native", "-B", "out"] + sdk["cmake"], check=True)'
+cmake --build out
+cargo waffle build "${options[@]}"
+```
+
+Have `build.rs` point Cargo at the archive in `out/`. The
+[external prebuild test](../../tools/rust-sdk/prebuild.ts) shows both steps.
+
+### Verify the output
+
 The SDK checks each link before Cargo caches it. Verification needs the
 Wasm `name` section, so `strip = true` and `strip = "symbols"` strip only
 debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
+
+## Use the SDK's crate patches
+
+Some crates select their implementation by OS name or treat every Wasm
+target as a browser. The SDK supplies patches for `getrandom` 0.2.17, 0.3.4
+and 0.4.3 and `filetime` 0.2.29. They select libc's `getentropy` and the
+Unix file timestamp calls. See the [source notes](../bun-patches.md#entropy-for-unix-wasm).
+
+Set `sdk` to the absolute path to the kernel checkout. From the root of
+your Cargo workspace, stage the patches and update the affected entries in
+`Cargo.lock`. This example assumes the project uses all four versions.
+Keep only the versions in your lockfile.
+
+```sh
+cfg=$(bun "$sdk/tools/rust-sdk/ports.ts")
+cargo +nightly-2026-09-15 fetch --locked
+for dep in filetime@0.2.29 getrandom@0.2.17 getrandom@0.3.4 getrandom@0.4.3; do
+  cargo +nightly-2026-09-15 update --offline --config "$cfg" -p "$dep" --precise "${dep#*@}"
+done
+cargo +nightly-2026-09-15 build --locked --config "$cfg"
+cargo waffle build --locked --config "$cfg"
+```
+
+Check the selected packages in `Cargo.lock` for the same `+waffle.` revision
+and commit the lockfile. Cargo may list other versions under `[[patch.unused]]`.
+If a required patch appears there, check the package specification and
+version constraint before building. Pass the same `--config` to host and guest Cargo
+commands. Each checkout stages its own sources without editing the registry
+cache. Once the inputs are cached, use `ports.ts --offline` and build with
+`--frozen`.
+
+## Inspect dependencies and lint the guest
+
+Use the same target, package and feature selection as the build. For a
+project with a lockfile, run these commands from its workspace.
+
+```sh
+cargo waffle tree --locked -e normal,build
+cargo waffle clippy --locked -- -D warnings
+```
+
+`tree` resolves dependencies for the Waffle target without installing a C
+sysroot. Omit `-e normal,build` to include development dependencies.
+`clippy` uses the SDK's Rust library and guest compiler settings. Pass
+`--cpp` when the guest needs C++ headers. Run `cargo clippy` separately to
+lint code selected only on the host. Only `cargo waffle build` verifies
+executable output.
 
 ## Troubleshooting
 
 - If the Rust compiler or sources are missing, rerun `bun tools/rust-sdk/install-nightly.ts` from the checkout. The SDK uses its pinned compiler even in a project with a toolchain file.
 - For a C SDK mismatch, check `VERSION` under `WASI_SDK_PATH`. To use local Waffle C builds, set `WAFFLE_DEV_SYSROOT` to the directory containing the two C target directories.
 - For a cold offline build, run the same build online once. Keep the checkout cache on a local filesystem that supports file locks and atomic rename.
-- Remove guest linker, CC, AR, CFLAGS and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
+- Remove guest linker, CC, CXX, AR, RANLIB, CFLAGS, CXXFLAGS, CXXSTDLIB and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
 ## Check the installation
 
-From the kernel checkout, [prepare the runtime](../development.md) and
+Install CMake 3.31 or later. From the kernel checkout, [prepare the runtime](../development.md) and
 its Wafflify modules, then run the SDK suite.
 
 ```sh

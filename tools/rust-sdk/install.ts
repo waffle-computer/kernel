@@ -15,10 +15,15 @@ const offline = ["--locked", "--offline"]
 export const RUST_SDK_SUITES = [
   "target",
   "mixed",
+  "cpp",
   "abi",
   "standard",
   "external",
+  "inspect",
   "linux-parity",
+  "ports",
+  "getrandom",
+  "dependencies",
 ].map((suite) => `tools/rust-sdk/${suite}.test.ts`)
 
 export async function install(directory: string, signal: AbortSignal) {
