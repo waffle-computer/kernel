@@ -279,7 +279,8 @@ function nonThreadedSharedModuleBytes(
     readonly limits?: number
     readonly withThreadSpawn?: boolean
     readonly withThreadStart?: boolean
-    readonly withTypedReferences?: boolean
+    /** One more import, before the memory. */
+    readonly beforeMemory?: readonly number[]
   } = {},
 ): Uint8Array {
   const functions = [
@@ -289,20 +290,14 @@ function nonThreadedSharedModuleBytes(
   const extraImports = options.withThreadSpawn
     ? [text("wasi").concat(text("thread-spawn"), [0, 0])]
     : []
-  // A table and a global of nullable references to type 0.
-  const typed = options.withTypedReferences
-    ? [
-        text("env").concat(text("table"), [1, 0x63, 0, 0, 1]),
-        text("env").concat(text("callback"), [3, 0x63, 0, 0]),
-      ]
-    : []
+  const before = options.beforeMemory ? [text("env").concat(options.beforeMemory)] : []
   const memory = text("env").concat(
     text("memory"),
     [2, options.limits ?? SHARED_CAPPED_LIMITS],
     integer(options.initial ?? 1),
     integer(options.maximum ?? 4096),
   )
-  const allImports = [...functions, ...extraImports, ...typed, memory]
+  const allImports = [...functions, ...extraImports, ...before, memory]
   const imports = [allImports.length].concat(...allImports)
   const definedIdx = functions.length + extraImports.length
   const names = [3].concat(
@@ -334,8 +329,16 @@ test("non-threaded shared-memory guest imports one capped shared env.memory with
     verifyWasiGuest(path, { sdk, sharedMemory: true })
     assert.throws(() => verifyWasiGuest(path, { sdk }), /guest memory must not be imported/)
 
-    writeFileSync(path, nonThreadedSharedModuleBytes({ withTypedReferences: true }))
+    // Nullable references to type 0. The memory behind them is found, and then the table is what is wrong.
+    const global = text("callback").concat([3, 0x63, 0, 0])
+    writeFileSync(path, nonThreadedSharedModuleBytes({ beforeMemory: global }))
     verifyWasiGuest(path, { sdk, sharedMemory: true })
+    const table = text("table").concat([1, 0x63, 0, 0, 1])
+    writeFileSync(path, nonThreadedSharedModuleBytes({ beforeMemory: table }))
+    assert.throws(
+      () => verifyWasiGuest(path, { sdk, sharedMemory: true }),
+      /Static commands must define their own tables/,
+    )
 
     writeFileSync(path, nonThreadedSharedModuleBytes({ maximum: 1024 }))
     verifyWasiGuest(path, { sdk, sharedMemory: true, sharedMemoryMaximumPages: 1024 })
