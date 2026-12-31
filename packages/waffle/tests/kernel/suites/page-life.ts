@@ -8,6 +8,7 @@ import type { DiskChecks } from "../../page/page-life/disk.ts"
 import type { ClearedEnd } from "../../page/page-life/cleared-end.ts"
 import type { EndAfterNote, EndBesideStuck } from "../../page/page-life/stuck.ts"
 import { guestOf } from "../runner/guests.ts"
+import { kernelGuests } from "../runner/kernel-guests.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
 import { planned } from "../runner/plan.ts"
@@ -903,8 +904,8 @@ const suite: Suite = {
   when: When.Change,
   site: () => Site.Calls,
   guests: () =>
-    ["../page/api/catalog/counting-threads.c", "../guests/memory/maps.c"].map((source) =>
-      guestOf(join(import.meta.dir, source)),
+    [guestOf(join(import.meta.dir, "../page/api/catalog/counting-threads.c"))].concat(
+      kernelGuests("maps"),
     ),
   run: pageLife,
 }
