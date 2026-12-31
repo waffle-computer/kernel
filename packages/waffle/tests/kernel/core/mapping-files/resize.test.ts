@@ -20,7 +20,17 @@ import { CREATE, Volume } from "../disk-volume.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
 import { fillText, resize as resizeBy, writeAt } from "../programs.ts"
 import { PageSide } from "./page-side.ts"
-import { evict, type FileCalls, HOME, inTwoParts, PAGE, PART, Program, short } from "./shared.ts"
+import {
+  evict,
+  type FileCalls,
+  HOME,
+  inTwoParts,
+  PAGE,
+  PART,
+  Program,
+  refuse,
+  short,
+} from "./shared.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
@@ -374,21 +384,6 @@ inRust(
     second.free()
   },
 )
-
-/** Whenever `isRefused` says so, nobody gets the second part. */
-function refuse({ core, parts }: Program, second: File, isRefused: () => boolean): void {
-  const { kernel } = core
-  const { mapping_busy } = kernel as unknown as Record<string, (...words: number[]) => number>
-  const refuses = (caller: number, part: number, action: number): number =>
-    part === second.part && action === Busy.Take && isRefused()
-      ? -EIO
-      : mapping_busy!(caller, part, action)
-  Object.assign(core, { kernel: { ...kernel, mapping_busy: refuses } })
-  parts.calls.call = ((name: string, ...words: number[]) =>
-    core.whole(() =>
-      (core.kernel as unknown as Record<string, (...words: number[]) => number>)[name]!(...words),
-    )) as typeof parts.calls.call
-}
 
 inRust("an open that the kernel doesn't let empty the file gives up its descriptor", () => {
   const { file, second } = inTwoParts()

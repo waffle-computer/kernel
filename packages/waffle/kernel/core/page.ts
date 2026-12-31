@@ -887,6 +887,9 @@ export class PageCore {
     try {
       answer = this.makeSteps(resize, slot, beside)
       if (answer === 0) resize.end()
+      // The file has its length, and every growth clears what is left behind that. So no part and no disk makes the call fail now.
+      const hasFailed = answer !== undefined && answer !== BLOCK && answer < 0
+      if (hasFailed && resize.hasLength) answer = 0
       return answer
     } finally {
       this.resizing = change

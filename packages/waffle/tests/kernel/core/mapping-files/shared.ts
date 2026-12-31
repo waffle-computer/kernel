@@ -1,15 +1,18 @@
 /** A mapped file whose test is the delivery service and the other Workers. The core, its admission and its file calls are real. */
 import { strict as assert } from "node:assert"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
+import { EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
 import { answerOf, valueOf } from "../../../../kernel/core/reply.ts"
 import { Step } from "../../../../kernel/core/shared-numbers.ts"
 import { Unfinished } from "../../../../kernel/worker/task/unfinished.ts"
-import { Pages } from "../../../../kernel/shared-memory/calls.ts"
+import { Busy, Pages } from "../../../../kernel/shared-memory/calls.ts"
 import type { LocalBuffers, Publish } from "../../../../kernel/shared-memory/files/contract.ts"
 import { FileImports } from "../../../../kernel/shared-memory/files/imports.ts"
+import type { FileParts } from "../../../../kernel/shared-memory/files/parts.ts"
 import { workerFiles } from "../../../../kernel/shared-memory/files/worker.ts"
+import type { RustCore } from "../../core.ts"
 import { CREATE, Volume } from "../disk-volume.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
 import { fillText, resize, writeAt } from "../programs.ts"
@@ -136,6 +139,24 @@ export class Shared {
     file.home.fill(HOME)
     return file
   }
+}
+
+/** Whenever `isRefused` says so, nobody who makes calls with this core gets the second part. */
+export function refuse(
+  { core, parts }: { readonly core: RustCore; readonly parts: FileParts },
+  second: File,
+  isRefused: () => boolean,
+): void {
+  type Calls = Record<string, (...words: number[]) => number>
+  const { kernel } = core
+  const { mapping_busy } = kernel as unknown as Calls
+  const refuses = (caller: number, part: number, action: number): number =>
+    part === second.part && action === Busy.Take && isRefused()
+      ? -EIO
+      : mapping_busy!(caller, part, action)
+  Object.assign(core, { kernel: { ...kernel, mapping_busy: refuses } })
+  parts.calls.call = ((name: string, ...words: number[]) =>
+    core.whole(() => (core.kernel as unknown as Calls)[name]!(...words))) as typeof parts.calls.call
 }
 
 /** Another file, which takes the pages that nobody has. */

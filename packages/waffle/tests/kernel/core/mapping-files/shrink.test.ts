@@ -1,6 +1,7 @@
 /** A file that gets shorter over several mapped parts. Others see its new length before the last step, so no call may begin again then. */
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
+import { EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { Access } from "../../../../kernel/abi/wire.ts"
 import { AS_ITSELF } from "../../../../kernel/core/page.ts"
@@ -26,7 +27,18 @@ import { File, PATH } from "../mapping-pages/file.ts"
 import { OwnPage } from "../own-page.ts"
 import { fillText, resize, writeAt } from "../programs.ts"
 import { PageSide } from "./page-side.ts"
-import { Crowd, evict, HOME, inTwoParts, PAGE, PART, Program, Shared, tick } from "./shared.ts"
+import {
+  Crowd,
+  evict,
+  HOME,
+  inTwoParts,
+  PAGE,
+  PART,
+  Program,
+  refuse,
+  Shared,
+  tick,
+} from "./shared.ts"
 
 const chosen = await chooseForFile(afterAll)
 const inRust = test.skipIf(chosen === Core.TYPESCRIPT)
@@ -245,6 +257,41 @@ inRust("a page that has no bytes of mapped files doesn't say that one is shorter
   page.parts = undefined
   expect(() => page.truncate(p.slot, p.fd, 6, AS_ITSELF)).toThrow("needs a mapped file")
   expect(sizeOf(file)).toBe(size)
+  second.free()
+})
+
+/** Cuts a file to `length`, while nobody can have its second part any more. `said` is what the core says of that length. */
+function cutWithoutPart(length: number, said: number) {
+  const { file, second } = inTwoParts()
+  const p = new PageSide(file)
+  p.others.push(second)
+  const core = p.page.needed
+  const made = watch(core, () => {}, said)
+  let isThere = false
+  const files = { core, parts: p.page.parts!.parts }
+  refuse(files, second, () => !isThere && sizeOf(file) === length)
+  const answer = p.page.truncate(p.slot, p.fd, length, AS_ITSELF)
+  isThere = true
+  return { p, second, answer, made }
+}
+inRust("the page has cut a file that has its length, also when it gets no other part", () => {
+  const { p, second, answer, made } = cutWithoutPart(10, Progress.Published)
+  const { file } = p
+  expect(answer).toBe(0)
+  expect(made.at(-1)).toBe(Action.Abandon)
+  expect(sizeOf(file)).toBe(10)
+  // The part still has old bytes, which show nowhere.
+  expect(isZero(second.home)).toBe(false)
+  expect(p.page.truncate(p.slot, p.fd, LONG, AS_ITSELF)).toBe(0)
+  expect(isZero(file.home.subarray(10)) && isZero(second.home)).toBe(true)
+  file.free()
+  second.free()
+})
+inRust("a cut of the page fails when it can't get a part at a length in between", () => {
+  const { p, second, answer, made } = cutWithoutPart(10, Progress.Shorter)
+  expect(answer).toBe(-EIO)
+  expect(made.at(-1)).toBe(Action.Abandon)
+  p.file.free()
   second.free()
 })
 
