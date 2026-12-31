@@ -40,15 +40,15 @@ pub(crate) const RESIZE: i32 = TRANSFER + 1;
 const READY: i32 = RESIZE + 1;
 const PREPARED: i32 = READY + 1;
 
-/// The thread keeps the file of a `truncate` by its path. When a handler has
-/// run since, it can keep none or another one, and that call begins anew. Once
-/// the length is there, the call needs no such file.
+/// The thread keeps the file of a `truncate` by its path until the call is
+/// over: no handler runs before that. Once the length is there, the call needs
+/// no such file.
 const KEPT: i32 = -1;
 
 const _: MappingResize = mapping_resize;
 
-/// Which file a call is for. Another can be behind the descriptor when a
-/// handler comes back, even in the same row, but no other has this number.
+/// Which file a call is for. Between two steps another thread can put another
+/// one behind the descriptor, even in the same row, but none has this number.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Whose {
     inode: InodeId,
@@ -336,7 +336,7 @@ struct Target {
     inode: InodeId,
     handle: Option<HandleId>,
 }
-/// None when a handler has put something else there, or closed it. Only the
+/// None when another thread has put something else there, or closed it. Only the
 /// first step has looked at the kind of the file and at the rights, so nothing
 /// else may be changed. One of `O_TRUNC` needs no right.
 #[inline(always)]

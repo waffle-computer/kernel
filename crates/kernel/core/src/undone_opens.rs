@@ -6,8 +6,7 @@ use ground::ids::Fd;
 use ground::lock;
 
 /// Takes `fd` away again when it still names the file that the thread keeps for this call. Another thread may have put its own file
-/// there by now, and that one stays. So does what is there when a handler has let go of the file and the thread keeps none: nobody
-/// knows then whose it is.
+/// there by now, and that one stays. No handler runs before the open is over, so the thread still keeps the file.
 ///
 /// This is no `close`. The process keeps the ranges that it has locked through other descriptors of the file, as on Linux, where such
 /// an `open` never had a descriptor. The open file itself closes when the thread lets go of it.

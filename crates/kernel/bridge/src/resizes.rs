@@ -89,7 +89,7 @@ fn resize(fd: i32, action: Resize) -> Answer {
 enum Ended {
     /// A `truncate` is over. A write may be made, and needs the state for it.
     Ready,
-    /// The thread keeps nothing of the call any more, which begins anew: the caller may not sleep, or a handler has run.
+    /// The thread keeps nothing of the call any more, which begins anew, because the caller may not sleep.
     Anew,
     Failed(Failure),
 }
@@ -144,7 +144,7 @@ impl Steps {
                     self.is_cut |= said == Progress::Published as u32;
                     self.go_on()
                 }
-                Err(RefusalOf::Errno(failure)) => Some(self.end_of(failure)),
+                Err(RefusalOf::Errno(failure)) => Some(Ended::Failed(failure)),
                 Err(RefusalOf::Busy) if self.must_end() => Some(self.end_cut()),
                 Err(RefusalOf::Busy) => {
                     host::wait_for_lock();
@@ -245,16 +245,6 @@ impl Steps {
         Ready {
             state: self.state,
             fd: self.fd,
-        }
-    }
-    /// Of a step that the kernel has refused. By now a handler may have let go of the file that the path has led to. Then the path
-    /// counts again.
-    #[inline(always)]
-    fn end_of(&self, failure: Failure) -> Ended {
-        if self.fd == KEPT_BY_PATH && failure.number() == Failure::from(Errno::EBADF).number() {
-            Ended::Anew
-        } else {
-            Ended::Failed(failure)
         }
     }
     #[inline(always)]

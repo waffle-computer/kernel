@@ -70,7 +70,7 @@ pub extern "C" fn truncate_at(
             tell_cut(edit, me, given, inode);
             end_cut(*edit, me.thread);
         } else if !is_later {
-            // One of a call that a handler has jumped out of.
+            // One that an earlier call has left.
             end_cut(*edit, me.thread);
             edit.set(me.thread.cuts(), Kept::ToCut(inode));
             edit.add(row.opens(), 1);
@@ -129,7 +129,7 @@ fn cut(edit: Edit, me: Caller, inode: InodeId, size: f64, ms: f64) -> Result<boo
         })
 }
 /// A resize of this thread has charged pages behind the end. Whoever ends it before its time finds them by that. `by_path` says that the
-/// thread keeps the file for this same call. If it keeps one for another, that call goes on after this handler and needs it. Then nobody
+/// thread keeps the file for this same call. If it still keeps one that an earlier call has left, nobody
 /// knows of the pages. A shrink of the file and its last release free all of them, like those of a stopped allocation.
 #[inline(always)]
 pub fn note_charged(edit: Edit, thread: &Process, inode: InodeId, by_path: bool) {
@@ -143,7 +143,7 @@ pub fn note_charged(edit: Edit, thread: &Process, inode: InodeId, by_path: bool)
         }
     }
 }
-/// The resize is over, or a handler runs in the middle of it and may jump out. The host knows how far it was, and nobody hears of that
+/// The resize is over, or the host lets go of it in the middle. The host knows how far it was, and nobody hears of that
 /// again. So the pages go, and a resize that goes on after all charges them anew. The file of a `truncate` that cuts stays.
 #[inline(never)]
 pub fn drop_charged(caller: u32) -> Result<(), Refusal> {
