@@ -42,6 +42,7 @@ unsafe extern "C" fn __main_argc_argv(argc: c_int, argv: *mut *mut c_char) -> c_
         ));
     }
     signals::round_trip(first, signals::with_info);
+    time::equality();
     macros::compare();
     files::round_trip();
     identity::round_trip();
@@ -66,6 +67,7 @@ mod sockets;
 mod system;
 mod terminal;
 mod threads;
+mod time;
 
 #[panic_handler]
 fn panic(info: &core::panic::PanicInfo<'_>) -> ! {

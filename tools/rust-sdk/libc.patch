@@ -2654,14 +2654,14 @@ index 0000000..06acd88
 +}
 diff --git a/src/new/waffle/time.rs b/src/new/waffle/time.rs
 new file mode 100644
-index 0000000..88b690d
+index 0000000..a7b555e
 --- /dev/null
 +++ b/src/new/waffle/time.rs
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,76 @@
 +use crate::prelude::*;
 +use crate::timeval;
 +
-+s! {
++s_no_extra_traits! {
 +    pub struct tm {
 +        pub tm_sec: c_int,
 +        pub tm_min: c_int,
@@ -2677,10 +2677,51 @@ index 0000000..88b690d
 +        pub tm_zone: *const c_char,
 +        pub __tm_nsec: c_int,
 +    }
++}
 +
++s! {
 +    pub struct itimerval {
 +        pub it_interval: timeval,
 +        pub it_value: timeval,
++    }
++}
++
++// No C function gives __tm_nsec a value: timegm and mktime leave stack bytes in it, and the others
++// skip it.
++#[cfg(feature = "extra_traits")]
++impl PartialEq for tm {
++    fn eq(&self, other: &Self) -> bool {
++        self.tm_sec == other.tm_sec
++            && self.tm_min == other.tm_min
++            && self.tm_hour == other.tm_hour
++            && self.tm_mday == other.tm_mday
++            && self.tm_mon == other.tm_mon
++            && self.tm_year == other.tm_year
++            && self.tm_wday == other.tm_wday
++            && self.tm_yday == other.tm_yday
++            && self.tm_isdst == other.tm_isdst
++            && self.tm_gmtoff == other.tm_gmtoff
++            && self.tm_zone == other.tm_zone
++    }
++}
++
++#[cfg(feature = "extra_traits")]
++impl Eq for tm {}
++
++#[cfg(feature = "extra_traits")]
++impl hash::Hash for tm {
++    fn hash<H: hash::Hasher>(&self, state: &mut H) {
++        self.tm_sec.hash(state);
++        self.tm_min.hash(state);
++        self.tm_hour.hash(state);
++        self.tm_mday.hash(state);
++        self.tm_mon.hash(state);
++        self.tm_year.hash(state);
++        self.tm_wday.hash(state);
++        self.tm_yday.hash(state);
++        self.tm_isdst.hash(state);
++        self.tm_gmtoff.hash(state);
++        self.tm_zone.hash(state);
 +    }
 +}
 +
