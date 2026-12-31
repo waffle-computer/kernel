@@ -92,6 +92,7 @@ class OneRecord {
   step = (): boolean => false
   serveLoads = (): boolean => false
   learnRoom(): void {}
+  leftAnew(): void {}
 }
 
 export function serve(port: MessagePort, device: DiskSetup): void {
