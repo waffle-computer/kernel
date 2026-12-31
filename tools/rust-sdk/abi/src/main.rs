@@ -48,6 +48,7 @@ unsafe extern "C" fn __main_argc_argv(argc: c_int, argv: *mut *mut c_char) -> c_
     system::round_trip();
     threads::semaphore();
     sockets::round_trip();
+    names::round_trip();
     events::round_trip();
     terminal::round_trip();
     threads::creation(threads::entry);
@@ -59,6 +60,7 @@ mod events;
 mod files;
 mod identity;
 mod macros;
+mod names;
 mod signals;
 mod sockets;
 mod system;

@@ -1,3 +1,4 @@
+use core::hash::{Hash, Hasher};
 use core::ptr;
 use core::sync::atomic::{AtomicI32, Ordering};
 use libc::*;
@@ -57,7 +58,49 @@ pub fn round_trip(first: sighandler_t, info: InfoHandler) {
         assert!(check_invalid());
     }
     info_action(info);
+    equality(first);
     check_siginfo_accessors();
+}
+
+struct Sum(u64);
+
+impl Hasher for Sum {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 = self.0.wrapping_mul(31).wrapping_add(u64::from(*byte));
+        }
+    }
+}
+
+fn hash(action: &sigaction) -> u64 {
+    let mut sum = Sum(0);
+    action.hash(&mut sum);
+    sum.finish()
+}
+
+unsafe extern "C" fn restorer() {}
+
+fn equality(handler: sighandler_t) {
+    let mut base: sigaction = unsafe { core::mem::zeroed() };
+    base.sa_sigaction = handler;
+    // Programs leave the restorer unset, so it takes no part.
+    let mut same = base;
+    same.sa_restorer = Some(restorer);
+    assert_eq!(base, same);
+    assert_eq!(hash(&base), hash(&same));
+
+    let mut others = [base; 3];
+    others[0].sa_sigaction = SIG_IGN;
+    others[1].sa_flags = SA_RESTART;
+    assert_eq!(unsafe { sigaddset(&mut others[2].sa_mask, SIGUSR1) }, 0);
+    for other in others {
+        assert_ne!(base, other);
+        assert_ne!(hash(&base), hash(&other));
+    }
 }
 
 fn check_siginfo_accessors() {

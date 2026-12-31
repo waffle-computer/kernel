@@ -239,9 +239,9 @@ can still start and join.
 The [ABI test](../../tools/rust-sdk/abi.test.ts) compiles C prototypes against
 each target's headers. It then runs debug and release commands that compare
 constants, function addresses, record layouts and lock initializers. Each
-command must print `waffle-libc-abi ok`. Three deliberately broken builds check
-the diagnostics for a wrong signal mask size, a wrong lock initializer and a
-missing socket implementation.
+command must print `waffle-libc-abi ok`. Deliberately broken builds check the
+diagnostics for a wrong signal mask size, a wrong lock initializer, wrong
+prototypes and a missing socket implementation.
 
 The suite reports pending operations separately. The kernel returns
 `ENOSYS` for `posix_fallocate`, `memfd_create` and writable shared file
@@ -256,6 +256,9 @@ signals and parking_lot_core must answer the same in each.
 The [call test](../../tools/rust-sdk/calls.test.ts) does the same for the
 environment, calendar times, user and group IDs, priorities and timers.
 It also checks the calls that Waffle refuses.
+
+The [standard library test](../../tools/rust-sdk/standard.test.ts) looks up
+canonical and reverse names in `/etc/hosts` and DNS on both targets.
 
 On Linux, the [parity test](../../tools/rust-sdk/linux-parity.test.ts)
 runs the same eight cases natively and in Waffle. It prints known differences

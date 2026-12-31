@@ -49,7 +49,7 @@ async function alterBinding(
   }
 }
 
-async function rejectPrototype(probe: Probe, diagnostic: RegExp) {
+async function rejectBuild(probe: Probe, ...expected: readonly RegExp[]) {
   let stderr = ""
   await assert.rejects(
     commandBytes({
@@ -60,9 +60,11 @@ async function rejectPrototype(probe: Probe, diagnostic: RegExp) {
     }),
     /Cargo/,
   )
-  assert.match(stderr, /oracle\.c/)
-  assert.match(stderr, diagnostic)
+  for (const diagnostic of expected) assert.match(stderr, diagnostic)
 }
+
+const rejectPrototype = (probe: Probe, diagnostic: RegExp) =>
+  rejectBuild(probe, /oracle\.c/, diagnostic)
 
 export async function checkNegativeControls(
   request: Probe,
@@ -72,8 +74,14 @@ export async function checkNegativeControls(
   const sdk = await privateLibrary(request.sdk, join(directory, "negative-sdk"))
   const probe = { ...request, sdk, targetDirectory: join(directory, "negative-target") }
   await assert.rejects(runAbi(withUnknownImport(bytes)), /unsupported import unknown_proc/)
+  // Only the socket object defines res_init. The other calls fall back to libc's weak refusals.
+  const detached = { ...probe, omitSockets: true }
+  await rejectBuild(detached, /undefined symbol: res_init/)
   await expectGuestFailure(
-    await commandBytes({ ...probe, omitSockets: true }),
+    await commandBytes({
+      ...detached,
+      args: probe.args.concat("--features", "weak-resolver"),
+    }),
     new RegExp(String.raw`^src/sockets\.rs line \d+, errno ${ENOSYS}\n$`),
   )
   const root = join(sdk.libc, "src/new")

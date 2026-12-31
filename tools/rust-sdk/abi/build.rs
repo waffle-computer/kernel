@@ -133,6 +133,9 @@ impl Oracle {
         match name.as_str() {
             // Taking their address would turn the ABI probe into a continuation command.
             "fork" | "forkpty" | "daemon" => self.prototypes.push_str(&check),
+            "res_init" if env::var_os("CARGO_FEATURE_WEAK_RESOLVER").is_some() => {
+                self.prototypes.push_str(&check);
+            }
             _ => {
                 self.prototypes.push_str(&check);
                 self.compare(&format!("&{name}"), &format!("libc::{name} as *const ()"));

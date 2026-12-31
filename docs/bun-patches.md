@@ -109,13 +109,31 @@ The SDK's `src/new/waffle/terminal.rs` exposes the terminal API from [Waffle lib
 
 Both Rust sources use the MIT or Apache-2.0 license. The target generator, staging code, ABI comparisons and test commands are original. The Unix command uses the published same-file and walkdir crates unchanged.
 
-The bindings in `src/new/waffle` follow the address lookup flags and errors in
-[`netdb.h`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include/netdb.h)
-and expose `posix_spawn_file_actions_addclosefrom_np` and `POSIX_SPAWN_SETSID` from
+The bindings in `src/new/waffle` expose `posix_spawn_file_actions_addclosefrom_np` and `POSIX_SPAWN_SETSID` from
 [`spawn.h`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include/spawn.h).
 Waffle libc 0.4.34 accepts the session flag in the attribute setter.
 [`posix_spawn`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-bottom-half/sources/waffle-process.c#L788-L799)
 returns `ENOSYS` when it sees that flag.
+
+The network bindings in `src/new/waffle/net.rs` follow the headers of
+[Waffle libc 0.4.34](https://github.com/waffle-computer/wasi-libc/tree/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include).
+The lookup flags, `EAI_*` errors, `NI_*` flags and `getnameinfo` come from [`netdb.h`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-top-half/musl/include/netdb.h), and `res_init` from `resolv.h`.
+`IF_NAMESIZE` and the `IFF_*` flags come from `net/if.h`, `ip_mreqn`, `ip_mreq_source`, `in6_pktinfo` and the `IP_*` and `IPV6_*` options from
+`netinet/in.h`, the `TCP_*` options from `netinet/tcp.h`, and `mmsghdr` from `sys/socket.h`. `IPPROTO_ICMP` and
+`IPPROTO_RAW` come from
+[`__header_netinet_in.h`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-bottom-half/headers/public/__header_netinet_in.h).
+The names and integer types match those that
+[Rust libc](https://github.com/rust-lang/libc/tree/ccc2ff4aaab962f7fde7b8edda7379c045b1ca12/src/unix/linux_like)
+uses on Linux, except `NI_MAXSERV` and `NI_NUMERICSCOPE`. It has those only for other systems, and the types here match NetBSD and Apple. The values are Waffle's.
+
+`waffle-sockets.o` holds the resolver. `libc.a` has weak refusals for `getaddrinfo` and `getnameinfo` and nothing for
+`res_init`, so a link without the socket object fails on that name. The ABI probe checks both.
+
+With `extra_traits`, `sigaction` compares and hashes its handler, mask and flags.
+[Rust libc's musl definition](https://github.com/rust-lang/libc/blob/ccc2ff4aaab962f7fde7b8edda7379c045b1ca12/src/unix/linux_like/linux/musl/mod.rs#L89-L96)
+derives these traits and includes `sa_restorer`. Waffle leaves that field out because libc never uses it and callers can leave it
+unwritten. `sockaddr_storage` has none of these traits. Its data stays `MaybeUninit`, since the kernel writes only the bytes of the
+actual address.
 
 Programs can use `struct tm` and the calendar calls `gmtime_r`, `localtime_r`, `mktime`,
 `timegm` and `tzset`. The bindings also declare `putenv`, `strsignal`, `sync`,

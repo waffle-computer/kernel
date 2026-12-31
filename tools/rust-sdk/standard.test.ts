@@ -31,6 +31,8 @@ function expectSuccess(result: CommandResult, output: string) {
   expect(decoder.decode(result.stdout.bytes)).toBe(output)
 }
 
+type Profile = (typeof profiles)[number]
+
 let directory: string
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), "waffle-std-"))
@@ -40,10 +42,7 @@ afterAll(() => rm(directory, { recursive: true, force: true }), TEST_CAP_MS)
 function workload(
   label: string,
   target: WasiTarget,
-  exercise: (
-    build: Awaited<ReturnType<typeof stdFixture>>,
-    profile: (typeof profiles)[number],
-  ) => Promise<void>,
+  exercise: (build: Awaited<ReturnType<typeof stdFixture>>, profile: Profile) => Promise<void>,
 ) {
   for (const profile of profiles) {
     test(
@@ -160,6 +159,32 @@ test.skipIf(process.platform !== "linux")(
   TEST_CAP_MS,
 )
 
+const PTR = 12
+
+async function testNames(build: Awaited<ReturnType<typeof stdFixture>>, profile: Profile) {
+  const bytes = await build({ project: "unix", bin: "names", profile })
+  const path = "/bin/names"
+  const hosts = "127.0.0.1 localhost\n192.0.2.20 canonical.test listed.test\n"
+  const names = new Names({ "both.test": { A: ["192.0.2.10"], AAAA: ["2001:db8::10"] } })
+  const lookup = { ...options, networkEgress: names.way }
+  const cases = {
+    localhost: "localhost\n127.0.0.1 80 localhost http\n",
+    "listed.test": "canonical.test\n192.0.2.20 80 canonical.test http\n",
+    "both.test": "both.test\n2001:db8::10 80 unknown\n192.0.2.10 80 unknown\n",
+    "missing.test": "unknown\n",
+  }
+  const results = await withCommand(path, bytes, async (runtime) => {
+    await runtime.filesystem.writeFile("/etc/hosts", hosts)
+    const runs: CommandResult[] = []
+    for (const host of Object.keys(cases)) runs.push(await runtime.run(path, [host, "80"], lookup))
+    return runs
+  })
+  for (const [index, output] of Object.values(cases).entries())
+    expectSuccess(results[index]!, output)
+  expect(names.about("10.2.0.192.in-addr.arpa").map(({ type }) => type)).toEqual([PTR])
+  expect(names.about("listed.test")).toEqual([])
+}
+
 for (const target of WASI_TARGETS) {
   workload("Rust libc and std read exact file times", target, async (build, profile) => {
     const bytes = await build({ project: "process", bin: "times", profile })
@@ -167,6 +192,7 @@ for (const target of WASI_TARGETS) {
     const result = await withCommand(path, bytes, (runtime) => runtime.run(path, [], options))
     expectSuccess(result, timesOutput)
   })
+  workload("Rust libc returns canonical and reverse names from hosts and DNS", target, testNames)
   workload("Rust std follows a renamed working directory", target, testCwd)
   workload(
     "Rust memmap2 reads files and reports ENOSYS for shared mappings and memfd",
