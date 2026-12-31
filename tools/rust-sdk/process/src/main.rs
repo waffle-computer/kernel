@@ -2,6 +2,7 @@
 
 mod descriptors;
 mod search;
+mod spawn;
 
 use std::env;
 use std::fs::{self, Permissions};
@@ -20,6 +21,7 @@ const PAYLOAD: usize = 128 * 1024;
 fn main() -> io::Result<()> {
     match env::args().nth(1).as_deref() {
         Some("search") => search::check()?,
+        Some("spawn-child") => spawn::child(),
         Some("check-path") => search::child()?,
         Some("return") => process::exit(STATUS),
         Some("streams") => write_streams()?,
@@ -33,6 +35,7 @@ fn main() -> io::Result<()> {
         Some("exec-target") => exec_target()?,
         Some(mode) => panic!("unexpected child mode {mode}"),
         None => {
+            spawn::check()?;
             spawn_failures()?;
             unsupported();
             streams()?;
@@ -139,6 +142,7 @@ fn kill_and_wait() -> io::Result<()> {
 fn waitid_children() -> io::Result<()> {
     let exited = Command::new(COMMAND).arg("return").spawn()?;
     let exited_pid = exited.id();
+    let uid = unsafe { libc::getuid() };
     let mut peek: libc::siginfo_t = unsafe { core::mem::zeroed() };
     assert_eq!(
         unsafe { libc::waitid(libc::P_PID, exited_pid, &mut peek, libc::WEXITED | libc::WNOWAIT) },
@@ -147,7 +151,7 @@ fn waitid_children() -> io::Result<()> {
     assert_eq!(peek.si_signo, libc::SIGCHLD);
     assert_eq!(peek.si_code, libc::CLD_EXITED);
     assert_eq!(unsafe { peek.si_pid() }, exited_pid as libc::pid_t);
-    assert_eq!(unsafe { peek.si_uid() }, 0);
+    assert_eq!(unsafe { peek.si_uid() }, uid);
     assert_eq!(unsafe { peek.si_status() }, STATUS);
 
     let mut reaped: libc::siginfo_t = unsafe { core::mem::zeroed() };
@@ -157,6 +161,7 @@ fn waitid_children() -> io::Result<()> {
     );
     assert_eq!(reaped.si_code, libc::CLD_EXITED);
     assert_eq!(unsafe { reaped.si_pid() }, exited_pid as libc::pid_t);
+    assert_eq!(unsafe { reaped.si_uid() }, uid);
     assert_eq!(unsafe { reaped.si_status() }, STATUS);
     no_children();
 

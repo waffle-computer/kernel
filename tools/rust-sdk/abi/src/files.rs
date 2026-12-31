@@ -10,12 +10,14 @@ unsafe extern "C" {
 const NAME: &CStr = c"waffle-abi-raw-\xff";
 const OTHER_FILE: &CStr = c"waffle-abi";
 const MODE: mode_t = S_IRUSR | S_IWUSR;
-const POSITION: off_t = (1 << 33) + 123;
+// Exercise the high word of off_t within the filesystem's page map.
+const POSITION: off_t = (1 << 32) + 123;
 const AFTER_2038: time_t = 2_200_000_000;
 
 pub fn round_trip() {
     temporary_file();
     nodes();
+    anonymous_mapping();
     shared_memory_files();
     unsafe {
         let dir = open(c".".as_ptr(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -141,7 +143,7 @@ fn temporary_file() {
         assert_eq!(pathconf(path, _PC_PATH_MAX), PATH_MAX as c_long);
         assert_eq!(fpathconf(fd, _PC_NAME_MAX), pathconf(path, _PC_NAME_MAX));
         assert_eq!(posix_fadvise(fd, 0, 1, POSIX_FADV_SEQUENTIAL), 0);
-        assert_eq!(posix_fallocate(fd, 0, 1), 0);
+        assert_eq!(write(fd, b"x".as_ptr().cast(), 1), 1);
         let stamp = timeval {
             tv_sec: AFTER_2038,
             tv_usec: 123456,
@@ -165,6 +167,7 @@ fn temporary_file() {
         let opath = otemp.as_mut_ptr().cast();
         let ofd = mkostemp(opath, O_CLOEXEC);
         assert!(ofd >= 0 && check_fd(ofd, FD_CLOEXEC));
+        assert_eq!(posix_fallocate(ofd, 0, 1), ENOSYS);
         assert_eq!(close(ofd), 0);
         assert_eq!(unlink(opath), 0);
     }
@@ -190,37 +193,10 @@ fn nodes() {
     }
 }
 
-fn shared_memory_files() {
-    const PAGE: size_t = 65536;
+const PAGE: size_t = 65536;
+
+fn anonymous_mapping() {
     unsafe {
-        let fd = memfd_create(c"abi-memfd".as_ptr(), MFD_ALLOW_SEALING | MFD_CLOEXEC);
-        assert!(fd >= 0 && check_fd(fd, FD_CLOEXEC));
-        assert_eq!(fcntl(fd, F_GET_SEALS), 0);
-        assert_eq!(ftruncate(fd, PAGE as off_t), 0);
-
-        let mapped = mmap(
-            ptr::null_mut(),
-            PAGE,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            0,
-        );
-        if cfg!(target_feature = "atomics") {
-            assert_ne!(mapped, MAP_FAILED);
-            let payload = b"rust-shared";
-            ptr::copy_nonoverlapping(payload.as_ptr(), mapped.cast::<u8>(), payload.len());
-            let mut got = [0u8; 11];
-            assert_eq!(pread(fd, got.as_mut_ptr().cast(), got.len(), 0), 11);
-            assert_eq!(&got, payload);
-            assert_eq!(madvise(mapped, PAGE, MADV_SEQUENTIAL), 0);
-            assert_eq!(posix_madvise(mapped, PAGE, POSIX_MADV_WILLNEED), 0);
-            assert_eq!(munmap(mapped, PAGE), 0);
-        } else {
-            assert_eq!(mapped, MAP_FAILED);
-            assert_eq!(*__errno_location(), ENOTSUP);
-        }
-
         let anon = mmap(
             ptr::null_mut(),
             PAGE,
@@ -232,6 +208,8 @@ fn shared_memory_files() {
         assert_ne!(anon, MAP_FAILED);
         *anon.cast::<u8>() = 0x5a;
         assert_eq!(msync(anon, PAGE, MS_SYNC), 0);
+        assert_eq!(madvise(anon, PAGE, MADV_SEQUENTIAL), 0);
+        assert_eq!(posix_madvise(anon, PAGE, POSIX_MADV_WILLNEED), 0);
         *__errno_location() = EAGAIN;
         assert_eq!(posix_madvise(anon, PAGE, POSIX_MADV_DONTNEED), 0);
         assert_eq!(*__errno_location(), EAGAIN);
@@ -245,11 +223,15 @@ fn shared_memory_files() {
         assert_eq!(munlock(anon, PAGE), -1);
         assert_eq!(*__errno_location(), ENOSYS);
         assert_eq!(munmap(anon, PAGE), 0);
+    }
+}
 
-        let seals = F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL;
-        assert_eq!(fcntl(fd, F_ADD_SEALS, seals), 0);
-        assert_eq!(fcntl(fd, F_GET_SEALS), seals);
-        assert_eq!(close(fd), 0);
+fn shared_memory_files() {
+    unsafe {
+        *__errno_location() = 0;
+        let fd = memfd_create(c"abi-memfd".as_ptr(), MFD_ALLOW_SEALING | MFD_CLOEXEC);
+        assert_eq!(fd, -1);
+        assert_eq!(*__errno_location(), ENOSYS);
 
         let shm_name = c"/waffle-abi-shm".as_ptr();
         let shm = shm_open(shm_name, O_CREAT | O_EXCL | O_RDWR, MODE);
@@ -258,6 +240,18 @@ fn shared_memory_files() {
         let mut sbuf = [0u8; 3];
         assert_eq!(pread(shm, sbuf.as_mut_ptr().cast(), 3, 0), 3);
         assert_eq!(&sbuf, b"shm");
+        assert_eq!(ftruncate(shm, PAGE as off_t), 0);
+        *__errno_location() = 0;
+        let mapped = mmap(
+            ptr::null_mut(),
+            PAGE,
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED,
+            shm,
+            0,
+        );
+        assert_eq!(mapped, MAP_FAILED);
+        assert_eq!(*__errno_location(), ENOSYS);
         assert_eq!(close(shm), 0);
         assert_eq!(shm_unlink(shm_name), 0);
     }

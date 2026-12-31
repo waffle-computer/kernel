@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-With the Rust core, file watches retry a busy read in Rust. The page now uses the same core for the lifetime of a watch or terminal, including the final output before hangup.
+File watches try a busy read again. A terminal keeps its final output before a hangup.

@@ -17,6 +17,7 @@ export const RUST_SDK_SUITES = [
   "mixed",
   "cpp",
   "abi",
+  "standard",
   "external",
   "inspect",
   "linux-parity",
