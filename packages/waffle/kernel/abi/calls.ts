@@ -14,8 +14,6 @@ export const BLOCK = -0x10000
 export const GONE = -0x10001
 /** `AT_FDCWD` in Waffle's libc. */
 export const AT_CWD = -2
-/** `RLIM_INFINITY`. */
-export const NO_LIMIT = 0xffffffffffffffffn
 
 /** What a call says of a file that isn't in the tables. One record is reused for every call. */
 export class Stat {

@@ -153,8 +153,6 @@ export interface Task {
   ran: number
 
   since: number
-
-  readonly limits: Map<number, readonly [bigint, bigint]>
 }
 
 /**
@@ -204,7 +202,6 @@ export function makeTask(slot: number, pid: number, home = slot, thread = MAIN_T
     entry: undefined,
     ran: 0,
     since: 0,
-    limits: new Map<number, readonly [bigint, bigint]>(),
   }
 }
 

@@ -884,7 +884,6 @@ export abstract class Host implements Lifecycle {
     child.argv = parent.argv
     child.environ = parent.environ
     child.entry = parent.entry
-    for (const [which, limit] of parent.limits) child.limits.set(which, limit)
     return child
   }
   protected adoptTask(slot: number): Task {
