@@ -16,6 +16,7 @@ import { tellFailures } from "./failures.ts"
 import { takeForkFile } from "./fork-files.ts"
 import type { Compiled, CompiledFile } from "./program.ts"
 import { ProgramHost } from "./suspend-host.ts"
+import { mappedWorker } from "../mapped.ts"
 import { fillWaiting } from "../late/filled.ts"
 import { SystemImage } from "../late/system-image.ts"
 
@@ -51,6 +52,7 @@ export function workerWith<C extends WorkerCalls>(build: Bind<C>) {
       core: undefined,
       ...own,
       companion,
+      mappings: (worker) => mappedWorker(worker.core!, worker),
       share: (compiled) => post({ compiled }),
       shareFile: (compiledFile) => post({ compiledFile }),
       want: (asked) => post({ asked }),

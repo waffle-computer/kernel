@@ -156,7 +156,7 @@ export abstract class Host<C extends WorkerCalls = WorkerCalls> implements Lifec
     this.instances = new Instances(kernel, options, this.counters, (program, given, memory) =>
       instantiate(
         program,
-        makePlace(program, this.calls, this.placement, this.core, memory),
+        makePlace(program, this.calls, this.placement, this.core, memory, this.mappings?.programs),
         this.entrance,
         given,
       ),

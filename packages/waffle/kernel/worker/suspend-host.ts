@@ -117,13 +117,19 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.wakeSliceMs = options.wakeSliceMs ?? 0.5
     this.entrance = jspiEntrance()
-    this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), this.meteredCalls)
+    this.placement = jspiPlacement<Task>(this.calls, (p) => this.sleeps(p), this.meteredCalls)
     this.calls.charge = this.placement.charge
     this.listener = new WakeListener(kernel, () => {
       this.beginTime()
       this.holding(() => this.look())
     })
     kernel.onWake = (slot) => this.woken(slot)
+  }
+  /** A program with shared mappings is out of them meanwhile. */
+  private sleeps(p: Task): Promise<void> {
+    const entry = p.image?.place.entry
+    if (!entry) return this.wait(p)
+    return entry.sleep(p, (sleeper) => this.wait(sleeper), (sleeper) => this.calls.gone(sleeper))
   }
   /** Take part: other Workers may give this one programs from now on. */
   open(): void {
@@ -723,7 +729,7 @@ export class ProgramHost<C extends WorkerCalls> extends Host<C> {
 
   protected dispatcher(image: Image, dispatch: () => number): () => Promise<number> {
     const { seat } = image.place
-    const enter = this.entrance.dispatch(dispatch)
+    const enter = this.entrance.dispatch(image.place.entry?.aroundHandlers(dispatch) ?? dispatch)
     return async () => {
       const { proc } = seat
       proc.handlers++
