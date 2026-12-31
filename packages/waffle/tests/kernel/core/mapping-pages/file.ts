@@ -97,7 +97,8 @@ export class File {
     readonly h = new Hand(false),
     readonly fd = h.open(PATH, CREATE),
     bytes = PAGE,
-    offset = 0,
+    readonly from = 0,
+    place = PAGE,
   ) {
     const { kernel, at, tasks, words } = h.world
     this.program = host(h.world)
@@ -108,13 +109,13 @@ export class File {
       caller,
       Operation.Map,
       fd,
-      BigInt(offset),
+      BigInt(from),
       bytes,
       PROT,
       0,
       0,
-      PAGE,
-      PAGE + bytes,
+      place,
+      place + bytes,
       bytes,
     )
     assert.ok(this.map > 0, `mapping_begin returned ${this.map}`)

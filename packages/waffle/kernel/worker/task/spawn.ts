@@ -105,8 +105,10 @@ function openAt(
   { fd, path, oflags, mode }: FileAction & { kind: FileActionKind.OPEN },
   by: Unfinished,
 ): number {
-  // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough.
-  calls.close(p, fd)
+  const core = "core" in calls ? calls.core : calls.kernel.core
+  // First, because `path` may be `/dev/fd/9`, and the room for descriptors may be just enough. The next tries of the same action must
+  // leave it alone: by then it can be the file that this one has opened.
+  if (!core?.isEmptying(by)) calls.close(p, fd)
   const follow = (oflags & LibcOpen.NOFOLLOW) === 0
   const flags = openFlagsOf(oflags)
   const access = accessOfFlags(oflags)

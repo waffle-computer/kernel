@@ -45,6 +45,13 @@ export class PageFileRows {
     return row >= COMPUTED || (this.w[mode]! & ModeFlag.NAMES_COMPUTED) !== 0
   }
 
+  /** Whether programs may have mapped the file, now or before. It needs no lock, so one of them can do so directly after this. */
+  mayBeMapped(row: number): boolean {
+    if (row >= COMPUTED) return false
+    const mode = this.w[this.at.inode + row * InodeField.WORDS + InodeField.MODE]!
+    return mode >>> TYPE_SHIFT === FileType.FILE && (mode & ModeFlag.MEMORY_OBJECT) !== 0
+  }
+
   /** The common case needs no lock, source copy or stat. Only a file can have a source. */
   sourceSlot(row: number): number {
     if (row >= COMPUTED) return 0

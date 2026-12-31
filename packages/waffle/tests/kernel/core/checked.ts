@@ -1,8 +1,9 @@
 /** The Rust module for tests: it can be made to stop at any step, and it counts. A page needs nothing of this. */
 import { type Around, type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
-import type { KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
+import type { InSteps, KernelExports, WithoutLock } from "../../../kernel/core/host-calls.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import type { Question } from "../../../kernel/worker/task/questions.ts"
+import type { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { stepped } from "../../../kernel/worker/stepped.ts"
 import { ownWork } from "../../../../../lab/combined/core/mishap.ts"
 import { type Sim, transparent } from "./sim.ts"
@@ -282,6 +283,15 @@ export class CheckedCore extends TimedCore {
     ...given: Parameters<KernelExports[Name]>
   ): number {
     const answer = super.locked(name, ...given)
+    this.mustBeFree(name)
+    this.tally.count(name, answer !== Answer.NOT_HERE)
+    return answer
+  }
+  protected override lockedWithParts(
+    name: keyof KernelExports | keyof InSteps,
+    ...given: [by: Unfinished, attempt: () => number, write: boolean]
+  ): number {
+    const answer = super.lockedWithParts(name, ...given)
     this.mustBeFree(name)
     this.tally.count(name, answer !== Answer.NOT_HERE)
     return answer

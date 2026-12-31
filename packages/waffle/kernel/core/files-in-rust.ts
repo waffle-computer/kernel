@@ -12,6 +12,7 @@ import {
   ROOT_INO,
   type Stat,
 } from "../tables/files.ts"
+import { type Layout, PAGE, WRITE_PAGES } from "../tables/store.ts"
 import type { Filling } from "../worker/task/unfinished.ts"
 import { AREA } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
@@ -52,10 +53,10 @@ const FOR_PROGRAMS =
   OpenFlag.CREAT | OpenFlag.DIRECTORY | OpenFlag.EXCL | OpenFlag.TRUNC | OpenFlag.PATH
 const TIME_WORDS = 6
 const WORD_BYTES = 4
-/** Where a list of pieces is, behind the count that the call answers. */
-const LIST_AT = 16
 /** An entry of a directory as `fd_readdir` gives it, in bytes: where the next one is found, then these. */
 const Entry = { INO: 8, LENGTH: 16, TYPE: 20, NAME: 24 } as const
+/** So much changes in one step of the kernel. */
+const stepBytes = (at: Layout): number => Math.min(WRITE_PAGES, at.pages >> 4) * PAGE
 /** What was seen is no longer there, so the page looks again. */
 export const orAgain = (errno: number): number =>
   errno === -Errno.AGAIN || errno === -Errno.NOENT ? BLOCK : errno
@@ -276,6 +277,13 @@ export class FilesInRust {
   over(): void {
     this.core.over()
   }
+  /** See `PageCore.waitsForOthers`, and `putAside` for a step that lets others come first. */
+  get waitsForOthers(): boolean {
+    return this.core.waitsForOthers
+  }
+  putAside(): () => void {
+    return this.core.putAside()
+  }
   mustBeWhole(): void {
     this.core.kernel.broken.mustBeWhole()
   }
@@ -356,7 +364,7 @@ export class FilesInRust {
   }
   /**
    * As `Files.write`, for a handle of `open` here. What it answers for has become part of the file in one change. That is all, up
-   * to 4 MiB, unless few pages are left. With `seen` only while the file is still as it was then. Without a place it goes to where
+   * to 4 MiB, unless few pages are left or a program has mapped a part of the file. With `seen` only while the file is still as it was then. Without a place it goes to where
    * the open file is, and that moves with it.
    */
   write(
@@ -381,19 +389,23 @@ export class FilesInRust {
       const count = core.writeLong(slot, fd, from, place, beside)
       if (count !== undefined) return count
     }
-    const part = from.subarray(0, AREA.STAGE_BYTES)
-    const list = core.answer + LIST_AT
-    core.bytes.set(part, core.data)
-    core.view.setUint32(list, core.data, true)
-    core.view.setUint32(list + WORD_BYTES, part.length, true)
-    return this.counted(
-      beside,
-      ({ wasi_snapshot_preview1: wasi }) =>
-        place === AT_POSITION
-          ? wasi.fd_write(fd, list, 1, core.answer)
-          : wasi.fd_pwrite(fd, list, 1, BigInt(place), core.answer),
-      slot,
+    return core.write(slot, fd, from.subarray(0, AREA.STAGE_BYTES), place, beside)
+  }
+  /**
+   * Takes what the holes in `bytes` of an open file from `from` on need, and leaves its contents as they are. Answers for how many
+   * bytes. These are all, or without room none. With `seen` only while the file is still as it was then. That is one step of the
+   * kernel, because each step changes the time of the file, so it can be for fewer.
+   */
+  reserve(handle: number, from: number, bytes: number, seen?: Stat): number | undefined {
+    const own = this.opened.get(handle)
+    if (!own) return undefined
+    const count = seen ? Math.min(bytes, stepBytes(this.core.kernel.at)) : bytes
+    const errno = this.ended(
+      whileAs(seen),
+      ({ wasi_snapshot_preview1: wasi }) => wasi.fd_allocate(own.fd, BigInt(from), BigInt(count)),
+      own.slot,
     )
+    return errno === 0 ? count : errno
   }
   /** As `Files.seek`, for a handle of `open` here. */
   seek(handle: number, offset: number, whence: number): number | undefined {
@@ -412,11 +424,7 @@ export class FilesInRust {
   truncate(handle: number, bytes: number, seen?: Stat): number | undefined {
     const own = this.opened.get(handle)
     if (!own) return undefined
-    return this.ended(
-      whileAs(seen),
-      ({ wasi_snapshot_preview1: wasi }) => wasi.fd_filestat_set_size(own.fd, BigInt(bytes)),
-      own.slot,
-    )
+    return this.core.truncate(own.slot, own.fd, bytes, whileAs(seen))
   }
   /** As `Files.readdir`, for a handle of `open` here. */
   readdir(handle: number, after: number, each: DirSink): number | undefined {

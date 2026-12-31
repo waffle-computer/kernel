@@ -23,6 +23,7 @@ export class OwnPage {
   constructor(
     readonly world: World,
     step?: () => void,
+    lastCalls = new LastCalls(0),
   ) {
     const own = newWorker(world.kernel.memory, world.at, PAGE_OWNER, world.tasks, step)
     const { kernel } = own
@@ -31,7 +32,7 @@ export class OwnPage {
     if (!(core instanceof RustCore)) throw new Error("the test page needs the Rust core")
     this.core = new PageCore(kernel, core.modules, fail, () => core)
     this.rust = new PageFilesInRust(this.core)
-    this.files = pageFiles(kernel.memory, world.at, new LastCalls(0), this.rust)
+    this.files = pageFiles(kernel.memory, world.at, lastCalls, this.rust)
   }
   /** All that is known of a file, also when its contents changed last. `FilesInRust.stat` leaves that out. */
   factsOf(path: string): StoreStat {

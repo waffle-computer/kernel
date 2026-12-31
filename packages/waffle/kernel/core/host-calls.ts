@@ -10,13 +10,15 @@ import {
   PipeEnds,
 } from "../tables/process.ts"
 import type { SharedLock } from "../tables/shared-lock.ts"
-import { Errno, FIRST_UMASK, HOME, type Job, NONE } from "../tables/layout.ts"
+import { Errno, FIRST_UMASK, HOME, type Job, NONE, P, PROC_BASE } from "../tables/layout.ts"
 import type { BrokenTables } from "./broken-tables.ts"
 import { sharedNow } from "../../store/clock.ts"
 import { nsAt } from "../../store/time.ts"
 import { NAME_BYTES, type Runs } from "../tables/commands.ts"
 import { BLOCK } from "../abi/calls.ts"
 import { byteString } from "../abi/wire.ts"
+import type { FileParts } from "../shared-memory/files/parts.ts"
+import type { SteppedResize } from "../shared-memory/files/resize.ts"
 import { AREA, PROGRAM } from "./area.ts"
 import { answerOf, valueOf } from "./reply.ts"
 import {
@@ -90,6 +92,12 @@ export interface Opens {
   /** The flags of the open file. */
   readonly fdFlags: number
   readonly mode: number
+}
+/** A long file that `open` has opened, and makes empty before it answers. */
+interface Emptying {
+  readonly fd: number
+  /** When programs have mapped several parts of it. */
+  resize: SteppedResize | undefined
 }
 /** Two descriptors: the one to read from, and the one to write to. */
 export type PipePair = readonly [read: number, write: number]
@@ -334,7 +342,7 @@ export interface WithoutLock {
 /** The number of an open file whose size changes in several steps, what the next step gives it, and the bits of `Step`. */
 type Cut = [caller: number, fd: number, size: bigint, how: number]
 /** What the module offers with an answer of two numbers, see `answerOf`. */
-interface InSteps {
+export interface InSteps {
   /** The second number says whether there is more to do. */
   truncate(...given: Cut): bigint
   /** One number: for what to wait with `is_brought`, or an errno below zero. */
@@ -385,6 +393,9 @@ export abstract class HostCalls {
     /** Why the call was cut off, when it was because the tables are broken. */
     readonly broken?: Pick<BrokenTables, "found" | "mustBeWhole"> | undefined
   }
+
+  /** Makes the calls that can find bytes in a file that programs have mapped, once this Worker has the buffers of these. */
+  mapped: Pick<FileParts, "through" | "drop" | "resizeOf"> | undefined
 
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
@@ -463,7 +474,8 @@ export abstract class HostCalls {
     by.hasAskedPage = false
     return isForTypescript(answer) ? undefined : answer
   }
-  private askDisk(by: Unfinished): void {
+  /** Directly after a call that has answered `NEEDS`. `brought` tells how that went. */
+  askDisk(by: Unfinished): void {
     const ask = by.waiter === NO_THREAD ? "ask_disk_alone" : "ask_disk"
     by.what = this.steps[ask](this.callerOf(by), by.asked++)
   }
@@ -485,7 +497,7 @@ export abstract class HostCalls {
     return answer
   }
   /** 0 when there is all that the last try has asked for, `BLOCK`, or why it can't be. */
-  private brought(by: Unfinished): number {
+  brought(by: Unfinished): number {
     const why = by.what === undefined ? 0 : this.fromDisk(by, by.what)
     return why === 0 && by.filling ? this.fillOn(by, by.filling) : why
   }
@@ -578,6 +590,25 @@ export abstract class HostCalls {
       }
     })
   }
+  /** `attempt` makes the call once, with all that it needs on the stage. The bytes of a mapped file come and go here as well. */
+  private withParts(by: Unfinished, attempt: () => number, write: boolean): number {
+    return this.mapped ? this.mapped.through(by, attempt, write) : attempt()
+  }
+  /** The same for `name` until it has got the lock. For that it waits with nothing in its hands. */
+  protected lockedWithParts(
+    _name: keyof KernelExports | keyof InSteps,
+    by: Unfinished,
+    attempt: () => number,
+    write: boolean,
+  ): number {
+    return this.whole(() => {
+      for (;;) {
+        const answer = this.withParts(by, attempt, write)
+        if (answer !== Answer.BUSY) return answer
+        this.around.awaitLock()
+      }
+    })
+  }
   /** Makes a call again until it has got the lock. */
   locked<Name extends keyof KernelExports>(
     name: Name,
@@ -612,6 +643,7 @@ export abstract class HostCalls {
   abandon(): void {
     // Before the lock is given back, because then this Worker does what the page has left for it, and that is a change of its own.
     this.around.handles?.forgetChange()
+    this.mapped?.drop()
     // Whose call it was makes no difference.
     this.withoutLock("abandon", this.caller(0), sharedNow())
     this.around.broken?.mustBeWhole()
@@ -768,16 +800,19 @@ export abstract class HostCalls {
     by: Unfinished,
   ): number | undefined {
     const caller = this.caller(slot)
+    const opened = this.emptying.get(by)
+    if (opened) return this.empty(slot, opened, by)
     if (by.half !== undefined) return this.finishOpen(caller, by, by.half)
     const how = access | (follow ? OpenHow.FOLLOW : 0) | (fdFlags << OpenHow.FD_FLAGS_SHIFT)
-    const opened = this.whenThere(by, () =>
-      this.locked("open_staged", caller, flags, how, mode, this.stagePath(path)),
-    )
-    if (opened === undefined || opened < OpenHas.HALF) return opened
-    if (opened < OpenHas.TOO_LONG) return this.finishOpen(caller, by, opened - OpenHas.HALF)
-    const fd = opened - OpenHas.TOO_LONG
-    this.empty(caller, fd)
-    return fd
+    const attempt = (): number =>
+      this.calls.open_staged(caller, flags, how, mode, this.stagePath(path))
+    const answer = this.whenThere(by, () => this.lockedWithParts("open_staged", by, attempt, true))
+    if (answer === undefined || answer < OpenHas.HALF) return answer
+    if (answer < OpenHas.TOO_LONG) return this.finishOpen(caller, by, answer - OpenHas.HALF)
+    by.asked = 0
+    const long: Emptying = { fd: answer - OpenHas.TOO_LONG, resize: undefined }
+    this.emptying.set(by, long)
+    return this.empty(slot, long, by)
   }
   /** The process has opened a FIFO, and gets a descriptor when somebody has opened the other end. */
   private finishOpen(caller: number, by: Unfinished, half: number): number {
@@ -864,9 +899,10 @@ export abstract class HostCalls {
   readProgram(slot: number, handle: number, into: Uint8Array, at: number, by: Unfinished): number {
     const ahead = slot === NO_THREAD
     const caller = this.caller(ahead ? HOME : slot)
+    const attempt = (): number => this.calls.read_program(caller, handle, at, into.length)
     const count = this.whenThere(by, () => {
-      if (ahead) return this.ahead(() => this.calls.read_program(caller, handle, at, into.length))
-      return this.locked("read_program", caller, handle, at, into.length)
+      if (ahead) return this.ahead(() => this.withParts(by, attempt, false))
+      return this.lockedWithParts("read_program", by, attempt, false)
     })
     if (count === undefined) return -Errno.IO
     if (count < 0) return count
@@ -910,11 +946,37 @@ export abstract class HostCalls {
     const bytes = this.call("getcwd", this.caller(slot))
     return bytes === undefined || bytes < 0 ? bytes : byteString(this.stage, 0, bytes)
   }
-  /** Goes on with a long file that `open` has begun to empty. That was allowed to, so nothing stops the other steps. */
-  private empty(caller: number, fd: number): void {
-    let reply: bigint
-    do reply = this.replied(() => this.steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER))
-    while (answerOf(reply) === Answer.DONE && valueOf(reply) !== 0)
+  /** The files that `open` is still emptying, for the calls that have to wait meanwhile. */
+  private readonly emptying = new WeakMap<Unfinished, Emptying>()
+  /** Whether this call has opened its file already, and `open` only goes on with that one. */
+  isEmptying(by: Unfinished): boolean {
+    return this.emptying.has(by)
+  }
+  /** Goes on with such a file. Answers the descriptor, `BLOCK`, or why it can't go on, and then nobody has the descriptor. */
+  private empty(slot: number, long: Emptying, by: Unfinished): number {
+    const caller = this.caller(slot)
+    const { fd } = long
+    // Above 0 there is more to do.
+    const attempt = (): number => {
+      if (long.resize) return long.resize.step()
+      const reply = this.steps.truncate(caller, fd, 0n, Step.MORE | Step.LATER)
+      return answerOf(reply) || valueOf(reply)
+    }
+    for (;;) {
+      const answer =
+        this.whenThere(by, () => this.lockedWithParts("truncate", by, attempt, true)) ?? Answer.DONE
+      if (answer === BLOCK) return BLOCK
+      by.asked = 0
+      if (answer > 0) {
+        long.resize ??= this.mapped?.resizeOf(caller, fd)
+        continue
+      }
+      if (answer < 0) long.resize?.abandon()
+      this.emptying.delete(by)
+      if (answer === Answer.DONE) return fd
+      this.close(slot, fd)
+      return answer
+    }
   }
   /** Puts a path where the module takes it from, and tells how long it is. The module refuses one that has no room there. */
   private stagePath(path: string): number {
@@ -1310,6 +1372,10 @@ export abstract class HostCalls {
   wakesUp(slot: number): true {
     this.withoutLock("wakes_up", this.caller(slot))
     return true
+  }
+  /** Of this thread. It sleeps only while that is as it was before it looked. */
+  wakeWord(slot: number): number {
+    return Atomics.load(this.words, PROC_BASE + slot * P.WORDS + P.Wake)
   }
   wakeProcess(slot: number): true {
     this.withoutLock("wake_thread", this.caller(slot))
