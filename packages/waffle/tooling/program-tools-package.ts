@@ -64,6 +64,10 @@ export const programToolSources = [
   "program-preparation.ts",
   "wasm-function-imports.ts",
   "program-symbols.ts",
+  "go-sdk/LICENSE",
+  "go-sdk/library.patch",
+  "go-sdk/README.md",
+  "go-sdk/sdk.ts",
 ] as const
 
 function canonicalRepository(repository: string): boolean {
@@ -107,7 +111,10 @@ export async function packageProgramTools(root: string, bundle = bundleWasiComma
   }
   const source = join(repository, programToolsSourceDirectory)
   mkdirSync(destination, { recursive: true })
-  for (const file of programToolSources) copyFileSync(join(source, file), join(destination, file))
+  for (const file of programToolSources) {
+    mkdirSync(dirname(join(destination, file)), { recursive: true })
+    copyFileSync(join(source, file), join(destination, file))
+  }
   const waylandSource = join(repository, waylandSdkSourceDirectory)
   const waylandDestination = join(root, waylandSdkDestination)
   for (const file of waylandSdkSources) {
