@@ -1,12 +1,13 @@
 /** A hidden page whose program changes something while the disk Worker, on another thread, closes the file. */
 import { afterAll, afterEach, expect } from "bun:test"
 import { fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
+import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { FileState, Head, LOCK_NUMBER, LOCK_WAITERS } from "../../../kernel/tables/store.ts"
 import { Losses } from "../../../kernel/tabs/unsaved.ts"
 import { lastChange } from "../../../store/disk/unsaved.ts"
 import type { Programs } from "../../store/programs.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../scene.ts"
-import { WORKER } from "../world.ts"
+import { newWorker, OTHER, WORKER } from "../world.ts"
 import { type HeldVolume, letOn, newSigns, NOTHING_REFUSED, Sign } from "./held-disk.ts"
 import { PlayedBrowser } from "./played-browser.ts"
 import { newVolume, openNew, programsOf, writeFile } from "./two-threads.ts"
@@ -43,6 +44,7 @@ class Hidden {
   /** Runs around every change that the program makes. */
   private step = (): void => {}
   private readonly signs = newSigns()
+  private readonly volume = newVolume()
   private programs!: Programs
   private handle = 0
   private browser = new PlayedBrowser()
@@ -50,7 +52,7 @@ class Hidden {
   private heard = 0
 
   async mount(): Promise<void> {
-    const volume = newVolume()
+    const { volume } = this
     worker = new Worker(new URL("held-disk.ts", import.meta.url))
     const mounted = new Promise((resolve) => worker.addEventListener("message", resolve))
     const memory = volume.tables.buffer as unknown as SharedArrayBuffer
@@ -84,6 +86,34 @@ class Hidden {
     waitUntil(() => fileState(this.w) === FileState.CLOSED)
     this.settle()
   }
+  /**
+   * The program's Worker ends at step `end` of a write. The disk Worker looks for changes before anybody knows of that, and the page hears
+   * only afterwards what it says. Then a program of another Worker writes. Answers whether that one had the lock, and nothing when the
+   * write has fewer steps.
+   */
+  async endWriter(end: number): Promise<{ hadLock: boolean } | undefined> {
+    const { memory, at } = this.programs
+    const all = new Uint8Array(memory)
+    let steps = 0
+    let left: Uint8Array | undefined
+    this.step = () => {
+      if (++steps === end) left = all.slice()
+    }
+    expect(this.programs.write(this.handle, new Uint8Array([8]), 0)).toBe(1)
+    this.step = () => {}
+    if (!left) return undefined
+    // The disk Worker is held, so nobody else has changed anything.
+    all.set(left)
+    const hadLock = this.lockHolder === WORKER + 1
+    letOn(this.signs)
+    waitUntil(() => (hadLock ? this.isWaitedFor : this.isAsleep))
+    await newWorker(memory, at, OTHER, []).kernel.recover(WORKER)
+    this.settle()
+    const others = programsOf(this.volume, OTHER)
+    expect(others.write(others.open("/more", OpenFlag.WRITE, 0), new Uint8Array([9]), 0)).toBe(1)
+    this.settle()
+    return { hadLock }
+  }
   /** The disk Worker does no more before something else happens. The page hears what it has said. */
   private settle(): void {
     waitUntil(() => this.isAsleep || this.isWaitedFor)
@@ -98,8 +128,11 @@ class Hidden {
   }
   /** The program is in the middle of a change, and the disk Worker waits for its end. */
   private get isWaitedFor(): boolean {
-    const lock = Atomics.load(this.w, Head.LOCK)
-    return (lock & LOCK_NUMBER) === WORKER + 1 && (lock & LOCK_WAITERS) !== 0
+    const isWaiting = (Atomics.load(this.w, Head.LOCK) & LOCK_WAITERS) !== 0
+    return isWaiting && this.lockHolder === WORKER + 1
+  }
+  private get lockHolder(): number {
+    return Atomics.load(this.w, Head.LOCK) & LOCK_NUMBER
   }
   /** The program writes, and at step `at` of that the disk Worker goes on. Answers how many steps there are. */
   writeUntil(at: number): number {
@@ -177,6 +210,27 @@ testSteps(
       hidden.show()
     }
     expect(steps).toBeGreaterThan(10)
+    expect(silent).toEqual([])
+  },
+  ALL_STEPS_HANG_MS,
+)
+
+testSteps(
+  "the page hears of the first change after a write that was taken back, although the disk Worker has seen a part of that",
+  async () => {
+    const silent: number[] = []
+    let locked = 0
+    for (let end = 1; ; end++) {
+      const hidden = new Hidden()
+      await hidden.mount()
+      hidden.hide()
+      const ended = await hidden.endWriter(end)
+      worker.terminate()
+      if (!ended) break
+      locked += Number(ended.hadLock)
+      if (hidden.note === "") silent.push(end)
+    }
+    expect(locked).toBeGreaterThan(10)
     expect(silent).toEqual([])
   },
   ALL_STEPS_HANG_MS,
