@@ -9,7 +9,7 @@ import { SOURCE_WORDS } from "../../../../kernel/tables/files.ts"
 import { G } from "../../../../kernel/tables/layout.ts"
 import { Condemned } from "../../../../kernel/tables/process.ts"
 import type { UnderLock } from "../../../../kernel/tables/lock.ts"
-import { InodeField as I } from "../../../../kernel/tables/store.ts"
+import { Head, InodeField as I } from "../../../../kernel/tables/store.ts"
 import { NO_PROGRAM } from "../../../../kernel/worker/task/unfinished.ts"
 import { rest } from "../../lock/rest.ts"
 import { Seen } from "../../lock/watch.ts"
@@ -155,7 +155,7 @@ class Page {
     )
     note(N.CLOSES)
     await this.drop()
-    note(N.CLOSED)
+    note(N.CLOSED, Atomics.load(this.kernel.words, AT.base + Head.DYING))
     await this.keep()
   }
   private async drop(): Promise<void> {

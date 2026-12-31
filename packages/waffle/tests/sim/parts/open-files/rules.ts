@@ -16,9 +16,10 @@ export const OpenFilesMoment = {
   STOPPED: "open-files.stopped",
   /** The page has looked at an open file afterwards. */
   SEEN: "open-files.seen-open",
-  /** It keeps a file that waits for its contents, or one that nobody can open any more. */
+  /** It keeps a file that waits for its contents. */
   KEEPS: "open-files.keeps",
-  KEEPS_NAMELESS: "open-files.keeps-one-without-a-name",
+  /** It has closed the file, and somebody else had the lock, so that the file still waits to be freed. */
+  LEFT: "open-files.left-to-be-freed",
 } as const
 
 function moments(rules: Rules, { kind, a }: Note): void {
@@ -28,7 +29,7 @@ function moments(rules: Rules, { kind, a }: Note): void {
   if (kind === N.BURIED && a < 0) rules.sometimes(OpenFilesMoment.FINISHED)
   if (kind === N.SAW_OPEN) rules.sometimes(OpenFilesMoment.SEEN)
   if (kind === N.KEEPS) rules.sometimes(OpenFilesMoment.KEEPS)
-  if (kind === N.KEEPS && a === 0) rules.sometimes(OpenFilesMoment.KEEPS_NAMELESS)
+  if (kind === N.CLOSED && a !== 0) rules.sometimes(OpenFilesMoment.LEFT)
 }
 export function check(
   rules: Rules,

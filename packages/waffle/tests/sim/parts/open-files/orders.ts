@@ -1,7 +1,7 @@
 /** The program ends before each of its accesses, or puts its change back and ends before each access of that. */
 import type { Access, Case, ThreadRunner, ThreadSuite } from "../../engine.ts"
 import { LockOrders, type Script } from "../../lock/lock-orders.ts"
-import { Scripted, searchOf } from "../../lock/scripted.ts"
+import { Scripted, searchInParts, searchOf } from "../../lock/scripted.ts"
 import { Seen } from "../../lock/watch.ts"
 import { LOCK_OWNER } from "../../../../kernel/tables/store.ts"
 import { everyEndOf } from "../every-end.ts"
@@ -119,7 +119,7 @@ const REST: Step = { does: Does.REST }
 /** So many turns that nobody takes by themselves, once the page has heard of the name. */
 const MOST_TURNS = 3
 /** The page and two programs. One takes the name away, and the other one frees what somebody has left. */
-const three = [
+const three: readonly OpenFilesPlan[] = [
   {
     ...keepingTwice,
     programs: [
@@ -135,8 +135,8 @@ const three = [
     ],
   },
   { ...keepingTwice, programs: [[open(NEW), rename(NEW, LATE), TELL, REST], [unlink(OTHER)]] },
-  { ...keepingTwice, keeps: 1 as const, programs: [[unlink(LATE)], [unlink(KEPT)]] },
-] as const
+  { ...keepingTwice, keeps: 1, programs: [[unlink(LATE)], [unlink(KEPT)]] },
+]
 /**
  * Everybody goes on in the middle of the others' calls: wherever somebody has just taken the kernel's lock or given it back, each of
  * the others in turn. Between two of these places it makes no difference to the tables who goes first.
@@ -242,17 +242,16 @@ export const openFileSearchesOf = (suite: ThreadSuite<OpenFilesPlan>) => ({
     first: VICTIM,
     reaches: [Moment.KEEPS],
   }),
-  "every-turn-at-a-file-that-is-kept-again": searchOf(suite, [Moment.KEEPS_NAMELESS], (runner) =>
+  "every-turn-at-a-file-that-is-kept-again": searchOf(suite, [Moment.LEFT], (runner) =>
     new KeepsTwice(runner, suite, keepingTwice, PAGE).all(),
   ),
-  "three-at-a-file-that-is-kept": searchOf(
+  "three-at-a-file-that-is-kept": searchInParts(
     suite,
-    [Moment.KEEPS],
-    // The page goes first. Otherwise the name is gone before it has kept the file.
-    ...three.map(
-      (plan) => (runner: ThreadRunner<OpenFilesPlan>) =>
-        new TurnsAtLock(runner, suite, plan, pageOf(plan)).all(plan),
-    ),
+    three.map((plan) => ({
+      reaches: plan.keeps > 1 ? [Moment.KEEPS, Moment.LEFT] : [Moment.KEEPS],
+      // The page goes first. Otherwise the name is gone before it has kept the file.
+      casesOf: (runner) => new TurnsAtLock(runner, suite, plan, pageOf(plan)).all(plan),
+    })),
   ),
   "every-turn-at-a-file-that-is-kept": everyTurnOf(suite, {
     plans: [bringing[0]!, ...bringing.slice(1)],

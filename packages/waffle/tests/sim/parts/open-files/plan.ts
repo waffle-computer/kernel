@@ -87,7 +87,7 @@ export enum N {
   KEEPS_NOTHING = 10,
   /** The core says that the tables contradict each other: the place `a` and the row `b`. */
   BROKEN = 11,
-  /** The page closes what it keeps, because it was told to, and has closed it. */
+  /** The page closes what it keeps, because it was told to, and has closed it. Then the file of row `a` waits to be freed, or none. */
   CLOSES = 12,
   CLOSED = 13,
   /** The program has heard that its Worker has to stop. */

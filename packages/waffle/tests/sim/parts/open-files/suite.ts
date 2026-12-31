@@ -38,7 +38,7 @@ function changeOf(dice: Dice): readonly Step[] {
   if (dice.chance(REAPS)) return [{ does: Does.REAP }]
   const open: readonly Step[] = path === LATE ? [] : [{ does: Does.OPEN, path }]
   if (path !== LATE && dice.chance(0.5)) return open.concat({ does: dice.pick(AT_OPEN) })
-  if (dice.chance(0.5)) return open.concat({ does: Does.UNLINK, path })
+  if (path === LATE || dice.chance(0.5)) return open.concat({ does: Does.UNLINK, path })
   const to = dice.pick(PATHS.filter((name) => name !== path))
   return open.concat({ does: Does.RENAME, path, to })
 }
@@ -66,12 +66,14 @@ function* smaller(plan: OpenFilesPlan): Generator<OpenFilesPlan> {
 const ONLY_IN_ORDERS: ReadonlySet<string> = new Set([
   OpenFilesMoment.TIDIED,
   OpenFilesMoment.STOPPED,
+  OpenFilesMoment.LEFT,
 ])
 export const openFiles: Recipe<OpenFilesPlan> = {
   name: "open-files",
   program: join(import.meta.dir, "open-files-program.ts"),
   always: Object.values<string>(OpenFilesProperty).concat(
-    Object.values(PartProperty),
+    // Nobody sleeps here for a call.
+    Object.values(PartProperty).filter((property) => property !== PartProperty.CALLED),
     Object.values(ThreadProperty),
   ),
   sometimes: Object.values(OpenFilesMoment).filter((one) => !ONLY_IN_ORDERS.has(one)),

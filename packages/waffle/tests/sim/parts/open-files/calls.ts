@@ -2,7 +2,7 @@
 import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { Open } from "../../../../kernel/abi/wire.ts"
 import { OpenHas, OpenHow, Step as CallStep } from "../../../../kernel/core/shared-numbers.ts"
-import { Access } from "../../../../kernel/tables/layout.ts"
+import { Access, Errno } from "../../../../kernel/tables/layout.ts"
 import { PAGE } from "../../../../kernel/tables/store.ts"
 import { offeredBy, onceFree } from "../../rust/core.ts"
 import { AT_POSITION, ProgramInRust } from "../../rust/program.ts"
@@ -16,10 +16,14 @@ const PATH_ROOM = 64
 const LONG = 2 * PAGE + 1
 const SHORT = 100
 const FREE = -1
+/** They need an open file. */
+const OF_THE_FILE: ReadonlySet<Does> = new Set([Does.WRITE, Does.CUT, Does.EMPTY, Does.CLOSE])
 
 interface Opens {
   open_staged(caller: number, flags: number, how: number, mode: number, bytes: number): number
 }
+/** Somebody else has taken the name away. Then this program goes on without that file. */
+const isGone = (answer: number): boolean => answer === -Errno.NOENT
 function worked(answer: number): number {
   if (answer < 0 || answer >= OpenHas.HALF) throw new Error(`a call at a file answers ${answer}`)
   return answer
@@ -42,6 +46,7 @@ export class FileCalls extends ProgramInRust {
   }
 
   make({ does, path = "", to = "" }: Step): void {
+    if (this.fd === FREE && OF_THE_FILE.has(does)) return
     switch (does) {
       case Does.REAP:
         return this.reap()
@@ -57,6 +62,7 @@ export class FileCalls extends ProgramInRust {
         return
       case Does.CLOSE:
         worked(this.core.close(this.row, this.fd))
+        this.fd = FREE
         return
       case Does.UNLINK:
         return this.freeing(() => this.removes(this.caller, this.put(path, 0), this.at(0)))
@@ -100,7 +106,8 @@ export class FileCalls extends ProgramInRust {
     this.over(worked(this.step(CallStep.WHOLE, (how) => calls.truncate(caller, fd, size, how))))
   }
   private freeing(change: () => number): void {
-    worked(onceFree(this.owner, change))
+    const answer = onceFree(this.owner, change)
+    if (!isGone(answer)) worked(answer)
     this.reap()
   }
   private reap(): void {
