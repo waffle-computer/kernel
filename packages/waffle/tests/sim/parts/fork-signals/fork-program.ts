@@ -1,5 +1,5 @@
 /** One Worker does what `fork` of the C library does around its call, for the parent and for the child. The other one sends the signal. */
-import type { Kernel } from "../../../kernel/core.ts"
+import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { P, ProcState, Signal } from "../../../../kernel/tables/layout.ts"
 import { ProgramInRust } from "../../rust/program.ts"
 import { SceneInRust } from "../../rust/scene.ts"
@@ -27,6 +27,13 @@ const [BEGINS, ENDS] = [true, false] as const
 /** A child that leads a group. */
 const APART = { beginsSession: false, group: 0, mask: undefined, defaults: 0 } as const
 
+const ONLY_RUST = "only the core in Rust gives these signals to a child"
+function kernelOf(context: Context<ForkPlan>): WorkerInRust {
+  const { kernel, files } = tablesFor(context)
+  if (files) throw new Error(ONLY_RUST)
+  return kernel
+}
+
 class Household extends SceneInRust {
   leadsGroup(slot: number): void {
     this.works(this.calls.setpgid(this.core.caller(slot), 0, 0))
@@ -34,10 +41,10 @@ class Household extends SceneInRust {
 }
 
 class Forker {
-  private readonly kernel: Kernel
+  private readonly kernel: WorkerInRust
   private readonly calls: SignalCalls
   constructor(private readonly context: Context<ForkPlan>) {
-    this.kernel = tablesFor(context).kernel
+    this.kernel = kernelOf(context)
     this.calls = signalCallsFor({ kernel: this.kernel }, PARENT, PARENT)
   }
   run(): void {
@@ -58,17 +65,17 @@ class Forker {
     this.handles(PARENT, calls)
   }
   private spawns(): number {
-    const child = this.kernel.core!.spawnChild(PARENT, APART)
+    const child = this.kernel.changes.spawnChild(PARENT, APART)
     this.context.note(N.FORKED, child)
     return child
   }
   private forks(): number {
     const { context, kernel } = this
-    kernel.core!.critical(PARENT, BEGINS)
-    const child = kernel.core!.fork(PARENT)!
+    kernel.changes.critical(PARENT, BEGINS)
+    const child = kernel.changes.fork(PARENT)!
     context.note(N.FORKED, child)
-    kernel.core!.critical(PARENT, ENDS)
-    if (child > 0) kernel.core!.critical(child, ENDS)
+    kernel.changes.critical(PARENT, ENDS)
+    if (child > 0) kernel.changes.critical(child, ENDS)
     return child
   }
   private handles(slot: number, calls: SignalCalls): boolean {
@@ -79,7 +86,7 @@ class Forker {
 }
 function send(context: Context<ForkPlan>): void {
   const { plan, note, pause } = context
-  const { kernel } = tablesFor(context)
+  const kernel = kernelOf(context)
   const sender = new ProgramInRust(kernel, OTHER)
   for (let step = 0; step < plan.after; step++) pause()
   const pid = processWord(kernel, PARENT, P.Pid)
@@ -103,7 +110,7 @@ class ForkWatch extends CallWatch {
 export const subject: Subject<ForkPlan> = {
   sizes: [TABLES_BYTES],
   setUp([memory], plan, alone) {
-    if (!alone) throw new Error("only the core in Rust gives these signals to a child")
+    if (!alone) throw new Error(ONLY_RUST)
     formatTables(memory!)
     const scene = new Household(PAGES_WORKER, alone)
     const host = scene.host()
