@@ -21,12 +21,25 @@ interface Check {
 }
 /** A file of the run. The process that a case leaves when it never ends has its path as an argument. */
 export const LEFT_OPEN = "left-open"
+/** What the log has of a case that never ends by itself. */
+export const LAST_WORD = "it waits for nobody"
 /** Nobody waits for it, and its arguments show whose it is. */
 function leaveProcess(run: TestRun): void {
   const file = join(run.plan.folder, LEFT_OPEN)
   writeFileSync(file, "")
   const command = ["setsid", "timeout", "300", "tail", "-f", file]
   Bun.spawn(command, { stdio: ["ignore", "ignore", "ignore"] }).unref()
+}
+const untilStopped = (): Promise<void> =>
+  new Promise((resolve) => void process.once("SIGTERM", () => resolve()))
+/** Whether no other part of the run has asked this before. */
+function isFirst(run: TestRun): boolean {
+  try {
+    writeFileSync(join(run.plan.folder, "first"), "", { flag: "wx" })
+    return true
+  } catch {
+    return false
+  }
 }
 /** What the page says last hides what it said first. */
 function sayMisuse(run: TestRun): void {
@@ -54,8 +67,29 @@ async function runnerCheck(run: TestRun): Promise<void> {
     "goes on after that": { work: async () => undefined },
     "never ends": {
       async work() {
+        run.log(LAST_WORD)
         leaveProcess(run)
         await new Promise(() => {})
+      },
+    },
+    // As in a browser: that is closed first, and the case hears of it as an error.
+    "fails when it is stopped": {
+      async work() {
+        run.log(LAST_WORD)
+        await untilStopped()
+        return "the browser was closed"
+      },
+    },
+    "fails in one part and hangs in another": {
+      async work() {
+        if (isFirst(run)) return "expected 5, got 6"
+        await new Promise(() => {})
+      },
+    },
+    "fails, and its part closes only once it is stopped": {
+      async work() {
+        run.closers.push(untilStopped)
+        return "expected 7, got 8"
       },
     },
     "two faults": {

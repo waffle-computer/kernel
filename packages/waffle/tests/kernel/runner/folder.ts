@@ -17,6 +17,7 @@ import {
 const PREFIX = "wk-"
 const NAME = /^wk-[A-Za-z0-9]{6}$/
 const LOCK = "waffle-kernel-tests.lock"
+const REMOVED = { recursive: true, force: true, maxRetries: 5 }
 const LOCK_EXCLUSIVE = 2
 const LOCK_NO_WAIT = 4
 /** Folders in the shared memory file system that the browser supervisor made for this run. */
@@ -32,7 +33,8 @@ const lock = (fd: number): boolean => libc.symbols.flock(fd, LOCK_EXCLUSIVE | LO
 
 export interface RunFolder {
   readonly path: string
-  remove(): Promise<void>
+  /** Removes it, but for these of its files. Those stay until the next run, which finds the folder dead. */
+  remove(kept?: readonly string[]): Promise<void>
 }
 
 export async function makeRunFolder(): Promise<RunFolder> {
@@ -58,10 +60,18 @@ export async function makeRunFolder(): Promise<RunFolder> {
   renameSync(early, join(path, LOCK))
   return {
     path,
-    async remove() {
-      await rm(path, { recursive: true, force: true, maxRetries: 5 })
+    async remove(kept = []) {
+      if (kept.length === 0) await rm(path, REMOVED)
+      else await removeOthers(path, kept.concat(join(path, LOCK)))
       closeSync(fd)
     },
+  }
+}
+
+async function removeOthers(path: string, kept: readonly string[]): Promise<void> {
+  for (const name of await readdir(path)) {
+    const file = join(path, name)
+    if (!kept.includes(file)) await rm(file, REMOVED)
   }
 }
 
@@ -92,7 +102,7 @@ async function removeIfDead(path: string): Promise<boolean> {
     if (!lock(fd)) return false
     await endProcessesOf(path)
     for (const shared of sharedFoldersOf(path)) await rm(shared, { recursive: true, force: true })
-    await rm(path, { recursive: true, force: true, maxRetries: 5 })
+    await rm(path, REMOVED)
     return true
   } finally {
     closeSync(fd)

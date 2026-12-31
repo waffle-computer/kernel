@@ -27,8 +27,8 @@ const suite: Suite = {
   engines: [Engine.Bun, ...PAGES],
   kernels: ONLY_NEW,
   parts: shares(15),
-  /** Far more than a part takes, also on a busy machine. */
-  limitMs: 15 * MINUTE_MS,
+  /** The longest part takes ten minutes, in WebKit on a busy machine. Only what hangs takes three times as long. */
+  limitMs: 30 * MINUTE_MS,
   makesManyMemories: true,
   when: When.Night,
   site: () => Site.Core,
