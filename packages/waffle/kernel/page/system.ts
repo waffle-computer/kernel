@@ -33,7 +33,8 @@ import { brokenTable } from "./own/broken-table.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { EBADF, ENODEV } from "../abi/wire.ts"
 import { Ask, type Desk, type Gone, type GraphicsRequest } from "../graphics/messages.ts"
-import { ForkFiles } from "./fork-files.ts"
+import { ForkFiles } from "./fork/files.ts"
+import { ProgramBytes } from "./fork/program-bytes.ts"
 import type { MakeWorker } from "./first-workers.ts"
 import { Remembered, siteBook } from "./own/remembered.ts"
 import { type Sources, sourcesOf } from "./sources.ts"
@@ -333,8 +334,9 @@ function loadPage(ground: Ground): Promise<[Programs, PageSide]> {
   })
 }
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
-const copiesOf = ({ companions = [], fork }: Compiled): number =>
-  companions.length === fork?.files ? Infinity : companions.length
+const copiesOf = (compiled: Compiled): number =>
+  isWhole(compiled) ? Infinity : (compiled.companions?.length ?? 0)
+const isWhole = ({ companions = [], fork }: Compiled): boolean => companions.length === fork?.files
 
 /** For a page that has opened no display, so that no program can have a graphics card. */
 const NO_DESK: Desk = {
@@ -384,6 +386,7 @@ export class System {
   /** How the browser gets their module. Its own cache may still have one from another build. */
   private laneCache: RequestCache | undefined
   readonly forkFiles: ForkFiles
+  readonly programBytes = new ProgramBytes()
   /** Only a page with a volume has them, because only a volume has copies from earlier pages. */
   remembered: Remembered | undefined
   /** What Workers have said that only the page's owner can put right. Each says it by itself. */
@@ -428,6 +431,7 @@ export class System {
     const { forkTool } = options.sources
     this.forkFiles = new ForkFiles({
       tool: forkTool,
+      programBytes: (program, signal) => this.programBytes.bytesOf(program, signal),
       onError,
       limitMs: options.forkFileMs,
     })
@@ -704,7 +708,7 @@ export class System {
       else if ("otherLocks" in data) settle(false)
       else if ("otherBuild" in data) giveUp(new OtherBuild(`Worker ${number}`))
       else if ("notLinked" in data) giveUp(new WebAssembly.LinkError(data.notLinked))
-      else if ("compiled" in data) this.share(data.compiled, number)
+      else if ("compiled" in data) this.share(data.compiled, number, data.bytes)
       else if ("compiledFile" in data) this.shareFile(data.compiledFile, number)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
@@ -818,10 +822,12 @@ export class System {
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)
   }
-  private share(compiled: Compiled, from: number): void {
-    const at = this.compiled.findIndex(({ id }) => id === compiled.id)
+  private share(compiled: Compiled, from: number, bytes?: Uint8Array): void {
+    const { id, fork } = compiled
+    const at = this.compiled.findIndex((known) => known.id === id)
     // It comes again when it has forked, with what others need to go on with a child.
     if (at >= 0 && copiesOf(this.compiled[at]!) >= copiesOf(compiled)) return
+    this.programBytes.heard(id, fork !== undefined && !isWhole(compiled), bytes)
     this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
     this.tellOthers({ compiled }, from)
   }

@@ -156,6 +156,7 @@ const startMachine: StartMachine = async (_options, onError, life) => {
     image: new SystemImage(system.image),
     bring: (...file) => system.pending.bringContents(...file),
     placeCopies: (...given) => system.forkFiles.place(...given),
+    offerBytes: (...given) => system.programBytes.offer(...given),
     serveGraphics: () => {},
     dropGraphics: () => {},
     compileAhead: (path) => system.compileAhead(path),

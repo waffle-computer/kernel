@@ -2,6 +2,7 @@
  * The bytes of one program, for all of its paths. Nobody knows what they are before they are loaded, so each file first awaits
  * a source that stands for nothing. Whoever wants the program asks for that one, and the load gives the files the right one.
  */
+import { ownBytes } from "../../../../core/own-bytes.ts"
 import type { PreparedReceipt } from "../../../../core/wasi/prepared-receipt.ts"
 import { ProgramConflictError, type ProgramLoadState } from "../../types/programs.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
@@ -14,6 +15,7 @@ import { unlessAborted } from "../../../late/aborts.ts"
 import { tell } from "../../own/callbacks.ts"
 import { KernelError } from "../../../tables/kernel-error.ts"
 import type { Supplies } from "../../own/supplies.ts"
+import type { EndOffer } from "../../fork/program-bytes.ts"
 import type { Later } from "../later.ts"
 import type { Machine } from "../page.ts"
 import { check, isScript, type Load, NotRunnable } from "./loads.ts"
@@ -23,7 +25,7 @@ import { vouchFor } from "./vouching.ts"
 
 export interface PayloadParts extends Pick<
   Machine,
-  "image" | "bring" | "placeCopies" | "remember" | "packedProblem" | "openLanes"
+  "image" | "bring" | "placeCopies" | "offerBytes" | "remember" | "packedProblem" | "openLanes"
 > {
   readonly places: Places
   readonly later: Pick<Later, "files">
@@ -54,6 +56,8 @@ export class Payload {
   private readonly forget = new Map<Contents, () => void>()
   /** How to take the adapter from each of the files again. */
   private readonly adapted = new Map<string, () => void>()
+  /** How to end each, by the number of the program. A load after a failure can bring another one. */
+  private readonly offers = new Map<number, EndOffer>()
 
   constructor(
     readonly plan: PayloadPlan,
@@ -146,13 +150,17 @@ export class Payload {
     const problem = prepared && packedProblem(bytes, prepared.copies)
     if (problem) throw new NotRunnable(path, problem)
     // Before a file has the bytes, or a Worker could take them for those of a stranger.
-    if (prepared && !vouchFor(parts, is, prepared))
-      throw new NotRunnable(path, "is one more than the kernel can know")
+    const number = prepared && vouchFor(parts, is, prepared)
+    if (number === NONE) throw new NotRunnable(path, "is one more than the kernel can know")
     const contents = { source: this.standIn(is.source), size: is.size }
     const { row } = await this.give(contents, lanes)
     this.bytes = bytes
     // Every Worker has the system's own programs already.
-    if (!lanes && image.find(is.source) !== NONE) return
+    const isOfSystem = image.find(is.source) !== NONE
+    if (isOfSystem && !lanes) return
+    // Once an uninstall has begun, nobody would end the offer.
+    const isStaying = !this.closing.signal.aborted
+    if (prepared?.fork && isStaying && !isOfSystem) this.offerBytes(parts, number!, is)
     const errno = await bring(row, contents.source, this.closing.signal)
     if (errno < 0) throw new KernelError(-errno, path)
   }
@@ -163,6 +171,25 @@ export class Payload {
   private standIn(hash: Int32Array): Int32Array {
     if (!this.plan.adapter) return hash
     return hash.map((word, i) => word ^ this.unknown.source[i]!)
+  }
+  /** For the copies of its functions that a Worker makes when the build's can't be had. */
+  private offerBytes({ offerBytes }: PayloadParts, number: number, { source }: Contents): void {
+    if (this.offers.has(number)) return
+    const atHand = (): Promise<Uint8Array | undefined> => this.read(this.standIn(source))
+    // Its files are left alone. Somebody may have changed them, and a program that runs needs what they had.
+    const again = async (signal: AbortSignal): Promise<Uint8Array> => {
+      // The app may use its own for something else, also while they are hashed.
+      const bytes = ownBytes(await this.plan.load(signal))
+      if (isSameSource(await sourceOf(bytes), source)) return bytes
+      throw new Error(`Program ${this.plan.paths[0]} is another one now than when it was started`)
+    }
+    this.offers.set(number, offerBytes(number, { atHand, again, leaving: this.closing.signal }))
+  }
+  /** Its files go, and programs that began in them may still fork. */
+  async endOffers(): Promise<void> {
+    const all = Array.from(this.offers.values())
+    this.offers.clear()
+    await Promise.all(all.map((end) => end()))
   }
   /** Tells all files what they await. Answers one that needs it. */
   private async give(contents: Contents, lanes: Lanes | undefined): Promise<StoreStat> {

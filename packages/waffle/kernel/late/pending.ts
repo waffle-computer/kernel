@@ -68,7 +68,7 @@ const NO_HANDLE = 0
 const HERE = "."
 
 /** They go to a Worker, and a message takes all of a buffer along, also what is around these bytes. */
-const cut = (bytes: Uint8Array): Uint8Array =>
+export const cut = (bytes: Uint8Array): Uint8Array =>
   bytes.byteLength === bytes.buffer.byteLength ? bytes : ownBytes(bytes)
 
 export class Pending {

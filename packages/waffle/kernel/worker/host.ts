@@ -99,6 +99,8 @@ export const mapOf = (program: Program): ForkMap =>
 interface Made {
   readonly is: Program
   readonly compiled: Compiled | undefined
+  /** For the page, when copies of its functions may have to be made from them. */
+  readonly bytes?: Uint8Array | undefined
 }
 
 export abstract class Host implements Lifecycle {
@@ -289,9 +291,9 @@ export abstract class Host implements Lifecycle {
     void this.workOn(
       program,
       make,
-      ({ is, compiled }) => {
+      ({ is, compiled, bytes }) => {
         if (is !== program) program.same = is
-        if (compiled) this.compiled(is, compiled)
+        if (compiled) this.compiled(is, compiled, bytes)
       },
       fail,
     ).then(() => this.prepareFork(program.same ?? program))
@@ -314,9 +316,9 @@ export abstract class Host implements Lifecycle {
           ? new PackedError(problem)
           : error
       })
-    // The image has the bytes of its own programs, and other files may have changed when the first fork comes.
-    const isKept = compiled.fork !== undefined && is.id >= this.image.entries.length
-    return { is, compiled: isKept ? { ...compiled, source: shared(source) } : compiled }
+    // The image has the bytes of its own programs. Another file may have changed when the first fork comes.
+    const mayNeedThem = compiled.fork !== undefined && is.id >= this.image.entries.length
+    return { is, compiled, bytes: mayNeedThem ? source : undefined }
   }
   /**
    * What a file is, when it is a copy of a program of the image or the page vouches for it. Such a program needs no check, and
@@ -343,14 +345,12 @@ export abstract class Host implements Lifecycle {
     if (failure !== ENOEXEC) program.failure = 0
     return failure
   }
-  protected compiled(program: Program, compiled: Compiled): void {
+  protected compiled(program: Program, compiled: Compiled, bytes?: Uint8Array): void {
     if (program.module) return
     this.ready(program, compiled)
-    if (program.id !== NONE) this.options.share?.(compiled)
-    // Its threads are about to start in other Workers. Without this each of those would prepare it again. It never forks, so none
-    // needs its bytes.
-    else if (program.shared)
-      this.options.shareFile?.({ key: program.name, compiled: { ...compiled, source: undefined } })
+    if (program.id !== NONE) this.options.share?.(compiled, bytes)
+    // Its threads are about to start in other Workers. Without this each of those would prepare it again.
+    else if (program.shared) this.options.shareFile?.({ key: program.name, compiled })
   }
   /** Compile while this Worker waits for it. */
   protected loadNow(program: Program, bytes: Uint8Array): void {
@@ -739,16 +739,15 @@ export abstract class Host implements Lifecycle {
     )
   }
   /** Only a program with a number can fork. */
-  private bytesOf({ id, source }: Program): Uint8Array<ArrayBuffer> {
-    return (source ?? this.image.bytesOf(id)).slice()
+  private bytesOf({ id }: Program): Uint8Array<ArrayBuffer> | undefined {
+    return id < this.image.entries.length ? this.image.bytesOf(id).slice() : undefined
   }
   private gotCopies(program: Program, { module: copies, hasAll }: Copies, file: number): void {
     // Another Worker may have been faster.
     if (program.companions.length > file) return
     const all = program.companions.concat(copies)
     this.canFork(program, all, hasAll ? all.length : program.fork!.files)
-    const { id, module, first, again, shared, long, tables, fork, outside, companions, source } =
-      program
+    const { id, module, first, again, shared, long, tables, fork, outside, companions } = program
     if (id === NONE) return
     this.options.share?.({
       id,
@@ -761,12 +760,12 @@ export abstract class Host implements Lifecycle {
       fork,
       outside,
       companions,
-      source,
     })
   }
   protected noCompanion(program: Program, error: unknown): void {
-    this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)
+    // Another Worker has made them meanwhile.
     if (program.isWhole) return
+    this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)
     const errno = forkErrno(error)
     for (const slot of program.waiting) {
       const p = this.tasks.get(slot)
@@ -790,7 +789,6 @@ export abstract class Host implements Lifecycle {
   ): void {
     program.companions = companions
     program.fork = { ...program.fork!, files }
-    if (program.isWhole) program.source = undefined
     if (!program.isWhole) program.copies = new Set(companions.flatMap(copiesIn))
     if (program.id === NONE) return
     this.kernel.addModule(program.id, Job.Resume)
@@ -1626,11 +1624,4 @@ export abstract class Host implements Lifecycle {
     )
     return [`Worker ${this.kernel.worker}`].concat(this.kernel.describe(), local).join("\n")
   }
-}
-
-/** One copy for all Workers. */
-function shared(bytes: Uint8Array): Uint8Array {
-  const all = new Uint8Array(new SharedArrayBuffer(bytes.length))
-  all.set(bytes)
-  return all
 }
