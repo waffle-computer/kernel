@@ -9,6 +9,8 @@ import type * as asyncProgram from "./programs/async.ts"
 
 const program = await testProgram<typeof asyncProgram>("async")
 type AsyncProgram = typeof asyncProgram
+/** Far more than it takes until nothing of a finished run is left. */
+const COLLECTIONS = 50
 
 /** Run one call in a page of its own. */
 function inPage<Result>(task: (program: AsyncProgram) => Result) {
@@ -92,6 +94,13 @@ async function graphsAlive(): Promise<number> {
   Bun.gc(true)
   return heapStats().objectTypeCounts.ModuleGraph ?? 0
 }
+/** One collection can take old values on the stack for programs that are still in use. What is really kept is there after all of them. */
+async function graphsKept(before: number, few: number): Promise<number> {
+  let kept = Infinity
+  for (let round = 0; round < COLLECTIONS && kept >= few; round += 1)
+    kept = (await graphsAlive()) - before
+  return kept
+}
 
 test("a run that is over keeps no program for a joined signal, and calls none of its listeners", async () => {
   const runs = 20
@@ -106,7 +115,7 @@ test("a run that is over keeps no program for a joined signal, and calls none of
     })
   expect(ran).toBe(0)
   // The collector may still see the last few.
-  expect((await graphsAlive()) - before).toBeLessThan(runs / 2)
+  expect(await graphsKept(before, runs / 2)).toBeLessThan(runs / 2)
   expect(kept).toHaveLength(3 * runs)
 })
 
