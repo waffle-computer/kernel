@@ -245,7 +245,8 @@ function forgetName(h: Hand, path: string): () => void {
   const kept = w[hash]!
   // Nobody finds the name by its text then, or goes where the path has led before.
   w[hash] = ~kept
-  w[Head.MOVED]!++
+  // It is odd only while names move.
+  w[Head.MOVED]! += 2
   w[absent] = 1
   return () => {
     w[hash] = kept
