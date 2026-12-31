@@ -45,6 +45,7 @@ import {
   Access,
   Errno,
   F,
+  FILE_BASE,
   G,
   I as Pipe,
   MAX_TERMINALS,
@@ -132,7 +133,7 @@ import { childOf } from "./relatives.ts"
 import { chooseCore, memories } from "./version.ts"
 import { isOpen, terminalWord } from "./page-terminals.ts"
 import { afterDrain, checkTerminal, freshTerminal } from "./terminal-rows.ts"
-import { createHost, endProcess, tryCreateHost } from "../processes.ts"
+import { createHost, endProcess, setProcessWord, tryCreateHost } from "../processes.ts"
 import { auditEpolls } from "../audit/epolls.ts"
 import { auditWatches } from "../audit/watches.ts"
 
@@ -148,6 +149,9 @@ interface Calls extends PageCalls {
     fd_allocate(fd: number, offset: bigint, length: bigint): number
     fd_write(fd: number, pieces: number, count: number, out: number): number
   }
+}
+interface Undoing {
+  undo_open(caller: number, fd: number): number
 }
 const [RIGHT_READ, RIGHT_WRITE] = [0x2n, 0x40n]
 const MODE = 0o644
@@ -1193,6 +1197,20 @@ const memoryStops: Readonly<Record<string, Stop>> = {
     call: onPage(({ core, slot }) =>
       core.make(slot, (_, host, process) => host.finishMemfd(process, 0)!),
     ),
+  },
+  // As after the first step of an open that empties a long file: the thread has the file too.
+  "take back the descriptor of an open that fails": {
+    prepare: before((page, { world: { kernel } }) => {
+      works(page.open("/open/a"))
+      const file = kernel.file(page.slot, 0)
+      setProcessWord(kernel, page.slot, P.Uses, file + 1)
+      kernel.words[FILE_BASE + file * F.WORDS + F.Refs]! += 1
+    }),
+    call: onPage(({ core, slot }) => {
+      const { undo_open } = core.kernel as unknown as Undoing
+      const errno = undo_open(core.caller(slot), 0)
+      if (errno !== 0) throw new Error(`the descriptor stays: ${errno}`)
+    }),
   },
   "close the last memfd": {
     prepare: withMemfd,

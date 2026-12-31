@@ -478,6 +478,7 @@ const STOPPED_BY: Readonly<Record<string, string>> = {
   add_seals: "page.ts stops the change of seals",
   allocate: "page.ts stops allocation across the first indirect page",
   undo_allocation: "page.ts stops rollback after a competing write",
+  undo_open: "page.ts stops an open that fails while it takes its descriptor back",
   finish_memfd: "page.ts stops the transfer to a read-only descriptor",
   abandon: "second-module.ts, because a call that was cut off comes before it",
   finish_dropped: "circle-closes.ts stops a close, a dup2 and an exit that empty messages",
