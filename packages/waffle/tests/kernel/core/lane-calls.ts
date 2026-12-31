@@ -22,7 +22,13 @@ import {
   Whence,
 } from "../../../kernel/abi/wire.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
-import { DentryField, HandleField, LOAD_ROOM, Head, InodeField } from "../../../kernel/tables/store.ts"
+import {
+  DentryField,
+  HandleField,
+  LOAD_ROOM,
+  Head,
+  InodeField,
+} from "../../../kernel/tables/store.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { LockMode } from "../../../kernel/tables/file-locks.ts"
 import { Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
