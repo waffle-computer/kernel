@@ -184,13 +184,17 @@ const LATE = "of the runtime still run"
 /** A write on a busy computer can take many seconds. Only a thread that never ends takes as long as this. */
 const LATE_MS = 60_000
 /**
- * Waits for threads that are late. The page never closes the folder itself while a thread is in it, so that can stay open when the
- * runtime is over, see `Table.left`. Bun doesn't tell of threads, so there only their files show when they have ended.
+ * Waits for threads that are late, and answers what they leave open. The page never closes the folder itself while a thread is in it, so
+ * its descriptor `top` can stay open when the runtime is over, see `Table.left`. Bun doesn't tell of threads, so there only their files show
+ * when they have ended.
  */
-async function afterLateThreads(tree: Tree): Promise<void> {
-  const isTop = (file: number): boolean => nameOf(String(file)) === tree.top
-  await until(() => running.size === 0 && filesIn(tree).every(isTop), LATE_MS)
+async function leftByLateThreads(tree: Tree, top: number | undefined): Promise<readonly string[]> {
+  const isTop = (file: number): boolean => file === top && nameOf(String(file)) === tree.top
+  const isOver = await until(() => running.size === 0 && filesIn(tree).every(isTop), LATE_MS)
+  // A thread that still runs may use any of them.
+  if (!isOver) return [`threads or their files are left after ${LATE_MS} ms`].concat(openIn(tree))
   for (const file of filesIn(tree).filter(isTop)) fs.closeSync(file)
+  return openIn(tree)
 }
 /** Ends a runtime in which this runs twice, after so long. Answers what is still open then, and what else went wrong. */
 async function endAfter(ms: number, script: string, tree: Tree): Promise<readonly string[]> {
@@ -198,23 +202,25 @@ async function endAfter(ms: number, script: string, tree: Tree): Promise<readonl
   const own = new Place({ onError: (error) => void failures.push(String(error)) })
   const { runtime } = own
   await runtime.mounts.mount(folder(tree, { readOnly: false }))
+  const [top] = filesIn(tree)
   const both = Promise.allSettled([own.sh(script), own.sh(script)])
   await sleep(ms)
   await runtime.dispose()
   await both
   const others = failures.filter((text) => !text.includes(LATE))
-  if (others.length < failures.length) await afterLateThreads(tree)
-  return others.concat(openIn(tree))
+  const isLate = others.length < failures.length
+  return others.concat(isLate ? await leftByLateThreads(tree, top) : openIn(tree))
 }
-/** Ends them at another moment each time. */
+/** Ends them at another moment each time, until one leaves something. */
 async function leftOpen(place: Place, script: string, tree: Tree): Promise<readonly string[]> {
   fs.writeFileSync(tree.at("large"), new Uint8Array(LARGE_BYTES))
   fs.writeFileSync(tree.at("script"), "#!/bin/sh\n:\n", { mode: 0o755 })
   await place.runtime.dispose()
-  const left: string[] = []
-  for (let round = 0; round < ROUNDS; round++)
-    left.push(...(await endAfter(BEGUN_MS + round * STEP_MS, script, tree)))
-  return left
+  for (let round = 0; round < ROUNDS; round++) {
+    const left = await endAfter(BEGUN_MS + round * STEP_MS, script, tree)
+    if (left.length > 0) return left
+  }
+  return []
 }
 const endings = Object.entries(BUSY).map(([what, script]): PageCase => ({
   name: `nothing stays open when a runtime ends while its programs ${what}`,
