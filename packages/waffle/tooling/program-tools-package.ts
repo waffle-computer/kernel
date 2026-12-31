@@ -106,6 +106,7 @@ export const rustSdkSources = [
   "tools/rust-sdk/library.ts",
   "tools/rust-sdk/link.ts",
   "tools/rust-sdk/metadata.ts",
+  "tools/rust-sdk/mio.patch",
   "tools/rust-sdk/options.ts",
   "tools/rust-sdk/platform.ts",
   "tools/rust-sdk/ports.ts",
