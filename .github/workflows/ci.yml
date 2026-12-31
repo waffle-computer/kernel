@@ -318,6 +318,7 @@ jobs:
               - "tools/ci-*.ts"
               - "packages/waffle/build.ts"
               - "packages/waffle/prepare.ts"
+              - "packages/waffle/examples/move-workspace.ts"
               - "packages/waffle/core/**"
               - "packages/waffle/vfs/**"
               - "packages/waffle/proc/**"
@@ -535,6 +536,7 @@ jobs:
               # The core in TypeScript, which has to do the same, and what the tests of both need.
               - "packages/waffle/{core,interrupt,kernel,link,memory,proc,store,vfs}/**"
               - "packages/waffle/tests/{kernel,sim}/**"
+              - "packages/waffle/examples/move-workspace.ts"
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,build-kernel-files,kernel-module}.ts"
               - "packages/waffle/tooling/{built-wasm,kernel-numbers,kernel-tables,program-tools-package}.ts"
@@ -549,7 +551,7 @@ jobs:
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command,runtime-archive}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{helpers,page,store}/**/*.ts"
-              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps}.ts"
+              - "packages/waffle/tests/{collect-garbage,dns-lab,precise-retainers,preview-host-reference,subprocess-caps,weak-map-entries}.ts"
               # What the graphics fixtures use.
               - "packages/waffle/tests/fixtures/{display,gpu}/**/*.ts"
               - "packages/waffle/tests/fixtures/stack-depths.ts"
@@ -1697,14 +1699,15 @@ jobs:
   kernel-core:
     name: Kernel core in Rust (${{ matrix.name }})
     needs: artifacts
-    # The halves run side by side, because one after the other they would be the slowest job. The first one has all that `listed.ts`
-    # asks about, so nothing goes from one to the other.
+    # The parts run side by side, because one after the other they would be the slowest job. The first one has all that `listed.ts`
+    # asks about, so nothing goes from one to the other. The simulator makes its own builds of the core.
     strategy:
       fail-fast: false
       matrix:
         include:
           - { half: calls, name: calls }
           - { half: programs, name: programs }
+          - { half: simulator, name: simulator }
     runs-on: ubuntu-24.04
     # This limit and the 55 minutes of `run.ts` below are only for a hang. A slow computer may take 45 minutes for the calls.
     timeout-minutes: 60
@@ -1714,8 +1717,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Cache Rust toolchain, Cargo registry and the core's builds
+        if: matrix.half != 'simulator'
         uses: actions/cache@v4
-        with:
+        with: &core-cache
           path: |
             ~/.rustup/toolchains
             ~/.cargo/registry
@@ -1723,6 +1727,11 @@ jobs:
             crates/kernel/pauses/target
           key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-
+      # It may be the first to end, and has none of the core's builds to save.
+      - name: Restore Rust toolchain, Cargo registry and the core's builds
+        if: matrix.half == 'simulator'
+        uses: actions/cache/restore@v4
+        with: *core-cache
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.98.1
@@ -1747,6 +1756,7 @@ jobs:
           cargo fmt --manifest-path crates/kernel/pauses/Cargo.toml -- --check
           cargo clippy --locked --manifest-path crates/kernel/pauses/Cargo.toml -- -D warnings
       - name: Build the core and look at what came out
+        if: matrix.half != 'simulator'
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
       # Each mount creates a Wasm memory. As in test:sim:rust, avoid a full collection when Bun runs out of fast slots.
       - name: Run the store tests that use the kernel with the core in Rust
@@ -1781,8 +1791,12 @@ jobs:
           bun packages/waffle/tests/kernel/core/listed.ts
       # The Core job has the same suites with the core in TypeScript.
       - name: Simulate the kernel's lock, pipes and file locks with the core in Rust
-        if: matrix.half == 'programs'
+        if: matrix.half == 'simulator'
         run: bun run test:sim:rust
+      # Some tests of the page play its tabs in the simulator, which has packages of its own.
+      - name: Install the simulator
+        if: matrix.half == 'programs'
+        run: bun run sim:install
       - name: Get the programs that the kernel's tests start
         if: matrix.half == 'programs'
         run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"

@@ -4,6 +4,7 @@ import { diskParts } from "./disk/long.ts"
 import { endOnSignals, parseJobs, parseSeed, type Seed } from "./engine.ts"
 import { lockParts } from "./lock/long.ts"
 import { type Part, runParts, seedsOf } from "./long-run.ts"
+import { Outcome, parseSeconds } from "./outcome.ts"
 import { partParts } from "./parts/long.ts"
 import { rustParts } from "./rust/long.ts"
 import { tabsSuite } from "./tabs/suite.ts"
@@ -14,7 +15,7 @@ const USAGE = `Usage: bun run sim:long [options]
   --jobs N          share every part between N processes (default 4)
   --only NAME,…     only these parts, or all that have such a word in their names. Those with the core in Rust need
                     its compiler, so they run only with their whole names or "in-rust"
-  --seconds S       go to the next part after S seconds (default: when it is done)
+  --seconds S       go to the next part after S seconds (default: when it is done). The end says "cut off" then
   --list            print the names of all parts
   --out DIR         where the traces of failures go`
 
@@ -40,11 +41,6 @@ function chosenParts(only: string | undefined): readonly Part[] {
   const wanted = only.split(",").flatMap(partsFor)
   return all.filter((part) => wanted.includes(part))
 }
-function parseSeconds(text: string): number {
-  const seconds = Number(text)
-  if (seconds > 0) return seconds
-  throw new Error(`Not a number of seconds: ${text}`)
-}
 
 /** As many digits of a hash as fit into a seed, with room to count on. */
 const SEED_DIGITS = 15
@@ -59,7 +55,7 @@ async function seedOfCommit(): Promise<Seed> {
   return parseSeed(`0x${commit.slice(0, SEED_DIGITS)}`)
 }
 
-async function main(): Promise<boolean> {
+async function main(): Promise<Outcome> {
   const { values } = parseArgs({
     options: {
       seed: { type: "string" },
@@ -74,11 +70,11 @@ async function main(): Promise<boolean> {
   const chosen = chosenParts(values.only)
   if (values.help) console.log(USAGE)
   else if (values.list) console.log(chosen.map(({ name }) => name).join("\n"))
-  if (values.help || values.list) return true
+  if (values.help || values.list) return Outcome.COMPLETE
   const [jobs, seconds] = [parseJobs(values.jobs), parseSeconds(values.seconds)]
   const seed = values.seed === undefined ? await seedOfCommit() : parseSeed(values.seed)
   return runParts(chosen, { seed, jobs, seconds, out: values.out })
 }
 
 endOnSignals()
-if (!(await main())) process.exitCode = 1
+if ((await main()) === Outcome.FAILED) process.exitCode = 1

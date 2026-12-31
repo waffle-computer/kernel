@@ -102,7 +102,7 @@ const maskInRust = inRust(
   mask,
   RustFaults.MASK.concat(sharedFaults(mask, "slept-without-a-second-look")),
 )
-const fastCallsInRust = inRust(
+export const fastCallsInRust = inRust(
   fastCalls,
   RustFaults.FAST.concat(
     InTypeScript.FAST,
@@ -120,14 +120,19 @@ const fifoInRust = inRust(fifo, RustFaults.FIFO.concat(stuckBurial))
 const fileLocksInRust = inRust(fileLocks, RustFaults.FILE_LOCKS)
 const keptFilesInRust = inRust(keptFiles, RustFaults.KEPT_FILES)
 /** Only this core is told of sockets here, see `parts/socket/suite.ts`. */
-const socketInRust = inRust(socket, RustFaults.SOCKET)
+export const socketInRust = inRust(socket, RustFaults.SOCKET)
 export const terminalInRust = inRust(
   terminal,
   RustFaults.TERMINAL.concat(
     InTypeScript.TERMINAL,
     InTypeScript.TRY_UPDATE,
     terminalFaultsInCalls,
-    sharedFaults(terminal, "page-asks-who-is-left-after-its-last-look"),
+    sharedFaults(
+      terminal,
+      "page-asks-who-is-left-after-its-last-look",
+      "sleeps-for-another-word-until-its-time-is-over",
+      "sleeps-for-another-word-without-an-end",
+    ),
   ),
 )
 export const partSuitesInRust: readonly AnySuite[] = [

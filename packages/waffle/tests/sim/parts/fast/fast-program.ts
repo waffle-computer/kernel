@@ -3,10 +3,11 @@
  * stop. That one may win the lock once more after it was marked. Then whoever waits can take the lock over at any time, and the
  * one that stops has to leave it alone.
  */
+import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { Condemned } from "../../../../kernel/tables/process.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
-import { type Kernel, KernelRows } from "../../../kernel/core.ts"
+import { KernelRows } from "../../../kernel/core.ts"
 import { P, ProcState } from "../../../../kernel/tables/layout.ts"
 import { freeDeleted } from "../../rust/core.ts"
 import type { Context, Subject } from "../../threads.ts"
@@ -26,7 +27,7 @@ import {
   TABLES_BYTES,
   tablesFor,
   tablesForPage,
-  type WithFiles,
+  type PageTables,
   wordsOf,
 } from "../tables.ts"
 import { fastCallsFor } from "./calls.ts"
@@ -46,7 +47,7 @@ import { check, type Process } from "./rules.ts"
 /** As in `System`. */
 const LAST_LOCK_MS = 1_000
 
-function tidied(kernel: Kernel, context: Context<FastPlan>): boolean {
+function tidied(kernel: WorkerKernel, context: Context<FastPlan>): boolean {
   const { plan, note } = context
   if (plan.asks) note(N.ASKS)
   const isTidy = tidy(kernel, context)
@@ -55,7 +56,7 @@ function tidied(kernel: Kernel, context: Context<FastPlan>): boolean {
 }
 /** The calls of one round, which break down somewhere. Then the program closes the copy, if there is one, and makes them again. */
 function cutRound(
-  kernel: Kernel,
+  kernel: WorkerKernel,
   round: () => void,
   close: () => void,
   context: Context<FastPlan>,
@@ -107,7 +108,7 @@ function work(context: Context<FastPlan>): void {
   }
 }
 /** As `System.stop` does it. The change takes the lock by itself. The Workers may still be there when the page takes it once more. */
-async function giveUp({ kernel, files }: WithFiles, context: Context<FastPlan>): Promise<void> {
+async function giveUp({ kernel, files }: PageTables, context: Context<FastPlan>): Promise<void> {
   const { plan, note, terminate, wasm } = context
   const host = hostOf(kernel)
   const dismiss = (): true => {
@@ -129,7 +130,7 @@ async function endThem(context: Context<FastPlan>): Promise<void> {
   if (plan.givesUp) return giveUp(tables, context)
   const worker = { terminate: () => terminate(VICTIM, plan.goesOn) } as unknown as Worker
   const target = { worker, number: VICTIM, gone: gone(VICTIM) }
-  const { undone } = await new Undertaker(kernel, files).condemn(target)
+  const { undone } = await new Undertaker(kernel).condemn(target)
   note(N.BURIED, undone)
 }
 

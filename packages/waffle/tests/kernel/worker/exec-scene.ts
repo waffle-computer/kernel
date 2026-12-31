@@ -2,6 +2,7 @@
  * A process with three threads, of which one runs another program while all of them leave the old one. One thread plays the page and
  * all Workers, so each case has exactly one order.
  */
+import { HostSignals } from "../host-signals.ts"
 import { ProgramStarts } from "../program-start.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { signalFrom } from "./children.ts"
@@ -9,8 +10,11 @@ import { createHost, endProcess, forkProcess } from "../processes.ts"
 import { giveMemory } from "../given-memory.ts"
 import { expect } from "bun:test"
 import {
+  G,
   Job,
   LEAVING,
+  M,
+  MEMORY_BASE,
   P,
   PAGE_OWNER,
   ProcState,
@@ -18,7 +22,9 @@ import {
   signaled,
 } from "../../../kernel/tables/layout.ts"
 import { type JobRequest, MaskChange } from "../../../kernel/tables/process.ts"
-import { type Kernel, formatFiles } from "../core.ts"
+import { formatFiles } from "../core.ts"
+import { comparisonKernel, completed } from "../host-reply.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { begin as beginSystem, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { valueOf } from "../../../kernel/abi/child-status.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
@@ -42,7 +48,7 @@ export const bits = (...signals: readonly number[]): number =>
 
 export interface Thread {
   readonly slot: number
-  readonly kernel: Kernel
+  readonly kernel: WorkerKernel
 }
 
 const at = kernelLayout({ pages: 256, processes: 64 })
@@ -69,6 +75,17 @@ function systemHere(): System {
 const steps = new Map<number, () => void>()
 const forWorker = (worker: number): World =>
   newWorker(systemHere().memory, at, worker, [], () => steps.get(worker)?.())
+
+const WORD_BITS = 32
+/** A Worker hears of a shared memory from the one that made it. Until then it gets no thread that runs in it. */
+function learnMemory(kernel: WorkerKernel, memory: number): void {
+  const { core, worker, words } = kernel
+  if (core) completed(core.learnMemory(memory), "learn of the memory")
+  else comparisonKernel(kernel).learnMemory(memory)
+  const known = MEMORY_BASE + memory * M.WORDS + M.Known + Math.floor(worker / WORD_BITS)
+  if ((Atomics.load(words, known) & (1 << (worker % WORD_BITS))) === 0)
+    throw new Error(`Worker ${worker} does not know memory ${memory}`)
+}
 
 /** A process with three threads, each in a Worker of its own. The scene before it can't be used any more. */
 export function scene() {
@@ -100,7 +117,7 @@ export function scene() {
   const shared = giveMemory(home, slot, SOME_PAGES)
   const addThread = (worker: number): Thread => {
     const { kernel, jobs } = begin(worker, Job.Thread)
-    kernel.learnMemory(shared)
+    learnMemory(kernel, shared)
     const tid = programs.spawnThread(slot, PROGRAM, 0)
     expect(tid).toBeGreaterThan(0)
     const thread = { slot: jobs.nextJob(), kernel }
@@ -158,7 +175,7 @@ export const sendFromPage = ({ page, self, pid }: Scene, signal: number): void =
   signalFrom(page, self, pid, signal)
 /** The C library puts the signals of a thread off for good, and then the thread ends. */
 export function endByItself({ slot, kernel }: Thread): void {
-  kernel.critical(slot, 1)
+  new HostSignals(kernel).critical(slot, true)
   endProcess(kernel, slot, THREAD_OVER)
 }
 /** What its Worker does once it sees that the thread has to go. */
@@ -240,7 +257,7 @@ export function outcome({ page, next, nextJobs, slot, parent }: Scene): string {
 }
 
 /** At these checkpoints the program is running. Inspect both queues, including signals that it blocks. */
-export function pending(kernel: Kernel, slot: number): number {
+export function pending(kernel: WorkerKernel, slot: number): number {
   const home = kernel.homeOf(slot)
   expect(kernel.proc(home, P.After)).toBe(Job.None)
   return kernel.proc(slot, P.Pending) | kernel.proc(home, P.Shared)
@@ -248,7 +265,7 @@ export function pending(kernel: Kernel, slot: number): number {
 
 /** A stopped process never runs a handler. A mask blocking everything would defer every due handler. */
 export function deliverable({ kernel, slot }: Thread): boolean {
-  if (!kernel.core) return kernel.deliverable(slot)
+  if (!kernel.core) return comparisonKernel(kernel).deliverable(slot)
   return !kernel.isStopped(slot) && kernel.core.holdsBack(slot, -1)
 }
 
@@ -317,15 +334,15 @@ export const maskAll = (threads: readonly Thread[], ...signals: readonly number[
   for (const thread of threads) mask(thread, ...signals)
 }
 export const mask = ({ slot, kernel }: Thread, ...signals: readonly number[]): void =>
-  kernel.changeMask(slot, MaskChange.Set, bits(...signals))
+  new HostSignals(kernel).changeMask(slot, MaskChange.Set, bits(...signals))
 export type Disposed = SignalMode.DEFAULT | SignalMode.IGNORE | SignalMode.HANDLE
 export const dispose = (all: Scene, signal: number, how: Disposed): void =>
   void expect(callAs(all, all.first, "signal", signal, how)).toBe(0)
 
 /** A Worker is ended at one step of what it does. False when it was through before. */
 export function endedAt(
-  { words }: Kernel,
-  { worker }: Kernel,
+  { words }: WorkerKernel,
+  { worker }: WorkerKernel,
   step: number,
   act: () => void,
 ): boolean {
@@ -351,3 +368,50 @@ export function endedAt(
   return isEnded
 }
 export const WORKERS = { [Who.First]: FIRST, [Who.Second]: SECOND, [Who.Third]: THIRD } as const
+
+/** The page cleans up after a Worker that has ended, which is counted once nothing of it is left. */
+export async function recover({ page }: Scene, worker: number): Promise<void> {
+  const deaths = page.words[G.Deaths]!
+  await page.recover(worker)
+  expect(page.words[G.Deaths]).toBe(deaths + 1)
+}
+
+type Leaves = (all: Scene, who: Who) => void
+const leaves: Leaves = (all, who) => leave(all[who])
+/** The threads leave in `order`, each as `go` does it, and the Worker of `gone` is ended at one step. */
+async function endedLeaving(
+  all: Scene,
+  order: readonly Who[],
+  gone: Who,
+  step: number,
+  go: Leaves,
+): Promise<boolean> {
+  let isInside = true
+  for (const who of order) {
+    if (who !== gone) {
+      go(all, who)
+      continue
+    }
+    isInside = endedAt(all.page, all[who].kernel, step, () => go(all, who))
+    if (isInside) await recover(all, WORKERS[who])
+  }
+  return isInside
+}
+/** What comes of it when that Worker is ended at each of its steps, one after the other, and when it is through before. */
+export async function atAnyStep<T>(
+  begin: () => Scene,
+  look: (all: Scene) => T,
+  order: readonly Who[],
+  gone: Who,
+  go = leaves,
+): Promise<T[]> {
+  const seen = new Set<T>()
+  let step = 1
+  for (let isInside = true; isInside; step++) {
+    const all = begin()
+    isInside = await endedLeaving(all, order, gone, step, go)
+    seen.add(look(all))
+  }
+  expect(step).toBeGreaterThan(5)
+  return Array.from(seen)
+}

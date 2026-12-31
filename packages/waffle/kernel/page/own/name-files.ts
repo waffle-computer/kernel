@@ -54,7 +54,7 @@ export async function addNameFiles(root: AsRoot): Promise<void> {
 const bytesOf = (lines: readonly string[]): Uint8Array =>
   new TextEncoder().encode(`${lines.join("\n")}\n`)
 async function add(root: AsRoot, path: string, bytes: Uint8Array): Promise<void> {
-  const { files } = root
+  const files = root.comparison
   const flags = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC
   const open = (): number => files.open(ROOT_INO, UNFINISHED, flags, MODE)
   await root.using(path, open, (handle) => root.act(path, () => files.write(handle, bytes, 0)))

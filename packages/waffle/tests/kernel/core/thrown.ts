@@ -5,31 +5,53 @@
  * its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
 import { handlesOf } from "../audit/handles.ts"
-import { setProcessWord } from "../processes.ts"
+import { endProcess } from "../processes.ts"
+import { comparisonFiles } from "../in-typescript.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { abandonCall } from "../../../../../lab/combined/core/stops.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
-import { FdFlag } from "../../../kernel/abi/wire.ts"
-import { addedTo } from "../../../kernel/core-install.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
+import { FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { PAGE_ITSELF } from "../../../kernel/core/page.ts"
+import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import { truncatePath } from "../../../kernel/core-ts/combined/more-calls.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { brokenTable } from "../../../kernel/page/own/broken-table.ts"
-import { Condemned, Disposition } from "../../../kernel/tables/process.ts"
+import { Condemned } from "../../../kernel/tables/process.ts"
 import { DentryField as D, Head } from "../../../kernel/tables/store.ts"
-import { Errno, G, P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
-import type { Kernel } from "../core.ts"
-import { Master } from "../../../kernel/tables/terminal.ts"
+import {
+  Access,
+  Errno,
+  G,
+  P,
+  ProcState,
+  Signal,
+  THREAD_OVER,
+} from "../../../kernel/tables/layout.ts"
+import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
+import type { CombinedCalls } from "../core.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
-import { answering, AT_CWD, keepProgram, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
+import type { Task } from "../../../kernel/worker/task/task.ts"
+import {
+  answering,
+  AT_CWD,
+  keepProgram,
+  newWorker,
+  OTHER,
+  stopClock,
+  WORKER,
+  type World,
+} from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
+import { TimedCore } from "./checked.ts"
 import { FileRows } from "./file-rows.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, runCases } from "./findings.ts"
+import { makeTerminal, openSide, pageSide } from "./page-terminals.ts"
 import { coreOf } from "./page-world.ts"
 import { BUFFER, isLeft, JUMP, Program } from "./program.ts"
+import { makeFarApart } from "./programs.ts"
 import { childOf, secondThread, thread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
 import { kept, keptToo, Talker } from "./talker.ts"
@@ -43,6 +65,8 @@ const ROOM = 9000
 /** Fits into one step of the module, but goes out in parts when the pipe has only `LITTLE` room. */
 const PARTED = 6000
 const LITTLE = 3000
+/** So much is in the pipe when a program breaks down. */
+const FILLED = 40_000
 const [OWN, THIRD] = [0x41, 0x7a]
 const chosen = coreNamed(process.env.LAB_CORE)
 
@@ -58,18 +82,20 @@ function atSecondCopy(act: () => void): void {
     return set.apply(this, args)
   }
 }
+/** What an engine throws when the stack is full. Only this very one says that a call was cut off where the test wanted it. */
+const FULL_STACK = new RangeError("Maximum call stack size exceeded.")
+const breaksDown = (): never => {
+  throw FULL_STACK
+}
 /** That copy throws, as it does when the stack is full. */
-const cutCopy = (): void =>
-  atSecondCopy(() => {
-    throw new RangeError("Maximum call stack size exceeded.")
-  })
+const cutCopy = (): void => atSecondCopy(breaksDown)
 /** Whether `act` ended with that exception. */
 function isThrown(act: () => void): boolean {
   try {
     act()
     return false
   } catch (error) {
-    if (!(error instanceof RangeError)) throw error
+    if (error !== FULL_STACK) throw error
     return true
   } finally {
     Uint8Array.prototype.set = set
@@ -79,19 +105,26 @@ const countOf = (program: Program, byte: number): number =>
   program.bytes
     .subarray(BUFFER, BUFFER + LONG)
     .reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
-/** Runs `handler` for each signal that comes. */
-function handles(
-  { task: { slot }, world: { kernel } }: Hand,
-  program: Program,
-  handler: () => void,
-): void {
-  kernel.dispose(slot, Signal.INT, Disposition.Handle, false)
+/** Takes each signal that comes and runs `handler` for it. Tells how often it did. */
+function handles(h: Hand, program: Program, handler: () => void): () => number {
+  const { signals } = h.world
+  const { slot } = h.task
+  let handled = 0
+  h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
   program.place.seat.dispatch = () => {
-    for (const field of [P.Pending, P.Shared]) kernel.setProc(slot, field, 0)
+    const signal = signals.claimSignal(slot)
+    if (signal !== Signal.INT) throw new Error(`the handler gets signal ${signal}`)
+    const more = signals.claimSignal(slot)
+    if (more !== 0) throw new Error(`signal ${more} still waits after that`)
+    handled++
     handler()
     return 1
   }
+  return () => handled
 }
+/** The end of the other thread came where the test wanted it. */
+const isAlone = (f: Findings, { task: { slot }, world: { kernel } }: Hand): void =>
+  f.equal("another thread is left", kernel.hasThreads(slot), false)
 /** A process with two threads and the pipe 0 and 1. Answers the row of the other thread. */
 function begin(h: Hand, program: Program): number {
   program.pipe()
@@ -116,7 +149,7 @@ function interrupt(h: Hand, writer: Program, reader: Program, begins = (): void 
   writer.list([BUFFER, PIPE_BYTES - ROOM])
   writer.write(1)
   writer.list([BUFFER, LONG])
-  writer.onPark = () => void h.world.kernel.kill(h.task.pid, Signal.INT)
+  writer.onPark = () => void h.world.signals.kill(h.task.pid, Signal.INT)
   const { seat } = writer.place
   const { dispatch } = seat
   seat.dispatch = () => {
@@ -153,7 +186,7 @@ function jumpOut(
 const endsSoon =
   ({ world: { kernel } }: Hand, other: number) =>
   (): void =>
-    atSecondCopy(() => kernel.end(other, THREAD_OVER))
+    atSecondCopy(() => endProcess(kernel, other, THREAD_OVER))
 /** The same write, whose process loses its other thread before it waits. The handler comes back, and the write says what it has moved. */
 function waitsAlone(
   f: Findings,
@@ -162,9 +195,14 @@ function waitsAlone(
   const h = new Hand(false)
   const [writer, reader] = [new Program(h), new Program(h)]
   const other = begin(h, writer)
-  handles(h, writer, handlerOf(h, writer))
+  const handler = handlerOf(h, writer)
+  const handled = handles(h, writer, () => {
+    isAlone(f, h)
+    handler()
+  })
   reader.by = childOf(h, h.task, WORKER)
   interrupt(h, writer, reader, endsSoon(h, other))
+  f.equal("how often the handler ran", handled(), 1)
   f.equal("what the write says", writer.moved, ROOM)
   f.equal("a file that the thread still keeps", kept(h), 0)
   f.isWhole(h)
@@ -184,7 +222,7 @@ function stepsUntilAsleep(f: Findings, isAfterLeft: boolean): number {
     throw JUMP
   })
   if (isAfterLeft) {
-    program.onPark = () => void kernel.kill(h.task.pid, Signal.INT)
+    program.onPark = () => void h.world.signals.kill(h.task.pid, Signal.INT)
     f.isTrue(
       "the handler jumped",
       isLeft(() => program.read(0)),
@@ -193,6 +231,7 @@ function stepsUntilAsleep(f: Findings, isAfterLeft: boolean): number {
   program.onPark = onPark
   steps = 0
   f.equal("the read sleeps", program.read(0), undefined)
+  f.isTrue("nobody counts the steps", steps > 0)
   f.isWhole(h)
   return steps
 }
@@ -210,7 +249,8 @@ function writesOn(
   writer.list([BUFFER, LONG])
   f.equal("the next write", writer.write(fd), 0)
   f.equal("its count", writer.moved, LONG)
-  h.world.by.setFlags(reader.by!, from, FdFlag.NONBLOCK)
+  const flags = h.world.by.setFlags(reader.by ?? h.task, from, FdFlag.NONBLOCK)
+  f.equal("a read that never waits", flags, 0)
   reader.fill(0)
   reader.list([BUFFER, PIPE_BYTES])
   f.equal("bytes that came through the pipe", reader.read(from) === 0 ? reader.moved : 0, LONG)
@@ -219,54 +259,83 @@ function writesOn(
   f.isWhole(h)
 }
 
-/** In which call a program breaks down, and how. Only Rust copies in such a way that `cutCopy` ends it. */
+/** Too long for one step of a truncate. */
+const FAR_APART = "/open/far"
+/** In which call a program breaks down, and how. */
 interface Broken {
-  readonly needsRust: boolean
+  /** The core that makes such a call. Each has its own way to be cut off in the middle. */
+  readonly inRust: boolean
+  /** What the thread keeps then, until the host ends it. */
+  readonly keeps?: P
   readonly call: (h: Hand, program: Program) => void
+  /** What the next program finds of it. */
+  readonly after?: (f: Findings, h: Hand, next: Program) => void
+}
+function comparisonCalls(calls: WorkerCalls): CombinedCalls {
+  if ("fast" in calls) return calls
+  throw new Error("no calls in TypeScript in this Worker")
 }
 const BROKEN: Readonly<Record<string, Broken>> = {
   "a long read": {
-    needsRust: true,
+    inRust: true,
+    keeps: P.Uses,
     call: (_, program) => {
       cutCopy()
       program.read(0)
     },
   },
   "a long write": {
-    needsRust: true,
+    inRust: true,
+    keeps: P.Uses,
     call: (_, program) => {
       cutCopy()
       program.write(1)
     },
   },
+  "a truncate of several steps": {
+    inRust: true,
+    keeps: P.Cuts,
+    call: (h, program) => {
+      const { core } = h.world.kernel
+      if (!(core instanceof TimedCore)) throw new Error("no clock for the cut")
+      makeFarApart(h, FAR_APART)
+      core.afterFirstStep(breaksDown)
+      program.truncate(FAR_APART, 0)
+    },
+    after: (f, h, next) => {
+      f.isTrue("nothing was left to cut", h.world.root.look(FAR_APART).size > 0)
+      f.equal("the next truncate", next.truncate(FAR_APART, 0), 0)
+      f.equal("the size after it", h.world.root.look(FAR_APART).size, 0)
+    },
+  },
   "a call of TypeScript": {
-    needsRust: false,
-    // Rust answers this one to programs, so it is called itself. The file is cut and closed again when it breaks down.
-    call: ({ world: { calls, files } }, { by }) => {
+    inRust: false,
+    // A program's truncate never comes here, so it is called itself. The file is cut and closed again when it breaks down.
+    call: ({ world }, { by }) => {
+      const files = comparisonFiles(world.files)
       const { waited } = files
       files.waited = (...asked) => {
         files.waited = waited
         const errno = waited.apply(files, asked)
-        if (errno !== 0) return errno
-        throw new RangeError("Maximum call stack size exceeded.")
+        return errno === 0 ? breaksDown() : errno
       }
-      truncatePath(calls, by!, AT_CWD, "/open/b", 0)
+      truncatePath(comparisonCalls(world.calls), by!, AT_CWD, "/open/b", 0)
     },
   },
 }
 /** The host ends these threads of a process that broke down. */
 function bury(f: Findings, h: Hand, ...threads: readonly number[]): void {
   const { kernel } = h.world
-  ;(kernel.core as RustCore | undefined)?.abandon()
-  kernel.abandon()
+  abandonCall(h.world)
   f.equal("the lock", kernel.mutex.holder, 0)
-  for (const slot of threads.slice(1)) kernel.end(slot, THREAD_OVER)
-  kernel.end(threads[0]!, 0)
+  for (const slot of threads.slice(1)) endProcess(kernel, slot, THREAD_OVER)
+  endProcess(kernel, threads[0]!, 0)
   f.isWhole(h)
 }
 /** A process with two threads breaks down in `call`. The host ends it, and another one of this Worker makes its calls. */
-function breakDown(f: Findings, call: Broken["call"]): void {
+function breakDown(f: Findings, { call, keeps, after }: Broken): void {
   const h = new Hand(false)
+  const { kernel } = h.world
   const [doomed, next] = [new Program(h), new Program(h)]
   next.pipe()
   const file = fileOf(h, next, OWN)
@@ -274,24 +343,33 @@ function breakDown(f: Findings, call: Broken["call"]): void {
   const other = thread(h, victim, true)
   victim.threaded = true
   doomed.by = victim
-  doomed.list([BUFFER, 40_000])
+  doomed.list([BUFFER, FILLED])
   f.equal("the pipe is filled", doomed.write(1), 0)
   doomed.list([BUFFER, LONG])
   f.isTrue(
     "it broke down",
     isThrown(() => call(h, doomed)),
   )
+  if (keeps !== undefined)
+    f.isTrue("the call has not kept its file", kernel.proc(victim.slot, keeps) !== 0)
   bury(f, h, victim.slot, other)
+  if (keeps !== undefined) f.equal("what the call still keeps", kernel.proc(victim.slot, keeps), 0)
   next.fill(0)
   next.list([BUFFER, LONG])
   f.equal("a read of the file", next.read(file), 0)
   f.equal("its count", next.moved, LONG)
   f.equal("bytes of the file", countOf(next, OWN), LONG)
-  f.isWhole(h)
+  after?.(f, h, next)
+  next.list([BUFFER, PIPE_BYTES])
+  f.equal("a read of all that is in the pipe", next.read(0), 0)
+  f.isTrue(`${next.moved} bytes are left in the pipe`, next.moved! >= FILLED - LONG)
+  writesOn(f, h, next, next, [0, 1])
 }
 
+const brokenIn = (call: string): string => `${call} broke down, and another program follows`
+
 /** Calls that change the files. Each is cut off before every one of its steps. */
-const CUT: Readonly<Record<string, (h: Hand) => unknown>> = {
+const CUT: Readonly<Record<string, (h: Hand) => number>> = {
   "makes a directory": ({ task, world: { by } }) => by.mkdir(task, AT_CWD, "/open/more", 0o755),
   "removes a file": ({ task, world: { by } }) => by.unlink(task, AT_CWD, "/open/b"),
   "moves a directory": ({ task, world: { by } }) =>
@@ -303,45 +381,104 @@ const cutOff = (name: string): string =>
 const FEWEST_STEPS = 40
 const LEADER = 2
 const CTRL_C = 3
-/** A process with a file and a terminal. Its first thread has ended and its other one hasn't begun, so a signal ends it at once. */
+/**
+ * A process with a file, and with the terminal of its session. Its first thread has ended and its other one hasn't begun, so a signal
+ * ends it at once. Answers the terminal.
+ */
 function leaderOf(h: Hand): number {
-  const { kernel } = h.world
-  const { terminals } = addedTo(kernel)
+  const { by, kernel } = h.world
   h.as(LEADER).open("/etc/passwd")
-  const { slot, pid } = h.task
-  const terminal = kernel.update(() => terminals.create(Master.PAGE, 24, 80))
-  for (const field of [P.Session, P.Group]) setProcessWord(kernel, slot, field, pid)
-  setProcessWord(kernel, slot, P.IsPage, 0)
-  kernel.update(() => kernel.giveTerminal!(slot, terminal))
+  const { slot } = h.task
+  by.expectSessionLeader(h.task)
+  const terminal = makeTerminal(kernel)
+  const fd = openSide(kernel, slot, terminal)
+  const isOpen = fd >= 0 && kernel.proc(slot, P.Terminal) === terminal + 1
+  if (!isOpen) throw new Error(`the session has no terminal: ${fd}`)
   thread(h, h.task, false)
-  kernel.end(slot, THREAD_OVER)
+  endProcess(kernel, slot, THREAD_OVER)
   return terminal
 }
-/** False when the call is over before that step. */
-function cutWhileTyping(f: Findings, call: (h: Hand) => unknown, step: number): boolean {
+/** Whether the call had the lock at that step, or `undefined` when it is over before that. */
+function cutWhileTyping(f: Findings, call: (h: Hand) => number, step: number): boolean | undefined {
   const h = new Hand(false)
   const { at, kernel, tasks } = h.world
   const terminal = leaderOf(h)
   let left = Infinity
   const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {
-    if (left-- === 0) throw new RangeError("Maximum call stack size exceeded.")
+    if (left-- === 0) breaksDown()
   })
   const other = newWorker(kernel.memory, at, OTHER, tasks)
   // It plays the page, which leaves a note when somebody else has the lock.
   other.kernel.mutex.mayPark = false
+  const runs = (): boolean => other.kernel.proc(tasks[LEADER]!.slot, P.State) === ProcState.Running
   h.with(doomed).as(0)
   left = step
-  if (!isThrown(() => call(h))) return false
+  let answer: number | undefined
+  const isCut = isThrown(() => void (answer = call(h)))
   left = Infinity
-  addedTo(other.kernel).terminals.type(terminal, Uint8Array.of(CTRL_C))
+  if (!isCut) {
+    f.equal("the whole call", answer, 0)
+    return undefined
+  }
+  const isHeld = h.world.lockHolder !== 0
+  f.isTrue(`step ${step}: the other process has ended too early`, runs())
+  f.equal("keys", pageSide(other.kernel).type(terminal, Uint8Array.of(CTRL_C)), 1)
+  f.equal(`step ${step}: whether the signal waits for the lock`, runs(), isHeld)
   abandonCall(doomed)
-  const isGone = other.kernel.proc(tasks[LEADER]!.slot, P.State) !== ProcState.Running
-  f.isTrue(`step ${step}: the signal has ended the other process`, isGone)
+  f.isTrue(`step ${step}: the signal has not ended the other process`, !runs())
   h.with(other)
   f.isWhole(h)
   f.equal("another Worker's change", other.by.mkdir(h.task, AT_CWD, "/open/another", 0o755), 0)
   f.isWhole(h)
-  return true
+  return isHeld
+}
+function cutAtEachStep(f: Findings, call: (h: Hand) => number): void {
+  let [step, held] = [0, 0]
+  while (f.wrong.length === 0) {
+    const isHeld = cutWhileTyping(f, call, step)
+    if (isHeld === undefined) break
+    if (isHeld) held++
+    step++
+  }
+  if (f.wrong.length > 0) return
+  f.isTrue(`it is over after ${step} steps`, step > FEWEST_STEPS)
+  f.isTrue("it never had the lock when it was cut off", held > 0)
+}
+
+const UNSHOWN =
+  "a print is cut off with its clean-up, and after the next call the page sees all that was printed"
+const [ROWS, COLUMNS] = [24, 80]
+/**
+ * What the page sees after a print whose stack is full from that step on, and what it still finds once somebody has looked after the
+ * terminal. Undefined when the print is over before that step.
+ */
+function printCutOff(f: Findings, step: number): readonly [seen: string, late: string] | undefined {
+  const h = new Hand(false)
+  const { at, kernel, tasks } = h.world
+  const terminal = makeTerminal(kernel)
+  const fd = openSide(kernel, h.task.slot, terminal, false)
+  let left = Infinity
+  const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {
+    if (left-- <= 0) breaksDown()
+  })
+  const page = pageSide(newWorker(kernel.memory, at, OTHER, tasks).kernel)
+  const look = (): string => {
+    const into = new Uint8Array(LITTLE)
+    return new TextDecoder().decode(into.subarray(0, page.look(terminal, into)))
+  }
+  const program = new Program(h.with(doomed))
+  program.fill(OWN)
+  program.list([BUFFER, 5])
+  left = step
+  isThrown(() => program.write(fd))
+  const isOver = left >= 0
+  if (!isOver) isThrown(() => abandonCall(doomed))
+  left = Infinity
+  doomed.kernel.awaitLock()
+  f.equal(`step ${step}: the lock`, kernel.mutex.holder, 0)
+  const seen = look()
+  page.askSize(terminal, ROWS + 1, COLUMNS)
+  return isOver ? undefined : [seen, look()]
 }
 
 /** Its call keeps the file when it begins, and has no other thread any more when it waits. */
@@ -354,7 +491,7 @@ const THIRD_WORKER = OTHER + 1
 const GONE_WITH_LOCK =
   "a Worker has found a broken name, and is gone with the lock before it can say so"
 /** What the Worker that has found a broken name does next, which gives the lock back and ends with an error. */
-const NEXT: Readonly<Record<string, (kernel: Kernel) => void>> = {
+const NEXT: Readonly<Record<string, (kernel: Scheduler) => void>> = {
   "it cleans up": ({ core }) => core!.abandon(),
   "its clean-up was cut off too, so the next call does that": (kernel) => kernel.awaitLock(),
 }
@@ -377,6 +514,13 @@ function findBroken(h: Hand, name: string): number {
   throw new Error("rename returned to the program")
 }
 
+/** What a Worker has noted about the first row that it found broken. */
+const placeIn = (words: Int32Array): string => {
+  const reason = words[G.Broken]!
+  return brokenTable(reason & BrokenWord.PLACE_MASK, reason >>> BrokenWord.PLACE_BITS).message
+}
+const childless = (row: number): string => `Broken kernel table: entry without child at row ${row}`
+
 /** What it throws. */
 function messageOf(act: () => unknown): string {
   try {
@@ -395,6 +539,17 @@ function isToldToLeave(act: () => void): boolean {
   }
 }
 
+/** Another process opens `/open/b` to write until it has this row of the open files. */
+function takesRow({ by, kernel }: World, victim: Task, row: number): boolean {
+  const MOST = 60
+  for (let tries = 0; tries < MOST; tries++) {
+    const fd = by.open(victim, AT_CWD, "/open/b", true, 0, Access.Write, 0, 0)
+    if (fd < 0) throw new Error(`it can't open the file: ${fd}`)
+    if (kernel.file(victim.slot, fd) === row) return true
+  }
+  return false
+}
+
 const cases: Readonly<Record<string, Case>> = {
   [GONE_WITH_LOCK](f) {
     const h = new Hand(false)
@@ -411,7 +566,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("what the page finds", broken.found(), broken.error)
     f.equal("who has the lock then", kernel.mutex.holder, holder)
     f.equal("why the system is over", words[G.Over], Over.STOPPED)
-    const place = `Broken kernel table: entry without child at row ${row}`
+    const place = childless(row)
     f.equal("what it heard", heard.join(), place)
     // The lock never comes back, so a call that asked for it would wait for good.
     const page = coreOf(h.other)
@@ -429,8 +584,9 @@ const cases: Readonly<Record<string, Case>> = {
       (f) => {
         const h = new Hand(false)
         const { at, kernel, store, tasks, words } = h.world
-        findBroken(h, "a")
+        const row = findBroken(h, "a")
         const first = words[G.Broken]
+        f.equal("what is noted", placeIn(words), childless(row))
         f.isTrue("the lock is held", kernel.mutex.held())
         f.isTrue(
           "it leaves",
@@ -438,6 +594,8 @@ const cases: Readonly<Record<string, Case>> = {
         )
         f.equal("the lock", kernel.mutex.holder, 0)
         f.equal("words of the change that are left", store[Head.UNDO], 0)
+        // The next Worker would wait for a lock that never comes back.
+        if (f.wrong.length > 0) return
         // The page hasn't ended this Worker yet.
         findBroken(h.with(newWorker(kernel.memory, at, THIRD_WORKER, tasks)), "b")
         f.equal("the place after somebody else has found another one", words[G.Broken], first)
@@ -446,9 +604,9 @@ const cases: Readonly<Record<string, Case>> = {
     ]),
   ),
   ...Object.fromEntries(
-    Object.entries(BROKEN).map(([name, { call }]): [string, Case] => [
-      `${name} broke down, and another program follows`,
-      (f) => breakDown(f, call),
+    Object.entries(BROKEN).map(([name, broken]): [string, Case] => [
+      brokenIn(name),
+      (f) => breakDown(f, broken),
     ]),
   ),
   [SEND](f) {
@@ -490,7 +648,8 @@ const cases: Readonly<Record<string, Case>> = {
       isThrown(() => {
         atSecondCopy(() => {
           f.equal("the close of the other thread", kernel.core?.close(other.slot, fd), 0)
-          throw new RangeError("Maximum call stack size exceeded.")
+          f.isTrue("the file is still in the table", kernel.file(victim.slot, fd) < 0)
+          breaksDown()
         })
         doomed.read(fd)
       }),
@@ -504,20 +663,27 @@ const cases: Readonly<Record<string, Case>> = {
   ...Object.fromEntries(
     Object.entries(CUT).map(([name, call]): [string, Case] => [
       cutOff(name),
-      (f) => {
-        let step = 0
-        while (f.wrong.length === 0 && cutWhileTyping(f, call, step)) step++
-        if (f.wrong.length === 0) f.isTrue(`it is over after ${step} steps`, step > FEWEST_STEPS)
-      },
+      (f) => cutAtEachStep(f, call),
     ]),
   ),
+  [UNSHOWN](f) {
+    const seen = new Set<string>()
+    for (let step = 0; f.wrong.length === 0; step++) {
+      const printed = printCutOff(f, step)
+      if (!printed) break
+      seen.add(printed[0])
+      f.equal(`step ${step}: what the page finds only later`, printed[1], "")
+    }
+    if (f.wrong.length === 0) f.equal("what it saw", Array.from(seen).join(), ",AAAAA")
+  },
   [`${ALONE}: it is left, and a reader hears of the end of its pipe`](f) {
     const h = new Hand(false)
     const [writer, reader] = [new Program(h), new Program(h)]
     const other = begin(h, writer)
     reader.by = childOf(h, h.task, WORKER)
     jumpOut(f, h, writer, reader, endsSoon(h, other))
-    h.world.kernel.end(reader.by.slot, 0)
+    isAlone(f, h)
+    h.world.processes.end(reader.by.slot, 0)
     reader.by = undefined
     h.world.five.close(1)
     reader.list([BUFFER, LONG])
@@ -557,7 +723,7 @@ const cases: Readonly<Record<string, Case>> = {
     const other = begin(h, program)
     const fd = fileOf(h, program, OWN)
     jumpOut(f, h, program, reader)
-    h.world.kernel.end(other, THREAD_OVER)
+    h.world.processes.end(other, THREAD_OVER)
     f.equal("threads are left", h.world.kernel.hasThreads(h.task.slot), false)
     program.fill(0)
     f.equal("the read of the file", program.read(fd), 0)
@@ -631,42 +797,22 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "a write was left, and another process gets the row of its open file"(f) {
     const h = new Hand(false)
-    const { calls, five, kernel, seat, tasks } = h.world
+    const { five, kernel, root, tasks } = h.world
     const [writer, reader] = [new Program(h), new Program(h)]
     begin(h, writer)
     reader.by = childOf(h, h.task, WORKER)
     jumpOut(f, h, writer, reader)
-    kernel.end(reader.by.slot, 0)
+    endProcess(kernel, reader.by.slot, 0)
     const stale = kernel.file(h.task.slot, 1)
     for (const end of [0, 1]) five.close(end)
-    writer.pipe()
     const victim = tasks[1]!
-    const sizeOf = (): number => {
-      h.as(1)
-      const { size } = h.look("/open/b")
-      h.as(0)
-      return size
-    }
-    const before = sizeOf()
-    const { write } = calls
-    const take = (): boolean => {
-      for (let tries = 0; tries < 60; tries++)
-        if (kernel.file(victim.slot, h.open("/open/b", { write: true })) === stale) return true
-      return false
-    }
-    // Only when the write goes on in TypeScript. Then somebody comes in between.
-    calls.write = (...args: Parameters<typeof write>) => {
-      calls.write = write
-      const { proc } = seat
-      seat.proc = victim
-      f.equal("the row was taken", take(), true)
-      seat.proc = proc
-      return calls.write(...args)
-    }
+    const before = root.read("/open/b").join()
+    f.equal("the row was taken", takesRow(h.other, victim, stale), true)
+    writer.pipe()
+    f.isTrue("the new pipe has that row", kernel.file(h.task.slot, 1) !== stale)
     reader.by = childOf(h, h.task, WORKER)
     writesOn(f, h, writer, reader, [0, 1])
-    calls.write = write
-    f.equal("bytes in the file of the other process", sizeOf() - before, 0)
+    f.equal("the file of the other process", root.read("/open/b").join(), before)
   },
   // With what the one before has noted it would not sleep the first time, but look once more.
   [LEFT_WAIT](f) {
@@ -686,26 +832,32 @@ const cases: Readonly<Record<string, Case>> = {
   },
 }
 
-/** The new pipe of TypeScript takes the free row before anybody else can. */
-const ROW_IS_TAKEN = "a write was left, and another process gets the row of its open file"
 const NEEDS_RUST: ReadonlySet<string> = new Set(
   Object.keys(cases).filter(
     (name) =>
       name === GONE_WITH_LOCK ||
-      name === ROW_IS_TAKEN ||
       name === SEND ||
       name === LAST_USE ||
+      name === UNSHOWN ||
       name.startsWith(ALONE) ||
       Object.keys(NEXT).some((next) => name === foundThen(next)) ||
-      Object.entries(BROKEN).some(([call, { needsRust }]) => needsRust && name.startsWith(call)),
+      Object.entries(BROKEN).some(([call, { inRust }]) => inRust && name === brokenIn(call)),
   ),
 )
+/** They go with that core. */
+const NEEDS_TYPESCRIPT: ReadonlySet<string> = new Set(
+  Object.entries(BROKEN).flatMap(([call, { inRust }]) => (inRust ? [] : [brokenIn(call)])),
+)
 /** Only the build for tests can be cut off at any step. */
-const NEEDS_STEPS: ReadonlySet<string> = new Set([LEFT_WAIT].concat(Object.keys(CUT).map(cutOff)))
+const NEEDS_STEPS: ReadonlySet<string> = new Set(
+  [LEFT_WAIT, UNSHOWN].concat(Object.keys(CUT).map(cutOff)),
+)
 stopClock()
 await chooseCore(chosen, coreFile)
 const isRust = chosen === Core.RUST || chosen === Core.CHECKED
 await runCases(
   cases,
-  (name) => (!isRust && NEEDS_RUST.has(name)) || (!answering.isStepped && NEEDS_STEPS.has(name)),
+  (name) =>
+    (isRust ? NEEDS_TYPESCRIPT : NEEDS_RUST).has(name) ||
+    (!answering.isStepped && NEEDS_STEPS.has(name)),
 )

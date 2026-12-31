@@ -1,7 +1,7 @@
 import { FileState, Head, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
 import { isDirty } from "../../../../kernel/tables/disk.ts"
-import { ROOT_INO, Errno } from "../../../../kernel/tables/files.ts"
-import type { SharedStore } from "../../../kernel/core.ts"
+import { Errno } from "../../../../kernel/tables/files.ts"
+import type { SearchStore } from "./mounted.ts"
 import { fileState, isLetGo, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
 import { SEGMENT, SEGMENT_BLOCKS } from "../../../../store/disk/space.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
@@ -30,7 +30,7 @@ function goOnFrom({ file, told }: Start): { readonly file: Recorder; readonly to
   next.limit = file.limit
   return { file: next, told: told.settled() }
 }
-function save(store: SharedStore, file: Recorder, told: Told): void {
+function save(store: SearchStore, file: Recorder, told: Told): void {
   const errno = store.sync()
   if (errno !== 0) fails(FixedCheck.ROOM, "a program cannot save", `${errno}`)
   told.saved(lastStep(file))
@@ -151,7 +151,7 @@ async function deletedAfterLastSave(start: Start, then: Then): Promise<void> {
       while (fileState(w) !== state) yield 1
     }
     // The names are in memory after that, and no contents, so there is room for new ones.
-    if (store.unlink(ROOT_INO, "/nothing") !== -Errno.NOENT) throw new Error("no names")
+    if (store.unlink("/nothing") !== -Errno.NOENT) throw new Error("no names")
     letGo(w)
     // Before the disk Worker hears of that.
     if (!told.put(store, "/large", 1, LARGE_PAGES)) throw new Error("no room in memory")

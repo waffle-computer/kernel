@@ -2,6 +2,7 @@
  * Do the shared tables say what the model says? This reads the words themselves and none of the calls, so that a mistake
  * in one of them cannot hide behind the same mistake in another.
  */
+import { nameReader } from "../../../packages/waffle/tests/kernel/audit/names.ts"
 import { handlesOf } from "../../../packages/waffle/tests/kernel/audit/handles.ts"
 import { countsOf } from "../../../packages/waffle/tests/kernel/audit/counts.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PageField, PageState } from "../../../packages/waffle/kernel/tables/store.ts"
@@ -51,6 +52,7 @@ export class Match {
    * changes that took is not the model's concern, and `tests/kernel/core/making.ts` tries it.
    */
   takeTimes({ files, store: w, at }: World, now: number): void {
+    const nameOf = nameReader(files)
     const times = new BigInt64Array(w.buffer, w.byteOffset)
     const take = (time: bigint, address: number): bigint => {
       const said = times[address >> 1]!
@@ -65,10 +67,10 @@ export class Match {
       node.ctime = take(node.ctime, row + I.CTIME)
       if (node.type !== FileType.DIR) return
       for (let entry = w[row + I.FIRST]!; entry !== 0; ) {
-        const name = at.dentry + entry * D.WORDS
-        const child = node.names.get(files.nameOf(entry))
-        if (child) visit(child, w[name + D.CHILD]!)
-        entry = w[name + D.NEXT]!
+        const dentry = at.dentry + entry * D.WORDS
+        const child = node.names.get(nameOf(dentry))
+        if (child) visit(child, w[dentry + D.CHILD]!)
+        entry = w[dentry + D.NEXT]!
       }
     }
     visit(this.model.root, ROOT_INO)
@@ -77,6 +79,8 @@ export class Match {
   /** What differs. `slots` are the processes' rows in the kernel. */
   differences(world: World, processes: readonly Process[], slots: readonly number[]): string[] {
     const { files, kernel, at, store: w } = world
+    const nameOf = nameReader(files)
+    const f = new Float64Array(w.buffer, w.byteOffset)
     const bad: string[] = []
     const equal = (what: string, got: unknown, want: unknown): void => void (got !== want && bad.length < MOST && bad.push(`${what}: ${String(got)} instead of ${String(want)}`))
     const found = new Map<Node, number>()
@@ -104,8 +108,9 @@ export class Match {
       const children = Array.from(node.names.values())
       for (let d = w[at.inode + found.get(node)! * I.WORDS + I.FIRST]!; d !== 0 && names.length <= children.length; d = w[at.dentry + d * D.WORDS + D.NEXT]!) {
         const child = children[names.length]
-        names.push(files.nameOf(d))
-        const ino = w[at.dentry + d * D.WORDS + D.CHILD]!
+        const dentry = at.dentry + d * D.WORDS
+        names.push(nameOf(dentry))
+        const ino = w[dentry + D.CHILD]!
         const inside = `${path}/${names.at(-1)}`
         if (child && meet(inside, child, ino) && child.type === FileType.DIR) list(inside, child)
       }
@@ -121,7 +126,7 @@ export class Match {
       equal(`${who}: group`, word(P.Gid), process.gid)
       equal(`${who}: umask`, word(P.Umask), process.umask)
       equal(`${who}: blocked`, word(P.Blocked), bitsOf(process.blocked))
-      equal(`${who}: pending`, kernel.waitingSignals(slot), bitsOf(process.pending))
+      equal(`${who}: pending`, word(P.Pending) | kernel.proc(word(P.Home), P.Shared), bitsOf(process.pending))
       equal(`${who}: caught`, word(P.Caught), bitsOf(process.caught))
       equal(`${who}: ignored`, word(P.Ignored), bitsOf(process.ignored))
       equal(`${who}: ends`, word(P.Kill) !== 0, process.end !== 0)
@@ -144,14 +149,14 @@ export class Match {
       equal(`row ${row}: access`, (flags & ~FILE_PATH_ONLY) >> FILE_ACCESS, file.access)
       equal(`row ${row}: only the path`, (flags & FILE_PATH_ONLY) !== 0, file.isPathOnly)
       equal(`row ${row}: appends`, (flags & FILE_FLAGS & FdFlag.APPEND) !== 0, file.appends)
-      equal(`row ${row}: position`, files.position(handleOf(`row ${row}`, row, file.node)), file.position)
+      const handle = handleOf(`row ${row}`, row, file.node)
+      equal(`row ${row}: position`, f[(at.handle + handle * H.WORDS + H.POSITION) >> 1], file.position)
     }
     equal("rows in use", countsOf(kernel).files, rows.size + processes.length)
     equal("handles in use", handlesOf(files).length, rows.size + processes.length)
     equal("files that share a row", found.size, new Set(found.values()).size)
 
-    const f = new Float64Array(files.memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    const times = new BigInt64Array(files.memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    const times = new BigInt64Array(w.buffer, w.byteOffset)
     const met = new Set<bigint>()
     const timeAt = (what: string, address: number, time: bigint): void => {
       const said = times[address >> 1]!

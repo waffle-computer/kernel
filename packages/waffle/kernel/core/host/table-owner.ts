@@ -1,14 +1,16 @@
 /** One participant in the shared tables. A lock belongs to a particular life of its Worker number. */
-import { BrokenTables } from "./broken-tables.ts"
-import type { HostCalls } from "./host-calls.ts"
-import { BrokenWord } from "./shared-numbers.ts"
-import { type Doing, G, MAX_WORKERS, W, WORKER_BASE } from "../tables/layout.ts"
-import type { UnderLock } from "../tables/lock.ts"
-import type { KernelLayout } from "../tables/memory.ts"
-import { type BellOf, Condemned } from "../tables/process.ts"
-import { Tables } from "../tables/readers.ts"
-import { SharedLock } from "../tables/shared-lock.ts"
-import { settle } from "../tables/undo.ts"
+import { KernelError } from "../../tables/kernel-error.ts"
+import { BrokenTables } from "../broken-tables.ts"
+import type { HostCalls } from "../host-calls.ts"
+import { BrokenWord } from "../shared-numbers.ts"
+import { type Doing, Errno, G, MAX_WORKERS, W, WORKER_BASE } from "../../tables/layout.ts"
+import type { UnderLock } from "../../tables/lock.ts"
+import type { KernelLayout } from "../../tables/memory.ts"
+import { type BellOf, Condemned } from "../../tables/process.ts"
+import { retryIfHeld } from "./held.ts"
+import { Tables } from "../../tables/readers.ts"
+import { SharedLock } from "../../tables/shared-lock.ts"
+import { settle } from "../../tables/undo.ts"
 
 export class TableOwner extends Tables {
   readonly mutex: SharedLock
@@ -26,7 +28,14 @@ export class TableOwner extends Tables {
   }
   private ownCore: HostCalls | undefined
   /** In the page: what makes its core with the first call, and has none while the page has the lock. */
-  pageCore: { readonly ready: HostCalls | undefined; afterDrop?(): void } | undefined
+  pageCore:
+    | {
+        readonly ready: HostCalls | undefined
+        /** Also while the page has the lock. */
+        readonly forNotes?: Pick<HostCalls, "abandon"> | undefined
+        afterDrop?(): void
+      }
+    | undefined
   /** Whether Rust makes changes here too. It takes a signal that waits for a thread for one that another thread has sent. */
   protected get isBesideRust(): boolean {
     return (this.ownCore ?? this.pageCore) !== undefined
@@ -70,8 +79,13 @@ export class TableOwner extends Tables {
     return before
   }
 
-  /** A busy call has not changed anything. Wait for the lock, then let the caller retry on its own. */
+  /**
+   * A busy call has not changed anything. Wait for the lock, then let the caller retry on its own. When the lock is ours, a call was cut
+   * off, and so was `abandon` after it. Then Rust does that once more: only it knows what else a call of it has left to do, such as the
+   * rest of an end or the news for a terminal.
+   */
   awaitLock(): void {
+    if (this.mutex.held() && this.rust) return this.rust.abandon()
     this.take()
     this.finishWait()
   }
@@ -94,6 +108,10 @@ export class TableOwner extends Tables {
   protected mend(): number {
     return settle(this.words, this.at)
   }
+  /** Also while the page has the lock. */
+  private get rust(): Pick<HostCalls, "abandon"> | undefined {
+    return this.ownCore ?? this.pageCore?.forNotes
+  }
 
   /** The same for a change that takes the lock by itself, see `SharedLock.whenFree`. Rust makes it, if it can. */
   whenFree<T>(change: UnderLock<T>): Promise<T>
@@ -115,5 +133,70 @@ export class TableOwner extends Tables {
     if (this.core?.demandWorker()) return
     Atomics.add(this.words, G.Demand, 1)
     Atomics.notify(this.words, G.Demand)
+  }
+
+  /**
+   * Throws `LockTaken` when the page has the lock itself, see `retryIfHeld`: a call through the page must not take it back from an update
+   * still in progress.
+   */
+  mustNotHold(what: string): void {
+    retryIfHeld({ kernel: this, forNotes: this.rust }, what)
+  }
+  private recoveryCore(): HostCalls {
+    const core = this.core
+    if (core) return core
+    this.mustNotHold("recover a Worker")
+    throw new KernelError(Errno.NOMEM, "no core to recover a Worker")
+  }
+
+  condemn(worker: number): void {
+    if (!this.recoveryCore().condemn(worker))
+      throw new KernelError(Errno.IO, "cannot stop a Worker")
+  }
+
+  /** Once death is certain, the old lock must be taken over before anyone waits for it. */
+  async recover(
+    worker: number,
+    isPointless?: () => boolean,
+  ): Promise<{ heldLock: boolean; undone: number }> {
+    let taken = false
+    let undone: number | undefined
+    await this.whenFree(
+      () => {
+        const core = this.recoveryCore()
+        if (!taken) {
+          undone = core.takeOver(worker)
+          taken = true
+        }
+        return core.bury(worker)
+      },
+      Infinity,
+      isPointless,
+    )
+    // A retry after lock contention must not try to take the old lock again.
+    while (await this.whenFree(() => this.recoveryCore().reapStep(), Infinity, isPointless)) {}
+    return { heldLock: undone !== undefined, undone: undone ?? 0 }
+  }
+
+  async revive(worker: number, isPointless?: () => boolean): Promise<void> {
+    await this.whenFree(
+      () => {
+        if (!this.recoveryCore().revive(worker))
+          throw new KernelError(Errno.IO, "cannot reuse a Worker number")
+      },
+      Infinity,
+      isPointless,
+    )
+  }
+
+  async endDiskWaits(isPointless?: () => boolean): Promise<void> {
+    await this.whenFree(
+      () => {
+        if (!this.recoveryCore().endDiskWaits())
+          throw new KernelError(Errno.IO, "cannot wake disk waiters")
+      },
+      Infinity,
+      isPointless,
+    )
   }
 }

@@ -50,7 +50,7 @@ const newEntries = (more: Entries): Entries => ({
   "worker.js": join(TERMINALS, "worker.ts"),
   "disk-worker.js": join(TERMINALS, "disk-worker.ts"),
   "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
-  "lane-worker.js": join(LAB, "threads/lane/worker.ts"),
+  "lane-worker.js": join(PACKAGE, "kernel/lane/worker.ts"),
   "runner.js": join(PACKAGE, "kernel/lane/runner.ts"),
   ...ADAPTER_FILES,
   ...more,
@@ -87,6 +87,8 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
     ...ADAPTER_FILES,
     "page.js": join(HOSTS, "../page/api/browser.ts"),
     "display-worker.js": join(PACKAGE, "browser/display/worker-entry.ts"),
+    // One that a test can stop in the middle of a change.
+    "stuck-worker.js": join(HOSTS, "../../page/page-life/stuck-worker.ts"),
     // One that has a graphics card in every browser.
     "card-worker.js": join(HOSTS, "../page/api/windows/display-worker.ts"),
   }),

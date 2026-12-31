@@ -1,11 +1,11 @@
 import { afterAll, expect, test } from "bun:test"
 import { F, FILE_BASE, G, M, MEMORY_BASE, P, PROC_BASE } from "../../../kernel/tables/layout.ts"
-import { HandleField } from "../core.ts"
+import { HandleField, MAX_FILES } from "../core.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { chooseForFile } from "../scene.ts"
 import { holderOf } from "../lock-keeper.ts"
 import { makeWorld } from "../world.ts"
-import { auditKernel, auditLive, auditNow } from "../audit/kernel.ts"
+import { auditKernel, auditLive, auditNow, auditSystem } from "../audit/kernel.ts"
 import { auditFiles } from "../audit/files.ts"
 
 await chooseForFile(afterAll)
@@ -66,4 +66,49 @@ test("the audit names a handle past the end of the store", () => {
   store[Head.HANDLE_HIGH] = handle + 1
   const message = `handle ${handle} of file undefined names row NaN, which is Free`
   expect(auditFiles(kernel, files)).toContain(message)
+})
+
+const WORKER = 1
+const INO = 2
+/** A Worker has a file open for itself. Answers the handle, and what closes it. */
+function openInWorker({ at, store }: ReturnType<typeof makeWorld>) {
+  const handle = store[Head.HANDLE_HIGH]!++
+  const row = at.handle + handle * HandleField.WORDS
+  store[row + HandleField.OWNER] = MAX_FILES + WORKER + 1
+  store[row + HandleField.INODE] = INO
+  const close = (): void => void (store[row + HandleField.INODE] = 0)
+  const message = `handle ${handle} of file ${INO} names row ${MAX_FILES + WORKER}, which is Free`
+  return { close, message }
+}
+
+test("the audit of a system waits until a Worker has closed its own file", async () => {
+  const world = makeWorld()
+  const { close, message } = openInWorker(world)
+  expect(auditNow(world.kernel, world.files)).toEqual([message])
+  let isOver = false
+  const audit = auditSystem(world, Infinity).finally(() => (isOver = true))
+  await Bun.sleep(30)
+  expect({ isOver, holder: holderOf(world.kernel) }).toEqual({ isOver: false, holder: 0 })
+  close()
+  expect(await audit).toEqual([])
+  expect(holderOf(world.kernel)).toBe(0)
+})
+
+test("a file that a Worker never closes is wrong", async () => {
+  const world = makeWorld()
+  const { message } = openInWorker(world)
+  expect(await auditSystem(world, 30)).toEqual([message])
+  expect(holderOf(world.kernel)).toBe(0)
+})
+
+test("the audit does not wait for a Worker when the handle of a row is wrong", async () => {
+  const world = makeWorld()
+  const { kernel, files, words, tasks } = world
+  const { message } = openInWorker(world)
+  const file = words[PROC_BASE + tasks[0]!.slot * P.WORDS + P.Cwd]! - 1
+  words[FILE_BASE + file * F.WORDS + F.Target] = 0
+  const wrong = auditFiles(kernel, files)
+  expect(wrong).toHaveLength(2)
+  expect(wrong).toContain(message)
+  expect(await auditSystem(world, Infinity)).toEqual(wrong)
 })

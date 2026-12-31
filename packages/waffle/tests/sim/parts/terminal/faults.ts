@@ -3,7 +3,7 @@ import { Source } from "../changes.ts"
 import { PartProperty } from "../rules.ts"
 import { TerminalProperty } from "./properties.ts"
 
-const { JOBS, KERNEL, LINE, PAGE_SCREEN, TTY } = Source
+const { JOBS, KERNEL, LINE, PAGE_SCREEN, TABLES, TTY } = Source
 const {
   ANSWERS,
   ECHO,
@@ -13,6 +13,7 @@ const {
   INPUT,
   LEFT,
   LINES,
+  OWN_WORD,
   ROW,
   SCREEN,
   SETTINGS,
@@ -246,6 +247,14 @@ const ofInput = [
     "    if (tenthsOf(read) > 0) this.setLimit(line, state, tenthsOf(read))\n",
     "",
   ),
+  // This core leaves the keys in the terminal until there are enough.
+  fault(
+    "read-waits-although-there-are-enough-keys",
+    GOES_ON,
+    LINE,
+    "this.readable < Math.min(into.length, least)",
+    "this.readable <= Math.min(into.length, least)",
+  ),
   fault("read-gives-up-too-early", LINES, TTY, "const TENTH_MS = 100\n", "const TENTH_MS = 60\n"),
   // It goes on when its time is over, and not when more keys come.
   fault(
@@ -254,6 +263,37 @@ const ofInput = [
     TTY,
     "      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)\n",
     "      if (state.until < Infinity) return this.kernel.block(slot)\n      return this.kernel.waitOn(slot, rowOf(terminal) + Y.ReadWait)\n",
+  ),
+  fault(
+    "reader-not-told-of-new-keys",
+    GOES_ON,
+    TTY,
+    "    if (line.arrived !== arrived || line.hasInput) this.kernel",
+    "    if (line.arrived !== arrived && false) this.kernel",
+  ),
+  // The wake for the second line comes in time, and the reader has waited for that of the first one since that was typed.
+  fault(
+    "reader-told-only-of-the-second-line",
+    GOES_ON,
+    TTY,
+    "    if (line.arrived !== arrived || line.hasInput) this.kernel",
+    "    if (line.finishedLines > 1) this.kernel",
+  ),
+  // Whoever has the keys takes it off the list at once.
+  fault(
+    "reader-told-with-the-next-change",
+    GOES_ON,
+    TTY,
+    "    if (line.arrived !== arrived || line.hasInput) this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)\n",
+    `    if (line.arrived !== arrived || line.hasInput) {
+      const { wakes } = this.kernel
+      const before = wakes.length
+      this.kernel.wakeWaiters(rowOf(terminal) + Y.ReadWait)
+      const late = wakes.splice(before)
+      wakes.push(...(this.late ?? []))
+      this.late = late
+    }
+`,
   ),
   // Whoever comes with keys after that finds nobody whom it could tell.
   fault(
@@ -302,6 +342,28 @@ const ofInput = [
     TTY,
     "    this.line(terminal).setTermios(next)\n    this.goOn(terminal)\n",
     "    this.line(terminal).setTermios(next)\n",
+  ),
+]
+const SLEEPS = "  sleep(kernel.words, wakeWordOf(kernel), seen, limitMs)\n"
+const sleepsElsewhere = (when: string): string => `  const isWrong = ${when}
+  const word = wakeWordOf(kernel) + (isWrong ? KernelRows.W.Used - KernelRows.W.Wake : 0)
+  sleep(kernel.words, word, isWrong ? Atomics.load(kernel.words, word) : seen, limitMs)
+`
+/** Where programs sleep. Both cores leave that to the same function. */
+const ofSleep = [
+  fault(
+    "sleeps-for-another-word-until-its-time-is-over",
+    OWN_WORD,
+    TABLES,
+    SLEEPS,
+    sleepsElsewhere("limitMs < Infinity"),
+  ),
+  fault(
+    "sleeps-for-another-word-without-an-end",
+    OWN_WORD,
+    TABLES,
+    SLEEPS,
+    sleepsElsewhere("limitMs === Infinity"),
   ),
 ]
 /** Whom the terminal stops and ends. */
@@ -383,7 +445,7 @@ const ofTheRow = [
     "nobody-looks-for-notes-after-the-lock",
     LEFT,
     TTY,
-    "    kernel.mutex.onDropped = () => kernel.pageCore ? kernel.pageCore.afterDrop?.() : this.serveNotes()\n",
+    "      if (kernel.core) return kernel.core.lookAfter()\n      this.serveNotes()\n",
     "",
   ),
   fault(
@@ -416,4 +478,4 @@ const ofTheRow = [
   ),
 ]
 
-export const faults = ofOutput.concat(ofInput, ofPrograms, ofTheRow)
+export const faults = ofOutput.concat(ofInput, ofSleep, ofPrograms, ofTheRow)

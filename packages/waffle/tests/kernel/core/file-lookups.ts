@@ -3,12 +3,13 @@
  * file, and gets the row of the one before. The call is for the file before, or for what is at the descriptor now, and never for the
  * file of that process. Its position stays, and its kind, its rights and its volume count for nobody else. `between.ts` runs these.
  */
+import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
 import { Device } from "../../../kernel/abi/file-calls.ts"
 import { Access, Errno, F, THREAD_OVER } from "../../../kernel/tables/layout.ts"
-import { Head } from "../../../kernel/tables/store.ts"
-import { AT_CWD } from "../world.ts"
+import { HandleField, Head } from "../../../kernel/tables/store.ts"
+import { AT_CWD, type World } from "../world.ts"
 import type { atEachStep } from "./between.ts"
 import { EventProgram } from "./eventful-program.ts"
 import { Program } from "./program.ts"
@@ -33,6 +34,11 @@ function openFor({ task, world: { by } }: Hand, path: string, access: Access): n
 /** The end that reads. */
 function pipeOf({ task, world: { by } }: Hand): number {
   return by.pipe(task)[0]
+}
+/** Where the next byte of an open file is, as its handle has it. */
+export function positionAt({ store, at }: World, handle: number): number {
+  const place = at.handle + handle * HandleField.WORDS + HandleField.POSITION
+  return new Float64Array(store.buffer, store.byteOffset)[place >> 1]!
 }
 const epollOf = (h: Hand): number => new EventProgram(h).epoll() ?? -1
 
@@ -147,13 +153,13 @@ const saving: Use = {
   name: "fsync",
   before: saved(Errno.IO, 1),
   call(h, fd) {
-    const { store, kernel } = h.world
+    const { store, wakes } = h.world
     const before = store[Head.SYNC_WANT]!
     const program = new Program(h)
     program.onPark = () => {
       store[Head.SYNC_DONE] = store[Head.SYNC_WANT]!
       store[Head.SYNC_ERRNO] = Errno.IO
-      kernel.wakeDiskWaiters()
+      wakes.diskAnswered()
     }
     const errno = program.sync(fd)!
     if (tallies.at(-1)?.calls.fd_sync?.missed !== 0) return "it goes on to TypeScript"
@@ -277,7 +283,8 @@ function tryRace(eachStep: typeof atEachStep, race: Race, then: Then, bad: strin
   const { use, next, after, foreigner = FILE_THAT_IS_READ } = race
   const name = nameOf(race, then)
   const h = new Hand(true)
-  const { root, kernel, files } = h.world
+  const { root, kernel } = h.world
+  const isOpen = (fd: number): boolean => kernel.file(h.task.slot, fd) >= 0
   root.mount(FOLDER)
   root.device(ZEROS, Device.ZERO)
   root.device(NO_ROOM, Device.FULL)
@@ -298,8 +305,9 @@ function tryRace(eachStep: typeof atEachStep, race: Race, then: Then, bad: strin
       theirs === undefined ? by.close(helper, fd) : by.dup(helper, theirs, fd, true, false) - fd
     if (errno !== 0) throw new Error(`${name}: it stays`)
     // Then the program has it open once, as a file that nobody shares.
-    if (theirs !== undefined) by.close(helper, theirs)
-    if (then === Then.Ends) kernel.end(helper.slot, THREAD_OVER)
+    if (theirs !== undefined && (by.close(helper, theirs) !== 0 || isOpen(theirs)))
+      throw new Error(`${name}: the other number stays`)
+    if (then === Then.Ends) endProcess(kernel, helper.slot, THREAD_OVER)
     const foreign = foreigners[foreigner](other)
     if (foreign < 0 || kernel.file(other.task.slot, foreign) !== row)
       throw new Error(`${name}: the row goes to nobody`)
@@ -313,7 +321,7 @@ function tryRace(eachStep: typeof atEachStep, race: Race, then: Then, bad: strin
     const heard = use.call(h, fd, position)
     const wanted = isReplaced ? after : use.before
     if (heard !== wanted) bad.push(`${name}, at step ${step}: ${heard} instead of ${wanted}`)
-    const theirPosition = foreignHandle === undefined ? 0 : files.position(foreignHandle)
+    const theirPosition = foreignHandle === undefined ? 0 : positionAt(h.world, foreignHandle)
     if (theirPosition !== 0)
       bad.push(`${name}, at step ${step}: the other process is at ${theirPosition}`)
   })

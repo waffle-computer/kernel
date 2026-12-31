@@ -92,6 +92,25 @@ function errnoOf(work: () => unknown): number | undefined {
   }
   return undefined
 }
+test("an option that createRuntime doesn't have is refused by its name", () => {
+  const gone = {
+    onProcessAdmission: () => {},
+    observeOperations: true,
+    hostIdentity: {},
+    processHost: () => {},
+  }
+  // JavaScript can say what the types don't let.
+  const start = (options: object) => () => createRuntime(options as RuntimeOptions)
+  for (const [name, value] of Object.entries(gone))
+    expect(start({ [name]: value })).toThrow(`createRuntime has no option ${name}`)
+  for (const name of ["fs", "preview1", "notification", "processOwner"])
+    expect(start({ workers: { [name]: "/worker.js" } })).toThrow(
+      `createRuntime has no option workers.${name}`,
+    )
+  expect(runtimeAvailability().state).toBe("free")
+  // One that isn't set asks for nothing.
+  expect(readLife({ observeOperations: undefined } as RuntimeOptions).volume).toBeUndefined()
+})
 test("a volume's file has a name that is possible, and that no other one begins with", () => {
   const fileOf = (name: string): string | undefined => readLife(saved({ name })).volume
   expect(fileOf("my.app/v1")).toBe("my%2Eapp%2Fv1")

@@ -5,17 +5,18 @@
 // First, before anybody keeps the clock.
 import { everyLook } from "./moving-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
-import { Ready, Disposition } from "../../../kernel/tables/process.ts"
+import { Clock, FdFlag, SignalMode } from "../../../kernel/abi/wire.ts"
+import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { Ioctl } from "../../../kernel/tables/termios.ts"
 import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { Errno, F, I, P, PIPE_BASE, Signal } from "../../../kernel/tables/layout.ts"
+import { comparisonKernel } from "../host-reply.ts"
 import { stopClock, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
-import { EventProgram, setOf } from "./eventful-program.ts"
+import { EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, holdsTime, isInRust, onWaits, runCases } from "./findings.ts"
 import { type Asked, atMoment, forEnd, forErrors, inTime, toRead, toWrite } from "./polling.ts"
@@ -64,6 +65,20 @@ function eventWith(h: Hand, low: number, high = 0): number {
 }
 const signalFile = (h: Hand, signal: Signal): number =>
   new EventProgram(h).signalfd(-1, setOf(signal))!
+/** The page can make a pipe that wakes `source` with the first request for its bytes. Its ends are descriptors of `source`. Answers the reading one. */
+function deferredPipe(f: Findings, { world: { kernel, processes } }: Hand, source: number): number {
+  const { core } = kernel
+  const made = core ? core.pipes(source, 1, true) : processes.pipes(source, 1)
+  if (typeof made === "number") throw new Error(`no pipe: ${made}`)
+  const read = made[0]![0]
+  const row = PIPE_BASE + kernel.fileWord(kernel.file(source, read), F.Target) * I.WORDS + I.Source
+  if (!core) {
+    const owner = comparisonKernel(kernel)
+    owner.update(() => owner.set(row, source + 1))
+  }
+  f.equal("who hears of the first request", kernel.words[row], source + 1)
+  return read
+}
 /** That this poll has to wait, and after how many milliseconds it would look again. */
 function sleeps(f: Findings, h: Hand, program: Program, wanted: number, ...asked: Asked[]): void {
   let sleeps = 0
@@ -84,14 +99,13 @@ const cases: Readonly<Record<string, Case>> = {
     eventsOf(h.world)
     const program = new EventProgram(h)
     const [read, poll, watch, count, writer] = [0, 2, 4, 6, 7]
-    const source = childOf(h, h.task, WORKER)
-    for (const fd of [read, poll, watch, count]) {
-      program.pipe()
-      const pipe = kernel.fileWord(kernel.file(h.task.home, fd), F.Target)
-      kernel.update(() => kernel.set(PIPE_BASE + pipe * I.WORDS + I.Source, source.slot + 1))
-    }
-    const before = kernel.proc(source.slot, P.Wake)
-    const wakes = () => kernel.proc(source.slot, P.Wake) - before
+    const source = h.task.slot
+    for (const fd of [read, poll, watch, count])
+      f.equal("where it is read", deferredPipe(f, h, source), fd)
+    // The child has the same ends, and asks.
+    const reader = (program.by = childOf(h, h.task, WORKER))
+    const before = kernel.proc(source, P.Wake)
+    const wakes = () => kernel.proc(source, P.Wake) - before
     const now = inTime(Clock.MONOTONIC, 0)
     f.equal("poll for errors", program.poll(forErrors(poll), now), 0)
     f.equal("only a writer asks", program.ioctl(writer, Ioctl.FIONREAD), 0)
@@ -101,14 +115,13 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("poll with data", program.poll(toRead(count), now), 0)
     reads(f, program, count)
     f.equal("no request for data", wakes(), 0)
-    f.equal("nonblocking", by.setFlags(h.task, read, FdFlag.NONBLOCK), 0)
+    f.equal("nonblocking", by.setFlags(reader, read, FdFlag.NONBLOCK), 0)
     program.list([BUFFER, 1])
     f.equal("an empty pipe", program.read(read), Errno.AGAIN)
     f.equal("the source heard the read", wakes(), 1)
     // A timer after the pipe used to make Rust retry after it had already queued the wake.
-    const timing = new Timing(h)
-    const timer = timing.create()
-    timing.set(timer, LONG_MS)
+    const timer = program.timerfd(Clock.MONOTONIC)!
+    f.equal("arm a timer", program.setTime(timer, inMs(LONG_MS)), 0)
     f.equal("poll with an armed timer", program.poll(toRead(poll), toRead(timer), now), 0)
     f.equal("the source heard the poll", wakes(), 2)
     const epoll = program.epoll()!
@@ -245,9 +258,9 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     const program = new Program(h)
     const [ours, others] = [signalFile(h, Signal.INT), signalFile(h, Signal.TSTP)]
-    h.world.kernel.changeMask(h.task.slot, 0, 1 << Signal.INT)
+    h.world.signals.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
     f.equal("no signal: a poll", program.poll(toRead(ours), toRead(others)), undefined)
-    h.world.kernel.kill(h.task.pid, Signal.INT)
+    h.world.signals.kill(h.task.pid, Signal.INT)
     asks(f, program, "one of the two", "1 in", toRead(ours), toRead(others), toWrite(ours))
     isInRust(f, h, "poll_oneoff")
   },
@@ -275,7 +288,6 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "each kind of file ends the wait of a poll"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const [program, writer, timing] = [new Program(h), new Program(h), new Timing(h)]
     const watching = new Watching(h)
     const counter = new EventProgram(h)
@@ -289,7 +301,7 @@ const cases: Readonly<Record<string, Case>> = {
     program.pipe()
     const [watched, watchedEnd] = [9, 10]
     watching.control(epoll, Ctl.ADD, watched, Ready.In)
-    kernel.changeMask(h.task.slot, 0, 1 << Signal.INT)
+    h.world.signals.changeMask(h.task.slot, MaskChange.Block, 1 << Signal.INT)
     const all = [toRead(0), toWrite(3), toRead(empty), toWrite(full)].concat(
       [timer, signals, epoll].map(toRead),
     )
@@ -301,8 +313,11 @@ const cases: Readonly<Record<string, Case>> = {
       "4 out": [() => void counter.take(full), () => void counter.add(full, isFull)],
       "5 in": [() => timing.set(timer, -1), () => timing.set(timer, undefined)],
       "6 in": [
-        () => void kernel.kill(h.task.pid, Signal.INT),
-        () => void kernel.takeSignal(h.task.slot, Signal.INT),
+        () => void h.world.signals.kill(h.task.pid, Signal.INT),
+        () => {
+          f.equal("take the pending signal", program.takeSignal(setOf(Signal.INT), 0n), 0)
+          f.equal("which signal", program.taken[0], Signal.INT)
+        },
       ],
       "7 in": [() => writes(f, writer, watchedEnd), () => reads(f, writer, watched)],
     }
@@ -405,7 +420,8 @@ const cases: Readonly<Record<string, Case>> = {
     const [program, watching, timing] = [new Program(h), new Watching(h), new Timing(h)]
     const [timer, inner] = [timing.create(), watching.create()]
     watching.control(inner, Ctl.ADD, timer, Ready.In)
-    const asked = [timer, inner, timer, inner, timer, inner].map(toRead)
+    const copies = [timer, inner].map((fd) => program.dup(fd, 0)!)
+    const asked = [timer, inner].concat(copies, timer, inner).map(toRead)
     const all = asked.map((_, index) => `${index + 1} in`).join(", ")
     const heard = new Set<string>()
     // The clock goes on with each look at it, so the timer comes due between two looks, sooner or later in a poll.
@@ -480,21 +496,20 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "every handler ends a poll"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const program = new Program(h)
     program.pipe()
-    kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    h.world.by.setSignal(h.task, Signal.INT, SignalMode.HANDLE)
     let handled = 0
     program.place.seat.dispatch = () => {
-      if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+      if (h.world.signals.claimSignal(h.task.slot) !== Signal.INT) return 0
       handled++
       return RAN_AND_RESTARTS
     }
-    onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+    onWaits(program, () => void h.world.signals.kill(h.task.pid, Signal.INT))
     f.equal("poll", program.poll(toRead(0)), Errno.INTR)
     f.equal("its count", program.moved, undefined)
     f.equal("handlers that ran", handled, 1)
-    onWaits(program, () => void kernel.kill(h.task.pid, Signal.INT))
+    onWaits(program, () => void h.world.signals.kill(h.task.pid, Signal.INT))
     f.equal("ppoll", program.ppoll(undefined, toRead(0)), -Errno.INTR)
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")
@@ -593,7 +608,6 @@ const cases: Readonly<Record<string, Case>> = {
     program.by = undefined
     f.equal("woken by a poll", Array.from(woken).join(), "")
     writes(f, program, 1)
-    kernel.update(() => {})
     f.equal("woken by a write", Array.from(woken).join(), `${child.slot}`)
     f.isWhole(h)
     isInRust(f, h, "poll_oneoff")

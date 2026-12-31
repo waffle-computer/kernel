@@ -8,7 +8,7 @@ import {
   type NetOutboundStream,
   type NetworkEgress,
 } from "../../browser/net/outbound.ts"
-import { type Kernel, type Sockets, unlessTold } from "../core.ts"
+import { Kernel, unlessTold } from "../core.ts"
 import { Ready } from "../tables/process.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE, WOULD_BLOCK } from "../tables/layout.ts"
 import type { Settled, UnderLock } from "../tables/lock.ts"
@@ -18,13 +18,18 @@ import { ECANCELED } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
 import { IpFamily, IPV4_BYTES } from "../../browser/net/net-constants.ts"
 import { unmapped } from "../../browser/net/own-address.ts"
-import type { PageInRust } from "../core/page-in-rust.ts"
+import type { PageInRust, PageOwner } from "../core/page-in-rust.ts"
 import type { SocketLook } from "../core/host-calls.ts"
-import { addedTo } from "../core-install.ts"
+import { type SocketRows, socketRows } from "./listening.ts"
 import { Lookout } from "../events/lookout.ts"
 import { letGo, MOST_STALL_MS, opened, relay } from "./far-side.ts"
 import { SocketsInTypeScript } from "./in-typescript.ts"
 import { type Arrived, type Here, MOST_NEWS, type PageSockets, type Server } from "./tables.ts"
+
+function comparison(kernel: PageOwner): Kernel {
+  if (kernel instanceof Kernel) return kernel
+  throw new Error("no TypeScript socket tables")
+}
 
 const CHUNK = 65536
 /** So long a listener waits after a table was full, and each time twice as long. */
@@ -185,9 +190,9 @@ export class Outside {
   /** Its row may belong to another process from then on, so it leaves the tables alone. */
   private isStopped = false
   private constructor(
-    readonly kernel: Kernel,
+    readonly kernel: PageOwner,
     /** For a look at the tables without their lock. */
-    readonly sockets: Sockets,
+    readonly sockets: SocketRows,
     private readonly calls: PageSockets,
     readonly slot: number,
     load: NamesLoader,
@@ -206,15 +211,16 @@ export class Outside {
         woken === slot && !this.isStopped ? queueMicrotask(() => this.look()) : others?.(woken)
   }
   static async start(
-    kernel: Kernel,
+    kernel: PageOwner,
     { load = loadNames, patience = endless, mostStall = MOST_STALL_MS, core }: OutsideOptions = {},
   ): Promise<Outside> {
-    const { sockets } = addedTo(kernel)
-    const make = core ? () => core.newProcess() : () => kernel.createHost(kernel.worker)
+    const sockets = socketRows(kernel.words)
+    const make = core ? () => core.newProcess() : () => comparison(kernel).createHost(kernel.worker)
     const slot = await answered(whenFree(kernel, patience, make))
     if (slot < 0) throw new SocketError(-slot)
-    const calls =
-      core?.socketsOf(slot, sockets) ?? new SocketsInTypeScript(kernel, slot, new Uint8Array(CHUNK))
+    const calls = core
+      ? core.socketsOf(slot, sockets)
+      : new SocketsInTypeScript(comparison(kernel), slot, new Uint8Array(CHUNK))
     try {
       const news = await answered(whenFree(kernel, patience, () => calls.openNews()))
       if (news < 0) throw new SocketError(-news)
@@ -253,7 +259,7 @@ export class Outside {
     const isPointless = patience()
     const change = calls.takesLock
       ? kernel.whenFree(whole, undefined, isPointless)
-      : kernel.whenTaken(whole, undefined, isPointless)
+      : comparison(kernel).whenTaken(whole, undefined, isPointless)
     return (await answered(change)) as T
   }
   /** The same for a connection, as long as it is open. */
@@ -331,14 +337,8 @@ export class Outside {
     return connection
   }
   /** From now on it hears its news. */
-  private async heard(connection: Connection): Promise<Connection> {
-    try {
-      await this.watch(connection, Ctl.ADD, NEWS)
-      return connection
-    } catch (error) {
-      await connection.close()
-      throw error
-    }
+  private heard(connection: Connection): Promise<Connection> {
+    return this.kept(connection, this.watch(connection, Ctl.ADD, NEWS))
   }
   async close(connection: Connection): Promise<void> {
     const { fd } = connection
@@ -443,13 +443,13 @@ export class Outside {
     const binding = this.must(socket, (calls, fd) => calls.bind(fd, port))
     return this.kept(socket, binding)
   }
-  /** The socket after this step. One that is no use is given back. */
+  /** The socket after this step. One that is no use is given back, and whoever asked hears why it is none. */
   private async kept(socket: Connection, step: Promise<unknown>): Promise<Connection> {
     try {
       await step
       return socket
     } catch (error) {
-      await socket.close()
+      await socket.close().catch(ignore)
       throw error
     }
   }
@@ -512,7 +512,9 @@ export class Outside {
   async gateway(way: NetworkEgress): Promise<number> {
     if (way.resolve) this.names = await this.startNames()
     const listener = await this.socket()
-    const number = await this.must(listener, (calls, fd) => calls.openGateway(fd))
+    const opening = this.must(listener, (calls, fd) => calls.openGateway(fd))
+    await this.kept(listener, opening)
+    const number = await opening
     this.ways.set(number, { way, listener })
     const take = (inner: Connection): void =>
       void this.endable((abort) => this.carry(inner, way, abort)).catch(ignore)
@@ -603,7 +605,7 @@ function endsWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
 }
 /** Makes a call that takes the lock by itself, as soon as nobody else has that. Nothing when it took too long. */
 function whenFree<T>(
-  kernel: Kernel,
+  kernel: PageOwner,
   patience: Patience,
   work: UnderLock<T>,
 ): Promise<{ readonly answer: T } | undefined> {

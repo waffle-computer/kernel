@@ -83,10 +83,14 @@ const WITHOUT_RUST = new Set(
     "facts.ts",
     "long-times.ts",
     "new-files.ts",
+    // Both cores consult the same queue and process rows when scheduling Workers.
+    "host/scheduler.ts",
     "shared-numbers.ts",
     "source.ts",
     // Both cores use the same host lock, table readers and retirement checks.
-    "table-owner.ts",
+    "host/table-owner.ts",
+    // That lock's owner asks here whether the page has it already. It only needs what is in `tables/`.
+    "host/held.ts",
   ].map((file) => `${CORE}${file}`),
 )
 

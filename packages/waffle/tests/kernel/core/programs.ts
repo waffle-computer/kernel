@@ -1,6 +1,5 @@
 /** The calls of a program, for the small kernels of `../world.ts`, which have none. */
 import { setProcessWord } from "../processes.ts"
-import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, parkPlacement, type Placement, type Seat } from "../../../kernel/abi/placement.ts"
 import { TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
@@ -125,7 +124,7 @@ export function joinApp(
 export const parking: { park?: (() => void) | undefined } = {}
 
 const placementOf = ({ calls }: World, seat: () => Seat<Task>): Placement<Task> =>
-  parkPlacement(calls as Calls<Task>, () => {
+  parkPlacement(calls, () => {
     if (!parking.park) throw new StillWaits(seat())
     parking.park()
   })
@@ -317,6 +316,8 @@ export const besideBlocks = (h: Hand): string => {
 }
 /** How many bytes the last call has moved. */
 export const moved = (h: Hand): number => placeOf(h.world).guest.view.getUint32(OUT, true)
+/** From now on `moved` doesn't tell of the call before any more. */
+export const forgetMoved = (h: Hand): void => void wordAt(h, OUT, 0)
 /** What a program wants to do with a file, as `open` gets it. */
 export enum Rights {
   NONE = 0,
@@ -351,8 +352,8 @@ export function lock(
 }
 /** From now on a handler of the program takes the signal, and the call that it runs in ends with that. */
 export function handles(h: Hand, signal: Signal): void {
-  const { kernel } = h.world
-  placeOf(h.world).seat.dispatch = () => (kernel.claimSignal(h.task.slot) === signal ? 1 : 0)
+  placeOf(h.world).seat.dispatch = () =>
+    h.world.signals.claimSignal(h.task.slot) === signal ? 1 : 0
 }
 export const pipe = (h: Hand, flags = 0): number => made(h, PROC, "pipe2", OUT, flags)
 export const read = (h: Hand, fd: number, ...lengths: number[]): number =>

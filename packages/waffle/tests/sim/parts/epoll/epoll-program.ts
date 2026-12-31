@@ -1,11 +1,11 @@
 /** The program that changes an epoll, its parent that waits for news, and the page that ends one of them and writes. */
+import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { EpollBit } from "../../../../kernel/tables/events.ts"
-import { Epolls, type Kernel, KernelRows, ModuleRows } from "../../../kernel/core.ts"
+import { Epolls, Kernel, KernelRows, ModuleRows } from "../../../kernel/core.ts"
 import { Errno } from "../../../../kernel/tables/layout.ts"
 import { Ready } from "../../../../kernel/tables/process.ts"
 import { Seen } from "../../lock/watch.ts"
-import { pipesOfPage } from "../../rust/core.ts"
 import type { Context, Rules, Subject } from "../../threads.ts"
 import { Called, CallWatch } from "../calls.ts"
 import { nameOf } from "../names.ts"
@@ -60,7 +60,7 @@ function read(calls: EpollCalls, hasBytes: boolean): number {
   const count = calls.read(FROM, new Uint8Array(MOST))
   return count === (hasBytes ? 1 : -Errno.AGAIN) ? 0 : count
 }
-function change(context: Context<EpollPlan>, kernel: Kernel): void {
+function change(context: Context<EpollPlan>, kernel: WorkerKernel): void {
   const { plan, note, atRisk } = context
   const { reads, hasBytes, how, which, now } = plan
   const calls = epollCallsFor(kernel, PROGRAM_SLOT)
@@ -70,7 +70,7 @@ function change(context: Context<EpollPlan>, kernel: Kernel): void {
   const upper = upperHalfOf(number)
   note(N.CHANGED, calls.control(EPOLL, how, fdOf(which), EVENTS[now], number, upper))
 }
-function hear(context: Context<EpollPlan>, kernel: Kernel): void {
+function hear(context: Context<EpollPlan>, kernel: WorkerKernel): void {
   const { plan, note } = context
   const calls = epollCallsFor(kernel, PARENT_SLOT)
   const tell = (number: number, upper: number, events: number) =>
@@ -78,23 +78,23 @@ function hear(context: Context<EpollPlan>, kernel: Kernel): void {
   note(N.HEARD, calls.wait(EPOLL, plan.most, tell))
 }
 async function endAndWrite(context: Context<EpollPlan>): Promise<void> {
-  const { plan, note, terminate, gone, beMainThread, wasm } = context
+  const { plan, note, terminate, gone, beMainThread } = context
   const rest = () => new Promise((resolve) => void setTimeout(resolve, LONG_MS))
   beMainThread()
-  const { kernel, files } = tablesForPage(context)
-  if (!wasm) new Epolls(kernel)
+  const { kernel } = tablesForPage(context)
+  if (kernel instanceof Kernel) new Epolls(kernel)
   await rest()
   const { ends } = plan
   if (ends !== undefined) {
     terminate(ends)
-    await new Undertaker(kernel, files).find({ number: ends, gone: gone(ends) })
+    await new Undertaker(kernel).find({ number: ends, gone: gone(ends) })
     note(N.BURIED)
     await rest()
   }
   note(N.WRITES)
   const slot = survivorOf(plan)
-  if (!wasm) return void (await kernel.whenTaken(() => write(kernel, slot)))
-  const pipes = pipesOfPage(kernel, wasm, slot)
+  if (kernel instanceof Kernel) return void (await kernel.whenTaken(() => write(kernel, slot)))
+  const pipes = kernel.page.pipesOf(slot)
   await kernel.whenFree(() => pipes.write(TO, byte))
 }
 

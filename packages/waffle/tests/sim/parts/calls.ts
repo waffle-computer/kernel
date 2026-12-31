@@ -19,7 +19,7 @@ export const FIRST_OF_PART = 300
 const PAGE_WORDS: ReadonlySet<number> = new Set([K.G.ScreenWake, K.G.OverWake])
 const isField = (address: number, base: number, words: number, rows: number, field: number) =>
   address >= base && address < base + rows * words && (address - base) % words === field
-const isCall = (address: number): boolean =>
+export const isCall = (address: number): boolean =>
   PAGE_WORDS.has(address) ||
   isField(address, K.WORKER_BASE, K.W.WORDS, K.MAX_WORKERS, K.W.Wake) ||
   isField(address, K.PROC_BASE, K.P.WORDS, AT.processes, K.P.Wake)

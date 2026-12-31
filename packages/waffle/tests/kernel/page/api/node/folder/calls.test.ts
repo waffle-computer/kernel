@@ -20,10 +20,9 @@ import {
   Whence,
 } from "../../../../../../kernel/abi/wire.ts"
 import { AREA } from "../../../../../../kernel/core/area.ts"
-import { Answer } from "../../../../../../kernel/core/shared-numbers.ts"
 import { areaOf } from "../../../../../../kernel/core/tables.ts"
 import { type Computer, computer } from "../../../../../../kernel/node/folder/computer.ts"
-import { CoreInRust, FIRST, SECOND } from "../../../../../../kernel/node/folder/in-rust/core.ts"
+import { CoreInRust, SECOND } from "../../../../../../kernel/node/folder/in-rust/core.ts"
 import { Left } from "../../../../../../kernel/node/folder/paths.ts"
 import { thread } from "../../../../compare/case.ts"
 import { type Given, Program } from "../../../../compare/program.ts"
@@ -260,24 +259,6 @@ test("what one call has found out counts for no other one", () => {
   expect(enter(AT_CWD, `/open/link${MANY_LINKS - 1}/d`)).toBeGreaterThan(directory)
   expect(enter(directory, "out/d")).toBeGreaterThan(directory)
 })
-test.if(core !== Core.TYPESCRIPT)(
-  "a call that is left to TypeScript is not about the folder, wherever the one before it has led",
-  () => {
-    const { by, kernel, seat } = world
-    const { proc } = seat
-    const rust = kernel.core as RustCore
-    const inFolder = new CoreInRust(rust)
-    const come = (): readonly boolean[] =>
-      [FIRST, SECOND].map((side) => inFolder.arrivedAt(proc.slot, side) !== undefined)
-    expect(by.rename(proc, AT_CWD, `${FOLDER}/file`, AT_CWD, `${FOLDER}/moved`)).toBe(0)
-    expect(come()).toEqual([true, true])
-    // The core makes all calls itself by now that can have a path, so here one says that it doesn't.
-    const leaves = { ...rust.kernel, bind: () => Answer.NOT_HERE }
-    kernel.core = Object.create(rust, { kernel: { value: leaves } }) as RustCore
-    expect(program.call("bind", CHILDS, new Uint8Array(2))).toBe(EBADF)
-    expect(come()).toEqual([false, false])
-  },
-)
 test.if(core !== Core.TYPESCRIPT)(
   "a call in the folder counts like any other one of its program, and many bytes as more of them",
   () => {

@@ -9,7 +9,7 @@ import "./still-clock.ts"
 import { expectProgramClosed, openedProgram } from "../program-files.ts"
 import { programsFor } from "../../../kernel/worker/starting.ts"
 import { ProgramStarts } from "../program-start.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess, forkProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Open, Resource, Signal, SignalMode, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { FROM_THREAD } from "../../../kernel/abi/process.ts"
@@ -22,8 +22,8 @@ import {
   P,
   THREAD_OVER,
 } from "../../../kernel/tables/layout.ts"
-import { MaskChange, WaitFor, Disposition } from "../../../kernel/tables/process.ts"
-import { PAGE } from "../../../kernel/tables/store.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
+import { HandleField, PAGE } from "../../../kernel/tables/store.ts"
 import { Change, ALL_CHANGES, Bit } from "../../../kernel/tables/watches.ts"
 import { Flag, SIGNAL_RECORD } from "../../../kernel/tables/events.ts"
 import {
@@ -33,7 +33,6 @@ import {
   PtyFlag,
   TermiosWord,
 } from "../../../kernel/tables/termios.ts"
-import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, LONG, stopClock, USERS, WORKER } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
@@ -41,7 +40,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
 import { EventProgram, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
-import { type Cases, Findings, runCases } from "./findings.ts"
+import { type Cases, type Findings, hasToFail, runCases } from "./findings.ts"
 import {
   closeAtExec,
   closesAtExec,
@@ -79,8 +78,9 @@ const FIRST_THREAD = 1
 /** Which of the first processes belong to somebody else than root, and the one that is number 1 where there is one. */
 const [FIRST, OWNER, STRANGER] = [0, 1, 3]
 const EVERYBODY = -1
-/** Two names of one file, and what is said of a name that is gone. */
-const [FIRST_NAME, SECOND_NAME, REMOVED] = ["/open/a", "/open/d/second", "removed"]
+/** Two names of one file, and what is said of a name that is gone. Linux says the name that it had before the last word. */
+const [FIRST_NAME, SECOND_NAME, REMOVED] = ["/open/a", "/open/d/second", "/ (deleted)"]
+const linkOf = (fd: number): string => `/proc/self/fd/${fd}`
 /** Where `waitid` writes the time of the child, in nanoseconds. */
 const TIME_IN_INFO = 24
 const NS_PER_UNIT = 10_000n
@@ -99,7 +99,7 @@ const maskOf = (...signals: readonly number[]): number =>
 function twoThreads(h: Hand, ...held: readonly number[]): Task {
   const child = childOf(h, h.task)
   setpgid(h, child.pid, child.pid)
-  h.world.kernel.changeMask(child.slot, MaskChange.Block, maskOf(...held))
+  h.world.signals.changeMask(child.slot, MaskChange.Block, maskOf(...held))
   thread(h, child, true)
   return child
 }
@@ -133,11 +133,14 @@ function isAt(
 /** The file `/open/a` with a second name in another directory, and what `/proc/self/fd` says of the files that somebody opens. */
 class Named {
   readonly h: Hand
+  private readonly program: Program
   constructor(
     readonly f: Findings,
     isDurable: boolean,
   ) {
     this.h = new Hand(isDurable)
+    this.h.addProc()
+    this.program = new Program(this.h)
     this.does("link", link(this.h, FIRST_NAME, SECOND_NAME))
   }
   does(what: string, errno: number): void {
@@ -149,12 +152,20 @@ class Named {
     return fd
   }
   has(what: string, fd: number, name: string): void {
-    this.isOf(what, this.h.row(fd, F.Target), name)
+    this.f.equal(what, this.program.readlink(linkOf(fd)), name)
   }
-  isOf(what: string, handle: number, name: string): void {
-    const { files } = this.h.world
-    const said = files.pathOfOpen(files.inoOf(handle), handle)
-    this.f.equal(what, said === -StoreErrno.NOENT ? REMOVED : said, name)
+  /** A start has no descriptor for its file. So its name has to be noted as for a descriptor that was opened by it. */
+  isAs(what: string, handle: number, fd: number): void {
+    const [seen, right] = [this.noteOf(handle), this.noteOf(this.h.row(fd, F.Target))]
+    this.f.equal(`${what}: its file`, seen.inode, right.inode)
+    this.f.equal(`${what}: its name`, seen.name, right.name)
+  }
+  private noteOf(handle: number): { readonly inode: number; readonly name: number } {
+    const { store, at } = this.h.world
+    const row = at.handle + handle * HandleField.WORDS
+    const inode = store[row + HandleField.INODE]!
+    if (inode === 0) throw new Error(`handle ${handle} is not open`)
+    return { inode, name: store[row + HandleField.DIR_AT]! }
   }
 }
 /** A file in a volume in memory that has room for `pages` pages. */
@@ -220,11 +231,10 @@ function toStop(): Uint8Array {
 const cases: Cases = {
   "a stop holds, although a deadly signal comes free with it"(f) {
     const h = new Hand(false)
-    const { kernel } = h.world
     const both = [Rare.XCPU, Rare.TSTP]
     const child = twoThreads(h, ...both)
     for (const one of both) kill(h, child.pid, one)
-    kernel.changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
+    h.world.signals.changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
     isAt(f, h, "after both came free", child, 0, Rare.TSTP)
     kill(h, child.pid, Signal.CONT)
     isAt(f, h, "once it goes on", child, Rare.XCPU, 0)
@@ -248,7 +258,7 @@ const cases: Cases = {
     const child = twoThreads(h, ...both)
     as(h, child, () => threadKill(h, FIRST_THREAD, Signal.TERM))
     kill(h, child.pid, Rare.SYS)
-    h.world.kernel.changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
+    h.world.signals.changeMask(child.slot, MaskChange.Unblock, maskOf(...both))
     isAt(f, h, "after both came free", child, Signal.TERM, 0)
     f.isWhole(h)
   },
@@ -257,11 +267,11 @@ const cases: Cases = {
     const { task, world } = h
     const mask = maskOf(Signal.INT)
     signal(h, Signal.INT, SignalMode.HANDLE)
-    world.kernel.changeMask(task.slot, MaskChange.Block, mask)
+    world.signals.changeMask(task.slot, MaskChange.Block, mask)
     threadKill(h, FIRST_THREAD, Signal.INT)
     kill(h, task.pid, Signal.INT)
-    world.kernel.changeMask(task.slot, MaskChange.Unblock, mask)
-    const handled = [1, 2, 3].map(() => world.kernel.claimSignal(task.slot))
+    world.signals.changeMask(task.slot, MaskChange.Unblock, mask)
+    const handled = [1, 2, 3].map(() => world.signals.claimSignal(task.slot))
     f.equal("what the handlers are called for", handled.join(), [Signal.INT, Signal.INT, 0].join())
     f.isWhole(h)
   },
@@ -277,15 +287,15 @@ const cases: Cases = {
     for (const one of [Signal.INT, Signal.PIPE]) signal(h, one, SignalMode.HANDLE)
     const second = thread(h, task, true)
     as(h, makeTask(second, task.pid, task.slot), () => threadKill(h, FIRST_THREAD, Signal.INT))
-    kernel.end(second, THREAD_OVER)
+    endProcess(kernel, second, THREAD_OVER)
     takes("the signal of the other thread", Signal.INT, FROM_THREAD, task.pid, 0)
     signal(h, Signal.INT, SignalMode.RAISE)
     takes("its own signal", Signal.INT, FROM_THREAD, task.pid, 0)
     kill(h, task.pid, Signal.INT)
     takes("a signal to its process", Signal.INT, 0, 0, 0)
-    kernel.kill(task.pid, Signal.INT)
-    takes("one that TypeScript sends", Signal.INT, 0, 0, 0)
-    kernel.tell(task.slot, FIRST_THREAD, Signal.PIPE)
+    world.signals.kill(task.pid, Signal.INT)
+    takes("one that the host sends", Signal.INT, 0, 0, 0)
+    world.signals.tell(task.slot, FIRST_THREAD, Signal.PIPE)
     takes("the signal for a pipe that nobody reads", Signal.PIPE, 0, 0, 0)
     f.isWhole(h)
   },
@@ -294,12 +304,12 @@ const cases: Cases = {
     const { task, world } = h
     const { kernel } = world
     const both = [Signal.INT, Signal.TERM]
-    kernel.changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...both))
     threadKill(h, FIRST_THREAD, Signal.INT)
     const second = thread(h, task, true)
     kill(h, task.pid, Signal.TERM)
     new ProgramStarts(kernel).replace(second, START, NEXT)
-    for (const slot of [second, task.slot]) kernel.end(slot, kernel.exitOf(slot))
+    for (const slot of [second, task.slot]) endProcess(kernel, slot, kernel.exitOf(slot))
     f.equal("what waits for the next program", waitsFor(h, task), maskOf(Signal.TERM))
     f.isWhole(h)
   },
@@ -307,7 +317,7 @@ const cases: Cases = {
     const h = new Hand(false)
     const { task, world } = h
     const all = [Signal.INT, Signal.CHLD, Signal.TERM]
-    world.kernel.changeMask(task.slot, MaskChange.Block, maskOf(...all))
+    world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...all))
     for (const one of all) {
       signal(h, one, SignalMode.HANDLE)
       kill(h, task.pid, one)
@@ -365,7 +375,7 @@ const cases: Cases = {
     kill(h, child.pid, Signal.STOP)
     tells("one that stands still", WaitOption.STOPPED)
     kill(h, child.pid, Signal.KILL)
-    for (const slot of [second, child.slot]) kernel.end(slot, kernel.exitOf(slot))
+    for (const slot of [second, child.slot]) endProcess(kernel, slot, kernel.exitOf(slot))
     tells("one that is over", WaitOption.EXITED)
     f.equal("what the parent gets", kernel.proc(h.task.slot, P.CpuChildren), 321)
     f.isWhole(h)
@@ -380,7 +390,7 @@ const cases: Cases = {
     new ProgramStarts(kernel).replace(second, START, NEXT)
     // What follows until it has left is no longer its program's.
     kernel.ran(second, 101)
-    for (const slot of [task.slot, second]) kernel.end(slot, kernel.exitOf(slot))
+    for (const slot of [task.slot, second]) endProcess(kernel, slot, kernel.exitOf(slot))
     f.equal("the time of the next program's thread", kernel.timeOf(task.slot, false), 100)
     f.equal("the time of the process", kernel.timeOf(task.slot, true), 701)
     f.isWhole(h)
@@ -392,18 +402,18 @@ const cases: Cases = {
     const child = childOf(h, h.task)
     const below = childOf(h, child)
     kernel.ran(below.slot, 50 * HOUR + 1)
-    kernel.end(below.slot, 0)
-    f.equal("its own child", kernel.wait(child.slot, WaitFor.Any, 0, false, new Int32Array(2)), 0)
+    endProcess(kernel, below.slot, 0)
+    f.equal("its own child", h.world.processes.collect(child.slot, below.pid), 0)
     f.equal("the time of that one", kernel.childrenTime(child.slot), 50 * HOUR + 1)
     const second = thread(h, child, true)
     kernel.ran(child.slot, 20 * HOUR + 2)
     kernel.ran(second, 30 * HOUR + 3)
     new ProgramStarts(kernel).replace(second, START, NEXT)
-    for (const slot of [child.slot, second]) kernel.end(slot, kernel.exitOf(slot))
+    for (const slot of [child.slot, second]) endProcess(kernel, slot, kernel.exitOf(slot))
     f.equal("the thread that goes on", kernel.timeOf(child.slot, false), 30 * HOUR + 3)
     f.equal("the process", kernel.timeOf(child.slot, true), 50 * HOUR + 5)
     kill(h, child.pid, Signal.KILL)
-    kernel.end(child.slot, kernel.exitOf(child.slot))
+    endProcess(kernel, child.slot, kernel.exitOf(child.slot))
     f.equal("the wait", program.waitid(WaitId.PID, child.pid, ENDED), 0)
     const nanoseconds = program.view.getBigUint64(OUT + TIME_IN_INFO, true)
     f.equal("what it tells", Number(nanoseconds / NS_PER_UNIT), 100 * HOUR + 6)
@@ -415,7 +425,7 @@ const cases: Cases = {
     const { task, world } = h
     const program = new Program(h)
     const both = [Signal.INT, Signal.TERM]
-    world.kernel.changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...both))
     thread(h, task, true)
     threadKill(h, FIRST_THREAD, Signal.TERM)
     kill(h, task.pid, Signal.INT)
@@ -434,7 +444,7 @@ const cases: Cases = {
     eventsOf(world)
     const program = new EventProgram(h)
     const both = [Signal.INT, Signal.TERM]
-    world.kernel.changeMask(task.slot, MaskChange.Block, maskOf(...both))
+    world.signals.changeMask(task.slot, MaskChange.Block, maskOf(...both))
     thread(h, task, true)
     threadKill(h, FIRST_THREAD, Signal.TERM)
     kill(h, task.pid, Signal.INT)
@@ -542,6 +552,58 @@ const cases: Cases = {
     f.equal("nothing is told", program.news(fd), Errno.AGAIN)
     f.isWhole(h)
   },
+  "nothing is lost when a file is written whose directory is gone"(f) {
+    const [h, program] = watching()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    f.equal("a directory", mkdir(h, "/open/one"), 0)
+    const file = h.open("/open/one/file", { write: true, flags: Open.CREAT })
+    f.equal("the tree is watched", program.observe(fd, "/open", Change.WRITTEN | Bit.RECURSIVE), 1)
+    const writes = (): void => {
+      program.list([BUFFER, 1])
+      f.equal("write", program.write(file), 0)
+    }
+    f.equal("the file goes", unlink(h, "/open/one/file"), 0)
+    writes()
+    f.equal("its directory is there", program.news(fd), "1:2 one/file")
+    f.equal("the directory goes", rmdir(h, "/open/one"), 0)
+    f.equal("nothing is written yet", program.news(fd), Errno.AGAIN)
+    writes()
+    f.equal("nobody is told that something is lost", program.news(fd), Errno.AGAIN)
+    f.equal("what is wrong", auditWatches(h.world.kernel).join("; "), "")
+    f.isWhole(h)
+  },
+  "a directory that is gone but open hears of its files, and the tree above it doesn't"(f) {
+    const [h, program] = watching()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    for (const path of ["/open/one", "/open/one/two"]) f.equal(path, mkdir(h, path), 0)
+    const file = h.open("/open/one/two/file", { write: true, flags: Open.CREAT })
+    const directory = h.open("/open/one/two")
+    f.isTrue(`it is open: ${directory}`, directory >= 0)
+    f.equal("the tree", program.observe(fd, "/open", Change.WRITTEN | Bit.RECURSIVE), 1)
+    f.equal("the directory", program.observe(fd, "/open/one/two", Change.WRITTEN), 2)
+    f.equal("the file goes", unlink(h, "/open/one/two/file"), 0)
+    for (const path of ["/open/one/two", "/open/one"]) f.equal(`${path} goes`, rmdir(h, path), 0)
+    program.news(fd)
+    program.list([BUFFER, 1])
+    f.equal("write", program.write(file), 0)
+    f.equal("only the directory is told", program.news(fd), "2:2 file")
+    f.equal("it closes", program.close(directory), 0)
+    const atClose = program.news(fd)
+    program.list([BUFFER, 1])
+    f.equal("write again", program.write(file), 0)
+    const atWrite = program.news(fd)
+    f.equal("the file closes", program.close(file), 0)
+    const atEnd = program.news(fd)
+    // On Linux the open file keeps the directory that it was opened in, so the watch hears of it until that file closes.
+    const why =
+      "a removed directory ends with its own last descriptor, and not with that of a file in it"
+    const [nothing, ends] = [Errno.AGAIN, `2:${Bit.IGNORED.toString(16)}`]
+    f.notYet("the directory closes", atClose, { onLinux: nothing, inRust: ends, why })
+    f.notYet("a write after that", atWrite, { onLinux: "2:2 file", inRust: nothing, why })
+    f.notYet("the file closes", atEnd, { onLinux: ends, inRust: nothing, why })
+    f.equal("what is wrong", auditWatches(h.world.kernel).join("; "), "")
+    f.isWhole(h)
+  },
   "a read for no bytes says whether there is something to tell"(f) {
     const [h, program] = watching()
     const fd = program.inotify(Flag.NONBLOCK)!
@@ -571,7 +633,7 @@ const cases: Cases = {
       f.equal(`the limit ${what}`, String(limitsOf(h, resource)), limits.join())
     isLimit("before anybody sets one", CORE, [INFINITE, INFINITE])
     const endsOne = (child: Task): void => {
-      kernel.end(child.slot, 0)
+      endProcess(kernel, child.slot, 0)
       f.equal("the parent asks", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
     }
     const first = childOf(h, task)
@@ -609,7 +671,7 @@ const cases: Cases = {
     const limits = (soft: bigint, hard: bigint): number =>
       setLimits(h, Resource.PROCESSES, [soft, hard])
     const refused = (what: string): void => {
-      f.equal(`a child ${what}`, kernel.fork(task.slot), -Errno.AGAIN)
+      f.equal(`a child ${what}`, forkProcess(kernel, task.slot), -Errno.AGAIN)
       f.equal(
         `a thread ${what}`,
         new ProgramStarts(kernel).spawnThread(task.slot, 0, 0),
@@ -625,21 +687,21 @@ const cases: Cases = {
     const other = childOf(h, task)
     refused("above the higher limit")
     f.equal("a limit above the highest", limits(4n, 5n), -Errno.PERM)
-    kernel.end(other.slot, 0)
+    endProcess(kernel, other.slot, 0)
     refused("while one that has ended is still there")
     f.equal("the parent asks", new Program(h).waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
-    f.isTrue("another child", kernel.fork(task.slot) > 0)
+    f.isTrue("another child", forkProcess(kernel, task.slot) > 0)
     as(h, makeTask(last, task.pid, task.slot), () => f.equal("its last call", threadExit(h), 0))
-    f.isTrue("a child in place of a thread", kernel.fork(task.slot) > 0)
+    f.isTrue("a child in place of a thread", forkProcess(kernel, task.slot) > 0)
     h.as(STRANGER)
-    f.isTrue("a child of another user", kernel.fork(h.task.slot) > 0)
+    f.isTrue("a child of another user", forkProcess(kernel, h.task.slot) > 0)
     f.isWhole(h)
   },
   "no limit of processes holds for root, which may raise all others"(f) {
     const h = new Hand(false)
     const { kernel } = h.world
     f.equal("a limit", setLimits(h, Resource.PROCESSES, [1n, 1n]), 0)
-    f.isTrue("a child", kernel.fork(h.task.slot) > 0)
+    f.isTrue("a child", forkProcess(kernel, h.task.slot) > 0)
     f.equal("a higher one", setLimits(h, Resource.PROCESSES, [2n, 3n]), 0)
     f.equal("no limit", setLimits(h, Resource.PROCESSES, [INFINITE, INFINITE]), 0)
     f.equal("then", String(limitsOf(h, Resource.PROCESSES)), `${INFINITE},${INFINITE}`)
@@ -696,18 +758,18 @@ const cases: Cases = {
       const h = new Hand(false)
       const { calls, kernel } = h.world
       const [shell, program] = [new Program(h), new Program(h)]
-      kernel.setsid(h.task.slot)
+      h.world.by.expectSessionLeader(h.task)
       const [, slave] = shell.terminal()
       f.equal("TOSTOP", shell.ioctl(slave, Ioctl.TCSETS, toStop()), 0)
       const job = childOf(h, h.task, WORKER)
-      kernel.setpgid(h.task.slot, job.slot, job.pid)
-      kernel.dispose(job.slot, signal, Disposition.Handle, false)
+      h.world.by.setGroup(h.task, job.pid, job.pid)
+      h.world.by.setSignal(job, signal, SignalMode.HANDLE)
       const caller = (program.by = secondThread(h, job))
       const seen = { signal: 0, sleeps: true }
       // The first thread is there before the caller has looked whether a signal waits for it.
       const gone = calls.gone.bind(calls)
       calls.gone = (proc) => {
-        seen.signal ||= kernel.claimSignal(job.slot)
+        seen.signal ||= h.world.signals.claimSignal(job.slot)
         return gone(proc)
       }
       program.onPark = () => {
@@ -725,7 +787,7 @@ const cases: Cases = {
     const { kernel } = h.world
     const program = new Program(h)
     const terminal = (): number => kernel.proc(h.task.slot, P.Terminal)
-    kernel.setsid(h.task.slot)
+    h.world.by.expectSessionLeader(h.task)
     const [, slave] = program.terminal(PtyFlag.WRONLY)
     f.equal("after it was opened", terminal(), 0)
     setProcessWord(kernel, h.task.slot, P.Uid, USERS[OWNER]!.uid)
@@ -745,10 +807,10 @@ const cases: Cases = {
     f.equal("to others, none of which it may signal", sent(), 0)
     for (const { slot } of others) {
       f.equal(`a signal of ${slot}`, kernel.proc(slot, P.Kill), 0)
-      kernel.end(slot, 0)
+      endProcess(kernel, slot, 0)
     }
     f.equal("to nobody", sent(), -Errno.SRCH)
-    kernel.end(childOf(h, h.task).slot, 0)
+    endProcess(kernel, childOf(h, h.task).slot, 0)
     f.equal("to a child that has ended", sent(), 0)
     f.isWhole(h)
   },
@@ -799,17 +861,28 @@ const cases: Cases = {
     const { calls, kernel } = h.world
     const programs = programsFor(calls)
     h.chmod(FIRST_NAME, 0o755)
+    const [one, two] = [n.open(FIRST_NAME), n.open(SECOND_NAME)]
     const by = new Unfinished(h.task.slot)
     const found = openedProgram(calls, programs.open(h.task, SECOND_NAME, by))
-    n.isOf("the open one", found.handle, SECOND_NAME)
+    n.has("the first name", one, FIRST_NAME)
+    n.has("the second name", two, SECOND_NAME)
+    n.isAs("the open one", found.handle, two)
     n.does("keep", programs.keep(h.task.slot, found.handle))
     const kept = kernel.fileWord(kernel.proc(h.task.slot, P.Uses) - 1, F.Target)
-    n.isOf("the one that is kept", kept, SECOND_NAME)
+    f.isTrue("a handle of its own is kept", kept !== found.handle)
+    n.isAs("the one that is kept", kept, two)
     programs.close(h.task.slot, found.handle, by)
     expectProgramClosed(calls, found.handle)
     n.does("rename", rename(h, SECOND_NAME, "/open/moved"))
-    n.isOf("after a rename", kept, "/open/moved")
+    n.has("after a rename", two, "/open/moved")
+    n.has("the first name still", one, FIRST_NAME)
+    n.isAs("the one that is kept, after a rename", kept, two)
+    n.does("unlink", unlink(h, "/open/moved"))
+    n.has("after unlink", two, REMOVED)
+    n.isAs("the one that is kept, after unlink", kept, two)
     h.world.programs.releaseFiles(h.task.slot)
+    f.equal("what the process keeps after that", kernel.proc(h.task.slot, P.Uses), 0)
+    expectProgramClosed(calls, kept)
     f.isWhole(h)
   },
   "a move passes the name of an open file on, and a removal or another file takes it away"(f) {
@@ -839,11 +912,9 @@ const cases: Cases = {
   "the links of `/proc` say the name of an open file and pass it on, also while somebody watches"(
     f,
   ) {
-    const linkOf = (fd: number): string => `/proc/self/fd/${fd}`
     for (const isWatched of [false, true]) {
       const n = new Named(f, false)
       const { h } = n
-      h.addProc()
       eventsOf(h.world)
       const program = new WatchProgram(h)
       const says = (what: string, fd: number, name: string): void =>
@@ -900,18 +971,5 @@ await runCases(chosen === Core.TYPESCRIPT ? turned(all) : all, () => false)
 
 /** The same cases, each of which has to fail. */
 function turned(all: Cases): Cases {
-  return Object.fromEntries(
-    Object.entries(all).map(([name, run]) => [
-      name,
-      async (f: Findings) => {
-        const own = new Findings()
-        try {
-          await run(own)
-        } catch (error) {
-          own.isTrue(String(error), false)
-        }
-        f.isTrue("it is right in TypeScript too, so it shows no fault", own.wrong.length > 0)
-      },
-    ]),
-  )
+  return Object.fromEntries(Object.entries(all).map(([name, run]) => [name, hasToFail(run)]))
 }

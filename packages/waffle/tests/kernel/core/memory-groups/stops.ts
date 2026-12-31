@@ -10,7 +10,7 @@ import {
   MOST_TIMES,
 } from "../../../../kernel/core/memory-groups.ts"
 import { SpawnHow } from "../../../../kernel/core/shared-numbers.ts"
-import { P, ProcState } from "../../../../kernel/tables/layout.ts"
+import { P, PAGE_OWNER, ProcState } from "../../../../kernel/tables/layout.ts"
 import { FAR, group, ONE, TWO, WORD } from "./cases.ts"
 import { MEMORY_PAGES, Play, STRIDE_PAGES } from "./play.ts"
 import { brokenTable, memberAt, rowsOf, rowWord, slots } from "./table.ts"
@@ -29,6 +29,8 @@ interface Stop {
   call(calls: GroupCalls, caller: number, made: Made): unknown
   /** It is several changes, each whole in itself. */
   readonly several?: boolean
+  /** The page makes this call in truth. So that is cut short too, and calls once more, because nobody buries it. */
+  readonly isPages?: boolean
 }
 /** Two of the first Worker and one of the second, with an area that the last one only knows, and a publication of it. */
 function shared(play: Play): Partial<Made> & Pick<Made, "area"> {
@@ -205,11 +207,13 @@ export const STOPS: Readonly<Record<string, Stop>> = {
       return { ...made, runner: play.books.runners.get(FAR)! }
     },
     call: runnerGone,
+    isPages: true,
     several,
   },
   "the runner of a program is gone that is not over": {
     prepare: (play) => ({ ...crowded(play), runner: play.books.runners.get(FAR)! }),
     call: runnerGone,
+    isPages: true,
   },
   "the runner of a program is gone whose process waits for the next one": {
     prepare(play) {
@@ -218,17 +222,20 @@ export const STOPS: Readonly<Record<string, Stop>> = {
       return { ...made, runner: play.books.runners.get(FAR)! }
     },
     call: runnerGone,
+    isPages: true,
     several,
   },
   "tell the Worker of a member to stop": {
     prepare: crowded,
     call: (calls, caller) => calls.condemn(caller, SECOND, NOW),
     several,
+    isPages: true,
   },
   "the Worker of a member is gone that nobody told to stop": {
     prepare: crowded,
     call: (calls, caller) => calls.bury(caller, SECOND, NOW),
     several,
+    isPages: true,
   },
   "the last who can write for a member is gone": {
     prepare(play) {
@@ -239,8 +246,21 @@ export const STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (calls, caller) => calls.bury(caller, SECOND, NOW),
     several,
+    isPages: true,
   },
   "the Worker of a member is gone, whose process goes on with another program": {
+    prepare(play) {
+      const made = crowded(play)
+      play.asksForNext(FAR, FIRST)
+      play.condemn(SECOND)
+      play.runnerGone(FAR)
+      return made
+    },
+    call: (calls, caller) => calls.bury(caller, SECOND, NOW),
+    several,
+    isPages: true,
+  },
+  "the Worker of a member is gone, whose process wanted its next program there": {
     prepare(play) {
       const made = crowded(play)
       play.asksForNext(FAR, SECOND)
@@ -250,6 +270,7 @@ export const STOPS: Readonly<Record<string, Stop>> = {
     },
     call: (calls, caller) => calls.bury(caller, SECOND, NOW),
     several,
+    isPages: true,
   },
   "wait for a word in a memory group": {
     prepare: (play) => (group(play, ONE, FAR), play.waits(FAR, WORD)),
@@ -274,6 +295,7 @@ export const STOPS: Readonly<Record<string, Stop>> = {
     prepare: (play) => waiting(play),
     call: (calls, caller) => calls.bury(caller, SECOND, NOW),
     several,
+    isPages: true,
   },
   "pages for a member while others are lost": {
     prepare: (play) => (group(play, ONE, TWO), play.over(TWO)),
@@ -330,6 +352,13 @@ function endOthers(workers: Workers): readonly string[] {
     workers.bury(worker)
   }
   endRunners(workers, nobodyLooks)
+  // A next program may still wait for a Worker.
+  for (const slot of slots) {
+    if (workers.of(slot, P.State) !== ProcState.Ready) continue
+    workers.take(slot, FIRST)
+    const [calls, own] = workers.by(slot)
+    calls.end(own, 0, NOW)
+  }
   const play = new Play(workers)
   play.nothingLeft()
   return play.wrong.concat(brokenTable(words))
@@ -363,8 +392,42 @@ function tryStop(code: WebAssembly.Module, name: string, stop: Stop): Tried {
   }
   return { steps, undone, wrong: wrong.map((line) => `${name}: ${line}`) }
 }
+/** Whether each process is there, where, and what it is to do next. */
+const livesOf = (workers: Workers): string =>
+  slots
+    .map((slot) => [P.State, P.Worker, P.Job].map((field) => workers.of(slot, field)).join(" "))
+    .join()
+/** The page is cut short in the call. It makes it once more, and then everything is as after one that nobody has cut. */
+function tryPage(code: WebAssembly.Module, name: string, stop: Stop): Tried {
+  const workers = new Workers(code)
+  const play = new Play(workers)
+  const made: Made = { area: 0, token: 0, runner: 0, ...stop.prepare?.(play) }
+  const act = (): unknown => stop.call(...workers.page, made)
+  const wrong: string[] = []
+  const before = workers.save()
+  act()
+  const lives = livesOf(workers)
+  let steps = 0
+  for (let isOver = false; !isOver; steps++) {
+    const say = (when: string, lines: readonly string[]): void =>
+      void wrong.push(...lines.map((line) => `stopped at ${steps}, ${when}: ${line}`))
+    workers.restore(before)
+    isOver = !workers.stopAt(steps, act)
+    workers.repair(PAGE_OWNER)
+    act()
+    say("once more", brokenTable(workers.words))
+    if (livesOf(workers) !== lives) say("once more", [`${livesOf(workers)} instead of ${lives}`])
+    say("in the end", endOthers(workers))
+  }
+  return { steps, undone: 0, wrong: wrong.map((line) => `the page, ${name}: ${line}`) }
+}
 export function stopEverywhere(code: WebAssembly.Module): Tried {
-  const all = Object.entries(STOPS).map(([name, stop]) => tryStop(code, name, stop))
+  const stops = Object.entries(STOPS)
+  const all = stops
+    .map(([name, stop]) => tryStop(code, name, stop))
+    .concat(
+      stops.filter(([, stop]) => stop.isPages).map(([name, stop]) => tryPage(code, name, stop)),
+    )
   return {
     steps: all.reduce((sum, { steps }) => sum + steps, 0),
     undone: all.reduce((sum, { undone }) => sum + undone, 0),

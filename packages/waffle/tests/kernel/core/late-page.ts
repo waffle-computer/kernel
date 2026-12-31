@@ -1,22 +1,20 @@
 /** A page that brings names and contents of files when a program first wants them, as the test tells it to. */
+import { SignalMode } from "../../../kernel/abi/wire.ts"
+import { endProcess } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
+import { PageFileRows } from "../../../kernel/core/page-file-rows.ts"
 import { Answer } from "../../../kernel/core/shared-numbers.ts"
 import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { AskField, fileAt, LoadField, Head } from "../../../kernel/tables/store.ts"
-import { Disposition } from "../../../kernel/tables/process.ts"
-import {
-  newStat,
-  ROOT_INO,
-  SOURCE_WORDS,
-  type Stat as StoreStat,
-} from "../../../kernel/tables/files.ts"
+import { SOURCE_WORDS, type Stat as StoreStat } from "../../../kernel/tables/files.ts"
 import { P, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import type { Question } from "../../../kernel/worker/task/questions.ts"
+import { NO_PROGRAM, NO_THREAD, Unfinished } from "../../../kernel/worker/task/unfinished.ts"
 import { AT_CWD, newWorker, OTHER, type World } from "../world.ts"
 import type { Findings } from "./findings.ts"
+import { OwnPage } from "./own-page.ts"
 import { Asleep, Program } from "./program.ts"
 import { thread } from "./relatives.ts"
 
@@ -34,11 +32,28 @@ export const USR1 = 10
 /** What a program's dispatcher answers after a handler. */
 export const RAN = 1
 
+/** No call here waits so often. */
+const MOST_WAITS = 100
+
 /** How another thread leaves the directory in which a path of the first one begins. */
 export enum Way {
   LEAVES = "goes elsewhere",
   ENDS = "goes elsewhere and ends",
   REUSES = "gives its number to another one",
+}
+
+/**
+ * Another Worker puts these contents into the file with this row, as the one does that has them. It takes as many steps as that needs,
+ * and the file has to be left with contents of its own.
+ */
+export function filledBy(worker: World, row: number, source: Int32Array, bytes: Uint8Array): void {
+  const { kernel } = worker
+  const rows = new PageFileRows(kernel)
+  const by = new Unfinished(NO_THREAD)
+  by.filling = { row, file: rows.identityOf(row), program: NO_PROGRAM, first: 0 }
+  const errno = (kernel.core as RustCore).bring(by, { bytes, source })
+  if (errno !== 0) throw new Error(`it cannot be filled: ${errno}`)
+  if (rows.sourceSlot(row) !== 0) throw new Error("the file still waits for its contents")
 }
 
 /** A page that brings names into one folder, and the program that wants them. */
@@ -49,14 +64,18 @@ export class Page {
   /** What it does when the program sleeps. */
   act: (question: Question) => void = () => {}
   waits = 0
+  /** Another Worker. */
   readonly own: World
+  /** The page's files, with the process that the page has for its calls. */
+  readonly page: OwnPage
   constructor() {
     const { kernel, at, tasks } = this.h.world
     this.own = newWorker(kernel.memory, at, OTHER, tasks)
     this.own.root.awaitNames(FOLDER)
+    this.page = new OwnPage(this.h.world)
     this.hears((question) => this.questions.push(question))
     this.program.onPark = () => {
-      this.waits++
+      if (++this.waits > MOST_WAITS) throw new Error("it asks the page for ever")
       this.act(this.questions.at(-1)!)
       if (kernel.proc(this.h.task.slot, P.Wake) === kernel.parkedAt) throw new Asleep("it waits")
     }
@@ -78,10 +97,7 @@ export class Page {
     this.fill({ ino: row, source })
   }
   look(path: string): StoreStat {
-    const stat = newStat()
-    const errno = this.own.files.stat(ROOT_INO, path, true, stat)
-    if (errno < 0) throw new Error(`${path} is not there: ${errno}`)
-    return stat
+    return this.page.factsOf(path)
   }
   /** Only what the file is like is there, and its contents come when somebody wants them. */
   promise(): void {
@@ -89,8 +105,10 @@ export class Page {
     this.own.make([{ kind: Making.LATER, path: PATH, mode: 0o666, size: CONTENTS.length, source }])
   }
   fill({ ino, source }: Pick<Question, "ino" | "source">): void {
-    const errno = this.own.files.fillContents(ino, source!, CONTENTS)
+    const { files } = this.page
+    const errno = files.fillContents(ino, source!, CONTENTS)
     if (errno !== 0) throw new Error(`it cannot be filled: ${errno}`)
+    if (files.isElsewhere(ino)) throw new Error("the file still waits for its contents")
   }
   /** The process works there from now on, as another thread of it has said. */
   goTo(path: string): void {
@@ -111,16 +129,30 @@ export class Page {
     const other = thread(h, h.task, true)
     h.task.threaded = true
     return () => {
-      if (way === Way.REUSES) {
-        const { by } = this.own
-        by.close(h.task, program.from)
-        const again = by.open(h.task, AT_CWD, ELSEWHERE, true, 0, 1, 0, 0)
-        if (again !== program.from) throw new Error(`it has another number: ${again}`)
-        return
-      }
-      this.goTo(ELSEWHERE)
-      if (way === Way.ENDS) kernel.end(other, THREAD_OVER)
+      if (way === Way.REUSES) this.reuses(program.from)
+      else this.goTo(ELSEWHERE)
+      if (way === Way.ENDS) endProcess(kernel, other, THREAD_OVER)
+      const isAlone = !kernel.hasThreads(h.task.slot)
+      if (isAlone !== (way === Way.ENDS)) throw new Error(`it ${way}, and is alone: ${isAlone}`)
     }
+  }
+  /** This number of the process stands for the other directory from now on. */
+  private reuses(fd: number): void {
+    const { own, h } = this
+    own.by.close(h.task, fd)
+    const again = own.by.open(h.task, AT_CWD, ELSEWHERE, true, 0, 1, 0, 0)
+    if (again !== fd) throw new Error(`it has another number: ${again}`)
+  }
+  /** That the process still works where the other thread has left it. Another Worker looks. */
+  isWhereItWent(f: Findings, way: Way): void {
+    const { own, h } = this
+    const path = way === Way.REUSES ? FOLDER : ELSEWHERE
+    const identityOf = (directory: string): string => {
+      const seen = own.by.stat(h.task, AT_CWD, directory, true)
+      if (typeof seen === "number") throw new Error(`no directory ${directory}: ${seen}`)
+      return `${seen.dev}:${seen.ino}`
+    }
+    f.equal(`it works in ${path}`, identityOf("."), identityOf(path))
   }
   /** Another Worker has the lock until the program waits for that. Answers how often it has waited. */
   takesLock(): () => number {
@@ -180,7 +212,7 @@ export class Page {
     this.state = 0
   }
   wake(): void {
-    this.own.kernel.wakeProcess(this.h.task.slot)
+    this.own.wakes.wakeProcess(this.h.task.slot)
   }
   /** Mounts a volume whose root has the number that the folder has in the first one. */
   mount(): void {
@@ -197,16 +229,15 @@ export class Page {
     signal: number = USR1,
     flags = RAN,
   ): void {
-    const { kernel, calls } = this.own
     const { task } = this.h
-    kernel.dispose(task.slot, signal, Disposition.Handle, false)
+    this.own.by.setSignal(task, signal, SignalMode.HANDLE)
     this.program.place.seat.dispatch = () => {
-      if (calls.claim(task, new SignalInfo()) !== signal) return 0
+      if (this.program.claimSignal() !== signal) return 0
       handler()
       return flags
     }
     this.act = (question) => {
-      if (this.waits === 1) return void kernel.kill(task.pid, signal)
+      if (this.waits === 1) return void this.own.signals.kill(task.pid, signal)
       act(question)
     }
   }

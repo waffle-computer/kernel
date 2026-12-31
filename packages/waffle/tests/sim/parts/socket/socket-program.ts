@@ -173,13 +173,15 @@ class Program {
   private read(fd: number, size: number): boolean {
     const { note } = this.run
     const into = new Uint8Array(size)
-    const came = this.trying(() => {
+    let more = false
+    this.trying(() => {
       note(N.READS, size)
-      const count = this.calls.read(fd, into)
-      note(N.GOT, count)
-      return count
+      return this.calls.read(fd, into, (count) => {
+        note(N.GOT, count)
+        more = count > 0 && this.tell(into.subarray(0, count))
+      })
     })
-    return came > 0 && this.tell(into.subarray(0, came))
+    return more
   }
   /** Says for all bytes who wrote them, and where they no longer count on. False when they can't be what somebody wrote. */
   private tell(bytes: Uint8Array): boolean {
@@ -214,8 +216,8 @@ function act(run: Run): void {
 async function watchOver(run: Run): Promise<void> {
   const { plan, note, terminate, gone, isGone, beMainThread } = run
   beMainThread()
-  const { kernel, files } = tablesForPage(run)
-  const undertaker = new Undertaker(kernel, files)
+  const { kernel } = tablesForPage(run)
+  const undertaker = new Undertaker(kernel)
   const bury = async (actor: number): Promise<void> => {
     await undertaker.find({ number: actor, gone: gone(actor) })
     note(N.BURIED, actor)

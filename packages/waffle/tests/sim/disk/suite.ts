@@ -14,7 +14,7 @@ import {
 } from "../engine.ts"
 import { diskFile, kernelFile, tableFile } from "./sources.ts"
 
-const PROGRAM = join(import.meta.dir, "volume-program.ts")
+const PROGRAM = join(import.meta.dir, "typescript-program.ts")
 
 /**
  * Another way to choose among free blocks. Nothing may depend on which one a write gets, and this one uses blocks again
@@ -78,10 +78,10 @@ export const buildVariants = <Exports extends VolumeProgram>(
       buildProgram<Exports>(entry, LOCK_CHECKS, ...changes, ...variant, mutant),
     ),
   )
-/** `begin` comes before each task of a program. */
+/** `begin` comes before each task of a program, with what this run does. */
 export const preparedWith = <Exports extends VolumeProgram>(
   programs: readonly Program<Exports>[],
-  begin: (program: Exports, world: World) => void = () => {},
+  begin: (program: Exports, world: World, input: DiskInput) => void = () => {},
 ): PreparedSuite<DiskInput> => ({
   fingerprint: programs.map(({ fingerprint }) => fingerprint).join(" "),
   run: (world, input) =>
@@ -93,7 +93,7 @@ export const preparedWith = <Exports extends VolumeProgram>(
         return {
           call: (label, task) =>
             world.call(worker, label, (exports) => {
-              begin(exports, world)
+              begin(exports, world, input)
               return task(exports)
             }),
           end: () => world.kill(worker),
@@ -155,7 +155,7 @@ export const shortSuite = orderSuiteWith(
   { name: "cuts-soon", file: SPACE, find: "Math.max(8, this.segments >> 1)", replace: "1" },
 )
 /** With more flushes at risk than the format is made for. What it finds is known, see `rates.ts`. */
-export const looseSuites: readonly Suite<DiskInput>[] = [8, 16].map((most) =>
+export const looseSuites: readonly DiskSuite[] = [8, 16].map((most) =>
   orderSuiteWith(`disk-order-${most}`, most),
 )
 

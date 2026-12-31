@@ -4,6 +4,7 @@ use super::{has_ended, is_seen, load};
 use crate::commands::{Name, name_of, steady};
 use crate::long_times::{time_of, time_together};
 use crate::signals::rows_in_use;
+use crate::system::MEMORY_PAGES;
 use crate::threads::threads_beside;
 use abi::layout::{LongTime, ProcEntry};
 use ground::ids::{ProcId, Slot, VolumeId, WorkerId};
@@ -11,6 +12,7 @@ use ground::lock::{Locked, Quiet};
 use ground::say;
 use ground::tables::global;
 use ground::tables::processes::{Controls, Pid, Process, Signal};
+use ground::tables::store::PAGE_BYTES;
 use ground::text::Text;
 use ground::word::Word;
 
@@ -415,10 +417,9 @@ fn say_processor(text: Text, ran: u64, idle: u64) {
     text.number(idle);
     say!(text, " 0 0 0 0 0 0\n");
 }
-/// Nothing is ever taken from what programs could have.
 #[inline(always)]
 fn say_memory(text: Text) {
-    let all = global::memory_bytes();
+    let all = MEMORY_PAGES as u64 * PAGE_BYTES as u64;
     say!(text, "MemTotal:       ");
     say_kilobytes(text, all);
     say!(text, "MemFree:        ");

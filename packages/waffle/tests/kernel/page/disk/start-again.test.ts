@@ -11,6 +11,7 @@ import { MemoryFile } from "../../../store/memory-file.ts"
 import { put as write } from "../../../store/one-value.ts"
 import type { Programs } from "../../../store/programs.ts"
 import { memoryFor } from "../api/memory.ts"
+import { diskSide } from "../../disk-side.ts"
 import { chooseForFile } from "../../scene.ts"
 import {
   AT,
@@ -55,8 +56,12 @@ test.each(ROOTS)("a page starts when the device doesn't give root record %i", as
 const crowd = (programs: Programs, folder: string): void => {
   for (let i = 0; i < NAMES; i++) put(programs, `${folder}/name${i}`, new Uint8Array())
 }
-const open = (file: MemoryFile): SharedDisk =>
-  openVolume(memoryFor(AT).memory, AT, STORE_OWNER, file)
+/** Opens it on new tables, as it is. A start would give `/tmp` away. */
+function open(file: MemoryFile): SharedDisk {
+  const { memory } = memoryFor(AT)
+  const { make } = diskSide(memory, AT)
+  return openVolume(memory, AT, STORE_OWNER, file, undefined, undefined, make)
+}
 /** The number of `/tmp`, and the block that has its inode. */
 function oldFolder(file: MemoryFile): { readonly old: number; readonly block: number } {
   const disk = open(new MemoryFile(file))

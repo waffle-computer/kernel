@@ -1,6 +1,7 @@
 /** The processes whose programs have a port to the page. The page holds on to the process itself and not to its number, as a pidfd does on Linux. */
 import { G, NONE, P, ProcState, Signal } from "../tables/layout.ts"
-import { type Kernel, unlessTold } from "../core.ts"
+import type { PageOwner } from "../core/page-in-rust.ts"
+import { Kernel, unlessTold } from "../core.ts"
 
 /** One process, whatever it goes on as with `exec`. A later one with the same number is another one. */
 export interface Process {
@@ -18,7 +19,7 @@ export interface Process {
 export class Processes {
   private readonly known = new Map<number, Process>()
   constructor(
-    private readonly kernel: Kernel,
+    private readonly kernel: PageOwner,
     /** The whole system has ended. */
     private readonly ended: AbortSignal,
   ) {}
@@ -53,25 +54,30 @@ export class Processes {
     process.isKilled = true
     const { ended } = this
     const isPointless = (): boolean => ended.aborted || !this.isAlive(process)
-    if (this.kernel.core) {
+    const { kernel } = this
+    if (kernel.pageCore || kernel.core) {
       const stop = (): void => {
-        if (!isPointless())
-          this.kernel.core!.signalProcess(process.pid, Signal.KILL, process.slot, true)
+        if (isPointless()) return
+        // The page hides its instance until the current change has finished.
+        if (!kernel.core) kernel.mustNotHold("end a lane process")
+        const rust = kernel.core
+        if (!rust) throw new Error("no instance to end a lane process")
+        rust.signalProcess(process.pid, Signal.KILL, process.slot, true)
       }
-      this.kernel.whenFree(stop, undefined, isPointless).catch(unlessTold)
+      kernel.whenFree(stop, undefined, isPointless).catch(unlessTold)
       return
     }
+    if (!(kernel instanceof Kernel)) throw new Error("no core to end a lane process")
     const end = (): void => {
-      if (!isPointless()) this.end(process)
+      if (!isPointless()) this.end(kernel, process)
     }
-    void this.kernel.whenTaken(end, undefined, isPointless)
+    void kernel.whenTaken(end, undefined, isPointless)
   }
   /**
    * No signal ends process number 1 of a system. But the page stands outside of it, and there Linux ends a container with its first
    * process.
    */
-  private end({ pid, slot }: Process): void {
-    const { kernel } = this
+  private end(kernel: Kernel, { pid, slot }: Process): void {
     if (kernel.words[G.First] === slot + 1) kernel.forceStop()
     else kernel.kill(pid, Signal.KILL)
   }

@@ -4,7 +4,7 @@ import type { SocketName } from "../../../core/host-calls.ts"
 import { Errno as StoreErrno } from "../../../tables/files.ts"
 import type { Connection, Outside } from "../../../sockets/outside.ts"
 import type { Directories } from "../directories.ts"
-import { KernelError } from "../kernel-error.ts"
+import { KernelError } from "../../../tables/kernel-error.ts"
 
 export interface SocketPlace extends SocketName {
   /** A number of `Directories`. */

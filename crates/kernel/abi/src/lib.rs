@@ -168,6 +168,8 @@ pub enum StopOf<E> {
     NotYet(Seen),
     /// The same, and the disk Worker is what it waits for.
     FromDisk(Seen),
+    /// The same, but it has asked for that before. Every answer of the disk Worker wakes all who wait for one.
+    StillAsked(Seen),
     /// As `NotYet`, but nobody changes the wake word when the moment comes that the caller's Worker has in its area. The step is made
     /// again then too, and that is all: the time of the call itself isn't over.
     LookAt(Seen),
@@ -371,6 +373,7 @@ impl Reply {
         Err(match answer.0 {
             answer::NOT_YET => StopOf::NotYet(Seen(value)),
             answer::FROM_DISK => StopOf::FromDisk(Seen(value)),
+            answer::STILL_ASKED => StopOf::StillAsked(Seen(value)),
             answer::LOOK_AT => StopOf::LookAt(Seen(value)),
             answer::LIMITED => StopOf::Limited(Seen(value)),
             answer::LIMITED_ONCE => StopOf::LimitedOnce(Seen(value)),
@@ -386,6 +389,7 @@ impl<E: Into<Stop>> From<Result<u32, E>> for Reply {
             Err(Stop::Refused(refusal)) => (refusal.number(), 0),
             Err(Stop::NotYet(Seen(word))) => (answer::NOT_YET, word),
             Err(Stop::FromDisk(Seen(word))) => (answer::FROM_DISK, word),
+            Err(Stop::StillAsked(Seen(word))) => (answer::STILL_ASKED, word),
             Err(Stop::LookAt(Seen(word))) => (answer::LOOK_AT, word),
             Err(Stop::Limited(Seen(word))) => (answer::LIMITED, word),
             Err(Stop::LimitedOnce(Seen(word))) => (answer::LIMITED_ONCE, word),
@@ -396,6 +400,9 @@ impl<E: Into<Stop>> From<Result<u32, E>> for Reply {
 
 /// Beside the count of a write: the program hears of these bytes only once the disk has them, as `O_SYNC` and `O_DSYNC` want it.
 pub const TO_SAVE: u32 = 1 << 31;
+/// Beside [`Refusal::NotHere`], when a write has more bytes than the stage holds and there is a file at its descriptor. Its pages have
+/// to be taken first. When whoever makes the call has asked for them already, another file or a stream was there at that moment.
+pub const IS_FILE: u32 = 1;
 
 /// What the kernel's `open` has made.
 #[derive(Clone, Copy)]

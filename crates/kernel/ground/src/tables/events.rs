@@ -88,7 +88,7 @@ impl Link {
             return None;
         }
         if place >= at::areas() / WORD {
-            crate::trap();
+            crate::broken(crate::Place::WaitListOutsideTables, 0);
         }
         // SAFETY: the word is not at 0, and by the check it is before the areas of the Workers, so in the memory.
         Some(unsafe { row_at(place * WORD, 0) })

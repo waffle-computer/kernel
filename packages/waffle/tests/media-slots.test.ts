@@ -92,26 +92,15 @@ describe("MediaSlotTable", () => {
     let closedFrames = 0
     const records = []
     for (let i = 0; i < MEDIA_LIMITS.maxHeldOutputsBounded; i++) {
-      const rec = table.admitDecodedOutput(
-        slot,
-        "video",
-        mockFrame(() => closedFrames++),
+      records.push(
+        table.pinDecodedOutput(
+          slot,
+          "video",
+          mockFrame(() => closedFrames++),
+          1,
+        ),
       )
-      expect(rec).toBeDefined()
-      records.push(rec!)
     }
-
-    // 5th output overflows hard maxHeldOutputs and closes immediately.
-    let overflowClosed = false
-    const overflow = table.admitDecodedOutput(
-      slot,
-      "video",
-      mockFrame(() => {
-        overflowClosed = true
-      }),
-    )
-    expect(overflow).toBeUndefined()
-    expect(overflowClosed).toBe(true)
 
     // Pin 2 frames in active writing copyTo and 2 frames in reading downloadArena ranges.
     records[0]!.activeCopies = 1

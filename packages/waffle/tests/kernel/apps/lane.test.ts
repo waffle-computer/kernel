@@ -1,4 +1,5 @@
 /** A command whose first program has an adapter: which file that is, and what happens when it can't run. */
+import { HostSignals } from "../host-signals.ts"
 import { appCount } from "./trees.ts"
 import { afterEach, expect, test } from "bun:test"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
@@ -20,12 +21,13 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import type { RustCore } from "../../../kernel/core.ts"
 import { adapt } from "../check.ts"
-import { Files, type Kernel } from "../core.ts"
+import { Files } from "../core.ts"
 import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
 import { build } from "../worker/module.ts"
+import { execsBesideThread } from "../worker/threaded.ts"
 import { ADAPTER, type Lanes, type LanesOptions, openLanes, type Plan } from "./lane-page.ts"
 import { ending, execs, OTHER } from "./one-file/programs.ts"
 import { type AnyRustCore, ownCore } from "./own-core.ts"
@@ -65,6 +67,7 @@ async function open(plan: Plan, options?: LanesOptions): Promise<Lanes> {
   lanes = await openLanes({ lane: NOTHING }, ["lane"], plan, options)
   const { root } = await sceneOf(lanes.host)
   root.put("/goes-on", execs(LANE), 0o755)
+  root.put("/leaves-thread", execsBesideThread(LANE), 0o755)
   root.put(PLAIN, ending(OTHER), 0o755)
   return lanes
 }
@@ -89,12 +92,12 @@ const played = (
 })
 const adaptPlain = ({ files, image }: Lanes["host"], { number }: NumberedAdapter): void =>
   adapt(files, image, PLAIN, number)
-function slotOf(kernel: Kernel, pid: number): number {
+function slotOf(kernel: Lanes["kernel"], pid: number): number {
   const slots = Array.from({ length: kernel.at.processes }, (_, slot) => slot)
   return slots.find((each) => kernel.proc(each, P.Pid) === pid)!
 }
 /** The Worker that answers has its program, which can start once there is a Worker for it. */
-async function untilCompiled(kernel: Kernel, pid: number): Promise<void> {
+async function untilCompiled(kernel: Lanes["kernel"], pid: number): Promise<void> {
   const slot = slotOf(kernel, pid)
   // It closes the file then.
   while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)
@@ -122,6 +125,25 @@ test(
     expect(refused).toEqual([])
     // It asks for no port.
     expect(await newsUntil(0)).toEqual([0])
+  },
+  HANG_MS,
+)
+test(
+  "an `exec` of a program with threads starts one with an adapter behind a lane too",
+  async () => {
+    const seen: string[] = []
+    const { start, ended, refused, kernel } = await open(
+      played((caller, { name }) => {
+        seen.push(name)
+        caller.begins()
+        caller.end(0, SEVEN)
+      }),
+    )
+    const pid = start("/leaves-thread")
+    expect(await ended()).toEqual([pid, exited(SEVEN)])
+    expect(seen).toEqual([LANE])
+    expect(refused).toEqual([])
+    expect(auditKernel(kernel)).toEqual([])
   },
   HANG_MS,
 )
@@ -611,7 +633,7 @@ test(
     // The Worker that answers has nothing to do now, and sleeps.
     await Bun.sleep(SETTLE_MS)
     // Its own copy of the kernel knows the bell of that Worker.
-    host.kernel.kill(pid, Signal.KILL, self)
+    new HostSignals(host.kernel).kill(pid, Signal.KILL, self)
     expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
     expect(await newsUntil(0)).toEqual([expect.objectContaining({ pid }), 0])
     expect(auditKernel(host.kernel)).toEqual([])

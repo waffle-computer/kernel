@@ -1,7 +1,7 @@
 /** Programs at one name and a page that takes back the files of a lost Worker. */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { Access, P, ProcState, Signal } from "../../../../kernel/tables/layout.ts"
-import { Fifos } from "../../../kernel/core.ts"
+import { Kernel, Fifos } from "../../../kernel/core.ts"
 import { Seen } from "../../lock/watch.ts"
 import type { Context, Subject } from "../../threads.ts"
 import { Called } from "../calls.ts"
@@ -86,11 +86,11 @@ function run(context: Run): void {
 
 /** The timer lets an unmatched open stay asleep until the other programs have done all they can. */
 async function page(context: Run): Promise<void> {
-  const { plan, wasm, beMainThread, gone, isGone, terminate, note } = context
+  const { plan, beMainThread, gone, isGone, terminate, note } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(context)
-  if (!wasm) new Fifos(kernel)
-  const undertaker = new Undertaker(kernel, files)
+  const { kernel } = tablesForPage(context)
+  if (kernel instanceof Kernel) new Fifos(kernel)
+  const undertaker = new Undertaker(kernel)
   const bury = async (number: number): Promise<void> => {
     await undertaker.find({ number, gone: gone(number) })
     note(N.BURIED, number)

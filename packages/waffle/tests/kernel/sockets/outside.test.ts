@@ -1,32 +1,45 @@
 /** What the page is told of connections that it holds. */
+import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { WorkerJobs } from "../worker-jobs.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { socketWord } from "../audit/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
-import { createHost, setProcessWord } from "../processes.ts"
+import { auditEpolls, epollsIn } from "../audit/epolls.ts"
+import {
+  comparisonKernel,
+  createHost,
+  endProcess,
+  ProcessCalls,
+  setProcessWord,
+} from "../processes.ts"
 import { afterAll, expect, spyOn, test } from "bun:test"
 import { DnsRcode, DnsType, nameQuery, responseRcode } from "../../../browser/net/dns-message.ts"
 import { NetConnectError } from "../../../browser/net/outbound.ts"
 import { inet, inet6 } from "../core/socket-steps.ts"
-import { Kernel } from "../core.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
-import { P, PAGE_OWNER, WOULD_BLOCK, Errno } from "../../../kernel/tables/layout.ts"
+import { P, PAGE_OWNER, PROC_BASE, WOULD_BLOCK, Errno } from "../../../kernel/tables/layout.ts"
 import { kernelLayout } from "../../../kernel/tables/memory.ts"
 import { Ctl, EpollBit } from "../../../kernel/tables/events.ts"
+import { SocketsInRust } from "../../../kernel/core/sockets-in-rust.ts"
+import { SocketsInTypeScript } from "../../../kernel/sockets/in-typescript.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Socket } from "../../../kernel/tables/rows.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { DNS_PORT, IpFamily } from "../../../browser/net/net-constants.ts"
 import { isInRust } from "../core/files.ts"
 import { BYTES_AT_ONCE, type PageCore } from "../../../kernel/core/page.ts"
+import { PageInRust, type PageOwner } from "../../../kernel/core/page-in-rust.ts"
 import { EventsInRust } from "../../../kernel/core/events-in-rust.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
-import { listeningIn } from "../../../kernel/sockets/listening.ts"
+import { listeningIn, socketRows } from "../../../kernel/sockets/listening.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 import { PAGE_DATAGRAM_BYTES, type Server } from "../../../kernel/sockets/tables.ts"
 import { LockKeeper } from "../lock-keeper.ts"
+import { workerOn } from "../page/beside.ts"
+import { Sockets } from "../page/sockets.ts"
 import { Client, everywhere, here, type Line, newPage } from "./clients.ts"
 import { chooseForFile } from "../scene.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 
 await chooseForFile(afterAll)
 
@@ -53,17 +66,32 @@ const farAway = (domain: Domain): Uint8Array =>
       )
     : inet(1, [9, 9, 9, 9])
 
-test("whoever waits all the time is woken by what comes after the news it was given", () => {
-  const { page, beside } = newPage(at)
-  const { epolls } = addedTo(page)
-  const reader = createHost(page, PAGE_OWNER)
+/** Answers how the process asks for news of `from`: once, or as whoever waits all the time. */
+type Wait = (isLasting: boolean) => number | undefined
+const NEWS = Ready.In | EpollBit.ET
+function waitInRust(core: PageInRust, reader: number, from: number): Wait {
+  const news = core.socketsOf(reader, socketRows(core.kernel.words))
+  const events = core.eventsOf(reader)
+  const epoll = news.openNews()
+  expect(epoll).toBeGreaterThanOrEqual(0)
+  expect(news.watch(from, Ctl.ADD, NEWS)).toBe(0)
+  return (isLasting) => (isLasting ? news.news(ignore) : events.wait(epoll, 8, ignore))
+}
+function waitInTypeScript(page: PageOwner, reader: number, from: number): Wait {
+  const { epolls } = addedTo(comparisonKernel(page))
   const epoll = epolls.create(reader, true)
-  const [from, to] = page.pipe(reader, false) as readonly [number, number]
-  epolls.control(reader, epoll, Ctl.ADD, from, Ready.In | EpollBit.ET, from, 0)
+  expect(epoll).toBeGreaterThanOrEqual(0)
+  expect(epolls.control(reader, epoll, Ctl.ADD, from, NEWS, from, 0)).toBe(0)
+  return (isLasting) => epolls.wait(reader, epoll, 8, false, ignore, isLasting)
+}
+
+test("whoever waits all the time is woken by what comes after the news it was given", () => {
+  const { page, beside, core } = newPage(at)
+  const reader = createHost(page, PAGE_OWNER)
+  const [from, to] = new ProcessCalls(page).pipe(reader)
+  const wait = core ? waitInRust(core, reader, from) : waitInTypeScript(page, reader, from)
   const writer = beside.fork(makeTask(reader, page.proc(reader, P.Pid)))
   const send = (): number => beside.world.by.write(writer, to, byte)
-  const wait = (isLasting: boolean): number =>
-    epolls.wait(reader, epoll, 8, false, ignore, isLasting)
   const isWoken = (work: () => void): boolean => {
     const before = page.proc(reader, P.Wake)
     work()
@@ -76,55 +104,56 @@ test("whoever waits all the time is woken by what comes after the news it was gi
   expect(wait(false)).toBe(1)
   expect(isWoken(send)).toBe(false)
   expect(wait(false)).toBe(1)
-  expect(wait(false)).toBe(WOULD_BLOCK)
+  expect(wait(false)).toBe(core ? BLOCK : WOULD_BLOCK)
   expect(isWoken(send)).toBe(true)
 })
 
-test.skipIf(!isInRust())("with the core in Rust, TypeScript changes nothing", async () => {
-  const { page, beside, core } = newPage(at)
-  const changes = spyOn(page, "change")
-  const outside = await Outside.start(page, { core })
-  const program = new Client(beside)
+test.skipIf(!isInRust())(
+  "a page that has no TypeScript core holds every kind of connection",
+  async () => {
+    const { page, beside, core } = newPage(at)
+    expect(page).toBeInstanceOf(PageInRust.Owner)
+    const outside = await Outside.start(page, { core })
+    const program = new Client(beside)
 
-  const listener = await outside.listen(PORT, 1)
-  const line = program.open()
-  expect(line.connect(here(PORT))).toBe(0)
-  const connection = await outside.accept(listener)
-  expect((await outside.peerOf(connection)).pid).toBe(program.task.pid)
-  await connection.write(byte)
-  expect(line.read()).toEqual(byte)
-  expect(line.write(byte)).toBe(1)
-  expect(await connection.read()).toEqual(byte)
-  await connection.finish()
-  await outside.reset(connection)
+    const listener = await outside.listen(PORT, 1)
+    const line = program.open()
+    expect(line.connect(here(PORT))).toBe(0)
+    const connection = await outside.accept(listener)
+    expect((await outside.peerOf(connection)).pid).toBe(program.task.pid)
+    await connection.write(byte)
+    expect(line.read()).toEqual(byte)
+    expect(line.write(byte)).toBe(1)
+    expect(await connection.read()).toEqual(byte)
+    await connection.finish()
+    await outside.reset(connection)
 
-  const server = program.open()
-  expect(server.bind(here(PORT + 1))).toBe(0)
-  expect(server.listen(1)).toBe(0)
-  const there = listeningIn(outside.sockets).find(({ port }) => port === PORT + 1)!
-  await (await outside.dial(there)).close()
+    const server = program.open()
+    expect(server.bind(here(PORT + 1))).toBe(0)
+    expect(server.listen(1)).toBe(0)
+    const there = listeningIn(outside.sockets).find(({ port }) => port === PORT + 1)!
+    await (await outside.dial(there)).close()
 
-  const gateway = await outside.gateway({
-    resolve: () => Promise.reject(new Error("no names")),
-    connect: ({ host }) => Promise.reject(new NetConnectError("ECONNREFUSED", host)),
-  })
-  const asker = new Client(beside, gateway)
-  const question = asker.open(Domain.INET4, SocketType.DGRAM)
-  const message = nameQuery("one.test", DnsType.A)!
-  expect(question.sendTo(message, here(DNS_PORT))).toBe(message.length)
-  let answer = question.receiveFrom()
-  for (; typeof answer === "number"; answer = question.receiveFrom()) await Bun.sleep(1)
-  expect(responseRcode(answer.bytes)).toBe(DnsRcode.ServFail)
-  const far = asker.open()
-  expect(far.connect(farAway(Domain.INET4))).toBe(-NetErrno.INPROGRESS)
-  let errno = 0
-  for (; errno === 0; errno = far.takeError()) await Bun.sleep(1)
-  expect(errno).toBe(NetErrno.CONNREFUSED)
-  await outside.closeGateway(gateway)
-  await outside.stop()
-  expect(changes).not.toHaveBeenCalled()
-  changes.mockRestore()
-})
+    const gateway = await outside.gateway({
+      resolve: () => Promise.reject(new Error("no names")),
+      connect: ({ host }) => Promise.reject(new NetConnectError("ECONNREFUSED", host)),
+    })
+    const asker = new Client(beside, gateway)
+    const question = asker.open(Domain.INET4, SocketType.DGRAM)
+    const message = nameQuery("one.test", DnsType.A)!
+    expect(question.sendTo(message, here(DNS_PORT))).toBe(message.length)
+    let answer = question.receiveFrom()
+    for (; typeof answer === "number"; answer = question.receiveFrom()) await Bun.sleep(1)
+    expect(responseRcode(answer.bytes)).toBe(DnsRcode.ServFail)
+    const far = asker.open()
+    expect(far.connect(farAway(Domain.INET4))).toBe(-NetErrno.INPROGRESS)
+    let errno = 0
+    for (; errno === 0; errno = far.takeError()) await Bun.sleep(1)
+    expect(errno).toBe(NetErrno.CONNREFUSED)
+    await outside.closeGateway(gateway)
+    await outside.stop()
+  },
+)
 
 test("a holder that was stopped leaves the tables to whoever has its row next", async () => {
   const { page, core } = newPage(at)
@@ -220,15 +249,24 @@ test.each(FAMILIES)(
   },
 )
 
-test("a Worker that holds connections and runs nothing is not sent away", async () => {
-  const { page, coreOf } = newPage(at)
-  const one = new Kernel(page.memory, at, 0)
-  const core = coreOf(one)
+/** Such a process is all that is left in the Worker. Only TypeScript gives it connections there: Rust holds them in the page. */
+async function holdIn(worker: WorkerKernel): Promise<() => Promise<void>> {
+  if (worker.core) {
+    const slot = createHost(worker)
+    return async () => endProcess(worker, slot, 0)
+  }
+  const outside = await Outside.start(comparisonKernel(worker))
+  return () => outside.stop()
+}
+test("a Worker whose only process has no program is not sent away", async () => {
+  const { page } = newPage(at)
+  const { kernel: one } = workerOn(page.memory, at, 0, [])
   new WorkerJobs(one).begin()
-  const outside = await Outside.start(one, { core })
-  expect(page.retire(0, page.restingSince(0))).toBe(false)
-  await outside.stop()
-  expect(page.retire(0, page.restingSince(0))).toBe(true)
+  const letGo = await holdIn(one)
+  const jobs = new WorkerJobs(page)
+  expect(jobs.retire(0, page.restingSince(0))).toBe(false)
+  await letGo()
+  expect(jobs.retire(0, page.restingSince(0))).toBe(true)
 })
 
 test("a closed connection leaves the next one with its number alone", async () => {
@@ -276,6 +314,43 @@ test("a connection leaves through the way that its program was given, and throug
   await outside.stop()
 })
 
+/** As when no port is free. */
+function refuseGateways() {
+  const opening = isInRust()
+    ? spyOn(SocketsInRust.prototype, "openGateway")
+    : spyOn(SocketsInTypeScript.prototype, "openGateway")
+  return opening.mockReturnValue(-NetErrno.ADDRINUSE)
+}
+const nobody = { connect: () => Promise.reject(new Error("nobody connects")) }
+test("a gateway that the kernel refuses gives its socket back, and the next one works", async () => {
+  const { page, core } = newPage(at)
+  const outside = await Outside.start(page, { core })
+  const before = countsOf(page)
+  const refused = refuseGateways()
+  await expect(outside.gateway(nobody)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
+  refused.mockRestore()
+  expect(countsOf(page)).toEqual(before)
+  const number = await outside.gateway(nobody)
+  expect(number).toBeGreaterThan(0)
+  await outside.closeGateway(number)
+  await outside.closeGateway(number)
+  expect(countsOf(page)).toEqual(before)
+  await outside.stop()
+})
+test("whoever asks for a gateway hears why there is none, also when its socket can't be closed", async () => {
+  const { page, core } = newPage(at)
+  const outside = await Outside.start(page, { core })
+  const refused = refuseGateways()
+  const close = spyOn(page, "close").mockImplementation(() => {
+    throw new Error("cannot close")
+  })
+  await expect(outside.gateway(nobody)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
+  expect(close).toHaveBeenCalledTimes(1)
+  close.mockRestore()
+  refused.mockRestore()
+  await outside.stop()
+})
+
 test("a gateway whose name server could not be loaded fails, and the next one loads it", async () => {
   const outcomes = [new TypeError("Failed to fetch dynamically imported module"), undefined]
   let loads = 0
@@ -294,19 +369,41 @@ test("a gateway whose name server could not be loaded fails, and the next one lo
   await outside.stop()
 })
 
-test("a name server that finds its port taken gives its sockets back, and the next gateway has it", async () => {
-  const { page, core, coreOf } = newPage(at)
-  const way = { resolve: () => Promise.reject(new Error("nobody asks")) }
-  // No program gets this port, so somebody else has a name server of its own.
-  const one = new Kernel(page.memory, at, 0)
-  const other = await Outside.start(one, { core: coreOf(one) })
-  await other.gateway(way)
-  const outside = await Outside.start(page, { core })
-  await expect(outside.gateway(way)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
-  await other.stop()
-  expect(await outside.gateway(way)).toBeGreaterThan(0)
-  await outside.stop()
-})
+const namesOnly = { resolve: () => Promise.reject(new Error("nobody asks")) }
+async function anotherServer(kernel: PageOwner, core?: PageInRust): Promise<() => Promise<void>> {
+  const other = await Outside.start(kernel, { core })
+  await other.gateway(namesOnly)
+  return () => other.stop()
+}
+/** No program gets the port of a name server, so only these can have it. Each answers how it gives the port back. */
+const HOLDERS = {
+  "another name server of the page": ({ page, core }: ReturnType<typeof newPage>) =>
+    anotherServer(page, core),
+  "a process in a Worker": async ({ page }: ReturnType<typeof newPage>) => {
+    const one = workerOn(page.memory, at, 0, [])
+    if (!one.kernel.core) return anotherServer(comparisonKernel(one.kernel))
+    // Rust has a name server only in the page, but this process may have the port too.
+    const slot = createHost(one.kernel)
+    const sockets = new Sockets(one, makeTask(slot, page.proc(slot, P.Pid)))
+    // Only for connections, so the name server has its socket for datagrams by the time that it fails.
+    const fd = sockets.open(Domain.INET4, SocketType.STREAM)
+    expect(sockets.bind(fd, here(DNS_PORT))).toBe(0)
+    return async () => endProcess(one.kernel, slot, 0)
+  },
+}
+test.each(Object.entries(HOLDERS))(
+  "a name server whose port %s has gives its sockets back, and the next gateway has it",
+  async (_, holds) => {
+    const tables = newPage(at)
+    const { page, core } = tables
+    const letGo = await holds(tables)
+    const outside = await Outside.start(page, { core })
+    await expect(outside.gateway(namesOnly)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
+    await letGo()
+    expect(await outside.gateway(namesOnly)).toBeGreaterThan(0)
+    await outside.stop()
+  },
+)
 
 /** A server of the page, and how a program connects to it. */
 async function serving() {
@@ -355,7 +452,7 @@ test("a connection that nobody would hear of is closed, and the listener goes on
   void outside.acceptAll(listener, () => void taken++).catch(ignore)
   const full = isInRust()
     ? spyOn(EventsInRust.prototype, "control").mockReturnValue(-Errno.NOSPC)
-    : spyOn(addedTo(page).epolls, "control").mockReturnValue(-Errno.NOSPC)
+    : spyOn(addedTo(comparisonKernel(page)).epolls, "control").mockReturnValue(-Errno.NOSPC)
   const lost = dial()
   await until(() => lost.take() !== -Errno.AGAIN)
   expect(taken).toBe(0)
@@ -364,15 +461,22 @@ test("a connection that nobody would hear of is closed, and the listener goes on
   await until(() => taken === 1)
   await outside.stop()
 })
-test("a start that finds no room for its epoll set leaves no process behind", async () => {
+test("a start that finds no room for its epoll set leaves nothing behind, and neither does a stop", async () => {
   const { page, core } = newPage(at)
+  const before = countsOf(page)
   const full = isInRust()
     ? spyOn(EventsInRust.prototype, "epoll").mockReturnValue(-Errno.NFILE)
-    : spyOn(addedTo(page).epolls, "create").mockReturnValue(-Errno.NFILE)
+    : spyOn(addedTo(comparisonKernel(page)).epolls, "create").mockReturnValue(-Errno.NFILE)
   await expect(Outside.start(page, { core })).rejects.toThrow(`errno ${Errno.NFILE}`)
-  expect(countsOf(page).processes).toBe(0)
   full.mockRestore()
-  await (await Outside.start(page, { core })).stop()
+  expect(countsOf(page)).toEqual(before)
+  const outside = await Outside.start(page, { core })
+  expect(countsOf(page)).toEqual({ ...before, processes: 1, files: before.files + 1 })
+  expect(epollsIn(page)).toBe(1)
+  await outside.stop()
+  expect(countsOf(page)).toEqual(before)
+  expect(epollsIn(page)).toBe(0)
+  expect(auditEpolls(page)).toEqual([])
 })
 test("a write whose bytes the page sends away while it waits for room is over", async () => {
   const { outside, listener, dial } = await serving()
@@ -386,34 +490,60 @@ test("a write whose bytes the page sends away while it waits for room is over", 
   await writing
   await outside.stop()
 })
+type AfterLook = <T>(look: Promise<T>) => Promise<T>
+/** The call of a page in Rust takes the lock by itself. */
+function afterFree(page: PageOwner, after: AfterLook) {
+  const plain = page.whenFree.bind(page)
+  return spyOn(page, "whenFree").mockImplementationOnce((change) => after(plain(change)))
+}
+/** TypeScript needs the lock before its call. */
+function afterTaken(page: PageOwner, after: AfterLook) {
+  const kernel = comparisonKernel(page)
+  const plain = kernel.whenTaken.bind(kernel)
+  return spyOn(kernel, "whenTaken").mockImplementationOnce((change) => after(plain(change)))
+}
+/** Does what wakes this process, and answers when the page has heard of that and sleeps until the next wake. */
+async function heardBy(page: PageOwner, slot: number, wake: () => void): Promise<void> {
+  const before = page.proc(slot, P.Wake)
+  const sleeps = spyOn(Atomics, "waitAsync")
+  try {
+    wake()
+    const now = page.proc(slot, P.Wake)
+    expect(now).not.toBe(before)
+    const word = PROC_BASE + slot * P.WORDS + P.Wake
+    // A look that a timer has begun doesn't count: the wake would still be on its way.
+    await until(() => sleeps.mock.calls.some(([, at, seen]) => at === word && Number(seen) === now))
+  } finally {
+    sleeps.mockRestore()
+  }
+}
 test("whoever found no room asks again when it came before the wait began", async () => {
   const { page, outside, listener, dial } = await serving()
   const program = dial()
   const connection = await outside.accept(listener)
   await connection.write(new Uint8Array(CHUNK))
   const looked = Promise.withResolvers<void>()
-  // Rust makes the call in one of these, and TypeScript in the other.
-  const looks = (["whenFree", "whenTaken"] as const).map((name) => {
-    const plain = page[name].bind(page)
-    return spyOn(page, name).mockImplementationOnce(async (change) => {
-      const answer = await plain(change)
-      expect(program.take()).toBe(CHUNK)
-      // Whoever is told that the process was woken has heard of it by then.
-      await Bun.sleep(10)
-      looked.resolve()
-      return answer
-    })
-  })
-  let isWritten = false
-  const writing = connection.write(byte).then(() => (isWritten = true))
-  await looked.promise
-  // The next look at the tables comes with a timer, and none runs out in here.
-  for (let turn = 0; turn < MOST_TURNS; turn++) await Promise.resolve()
-  expect(isWritten).toBe(true)
-  await writing
-  for (const look of looks) look.mockRestore()
-  expect(program.take()).toBe(1)
-  await outside.stop()
+  const afterLook = async <T>(look: Promise<T>): Promise<T> => {
+    const answer = await look
+    // Nothing is left that would wake the write below, if it began to wait now.
+    await heardBy(page, outside.slot, () => expect(program.take()).toBe(CHUNK))
+    looked.resolve()
+    return answer
+  }
+  const look = isInRust() ? afterFree(page, afterLook) : afterTaken(page, afterLook)
+  try {
+    let isWritten = false
+    const writing = connection.write(byte).then(() => (isWritten = true))
+    // It fails here when the look does.
+    await Promise.race([looked.promise, writing])
+    // The next look at the tables comes with a timer, and none runs out in here.
+    for (let turn = 0; turn < MOST_TURNS; turn++) await Promise.resolve()
+    expect(isWritten).toBe(true)
+    expect(program.take()).toBe(1)
+  } finally {
+    look.mockRestore()
+    await outside.stop()
+  }
 })
 test("page datagrams preserve their length and reject oversized sends", async () => {
   const { page, beside, core } = newPage(at)
@@ -558,7 +688,7 @@ test("a call that Rust can't go on with says first what it has moved", async () 
   const { page, core, outside, listener, dial } = await serving()
   dial()
   const connection = await outside.accept(listener)
-  afterOneStep(core, () => page.close(outside.slot, connection.fd))
+  afterOneStep(core, () => new ProcessCalls(page).close(outside.slot, connection.fd))
   const sent = await connection.send(new Uint8Array(3 * BYTES_AT_ONCE))
   expect(sent).toBe(core ? BYTES_AT_ONCE : 3 * BYTES_AT_ONCE)
   await outside.stop()

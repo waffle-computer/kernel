@@ -3,12 +3,12 @@
 use crate::calls::begin;
 use crate::commands::Name;
 use crate::ends::{dismiss, drop_from, end_process, finish_closing, put_descriptor};
-use crate::jobs::{Request, place, place_in, set_job};
+use crate::jobs::{Request, place_there, set_job};
 use crate::long_times::{set_time, time_of};
 use crate::memories::free_memory;
 use crate::proc;
 use crate::signals::settle;
-use abi::layout::{Job, LongTime, kernel};
+use abi::layout::{Job, Left, LongTime, kernel};
 use abi::times::Moment;
 use abi::{Answer, Refusal};
 use ground::Cut;
@@ -16,10 +16,11 @@ use ground::ids::{Owner, Slot, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::area::Side;
 use ground::tables::files::Descriptor;
-use ground::tables::processes::{Command, Lives, Process, Reason, SignalSet, Status};
+use ground::tables::processes::{Command, Process, Reason, SignalSet, Status};
 use ground::word::Named;
 
-/// What a program that begins doesn't get from the one before: descriptors that close with `exec`, and handlers of signals.
+/// What a program that begins doesn't get from the one before: descriptors that close with `exec`, and handlers of signals with
+/// their flags.
 #[unsafe(no_mangle)]
 pub extern "C" fn prepare_exec(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
@@ -43,6 +44,8 @@ fn begin_program(me: Locked, process: &Process) {
         }
     }
     me.set(process.caught(), SignalSet::NONE);
+    me.set(process.no_child_wait(), false);
+    me.set(process.no_child_stop(), false);
     me.set(process.critical(), 0);
     me.set(process.suspended(), false);
     me.set(process.taken(), None);
@@ -65,9 +68,9 @@ pub extern "C" fn close_program(caller: u32) -> Answer {
     .into()
 }
 
-/// The process goes on with another program as soon as all of its threads have left this one, in the Worker `only`, or with -1 in
-/// any that can start it. For `/proc` its path and its arguments are on the stage, see `name_program`. Answers false, with nothing
-/// changed, when it ends or when another thread was first.
+/// The process goes on with another program as soon as all of its threads have left this one, in the Worker `only`, or in any that can
+/// start it: with -1, and when that one is gone by then. For `/proc` its path and its arguments are on the stage, see `name_program`.
+/// Answers false, with nothing changed, when it ends or when another thread was first.
 #[unsafe(no_mangle)]
 pub extern "C" fn replace(
     caller: u32,
@@ -107,13 +110,10 @@ pub extern "C" fn replace(
     })
     .into()
 }
-/// All threads have left for the program that is in the row of the process.
+/// All threads have left for the program that is in the row of the process, and the row says so. Whoever is cut off here leaves it to
+/// `go_on_after_cut`.
 pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     let row = home.row();
-    // If this Worker is ended before it is through, whoever buries it goes on from here.
-    me.set(row.worker(), Lives::from(me.worker()));
-    // Closing its files can send it a signal, and that must not end it once more in the middle of this.
-    me.set(row.first_left(), false);
     me.savepoint();
     begin_program(me, row);
     // Such a signal has ended it, so nothing follows.
@@ -122,6 +122,7 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     }
     free_memory(me, home);
     count_as_first(me, row);
+    me.set(row.first_left(), Left::Nobody);
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);
     me.set(row.kill(), None);
@@ -132,10 +133,7 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     // What waited for a handler of the program before has none now.
     settle(me, row);
     me.set(row.job(), after);
-    match row.after_in().get() {
-        Some(only) => place_in(me, home, only),
-        None => place(me, home, now),
-    }
+    place_there(me, home, row.after_in().get(), now);
 }
 
 /// The program goes on with the time of the thread that called `exec`, as that thread. The process has run as long as before.

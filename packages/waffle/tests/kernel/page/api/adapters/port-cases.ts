@@ -19,6 +19,12 @@ const PATIENCE_MS = 20_000
 const BUSY_MS = 800
 /** Seconds, and longer than that. */
 const LASTS_S = 3
+/** So many programs are ended, one after the other. Nearly all of them are in the middle of a call then, see `SLOW_ANSWERS`. */
+const ENDED_READERS = 4
+const LONG_FILE = "/work/long"
+const LONG_FILE_KB = 640
+/** Long enough for a program that has just begun to come to its reads. */
+const READS_BY_MS = 50
 /** The words of a buffer that a case shares with its programs. */
 const Word = { Go: 0, Done: 1, Answer: 2, COUNT: 4 } as const
 const sharedWords = (): Int32Array =>
@@ -35,6 +41,8 @@ const endOfAll = (programs: readonly ConnectedProgram[]): Promise<void> =>
 const REPEATS = `return new Promise((done) => {
   os.port.onmessage = ({ data }) => done(os.write(data + "\\n"))
 })`
+/** Tells the page that it runs, and never ends. */
+const SAYS_SO = "os.port.postMessage(1); return new Promise(() => {})"
 /** Counts for ever, in memory that the page has given it. */
 const COUNTS = `return new Promise(() => {
   os.port.onmessage = ({ data: words }) => { for (;;) Atomics.add(words, 0, 1) }
@@ -52,6 +60,10 @@ const GREETING = "export default (guest, lane) => (lane.port.postMessage(0), { i
 const READS = `const { pid, fd } = os.start("exec sleep 1000")
 os.port.postMessage(0)
 os.finish(pid, fd)`
+/** Reads a file for ever, 64 KiB at a time. */
+const READS_ON = `os.port.postMessage(0); for (;;) os.read("${LONG_FILE}")`
+/** Ends once the page says so. */
+const STAYS = "os.port.postMessage(0); return new Promise((done) => (os.port.onmessage = done))"
 /** Has a child that the page hears of. Neither ends by itself. */
 const FIRST = `const { pid, fd } = os.start("exec js -e 'os.port.postMessage(0); return new Promise(() => {})'")
 os.finish(pid, fd)`
@@ -105,6 +117,28 @@ const THEFTS_MS = 50_000
 const STOPS = `const stops = new Int32Array(new SharedArrayBuffer(4))
 postMessage({ stops })
 Atomics.wait(stops, 0, 0)`
+/** Ends a Worker from inside when the page says so, as the browser can. The scripts of a program have no `close`. */
+const ENDS = `const end = close.bind(self)
+addEventListener("message", (event) => {
+  if (!event.data?.ends) return
+  event.stopImmediatePropagation()
+  end()
+})`
+/**
+ * In the Worker that answers programs: a call on a stack that can wait, such as a long read, is made at once, and then it takes this
+ * much longer until its program has the answer.
+ */
+const SLOW_ANSWERS = `const make = WebAssembly.promising
+WebAssembly.promising = (call) => {
+  const made = make(call)
+  return (...args) => {
+    const answer = made(...args)
+    for (const end = performance.now() + 5; performance.now() < end;);
+    return answer
+  }
+}`
+/** Longer than the page needs to hear that a Worker is gone, and to end a system. */
+const LOST_MS = 10_000
 /** Wants to be heard by everybody, as whoever has a child. */
 const STRANGER = `for (let to = 1; to < 200; to++) os.port.postMessage({ to, pid: to, parentPid: to, message: {} })`
 
@@ -512,6 +546,39 @@ const shareCases: readonly PageCase[] = [
       return out
     },
   },
+  {
+    name: "a page ends programs in the middle of their reads, and another one goes on",
+    right: ["137 ".repeat(ENDED_READERS), "exited 0"],
+    got(place) {
+      const lanes = moduleOf(
+        `import "${moduleOf(SLOW_ANSWERS)}"\nimport "${location.origin}/lane-worker.js"`,
+      )
+      return withOptions(place, { workers: { lanes } }, async (own) => {
+        const { runtime } = own
+        await own.sh(`head -c ${LONG_FILE_KB}k /dev/zero > ${LONG_FILE}`)
+        const programs: ConnectedProgram[] = []
+        const stays = Promise.withResolvers<void>()
+        await addScripts(own, JS, {
+          connect(program) {
+            const isFirst = programs.push(program) === 1
+            const end = (): void => void setTimeout(() => program.kill(), READS_BY_MS)
+            program.port.onmessage = isFirst ? () => stays.resolve() : end
+          },
+        })
+        const other = runtime.run(JS, ["-e", STAYS])
+        await stays.promise
+        let statuses = ""
+        for (let i = 0; i < ENDED_READERS; i++) {
+          const { exit } = await runtime.run(JS, ["-e", READS_ON])
+          statuses += `${exit!.status} `
+        }
+        programs[0]!.port.postMessage(0)
+        const { exit } = await other
+        await endOfAll(programs)
+        return [statuses, `${exit!.kind} ${exit!.code}`]
+      })
+    },
+  },
 ]
 /** Runs a program that counts, and answers how far it comes after its end. `end` ends it. */
 async function countsOn(
@@ -582,6 +649,32 @@ const endCases: readonly PageCase[] = [
       const outcome = await result
       await endOfAll(programs)
       return [outcome, programs.length]
+    },
+  },
+  {
+    name: "a system ends when the browser ends the Worker of its process number 1",
+    right: { kind: "init-exited", exit: { kind: "signaled", code: 9, status: 128 + 9 } },
+    async got(place) {
+      const workers: Worker[] = []
+      const script = moduleOf(`import "${moduleOf(ENDS)}"\nimport "${location.origin}/runner.js"`)
+      const runner = (): Worker => {
+        const worker = new Worker(script, { type: "module" })
+        workers.push(worker)
+        return worker
+      }
+      return withOptions(place, { workers: { runner } }, async (own) => {
+        const runs = Promise.withResolvers<void>()
+        await addScripts(own, JS, {
+          connect({ port }) {
+            port.onmessage = () => runs.resolve()
+          },
+        })
+        const { result } = await own.runtime.boot(JS, { args: ["-e", SAYS_SO], env: ENV })
+        await runs.promise
+        // The first program has the first Worker. The next one waits for another program.
+        workers[0]!.postMessage({ ends: true })
+        return inTime(result, LOST_MS, () => "the result of the system stays open")
+      })
     },
   },
   {

@@ -4,6 +4,7 @@ import type { RunReport } from "./engine.ts"
 import type { Search } from "./lock/scripted.ts"
 import { lockSearches } from "./lock/searches.ts"
 import { partSearches } from "./parts/searches.ts"
+import { conclude, Outcome, outcomeOf, parseSeconds, togetherOf } from "./outcome.ts"
 import { rustSearches } from "./rust/suites.ts"
 
 const searches: Readonly<Record<string, Search>> = { ...lockSearches, ...partSearches }
@@ -43,29 +44,30 @@ async function show([name, { suite }]: Named, { violation, lines }: RunReport): 
   console.log(`    ${violation!.detail}`)
   console.log(`    bun run sim --trace ${path}`)
 }
-/** True when it has looked, and nothing was wrong. */
-async function isRight(one: Named, seconds: number): Promise<boolean> {
+async function outcomeWithin(one: Named, seconds: number): Promise<Outcome> {
   const [name, search] = one
   const { runs, isWhole, failure, missing } = await search.tryAll({
     mutant: values.mutant,
     seconds,
   })
   if (failure) await show(one, failure)
-  if (failure) return false
+  if (failure) return Outcome.FAILED
   console.log(`  ${name}: ${runs} orders${isWhole ? "" : ", and not all of them"}`)
   if (missing.length > 0) console.log(`  ${name} has not come to ${missing.join(", ")}`)
   // The rest of the list may still come to those.
-  return isWhole ? missing.length === 0 : runs > 0
+  const isRight = isWhole ? missing.length === 0 : runs > 0
+  return isRight ? outcomeOf(isWhole, seconds) : Outcome.FAILED
 }
 
-const seconds = Number(values.seconds)
-if (!(seconds > 0)) throw new Error(`Not a number of seconds: ${values.seconds}`)
+const seconds = parseSeconds(values.seconds)
 const until = performance.now() + seconds * 1000
 const all = share()
+const outcomes: Outcome[] = []
 for (const [i, one] of all.entries()) {
   // What is left of the time is for all that are left.
   const left = (until - performance.now()) / 1000 / (all.length - i)
-  if (await isRight(one, left)) continue
-  process.exitCode = 1
-  break
+  const outcome = await outcomeWithin(one, left)
+  outcomes.push(outcome)
+  if (outcome === Outcome.FAILED) break
 }
+conclude(togetherOf(outcomes, seconds))

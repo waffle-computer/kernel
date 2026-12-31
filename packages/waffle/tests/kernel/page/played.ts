@@ -41,12 +41,33 @@ export class PlayedClock {
   now = 0
   /** How often somebody has looked at it. */
   looks = 0
+  /** Hears of each look, before the one who looks. */
+  onLook = (): void => {}
   private readonly spy = spyOn(performance, "now").mockImplementation(() => {
     this.looks++
+    this.onLook()
     return this.now
   })
   end(): void {
     this.spy.mockRestore()
+  }
+}
+
+/** The clocks that a page starts from here on, see `StartClock`. */
+export class NotedClocks {
+  private readonly starts = spyOn(globalThis, "setInterval")
+  private readonly stops = spyOn(globalThis, "clearInterval")
+  /** Those that nobody has stopped. */
+  get left(): number {
+    const stopped = new Set(this.stops.mock.calls.map(([clock]) => clock as unknown))
+    return this.starts.mock.results.filter(({ value }) => !stopped.has(value)).length
+  }
+  get made(): number {
+    return this.starts.mock.results.length
+  }
+  end(): void {
+    this.starts.mockRestore()
+    this.stops.mockRestore()
   }
 }
 

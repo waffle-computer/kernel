@@ -234,13 +234,18 @@ export class Writer {
     const most = this.volume.longestChange
     const { stamp = op.fill || UNIQUE + this.past.latest } = this.underway
     const bytes = stamped(op.length, stamp)
-    for (let { done } = this.underway; done < bytes.length; done += most) {
+    let { done } = this.underway
+    while (done < bytes.length) {
       this.underway = { ...this.underway, done, stamp }
       const part = bytes.subarray(done, done + most)
       const at = op.at + done
       const wrote = this.volume.write(handle, part, at)
-      this.changed(op, wrote, (model) => model.wrote(op.path, part.subarray(0, wrote), at))
-      if (wrote !== part.length) return
+      // The page may have used its smaller staging area. A successful short write leaves the rest of the request to us.
+      if (!Number.isInteger(wrote) || wrote === 0 || wrote > part.length)
+        throw new Error(`write of ${part.length} bytes answered ${wrote}`)
+      const apply = (model: Model) => model.wrote(op.path, part.subarray(0, wrote), at)
+      if (!this.changed(op, wrote, apply)) return
+      done += wrote
     }
   }
 
@@ -312,7 +317,9 @@ export class Writer {
       op,
       0,
       () => volume.install(path, stamp, length),
-      (next, left) => next.halfInstalled(path, left, hash),
+      // With the new length the file is the new one, and only its old pages are not all gone.
+      (next, left) =>
+        left === length ? next.installed(path, bytes, hash) : next.halfInstalled(path, left, hash),
     )
     if (result === undefined) return
     if (model.installs(path)) this.changed(op, result, (next) => next.installed(path, bytes, hash))
@@ -333,7 +340,8 @@ export class Writer {
     if (result !== undefined) return result
     const left = volume.sizeOf(op.path)
     this.report.note({ interrupted: op.kind, before: old, wanted: op.length, left })
-    if (left < wanted || left > old)
+    const most = op.kind === OpKind.INSTALL ? Math.max(old, op.length) : old
+    if (left < wanted || left > most)
       this.report.misread(`${describe(op)}: ${left} bytes are left of ${old}`)
     // What is left of an emptied file is there, even when its contents have not all arrived.
     this.add((model) => leave(model, left), op.path)

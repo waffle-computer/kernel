@@ -827,14 +827,18 @@ const proc: readonly Case[] = [
     `a read at 0: ${ALONE("second-name", SLEEPS)}`,
     KILLED,
   ),
-  scene(
-    "whoever shares an open file of /proc goes on in the same text",
-    "proc-files shared",
-    "stopped by 19",
-    OK,
-    `four that have it, one text: ${ALONE("proc-files", SLEEPS)}`,
-    KILLED,
-  ),
+  {
+    name: "whoever shares an open file of /proc goes on in the same text",
+    script: "proc-files shared",
+    out: lines(
+      "stopped by 19",
+      OK,
+      `four that have it, one text: ${ALONE("proc-files", SLEEPS)}`,
+      KILLED,
+    ),
+    onlyInRust:
+      "in TypeScript each Worker keeps its own text, and the parent makes a new one when it goes to another Worker because the forked child has used up its turn",
+  },
   scene(
     "an open file of /proc follows its process to the next program",
     "proc-files new-program",
@@ -952,6 +956,12 @@ echo looked`,
     "machine memory",
     "begins with MemTotal: 1, free within the total: 1, available too: 1",
   ),
+  {
+    name: "/proc and sysinfo tell one size of the machine's memory",
+    script: "machine total",
+    out: lines("one size: 1"),
+    fails: { typescript: "/proc tells the size of the kernel's own memory" },
+  },
 ]
 
 const threads: readonly Case[] = [

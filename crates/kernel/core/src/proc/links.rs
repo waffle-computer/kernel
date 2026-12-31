@@ -112,7 +112,7 @@ fn say_link(
             if outside::is_there(file) {
                 return Err(outside::ask_name(me.area(), file).into());
             }
-            let directory = node_of(file).ok_or(Errno::ENOENT)?;
+            let directory = node_of(quiet, file).ok_or(Errno::ENOENT)?;
             say_file(quiet, text, directory, OpenedBy::UNKNOWN, called)
         }
         About::Entry(ProcEntry::Exe) => say_exe(quiet, me, text, home, called),
@@ -122,8 +122,8 @@ fn say_link(
             if outside::is_there(file) {
                 return Err(outside::ask_name(me.area(), file).into());
             }
-            match node_of(file) {
-                Some(node) => say_file(quiet, text, node, name_of(file), called),
+            match node_of(quiet, file) {
+                Some(node) => say_file(quiet, text, node, name_of(quiet, file), called),
                 None => Ok(say_nameless(text, file)?),
             }
         }

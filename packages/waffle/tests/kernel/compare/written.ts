@@ -265,7 +265,7 @@ async function stopped(scene: Scene, { isInPieces }: Case, whole: Whole): Promis
   const bad: string[] = []
   let room: Tables | undefined
   const steps = await stopEverywhere(side, (step) => {
-    bad.push(...side.broken().map((text) => `stopped at step ${step}: ${text}`))
+    bad.push(...side.brokenByStop().map((text) => `stopped at step ${step}: ${text}`))
     if (bad.length > 0) return false
     if (isInPieces) return true
     const left = side.left(room)

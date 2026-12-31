@@ -5,7 +5,15 @@
  */
 import { still } from "./still-clock.ts"
 import { setProcessWord } from "../processes.ts"
-import { ENXIO, FdFlag, Open, RIGHT_READ, RIGHT_WRITE, SetTime } from "../../../kernel/abi/wire.ts"
+import {
+  ENXIO,
+  FdFlag,
+  FT_CHAR,
+  Open,
+  RIGHT_READ,
+  RIGHT_WRITE,
+  SetTime,
+} from "../../../kernel/abi/wire.ts"
 import { Device, DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { Change, ALL_CHANGES, Bit } from "../../../kernel/tables/watches.ts"
@@ -71,6 +79,14 @@ class Itself extends Piped {
   }
 }
 
+/** A name for a device, which `stat` then tells. */
+function makeDevice(f: Findings, { world: { root } }: Hand, path: string, number: Device): void {
+  root.device(path, number)
+  const { type, rdev } = root.look(path)
+  f.equal(`what ${path} is`, type, FT_CHAR)
+  f.equal(`which device ${path} is`, rdev, number)
+}
+
 /**
  * In the turn that others have between two steps of a read, another thread gives the descriptor of the device to a file. All of the
  * read is of the device then, and nobody has read in the file.
@@ -84,9 +100,10 @@ function replacedMeanwhile(
   for (const [path, number, isOfDevice] of readInSteps) {
     const what = `${how} of ${path}`
     const h = new Hand(false)
-    const { files, calls } = h.world
-    f.equal(`make ${path}`, files.device(path, number), 0)
-    files.putNow("/open/file", new Uint8Array(LENGTH).fill(OTHERS).fill(FIRST, 0, 1), 0o666)
+    const { calls, root } = h.world
+    const text = new Uint8Array(LENGTH).fill(OTHERS).fill(FIRST, 0, 1)
+    makeDevice(f, h, path, number)
+    root.put("/open/file", text, 0o666)
     const [program, other] = [new Program(h), new Program(h)]
     other.by = secondThread(h)
     const [fd, file] = [h.open(path), h.open("/open/file")]
@@ -107,6 +124,7 @@ function replacedMeanwhile(
     program.list([BUFFER, 1])
     f.equal("the next read", program.read(fd), 0)
     f.equal("is of the file, from its beginning", program.bytes[BUFFER], FIRST)
+    f.equal("all of the file", Bun.hash(root.read("/open/file")), Bun.hash(text))
     isInRust(f, h, "fd_read", "fd_pread")
     f.isWhole(h)
   }
@@ -182,7 +200,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("procfs", kind(), 0x9fa0)
     f.equal("follow", program.statfs(path), 0)
     f.equal("pipefs", kind(), pipe)
-    h.world.kernel.end(child.slot, 0)
+    h.world.processes.end(child.slot, 0)
     f.equal("gone", program.statfs(path), Errno.NOENT)
     isInRust(f, h, "path_statfs", "fd_statfs")
     f.isWhole(h)
@@ -196,7 +214,7 @@ const cases: Readonly<Record<string, Case>> = {
     const writes = all.open(nameOf(all.reads, child.pid), RIGHT_WRITE)
     const reads = all.open(nameOf(all.writes, child.pid), RIGHT_READ)
     all.carries("a pipe of the child", writes, reads)
-    h.world.kernel.end(child.slot, 0)
+    h.world.processes.end(child.slot, 0)
     all.carries("after its end", writes, reads)
     isInRust(f, h, OPEN)
     f.isWhole(h)
@@ -391,7 +409,7 @@ const cases: Readonly<Record<string, Case>> = {
       ["/open/random", Device.RANDOM],
       ["/open/urandom", Device.URANDOM],
     ] as const) {
-      f.equal(`make ${path}`, h.world.files.device(path, number), 0)
+      makeDevice(f, h, path, number)
       const fd = h.open(path)
       for (const [how, reads] of [
         ["read", () => read(h, fd, MANY)],

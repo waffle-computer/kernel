@@ -1,9 +1,10 @@
+import type { WorkerCalls } from "./task/binding.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
 import { wrapped } from "../abi/gate.ts"
 import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
-import type { Beside, CombinedCalls, RustCore } from "../core.ts"
+import type { Beside, RustCore } from "../core.ts"
 import { Doing, NONE } from "../tables/layout.ts"
 import type { Task, ThreadEntry } from "./task/task.ts"
 import { makeGuestImports } from "../calls/imports.ts"
@@ -267,7 +268,7 @@ function withPlaces(wanted: readonly GuestImport[]): readonly GuestImport[] {
 /** `given` is the memory of a program with threads, or one that another program has left. Without `core` TypeScript answers all calls. */
 export function makePlace(
   program: Pick<Program, "wanted"> & Partial<Pick<Program, "outside">>,
-  calls: CombinedCalls,
+  calls: WorkerCalls,
   placement: Placement<Task>,
   core?: RustCore,
   given?: WebAssembly.Memory,
@@ -276,7 +277,9 @@ export function makePlace(
   const guest = guests.make()
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number =>
-    host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
+    host.calling || !("wakeAt" in calls)
+      ? 0
+      : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
   const wanted = core ? withPlaces(program.wanted) : program.wanted
   const imports = makeGuestImports(wanted, seat, guest, calls, placement)
   const memory = given ?? (program.outside && new WebAssembly.Memory(program.outside))

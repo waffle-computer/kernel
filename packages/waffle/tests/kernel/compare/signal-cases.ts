@@ -1,25 +1,27 @@
 /** What a Worker asks the kernel around a wait or a handler: other masks, parts that nothing may cut short, and the next signal. */
+import { fromTables } from "../../../kernel/abi/process.ts"
 import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Signal, SignalMode } from "../../../kernel/abi/wire.ts"
-import type { AlarmSetting } from "../../../kernel/tables/alarms.ts"
-import { Disposition, MaskChange } from "../../../kernel/tables/process.ts"
+import { alarmOf, type AlarmSetting } from "../../../kernel/tables/alarms.ts"
+import { MaskChange } from "../../../kernel/tables/process.ts"
 import { Job, P, Signal as KernelSignal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { readAlarm, ringAlarm, setAlarm } from "../core.ts"
+import { comparisonKernel, completed } from "../host-reply.ts"
 import { as, CANCEL, type Cases, joined, childOf, isOwn, mask, thread } from "./case.ts"
 import type { Answer, At, Program } from "./program.ts"
 
 /** As the tables have them, a bit each. */
 const bits = (...some: readonly number[]): number =>
   some.reduce((all, signal) => all | (1 << signal), 0)
-const kill = (p: Program, signal: number): unknown => p.kernel.kill(p.task.pid, signal)
+const kill = (p: Program, signal: number): unknown => p.signalProcess(p.task.pid, signal)
 const handled = (p: Program, ...some: readonly number[]): void => {
   for (const signal of some) isOwn(p, signal, SignalMode.HANDLE)
 }
 const change = (p: Program, how: MaskChange, ...some: readonly number[]): void =>
-  p.kernel.changeMask(p.task.slot, how, bits(...some))
+  p.world.signals.changeMask(p.task.slot, how, bits(...some))
 /** Its answer is a wake word, which the versions need not have in common. */
 function suspend(p: Program, ...some: readonly number[]): void {
-  p.kernel.suspend(p.task.slot, bits(...some))
+  p.world.signals.suspend(p.task.slot, bits(...some))
 }
 
 const MASKS: Cases = {
@@ -78,7 +80,7 @@ const WAITS: Cases = {
   "wait with another mask": { call: (p) => suspend(p, Signal.INT, Signal.KILL) },
   "wait with the own mask": {
     prepare: (p) => mask(p, MaskChange.Block, Signal.INT),
-    call: (p) => void p.kernel.suspend(p.task.slot, undefined),
+    call: (p) => void p.world.signals.suspend(p.task.slot, undefined),
   },
   "wait with a mask that lets a signal in": {
     prepare: (p) => {
@@ -104,70 +106,75 @@ const WAITS: Cases = {
       mask(p, MaskChange.Block, Signal.TERM)
       suspend(p, Signal.INT)
     },
-    call: (p) => p.kernel.endSuspend(p.task.slot),
+    call: (p) => p.world.signals.endSuspend(p.task.slot),
   },
   "take the own mask back, and let a signal in": {
     prepare: (p) => {
       suspend(p, Signal.INT)
       kill(p, Signal.INT)
     },
-    call: (p) => p.kernel.endSuspend(p.task.slot),
+    call: (p) => p.world.signals.endSuspend(p.task.slot),
   },
-  "take the own mask back without a wait": { call: (p) => p.kernel.endSuspend(p.task.slot) },
+  "take the own mask back without a wait": { call: (p) => p.world.signals.endSuspend(p.task.slot) },
   "put a wait aside for a handler": {
     prepare: (p) => suspend(p, Signal.INT),
-    call: (p) => p.kernel.setSuspended(p.task.slot, 0, 0),
+    call: (p) => p.world.signals.setSuspended(p.task.slot, false, 0),
   },
   "go on with a wait after a handler": {
-    call: (p) => p.kernel.setSuspended(p.task.slot, 1, bits(Signal.TERM)),
+    call: (p) => p.world.signals.setSuspended(p.task.slot, true, bits(Signal.TERM)),
   },
 }
 
 const PARTS: Cases = {
-  "begin a part that no signal cuts short": { call: (p) => p.kernel.critical(p.task.slot, 1) },
-  "end a part that no signal cuts short": {
-    prepare: (p) => p.kernel.critical(p.task.slot, 1),
-    call: (p) => p.kernel.critical(p.task.slot, -1),
+  "begin a part that no signal cuts short": {
+    call: (p) => p.world.signals.critical(p.task.slot, true),
   },
-  "end a part that has not begun": { call: (p) => p.kernel.critical(p.task.slot, -1) },
+  "end a part that no signal cuts short": {
+    prepare: (p) => p.world.signals.critical(p.task.slot, true),
+    call: (p) => p.world.signals.critical(p.task.slot, false),
+  },
+  "end a part that has not begun": { call: (p) => p.world.signals.critical(p.task.slot, false) },
   "end a part while the program has to end": {
     prepare: (p) => {
-      p.kernel.critical(p.task.slot, 1)
+      p.world.signals.critical(p.task.slot, true)
       kill(p, Signal.TERM)
     },
-    call: (p) => p.kernel.critical(p.task.slot, -1),
+    call: (p) => p.world.signals.critical(p.task.slot, false),
   },
   "end a part within another": {
     prepare: (p) => {
-      for (let i = 0; i < 2; i++) p.kernel.critical(p.task.slot, 1)
+      for (let i = 0; i < 2; i++) p.world.signals.critical(p.task.slot, true)
       kill(p, Signal.TERM)
     },
-    call: (p) => p.kernel.critical(p.task.slot, -1),
+    call: (p) => p.world.signals.critical(p.task.slot, false),
   },
 }
 
 /** The next signals of the caller, until there is none. */
-function claimed({ kernel, task }: Program): string {
+function claimed({ world: { signals }, task }: Program): string {
   const said: string[] = []
-  for (let signal = kernel.claimSignal(task.slot); signal; signal = kernel.claimSignal(task.slot))
-    said.push(`${signal}${kernel.isFromThread ? " from a thread" : ""}`)
+  for (let next = signals.takeClaim(task.slot); next; next = signals.takeClaim(task.slot))
+    said.push(`${next.signal}${next.isFromThread ? " from a thread" : ""}`)
   return said.join() || "none"
 }
-const claim = (p: Program): unknown => p.kernel.claimSignal(p.task.slot)
+const claim = (p: Program): unknown => p.world.signals.claimSignal(p.task.slot)
 const NEXT = { path: "/bin/next", args: new Uint8Array(3), name: "next" }
 const START = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
 /** Another thread of the caller has started a program, and the caller has still to leave. */
 function goesOn(p: Program): void {
   const slot = thread(p)
   p.world.programs.replace(slot, START, NEXT)
-  p.kernel.end(slot, 0)
+  p.end(slot, 0)
 }
 /** It has taken a signal that was sent to its process, and its handler has not begun. */
 function taken(p: Program, signal: number = Signal.INT): void {
-  const { kernel, task } = p
-  kernel.dispose(task.slot, signal, Disposition.Handle, false)
-  kernel.tell(task.slot, 1, signal)
-  if (kernel.claimSignal(task.slot) !== signal) throw new Error("it has taken nothing")
+  const {
+    world: { signals },
+    task,
+  } = p
+  handled(p, fromTables(signal))
+  signals.tell(task.slot, 1, signal)
+  if (signals.claimSignal(task.slot) !== signal) throw new Error("it has taken nothing")
 }
 const CLAIMS: Cases = {
   "no signal to handle": { call: claimed },
@@ -192,7 +199,10 @@ const CLAIMS: Cases = {
       thread(p)
       p.call("thread_kill", 1, Signal.TERM)
     },
-    call: (p) => `${claim(p)} ${p.kernel.isFromThread}`,
+    call: (p) => {
+      const next = p.world.signals.takeClaim(p.task.slot)
+      return `${next?.signal ?? 0} ${next?.isFromThread ?? false}`
+    },
   },
   "several signals to handle": {
     isInPieces: true,
@@ -217,7 +227,7 @@ const CLAIMS: Cases = {
       taken(p)
       goesOn(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, 0),
+    call: (p) => p.end(p.task.slot, 0),
   },
   "the same when the next program holds that signal back": {
     prepare: (p) => {
@@ -225,36 +235,36 @@ const CLAIMS: Cases = {
       change(p, MaskChange.Block, Signal.INT)
       goesOn(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, 0),
+    call: (p) => p.end(p.task.slot, 0),
   },
   "the same with the end of a thread that was to be handled": {
     prepare: (p) => {
       taken(p, KernelSignal.CANCEL)
       goesOn(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, 0),
+    call: (p) => p.end(p.task.slot, 0),
   },
   "the same when no program comes": {
     prepare: (p) => {
       taken(p)
       thread(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, THREAD_OVER),
+    call: (p) => p.end(p.task.slot, THREAD_OVER),
   },
   "a handler begins": {
     prepare: (p) => {
-      p.kernel.critical(p.task.slot, 1)
+      p.world.signals.critical(p.task.slot, true)
       taken(p)
     },
-    call: (p) => p.kernel.critical(p.task.slot, -1),
+    call: (p) => p.world.signals.critical(p.task.slot, false),
   },
   "a handler doesn't begin any more": {
     prepare: (p) => {
-      p.kernel.critical(p.task.slot, 1)
+      p.world.signals.critical(p.task.slot, true)
       taken(p)
       goesOn(p)
     },
-    call: (p) => p.kernel.critical(p.task.slot, -1),
+    call: (p) => p.world.signals.critical(p.task.slot, false),
   },
 }
 
@@ -270,13 +280,13 @@ const second = ({ kernel, task }: Program): number => kernel.threadOf(task.slot,
 /** The second thread of the caller doesn't run any more. */
 function stands(p: Program, slot = second(p)): void {
   p.world.programs.setRunning(slot, false)
-  p.kernel.stoodStill(p.task.slot)
+  p.world.processes.stoodStill(p.task.slot)
 }
 const THREADS: Cases = {
   "a thread does not wait any more": {
     needsThreads: true,
     prepare: sleeper,
-    call: (p) => p.kernel.endWaitAt(second(p)),
+    call: (p) => p.world.wakes.endWaitAt(second(p)),
   },
   "a thread does not wait any more, and was woken": {
     needsThreads: true,
@@ -284,9 +294,9 @@ const THREADS: Cases = {
       sleeper(p)
       p.wakeAt(WORD, 1)
     },
-    call: (p) => p.kernel.endWaitAt(second(p)),
+    call: (p) => p.world.wakes.endWaitAt(second(p)),
   },
-  "say again that a thread was woken": { call: (p) => p.kernel.wakeAgain(p.task.slot) },
+  "say again that a thread was woken": { call: (p) => p.world.wakes.wakeAgain(p.task.slot) },
   "the last thread of a stopped program stands still": {
     prepare: (p) => {
       thread(p)
@@ -308,19 +318,19 @@ const THREADS: Cases = {
       handled(p, Signal.CHLD)
       const child = childOf(p)
       p.world.programs.setRunning(child.slot, true)
-      p.kernel.kill(child.pid, Signal.STOP)
+      p.signalProcess(child.pid, Signal.STOP)
     },
     call: (p) => {
       const [child] = p.children
       p.world.programs.setRunning(child!.slot, false)
-      p.kernel.stoodStill(child!.slot)
+      p.world.processes.stoodStill(child!.slot)
     },
   },
   "a thread stands still for one that wants to copy their memory": {
     prepare: (p) => {
       thread(p)
       p.world.programs.setRunning(second(p), true)
-      p.kernel.holdThreads(p.task.slot)
+      p.world.processes.holdThreads(p.task.slot)
     },
     call: (p) => {
       const { slot } = p.task
@@ -328,13 +338,13 @@ const THREADS: Cases = {
       p.kernel.onWake = (woken) => void wakes.push(woken)
       const before = p.kernel.areHeld(slot)
       p.world.programs.setRunning(second(p), false)
-      for (const stands of [second(p), slot]) p.kernel.stoodStill(stands)
+      for (const stands of [second(p), slot]) p.world.processes.stoodStill(stands)
       return [before, p.kernel.areHeld(slot), wakes.map((woken) => woken === slot)].join()
     },
   },
   "the end of a thread that no signal may cut short": {
-    prepare: (p) => p.kernel.critical(thread(p), 1),
-    call: (p) => p.kernel.end(second(p), THREAD_OVER),
+    prepare: (p) => p.world.signals.critical(thread(p), true),
+    call: (p) => p.end(second(p), THREAD_OVER),
   },
 }
 
@@ -344,17 +354,20 @@ const NEVER_MS = Infinity
  * `repaired-calls.ts` checks the saturation of larger times, which only Rust implements. */
 const BEAT_MS = 4e12
 const told = ({ left, every }: AlarmSetting): string => `${left} ${every}`
-/** Answers what there was before. */
-function alarm(p: Program, { slot = p.task.slot, left = NEVER_MS, every = 0 } = {}): string {
-  const old = { left: 0, every: 0 }
-  setAlarm(p.kernel, slot, { left, every }, old)
+/** The alarm of the process as it was, and `next` in its place if there is one. */
+function exchange({ kernel }: Program, slot: number, next?: AlarmSetting): string {
+  const old = { left: NaN, every: NaN }
+  const { core } = kernel
+  if (core) completed(core.exchangeAlarm(slot, old, next), "exchange the alarm")
+  else if (next) setAlarm(comparisonKernel(kernel), slot, next, old)
+  else readAlarm(comparisonKernel(kernel), slot, old)
+  if (Number.isNaN(old.left + old.every)) throw new Error("nobody told the old alarm")
   return told(old)
 }
-function alarmSet(p: Program): string {
-  const now = { left: 0, every: 0 }
-  readAlarm(p.kernel, p.task.slot, now)
-  return told(now)
-}
+/** Answers what there was before. */
+const alarm = (p: Program, { slot = p.task.slot, left = NEVER_MS, every = 0 } = {}): string =>
+  exchange(p, slot, { left, every })
+const alarmSet = (p: Program): string => exchange(p, p.task.slot)
 /** It should have rung long ago. */
 function overdue(p: Program, how: Parameters<typeof alarm>[1] = {}): void {
   alarm(p, how)
@@ -382,7 +395,13 @@ const setting = (left: Time, every: Time): Uint8Array =>
   new Uint8Array(BigInt64Array.from(every.concat(left)).buffer)
 const setTimer = (p: Program, left: Time, every: Time = NO_TIME, old?: null | At): Answer =>
   p.call("itimer_set", Timer.REAL, setting(left, every), old)
-const ring = (p: Program): number => ringAlarm(p.kernel, p.task.slot)
+/** When the alarm has to ring the next time, as the host of the thread hears it. */
+function ring({ kernel, task }: Program, slot = task.slot): number {
+  const { core } = kernel
+  if (!core) return ringAlarm(comparisonKernel(kernel), slot)
+  completed(core.ringAlarm(slot), "ring the alarm")
+  return alarmOf(kernel, slot)
+}
 const ALARMS: Cases = {
   "set an alarm": { call: (p) => alarm(p, { every: 250 }) },
   "set it anew": { prepare: (p) => alarm(p, { every: 250 }), call: (p) => alarm(p) },
@@ -447,9 +466,9 @@ const ALARMS: Cases = {
       handled(p, KernelSignal.ALRM)
       overdue(p)
     },
-    call: ring,
+    call: (p) => ring(p),
   },
-  "the alarm rings, and nobody handles it": { prepare: (p) => overdue(p), call: ring },
+  "the alarm rings, and nobody handles it": { prepare: (p) => overdue(p), call: (p) => ring(p) },
   "the alarm rings, and will again": {
     prepare: (p) => {
       handled(p, KernelSignal.ALRM)
@@ -460,33 +479,33 @@ const ALARMS: Cases = {
   },
   "the alarm of another thread doesn't ring here": {
     prepare: (p) => overdue(p, { slot: thread(p) }),
-    call: ring,
+    call: (p) => ring(p),
   },
   "the alarm rings in a thread when the first one has left": {
     prepare: (p) => {
       overdue(p, { slot: thread(p) })
-      p.kernel.end(p.task.slot, THREAD_OVER)
+      p.end(p.task.slot, THREAD_OVER)
     },
-    call: (p) => ringAlarm(p.kernel, second(p)),
+    call: (p) => ring(p, second(p)),
   },
-  "an alarm that isn't due doesn't ring": { prepare: (p) => alarm(p), call: ring },
+  "an alarm that isn't due doesn't ring": { prepare: (p) => alarm(p), call: (p) => ring(p) },
   "the thread leaves that sees to the alarm": {
     prepare: (p) => alarm(p, { slot: thread(p) }),
-    call: (p) => p.kernel.end(second(p), THREAD_OVER),
+    call: (p) => p.end(second(p), THREAD_OVER),
   },
   "the first thread leaves, and sees to the alarm": {
     prepare: (p) => {
       thread(p)
       alarm(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, THREAD_OVER),
+    call: (p) => p.end(p.task.slot, THREAD_OVER),
   },
   "the alarm goes to the next program": {
     prepare: (p) => {
       alarm(p)
       goesOn(p)
     },
-    call: (p) => p.kernel.end(p.task.slot, 0),
+    call: (p) => p.end(p.task.slot, 0),
   },
 }
 

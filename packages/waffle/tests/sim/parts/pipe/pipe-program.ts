@@ -150,14 +150,14 @@ function borrow(context: Context<PipePlan>, host: Host): void {
 
 /** The page may not sleep. So it comes back after a while when the lock is taken or the pipe is empty, whether it was called or not. */
 async function readInPage(context: Context<PipePlan>): Promise<void> {
-  const { me, plan, note, beMainThread, wasm } = context
+  const { me, plan, note, beMainThread } = context
   beMainThread()
   const { kernel } = tablesForPage(context)
   const host = hostOf(kernel)
   const slot = slotOf(me)
   note(N.CLOSES)
   await kernel.whenFree(() => host.close(slot, WRITE_FD))
-  const take = pageReadFor(kernel, slot, wasm)
+  const take = pageReadFor(kernel, slot)
   await takeAll(context, () => kernel.whenFree(() => take(plan.reads.at(-1)!)))
   note(N.LEAVES)
   await kernel.whenFree(() => host.close(slot, READ_FD))
@@ -184,13 +184,13 @@ async function takeAll(
 async function bury(context: Context<PipePlan>, victim: number): Promise<void> {
   const { note, terminate, gone, isGone, beMainThread } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(context)
+  const { kernel } = tablesForPage(context)
   const proof = gone(victim)
   await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
   if (!isGone(victim)) terminate(victim)
   await proof
   note(N.BURIES)
-  await new Undertaker(kernel, files).find({ number: victim, gone: proof })
+  await new Undertaker(kernel).find({ number: victim, gone: proof })
   note(N.BURIED)
 }
 

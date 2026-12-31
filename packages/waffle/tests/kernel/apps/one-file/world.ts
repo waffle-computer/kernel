@@ -6,12 +6,12 @@ import { admit } from "../../../../kernel/worker/admission/admit.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
 import { SuspendHost } from "../../../../kernel/worker/suspend-host.ts"
-import { bootWith, usualCore } from "../../check.ts"
+import { bootWith, pageFor, usualCore } from "../../check.ts"
 import { codeOf, startErrnoOf } from "../../../../kernel/abi/child-status.ts"
-import { Files, Kernel, type RustCore } from "../../core.ts"
+import { Files, type RustCore } from "../../core.ts"
 import { NONE, Signal, signaled } from "../../../../kernel/tables/layout.ts"
 import { openFiles, sceneOf } from "../../scene.ts"
-import { type AnyRustCore, type OwnCore, ownCore } from "../own-core.ts"
+import { type AnyRustCore, BIRTH, fixtureBinding, type OwnCore, ownCore } from "../own-core.ts"
 import { type Page, pageOn } from "../page.ts"
 import { type Change, clear, put, RUNNABLE } from "./changes.ts"
 import { type Done, OtherProcess, patient, WAITS, whole } from "./other-process.ts"
@@ -32,10 +32,17 @@ export const boot = (options: Parameters<typeof bootWith>[3] = {}): Promise<Susp
 
 /** What happens right before the next step. */
 let between = (): void => {}
+/** How many calls for a start each Worker has made in the world that was made last, by its number. */
+let taken: number[] = []
+function stepIn(worker: number): void {
+  taken[worker] = (taken[worker] ?? 0) + 1
+  between()
+}
 class WatchedFiles extends Files {
   /** A step inside of a change is none: nobody else can do anything then. */
   private step(): void {
-    if (!this.lock.held()) between()
+    // The lock has the number of the Worker plus one, because 0 is nobody.
+    if (!this.lock.held()) stepIn(this.lock.owner - 1)
   }
   override stat(...given: Parameters<Files["stat"]>): number {
     this.step()
@@ -64,31 +71,31 @@ const watched = (OfBuild: AnyRustCore): AnyRustCore =>
     override findProgram(
       ...given: Parameters<RustCore["findProgram"]>
     ): ReturnType<RustCore["findProgram"]> {
-      between()
+      stepIn(this.worker)
       return super.findProgram(...given)
     }
     override openProgram(
       ...given: Parameters<RustCore["openProgram"]>
     ): ReturnType<RustCore["openProgram"]> {
-      between()
+      stepIn(this.worker)
       return super.openProgram(...given)
     }
     override openedProgram(
       ...given: Parameters<RustCore["openedProgram"]>
     ): ReturnType<RustCore["openedProgram"]> {
-      between()
+      stepIn(this.worker)
       return super.openedProgram(...given)
     }
     override readProgram(
       ...given: Parameters<RustCore["readProgram"]>
     ): ReturnType<RustCore["readProgram"]> {
-      between()
+      stepIn(this.worker)
       return super.readProgram(...given)
     }
     override forgetProgram(
       ...given: Parameters<RustCore["forgetProgram"]>
     ): ReturnType<RustCore["forgetProgram"]> {
-      between()
+      stepIn(this.worker)
       return super.forgetProgram(...given)
     }
   }
@@ -98,6 +105,7 @@ export class ApartHost extends SuspendHost {
     return true
   }
 }
+const SECOND = 1
 /** A second Worker beside that of `host`, with the same core. It starts whatever that one doesn't. */
 export function beside(
   { files, kernel: { memory, at }, image, core }: SuspendHost,
@@ -108,13 +116,19 @@ export function beside(
   Host = SuspendHost,
   OwnFiles = Files,
 ): SuspendHost {
-  const host = new Host(new Kernel(memory, at, 1), new OwnFiles(memory, at, 2), image, {
+  pageFor(files).page.allow(SECOND, BIRTH)
+  const binding = fixtureBinding(
+    { memory, at, number: SECOND, bell: undefined, birth: BIRTH },
+    core?.modules,
+    coreOf,
+    () => new OwnFiles(memory, at, SECOND + 1),
+  )
+  const host = new Host(binding, image, {
     spread: Spread.NONE,
     askTurn: (turn) => void setImmediate(turn),
     companion: () => Promise.reject(new Error("nobody forks")),
     // Both Workers have the same page.
     want: (question) => files.questions.tell?.(question),
-    core: core && ((around) => coreOf(core.modules, around)),
     ...options,
   })
   host.open()
@@ -150,6 +164,8 @@ export const NOTHING: Deed = () => 0
 export const KILLED = -Signal.KILL
 export interface World extends Page {
   readonly other: OtherProcess
+  /** How many steps each Worker has taken so far, by its number. Compiling counts for none of them. */
+  readonly steps: readonly number[]
   /**
    * How the program at `path` ends, when `deed` happens before step `step` of its start. `NONE` when the start has fewer
    * steps.
@@ -163,6 +179,8 @@ export interface World extends Page {
 export async function world({ isApart = false, ...options }: Options = {}): Promise<World> {
   const Host = isApart ? ApartHost : SuspendHost
   const own = { compile: compileChecked, ...ownCore(watched) }
+  const steps = isApart ? [0, 0] : [0]
+  taken = steps
   const host = await boot({
     Files: WatchedFiles,
     Host,
@@ -219,7 +237,7 @@ export async function world({ isApart = false, ...options }: Options = {}): Prom
     expect(openFiles(scene)).toBe(opened)
     await countIsRight(hosts)
   }
-  return { ...page, other, run, runStatus, isClean }
+  return { ...page, other, steps, run, runStatus, isClean }
 }
 
 /** Programs that start another one, and how that ends. */
@@ -253,12 +271,14 @@ export const rowsOf = (starts: readonly Start[], changes: readonly Change[]): Ro
   )
 
 /** Starts `path` again and again, and each time `change` happens one step later. Answers how those starts ended. */
-export async function everyStep(
-  options: Options,
+export const everyStep = async (options: Options, path: string, change: Change) =>
+  everyStepIn(await world(options), path, change)
+/** The same in a world that the test has made, so that it can look at `steps` afterwards. */
+export async function everyStepIn(
+  { other, run, isClean }: World,
   path: string,
   change: Change,
 ): Promise<Set<number>> {
-  const { other, run, isClean } = await world(options)
   const ends = new Set<number>()
   for (let step = 0; ; step++) {
     const dir = `/work/${step}`

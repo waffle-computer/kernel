@@ -3,7 +3,7 @@
  * caught, and nothing of the call is left: others get the lock at once, and the next call finds nothing that this one has noted.
  */
 import { orphansOf } from "../audit/handles.ts"
-import { setProcessWord } from "../processes.ts"
+import { setProcessWord, endProcess, forkChild, ProcessCalls } from "../processes.ts"
 import { expect, test as anyTest } from "bun:test"
 import { ENOENT } from "../../../kernel/abi/wire.ts"
 import { DASH, ENV, run, sh, type Terminal } from "./driver.ts"
@@ -11,10 +11,11 @@ import { Spread } from "../../../kernel/worker/options.ts"
 import { whenStepped } from "../../../kernel/worker/stepped.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
-import { afterSteps, Files, type Kernel, Mishap } from "../core.ts"
+import { afterSteps, CombinedCalls, Files, Mishap } from "../core.ts"
 import { Job, NONE, P, ProcState, W, WORKER_BASE } from "../../../kernel/tables/layout.ts"
 import { PAGE, STEP_PAGES } from "../../../kernel/tables/store.ts"
 import { Waiter } from "../../../kernel/worker/task/unfinished.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { Core, coreNamed } from "../core/builds.ts"
 import { testReleased as test } from "../program-tests.ts"
 import { ALL_STEPS_HANG_MS, besideHost, sceneOf } from "../scene.ts"
@@ -271,37 +272,45 @@ test("a program that breaks down while it starts another one leaves those alone 
   await put(host, STARTS)
   const count = processes(host)
   const { spawnChild } = calls
-  const { forgetChild } = kernel
+  const { changes } = kernel
+  const { forgetChild } = changes
   let [sent, made] = [NONE, NONE]
   const ended: number[] = []
   calls.spawnChild = (p, request) => {
     calls.spawnChild = spawnChild
     // Another child, which has a job here that this Worker has not taken yet.
-    sent = kernel.fork(p.slot)
+    sent = forkChild(kernel, p.slot)
     setProcessWord(kernel, sent, P.Job, Job.Exec)
     made = spawnChild.call(calls, p, request)
     return fault()
   }
-  kernel.forgetChild = (slot) => {
-    kernel.forgetChild = forgetChild
+  changes.forgetChild = (slot) => {
+    changes.forgetChild = forgetChild
     ended.push(slot)
     // There is no program for that job, so nobody may take it.
     setProcessWord(kernel, sent, P.Job, Job.None)
-    kernel.forgetChild(slot)
+    new ProcessCalls(kernel).forgetChild(slot)
+    return true
   }
   expect(await runIt(host, () => {})).toEqual(BROKEN)
   expect(ended).toEqual([made])
-  kernel.forgetChild(sent)
-  kernel.end(sent, 0)
+  new ProcessCalls(kernel).forgetChild(sent)
+  endProcess(kernel, sent, 0)
   await untilLeft(host, count)
   expect(auditKernel(kernel)).toEqual([])
 })
 
+/** What only a call in TypeScript has: the store's transaction and the notes of its Worker. */
+function inTypeScript({ calls }: SuspendHost): CombinedCalls {
+  if (calls instanceof CombinedCalls) return calls
+  throw new Error("this Worker has no calls in TypeScript")
+}
 testInTypeScript(
   "what a call that broke down has noted does not count for the next one",
   async () => {
     const host = await bootReleased()
-    const { calls, files, kernel } = host
+    const calls = inTypeScript(host)
+    const { files, kernel } = calls
     await put(host, MAKES)
     const SOMEBODY = 7
     const { mkdir } = calls
@@ -319,7 +328,7 @@ testInTypeScript(
 
 testInTypeScript("a call that breaks down between two steps no longer keeps the file", async () => {
   const host = await bootReleased()
-  const { files, kernel } = host
+  const { files, kernel } = inTypeScript(host)
   await put(host, EMPTIES)
   await fill(host)
   const kept = (): number => orphansOf(files, kernel.worker).length
@@ -354,12 +363,13 @@ testInTypeScript(
   async () => {
     const host = await bootReleased({ Files: Breaking })
     await put(host, MAKES)
-    const files = host.files as Breaking
+    const calls = inTypeScript(host)
+    const files = calls.files as Breaking
     for (let step = 0; step < WORDS; step++) {
       const cutAt = (): void => void (files.left = step)
       // Its end closes this file, and that is the next change of files here.
       const ended = await runIt(host, cutAt, `exec ${PROGRAM} 5<${PROGRAM}`)
-      expect([step, ended, broken(host)]).toEqual([step, BROKEN, []])
+      expect([step, ended, broken(calls)]).toEqual([step, BROKEN, []])
     }
     expect((await sh(host, "echo went on")).out).toBe("went on\n")
   },
@@ -371,6 +381,26 @@ const WITH_CHILD = 3
 function childOf(host: SuspendHost): () => boolean {
   const before = processes(host)
   return () => processes(host) - before === WITH_CHILD
+}
+/** The child goes to its directory by `move`. The command that runs the program went to its own before, by the same call. */
+function whenItMoves(host: SuspendHost, move: () => number): void {
+  const { calls } = host
+  const { workIn } = calls
+  const isThere = childOf(host)
+  calls.workIn = (...given) => {
+    if (!isThere()) return workIn.apply(calls, given)
+    calls.workIn = workIn
+    return move()
+  }
+}
+/** Such a program goes on for ever when nothing breaks down. So it ends when it asks for a second child. */
+function onlyOneChild({ calls }: SuspendHost): void {
+  const { spawnChild } = calls
+  let asked = 0
+  calls.spawnChild = (...given) => {
+    if (asked++ > 0) return fault()
+    return spawnChild.apply(calls, given)
+  }
 }
 /** Where the start of a child breaks down: as soon as it has a row, and in a file action. */
 const BREAKS: Readonly<Record<string, (host: SuspendHost, fault: () => never) => void>> = {
@@ -394,44 +424,55 @@ const BREAKS: Readonly<Record<string, (host: SuspendHost, fault: () => never) =>
       return fault()
     }
   },
-  "it goes to its directory": ({ calls }, fault) => {
-    const { workIn } = calls
-    calls.workIn = () => {
-      calls.workIn = workIn
-      return fault()
-    }
-  },
+  "it goes to its directory": (host, fault) => whenItMoves(host, fault),
+}
+/** As a call has it in the middle of a change. In TypeScript the store has begun one too. Answers whether this Worker has the lock. */
+function takeLock({ calls, kernel }: SuspendHost): boolean {
+  if (calls instanceof CombinedCalls) calls.files.begin()
+  else kernel.take()
+  return kernel.mutex.held()
 }
 for (const [name, breakIn] of Object.entries(BREAKS))
   test(`a child is gone when its parent's call breaks down while ${name}`, async () => {
-    const host = await bootReleased()
+    /** Who had the lock when the Worker said that the program had failed. */
+    const holders = new Set<number>()
+    const host = await bootReleased({
+      diagnostic: () => void holders.add(host.kernel.mutex.holder),
+    })
     await put(host, STARTS)
     const before = processes(host)
     let during = 0
+    let faults = 0
+    let held = false
+    onlyOneChild(host)
     breakIn(host, () => {
       during = processes(host)
-      host.files.begin()
+      faults++
+      // The program ends by whatever is thrown in here, a failed check too.
+      held = takeLock(host)
       return fault()
     })
     expect(await runIt(host, () => {})).toEqual(BROKEN)
+    expect([faults, held]).toEqual([1, true])
+    expect(Array.from(holders)).toEqual([0])
     expect([during - before, processes(host) - before]).toEqual([WITH_CHILD, 0])
     expect([host.kernel.mutex.holder, host.calls.caller]).toEqual([0, undefined])
     expect(auditKernel(host.kernel)).toEqual([])
   })
 
 /** Where the end of a child that can't start breaks down: before anything has happened, in the middle, and at the last step. */
-const UNFINISHED: Readonly<Record<string, (kernel: Kernel, fault: () => never) => void>> = {
-  "it leaves its parent": (kernel, fault) => {
-    const { forgetChild } = kernel
-    kernel.forgetChild = () => {
-      kernel.forgetChild = forgetChild
+const UNFINISHED: Readonly<Record<string, (kernel: WorkerKernel, fault: () => never) => void>> = {
+  "it leaves its parent": ({ changes }, fault) => {
+    const { forgetChild } = changes
+    changes.forgetChild = () => {
+      changes.forgetChild = forgetChild
       return fault()
     }
   },
-  "its Worker counts its programs": (kernel, fault) => {
-    const { setLoad } = kernel
-    kernel.setLoad = () => {
-      kernel.setLoad = setLoad
+  "its Worker counts its programs": ({ changes }, fault) => {
+    const { setLoad } = changes
+    changes.setLoad = () => {
+      changes.setLoad = setLoad
       return fault()
     }
   },
@@ -444,13 +485,12 @@ const UNFINISHED: Readonly<Record<string, (kernel: Kernel, fault: () => never) =
   },
 }
 /** The next child finds no directory, and `then` comes before it hears of that. */
-function refuse({ calls }: SuspendHost, then: () => void): void {
-  const { workIn } = calls
-  calls.workIn = () => {
-    calls.workIn = workIn
+function refuse(host: SuspendHost, then: () => void): void {
+  onlyOneChild(host)
+  whenItMoves(host, () => {
     then()
     return -ENOENT
-  }
+  })
 }
 for (const [name, breakIn] of Object.entries(UNFINISHED))
   test(`a child that can't start is gone also when its end breaks down while ${name}`, async () => {
@@ -459,14 +499,18 @@ for (const [name, breakIn] of Object.entries(UNFINISHED))
     await put(host, STARTS)
     const before = processes(host)
     let faults = 0
-    refuse(host, () =>
+    let during = 0
+    refuse(host, () => {
+      during = known(host)
       breakIn(kernel, () => {
         faults++
         return fault()
-      }),
-    )
+      })
+    })
     expect(await runIt(host, () => {})).toEqual(BROKEN)
     expect([faults, processes(host) - before]).toEqual([1, 0])
+    // The program and its child, and then nobody.
+    expect([during, known(host)]).toEqual([2, 0])
     expect((await sh(host, "echo went on")).out).toBe("went on\n")
     expect(auditKernel(kernel)).toEqual([])
   })
@@ -482,8 +526,8 @@ test("whoever has the row of such a child next does not end with it", async () =
   refuse(host, () => {
     kernel.end = (slot, status) => {
       kernel.end = end
-      kernel.end(slot, status)
-      rows = [slot, kernel.fork(outside)]
+      endProcess(kernel, slot, status)
+      rows = [slot, forkChild(kernel, outside)]
       return fault()
     }
   })
@@ -491,22 +535,28 @@ test("whoever has the row of such a child next does not end with it", async () =
   const [slot, next] = rows
   expect(next).toBe(slot!)
   expect(kernel.proc(next!, P.State)).toBe(ProcState.Running)
-  kernel.end(next!, 0)
+  endProcess(kernel, next!, 0)
   expect(auditKernel(kernel)).toEqual([])
 })
 
 test("a child that another Worker has already goes on there without its parent", async () => {
   const host = await bootReleased({ spread: Spread.BUSY })
-  const { kernel, image } = host
+  const { calls, kernel, image } = host
   const { root } = await sceneOf(host)
   root.put(PROGRAM, catching(STARTS, false), 0o755)
   // Another Worker takes only a program that it has, and those are the image's.
   root.symlink(DASH, QUIET)
   const { kernel: other, jobs } = await besideHost(host, kernel.worker + 1)
-  jobs.begin()
   const dash = image.entries.findIndex(({ name }) => name === "dash")
   expect(dash).toBeGreaterThanOrEqual(0)
   jobs.addModule(dash, Job.Exec)
+  // Not before, or it would get the command itself, which it never begins.
+  const { spawnChild } = calls
+  calls.spawnChild = (...given) => {
+    calls.spawnChild = spawnChild
+    jobs.begin()
+    return spawnChild.apply(calls, given)
+  }
   let child = NONE
   const { dispatchJob } = kernel
   kernel.dispatchJob = (slot, job, queue) => {
