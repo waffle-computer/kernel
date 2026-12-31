@@ -3,7 +3,7 @@ import { afterAll, afterEach, expect, test } from "bun:test"
 import { AREA } from "../../../../kernel/core/area.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE } from "../../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../../kernel/tables/memory.ts"
-import { Head, LoadField, LoadState } from "../../../../kernel/tables/store.ts"
+import { Head, LOAD_ROOM, LoadField, LoadState } from "../../../../kernel/tables/store.ts"
 import { Core } from "../../core/builds.ts"
 import { childOf } from "../../core/relatives.ts"
 import type { RustCore } from "../../core.ts"
@@ -89,15 +89,18 @@ class Asker {
   private get calls(): Questions {
     return this.core.kernel as unknown as Questions
   }
-  private needs(of: number, first: number, count: number): bigint {
+  private asks(of: number, first: number, count: number): bigint {
     const { stage } = this.core
     const area = stage.byteOffset - AREA.STAGE
     const need = { [AREA.NEED_OF]: of, [AREA.NEED_FIRST]: first, [AREA.NEED_COUNT]: count }
     for (const [at, value] of Object.entries(need))
       new Int32Array(stage.buffer, area + Number(at), 1)[0] = value
-    const what = this.calls.ask_disk(this.caller, this.asked++)
+    return this.calls.ask_disk(this.caller, this.asked++)
+  }
+  private needs(of: number, first: number, count: number): void {
+    const what = this.asks(of, first, count)
     // As every call does that has to wait.
-    return what < 0n ? what : this.calls.is_brought(this.caller, what)
+    if (what >= 0n) this.calls.is_brought(this.caller, what)
   }
   /** The disk brings it, and the program has no turn yet. */
   getsPage(): void {
@@ -108,6 +111,15 @@ class Asker {
   }
   needsSave(): void {
     this.needs(0, SAVE, 0)
+  }
+  /** Negative: the call ends with this errno. */
+  asksForRoom(): bigint {
+    return this.asks(0, LOAD_ROOM, 1)
+  }
+  /** The disk can't make that room, and says so. */
+  isRefused(errno: number): void {
+    loop.w[this.question + LoadField.ERRNO] = -errno
+    loop.w[this.question + LoadField.STATE] = LoadState.DONE
   }
   isOver(): void {
     this.calls.file_over(this.caller)
@@ -164,3 +176,15 @@ for (const [how, worker, goesOn] of ENDS)
     expect(await loop.hears(ticket)).toBe(Errno.NOSPC)
     expect(asker.keeps).toBe(false)
   })
+
+/** The page makes its call again from the start. So it can need a save first, and only then what it was refused. */
+inRust("the page hears why there is no room, also when it has waited for a save in between", async () => {
+  loop = new Loop()
+  const { scene, stored } = loop
+  const { h } = stored.volume
+  const asker = new Asker(scene.agent, childOf(h, h.task, PAGE_OWNER).slot)
+  expect(asker.asksForRoom()).toBeGreaterThanOrEqual(0n)
+  asker.isRefused(Errno.IO)
+  asker.needsSave()
+  expect(asker.asksForRoom()).toBe(BigInt(-Errno.IO))
+})

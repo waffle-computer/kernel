@@ -20,7 +20,7 @@ mod pages;
 mod records;
 mod take;
 
-pub use kept::{answer_over, keep_pages, pages_over};
+pub use kept::{answer_over, keep_pages, pages_over, pages_unneeded};
 
 const WORD: u32 = 4;
 

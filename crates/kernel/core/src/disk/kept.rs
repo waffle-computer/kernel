@@ -38,6 +38,14 @@ pub fn answer_over(slot: Slot) {
         wake_for_room();
     }
 }
+/// The pages that stay for this thread, before it waits for something else in the same call. When the disk could bring nothing, none
+/// stay, and the page hears that from this answer when it makes its call again. So that one is left alone.
+#[inline(always)]
+pub fn pages_unneeded(slot: Slot) {
+    if slot.load().errno().is(0) {
+        answer_over(slot);
+    }
+}
 /// The same for a thread whose wait ends, if it was for the disk. Its Worker may have been lost after it gave up its answer or asked for
 /// something else, and before it woke the disk Worker. So this does it whatever the thread has now.
 #[inline(always)]

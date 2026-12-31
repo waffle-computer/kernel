@@ -5,7 +5,7 @@
 //! The note is in the Worker's area, so it is only good until another program of this Worker runs. By then the question is in the
 //! row that the thread has for it, or the disk Worker has been told to save everything.
 use crate::calls::{Caller, begin};
-use crate::disk::{answer_over, keep_pages};
+use crate::disk::{keep_pages, pages_unneeded};
 use crate::loads::{is_disk_gone, put_question, refused};
 use crate::mappings::access::RESIZE;
 use crate::saves::{ask_for_save, is_done, outcome};
@@ -124,7 +124,7 @@ fn ask(me: Caller, requester: Requester, asked: u32) -> Result<u64, Refusal> {
     // That save may need the room of the pages that stay for this thread, and would wait for its turn. Before the look at an earlier
     // question, because the page may have asked for a page since then.
     if first == SAVE && matches!(requester, Requester::Thread) {
-        answer_over(me.slot);
+        pages_unneeded(me.slot);
     }
     if let Some(what) = unanswered(me, row, area, first)? {
         return Ok(what);
