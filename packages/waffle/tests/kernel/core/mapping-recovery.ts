@@ -42,15 +42,18 @@ const THIRD = 2
  * values would also pass if the Worker had released Busy before setting Torn. */
 function ordered(code: WebAssembly.Module, worker: number) {
   const observe: { check?: () => void } = {}
-  watch.stores =
-    (_, { kernel }) =>
-    () => {
-      if (kernel.worker === worker) observe.check?.()
+  const { stores } = watch
+  watch.stores = (tables, by) => {
+    const next = stores?.(tables, by)
+    return (site, address) => {
+      if (by.kernel.worker === worker) observe.check?.()
+      next?.(site, address)
     }
+  }
   try {
     return { ...fixture(code), observe }
   } finally {
-    delete watch.stores
+    watch.stores = stores
   }
 }
 

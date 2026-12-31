@@ -36,6 +36,7 @@ import {
   OTHER,
 } from "./mapping-table.ts"
 import { FIRST, SECOND } from "./memory-groups/workers.ts"
+import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
 const core = coreNamed(process.env.LAB_CORE)
 if (core === Core.TYPESCRIPT) throw new Error("mapping turns require a Rust core")
@@ -235,6 +236,7 @@ function undoPublication(before: number): number {
   return cuts
 }
 
+await checkStores(core)
 const cases = [overlap, wraps, copies, contention, exchange]
 for (const check of cases) check()
 const recovered = await recoveryCases(code, core === Core.CHECKED)
@@ -242,3 +244,6 @@ const cuts = core === Core.CHECKED ? undoPublication(INITIAL - 1) + undoPublicat
 console.log(
   `ok: ${cases.length} turn and Busy cases, ${recovered} recovery cases, ${cuts} cut points`,
 )
+await saveReached()
+for (const line of strayStores) console.log(`WRONG: ${line}`)
+process.exit(strayStores.size === 0 ? 0 : 1)

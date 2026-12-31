@@ -56,6 +56,7 @@ interface FileCalls {
   write_pages(caller: number, fd: number, from: number, bytes: number, step: number): bigint
   truncate(caller: number, fd: number, size: bigint, step: number): bigint
   mapping_resize(caller: number, fd: number, action: number): number
+  mapping_publish(caller: number, part: number, brings: bigint, program: number): number
   seek(caller: number, fd: number, offset: bigint, whence: Whence): bigint
   add_seals(caller: number, fd: number, bits: number): number
   ask_disk(caller: number, asked: number): bigint
@@ -240,6 +241,27 @@ const cases: Cases = {
     a.hold(SECOND)
     moved(f, a.read(20, 8), 8)
     a.transfer(20, 0, 8, SECOND)
+    a.finish()
+  },
+  "what a program stores counts as a change of its file, and only once for each look"(f) {
+    const a = new File(f)
+    a.attach()
+    const { at, words } = a.h.world
+    const brings = new BigInt64Array(words.buffer, (row(FIRST) + MemoryPart.Brings) * 4, 1)
+    const inode = at.base + at.inode + a.words[a.file + MemoryObject.File]! * InodeField.WORDS
+    const changed = (): string =>
+      words.subarray(inode + InodeField.CTIME, inode + InodeField.CTIME + 2).join()
+    const publish = (seen: bigint, program: number): number =>
+      a.calls.mapping_publish(a.caller, FIRST, seen, program)
+    const before = changed()
+    f.equal("without the part", publish(0n, 1), -Errno.PERM)
+    a.hold()
+    f.equal("a file call", publish(0n, 0), 0)
+    f.equal("which has changed the file before", [brings[0], changed()].join(" "), `1 ${before}`)
+    f.equal("an old look", publish(0n, 1), -Errno.AGAIN)
+    f.equal("a program", publish(1n, 1), 0)
+    f.equal("brings", brings[0], 2n)
+    f.equal("the file has changed", changed() === before, false)
     a.finish()
   },
   "a high offset cannot wrap to the first file page"(f) {
