@@ -107,6 +107,33 @@ for the grow, seal and advice checks.
 
 ## Read changed rectangles
 
-The page's `openReadFileHandle`, `closeReadFileHandle`, `readRects` and
-`createReadRectsPort` calls reject. If the page already has the pixels,
+The page can copy parts of an image out of a file, also while programs have it
+mapped. Any regular file works.
+
+```ts
+const files = runtime.filesystem
+const handle = await files.openReadFileHandle("/dev/shm/frame")
+const pixels = await files.readRects({
+  handle,
+  offset: 0,
+  width: 320,
+  height: 200,
+  stride: 320 * 4,
+  bytesPerPixel: 4,
+  rects: [{ x: 16, y: 8, width: 64, height: 32 }],
+})
+await files.closeReadFileHandle(handle)
+```
+
+`readRects` answers one `ArrayBuffer` with the rows of all rectangles, one
+rectangle behind the other and without gaps. It takes up to 1,024 rectangles and
+64 MiB. The image has to be inside the file. As with `pread`, let the program
+finish the frame before you read it.
+
+The handle keeps the file open, also when its name is gone. `createReadRectsPort()`
+gives a port for another Worker. Wrap it there in `new VfsReadRectsClient(port)`,
+which has the same `readRects`. A [local service](../unix-sockets.md#files-and-pipes)
+gets a handle for a file that a program has sent with `retainReadFileHandle`.
+
+These calls need the kernel's Rust core. If the page already has the pixels,
 [send a frame](display-and-gpu.md) with `presentShm`.

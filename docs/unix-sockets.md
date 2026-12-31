@@ -6,7 +6,7 @@ a real node in Waffle's filesystem; an abstract name lives only in the runtime's
 travel through the same in-memory streams as loopback TCP. Nothing reaches the host operating
 system.
 
-This release does not support shared memory between programs or `readRects`.
+An open file can be one that several programs have [mapped](guides/shared-memory-files.md).
 
 Use `waffle-sockets.o` from the [Waffle sysroot](wasi-libc.md).
 

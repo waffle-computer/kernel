@@ -1373,10 +1373,9 @@ several descriptors. A blocked program can yield its Worker to another program.
 
 ## Memory group imports
 
-This release does not support shared memory between programs or `readRects`.
-
-`runtime_shm` imports return `ENOSYS`. Threads of one process can still
-share linear memory. See [threads](#threaded-program-imports).
+`runtime_shm` imports return `ENOSYS`, so programs share no linear memory with
+each other. They can share the bytes of a file with a [mapping](#shared-mappings).
+Threads of one process share linear memory. See [threads](#threaded-program-imports).
 
 ## Network and preview
 
