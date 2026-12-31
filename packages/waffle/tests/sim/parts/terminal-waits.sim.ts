@@ -1,3 +1,4 @@
+/** When a reader is late for its keys, without a core. `rust/cleanup.sim.ts` has the runs with one. */
 import { expect, test } from "bun:test"
 import { Signal } from "../../../kernel/tables/layout.ts"
 import { IS_RETIRED } from "../../../kernel/tables/store.ts"
@@ -6,18 +7,11 @@ import { Seen } from "../lock/watch.ts"
 import { Happened } from "../threads.ts"
 import { Called } from "./calls.ts"
 import { wakeWordOf } from "./tables.ts"
-import { testDroppedLine } from "./terminal/dropped-line-tests.ts"
 import { SOON } from "./terminal/idle.ts"
-import { testEnoughKeys, testLateWakes } from "./terminal/late-wake-tests.ts"
 import { News } from "./terminal/news.ts"
 import { actorFor, FIRST_PROGRAM, N, PAGE, Saw } from "./terminal/plan.ts"
 import { TerminalProperty } from "./terminal/properties.ts"
-import { terminal } from "./terminal/suite.ts"
 import { slotOf } from "./terminal/tables.ts"
-
-testDroppedLine(terminal)
-testLateWakes(terminal)
-testEnoughKeys(terminal)
 
 const LATE = 2 * SOON
 const [OTHER, PROGRAM] = [actorFor(1), actorFor(0)] as const
