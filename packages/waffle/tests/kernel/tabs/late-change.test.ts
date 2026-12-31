@@ -7,7 +7,7 @@ import { lastChange } from "../../../store/disk/unsaved.ts"
 import type { Programs } from "../../store/programs.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile, testSteps } from "../scene.ts"
 import { WORKER } from "../world.ts"
-import { type HeldVolume, NOTHING_REFUSED, Sign } from "./held-disk.ts"
+import { type HeldVolume, letOn, newSigns, NOTHING_REFUSED, Sign } from "./held-disk.ts"
 import { PlayedBrowser } from "./played-browser.ts"
 import { newVolume, openNew, programsOf, writeFile } from "./two-threads.ts"
 
@@ -42,9 +42,7 @@ interface Missed {
 class Hidden {
   /** Runs around every change that the program makes. */
   private step = (): void => {}
-  private readonly signs = new Int32Array(
-    new SharedArrayBuffer(Sign.COUNT * Int32Array.BYTES_PER_ELEMENT),
-  )
+  private readonly signs = newSigns()
   private programs!: Programs
   private handle = 0
   private browser = new PlayedBrowser()
@@ -55,7 +53,8 @@ class Hidden {
     const volume = newVolume()
     worker = new Worker(new URL("held-disk.ts", import.meta.url))
     const mounted = new Promise((resolve) => worker.addEventListener("message", resolve))
-    worker.postMessage({ ...volume, signs: this.signs } satisfies HeldVolume)
+    const memory = volume.tables.buffer as unknown as SharedArrayBuffer
+    worker.postMessage({ memory, at: volume.at, signs: this.signs } satisfies HeldVolume)
     await mounted
     this.programs = programsOf(volume, WORKER, () => this.step())
     this.handle = openNew(this.programs, "/more")
@@ -81,8 +80,7 @@ class Hidden {
   }
   /** The disk Worker says that the file is closed, and looks whether something has changed. */
   private letOn(): void {
-    Atomics.add(this.signs, Sign.LET_ON, 1)
-    Atomics.notify(this.signs, Sign.LET_ON)
+    letOn(this.signs)
     waitUntil(() => fileState(this.w) === FileState.CLOSED)
     this.settle()
   }

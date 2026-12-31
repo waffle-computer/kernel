@@ -1,4 +1,5 @@
 /** A disk Worker over a file in memory. A test holds it each time before it says that the file is closed. */
+import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { sleep } from "../../../kernel/tables/sleep.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
 import { Head } from "../../../kernel/tables/store.ts"
@@ -6,9 +7,11 @@ import { runDisk } from "../../../store/disk/disk-loop.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { EndingFile } from "../../store/ending-file.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
+import { mounted } from "../../store/mounted.ts"
+import { valueOf } from "../../store/one-value.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore } from "../core/version.ts"
-import { DISK, type Tables } from "./two-threads.ts"
+import { DISK } from "./two-threads.ts"
 
 /** What both threads say to each other while neither gets messages. */
 export enum Sign {
@@ -20,20 +23,42 @@ export enum Sign {
   /** How often it has told something, and what that was, see `NOTHING_REFUSED`. */
   TOLD,
   REFUSAL,
+  /** What was in the file `seeks` on the disk when this one was held last, or a negative errno. */
+  FOUND,
   COUNT,
+}
+export const newSigns = (): Int32Array =>
+  new Int32Array(new SharedArrayBuffer(Sign.COUNT * Int32Array.BYTES_PER_ELEMENT))
+/** Only for a disk Worker that is held, or this one is lost. */
+export function letOn(signs: Int32Array): void {
+  Atomics.add(signs, Sign.LET_ON, 1)
+  Atomics.notify(signs, Sign.LET_ON)
 }
 /** In place of `undefined`. */
 export const NOTHING_REFUSED = -1
-export interface HeldVolume extends Tables {
+export interface HeldVolume {
+  readonly memory: SharedArrayBuffer
+  readonly at: KernelLayout
   readonly signs: Int32Array
+  /** A file with one number in it, see `Sign.FOUND`. */
+  readonly seeks?: string
+  /** Somebody else gets the volume as soon as it is free, and keeps it. */
+  readonly isTaken?: boolean
 }
+const SIZES = { inodes: 64, pages: 64 }
+/** As somebody finds it who opens the volume after a crash. */
+function valueIn(file: MemoryFile, path: string): number {
+  const found = file.crashed(() => false)
+  return valueOf(mounted(found, SIZES).store, path)
+}
+const givenUp = (signal: AbortSignal): Promise<never> =>
+  new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))
 
-async function serve({ signs, ...volume }: HeldVolume): Promise<void> {
+async function serve({ memory, at, signs, seeks, isTaken }: HeldVolume): Promise<void> {
   await chooseCore(process.env.LAB_CORE, coreFile)
-  const { tables, at } = volume
-  const w = new Int32Array(tables.buffer).subarray(at.base)
+  const w = new Int32Array(memory).subarray(at.base)
   const file = new EndingFile(new MemoryFile())
-  const disk = openVolume(tables.buffer as unknown as SharedArrayBuffer, at, DISK, file)
+  const disk = openVolume(memory, at, DISK, file)
   // All names in memory, because nobody serves the page's thread in the middle of a call.
   disk.loader.names(ROOT_INO)
   postMessage("mounted")
@@ -47,8 +72,11 @@ async function serve({ signs, ...volume }: HeldVolume): Promise<void> {
       Atomics.store(signs, Sign.SLEEPS_AT, wake)
       sleep(w, Head.DISK_WAKE, wake, limitMs)
     },
-    takeLock: async () => {},
+    takeLock: async (signal) => {
+      if (isTaken) await givenUp(signal)
+    },
     giveLockBack: async () => {
+      if (seeks) Atomics.store(signs, Sign.FOUND, valueIn(file.memory, seeks))
       const seen = Atomics.load(signs, Sign.LET_ON)
       Atomics.add(signs, Sign.HELD, 1)
       Atomics.wait(signs, Sign.LET_ON, seen)
