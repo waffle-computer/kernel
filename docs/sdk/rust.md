@@ -231,11 +231,12 @@ debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
 copies no memory. That covers arguments, the environment, the directory,
 redirected files, `process_group` and `setsid`.
 
-A command with a [`pre_exec`](https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html#tymethod.pre_exec)
-closure needs `wasm32-unknown-waffle-threads` and a program that isn't
-[merged with libraries](../guides/link-libraries.md). The linker refuses to
-merge one that uses `pre_exec`. The child gets a copy of the program's memory,
-runs the closures there and then starts the other program. The closures can
+To `spawn` a command with a [`pre_exec`](https://doc.rust-lang.org/std/os/unix/process/trait.CommandExt.html#tymethod.pre_exec)
+closure, build for `wasm32-unknown-waffle-threads`. The child gets a copy of
+the program's memory, runs the closures there and then starts the other
+program. A program that names `pre_exec` can't be
+[merged with libraries](../guides/link-libraries.md) on that target, because
+the linker refuses it. The closures can
 call `libc::setsid`, take a terminal, change or close descriptors and return
 an error, which `spawn` then reports. What they write to memory stays in the
 child. The rules of Rust's documentation apply: another thread may hold a lock
