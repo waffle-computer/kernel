@@ -61,6 +61,16 @@ second buffer to track changes. A `pread` can see a store before `munmap`.
 To hand off a complete frame, signal the reader through a pipe after drawing
 and wait for its reply before reusing the buffer. Plain stores alone do not
 guarantee immediate visibility in a different copy, even in the same process.
+The other copy sees them after both sides have made a call, a barrier or an
+atomic instruction on mapped memory.
+
+Mappings of the same range with the same access in one process can share a
+copy, and then they have the same address.
+
+The thread id in the C library is [local to the program](../host-abi.md#threaded-program-imports).
+A recursive or error-checking mutex with `PTHREAD_PROCESS_SHARED` can
+therefore take an owner in another process for the caller. Use a normal
+mutex or a semaphore between processes.
 
 To grow a buffer, extend the file with `ftruncate`, then call `mremap` on the
 whole mapping with `MREMAP_MAYMOVE`. Use the returned address on success.
