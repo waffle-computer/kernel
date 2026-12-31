@@ -208,8 +208,8 @@ export const faults = [
     "undone-before-its-end",
     ALONE,
     BURIAL,
-    "    await gone\n    return this.bury(number, started, undefined)\n",
-    "    void gone\n    return this.bury(number, started, undefined)\n",
+    "    if (!(await this.sees(gone))) return unburied()\n",
+    "    void gone\n",
   ),
   fault(
     "names-stay-closed",

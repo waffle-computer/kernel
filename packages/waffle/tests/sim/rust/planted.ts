@@ -223,7 +223,7 @@ const lives = [
     "burial-left-to-typescript",
     NO_ERROR,
     BURIAL,
-    "        close_orphans(locked, gone);\n",
+    "        recovery::recover(locked, gone);\n",
     "        return Err(Refusal::NotHere);\n",
   ),
   fault(

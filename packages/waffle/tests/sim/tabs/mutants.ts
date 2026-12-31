@@ -365,8 +365,8 @@ export const mutants: readonly SuiteMutant[] = [
     // Beside changes that are lost with a parked tab: that one has to say so.
     name: "loses-changes-without-a-word",
     file: OWN_DISK,
-    find: "return wasSaved && !hasUnsaved(store)\n",
-    replace: "return wasSaved || !hasUnsaved(store)\n",
+    find: "return wasSaved && !hasMore(store)\n",
+    replace: "return wasSaved || !hasMore(store)\n",
     caughtBy: Rule.SAVES_ALL,
   },
   {
@@ -380,7 +380,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "reports-a-loss-that-is-none",
     file: OWN_DISK,
-    find: "  if (state === FileState.CHANGED) return !hasUnsaved(store)\n",
+    find: "  if (state === FileState.CHANGED) return !hasMore(store)\n",
     replace: "",
     caughtBy: Rule.SAVES_ALL,
   },
@@ -469,7 +469,7 @@ export const mutants: readonly SuiteMutant[] = [
   {
     name: "parked-tab-always-reports-a-loss",
     file: OWN_DISK,
-    find: "return wasSaved && !hasUnsaved(store)\n",
+    find: "return wasSaved && !hasMore(store)\n",
     replace: "return false\n",
     caughtBy: Rule.SAVES_ALL,
   },
