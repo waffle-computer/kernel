@@ -1,5 +1,7 @@
 /** Who runs a program. An uninstalled one may still be running, and what it needs has to stay as long. */
-import type { FilesInRust, Kernel } from "../../../core.ts"
+import type { Files, FilesInRust } from "../../../core.ts"
+import type { CommandReader } from "../../../tables/commands.ts"
+import type { Tables } from "../../../tables/readers.ts"
 import {
   FileType,
   newStat,
@@ -12,7 +14,6 @@ import { FactsText } from "../../../core/facts.ts"
 import { lookLater } from "../../../events/page-waits.ts"
 import { within } from "../../own/files/paths.ts"
 import { ROOT } from "../../own/files/rights.ts"
-import type { PageFiles } from "../../page-files.ts"
 
 /** An installed program: every path of the files that it runs from, and if it is a script, every path of the program that runs it in the end. See `namesOf`. */
 export interface Used {
@@ -20,11 +21,14 @@ export interface Used {
   readonly interpreters: readonly string[] | undefined
 }
 /** What this needs of the tables. */
+type ComparisonFiles = Pick<Files, "actFor" | "pathNow" | "patient" | "stat"> & {
+  readonly inRust?: undefined
+}
 export interface UserTables {
-  readonly kernel: Pick<Kernel, "procHigh" | "proc"> & {
-    readonly commands: Pick<Kernel["commands"], "of">
+  readonly kernel: Pick<Tables, "procHigh" | "proc"> & {
+    readonly commands: Pick<CommandReader, "of">
   }
-  readonly files: Pick<PageFiles, "actFor" | "inRust" | "pathNow" | "patient" | "stat">
+  readonly files: ComparisonFiles | (Pick<Files, "patient"> & { readonly inRust: FilesInRust })
 }
 interface Running {
   readonly path: string
@@ -120,7 +124,7 @@ export class Users {
 const identityOf = ({ volume, ino }: Pick<StoreStat, "volume" | "ino">): string =>
   `${volume}:${ino}`
 /** As it is now. An errno when it leads nowhere. */
-function goalOf(files: UserTables["files"], path: string): Goal | number {
+function goalOf(files: ComparisonFiles, path: string): Goal | number {
   const stat = newStat()
   files.actFor(ROOT, ROOT)
   const errno = files.stat(ROOT_INO, path, true, stat)

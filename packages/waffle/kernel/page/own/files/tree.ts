@@ -1,4 +1,5 @@
 /** Directories and names: listing, removing and moving them. `ways.ts` makes them. */
+import { inTypeScript } from "../files-in-typescript.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { ModeBit } from "../../../abi/wire.ts"
 import type { FileFacts, FilesInRust, PageFilesInRust, SaidBeside } from "../../../core.ts"
@@ -161,7 +162,7 @@ export class Tree {
       const isSticky = (mode & ModeBit.STICKY) !== 0
       const there = isSticky ? await steps.look(name, true) : undefined
       if (there && there.type !== FileType.DIR) throw failure(StoreErrno.NOTSUP, name)
-      const change = (): number => files.chmod(ROOT_INO, name, mode)
+      const change = (): number => inTypeScript(files).chmod(ROOT_INO, name, mode)
       const inRust: InRust = (rust, acts) => rust.chmod(name, mode, { acts })
       must(await steps.changeFile(name, change, inRust), name)
     })
@@ -173,7 +174,7 @@ export class Tree {
       const [old, name] = [toStore(from), toStore(to)]
       if (!(await steps.look(bare(old), false))) throw failure(StoreErrno.NOENT, old)
       await this.ways.makeAll(above(name))
-      const rename = (): number => files.rename(ROOT_INO, old, ROOT_INO, name)
+      const rename = (): number => inTypeScript(files).rename(ROOT_INO, old, ROOT_INO, name)
       const inRust: InRust = (rust, acts) => rust.rename(old, name, { acts })
       must(await steps.changeNames([old, name], rename, inRust), old)
     })
@@ -191,7 +192,7 @@ export class Tree {
       if (own !== name) throw failure(StoreErrno.NOTDIR, name)
       const errno = await steps.changeNames(
         [own],
-        () => files.unlink(ROOT_INO, own),
+        () => inTypeScript(files).unlink(ROOT_INO, own),
         (rust, acts) => rust.unlink(own, { acts }),
       )
       if (errno < 0 && errno !== -StoreErrno.NOENT) throw failure(-errno, own)
@@ -206,7 +207,7 @@ export class Tree {
       must(
         await steps.changeNames(
           [name],
-          () => files.rmdir(ROOT_INO, name),
+          () => inTypeScript(files).rmdir(ROOT_INO, name),
           (rust, acts) => rust.rmdir(name, { acts }),
         ),
         name,
@@ -226,8 +227,8 @@ export class Tree {
       open: () =>
         act(
           () => {
-            top.user = files.uid
-            return files.open(ROOT_INO, name, TO_EMPTY, 0)
+            top.user = inTypeScript(files).uid
+            return inTypeScript(files).open(ROOT_INO, name, TO_EMPTY, 0)
           },
           (rust, beside) => {
             const handle = rust.open(name, TO_EMPTY, 0, beside)
@@ -237,7 +238,7 @@ export class Tree {
         ),
       remove: () =>
         act(
-          () => files.rmdir(ROOT_INO, name),
+          () => inTypeScript(files).rmdir(ROOT_INO, name),
           (rust, beside) => rust.rmdir(name, beside),
         ),
     }

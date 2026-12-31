@@ -57,13 +57,14 @@ pub struct Caller {
 impl Caller {
     #[inline(always)]
     pub fn of(caller: u32) -> Caller {
+        let worker = owner_of(caller);
         let slot = Slot::at(caller & caller::SLOT);
         let thread = slot.row();
         Caller {
             slot,
             process: thread.home().get().row(),
             thread,
-            worker: owner_of(caller),
+            worker,
         }
     }
     /// The number that says all of this, for a function that isn't inlined.
@@ -189,7 +190,12 @@ pub fn bytes_at(quiet: Option<Quiet>, handle: HandleId) -> Result<InodeId, Refus
 }
 #[inline(always)]
 fn owner_of(caller: u32) -> Owner {
-    Owner::at(caller >> caller::SLOT_BITS)
+    // An errno packed as a slot must not alias another process or become the page.
+    let owner = caller >> caller::SLOT_BITS;
+    if owner >= Owner::MOST || caller & caller::SLOT >= Slot::count() {
+        ground::host::bad_caller(caller);
+    }
+    Owner::at(owner)
 }
 /// For what only Workers do. The page has no business there.
 #[inline(always)]

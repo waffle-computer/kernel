@@ -1,5 +1,5 @@
 import { App, APP_BASE } from "./rows.ts"
-import { NONE, P, PROC_BASE, ProcState } from "./layout.ts"
+import { G, NONE, P, PROC_BASE, ProcState } from "./layout.ts"
 import type { Tables } from "./readers.ts"
 /** What a request of `startLocked` begins with, in words. All behind it is for the Worker that starts the program. */
 export enum Start {
@@ -12,6 +12,13 @@ export enum Start {
   /** The page's descriptors that the program gets as 0, 1 and 2, or `NONE` for one that is closed. */
   Descriptors = 4,
   WORDS = 7,
+}
+
+/** As `getppid` says it. Without a process number 1, orphans believe that they have one. */
+export function parentPid(kernel: Tables, home: number): number {
+  if (kernel.words[G.First] === home + 1) return 0
+  const parent = kernel.proc(home, P.Parent)
+  return parent < 0 ? INIT_PID : kernel.proc(parent, P.Pid)
 }
 
 export const rowOf = (slot: number): number => PROC_BASE + slot * P.WORDS

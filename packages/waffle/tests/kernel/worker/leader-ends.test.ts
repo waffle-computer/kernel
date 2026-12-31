@@ -42,6 +42,7 @@ import {
   leave,
   mask,
   outcome,
+  recover,
   placeOf,
   runs,
   scene,
@@ -123,7 +124,7 @@ test("a Worker is told to stop, and is gone only when all others have left", asy
       exit(all[order[0]!])
       condemn(all.page, WORKERS[stopped])
       for (const who of order.slice(1).filter((one) => one !== stopped)) leave(all[who])
-      await all.page.recover(WORKERS[stopped])
+      await recover(all, WORKERS[stopped])
       expect(endOf(all)).toBe(STATUS)
     }
 })
@@ -191,37 +192,48 @@ for (const [what, leaveAlone] of Object.entries(LEFT_ALONE))
     expect(auditKernel(page)).toEqual([])
     expect(callAs(all, { kernel: starter, slot: parent }, "fd_close", fd)).toBe(0)
     expect(endOf(all)).toBe(HUP)
-    await page.recover(WORKERS.first)
+    await recover(all, WORKERS.first)
     expect(endOf(all)).toBe(HUP)
   })
 
+/** Without an answer the core in TypeScript would look for the thread for ever. Answers how often it has looked. */
+function boundLooks({ kernel }: Thread): () => number {
+  const { nextThread } = kernel
+  let looks = 0
+  kernel.nextThread = (slot) => {
+    if (++looks > kernel.at.processes) throw new Error("it looks for ever")
+    return nextThread.call(kernel, slot)
+  }
+  return () => looks
+}
+/** What JavaScriptCore says when a module stops itself, and where `ask` in `host-calls.ts` has called it. */
+const TRAP = "Unreachable code should not be executed (evaluating 'call(...given)')"
+/** What `work` throws. */
+function thrownBy(work: () => void): unknown {
+  try {
+    work()
+  } catch (error) {
+    return error
+  }
+  throw new Error("it threw nothing")
+}
 test("a thread that has left can't leave again, and that doesn't keep the lock", () => {
   const all = scene()
   const { page, first, second } = all
-  endProcess(second.kernel, second.slot, THREAD_OVER)
-  // Without an answer the core in TypeScript would look for the thread for ever.
-  const { nextThread } = second.kernel
-  let looks = 0
-  second.kernel.nextThread = (slot) => {
-    if (++looks > page.at.processes) throw new Error("it looks for ever")
-    return nextThread.call(second.kernel, slot)
-  }
-  const again = () => endProcess(second.kernel, second.slot, THREAD_OVER)
-  const rust = second.kernel.core
-  if (rust) expect(page.proc(second.slot, P.State)).toBe(ProcState.Free)
-  try {
-    again()
-    throw new Error("The thread left twice")
-  } catch (error) {
-    expect(error).toBeInstanceOf(rust ? WebAssembly.RuntimeError : Error)
-    const reason = rust
-      ? expect.stringMatching(/^Unreachable code should not be executed(?: \(evaluating .*\))?$/)
-      : `thread ${second.slot} is not in the list of process ${first.slot}`
-    expect(error).toMatchObject({ message: reason })
-  }
-  if (rust) expect(page.words[G.Broken]).toBe(BrokenWord.NONE)
-  expect(looks).toBeLessThanOrEqual(page.at.processes)
+  const again = (): void => endProcess(second.kernel, second.slot, THREAD_OVER)
+  again()
+  // It reads the list in Rust, which has no hook and no text of its own.
+  const looks = second.kernel.core ? undefined : boundLooks(second)
+  if (!looks) expect(page.proc(second.slot, P.State)).toBe(ProcState.Free)
+  // Only once: another try would give back a lock that this one has kept.
+  const error = thrownBy(again)
   expect(page.mutex.holder).toBe(0)
+  expect(error).toBeInstanceOf(looks ? Error : WebAssembly.RuntimeError)
+  expect((error as Error).message).toBe(
+    looks ? `thread ${second.slot} is not in the list of process ${first.slot}` : TRAP,
+  )
+  if (looks) expect(looks()).toBeGreaterThan(0)
+  else expect(page.words[G.Broken]).toBe(BrokenWord.NONE)
   expect(auditKernel(page)).toEqual([])
   sendFromPage(all, KILL)
   for (const thread of [first, all.third]) leave(thread)

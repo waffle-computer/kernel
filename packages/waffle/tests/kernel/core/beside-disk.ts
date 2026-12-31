@@ -4,33 +4,47 @@
  * Bun, where programs and a disk can share a thread.
  */
 import { DISK as recorded } from "./answers/together.ts"
-import { FileType, newStat, OpenFlag, ROOT_INO } from "../../../kernel/tables/files.ts"
+import { FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../../../kernel/tables/files.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
-import { FIRST_PROCESS_LOAD, type KernelLayout } from "../../../kernel/tables/memory.ts"
+import {
+  FIRST_PROCESS_LOAD,
+  type KernelLayout,
+  kernelLayout,
+} from "../../../kernel/tables/memory.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import {
   AskField,
   DentryField,
+  HandleField,
   INLINE_NAME_WORDS,
   NAME_LENGTH,
   OVERFLOW_WORDS,
   OverflowField,
   Head,
   InodeField,
-  layoutOf,
   LoadField,
   LoadState,
   ON_DISK,
+  PAGE,
   PAGE_WORDS,
   PageField,
   PageState,
+  PERMISSIONS,
 } from "../../../kernel/tables/store.ts"
-import { DISK_OWNER, G } from "../../../kernel/tables/layout.ts"
-import { Kernel, SharedStore } from "../core.ts"
+import { DISK_OWNER, G, NONE } from "../../../kernel/tables/layout.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import { AS_ITSELF, PAGE_ITSELF } from "../../../kernel/core/page.ts"
+import type { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
+import { pageAt } from "../audit/map.ts"
+import { diskSide } from "../disk-side.ts"
 import { freeNames, IDLE_INODE, IDLE_NAME, type Tables, unusedPages } from "../compared-tables.ts"
-import { answering, type DiskSide } from "../world.ts"
+import { type DiskSide, diskWorker, newWorker, tablesFor, WORKER, type World } from "../world.ts"
+import { CheckedCore } from "./checked.ts"
 import type { Dice } from "./dice.ts"
+import { FileRows } from "./file-rows.ts"
+import { OwnPage } from "./own-page.ts"
 import { FILES } from "./together-files.ts"
 import type { Neighbour, Side, Step, Subject } from "./together.ts"
 
@@ -48,60 +62,247 @@ const TIMES = [
   Head.CHECKPOINT_US,
 ] as const
 
-/** All files with their bytes, one in each line. What is only on the disk comes from there. */
-export function linesOf(store: SharedStore, disk: SharedDisk): string[] {
-  store.actFor(0, 0)
-  const lines: string[] = []
-  const contentOf = (path: string, size: number): string => {
-    const handle = store.open(ROOT_INO, path, OpenFlag.READ, 0)
-    if (handle < 0) return `open ${handle}`
-    const bytes = new Uint8Array(size)
-    let done = 0
-    while (done < size) {
-      let count = store.read(handle, bytes.subarray(done), done)
-      if (count < 0) {
-        disk.serveLoads()
-        count = store.read(handle, bytes.subarray(done), done)
-      }
-      if (count <= 0) break
-      done += count
-    }
-    store.close(handle)
-    return `${done} ${Bun.hash(bytes)}`
+/** The tables of whichever Worker looks at the live volume. */
+type LiveTables = ConstructorParameters<typeof FileRows>[0]
+
+/** One line for each file. Another system may have it in another row. */
+function lineOf(path: string, stat: Stat, says = ""): string {
+  const same = {
+    ...stat,
+    mode: stat.mode & PERMISSIONS,
+    // What a FIFO has there is about those who have it open now.
+    aux: stat.type === FileType.FIFO ? 0 : stat.aux,
+    row: 0,
+    source: 0,
+    times: Array.from(stat.times),
   }
-  const namesIn = (path: string): string[] => {
-    const names: string[] = []
-    const handle = store.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
-    store.readdir(handle, 2, (name) => names.push(name) > 0)
-    store.close(handle)
-    return names.toSorted()
-  }
-  const look = (path: string): void => {
-    const stat = newStat()
-    const errno = store.stat(ROOT_INO, path, false, stat)
-    // Another store may have the file in another row.
-    const same = { ...stat, row: 0, source: 0, times: Array.from(stat.times) }
-    const about = `${path} ${errno} ${JSON.stringify(same)}`
-    if (stat.type === FileType.FILE && stat.aux === 0)
-      return void lines.push(`${about} ${contentOf(path, stat.size)}`)
-    if (stat.type === FileType.LINK)
-      return void lines.push(`${about} ${store.readlink(ROOT_INO, path)}`)
-    lines.push(about)
-    if (stat.type !== FileType.DIR) return
-    for (const name of namesIn(path)) look(`${path === "/" ? "" : path}/${name}`)
-  }
-  look("/")
-  return lines
+  return `${path} ${JSON.stringify(same)}${says}`
 }
-/** What a new page finds in the volume of `file`. */
-export function foundIn(file: MemoryFile): string[] {
-  const at = layoutOf({ inodes: 4096, dentries: 8192, handles: 32, pages: 1024 })
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, DISK_OWNER + 1, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return linesOf(store, disk)
+const contentsOf = (bytes: Uint8Array): string => ` ${bytes.length} ${Bun.hash(bytes)}`
+const below = (path: string, name: string): string => `${path === "/" ? "" : path}/${name}`
+const hasContents = ({ type, aux }: Stat): boolean => type === FileType.FILE && aux === 0
+
+/**
+ * The files as the rows of the tables have them, without a call of any program. Only what is on the disk alone needs a call, and that
+ * is one of the disk Worker. So this says what a volume that is opened anew has to have, whatever the core reads there.
+ */
+class LiveFiles {
+  readonly lines: string[] = []
+  private readonly rows: FileRows
+  constructor(
+    private readonly tables: LiveTables,
+    private readonly disk: SharedDisk,
+  ) {
+    this.rows = new FileRows(tables)
+  }
+  look(path: string, row: number): void {
+    const stat = newStat()
+    this.rows.fill(row, stat)
+    this.lines.push(lineOf(path, stat, this.says(path, stat)))
+    if (stat.type !== FileType.DIR) return
+    const { names } = this.disk
+    const listed = this.namesIn(path, row)
+    const before = names.evicted
+    for (const [name, child] of listed) {
+      const next = below(path, name)
+      // What came since may have taken the place of these names, and then they come back in other rows.
+      this.look(next, names.evicted === before ? child : this.rowAt(next))
+    }
+  }
+  private says(path: string, stat: Stat): string {
+    if (stat.type === FileType.LINK) return ` ${this.rows.linkText(stat.row)}`
+    if (!hasContents(stat)) return ""
+    return contentsOf(this.bytesOf(path, stat))
+  }
+  private bytesOf(path: string, { row, size }: Stat): Uint8Array {
+    const { w, at } = this.tables
+    const bytes = new Uint8Array(size)
+    const pages = Math.ceil(size / PAGE)
+    for (let index = 0; index < pages; index++) {
+      const page = this.pageOf(path, row, index, pages)
+      if (page === 0) continue
+      const from = w.byteOffset + (at.page + page * PAGE_WORDS) * Int32Array.BYTES_PER_ELEMENT
+      const length = Math.min(PAGE, size - index * PAGE)
+      bytes.set(new Uint8Array(w.buffer, from, length), index * PAGE)
+    }
+    return bytes
+  }
+  /** Where this page is in memory. 0 is one that was never written. */
+  private pageOf(path: string, row: number, index: number, pages: number): number {
+    const inode = this.tables.at.inode + row * InodeField.WORDS
+    const here = pageAt(this.tables, inode, index)
+    if (here !== undefined && here >= 0) return here
+    brought(`page ${index} of ${path}`, this.disk.loader.load(row, index, pages - index))
+    const page = pageAt(this.tables, inode, index)
+    if (page === undefined || page < 0) throw new Error(`page ${index} of ${path} stays away`)
+    return page
+  }
+  private namesIn(path: string, row: number): (readonly [name: string, row: number])[] {
+    const { rows, tables } = this
+    if (rows.inode(row, InodeField.ABSENT) !== 0)
+      brought(`the names of ${path}`, this.disk.loader.names(row))
+    if (rows.inode(row, InodeField.ABSENT) !== 0) throw new Error(`the names of ${path} stay away`)
+    return Array.from(
+      rows.entries(row),
+      (entry) => [rows.name(entry), tables.w[entry + DentryField.CHILD]!] as const,
+    ).toSorted(([one], [other]) => (one < other ? -1 : 1))
+  }
+  private rowAt(path: string): number {
+    let [row, at] = [ROOT_INO, "/"]
+    for (const name of path.split("/").slice(1)) {
+      const found = this.namesIn(at, row).find(([here]) => here === name)
+      at = below(at, name)
+      if (!found) throw new Error(`${at} is gone`)
+      row = found[1]
+    }
+    return row
+  }
+}
+function brought(what: string, errno: number): void {
+  if (errno !== 0) throw new Error(`${what}: ${errno}`)
+}
+/** All files with their bytes, one in each line. What is only on the disk comes from there. */
+export function linesOf(tables: LiveTables, disk: SharedDisk): string[] {
+  const live = new LiveFiles(tables, disk)
+  live.look("/", ROOT_INO)
+  return live.lines
+}
+
+/** So often a call may need the disk. Each time it gets something, so a file of any test here needs fewer. */
+const MOST_ANSWERS = 1000
+/** Counts a volume that was opened anew, and by which build. That has to be the one that has saved it. */
+function reopened(page: RustCore, live: World): void {
+  if (page.modules.kernel !== (live.kernel.core as RustCore).modules.kernel)
+    throw new Error("another build than the one that has saved the volume opens it anew")
+  done[
+    page instanceof CheckedCore ? "reopened by the checked build" : "reopened by the plain build"
+  ]++
+}
+/** What the page's calls say of a volume that was opened anew. None of them may fail, and none may say less than there is. */
+class SavedFiles {
+  readonly lines: string[] = []
+  private readonly files: PageFilesInRust
+  /** The process as which the page opens files. */
+  private readonly slot: number
+  constructor(
+    private readonly page: OwnPage,
+    private readonly disk: SharedDisk,
+    live: World,
+  ) {
+    this.files = page.rust
+    let own: { readonly core: RustCore; readonly process: number } | undefined
+    page.core.make(PAGE_ITSELF, (_, core, process) => {
+      own = { core, process }
+      return 0
+    })
+    if (!own) throw new Error("the page has no process")
+    reopened(own.core, live)
+    this.slot = own.process
+  }
+  /** Makes the call until it needs nothing more of the disk. */
+  private made<T>(what: string, call: () => T | number | undefined): T | number {
+    for (let time = 0; time < MOST_ANSWERS; time++) {
+      const answer = call()
+      if (answer === undefined) throw new Error(`${what}: no answer`)
+      if (answer !== BLOCK) {
+        this.files.over()
+        if (typeof answer === "number" && answer < 0) throw new Error(`${what}: ${answer}`)
+        return answer
+      }
+      if (!this.disk.serveLoads()) throw new Error(`${what}: it waits, and the disk was not asked`)
+    }
+    throw new Error(`${what}: it always waits`)
+  }
+  private count(what: string, call: () => number | undefined): number {
+    const answer = this.made<number>(what, call)
+    if (!Number.isSafeInteger(answer)) throw new Error(`${what}: ${answer} is no count`)
+    return answer
+  }
+  look(path: string): void {
+    const facts = this.made(`look at ${path}`, () => this.files.look(path))
+    if (typeof facts === "number" || !facts.stat) throw new Error(`${path} isn't there`)
+    const { stat } = facts
+    this.lines.push(lineOf(path, stat, this.says(path, stat)))
+    if (stat.type !== FileType.DIR) return
+    for (const name of this.namesIn(path)) this.look(below(path, name))
+  }
+  private says(path: string, stat: Stat): string {
+    if (stat.type === FileType.LINK) return ` ${this.linkText(path, stat)}`
+    return hasContents(stat) ? contentsOf(this.bytesOf(path, stat)) : ""
+  }
+  private linkText(path: string, { size }: Stat): string {
+    const text = this.made(`readlink ${path}`, () => this.files.readlink(path))
+    if (typeof text !== "string" || text.length !== size)
+      throw new Error(`the text of ${path} has not its ${size} bytes: ${text}`)
+    return text
+  }
+  private whileOpen<T>(path: string, flags: number, use: (handle: number) => T): T {
+    const handle = this.count(`open ${path}`, () => this.files.open(path, flags, 0, AS_ITSELF))
+    if (handle === 0) throw new Error(`open ${path}: no handle`)
+    const own = this.files.descriptorOf(handle)
+    if (!own) throw new Error(`open ${path}: no descriptor`)
+    const { fd } = own
+    if (!this.hasDescriptor(fd) || !this.hasHandle(handle)) throw new Error(`${path} isn't open`)
+    const answer = use(handle)
+    const closed = this.count(`close ${path}`, () => this.files.close(handle))
+    if (closed !== 0 || this.files.descriptorOf(handle)) throw new Error(`${path} stays open`)
+    // The page forgets a file as soon as the call says 0. Only the tables tell whether it was closed.
+    if (this.hasDescriptor(fd)) throw new Error(`${path} keeps descriptor ${fd}`)
+    if (this.hasHandle(handle)) throw new Error(`${path} keeps handle ${handle}`)
+    return answer
+  }
+  private hasDescriptor(fd: number): boolean {
+    return this.page.world.kernel.file(this.slot, fd) !== NONE
+  }
+  private hasHandle(handle: number): boolean {
+    const { w, at } = this.page.world.files
+    return w[at.handle + handle * HandleField.WORDS + HandleField.INODE] !== 0
+  }
+  private bytesOf(path: string, { size }: Stat): Uint8Array {
+    const bytes = new Uint8Array(size)
+    const fill = (handle: number): void => {
+      for (let done = 0; done < size;) {
+        const room = bytes.subarray(done)
+        const what = `read ${path} from ${done} on`
+        const count = this.count(what, () => this.files.read(handle, room, done))
+        if (count === 0 || count > room.length) throw new Error(`${what}: ${count} bytes`)
+        done += count
+      }
+      const more = this.count(`read behind ${path}`, () =>
+        this.files.read(handle, new Uint8Array(1), size),
+      )
+      if (more !== 0) throw new Error(`${path} has more than ${size} bytes`)
+    }
+    this.whileOpen(path, OpenFlag.READ, fill)
+    return bytes
+  }
+  private namesIn(path: string): string[] {
+    let names: string[] = []
+    const list = (handle: number): number =>
+      this.count(`list ${path}`, () => {
+        names = []
+        return this.files.readdir(handle, 0, (name) => names.push(name) > 0)
+      })
+    const ended = this.whileOpen(path, OpenFlag.READ | OpenFlag.DIRECTORY, list)
+    if (ended !== 0) throw new Error(`list ${path}: ${ended}`)
+    for (const itself of [".", ".."])
+      if (!names.includes(itself)) throw new Error(`${path} has no ${itself}`)
+    return names.filter((name) => name !== "." && name !== "..").toSorted()
+  }
+}
+/** Room for all names of any volume here at once, and few processes, because each look makes tables of its own. */
+const ANEW = { rows: 4096, pages: 1024, processes: 32 } as const
+/** What a new page finds in the volume of `file`, which `live` has saved, on tables that have nothing else. */
+export function foundIn(file: MemoryFile, live: World): string[] {
+  const at = kernelLayout(ANEW)
+  const memory = tablesFor(at, live.kernel.memory)
+  const side = diskSide(memory, at)
+  const disk = side.wakes(
+    openVolume(memory, at, DISK_OWNER + 1, file, undefined, undefined, side.make),
+  )
+  const saved = new SavedFiles(new OwnPage(newWorker(memory, at, WORKER, [])), disk, live)
+  saved.look("/")
+  return saved.lines
 }
 
 /** Which pages were read says only who may stay longer. */
@@ -178,6 +379,8 @@ export function clearSaved(tables: Tables): void {
 /** What the disks of both systems have done. A test in which one of these never happens is none. */
 export const done = {
   saves: 0,
+  "reopened by the plain build": 0,
+  "reopened by the checked build": 0,
   "calls in a save": 0,
   "pages let go": 0,
   "pages put aside": 0,
@@ -208,8 +411,10 @@ class Disk implements Neighbour {
       }
       return write(from, to)
     }
-    const kernel = new Kernel(memory, at, DISK_OWNER)
-    const { make, answered, letGo, namesGo } = answering.disk(kernel)
+    const {
+      kernel,
+      side: { make, answered, letGo, namesGo },
+    } = diskWorker(memory, at)
     this.letPageGo = letGo
     this.namesGo = namesGo
     this.disk = openVolume(memory, at, DISK_OWNER + 1, file, MEMORY_PAGES, undefined, make)
@@ -355,20 +560,20 @@ class Disk implements Neighbour {
     )
   }
   private compareSaved(): void {
-    const { files } = this.side.workers[0]!
-    const { loader } = files
-    // Nobody waits here.
-    files.loader = this.disk.loader
-    const live = this.savedOnes(this.bringing(() => linesOf(files, this.disk)))
-    files.loader = loader
-    const saved = this.savedOnes(foundIn(this.file.crashed(() => false)))
+    const live = this.side.workers[0]!
+    const { files } = live
+    const look = new LiveFiles(files, this.disk)
+    this.bringing(() => look.look("/", ROOT_INO))
+    const here = this.savedOnes(look.lines)
+    const crashed = this.file.crashed(() => false)
+    const saved = this.savedOnes(foundIn(crashed, live))
     const without = (lines: readonly string[], others: readonly string[]): string[] => {
       const known = new Set(others)
       return lines.filter((line) => !known.has(line)).slice(0, MOST_TOLD)
     }
     this.side.wrong.push(
-      ...without(live, saved).map((line) => `not saved: ${line}`),
-      ...without(saved, live).map((line) => `only saved: ${line}`),
+      ...without(here, saved).map((line) => `not saved: ${line}`),
+      ...without(saved, here).map((line) => `only saved: ${line}`),
     )
   }
 }

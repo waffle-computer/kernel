@@ -9,7 +9,7 @@ import type { Core, Where } from "../../../kernel/node/folder/core.ts"
 import { CoreInRust, SINGLE } from "../../../kernel/node/folder/in-rust/core.ts"
 import { CoreInTypeScript } from "../../../kernel/node/folder/in-typescript/core.ts"
 import { Access, FILE_ACCESS } from "../../../kernel/tables/layout.ts"
-import type { RustCore } from "../core.ts"
+import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 import type { Case } from "./findings.ts"
 import { FOLDER, mountOutside, openInFolder } from "./outside.ts"
 
@@ -20,11 +20,10 @@ const WANTED = { type: FT_FILE, flags: READS, closesWithExec: false } as const
 /** The directory that stands for the folder, and what a program has got there last. */
 const last = { directory: 0, fd: -1, file: -1 }
 
-const inRust = ({ world: { kernel } }: Hand): RustCore | undefined =>
-  kernel.core as RustCore | undefined
+const callsOf = ({ world }: Hand): WorkerCalls => world.calls
 function coreOf(h: Hand): Core {
-  const core = inRust(h)
-  return core ? new CoreInRust(core) : new CoreInTypeScript(h.world.calls)
+  const calls = callsOf(h)
+  return "fast" in calls ? new CoreInTypeScript(calls) : new CoreInRust(calls.core)
 }
 const place = ({ task }: Hand): Where => ({
   slot: task.slot,
@@ -42,17 +41,13 @@ function hasPlace(h: Hand): void {
 }
 /** Its flags are changed by whoever knows the folder, once the computer has done its part. */
 function appends(h: Hand): number {
-  const { task, world } = h
-  const core = inRust(h)
-  if (!core) return world.calls.setFlags(task, 0, FdFlag.APPEND)
+  const { task } = h
+  const calls = callsOf(h)
+  if ("fast" in calls) return calls.setFlags(task, 0, FdFlag.APPEND)
   const held = { ticket: TICKET, type: FT_FILE, flags: READS }
-  return new CoreInRust(core).setFlags(task.slot, 0, held, FdFlag.APPEND)
+  return new CoreInRust(calls.core).setFlags(task.slot, 0, held, FdFlag.APPEND)
 }
 
-/** What only the bridge calls. */
-interface LeavesToTypeScript {
-  outside_over(caller: number): undefined
-}
 /** What the host asks about the folder that changes nothing for anybody else. For `borders.ts`, with the core in Rust. */
 export const OUTSIDE_CASES: Readonly<Record<string, Case>> = {
   "whoever knows a folder of the computer hears where it is"(f) {
@@ -66,12 +61,15 @@ export const OUTSIDE_CASES: Readonly<Record<string, Case>> = {
   ) {
     const h = new Hand(false)
     hasFolder(h)
-    const rust = inRust(h)!
+    const calls = callsOf(h)
+    if ("fast" in calls) throw new Error("expected a Rust folder")
+    const { core: rust } = calls
     const { slot } = h.task
     const leads = (): boolean => new CoreInRust(rust).arrivedAt(slot, SINGLE) !== undefined
     h.stat(`${FOLDER}/a`)
     f.isTrue("the path leads there", leads())
-    const { outside_over: over } = rust.kernel as unknown as LeavesToTypeScript
+    const { outside_over: over } = rust.kernel
+    if (typeof over !== "function") throw new Error("missing outside_over")
     over(rust.caller(slot))
     f.isTrue("nobody takes the next call for one there", !leads())
     f.isWhole(h)

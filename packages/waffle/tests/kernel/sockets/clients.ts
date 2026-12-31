@@ -4,13 +4,14 @@ import { inet } from "../core/socket-steps.ts"
 import { Ctl } from "../../../kernel/tables/events.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
-import { Errno, P, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
-import { formatFiles, Kernel } from "../core.ts"
+import { Errno, P } from "../../../kernel/tables/layout.ts"
+import { formatFiles } from "../core.ts"
 import type { KernelLayout } from "../../../kernel/tables/memory.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
 import type { Task } from "../../../kernel/worker/task/task.ts"
-import { memoryFor, pageCore } from "../page/api/memory.ts"
-import { Beside } from "../page/beside.ts"
+import { memoryFor } from "../page/api/memory.ts"
+import type { Beside } from "../page/beside.ts"
+import { pageTables } from "../page/page-store.ts"
 import { ProgramCalls } from "../page/program-calls.ts"
 import { type Datagram, Sockets } from "../page/sockets.ts"
 
@@ -25,14 +26,9 @@ export const everywhere = (port: number): Uint8Array => inet(port, [0, 0, 0, 0])
 
 /** Tables with nobody but the page, and whoever comes beside it. */
 export function newPage(at: KernelLayout) {
-  const { memory, core: modules } = memoryFor(at)
-  formatFiles(memory, at, Durable.NO)
-  const page = new Kernel(memory, at, PAGE_OWNER)
-  // As `System` has it.
-  page.mutex.mayPark = false
-  /** How whoever has these tables reaches the core in Rust. */
-  const coreOf = (kernel: Kernel) => pageCore(kernel, modules)
-  return { page, beside: new Beside(memory, at), core: coreOf(page), coreOf }
+  const tables = memoryFor(at)
+  formatFiles(tables.memory, at, Durable.NO)
+  return pageTables(at, tables)
 }
 
 /** A program whose connections leave through one way of the page, or through none. */

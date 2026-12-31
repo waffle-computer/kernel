@@ -32,7 +32,7 @@ import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { holdLock, isTaken, type Locks } from "../../../store/disk/web-locks.ts"
-import { Kernel } from "../core.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { newStat } from "../../../kernel/tables/files.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
 import { versionOf } from "../../../kernel/worker/task/program-facts.ts"
@@ -628,14 +628,35 @@ test("a process that goes on with a program without an adapter can still be ende
 test("a page ends a process as soon as it has the kernel's lock, which another Worker can have now", async () => {
   const { system, programs, kernel, slot, begin } = await connecting()
   await begin(0)
-  const other = new Kernel(system.memory, system.at, HOME)
-  other.lock()
+  const other = new LockKeeper(system, HOME)
+  other.take()
   programs[0]!.kill()
   await settle()
   expect(kernel.proc(slot, P.Kill)).toBe(0)
-  other.commit()
+  other.drop()
   while (kernel.proc(slot, P.Kill) === 0) await Bun.sleep(1)
   expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
+})
+test.skipIf(!isInRust())("a lane kill waits for the page's own change to finish", async () => {
+  const { system, programs, kernel, slot, pid, begin } = await connecting()
+  await begin(0)
+  const signal = spyOn(system.core!.needed, "signalProcess")
+  try {
+    expect(kernel.mutex.tryTake()).toBe(true)
+    try {
+      programs[0]!.kill()
+      expect(signal).not.toHaveBeenCalled()
+      expect(kernel.proc(slot, P.Kill)).toBe(0)
+      expect(kernel.mutex.held()).toBe(true)
+    } finally {
+      kernel.mutex.drop()
+    }
+    while (kernel.proc(slot, P.Kill) === 0) await Bun.sleep(1)
+    expect(signal.mock.calls).toEqual([[pid, Signal.KILL, slot, true]])
+    expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
+  } finally {
+    signal.mockRestore()
+  }
 })
 test("a later process with the same number is another one, for `kill` and for whoever compares", async () => {
   const { system, programs, kernel, pid, slot, spawn, begin, spend } = await connecting()

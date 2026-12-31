@@ -7,7 +7,7 @@ const PACKAGE = join(import.meta.dir, "..", "..", "..")
 export const Source = {
   LOCK: kernelFile("tables", "shared-lock.ts"),
   LAYOUT: kernelFile("tables", "store.ts"),
-  OWNER: kernelFile("core", "table-owner.ts"),
+  OWNER: kernelFile("core", "host", "table-owner.ts"),
   WAIT: kernelFile("tables", "lock.ts"),
   DISK_STATE: diskFile("answers.ts"),
   STORE: tableFile("shared-store.ts"),

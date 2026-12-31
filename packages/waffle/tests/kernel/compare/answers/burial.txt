@@ -125,8 +125,3 @@ give the number of a Worker to a new one
   lock of an open file, child 1 fd 3, on /open/b from 0 to its end is gone
   the blocks: of child 1 2 → none
   no Linux has checked this: a Worker that ends
-
-say that the disk Worker is gone
-  wakes root and owner and group and stranger and child 1 and 43 rows that nobody has and every Worker
-  the system: waits for the disk child 1 → none
-  no Linux has checked this: `world.kernel.waitForDisk`

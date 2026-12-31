@@ -216,8 +216,8 @@ function act(run: Run): void {
 async function watchOver(run: Run): Promise<void> {
   const { plan, note, terminate, gone, isGone, beMainThread } = run
   beMainThread()
-  const { kernel, files } = tablesForPage(run)
-  const undertaker = new Undertaker(kernel, files)
+  const { kernel } = tablesForPage(run)
+  const undertaker = new Undertaker(kernel)
   const bury = async (actor: number): Promise<void> => {
     await undertaker.find({ number: actor, gone: gone(actor) })
     note(N.BURIED, actor)

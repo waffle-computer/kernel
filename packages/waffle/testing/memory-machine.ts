@@ -3,7 +3,7 @@ import { fillOnPage } from "../kernel/page/own/fill-on-page.ts"
 import { SystemImage } from "../kernel/late/system-image.ts"
 import type { Machine } from "../kernel/page/api/page.ts"
 import type { LastCalls } from "../kernel/page/own/last-calls.ts"
-import { PageFiles } from "../kernel/page/page-files.ts"
+import { pageFiles } from "../kernel/page/page-files.ts"
 import { addedTo } from "../kernel/core-install.ts"
 import { Durable, DiskState, Head, MEMORY_PAGES, PAGE } from "../kernel/tables/store.ts"
 import { formatFiles, Kernel, newMemory } from "../kernel/core.ts"
@@ -89,7 +89,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
   const disk = isOnDisk ? diskIn(memory, at) : undefined
   if (!disk) formatFor(memory, at, most)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
-  const files = new PageFiles(memory, at, lastCalls)
+  const files = pageFiles(memory, at, lastCalls)
   files.actFor(0, 0)
   files.chown(ROOT_INO, "/", USER, USER)
   const fill = fillOnPage(files)
@@ -97,6 +97,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
   return {
     kernel,
     files,
+    core: undefined,
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
     serveGraphics: () => {},
