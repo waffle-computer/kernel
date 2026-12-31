@@ -63,6 +63,8 @@ version has to run at the same address, for example as a second page that you ke
 If 0.0.212 opens the workspace but shows none of its files, use 0.0.204. This happens on a site
 where 0.0.204 or an older version ran after a newer one, for example because the app went back to it.
 From 0.0.205 on, a new site has its workspaces in another folder, and 0.0.212 looks only there.
+Both folders can have a workspace of the same name, each with other files. So if some files are
+missing in 0.0.212, look with 0.0.204 too.
 
 1. In the app with the old version, back the folder up and let the person save the file. Stop the
    programs that write into it first. [`move-workspace.ts`](../../packages/waffle/examples/move-workspace.ts)
@@ -116,7 +118,10 @@ it makes anything.
 The old workspace keeps using the site's storage. To delete it, use the old version, or clear the
 site's data once everything you need is in a place outside the site.
 
-No version imports the `WAFDA001` archives of `workspaces.export()` any more.
+This version can't import the archives of `workspaces.export()`, whose first bytes are `WAFDA001`.
+Keep them. An archive may be your only copy. Import it with the version that made it:
+`const { id } = await workspaces.import(file.stream(), { name: "Restored" })`. Then open that workspace
+with `workspaces.open(id)` and back its files up as above.
 
 ### Workspaces that are not found
 

@@ -174,8 +174,8 @@ the system. `rename`, `unlink` and `replaceFile` change only the name in that ca
 
 ### Open files and locks
 
-The page's process can have 1,024 files open at once. Each rooted folder has
-its own limit of 1,024. An open beyond that limit fails with `EMFILE`.
+The page's process can have at most 1,024 files open at once. All rooted folders of a
+runtime together can have at most another 1,024. An open beyond that limit fails with `EMFILE`.
 Close files as you finish with them. Closing the folder leaves those files open.
 
 `open` answers with an `OpenFile`. Its duplicates share one position, like the descriptors of `dup`, and calls that use the
