@@ -9,6 +9,7 @@ import { everyTurnOf } from "../every-turn.ts"
 import {
   Does,
   KEPT,
+  type Kill,
   LATE,
   N,
   NEW,
@@ -190,6 +191,23 @@ class TurnsAtLock extends Hears {
   }
 }
 
+/** Enough to put a change back and to give the lock back. */
+const GOES_ON = 200
+const kills: readonly Kill[] = [
+  { marks: false, goesOn: GOES_ON },
+  { marks: false },
+  { marks: true, goesOn: GOES_ON },
+  { marks: true },
+]
+/** The page ends the Worker while that is before one of its accesses. It goes on from there, and the browser stops it a little later. */
+class Killed extends LockOrders<OpenFilesPlan> {
+  *all(plan: OpenFilesPlan): Generator<Case<OpenFilesPlan>> {
+    this.look([], { plan: { ...plan, kill: undefined } })
+    for (const { own } of this.accessesOf(VICTIM))
+      yield this.caseWith([[VICTIM, own, pageOf(plan)]], { plan })
+  }
+}
+
 /** No multiple of what a loop of the core takes, so it comes to each place in one. */
 const SOME = 7
 
@@ -206,6 +224,16 @@ export const openFileSearchesOf = (suite: ThreadSuite<OpenFilesPlan>) => ({
     ...changes.map(
       (plan) => (runner: ThreadRunner<OpenFilesPlan>) =>
         new Tidying(runner, suite, plan, VICTIM).endsOf(plan, SOME),
+    ),
+  ),
+  "every-kill-at-an-open-file": searchOf(
+    suite,
+    [Moment.SEEN],
+    ...kills.flatMap((kill) =>
+      changes.map(
+        (plan) => (runner: ThreadRunner<OpenFilesPlan>) =>
+          new Killed(runner, suite, plan, VICTIM).all({ ...plan, kill }),
+      ),
     ),
   ),
   "every-end-at-a-file-that-is-kept": everyEndOf(suite, {

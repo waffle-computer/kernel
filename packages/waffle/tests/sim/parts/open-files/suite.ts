@@ -63,6 +63,10 @@ function* smaller(plan: OpenFilesPlan): Generator<OpenFilesPlan> {
   if (plan.keeps > 0) yield { ...plan, keeps: 0 }
 }
 
+const ONLY_IN_ORDERS: ReadonlySet<string> = new Set([
+  OpenFilesMoment.TIDIED,
+  OpenFilesMoment.STOPPED,
+])
 export const openFiles: Recipe<OpenFilesPlan> = {
   name: "open-files",
   program: join(import.meta.dir, "open-files-program.ts"),
@@ -70,7 +74,7 @@ export const openFiles: Recipe<OpenFilesPlan> = {
     Object.values(PartProperty),
     Object.values(ThreadProperty),
   ),
-  sometimes: Object.values(OpenFilesMoment).filter((one) => one !== OpenFilesMoment.TIDIED),
+  sometimes: Object.values(OpenFilesMoment).filter((one) => !ONLY_IN_ORDERS.has(one)),
   changes: CHANGES.concat(copiesText),
   globals: checks,
   actors: MOST_PROGRAMS + 1,

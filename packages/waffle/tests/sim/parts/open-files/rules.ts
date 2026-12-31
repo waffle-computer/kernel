@@ -13,6 +13,7 @@ export const OpenFilesMoment = {
   FINISHED: "open-files.finished",
   /** The program was cut off in a change and has put that back by itself. */
   TIDIED: "open-files.tidied",
+  STOPPED: "open-files.stopped",
   /** The page has looked at an open file afterwards. */
   SEEN: "open-files.seen-open",
   /** It keeps a file that waits for its contents, or one that nobody can open any more. */
@@ -22,6 +23,7 @@ export const OpenFilesMoment = {
 
 function moments(rules: Rules, { kind, a }: Note): void {
   if (kind === N.TIDIED) rules.sometimes(OpenFilesMoment.TIDIED)
+  if (kind === N.STOPPED) rules.sometimes(OpenFilesMoment.STOPPED)
   if (kind === N.BURIED && a > 0) rules.sometimes(OpenFilesMoment.UNDONE)
   if (kind === N.BURIED && a < 0) rules.sometimes(OpenFilesMoment.FINISHED)
   if (kind === N.SAW_OPEN) rules.sometimes(OpenFilesMoment.SEEN)

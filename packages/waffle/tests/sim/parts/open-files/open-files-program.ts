@@ -7,6 +7,7 @@ import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.t
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { SOURCE_WORDS } from "../../../../kernel/tables/files.ts"
 import { G } from "../../../../kernel/tables/layout.ts"
+import { Condemned } from "../../../../kernel/tables/process.ts"
 import type { UnderLock } from "../../../../kernel/tables/lock.ts"
 import { InodeField as I } from "../../../../kernel/tables/store.ts"
 import { NO_PROGRAM } from "../../../../kernel/worker/task/unfinished.ts"
@@ -23,6 +24,7 @@ import { AT, formatTables, kernelFor, PAGES_WORKER, pageFor, TABLES_BYTES } from
 import { FileCalls } from "./calls.ts"
 import {
   Does,
+  type Kill,
   KEPT_ONE,
   LATE,
   N,
@@ -32,6 +34,7 @@ import {
   PATHS,
   SHELL_SLOT,
   slotOf,
+  VICTIM,
 } from "./plan.ts"
 import { check } from "./rules.ts"
 
@@ -102,6 +105,7 @@ function run(context: Run): void {
   try {
     work(context, kernel)
   } catch (error) {
+    if (error instanceof Condemned) return note(N.STOPPED)
     if (!wasEnded(error)) return tellBroken(context, kernel, error)
     // Its code goes on for a moment, as after a full stack. It puts its change back, and can end in the middle of that.
     kernel.changes.abandon()
@@ -167,11 +171,25 @@ class Page {
   private async buryOne(program: number): Promise<void> {
     const { note, gone, isGone, terminate, plan } = this.context
     const proof = gone(program)
+    if (plan.kill && program === VICTIM) return this.kill(plan.kill, proof)
     await Promise.race([proof, this.over[program]!])
     if (!plan.ends) return
     if (!isGone(program)) terminate(program)
     const { undone } = await this.undertaker.find({ number: program, gone: proof })
     note(N.BURIED, undone, program)
+  }
+  private async kill({ marks, goesOn }: Kill, proof: Promise<void>): Promise<void> {
+    const { note, terminate } = this.context
+    const target = { number: VICTIM, gone: proof }
+    const end = (): void => terminate(VICTIM, goesOn)
+    if (!marks) end()
+    // Nothing else of it is used.
+    const worker = { terminate: end } as unknown as Worker
+    const burial = marks
+      ? this.undertaker.condemn({ worker, ...target })
+      : this.undertaker.find(target)
+    const { undone } = await burial
+    note(N.BURIED, undone, VICTIM)
   }
   /** At all that it has open, and at all paths. */
   async look(): Promise<void> {

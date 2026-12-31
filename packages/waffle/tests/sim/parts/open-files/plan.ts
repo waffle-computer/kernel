@@ -26,6 +26,13 @@ export interface Step {
   readonly path?: string
   readonly to?: string
 }
+/** As `System.kill` does it. In both ways the page waits for the proof that the Worker is gone before it touches what that one had. */
+export interface Kill {
+  /** The Worker hears that it has to stop. Otherwise it is stopped anywhere, as the browser does it. */
+  readonly marks: boolean
+  /** It still makes so many accesses once it is stopped, for instance to put its change back. */
+  readonly goesOn?: number | undefined
+}
 export interface OpenFilesPlan extends Checked {
   /** What each program does. Each has a Worker of its own. */
   readonly programs: readonly (readonly Step[])[]
@@ -37,6 +44,8 @@ export interface OpenFilesPlan extends Checked {
   readonly keeps: 0 | 1 | 2
   /** The programs may end anywhere. Otherwise they end by themselves. */
   readonly ends: boolean
+  /** The page ends the first program's Worker as soon as it can, and doesn't wait until that one ends by itself. */
+  readonly kill?: Kill | undefined
   /** The page closes all that it has open after its look. Otherwise that is still there when the run is over. */
   readonly closes: boolean
 }
@@ -81,6 +90,8 @@ export enum N {
   /** The page closes what it keeps, because it was told to, and has closed it. */
   CLOSES = 12,
   CLOSED = 13,
+  /** The program has heard that its Worker has to stop. */
+  STOPPED = 14,
 }
 /** Stands for the file that the page keeps where a note names a descriptor. */
 export const KEPT_ONE = -1
