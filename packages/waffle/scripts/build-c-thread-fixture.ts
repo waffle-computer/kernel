@@ -76,6 +76,7 @@ export const C_THREAD_FIXTURE_IMPORTS = [
   "runtime_proc.signal:function",
   "runtime_fs.nprocessors:function",
   "runtime_fs.uname_release:function",
+  "runtime_fs.sysinfo:function",
   "runtime_fs.path_open_mode:function",
   "runtime_fs.getcwd:function",
   "wasi.thread-spawn:function",
