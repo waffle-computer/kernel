@@ -3,7 +3,7 @@
 use crate::asks::source_of;
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin, bytes_at, changed, handle_of, kind_of};
 use crate::entries::free_pieces;
-use crate::held::{Step, keep, opened};
+use crate::held::{Step, hold, keep, opened};
 use crate::inodes::{Times, is_kept, lacks_room, no_room, touch_file};
 use crate::loads::{ends_before, stop_of};
 use crate::mappings::access::{self, Source};
@@ -321,6 +321,10 @@ fn write_file(
         let target = target_of(Some(edit.quiet()), me, fd, step)?;
         let from = me.area().stage().part(0, bytes);
         let count = write_from(edit, me, target.handle, target.inode, spot, from, ms)?;
+        // One comparison, because every short write makes it. A count never has the bit of a part.
+        if count != bytes | step.part_bit() {
+            keep_for_rest(edit, me.number(), fd, step);
+        }
         Ok(count | target.to_save())
     });
     let halt = match written {
@@ -330,11 +334,22 @@ fn write_file(
         // The prefix needs no more pages than the first attempt found.
         Err(Stopped::Room(fewer)) => {
             access::once_more(me.area());
-            return write(me.number(), fd, spot.0, fewer, step.0);
+            return write(me.number(), fd, spot.0, fewer, step.of_a_part().0);
         }
         Err(Stopped::Halt(halt)) => halt,
     };
     Err::<u32, Stop>(wait_to_write(halt, outside, me, fd, spot, step)).into()
+}
+/// The write has more steps, and all of them are for the file of this one. Not inlined: with this in it, a short write that is done at
+/// once takes longer.
+#[cold]
+#[inline(never)]
+fn keep_for_rest(edit: Edit, caller: u32, fd: i32, step: Step) {
+    let me = Caller::of(caller);
+    // This edit has found it already.
+    if let Ok(file) = opened(me, fd, step) {
+        hold(*edit, me, file);
+    }
 }
 /// A read can return the prefix it has seen. A writer must keep both ends of a
 /// partial overwrite together, or another writer can get between them.

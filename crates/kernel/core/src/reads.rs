@@ -10,7 +10,7 @@
 //! For a page that is only on disk a read waits. When its pages push each other out of memory, a step ends before the next such page,
 //! see [`ends_before`]. Programs in the system image are read in place, see [`read_in_image`].
 use crate::calls::{ANOTHER_BY_NOW, Behind, Caller, begin, changed, kind_of};
-use crate::held::{Step, keep, opened};
+use crate::held::{Step, hold, keep, opened};
 use crate::inodes::has_disk_worker;
 use crate::loads::{ask_for, ends_before, is_lost, stop_of};
 use crate::mappings::access::{self, Source};
@@ -362,6 +362,9 @@ fn read_at_place(
                 keep(locked, me, file, step);
                 let reader = Reader::with_bytes(locked.quiet(), file);
                 let count = reader.under_lock(locked.quiet(), me, position, bytes)?;
+                if count & moved::NEEDS_MORE != 0 {
+                    hold(locked, me, file);
+                }
                 reader.tell(locked, count, step);
                 Ok(count)
             })
@@ -687,11 +690,11 @@ impl Wanted {
                 locked.set(reader.position, from + (count + rest) as f64);
             }
             reader.tell(locked, count, step);
-            Ok(if result != count || count == part && !is_last {
-                count | moved::NEEDS_MORE
-            } else {
-                count
-            })
+            if result == count && (count != part || is_last) {
+                return Ok(count);
+            }
+            hold(locked, me, file);
+            Ok(count | moved::NEEDS_MORE)
         }))
     }
 }
@@ -899,6 +902,7 @@ fn step_shared(
         let count = result & !moved::NEEDS_MORE;
         keep(locked, me, file, step);
         let whole = if result != count {
+            hold(locked, me, file);
             count
                 + leave(
                     me,

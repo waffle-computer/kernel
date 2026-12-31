@@ -6,6 +6,7 @@
 //! let tries = Tries::new(Handled::Restarts);
 //! let heard = tries.until_over(|how| kernel::listen(caller(), fd, how))?;
 //! ```
+use crate::homes::{self, Lack};
 use crate::names::reap;
 use crate::turns::{self, caller};
 use crate::{Here, again, disk, host, once_free};
@@ -148,6 +149,11 @@ impl Tries {
     #[inline(always)]
     pub fn has_files(&mut self, have_come: bool) {
         self.state |= u32::from(have_come) * state::FILE;
+    }
+    /// The kernel has kept the open file for more steps, and the call ends all the same.
+    #[inline(always)]
+    pub fn has_kept_file(&mut self) {
+        self.state |= state::FILE;
     }
     /// The call has moved so many bytes and needs more, for which it may have to wait. Behind a lane this try is over if it can't,
     /// see `again`. Then it leaves the next one all that the thread has kept for the call.
@@ -401,8 +407,12 @@ fn go_on(state: u32, until: f64, reply: Reply) -> Next {
         Err(StopOf::Refused(RefusalOf::Needs)) => {
             // The thread has kept the open file for that.
             let asked = state / state::ONE_NEED;
-            let state = (state | step::AGAIN | state::FILE) + state::ONE_NEED;
-            Next::new(state, disk::errno_of_bringing(asked))
+            let state = state | step::AGAIN | state::FILE;
+            match Lack::of(reply) {
+                Lack::File => Next::new(state, AGAIN),
+                Lack::Part(part) => Next::new(state, homes::errno_of_waiting(part)),
+                Lack::Disk => Next::new(state + state::ONE_NEED, disk::errno_of_bringing(asked)),
+            }
         }
     }
 }

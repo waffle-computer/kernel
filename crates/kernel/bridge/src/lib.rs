@@ -37,6 +37,7 @@ mod folder;
 #[cfg(not(feature = "lane"))]
 mod futexes;
 mod groups;
+mod homes;
 mod host;
 mod kill;
 mod limits;

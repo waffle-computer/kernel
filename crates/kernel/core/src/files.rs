@@ -247,6 +247,11 @@ impl Opening {
                 if wanted.has(flag::TRUNC) && inode.row().mode().get().is(FileType::File) {
                     is_emptied = true;
                     left = u32::from(mapped::empty(edit, me, inode, ms)?);
+                    // The page may not wait, and makes the whole call again instead. Each time that would leave a descriptor. It can open
+                    // such a file without this, and then `truncate` it.
+                    if left != 0 && me.worker == Owner::PAGE {
+                        return Err(Errno::EFBIG.into());
+                    }
                 }
                 (inode, name)
             }

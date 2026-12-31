@@ -61,6 +61,12 @@ pub extern "C" fn fd_close(fd: i32) -> Done {
         None => elsewhere(Call::Close, 0, 0, || slow::fd_close(fd)),
     }
 }
+/// The call that has opened this fails after all.
+#[cold]
+#[inline(never)]
+pub fn close_new(fd: i32) {
+    let _ = and_reap(once_free(|| kernel::close(caller(), fd)));
+}
 #[unsafe(export_name = "runtime_proc.dup")]
 pub extern "C" fn dup_lowest(fd: i32) -> Done {
     turns(0);

@@ -1,13 +1,14 @@
 //! Where a file is read and written next, and how long it is: `fd_seek`, `fd_tell`, `fd_filestat_set_size` and `path_truncate`.
+use crate::homes::Reached;
 use crate::names::reap;
 use crate::onward::{Led, through};
 use crate::program::{Path, Span, bad_address};
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
-use crate::{Here, errno_of, once_free_long, registers};
+use crate::{Here, errno_of, homes, once_free_long, registers};
 use abi::MORE;
-use abi::layout::{Whence, step};
+use abi::layout::{Whence, step, wire};
 
 mod kernel {
     use abi::{LongAnswer, Reply};
@@ -77,21 +78,25 @@ fn resize_open(fd: i32, size: i64) -> Here<()> {
     }
     resized
 }
-/// Goes on with a long file that `O_TRUNC` has begun to empty. The first step was allowed to, so nothing stops the others.
+/// Goes on with a long file that `O_TRUNC` has begun to empty. The first step was allowed to, so only the disk or a part that is mapped
+/// can stop the others. The errno, or 0.
 #[inline(never)]
-pub fn empty(fd: i32) {
+pub fn errno_of_emptying(fd: i32) -> i32 {
     let mut tries = Tries::new(Handled::GoesOn).saying(step::MORE);
     tries.goes_on(0);
-    cut(&mut tries, fd, 0);
+    match cut(&mut tries, fd, 0) {
+        Some(emptied) => errno_of(emptied),
+        // Another thread has put something else there, which is no file to empty.
+        None => wire::SUCCESS,
+    }
 }
 /// Gives an open file another size, in as many steps as it takes.
 #[inline(always)]
 fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
     loop {
-        match tries.after(crate::onward::on_file(
-            fd,
-            kernel::truncate(caller(), fd, size, tries.how()),
-        )) {
+        let how = tries.how();
+        let reply = homes::changing(how, || kernel::truncate(caller(), fd, size, how));
+        match tries.after(crate::onward::on_file(fd, reply)) {
             // It moves no bytes.
             Tried::Done(MORE) => tries.goes_on(0),
             Tried::Done(_) => return Some(Ok(())),
@@ -103,23 +108,27 @@ fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
 }
 #[unsafe(export_name = "runtime_fs.path_truncate")]
 pub extern "C" fn path_truncate(directory: i32, path: u32, bytes: u32, size: i64) -> Done {
+    let reached = Reached::nothing();
     through(
         Call::SetSize,
         path,
         bytes,
         0,
-        |led, path| resize(led, directory, path, size).map(errno_of),
+        |led, path| resize(led, &reached, directory, path, size).map(errno_of),
         || slow::path_truncate(directory, path, bytes, size),
     )
 }
 /// A long file takes several steps. The kernel keeps the file until the last one, because the path may lead to another one by then.
 #[inline(always)]
-fn resize(mut led: Led, directory: i32, path: Path, size: i64) -> Here<()> {
+fn resize(mut led: Led, reached: &Reached, directory: i32, path: Path, size: i64) -> Here<()> {
     let mut starts = Starts::at(directory);
     let mut is_later = false;
     let resized = loop {
-        let left = starts.find(|directory, _| {
-            registers::truncate_at(directory, size, is_later, led.first(path)).result()
+        let left = starts.find_to_change(|directory, _| {
+            homes::changing_at(&mut led, reached, path, |path| {
+                registers::truncate_at(directory, size, is_later, path)
+            })
+            .result()
         })?;
         match left {
             Ok(MORE) => is_later = true,
