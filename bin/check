@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Runs the checks that your change needs before a pull request. `bin/check --help` says more.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bin/run bun tools/check-change.ts "$@"
