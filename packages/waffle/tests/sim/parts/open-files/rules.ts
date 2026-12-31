@@ -1,11 +1,13 @@
 /** Whoever looks at a file that it has open sees a whole one, whatever has happened to the program that changed it last. */
 import { Happened, type Note, type Rules } from "../../threads.ts"
 import { PartRules } from "../rules.ts"
-import { N, type OpenFilesPlan, pageOf } from "./plan.ts"
+import { fileOf, N, type OpenFilesPlan, pageOf } from "./plan.ts"
 
 export const OpenFilesProperty = {
   /** No look at the tables finds that they contradict each other. */
   READABLE: "open-files.readable",
+  /** What the page has open is the file that it has opened, and not another one that has come into its row. */
+  SAME: "open-files.the-same-file",
   /** The page touches what a program had only once that is proven gone. */
   GONE: "open-files.gone-before-its-burial",
 } as const
@@ -65,10 +67,19 @@ export function check(
     if (note.kind === (N.BROKEN as number)) return tellBroken(rules, note)
     parts.add(note)
     if (note.kind === (N.BURIED as number)) parts.buried(note.b)
+    if (note.kind === (N.SAW_OPEN as number)) checkFile(rules, note)
     moments(rules, note)
   }
   rules.always(OpenFilesProperty.READABLE, true, "")
   parts.end(memory)
+}
+function checkFile(rules: Rules, { step, a, b }: Note): void {
+  rules.always(
+    OpenFilesProperty.SAME,
+    b === fileOf(a),
+    "the page sees another file than the one that it has opened",
+    `at step ${step}: file ${b} and not ${fileOf(a)}`,
+  )
 }
 function tellBroken(rules: Rules, { actor, step, a, b }: Note): void {
   rules.always(

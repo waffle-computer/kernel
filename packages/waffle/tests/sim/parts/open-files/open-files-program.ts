@@ -2,6 +2,7 @@
 import { BrokenWord } from "../../../../kernel/core/shared-numbers.ts"
 import { type LaterOrder, Making, partsOf } from "../../../../kernel/core/making.ts"
 import { makePart } from "../../../../kernel/core/making-in-rust.ts"
+import type { Facts } from "../../../../kernel/core/facts-in-rust.ts"
 import type { PageOwner } from "../../../../kernel/core/page-in-rust.ts"
 import type { WorkerInRust } from "../../../../kernel/core/host/worker-in-rust.ts"
 import { Undertaker } from "../../../../kernel/page/burial.ts"
@@ -196,22 +197,22 @@ class Page {
     const { kernel, files, held } = this
     const { note } = this.context
     for (const fd of OPEN_FILES.keys()) {
-      this.sees(await this.now(() => kernel.page.lookAtOpen(SHELL_SLOT, fd)))
-      note(N.SAW_OPEN, fd)
+      const facts = this.sees(await this.now(() => kernel.page.lookAtOpen(SHELL_SLOT, fd)))
+      note(N.SAW_OPEN, fd, facts.stat?.ino)
     }
     if (held > 0) {
-      this.sees(await this.now(() => kernel.page.lookAtOpen(SHELL_SLOT, held - 1)))
-      note(N.SAW_OPEN, KEPT_ONE)
+      const facts = this.sees(await this.now(() => kernel.page.lookAtOpen(SHELL_SLOT, held - 1)))
+      note(N.SAW_OPEN, KEPT_ONE, facts.stat?.ino)
     }
     for (const [number, path] of PATHS.entries()) {
-      const facts = await this.now(() => files.look(path))
-      this.sees(facts)
-      note(N.SAW_PATH, number, Number(typeof facts === "object" && facts.stat !== undefined))
+      const { stat } = this.sees(await this.now(() => files.look(path)))
+      note(N.SAW_PATH, number, Number(stat !== undefined))
     }
   }
-  private sees(facts: unknown): void {
+  private sees(facts: Facts | number | undefined): Facts {
     if (typeof facts !== "object")
       throw new Error(`a look at a file answers ${JSON.stringify(facts)}`)
+    return facts
   }
   async bring(): Promise<void> {
     const { files, held } = this

@@ -1,4 +1,5 @@
 /** Programs that change files which the page has open, and end somewhere in the middle. Then the page looks at them. */
+import { ROOT_INO } from "../../../../kernel/tables/files.ts"
 import type { Checked } from "../../lock/changes.ts"
 
 export enum Does {
@@ -62,6 +63,9 @@ export interface OpenFilesPlan extends Checked {
 /** The page's process has these open all the time, under the descriptors 0 and 1. The programs inherit both. */
 export const [KEPT, OTHER] = ["/kept", "/other"] as const
 export const OPEN_FILES = [KEPT, OTHER] as const
+/** The numbers of the files. They are made in this order, before anything else, and no other file ever gets one of them. */
+const FIRST_FILE = ROOT_INO + 1
+const LATE_FILE = FIRST_FILE + OPEN_FILES.length
 /** Not there at first. */
 export const NEW = "/new"
 /** A file whose contents are elsewhere. Nobody has it open at first. */
@@ -89,7 +93,7 @@ export enum N {
   TIDIED = 5,
   /** The page has undone or finished what program `b` left, `a` words, and has buried it. */
   BURIED = 6,
-  /** It has looked at an open file: at descriptor `a`, or at the one that it keeps when that is `KEEPS`. */
+  /** It has looked at an open file and seen the one with the number `b`: at descriptor `a`, or `KEPT_ONE` for the one that it keeps. */
   SAW_OPEN = 7,
   /** It has looked at the path with the number `a`, and there was a file when `b` is 1. */
   SAW_PATH = 8,
@@ -107,3 +111,5 @@ export enum N {
 }
 /** Stands for the file that the page keeps where a note names a descriptor. */
 export const KEPT_ONE = -1
+/** The number of the file that the page has open there. */
+export const fileOf = (fd: number): number => (fd === KEPT_ONE ? LATE_FILE : FIRST_FILE + fd)

@@ -15,6 +15,14 @@ export const openFileFaults = [
     "!is_dying(inode) && !is_coming(inode)",
     "!is_coming(inode)",
   ),
+  // The page knows only the row. Another file can be there by now, which waits for nothing.
+  fault(
+    "keeps-whatever-is-in-the-row",
+    OpenFilesProperty.SAME,
+    FILLS,
+    "source_of(inode).is_some_and(|it| is_same(it, source))",
+    "source_of(inode).is_none_or(|it| is_same(it, source))",
+  ),
   // Whoever puts a change back can end right after that, and the next one does it again.
   fault(
     "put-back-twice-and-closed-again",
