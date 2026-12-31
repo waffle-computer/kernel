@@ -4,17 +4,21 @@ import { afterAll, expect, test } from "bun:test"
 import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { EBADF, EFBIG, EIO } from "../../../../core/control/errno.ts"
 import { Open } from "../../../../kernel/abi/wire.ts"
+import { LockMode } from "../../../../kernel/tables/file-locks.ts"
 import { PageFilesInRust } from "../../../../kernel/core/page-files-in-rust.ts"
 import { ActsAs } from "../../../../kernel/core/shared-numbers.ts"
 import { OpenFlag } from "../../../../kernel/tables/files.ts"
 import { STEP_PAGES } from "../../../../kernel/tables/store.ts"
 import { chooseForFile } from "../../scene.ts"
-import { makeWorld } from "../../world.ts"
+import type { RustCore } from "../../core.ts"
+import { broken, makeWorld } from "../../world.ts"
+import { Command } from "../added.ts"
 import { Core } from "../builds.ts"
 import { CREATE } from "../disk-volume.ts"
 import { File, PATH } from "../mapping-pages/file.ts"
 import { coreOf, pageBeside, pageProcess } from "../page-world.ts"
 import { BUFFER, Program } from "../program.ts"
+import { childOf, secondThread } from "../relatives.ts"
 import { type HomeOfFile, Take } from "./homes.ts"
 import { BOTH, filled, mappedAt, OTHER_PATH, PART, sizeOf } from "./mapped-file.ts"
 
@@ -77,6 +81,65 @@ inRust("an open fails without a descriptor when a later step does", () => {
     expect(nextOf(homes)).toBe(next)
     homes.over()
   }
+})
+
+/** Which file that is, or the errno. */
+function fileAt({ program }: HomeOfFile, fd: number): string | number | undefined {
+  const errno = program.fstat(fd)
+  return errno === 0 ? program.facts.file : errno
+}
+/** The first step has been made, and the second one gets no part. Before the open hears that, others do something. */
+function failsAfterStep(homes: HomeOfFile, meanwhile: () => void): void {
+  homes.onFinish = () => {
+    homes.refuses = () => {
+      meanwhile()
+      return EIO
+    }
+  }
+  const before = broken(homes.file.h.world)
+  expect(homes.program.open(PATH, BOTH, 0, Open.TRUNC)).toBe(EIO)
+  expect(sizeOf(homes)).toBe(REST)
+  // The file of the open is closed, and nobody counts it any more.
+  expect(broken(homes.file.h.world)).toEqual(before)
+}
+inRust("an open that fails leaves what another thread has put at its number", () => {
+  const homes = mapped()
+  const { h } = homes.file
+  const { by } = h.world
+  const other = h.open(OTHER_PATH, CREATE)
+  const next = nextOf(homes)
+  const second = secondThread(h)
+  failsAfterStep(homes, () => expect(by.dup(second, other, next, true, false)).toBe(next))
+  expect(fileAt(homes, next)).toBe(fileAt(homes, other)!)
+  homes.over()
+})
+inRust("an open that fails leaves what a handler has put at its number", () => {
+  const homes = mapped()
+  const { h } = homes.file
+  const other = h.open(OTHER_PATH, CREATE)
+  const next = nextOf(homes)
+  const core = h.world.kernel.core as RustCore
+  const { let_go } = core.kernel as unknown as Record<"let_go", (caller: number) => number>
+  failsAfterStep(homes, () => {
+    let_go(core.caller(h.task.slot))
+    expect(h.world.by.dup(h.task, other, next, true, false)).toBe(next)
+  })
+  expect(fileAt(homes, next)).toBe(fileAt(homes, other)!)
+  homes.over()
+})
+inRust("an open that fails leaves the process what it has locked in the file", () => {
+  const { h, fd } = written()
+  const { task } = h
+  const child = childOf(h, task)
+  const homes = mappedAt(h, fd, SIZE)
+  const { program } = homes
+  expect(program.lock(fd, Command.SET, LockMode.WRITE)).toBe(0)
+  failsAfterStep(homes, () => {})
+  program.by = child
+  expect(program.lock(fd, Command.GET, LockMode.WRITE)).toBe(0)
+  expect(program.found).toBe(`${LockMode.WRITE} ${task.pid} 0 0`)
+  program.by = task
+  homes.over()
 })
 
 /** The page beside the program, and the number that its next open file gets. */

@@ -56,6 +56,7 @@ mod polls;
 mod positions;
 mod program;
 mod registers;
+mod resizes;
 mod saves;
 mod signals;
 mod sleeps;

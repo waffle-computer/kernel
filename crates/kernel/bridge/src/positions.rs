@@ -3,10 +3,11 @@ use crate::homes::Reached;
 use crate::names::reap;
 use crate::onward::{Led, through};
 use crate::program::{Path, Span, bad_address};
+use crate::resizes::Cut;
 use crate::starts::Starts;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
-use crate::{Here, errno_of, homes, once_free_long, registers};
+use crate::{Here, descriptors, errno_of, homes, once_free_long, registers, resizes};
 use abi::MORE;
 use abi::layout::{Whence, step, wire};
 
@@ -79,13 +80,18 @@ fn resize_open(fd: i32, size: i64) -> Here<()> {
     resized
 }
 /// Goes on with a long file that `O_TRUNC` has begun to empty. The first step was allowed to, so only the disk or a part that is mapped
-/// can stop the others. The errno, or 0.
+/// can stop the others. The errno, or 0. After an errno the program gets no descriptor.
 #[inline(never)]
 pub fn errno_of_emptying(fd: i32) -> i32 {
     let mut tries = Tries::new(Handled::GoesOn).saying(step::MORE);
     tries.goes_on(0);
     match cut(&mut tries, fd, 0) {
-        Some(emptied) => errno_of(emptied),
+        Some(Err(failure)) => {
+            // The thread lets go of the file with `tries`, and nobody could say then what it has opened.
+            descriptors::take_back(fd);
+            failure.number()
+        }
+        Some(Ok(())) => wire::SUCCESS,
         // Another thread has put something else there, which is no file to empty.
         None => wire::SUCCESS,
     }
@@ -98,7 +104,11 @@ fn cut(tries: &mut Tries, fd: i32, size: i64) -> Here<()> {
         let reply = homes::changing(how, || kernel::truncate(caller(), fd, size, how));
         match tries.after(crate::onward::on_file(fd, reply)) {
             // It moves no bytes.
-            Tried::Done(MORE) => tries.goes_on(0),
+            Tried::Done(MORE) => match resizes::cut(fd) {
+                Cut::Long => tries.goes_on(0),
+                Cut::Anew => {}
+                Cut::Over(cut) => return Some(cut),
+            },
             Tried::Done(_) => return Some(Ok(())),
             Tried::Again => {}
             Tried::Failed(failure) => return Some(Err(failure)),
@@ -131,7 +141,13 @@ fn resize(mut led: Led, reached: &Reached, directory: i32, path: Path, size: i64
             .result()
         })?;
         match left {
-            Ok(MORE) => is_later = true,
+            Ok(MORE) => {
+                let cut = resizes::cut(resizes::KEPT_BY_PATH);
+                is_later = !matches!(cut, Cut::Anew);
+                if let Cut::Over(cut) = cut {
+                    break cut;
+                }
+            }
             Ok(_) => break Ok(()),
             Err(failure) => break Err(failure),
         }

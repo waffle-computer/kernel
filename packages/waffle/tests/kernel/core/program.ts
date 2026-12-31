@@ -40,6 +40,7 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_filestat_get"],
   [WASI, "path_filestat_get"],
   [WASI, "fd_filestat_set_size"],
+  [WASI, "fd_allocate"],
   [WASI, "path_rename"],
   [WASI, "path_unlink_file"],
   [WASI, "path_create_directory"],
@@ -464,6 +465,9 @@ export class Program {
   }
   resize(fd: number, size: number): number | undefined {
     return this.call(WASI, "fd_filestat_set_size", fd, BigInt(size))
+  }
+  allocate(fd: number, offset: number, length: number): number | undefined {
+    return this.call(WASI, "fd_allocate", fd, BigInt(offset), BigInt(length))
   }
   write(fd: number): number | undefined {
     return this.call(WASI, "fd_write", fd, this.listAt, this.pieces, OUT)

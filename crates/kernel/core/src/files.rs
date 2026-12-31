@@ -5,7 +5,7 @@ use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::ends::put_descriptor;
 use crate::fifos;
-use crate::held::{hold, make_way};
+use crate::held::{hold_always, make_way};
 use crate::leaf::{Last, Leaf, entry_of};
 use crate::mappings::access as mapped;
 use crate::names::is_any_dying;
@@ -339,7 +339,7 @@ impl Opening {
             return Ok(Opened::At(fd));
         }
         make_way(*edit, me);
-        hold(*edit, me, to);
+        hold_always(*edit, me, to);
         Ok(Opened::TooLong(fd))
     }
 }

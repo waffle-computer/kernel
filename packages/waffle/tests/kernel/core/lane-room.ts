@@ -149,7 +149,20 @@ const WAYS: readonly Way[] = [SHORT_WAY, EMPTY_FIRST, IN_HALVES].concat(
 )
 /** As in `crates/kernel/abi/src/lib.rs`. */
 const TO_SAVE = 1 << 31
-const NOT_HERE = BigInt(Answer.NOT_HERE) << 32n
+const [NOT_HERE, NEEDS] = [BigInt(Answer.NOT_HERE) << 32n, BigInt(Answer.NEEDS) << 32n]
+/** What the host says when `mapping_resize` has to come first, and what the kernel hears then. */
+const GAP = -1
+const Resize = { BEGIN: 1, READY: 3 } as const
+/** Whether a write finds a gap in front of it, and at which step. */
+enum Gap {
+  None,
+  First,
+  Later,
+}
+/** Only a file can have a gap, and a long write into one always goes by pages. */
+const GAP_WAYS = WAYS.filter(
+  ({ first, second, hasPages = false }) => hasPages || first + second <= AREA.STAGE_BYTES,
+)
 /** Where a list begins that has some names, and whose next step needs more than the disk can bring. */
 const [SOME_NAMES, NO_MORE] = [1001n, 1002n]
 
@@ -296,6 +309,11 @@ class Room {
   private isMapped = false
   private missesPart = false
   private hadPart = false
+  /** The next write is behind the end of a file with mapped parts, and somebody has to get the room in front of it ready. */
+  private gap: Gap = Gap.None
+  private hasGap = false
+  /** Somebody makes the file shorter after the first step, so the gap is there only then. */
+  private isCut = false
   /** Runs before the module loads something from the list of pieces. */
   private beforeList: () => void = () => {}
   private readonly file = this.openLong()
@@ -427,13 +445,25 @@ class Room {
       },
       ask_disk: () => BigInt(-Errno.IO),
       read_nothing: () => 0n,
-      write: (caller: number, fd: number, at: number, bytes: number, how: number) =>
-        isShort(fd, how) ? BigInt(some(bytes)) : write(caller, fd, at, bytes, how),
+      mapping_resize: (_caller: number, _fd: number, action: number) => {
+        if (action === Resize.READY) this.hasGap = false
+        return action === Resize.BEGIN ? 1 : 0
+      },
+      write: (caller: number, fd: number, at: number, bytes: number, how: number) => {
+        if (this.hasGap) return NEEDS
+        if (this.isCut) {
+          this.isCut = false
+          this.hasGap = true
+          return BigInt(Math.ceil((bytes * 3) / 4))
+        }
+        return isShort(fd, how) ? BigInt(some(bytes)) : write(caller, fd, at, bytes, how)
+      },
       take_pages: (_caller: number, fd: number, _at: number, bytes: number) =>
         this.way.hasPages && fd === this.file
           ? BigInt(Math.max(some(bytes), Math.min(bytes, IN_PAGES)))
           : NOT_HERE,
       write_pages: (_caller: number, _fd: number, _at: number, bytes: number) => {
+        if (this.hasGap) return NEEDS
         const gone = some(bytes)
         this.left = bytes - gone
         return BigInt(gone)
@@ -512,7 +542,7 @@ class Room {
         this.done = 0
         return done
       },
-      file_need: () => Number(this.missesPart),
+      file_need: () => (this.hasGap ? GAP : Number(this.missesPart)),
       file_take: () => {
         this.missesPart = false
         this.hadPart = true
@@ -838,6 +868,8 @@ class Room {
     this.wakes = wakes
     this.hasWaited = false
     this.missesPart = this.isMapped
+    this.hasGap = this.gap === Gap.First
+    this.isCut = this.gap === Gap.Later
     this.hadPart = false
     if (this.isInTheWay) this.keeper.take()
     this.hasLock = this.isInTheWay
@@ -1020,6 +1052,20 @@ class Room {
       if (!this.hadPart) this.errors.push(`${address}: the call does not take the part`)
     this.isMapped = false
   }
+  /** A write that goes on only when the room in front of it is ready. The module looks at its list once more for that. */
+  private *behindGap(call: string): Generator<string> {
+    const right = this.rightsOf(call)[0]!
+    for (const way of GAP_WAYS)
+      for (const gap of way.hasPages ? [Gap.First] : [Gap.First, Gap.Later]) {
+        this.way = way
+        this.gap = gap
+        yield* this.all(call, right)
+        yield* this.pieces(call, right)
+        this.make(call, right)
+        if (this.hasGap || this.isCut) this.errors.push(`${call} gets no room ready`)
+      }
+    this.gap = Gap.None
+  }
   private rightsOf(call: string): readonly Right[] {
     return [this.rights[call] ?? []].flat()
   }
@@ -1047,6 +1093,7 @@ class Room {
     }
     for (const call of WRITES) addresses.add(this.saved(call))
     for (const call of MESSAGES) this.inParts(call)
+    for (const call of WRITES) for (const address of this.behindGap(call)) addresses.add(address)
     addresses.add(this.cutShort(LIST_NAMES))
     addresses.add(this.emptied(READ))
     this.way = SHORT_WAY

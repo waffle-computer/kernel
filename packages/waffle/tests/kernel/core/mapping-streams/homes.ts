@@ -2,6 +2,7 @@
  * can say who uses a part, and do something wherever the call lets go of the lock. */
 import { strict as assert } from "node:assert"
 import type { Hand } from "../../../../../../lab/combined/core/cases.ts"
+import { AREA } from "../../../../kernel/core/area.ts"
 import { Answer } from "../../../../kernel/core/shared-numbers.ts"
 import { Busy, type MappingCalls, PartState } from "../../../../kernel/shared-memory/calls.ts"
 import { FileTransfer } from "../../../../kernel/shared-memory/transfer.ts"
@@ -14,6 +15,8 @@ import { BUFFER, Program } from "../program.ts"
 
 /** What the bridge hears of `file_take` beside errnos. */
 export const Take = { HELD: 0, IN_USE: -1 } as const
+/** What `file_need` says when `mapping_resize` has to come first, and how the kernel says it. */
+const [GAP, RESIZE] = [-1, -(2 ** 31) + 4]
 /** The memory of the program, in pages of 64 KiB. */
 const MEMORY = 10
 /** What `mapping_part` leaves on the stage. */
@@ -31,6 +34,7 @@ const WATCHED = [
   "let_go",
   "ask_disk",
   "rest",
+  "mapping_resize",
 ] as const
 type Mutable<T> = { -readonly [Key in keyof T]: T[Key] }
 type Call = (...args: unknown[]) => number | bigint
@@ -96,6 +100,7 @@ export class Homes {
   private imports() {
     const { h, log, side, transfer } = this
     const { calls, caller, core } = side
+    const needs = new DataView(core.stage.buffer, core.stage.byteOffset - AREA.STAGE, AREA.BYTES)
     const own = (by: number, part?: number): void => {
       assert.equal(by, caller)
       if (part !== undefined) assert.ok(this.homeOf(part))
@@ -106,6 +111,7 @@ export class Homes {
       file_need: (by: number) => {
         own(by)
         log.push("need")
+        if (needs.getInt32(AREA.NEED_FIRST, true) === RESIZE) return GAP
         return transfer.needed(Answer.NEEDS)
       },
       file_take: (by: number, part: number) => {
@@ -166,7 +172,8 @@ export class Homes {
   /** Nobody has the lock, a part or the pages of a write, and the thread keeps no file. */
   over(): void {
     const { kernel } = this.h.world
-    for (const use of [P.Uses, P.UsesToo]) assert.equal(kernel.proc(this.h.task.slot, use), 0)
+    for (const use of [P.Uses, P.UsesToo, P.Cuts])
+      assert.equal(kernel.proc(this.h.task.slot, use), 0)
     assert.equal(this.held, 0)
     assert.equal(this.loan, 0)
     assert.equal(this.h.world.lockHolder, 0)
