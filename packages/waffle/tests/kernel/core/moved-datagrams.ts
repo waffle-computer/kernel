@@ -97,8 +97,9 @@ function writeWhileChanged(
     if (!isRefused && (errno !== 0 || program.moved !== length))
       bad.push(`${where}: errno ${errno}, ${program.moved} bytes`)
     const came = receivers.flatMap((fd) => datagramsAt(program, fd)).concat(inFile())
+    const lengths = came.map((bytes) => bytes.length).join(" and ") || "no"
     if (came.length !== (isRefused ? 0 : 1) || !came.every(isWhole))
-      bad.push(`${where}: errno ${errno}, and ${came.map((bytes) => bytes.length)} bytes arrive`)
+      bad.push(`${where}: errno ${errno}, and ${lengths} bytes arrive`)
   })
 }
 /** `eachStep` is that of `between.ts`, which has these among its own. */
