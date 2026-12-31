@@ -5,6 +5,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { PASSED_FILE_BASE } from "../../../kernel/core/regions.ts"
+import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import { F, G } from "../../../kernel/tables/layout.ts"
 import {
   MAX_SOCKETS,
@@ -14,6 +15,7 @@ import {
   Socket,
 } from "../../../kernel/tables/rows.ts"
 import { Domain, NetErrno, Shut, SocketState, SocketType } from "../../../kernel/tables/sockets.ts"
+import { PLACES as BROKEN } from "../../../tooling/kernel-numbers.ts"
 import { countsOf } from "../audit/counts.ts"
 import { socketField } from "../audit/sockets.ts"
 import { coreNamed } from "./builds.ts"
@@ -33,8 +35,6 @@ const QUICK = SocketType.STREAM | TypeFlag.NONBLOCK
 const BYTE = 0x51
 const UNKNOWN = 0xffff_ffff
 const NO_PEER = [0, UNKNOWN, UNKNOWN].join()
-/** The places of a queued and of a dropped row without a file in `G.Broken`, and their bits there. */
-const [QUEUED, DROPPED, PLACE_BITS] = [3, 4, 8]
 
 /** Each count of peers against the rows, and no closed row stays that nobody names. */
 function checkPeers({ f, h }: Channel): void {
@@ -80,7 +80,7 @@ function breaks({ f, h }: Channel, place: number, act: () => unknown): void {
     error = thrown
   }
   f.isTrue("it went on", error instanceof WebAssembly.RuntimeError)
-  f.equal("the place", h.world.kernel.words[G.Broken], (1 << PLACE_BITS) | place)
+  f.equal("the place", h.world.kernel.words[G.Broken], (1 << BrokenWord.PLACE_BITS) | place)
 }
 const channel = (f: Findings): Channel => new Channel(f, new Hand(false))
 
@@ -285,7 +285,7 @@ const cases: Cases = {
     f.equal("send", c.sendFiles(send, [send]), 0)
     const { kernel } = c.h.world
     kernel.words[PASSED_FILE_BASE + PassedFile.File] = 0
-    breaks(c, QUEUED, () => c.take(receive, 1))
+    breaks(c, BROKEN.QueuedRowWithoutFile, () => c.take(receive, 1))
   },
   "a dropped row without a file does the same"(f) {
     const c = channel(f)
@@ -293,7 +293,7 @@ const cases: Cases = {
     // The first row of the table, which is free.
     words[NETWORK_BASE + Network.FirstDropped] = 1
     words[NETWORK_BASE + Network.LastDropped] = 1
-    breaks(c, DROPPED, () => c.net("socket", Domain.UNIX, SocketType.STREAM, 0, VALUE))
+    breaks(c, BROKEN.DroppedRowWithoutFile, () => c.net("socket", Domain.UNIX, SocketType.STREAM, 0, VALUE))
   },
   "a search finds no files in what is left of a closed listener's connection"(f) {
     const c = channel(f)
