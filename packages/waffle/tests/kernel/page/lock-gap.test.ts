@@ -62,7 +62,7 @@ function scene(needsReap = false) {
     kernel: page,
     files,
     options: {},
-    undertaker: {},
+    undertaker: new Undertaker(page),
     remotes: new Map(),
     pending: { stop: () => {} },
     ended: new AbortController(),

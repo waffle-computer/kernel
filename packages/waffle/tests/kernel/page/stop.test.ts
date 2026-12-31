@@ -18,6 +18,7 @@ import { flushedReader } from "../../store/disk/reopens.ts"
 import { sizeOf, valueOf } from "../../store/one-value.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import type { PageFiles } from "../../../kernel/page/page-files.ts"
+import { Undertaker } from "../../../kernel/page/burial.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { memoryFor, type TestMemory } from "./api/memory.ts"
 import { Beside } from "./beside.ts"
@@ -53,7 +54,7 @@ async function systemWith(
     files,
     options: { volume: "one", saveLimitMs: SAVE_LIMIT_MS },
     own: await own,
-    undertaker: {},
+    undertaker: new Undertaker(kernel),
     remotes: new Map(),
     pending: { stop: () => {} },
     ended: new AbortController(),
