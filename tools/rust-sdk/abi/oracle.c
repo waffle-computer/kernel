@@ -44,7 +44,10 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/un.h>
+#include <net/if.h>
+#include <ifaddrs.h>
 #include <netdb.h>
+#include <resolv.h>
 #include <sys/time.h>
 #include <arpa/inet.h>
 #include <netinet/tcp.h>
@@ -70,6 +73,13 @@ void check_value(size_t i, uint32_t actual) {
     return;
   fprintf(stderr, "%s differs, C %u, Rust %u\n", facts[i].expression, (unsigned)facts[i].value,
           (unsigned)actual);
+  exit(EXIT_FAILURE);
+}
+
+void check_bytes(size_t i, const void *actual, size_t size) {
+  if (!memcmp((const void *)facts[i].value, actual, size))
+    return;
+  fprintf(stderr, "%s differs\n", facts[i].expression);
   exit(EXIT_FAILURE);
 }
 
@@ -191,11 +201,17 @@ void fail(unsigned line, const char *file, size_t len) {
 
 void passed(void) { puts("waffle-libc-abi ok"); }
 
+static _Bool same_times(const struct stat *a, const struct stat *b) {
+  return a->st_atim.tv_sec == b->st_atim.tv_sec && a->st_atim.tv_nsec == b->st_atim.tv_nsec &&
+         a->st_mtim.tv_sec == b->st_mtim.tv_sec && a->st_mtim.tv_nsec == b->st_mtim.tv_nsec &&
+         a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
 _Bool check_file(int fd, const struct stat *rust, off_t position, time_t modified) {
   struct stat c;
   if (fstat(fd, &c) || lseek(fd, 0, SEEK_CUR) != position)
     return 0;
-  if (c.st_mtim.tv_sec != modified || c.st_mtim.tv_nsec != rust->st_mtim.tv_nsec)
+  if (c.st_mtim.tv_sec != modified || !same_times(&c, rust))
     return 0;
   return c.st_mode == rust->st_mode && c.st_size == rust->st_size && c.st_dev == rust->st_dev &&
          c.st_ino == rust->st_ino && c.st_nlink == rust->st_nlink && c.st_rdev == rust->st_rdev;

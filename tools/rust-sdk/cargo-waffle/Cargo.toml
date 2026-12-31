@@ -5,3 +5,7 @@ name = "cargo-waffle"
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+[features]
+# Built by installRustSdk: the program uses only the SDK whose bin directory holds it.
+packaged = []

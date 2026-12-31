@@ -1,0 +1,19 @@
+# The tools that this repository is built and tested with, in the versions of CI. `mise.lock` has their addresses and checksums.
+# `packages/waffle/tooling/ci-paths.test.ts` compares the versions with those of CI. Rust comes from rustup, as `rust-toolchain.toml` says.
+# Use them with `bin/setup`, `bin/check` and `bin/run`, or with a mise of your own.
+min_version = "2026.12.0"
+
+[settings]
+lockfile = true
+
+[tool_alias]
+binaryen = "github:WebAssembly/binaryen[version_prefix=version_]"
+wasi-sdk = "github:WebAssembly/wasi-sdk[version_prefix=wasi-sdk-]"
+
+[tools]
+binaryen = "133"
+bun = "1.4.4"
+cmake = "3.31.12"
+ninja = "1.13.2"
+node = "26.14.0"
+wasi-sdk = "35"

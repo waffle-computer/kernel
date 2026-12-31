@@ -1,32 +1,25 @@
-import { readFileSync } from "node:fs"
+import { closeSync, constants, openSync, readFileSync, statSync, type Stats } from "node:fs"
 
-/** What Waffle gives a new terminal, and what most Linux distributions mount `/dev/pts` with. */
-const WAFFLE_TERMINAL = "mode=620 group=5"
+const WAFFLE_TERMINAL = /(?<=^slave: chr=1 )mode=620 group=5(?= owner=)/m
+const MODE_MASK = 0o7777
 
-/**
- * The mode and group Linux gives a new terminal under `mounts`, the text of `/proc/self/mounts`.
- * They are mount options of devpts: Debian and Fedora use `mode=620`, Ubuntu 26.04 uses `mode=600`.
- * Without a `gid` option a terminal gets the group of the process that opens it.
- */
-export function mountedTerminal(mounts: string, processGroup: number): string {
-  const mount = mounts
-    .split("\n")
-    .map((line) => line.split(" "))
-    .findLast(([, path, type]) => path === "/dev/pts" && type === "devpts")
-  const options = new Map(
-    mount?.[3]?.split(",").map((option) => option.split("=", 2) as [string, string]),
-  )
-  const mode = options.get("mode")
-  if (mode === undefined) throw new Error("no devpts mounted on /dev/pts")
-  return `mode=${mode} group=${options.get("gid") ?? processGroup}`
+/** A devpts mount's gid can be unmapped in the user namespace that runs the fixture. */
+function slaveMetadata(): Pick<Stats, "mode" | "gid"> {
+  const master = openSync("/dev/ptmx", constants.O_RDWR | constants.O_NOCTTY)
+  try {
+    const info = readFileSync(`/proc/self/fdinfo/${master}`, "utf8")
+    const index = /^tty-index:\s+(\d+)$/m.exec(info)?.[1]
+    if (!index) throw new Error("missing tty-index for /dev/ptmx")
+    return statSync(`/dev/pts/${index}`)
+  } finally {
+    closeSync(master)
+  }
 }
 
-/**
- * What a native parity fixture prints on this host, from the `.expected` text that Waffle must print
- * exactly.
- */
-export function expectedOnThisHost(expected: string): string {
-  if (!expected.includes(WAFFLE_TERMINAL)) return expected
-  const mounts = readFileSync("/proc/self/mounts", "utf8")
-  return expected.replace(WAFFLE_TERMINAL, mountedTerminal(mounts, process.getgid!()))
+/** Only the native slave's mode and group vary. Waffle must print the fixture verbatim. */
+export function expectedOnThisHost(expected: string, probe = slaveMetadata): string {
+  return expected.replace(WAFFLE_TERMINAL, () => {
+    const { mode, gid } = probe()
+    return `mode=${(mode & MODE_MASK).toString(8)} group=${gid}`
+  })
 }

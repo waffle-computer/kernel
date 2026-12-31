@@ -1,6 +1,7 @@
 // The owners check reading its comparison base through Git instead of `--base-map`.
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
+import { BASE_VARIABLE } from "../owners/git-base.ts"
 import {
   mustPass,
   ownersMustFail,
@@ -72,7 +73,12 @@ export async function gitBaseProbes(workspace: ProbeWorkspace): Promise<void> {
   const base = fixtureCommit(directory, await readFile(realMap, "utf8"))
   fixtureGit(directory, ["update-ref", "HEAD", base])
   fixtureGit(directory, ["update-ref", "refs/remotes/origin/main", base])
-  const defaultBaseOverrides = { ...env, GITHUB_BASE_REF: "", GITHUB_ACTIONS: "" }
+  const defaultBaseOverrides = {
+    ...env,
+    GITHUB_BASE_REF: "",
+    GITHUB_ACTIONS: "",
+    [BASE_VARIABLE]: "",
+  }
   const recorded = await seededMap(workspace, {
     "Known violations": `| \`core/rights.ts imports kernel/abi/imports.ts\` | \`${PROBE_CHANGE}\` |`,
   })

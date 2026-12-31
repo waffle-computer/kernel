@@ -9,5 +9,3 @@ Terminals behave more like those of Linux:
 - When several programs or threads read from one terminal, whoever has waited longest gets the next line.
 - A call that a stop from the terminal has interrupted runs the program's handler for `SIGCONT` before it goes on.
 - A long paste goes on as soon as a program has made room for it.
-
-The Rust kernel has the terminals now.

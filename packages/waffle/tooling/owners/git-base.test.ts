@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { checkOwners, createOwnersSession } from "./check.ts"
-import { resolveBaseRef } from "./git-base.ts"
+import { BASE_VARIABLE, resolveBaseRef } from "./git-base.ts"
 import { ownersPath, ownersRepositoryPath } from "./map.ts"
 
 /** A hang cap for running the whole owners check, which parses every production file. */
@@ -179,4 +179,11 @@ test("a head that is not the pull request's merge compares with its merge base",
   const named: readonly Named[] = [{ merge: tip, head }, { head }, { merge: tip }, {}]
   for (const names of named)
     expect(resolveBaseRef(".", pullRequestEnv(repo, names))).toBe(mergedBase)
+})
+
+test("a commit that somebody has found already needs no origin, and CI doesn't read it", () => {
+  const { repo } = repositoryWithMap()
+  const base = revParse(repo, "HEAD")
+  expect(resolveBaseRef(repo, { ...hermetic, [BASE_VARIABLE]: base })).toBe(base)
+  expect(resolveBaseRef(repo, { GITHUB_ACTIONS: "true", [BASE_VARIABLE]: base })).toBe("HEAD")
 })
