@@ -104,10 +104,13 @@ export function onWaits(
   return () => waits
 }
 
-/** Time stands still here but for what `act` adds to it, so it doesn't matter how busy the computer is. */
+/**
+ * Time stands still here but for what `act` adds to it, so it doesn't matter how busy the computer is. It stands at a whole
+ * millisecond: with a fraction, a time that is added and taken away again can lose a nanosecond.
+ */
 export function holdsTime(act: (time: { at: number }) => void): void {
   const now = performance.now.bind(performance)
-  const time = { at: now() }
+  const time = { at: Math.ceil(now()) }
   performance.now = () => time.at
   try {
     act(time)
