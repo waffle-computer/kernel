@@ -22,9 +22,6 @@ export interface MappedStorage {
 /** What `is_brought` takes for a save of the disk, see `SAVED` in core/src/needs.rs. */
 const SAVED = 1n << 32n
 const NOTHING_TO_WAIT_FOR = 0n
-/** Each takes 60 bytes or more in every engine, so these are 16 KB. */
-const FRAMES_AHEAD = 256
-const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
 
 interface Saves {
   save_all(caller: number): bigint
@@ -136,7 +133,7 @@ function unlessStopped(error: unknown): void {
 
 function hasStack(): boolean {
   try {
-    tryStack(FRAMES_AHEAD)
+    tryStack()
     return true
   } catch (error) {
     if (!isOutOfStack(error)) throw error

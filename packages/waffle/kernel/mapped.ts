@@ -22,7 +22,7 @@ import { mappingWork } from "./shared-memory/work/work.ts"
 import type { EntryHost, MappedPrograms } from "./shared-memory/entry/contract.ts"
 import { ProgramEntry } from "./shared-memory/entry/program-entry.ts"
 import { mapsFiles } from "./shared-memory/entry/selected.ts"
-import { tryStack } from "./shared-memory/entry/stack.ts"
+import { tryStack } from "./shared-memory/stack.ts"
 import { busyOver } from "./shared-memory/entry/waiting.ts"
 
 /** Of the list that `M.Maps` begins. */

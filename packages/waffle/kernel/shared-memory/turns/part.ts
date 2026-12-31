@@ -6,16 +6,13 @@ import { Busy, MapFlag, MappingCalls, Turn } from "../calls.ts"
 import type { atomicInstruction } from "../exchange/atomic.ts"
 import type { HeldPart, loadExchange } from "../exchange/exchange.ts"
 import { ABSENT, type MappingRange } from "../exchange/thread.ts"
+import { tryStack } from "../stack.ts"
 import { Ending, type Steps, ThreadEnded, type Wait, WaitFor } from "./steps.ts"
 
 const ALONE = 1
 const NOTHING_READ = 0n
 /** A mapping that nobody stores in is taken once in so many turns, long before the numbers have gone round. */
 const MOST_TURNS_BEHIND = 2 ** 30
-/** Each takes 60 bytes or more in every engine, so these are 16 KB. */
-const FRAMES_AHEAD = 256
-/** Throws at once when the stack is nearly full, and not in the middle of an exchange. */
-const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
 
 export type ExchangeBinding = ReturnType<Awaited<ReturnType<typeof loadExchange>>>
 export type AtomicInstruction = ReturnType<typeof atomicInstruction>
@@ -103,7 +100,7 @@ export class PartExchange {
    */
   private pass(action: Turn): void {
     const { caller } = this.options
-    tryStack(FRAMES_AHEAD)
+    tryStack()
     const call = (): number => {
       try {
         return this.calls.call("mapping_turn", caller, action, 0)
@@ -183,7 +180,7 @@ export class PartExchange {
     const { caller, homes } = this.options
     const buffer = homes.get(part)
     if (!buffer) return { kind: WaitFor.Buffer, part }
-    tryStack(FRAMES_AHEAD)
+    tryStack()
     const holder = this.locked(() => this.calls.call("mapping_busy", caller, part, Busy.Take))
     if (holder > 0) return { kind: WaitFor.Busy, part, holder }
     if (holder === -EAGAIN) return Attempt.Again
