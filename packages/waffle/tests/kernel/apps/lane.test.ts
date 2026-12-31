@@ -21,7 +21,7 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import type { RustCore } from "../../../kernel/core.ts"
 import { adapt } from "../check.ts"
-import { Files, type Kernel } from "../core.ts"
+import { Files } from "../core.ts"
 import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { startErrnoOf } from "../../../kernel/abi/child-status.ts"
 import { sceneOf } from "../scene.ts"
@@ -92,12 +92,12 @@ const played = (
 })
 const adaptPlain = ({ files, image }: Lanes["host"], { number }: NumberedAdapter): void =>
   adapt(files, image, PLAIN, number)
-function slotOf(kernel: Kernel, pid: number): number {
+function slotOf(kernel: Lanes["kernel"], pid: number): number {
   const slots = Array.from({ length: kernel.at.processes }, (_, slot) => slot)
   return slots.find((each) => kernel.proc(each, P.Pid) === pid)!
 }
 /** The Worker that answers has its program, which can start once there is a Worker for it. */
-async function untilCompiled(kernel: Kernel, pid: number): Promise<void> {
+async function untilCompiled(kernel: Lanes["kernel"], pid: number): Promise<void> {
   const slot = slotOf(kernel, pid)
   // It closes the file then.
   while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)

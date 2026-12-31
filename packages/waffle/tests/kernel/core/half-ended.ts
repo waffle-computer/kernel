@@ -39,6 +39,8 @@ import {
 import { coreOf } from "./page-world.ts"
 import { childOf, NEXT, START, thread } from "./relatives.ts"
 import { as } from "./stopped-sockets.ts"
+import type { PageCore } from "../../../kernel/core/page.ts"
+import { required } from "../../../kernel/core/starting-in-rust.ts"
 import { chooseCore } from "./version.ts"
 
 class CutOff extends Error {}
@@ -285,15 +287,18 @@ const NOT_OPEN = 9
 /** What the page calls next. It has its core only from call to call, and none while it has the lock. */
 const NEXT_OF_PAGE: Readonly<Record<string, (kernel: World["kernel"]) => unknown>> = {
   "it waits for the lock": (kernel) => kernel.awaitLock(),
-  "it makes a call in Rust": (kernel) => kernel.close(PARENT, NOT_OPEN),
-  "it makes a change in TypeScript": (kernel) => kernel.update(() => {}),
+  // The first try finds the lock taken by the page itself, and makes up for what was cut off before the next one.
+  "it makes a call": (kernel) =>
+    kernel.whenFree(() =>
+      required(kernel.pageCore as PageCore, "close", (rust) => rust.close(PARENT, NOT_OPEN)),
+    ),
 }
 const pageRepairs = (next: (kernel: World["kernel"]) => unknown): Tried =>
-  cutAgain((_, __, { world }) => {
+  cutAgain(async (_, __, { world }) => {
     const { kernel } = world
     kernel.pageCore = coreOf(world)
     kernel.core = undefined
-    next(kernel)
+    await next(kernel)
   })
 const burialRepairs = cutAgain(async (_, tries) => {
   const page = tries.other(PAGE_OWNER)

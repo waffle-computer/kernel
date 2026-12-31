@@ -5,7 +5,7 @@ import { type NetworkEgress, snapshotEgress } from "../../../../browser/net/outb
 import { isCanonicalPath } from "../../../../core/path-bytes.ts"
 import { EINVAL } from "../../../../core/control/errno.ts"
 import { toStore } from "../../own/files/paths.ts"
-import { KernelError } from "../../own/kernel-error.ts"
+import { KernelError } from "../../../tables/kernel-error.ts"
 import type { SocketPlace } from "../../own/network/socket-file.ts"
 import type { LocalBind, RuntimeNetworkLookupOptions } from "../../types/network.ts"
 

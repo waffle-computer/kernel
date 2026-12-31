@@ -2,7 +2,7 @@
 import { HandleLost } from "../../store/disk/disk-file.ts"
 import type { OpenFile } from "../../store/disk/disk-loop.ts"
 import { isLetGo } from "../../store/disk/disk-hold.ts"
-import type { TableOwner } from "../core/table-owner.ts"
+import type { TableOwner } from "../core/host/table-owner.ts"
 import { Doing } from "../tables/layout.ts"
 import { TELL_EVERY_MS } from "./disk-messages.ts"
 

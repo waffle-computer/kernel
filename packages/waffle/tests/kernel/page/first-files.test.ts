@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs"
 import { Open } from "../../../kernel/abi/wire.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import { installImage, SystemImage } from "../../../kernel/late/system-image.ts"
-import { PageFiles } from "../../../kernel/page/page-files.ts"
+import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { Access, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
@@ -63,7 +63,7 @@ function pageOn(volume?: MemoryFile) {
   } else formatFiles(memory, AT, Durable.NO)
   const kernel = new Kernel(memory, AT, PAGE_OWNER)
   kernel.mutex.mayPark = false
-  const files = new PageFiles(memory, AT, NO_END, pageCore(kernel, core)?.files)
+  const files = pageFiles(memory, AT, NO_END, pageCore(kernel, core)?.files)
   /** Saves all and ends the disk Worker, as a page that is closed. */
   const close = (): void => {
     near!.forget()
@@ -324,7 +324,7 @@ testInRust.each([
       throw cause
     },
   )
-  const files = new PageFiles(memory, AT, NO_END, inRust.files)
+  const files = pageFiles(memory, AT, NO_END, inRust.files)
   const error: unknown = await installImage(files, FIRST).catch((thrown: unknown) => thrown)
   expect(isVfsErrnoError(error) && error.errno).toBe(errno)
   expect(error).toMatchObject({ cause })

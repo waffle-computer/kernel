@@ -31,7 +31,7 @@ export class PipesInRust {
   private readonly saidWords = new Int32Array(this.said.buffer)
 
   constructor(
-    private readonly core: PageCore,
+    private readonly core: Pick<PageCore, "ready" | "view" | "bytes">,
     /** The process that has the descriptors. */
     private readonly slot: number,
   ) {}

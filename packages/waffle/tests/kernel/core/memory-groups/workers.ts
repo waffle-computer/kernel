@@ -157,6 +157,7 @@ export class Workers {
       kernel: { memory: tables.tables },
       at: addressesOf(tables, at, worker),
       host: {
+        bad_caller: nothing,
         now: () => 0,
         moment: () => 0,
         woken: nothing,
@@ -169,7 +170,8 @@ export class Workers {
         ask_contents: nothing,
         program_of: () => 0,
         show: () => 0,
-        pour: () => 0,
+        fill_source: () => 0,
+        pour: nothing,
         asked_over: nothing,
         random: nothing,
         of_wall: () => 0,

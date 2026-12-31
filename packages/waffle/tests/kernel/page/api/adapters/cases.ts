@@ -1,4 +1,5 @@
 /** Programs that bring JavaScript along, in a real browser: what gets their adapter, and what never does. */
+import { inTypeScript } from "../../../../../kernel/page/own/files-in-typescript.ts"
 import type { AdapterOptions } from "../../../../../kernel/page/types/programs.ts"
 import { Steps } from "../../../../../kernel/page/own/files/steps.ts"
 import { ROOT_INO } from "../../../../../kernel/tables/files.ts"
@@ -45,7 +46,7 @@ const SYMBOLIC_LINK = "/work/bin/node"
 function linkTool({ files }: Place): Promise<number> {
   return new Steps(files).step(
     HARD_LINK,
-    () => files.link(ROOT_INO, BIN_TOOL, ROOT_INO, HARD_LINK),
+    () => inTypeScript(files).link(ROOT_INO, BIN_TOOL, ROOT_INO, HARD_LINK),
     undefined,
     (rust, acts) => rust.link(BIN_TOOL, HARD_LINK, { acts }),
   )
@@ -132,7 +133,7 @@ const startCases: readonly PageCase[] = [
       const { files } = place
       await new Steps(files).step(
         SYMBOLIC_LINK,
-        () => files.symlink("tool", ROOT_INO, SYMBOLIC_LINK),
+        () => inTypeScript(files).symlink("tool", ROOT_INO, SYMBOLIC_LINK),
         undefined,
         (rust, acts) => rust.symlink("tool", SYMBOLIC_LINK, { acts }),
       )

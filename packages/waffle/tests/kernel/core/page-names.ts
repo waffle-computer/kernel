@@ -8,8 +8,19 @@ import type { Question } from "../../../kernel/worker/task/questions.ts"
 import { AT_CWD, stopClock } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { type Case, Findings, runCases } from "./findings.ts"
-import { ELSEWHERE, FOLDER, NAME, Page, PATH, RAN, USR1, VOLUME, Way } from "./late-page.ts"
-import { type Program, SECOND_PATH } from "./program.ts"
+import {
+  CONTENTS,
+  ELSEWHERE,
+  FOLDER,
+  NAME,
+  Page,
+  PATH,
+  RAN,
+  USR1,
+  VOLUME,
+  Way,
+} from "./late-page.ts"
+import { BUFFER, type Program, SECOND_PATH } from "./program.ts"
 import { Rights } from "./programs.ts"
 import { thread } from "./relatives.ts"
 import { chooseCore } from "./version.ts"
@@ -27,6 +38,12 @@ const FROM_THERE: Readonly<Record<string, (program: Program) => number | undefin
   truncate: (program) => program.truncate(NAME, 1),
   link: (program) => program.link(NAME, "second"),
   rename: (program) => program.rename(program.from, NAME, program.from, "second"),
+}
+/** What the program reads from the file that it has just opened. */
+function contentsOf({ program }: Page): string {
+  program.list([BUFFER, CONTENTS.length + 1])
+  if (program.read(program.opened!) !== 0) throw new Error("the file can't be read")
+  return program.bytes.slice(BUFFER, BUFFER + program.moved!).join()
 }
 const HAS_TWO: ReadonlySet<string> = new Set(["link", "rename"])
 
@@ -153,8 +170,10 @@ const cases: Record<string, Case> = {
       [Signal.INT, RAN, INTR],
       [Signal.HUP, RAN, INTR],
       [Signal.INT, RAN_AND_RESTARTS, 0],
+      [Signal.HUP, RAN_AND_RESTARTS, 0],
       [USR1, RAN, 0],
       [Signal.CHLD, RAN, 0],
+      [Signal.CHLD, RAN_AND_RESTARTS, 0],
     ] as const) {
       const page = new Page()
       let handled = 0
@@ -196,6 +215,7 @@ const cases: Record<string, Case> = {
       }
       f.equal(what, page.program.stat(PATH), answer)
       f.equal(`${what}: handlers`, handled, 1)
+      f.equal(`${what}: waits`, page.waits, answer === 0 ? 2 : 1)
       page.hasAsked(f, NAME)
     }
   },
@@ -269,6 +289,7 @@ const cases: Record<string, Case> = {
         const own = new Findings()
         own.equal("the call", call(page.program), 0)
         page.keepsNothing(own)
+        page.isWhereItWent(own, way)
         const hasTwo = HAS_TWO.has(what)
         page.hasAsked(own, ...(hasTwo ? [NAME, "second"] : [NAME]))
         if (hasTwo) page.look(`${FOLDER}/second`)
@@ -328,7 +349,7 @@ const cases: Record<string, Case> = {
     page.keepsNothing(f)
     page.hasAsked(f, NAME)
   },
-  "a call that TypeScript goes on with has the directory where it began"(f) {
+  "a call that waits for a name and then for its contents has the directory where it began"(f) {
     for (const way of Object.values(Way)) {
       const page = new Page()
       const leaves = page.leftBy(way)
@@ -341,9 +362,9 @@ const cases: Record<string, Case> = {
         page.answer(question)
       }
       f.equal(`open when it ${way}`, page.program.open(NAME), 0)
+      f.equal(`its contents when it ${way}`, contentsOf(page), CONTENTS.join())
       page.keepsNothing(f)
-      // After contents, TypeScript leaves in the row that it has to look again. Its next question takes the row anyway.
-      page.state = 0
+      page.isWhereItWent(f, way)
       page.hasAsked(f, NAME, "")
     }
   },

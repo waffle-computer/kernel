@@ -8,7 +8,6 @@ import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import { System } from "../../../kernel/page/system.ts"
 import { packStart } from "../../../kernel/worker/start-request.ts"
 import { HOME, NONE, PAGE_OWNER } from "../../../kernel/tables/layout.ts"
-import type { Kernel } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 import { chosenCore, workerOf } from "./systems.ts"
 import { chooseForFile } from "../scene.ts"
@@ -40,7 +39,7 @@ let system: System
 let failures: unknown[]
 let workers: PlayedWorker[]
 /** The first Worker, where a program computes all the time. */
-let first: Kernel
+let first: ReturnType<typeof workerOf>
 let jobs: WorkerJobs
 /** Whoever starts programs for the page. */
 let self: number

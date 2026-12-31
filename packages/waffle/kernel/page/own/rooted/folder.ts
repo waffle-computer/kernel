@@ -7,6 +7,7 @@
  * writes with a plain call, what it makes here belongs to root: whoever keeps a system in a folder does not want programs to
  * change it.
  */
+import { inTypeScript } from "../files-in-typescript.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { ActsAs, type AskedPath, type PageFilesInRust, type SaidBeside } from "../../../core.ts"
 import {
@@ -111,7 +112,7 @@ export class Folder {
       return user
     }
     const flags = OpenFlag.DIRECTORY | OpenFlag.PATH | OpenFlag.NOFOLLOW
-    const open = (): number => files.open(walk.directory, walk.step, flags, 0)
+    const open = (): number => inTypeScript(files).open(walk.directory, walk.step, flags, 0)
     const inRust = (rust: PageFilesInRust): number | undefined =>
       walk.again((name, asked) => rust.open(name, flags, 0, byName(asked)))
     const handle = must(await steps.lookAndChange(look, open, inRust), path)
@@ -133,7 +134,7 @@ export class Folder {
   async close(): Promise<void> {
     if (this.state === "closed") return
     this.state = "closed"
-    await this.steps.attempt(() => this.files.close(this.handle))
+    await this.steps.step(this.path ?? ".", () => this.files.close(this.handle))
   }
 
   /** Where it is now, from the root of everything on. */
@@ -258,7 +259,8 @@ export class Folder {
 
   async makeDir(path: string, mode: number): Promise<void> {
     const bits = mode & ~UMASK
-    const make: Change = ({ directory, step }) => this.files.mkdir(directory, step, bits)
+    const make: Change = ({ directory, step }) =>
+      inTypeScript(this.files).mkdir(directory, step, bits)
     await this.at(path, End.NAME, ({ user }) => user, make, makingDir(bits))
   }
   /** With all directories that it needs. Each is one hold, and each begins at the folder again. */
@@ -283,7 +285,8 @@ export class Folder {
       return walk.user
     }
     const bits = mode & ~UMASK
-    const make = (): number => (isDone ? 0 : files.mkdir(walk.directory, walk.name, bits))
+    const make = (): number =>
+      isDone ? 0 : inTypeScript(files).mkdir(walk.directory, walk.name, bits)
     const inRust = (rust: PageFilesInRust): number | undefined =>
       isDone ? 0 : makingDir(bits)(rust, walk)
     must(await steps.lookAndChange(look, make, inRust), path)
@@ -299,7 +302,8 @@ export class Folder {
       source,
       [from, to],
       look,
-      (old, next) => this.files.link(old.directory, old.step, next.directory, next.step),
+      (old, next) =>
+        inTypeScript(this.files).link(old.directory, old.step, next.directory, next.step),
       (files, path, other, beside) => files.link(path, other, beside),
     )
   }
@@ -308,7 +312,7 @@ export class Folder {
       path,
       End.NAME,
       mustBeFree,
-      ({ directory, step }) => this.files.symlink(target, directory, step),
+      ({ directory, step }) => inTypeScript(this.files).symlink(target, directory, step),
       (files, walk) => walk.again((name, asked) => files.symlink(target, name, byName(asked))),
     )
   }
@@ -322,7 +326,8 @@ export class Folder {
       this,
       [from, to],
       look,
-      (old, next) => this.files.rename(old.directory, old.step, next.directory, next.step),
+      (old, next) =>
+        inTypeScript(this.files).rename(old.directory, old.step, next.directory, next.step),
       (files, path, other, beside) => files.rename(path, other, beside),
     )
   }
@@ -343,7 +348,7 @@ export class Folder {
       path,
       End.NAME,
       look,
-      ({ directory, step }) => (isThere ? this.files.unlink(directory, step) : 0),
+      ({ directory, step }) => (isThere ? inTypeScript(this.files).unlink(directory, step) : 0),
       (files, walk) => (isThere ? take(files, walk) : 0),
     )
     return isThere
@@ -354,7 +359,7 @@ export class Folder {
       path,
       End.NAME,
       look,
-      ({ directory, step }) => this.files.rmdir(directory, step),
+      ({ directory, step }) => inTypeScript(this.files).rmdir(directory, step),
       (files, walk) => walk.again((name, asked) => files.rmdir(name, byName(asked))),
     )
   }
@@ -373,7 +378,7 @@ export class Folder {
       path,
       End.FILE,
       look,
-      ({ directory, step }) => this.files.chmod(directory, step, mode),
+      ({ directory, step }) => inTypeScript(this.files).chmod(directory, step, mode),
       (files, walk) =>
         // The version tells of all that the file is, so nothing else may change it meanwhile.
         walk.again((name, asked) => files.chmod(name, mode, { acts: ActsAs.File, ...asked }), true),
@@ -399,7 +404,7 @@ export class Folder {
       path,
       follow ? End.FILE : End.ITSELF,
       look,
-      ({ directory, step }) => files.open(directory, step, flags, 0),
+      ({ directory, step }) => inTypeScript(files).open(directory, step, flags, 0),
       (rust, walk) =>
         walk.again((name, asked) =>
           rust.utimes(name, accessed, modified, { acts: ActsAs.File, ...asked }),

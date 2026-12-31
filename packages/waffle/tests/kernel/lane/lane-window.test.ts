@@ -10,6 +10,7 @@ import {
   PIECE_BYTES,
   WINDOW_BYTES,
 } from "../../../kernel/lane/layout.ts"
+import { FlowCall, Ioctl, PtyFlag } from "../../../kernel/tables/termios.ts"
 import { ASKED_WORDS, FILL, type Scripted, type ScriptedAnswer } from "./scripted-end.ts"
 
 const NET = "runtime_net"
@@ -43,6 +44,7 @@ async function lane(...answers: ScriptedAnswer[]) {
   const wanted = NAMES.map((name) => ({ module: NET, name })).concat([
     { module: FS, name: "not_yet" },
     { module: PROC, name: "not_yet" },
+    { module: PROC, name: "tty_ioctl" },
     { module: WASI, name: "fd_write" },
     { module: WASI, name: "fd_fdstat_get" },
     { module: WASI, name: "poll_oneoff" },
@@ -200,6 +202,35 @@ test("a receive that takes what there is asks once, for no more than fits", asyn
   expect(call(NET, "recv", FD, BUFFER, PIECE_BYTES * 3, 0, MOVED)).toBe(0)
   expect(askedOf(0)[2]).toBe(PIECE_BYTES)
   expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES)
+})
+test("a request to a terminal that has a number brings it as it is, and copies nothing", async () => {
+  const requests = [
+    [Ioctl.TIOCGPTPEER, PtyFlag.NOCTTY],
+    [Ioctl.TCXONC, FlowCall.SEND_START],
+    [Ioctl.TIOCSCTTY, 1],
+    [Ioctl.TIOCNOTTY, 0],
+  ] as const
+  const { caller, call, askedOf } = await lane(...requests.map(() => ({ result: 0 })))
+  for (const [index, [request, number]] of requests.entries()) {
+    expect(call(PROC, "tty_ioctl", FD, request, number)).toBe(0)
+    expect(askedOf(index).slice(0, 3)).toEqual([FD, request, number])
+  }
+  expect(caller.window.every((byte) => byte === 0)).toBe(true)
+})
+test("a request to a terminal copies only what it has a place for", async () => {
+  const sizes = [
+    [Ioctl.TCGETS, 60],
+    [Ioctl.TIOCGWINSZ, 8],
+    [Ioctl.TIOCGPTN, 4],
+  ] as const
+  const all = { argument: 2, count: 100 }
+  const { guest, call, filled } = await lane(...sizes.map(() => ({ result: 0, bytes: all })))
+  for (const [request, bytes] of sizes) {
+    guest.bytes.fill(UNTOUCHED)
+    // The engine gives an import its numbers with a sign.
+    expect(call(PROC, "tty_ioctl", FD, request | 0, BUFFER)).toBe(0)
+    expect(filled(BUFFER, all.count)).toBe(bytes)
+  }
 })
 test("a call that the lane does not know is missing, with the sign of its module", async () => {
   const { caller, call } = await lane()

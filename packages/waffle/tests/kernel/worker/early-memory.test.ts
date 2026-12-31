@@ -5,13 +5,15 @@ import { afterAll, expect, test } from "bun:test"
 import { ALL_ROOM, giveMemory, needs, memoryCalls } from "../given-memory.ts"
 import { newTables } from "../../../kernel/core/tables.ts"
 import { Durable } from "../../../kernel/tables/store.ts"
-import { formatFiles, type Kernel } from "../core.ts"
+import { formatFiles } from "../core.ts"
+import type { WorkerKernel as Kernel } from "../../../kernel/worker/task/binding.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { LANES } from "../../../kernel/tables/layout.ts"
 import { Core } from "../core/builds.ts"
 import { memories } from "../core/version.ts"
 import { chooseForFile } from "../scene.ts"
 import { newWorker, tablesFor } from "../world.ts"
+import { learnMemory } from "./fork-scene.ts"
 
 const core = await chooseForFile(afterAll)
 
@@ -37,7 +39,7 @@ test.each([0, 1, 31, 32, 63])("Worker %i takes a memory that another one has mad
   const number = giveMemory(maker, home, SOME_PAGES)
   const kernel = kernelOf(worker)
   new WorkerJobs(kernel).begin()
-  kernel.learnMemory(number)
+  learnMemory(kernel, number)
   const slot = createHost(kernel, worker)
   const kept = (): number => {
     memoryCalls(kernel).giveUpMemory(slot)

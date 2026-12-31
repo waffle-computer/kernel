@@ -21,6 +21,8 @@ const KILLED = 137
 /** The status of a program that a fault of its own has ended. */
 const FAULT = 1
 const CHILDREN = 6
+/** The shell comes to its Worker as a job too, before any child of it. */
+const SHELL = 1
 /** Something computes, so each child waits in the queue, and the only Worker takes it from there. Nothing else forks, so all are heard of. */
 const queued = (children: number): string =>
   `while :; do :; done & i=0; while [ $i -lt ${children} ]; do (exit 3); echo $?; i=$((i+1)); done; kill $!; wait`
@@ -60,8 +62,12 @@ async function bootOne(
   return host
 }
 /** Even a shell that reports the right child status must finish its own work. */
-async function output(host: SuspendHost, script: string): Promise<string> {
-  const { out, status } = await sh(host, script)
+async function output(
+  host: SuspendHost,
+  script: string,
+  more?: Parameters<typeof sh>[2],
+): Promise<string> {
+  const { out, status } = await sh(host, script, more)
   expect(status).toBe(0)
   return out
 }
@@ -157,12 +163,12 @@ async function exhausted(host: SuspendHost, worker: number): Promise<void> {
   expect(kernel.core.starve(true)).toBe((before + 1) | 0)
   expect(kernel.words[G.Exhausted]).toBe((before + 1) | 0)
 }
-/** The first Worker has nothing to do, and can go on with a saved shell. */
-async function homeIsIdle(host: SuspendHost): Promise<void> {
+/** From the call of the answer on, the first Worker has nothing to do, and can go on with a saved shell. */
+async function idleHome(host: SuspendHost): Promise<() => void> {
   const { id } = await host.programFor("dash")
   const { jobs } = await besideHost(host, 0)
   for (const kind of [Job.Resume, Job.ResumeWhole]) jobs.addModule(id, kind)
-  jobs.begin()
+  return () => jobs.begin()
 }
 /** It computes for more than one slice. */
 const COMPUTES = "(i=0; while [ $i -lt 30000 ]; do i=$((i+1)); done); echo parent"
@@ -197,9 +203,16 @@ testReleased.each([
   async (_, script, worker) => {
     const isSent = async (wasExhausted: boolean): Promise<boolean> => {
       const host = (await bootOne({ Host: Counting, worker, sliceMs: 1 })) as Counting
-      if (worker !== 0) await homeIsIdle(host)
+      const begins = worker === 0 ? undefined : await idleHome(host)
       if (wasExhausted) await exhausted(host, 2)
-      expect(await output(host, script)).toBe("parent\n")
+      // An idle Worker would get the shell itself, so it is idle only once that runs, which is when it says something.
+      let said = ""
+      const stdout = (bytes: Uint8Array): void => {
+        if (said === "") begins?.()
+        said += new TextDecoder().decode(bytes)
+      }
+      await output(host, `echo begins; ${script}`, { stdout, atOnce: true })
+      expect(said).toBe("begins\nparent\n")
       return host.sentAway > 0
     }
     expect([await isSent(false), await isSent(true)]).toEqual([true, false])
@@ -267,7 +280,7 @@ testReleased(
 )
 testReleased("a child from the queue that finds no room waits for some", async () => {
   const host = await bootOne({ spread: Spread.CROWDED })
-  const { refused } = refuseCopies(() => host.counters.taken > 0)
+  const { refused } = refuseCopies(() => host.counters.taken > SHELL)
   const out = await output(host, QUEUED)
   expect({ lines: linesOf(out), refused: refused() }).toEqual({
     lines: Array.from({ length: CHILDREN }, () => "3"),
@@ -285,7 +298,10 @@ class GivingUp extends SuspendHost {
 noRoomTest("one for which there is never room ends, and its parent hears of it", async () => {
   const host = (await bootOne({ spread: Spread.CROWDED, Host: GivingUp })) as GivingUp
   // Nobody else is taken from the queue while the first one waits.
-  const { refused } = refuseCopies(() => host.counters.taken === 1 && !host.hasGivenUp, Infinity)
+  const { refused } = refuseCopies(
+    () => host.counters.taken === SHELL + 1 && !host.hasGivenUp,
+    Infinity,
+  )
   const out = await output(host, QUEUED)
   expect(linesOf(out)).toEqual(oneEnded(KILLED))
   expect(refused()).toBeGreaterThan(1)
@@ -298,9 +314,10 @@ testReleased(
   async () => {
     const host = await bootOne({ spread: Spread.CROWDED, kept: NONE_KEPT })
     await exhausted(host, 1)
-    refuseCopies(() => host.counters.taken > 0, Infinity)
+    refuseCopies(() => host.counters.taken > SHELL, Infinity)
     const out = await output(host, queued(1))
-    expect({ out, taken: host.counters.taken }).toEqual({ out: "3\n", taken: 0 })
+    expect({ out, taken: host.counters.taken }).toEqual({ out: "3\n", taken: SHELL })
+    engine.doing = doing
     await goesOn(host)
   },
 )
@@ -309,9 +326,10 @@ const LEAVES = `echo a >x; cat x; (while :; do :; done) & job=$!; cat x & wait $
 testReleased("a program starts where it has an instance when there may be no other", async () => {
   const host = await bootOne({ spread: Spread.CROWDED, kept: NONE_KEPT })
   await exhausted(host, 1)
-  refuseCopies(() => host.counters.taken > 0, Infinity, Doing.NewInstance)
+  refuseCopies(() => host.counters.taken > SHELL, Infinity, Doing.NewInstance)
   const out = await output(host, LEAVES)
-  expect({ out, taken: host.counters.taken }).toEqual({ out: "a\na\n0\n", taken: 0 })
+  expect({ out, taken: host.counters.taken }).toEqual({ out: "a\na\n0\n", taken: SHELL })
+  engine.doing = doing
   await goesOn(host)
 })
 

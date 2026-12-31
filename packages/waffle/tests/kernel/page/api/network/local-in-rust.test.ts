@@ -1,4 +1,5 @@
 /** The name of a service in the file tree, with the core in Rust: one call makes the file and gives it to the socket. */
+import { Kernel } from "../../../core.ts"
 import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
 import { Errno as Code, USER } from "../../../../../kernel/tables/layout.ts"
 import { Errno as StoreErrno } from "../../../../../kernel/tables/files.ts"
@@ -33,8 +34,7 @@ afterEach(async () => {
 async function world() {
   const { kernel, files, core, beside } = machineOf()
   const { root, system } = beside
-  const changes = spyOn(kernel, "change")
-  ends.push(() => changes.mockRestore())
+  expect(kernel).not.toBeInstanceOf(Kernel)
   inTypeScript.watch(files)
   const directories = new Directories(files)
   const outside = await Outside.start(kernel, { core })
@@ -44,7 +44,7 @@ async function world() {
   const listen = (credentials = ROOT): Promise<RuntimeLocalListener> =>
     local.listen({ directory, name: "service", credentials })
   /** What TypeScript has done for the page since. */
-  const made = (): readonly unknown[] => inTypeScript.made().concat(changes.mock.calls.map(String))
+  const made = (): readonly unknown[] => inTypeScript.made()
   const place = { directory, name: "service", uid: 0, gid: 0 }
   const file = () => SocketFileInRust.at(files, files.inRust!, directories, place)
   return { directories, file, files, listen, made, outside, root, system }

@@ -12,6 +12,7 @@ import { watch } from "../core/version.ts"
 import { Kernel } from "../core.ts"
 import { MaskChange } from "../../../kernel/tables/process.ts"
 import { P, THREAD_OVER, WORD_BYTES } from "../../../kernel/tables/layout.ts"
+import { comparisonKernel } from "../host-reply.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { newWorker } from "../world.ts"
 import { Core } from "../core/builds.ts"
@@ -126,7 +127,7 @@ test("nobody is woken when a thread blocks a signal that has not come", () => {
 /** The bridge uses the same Rust predicate for a wait as the Worker uses on return. */
 function holdsBack({ kernel, slot }: Thread, mask = -1): boolean {
   if (kernel.core) return kernel.core.holdsBack(slot, mask)
-  return kernel.wouldHoldBack(slot, mask)
+  return comparisonKernel(kernel).wouldHoldBack(slot, mask)
 }
 test("a wait holds signals back when its mask lets none of those through that are due", () => {
   const all = caught()

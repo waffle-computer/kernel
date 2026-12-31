@@ -1,4 +1,5 @@
 /** An open file below a folder: bytes at a position that its duplicates share, as with `dup`. */
+import { inTypeScript } from "../files-in-typescript.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { Whence } from "../../../abi/wire.ts"
 import { ActsAs } from "../../../core.ts"
@@ -83,7 +84,7 @@ export async function openIn(
     return flags | OpenFlag.NOFOLLOW | (isNew ? OpenFlag.CREAT | OpenFlag.EXCL : 0)
   }
   const open: Change = (walk) =>
-    files.open(walk.directory, walk.step, plan(walk), bits & Mode.CREATED)
+    inTypeScript(files).open(walk.directory, walk.step, plan(walk), bits & Mode.CREATED)
   const inRust: ChangeInRust = (rust, walk) =>
     walk.again((name, asked) =>
       rust.open(name, plan(walk), bits, { acts: ActsAs.File, ...asked }, slot),
@@ -93,7 +94,7 @@ export async function openIn(
   // Rust gives a new file all of them.
   const isBare = isNew && has(bits, Mode.REST) && !files.inRust
   try {
-    if (isBare) await steps.step(path, () => files.chmodOpen(handle, bits))
+    if (isBare) await steps.step(path, () => inTypeScript(files).chmodOpen(handle, bits))
     if (!isNew && empty) await steps.step(path, () => files.truncate(handle, 0))
   } catch (error) {
     await steps.attempt(() => files.close(handle))
@@ -231,8 +232,8 @@ export class OpenedFile {
       const part = bytes.subarray(done, done + STEP)
       const place = from === undefined ? undefined : from + done
       const count = await this.steps.attempt(() => this.files.writeNext(this.handle, part, place))
-      if (count < 0 && done === 0) throw failure(-count, this.path)
-      if (count < 0) break
+      if (count <= 0 && done === 0) throw failure(-count || StoreErrno.IO, this.path)
+      if (count <= 0) break
       done += count
     }
     if (this.isSaved) await this.save()

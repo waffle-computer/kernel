@@ -71,10 +71,11 @@ function asInTypeScript({ kernel, at }: Tables): void {
   }
 }
 /** The tables go to `room`, if there is some. */
-function leftBy(side: Side, { waitsForSave }: Case, room?: Tables): Left {
+function leftBy(side: Side, { waitsForSave, isDiskWokenByRust }: Case, room?: Tables): Left {
   const left = side.left(room)
   if (waitsForSave) clearQuestions(left.tables)
   asInTypeScript(left.tables)
+  if (isDiskWokenByRust) left.tables.store[Head.DISK_IDLE] = 0
   return left
 }
 function differencesAfter(a: Left, b: Left): string[] {
