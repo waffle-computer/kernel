@@ -7,7 +7,6 @@ import {
   type Placement,
   Restart,
   type Seat,
-  type SeldomWaits,
   type SystemCall,
 } from "./placement.ts"
 import { EFAULT, EINTR, EINVAL, ENOSYS, type GuestMemory, SignalMode } from "./wire.ts"
