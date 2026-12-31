@@ -17,7 +17,6 @@ import {
 import { bytes } from "../../../../memory/platform.ts"
 import type { RuntimeReservations } from "../../../../memory/reservations.ts"
 import { EBADF, EMFILE, ENODEV, ENOMEM, EPIPE } from "../../../abi/wire.ts"
-import { beganAt } from "../../../tables/commands.ts"
 import { P, PROC_BASE, ProcState } from "../../../tables/layout.ts"
 import {
   type Answer,
@@ -124,12 +123,12 @@ export class GraphicsDesk implements Desk {
    * of several Workers come: a question may come after the end of the program that asks, and nobody would ever close the connection.
    */
   private runs({ slot, pid, image, began }: Row): boolean {
-    const { words } = this.machine.kernel
+    const { words, commands } = this.machine.kernel
     const read = (field: P): number => Atomics.load(words, PROC_BASE + slot * P.WORDS + field)
     const state = read(P.State)
     if (state === ProcState.Free || state === ProcState.Zombie) return false
     if (read(P.Pid) !== pid || read(P.Executed) !== image) return false
-    return beganAt(words, slot) === began
+    return commands.beganAt(slot) === began
   }
   /** Without what the last program of the same process had, or an ended process with this number. */
   private userOf(row: Row): User {

@@ -14,12 +14,6 @@ export enum C {
 /** The words that say when a process began: the only ones that differ when the same calls are made again. */
 export const STARTED_FIELDS: readonly number[] = [C.Started, C.Started + 1]
 
-/** When a process began. A later one can have the same number and row, but not this. */
-export function beganAt({ buffer, byteOffset }: Int32Array, slot: number): number {
-  const at = COMMAND_BASE + slot * COMMAND_WORDS + C.Started
-  return new Float64Array(buffer, byteOffset + at * Int32Array.BYTES_PER_ELEMENT, 1)[0]!
-}
-
 export const NAME_BYTES = 15
 
 const TRIES = 100
@@ -66,7 +60,7 @@ export class CommandReader {
       const args = this.text(row + C.Text, pathBytes, words[row + C.ArgumentBytes]!)
       const name = this.text(row + C.Name, 0, NAME_BYTES)
       const command = {
-        started: this.f64[(row + C.Started) >> 1]!,
+        started: this.beganAt(slot),
         path,
         args,
         name: name.slice(0, name.indexOf("\0") & 0xf),
@@ -74,6 +68,10 @@ export class CommandReader {
       const isWhole = (seq & 1) === 0 && Atomics.load(words, row + C.Seq) === seq
       if (isWhole || tries === TRIES) return command
     }
+  }
+  /** When a process began. A later one can have the same number and row, but not this. */
+  beganAt(slot: number): number {
+    return this.f64[(COMMAND_BASE + slot * COMMAND_WORDS + C.Started) >> 1]!
   }
   private text(at: number, from: number, length: number): string {
     let text = ""

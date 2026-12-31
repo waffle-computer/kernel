@@ -1,7 +1,6 @@
 /** A Worker's questions to the page about the graphics card. A process that waits for an answer makes its call again when it is there. */
 import { appOf } from "../tables/apps.ts"
 import type { WorkerKernel as Kernel } from "../worker/task/binding.ts"
-import { beganAt } from "../tables/commands.ts"
 import { P } from "../tables/layout.ts"
 import type { Task } from "../worker/task/task.ts"
 import type { Connection } from "./connection.ts"
@@ -75,9 +74,9 @@ export class Questions {
     const { slot } = caller
     const home = kernel.proc(slot, P.Home)
     const image = this.imageOf(kernel, caller)
-    const { worker, words } = kernel
+    const { worker, commands } = kernel
     const app = appOf(kernel, home)
-    const began = beganAt(words, home)
+    const began = commands.beganAt(home)
     return this.ask(kernel, { kind: Ask.Open, ...image, slot: home, began, app, worker }, slot)
   }
   find(kernel: Kernel, image: Image, id: number): Asked {
@@ -86,7 +85,7 @@ export class Questions {
   close(kernel: Kernel, caller: Caller, id: number): void {
     const gone = { ...this.imageOf(kernel, caller), id }
     this.forget(gone)
-    const began = beganAt(kernel.words, kernel.proc(caller.slot, P.Home))
+    const began = kernel.commands.beganAt(kernel.proc(caller.slot, P.Home))
     this.tell({ kind: Tell.Close, ...gone, began, worker: kernel.worker })
   }
 
