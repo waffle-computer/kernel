@@ -12,7 +12,12 @@ import {
 } from "../../../kernel/tables/layout.ts"
 import { Files, Kernel, KernelRows, makeFast } from "../../kernel/core.ts"
 import { sleep } from "../../../kernel/tables/sleep.ts"
-import { leave, onlyReads, useRust, useRustInPage } from "../rust/core.ts"
+import { WorkerInRust } from "../../../kernel/core/host/worker-in-rust.ts"
+import type { RustPageOwner } from "../../../kernel/core/page-in-rust.ts"
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
+import { pageFiles, type PageFiles } from "../../../kernel/page/page-files.ts"
+import { LastCalls } from "../../../kernel/page/own/last-calls.ts"
+import { leave, pageInRust, useRust } from "../rust/core.ts"
 import type { Context } from "../threads.ts"
 
 export { AT, formatTables, TABLES_BYTES }
@@ -24,10 +29,12 @@ export interface WithFiles {
   readonly kernel: Kernel
   readonly files: Files
 }
-export interface Tables extends Pick<WithFiles, "kernel"> {
-  /** Only when the core is the one in TypeScript. */
-  readonly files?: Files | undefined
+export interface RustTables {
+  readonly kernel: WorkerInRust
+  readonly files?: undefined
 }
+export type Tables = WithFiles | RustTables
+export type PageTables = WithFiles | { readonly kernel: RustPageOwner; readonly files: PageFiles }
 type Actor = Pick<Context<unknown>, "me" | "memories" | "wasm">
 function withFiles(memory: SharedArrayBuffer, number: number): WithFiles {
   const kernel = new Kernel(memory, AT, number)
@@ -38,18 +45,20 @@ function withFiles(memory: SharedArrayBuffer, number: number): WithFiles {
 /** For a Worker with this number, on the core that the run is about. */
 export function tablesFor({ me, memories, wasm }: Actor, number = me): Tables {
   if (!wasm) return withFiles(memories[0]!, number)
-  const kernel = new Kernel(memories[0]!, AT, number)
+  const kernel = new WorkerInRust(memories[0]!, AT, number)
   useRust(kernel, wasm)
   return { kernel }
 }
 /** For a page: its thread may not sleep. With either core it hands files to those who end its Workers. */
-export function tablesForPage({ memories, wasm }: Omit<Actor, "me">): WithFiles {
-  const tables = withFiles(memories[0]!, PAGE_OWNER)
-  const { kernel, files } = tables
-  kernel.mutex.mayPark = files.lock.mayPark = false
-  if (!wasm) return tables
-  useRustInPage(kernel, wasm)
-  onlyReads(files)
+export function tablesForPage({ memories, wasm }: Omit<Actor, "me">): PageTables {
+  const memory = memories[0]!
+  if (wasm) {
+    const kernel = pageInRust(memory, AT, wasm)
+    const files = pageFiles(memory, AT, new LastCalls(Infinity), kernel.page.files)
+    return { kernel, files }
+  }
+  const tables = withFiles(memory, PAGE_OWNER)
+  tables.kernel.mutex.mayPark = tables.files.lock.mayPark = false
   return tables
 }
 /**
@@ -115,22 +124,22 @@ export const usedRows = (
   ).length
 
 /** The word that says how often this Worker was called. */
-export const wakeWordOf = ({ worker }: Pick<Kernel, "worker">): number =>
+export const wakeWordOf = ({ worker }: Pick<WorkerKernel, "worker">): number =>
   KernelRows.WORKER_BASE + worker * KernelRows.W.WORDS + KernelRows.W.Wake
-export const timesCalled = (kernel: Kernel): number =>
+export const timesCalled = (kernel: WorkerKernel): number =>
   Atomics.load(kernel.words, wakeWordOf(kernel))
 /** Stops this Worker until it was called more often than `seen`, as a real one does between two programs. It can end early, so look again. */
-export function sleepWhile(kernel: Kernel, seen: number, limitMs = Infinity): void {
+export function sleepWhile(kernel: WorkerKernel, seen: number, limitMs = Infinity): void {
   // Nobody here has too little memory for a program. With Rust, that is for the host to look at.
   if (!kernel.core) kernel.helpStarving()
   sleep(kernel.words, wakeWordOf(kernel), seen, limitMs)
 }
 /** `untilWoken` ends once this process was called after now. */
-export function noteCalls(kernel: Kernel, slot: number): void {
+export function noteCalls(kernel: WorkerKernel, slot: number): void {
   kernel.parkedAt = processWord(kernel, slot, P.Wake)
 }
 /** Sleeps after a call that has to wait, until its process is called or the time is over. */
-export function untilWoken(kernel: Kernel, slot: number, until = Infinity): void {
+export function untilWoken(kernel: WorkerKernel, slot: number, until = Infinity): void {
   const seen = kernel.parkedAt
   for (;;) {
     const wake = timesCalled(kernel)
@@ -141,7 +150,7 @@ export function untilWoken(kernel: Kernel, slot: number, until = Infinity): void
   }
 }
 /** Makes a call again whenever something has happened, until there is an answer. */
-export function untilAnswered(kernel: Kernel, slot: number, call: () => number): number {
+export function untilAnswered(kernel: WorkerKernel, slot: number, call: () => number): number {
   for (;;) {
     const answer = call()
     if (answer !== WOULD_BLOCK) return answer

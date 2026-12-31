@@ -1,4 +1,4 @@
-import type { Kernel } from "../../../kernel/core.ts"
+import type { WorkerKernel } from "../../../../kernel/worker/task/binding.ts"
 import { MaskChange, WaitEvent, WaitFor } from "../../../../kernel/tables/process.ts"
 import {
   P,
@@ -41,7 +41,7 @@ function joined({ receive }: Run, count = 1): Promise<void> {
 export class Program {
   private readonly signals: SignalCalls
   private readonly host: Host
-  private readonly kernel: Kernel
+  private readonly kernel: WorkerKernel
   private readonly slot: number
   private readonly pids: Int32Array
   private hasHandled = false

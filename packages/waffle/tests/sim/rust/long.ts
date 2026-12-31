@@ -1,4 +1,4 @@
-import { searchParts } from "../disk/long.ts"
+import { fixedLists, searchParts } from "../disk/long.ts"
 import { lateInRust, leftOutInRust, turnsInRust } from "./search-suites.ts"
 import { ordersOf, type Part, seedsOf } from "../long-run.ts"
 import { diskInRust, orderInRust, promptInRust, tornInRust } from "./disk-suites.ts"
@@ -26,4 +26,5 @@ export const rustParts: readonly Part[] = [
   seedsOf(promptInRust, VOLUME_SEEDS),
   tornInRust.map((suite) => seedsOf(suite, VOLUME_SEEDS)),
   seedsOf(orderInRust, ORDER_SEEDS),
+  fixedLists(import.meta.dir, " in-rust"),
 )

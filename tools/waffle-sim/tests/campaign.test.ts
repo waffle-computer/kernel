@@ -209,6 +209,16 @@ test("a campaign fails when a process ends badly after its last report", async (
   expect(report.problems).toEqual(["share 1 of 1: the process ended with 3 after its last report"])
 })
 
+test("a planted defect proves nothing when the process that repeats it ends badly", async () => {
+  const main = Bun.fileURLToPath(import.meta.resolve("./suites/bad-replay.ts"))
+  const report = await campaign({ main, mutant: SPLIT_ADD, seeds: [1n], requireCoverage: false })
+  expect(report.failures.map(({ violation }) => violation.property)).toEqual(["tally.sum"])
+  const { minimized } = report.failures[0]!
+  const problem = `${minimized} does not replay: the process ended with 3 after its last report`
+  expect(report.unfinished).toEqual([problem])
+  expect(report.problems).toEqual([problem])
+})
+
 test("whoever stops a campaign also stops its processes", async () => {
   const main = join(import.meta.dir, "suites", "idle.ts")
   const command = Bun.spawn([process.execPath, main, "--seed", "1"], {
