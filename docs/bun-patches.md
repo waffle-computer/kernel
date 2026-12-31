@@ -201,6 +201,10 @@ which no C library has. The patch selects `__errno_location` on Waffle.
 - [0.2.8](https://github.com/lambda-fairy/rust-errno/tree/f800220316aa06a32bfb8a0bea9b04c326353b88) changes in `src/unix.rs`.
 - [0.3.14](https://github.com/lambda-fairy/rust-errno/tree/ffc03bfb9eb491013567115e6eea560948cd9e52) changes in `src/unix.rs`. Its manifest also lists `waffle` among the known systems, so a host build prints no warning about the name.
 
+The [pager test](../tools/rust-sdk/pager/src/main.rs) is original. It runs the published
+[pager 0.16.1](https://crates.io/crates/pager/0.16.1) unchanged, which forks and passes a
+variable with `putenv`.
+
 ## Rustix on libc
 
 `tools/rust-sdk/rustix.patch` changes

@@ -285,6 +285,11 @@ The [standard library test](../../tools/rust-sdk/standard.test.ts) looks up
 canonical and reverse names in `/etc/hosts` and DNS on both targets. It also
 lists the network interfaces. `getifaddrs` returns only the loopback addresses.
 
+The [tempfile test](../../tools/rust-sdk/tempfile.test.ts) and the
+[pager test](../../tools/rust-sdk/pager.test.ts) build published crates with
+the SDK's patches and run them on Linux and in Waffle. The pager forks, so
+that test uses the single-threaded target.
+
 On Linux, the [parity test](../../tools/rust-sdk/linux-parity.test.ts)
 runs the same eight cases natively and in Waffle. It prints known differences
 for the filesystem type of `/dev/pts`, queued signals, the origin of the
