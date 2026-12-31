@@ -115,6 +115,58 @@ class KeepsTwice extends Hears {
     }
   }
 }
+const SECOND = 1
+/** Two programs change the same files, and both end. The page may be keeping one of these files meanwhile. */
+const both: readonly OpenFilesPlan[] = [
+  [
+    [open(NEW), WRITE, rename(NEW, KEPT)],
+    [open(KEPT), WRITE, CUT, CLOSE],
+  ],
+  [[open(KEPT), unlink(KEPT)], [rename(OTHER, KEPT)]],
+  [
+    [open(NEW), unlink(NEW), CLOSE],
+    [open(NEW), WRITE, EMPTY],
+  ],
+  [[unlink(LATE)], [open(NEW), rename(NEW, LATE)]],
+].map((programs, i) => ({ ...planOf(), programs, keeps: i === 3 ? 1 : 0 }))
+/** Neither is a multiple of what a loop of the core takes, or of the other, so they come to each pair of places in one. */
+const [STEP_OF_FIRST, STEP_OF_SECOND] = [5, 11] as const
+/**
+ * The first program ends, which can leave the lock and a change to the page, and then the second one, which may have waited for that
+ * lock or stands somewhere between two of its changes.
+ */
+class BothEnd extends LockOrders<OpenFilesPlan> {
+  *all(plan: OpenFilesPlan): Generator<Case<OpenFilesPlan>> {
+    for (const script of this.begins(plan)) yield* this.endsAfter(plan, script)
+  }
+  /** The second program has not begun, or has just given the lock back for the first, the second or a later time. */
+  private begins(plan: OpenFilesPlan): readonly Script[] {
+    this.look([[VICTIM, 1, SECOND]], { plan })
+    const gives: Access[] = []
+    let next = this.givesBack(SECOND)
+    while (next) {
+      gives.push(next)
+      next = this.givesBack(SECOND, next.step)
+    }
+    const later = gives.map(({ own }): Script => [
+      [VICTIM, 1, SECOND],
+      [SECOND, own + 1, VICTIM],
+    ])
+    return [[] as Script].concat(later)
+  }
+  private *endsAfter(plan: OpenFilesPlan, script: Script): Generator<Case<OpenFilesPlan>> {
+    this.look(script, { plan })
+    const all = this.accessesOf(VICTIM).length
+    for (let own = 1; own <= all; own += STEP_OF_FIRST) {
+      const first = [VICTIM, own] as const
+      this.look(script, { plan, deaths: [first] })
+      const isFrom = own % STEP_OF_SECOND
+      const places = this.accessesOf(SECOND).filter((one) => one.own % STEP_OF_SECOND === isFrom)
+      for (const { own: second } of places)
+        yield this.caseWith(script, { plan, deaths: [first, [SECOND, second]] })
+    }
+  }
+}
 const REST: Step = { does: Does.REST }
 /** So many turns that nobody takes by themselves, once the page has heard of the name. */
 const MOST_TURNS = 3
@@ -234,6 +286,14 @@ export const openFileSearchesOf = (suite: ThreadSuite<OpenFilesPlan>) => ({
         (plan) => (runner: ThreadRunner<OpenFilesPlan>) =>
           new Killed(runner, suite, plan, VICTIM).all({ ...plan, kill }),
       ),
+    ),
+  ),
+  "both-end-at-the-same-files": searchOf(
+    suite,
+    [Moment.UNDONE, Moment.FINISHED, Moment.SEEN],
+    ...both.map(
+      (plan) => (runner: ThreadRunner<OpenFilesPlan>) =>
+        new BothEnd(runner, suite, plan, VICTIM).all(plan),
     ),
   ),
   "every-end-at-a-file-that-is-kept": everyEndOf(suite, {
