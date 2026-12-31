@@ -60,6 +60,8 @@ import type { World } from "./world.ts"
 
 const { Fifo, FIFO_BASE, Lock, LOCK_BASE, LOCK_WAIT_BASE, MAX_FIFOS, MAX_LOCKS } = features
 const MOST = 12
+/** `INITIAL_TURN` in crates/kernel/abi/src/mappings.rs. */
+const FIRST_TURN = 2
 const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
 /** All tables, without the data blocks of the kernel. */
 export interface Tables {
@@ -364,6 +366,11 @@ export function clearPipeDefaults({ kernel: words, at }: Pick<Tables, "kernel" |
 export function clearTerminalModes(words: Int32Array): void {
   for (let terminal = 0; terminal < MAX_TERMINALS; terminal++)
     words[TERMINAL_BASE + terminal * T.WORDS + TerminalRow.Mode] = 0
+}
+/** A memory that nobody maps a file into is in its first turn. Only Rust counts turns, because TypeScript has no mapped files. */
+export function clearFirstTurns(words: Int32Array): void {
+  for (let row = MEMORY_BASE; row < MEMORY_BASE + MAX_MEMORIES * M.WORDS; row += M.WORDS)
+    if (words[row + M.Turn] === FIRST_TURN) words[row + M.Turn] = 0
 }
 const isDirectoryIn = (store: Int32Array, at: Layout, ino: number): boolean =>
   ino > 0 && ino < COMPUTED && store[at.inode + ino * I.WORDS + I.MODE]! >>> 16 === FileType.DIR
