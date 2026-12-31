@@ -401,19 +401,25 @@ test.each(LATE_CASES)(
     expect([states, world.started]).toEqual([["preparing"], []])
   },
 )
-test.each(Object.keys(ENDS).flatMap((end) => Object.keys(SOURCES).map((what) => [end, what] as const)))(
+test.each(
+  Object.keys(ENDS).flatMap((end) => Object.keys(SOURCES).map((what) => [end, what] as const)),
+)(
   "%s ends the signal of the source of %s, also when that has answered long ago",
   async (end, what) => {
-    const world = new World(toolBehaviours(tell))
+    const world = new World({ "/bin/done": tell })
     let heard: AbortSignal | undefined
     const answer: Answer = async (signal) => {
       heard = signal
       return WASM
     }
     const loaded = Promise.withResolvers<void>()
-    const installation = await installPrograms(world.runtime, [one("done", SOURCES[what]!(answer))], {
-      onLoad: (_, { kind }) => void (kind === "loaded" && loaded.resolve()),
-    })
+    const installation = await installPrograms(
+      world.runtime,
+      [one("done", SOURCES[what]!(answer))],
+      {
+        onLoad: (_, { kind }) => void (kind === "loaded" && loaded.resolve()),
+      },
+    )
     const run = failureOf(world.exit("/bin/done"))
     await loaded.promise
     await run

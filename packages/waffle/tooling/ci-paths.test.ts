@@ -1188,7 +1188,12 @@ test("the browser jobs run the kernel's tests in every engine and in Bun", () =>
 })
 
 test("what builds the kernel by itself imports the number of the build only after that", () => {
-  const programs = ["run", "compare/write-answers", "core/write-order-answers", "core/write-proc-answers"]
+  const programs = [
+    "run",
+    "compare/write-answers",
+    "core/write-order-answers",
+    "core/write-proc-answers",
+  ]
   const first = importClosure(
     programs.map((name) => `packages/waffle/tests/kernel/${name}.ts`),
     { dynamic: false },

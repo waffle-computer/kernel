@@ -262,7 +262,13 @@ const CASES: readonly Case[] = [
     out: "adapter: here\nadapter: here\n",
     async work(page, run, asked) {
       const kernel = Bun.file((await fileAt(MODULE, run))!)
-      return afterWrongLanes(page, run, asked, async () => kept(await kernel.bytes(), WASM_TYPE), /import/i)
+      return afterWrongLanes(
+        page,
+        run,
+        asked,
+        async () => kept(await kernel.bytes(), WASM_TYPE),
+        /import/i,
+      )
     },
   },
   {
