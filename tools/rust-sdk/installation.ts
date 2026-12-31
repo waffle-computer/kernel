@@ -69,24 +69,24 @@ function installDirectory(path: string, runtime: string) {
 }
 
 async function run(command: string, args: readonly string[], signal?: AbortSignal) {
-  const env = { ...process.env }
-  delete env.WAFFLE_SDK_ROOT
+  signal?.throwIfAborted()
   // The caller may read its own standard output as data.
-  const child = spawn(command, args, { env, stdio: ["ignore", 2, 2] })
+  const child = spawn(command, args, { stdio: ["ignore", 2, 2] })
   const status = await exitStatus(child, signal)
   signal?.throwIfAborted()
   if (status !== 0) throw new Error(`${[command].concat(args).join(" ")} failed (${status})`)
 }
 
-async function unpack(root: string, files: ReadonlyMap<string, Buffer>) {
+async function unpack(root: string, files: ReadonlyMap<string, Buffer>, signal?: AbortSignal) {
   for (const [path, bytes] of files) {
+    signal?.throwIfAborted()
     const output = join(root, path)
     await mkdir(dirname(output), { recursive: true })
     await writeFile(output, bytes, { flag: "wx" })
   }
 }
 
-/** The SDK's own files must be the packaged ones, with none missing or added. */
+/** Every packaged file must be intact, and the source folders must hold no others. */
 function checkFiles(root: string, files: ReadonlyMap<string, Buffer>) {
   const nested = Array.from(files.keys()).filter((path) => path.includes("/"))
   const folders = new Set(nested.map((path) => path.slice(0, path.indexOf("/"))))
@@ -112,7 +112,7 @@ export async function installRustSdk(options: RustSdkOptions): Promise<RustSdk> 
     destination: root,
     signal,
     create: async (scratch) => {
-      await unpack(scratch, files)
+      await unpack(scratch, files, signal)
       await run("bun", [join(scratch, "tools/rust-sdk/driver.ts")].concat(args), signal)
     },
     check: async (installed) => {

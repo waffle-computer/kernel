@@ -29,9 +29,10 @@ release, version or download of its own.
 `installRustSdk` in `@waffle-os/runtime/tooling` is the only thing that unpacks
 it. It publishes one directory for each archive digest with the same lock,
 receipt and rename as the other stages, and compiles the host crate there.
-`cargo-waffle` finds the SDK from its own location, then falls back to the
-checkout it was compiled in. Everything the SDK stages stays below that
-directory, so a new revision starts without old stages.
+A Cargo feature set by that build ties `cargo-waffle` to the SDK around it, with
+no override and no other SDK to fall back to. Without the feature it uses
+`WAFFLE_SDK_ROOT` or the checkout it was compiled in. Everything the SDK stages
+stays below the installed directory, so a new revision starts without old stages.
 
 The [SDK](../sdk/rust.md) owns the compiler, target specifications, C tools,
 link arguments and guest checks. Cargo owns package selection, locks, incremental

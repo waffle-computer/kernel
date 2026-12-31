@@ -58,17 +58,24 @@ export PATH="$sdk/bin:$PATH"
 The first call unpacks the SDK, compiles `cargo-waffle` and installs the
 pinned nightly with rust-src and Clippy if rustup doesn't have it. Pass
 `offline: true` to fail instead of downloading the compiler. Pass `signal`
-to stop an installation. Messages go to standard error.
+to stop an installation. The call then removes its unfinished files and
+throws the signal's reason. Messages go to standard error.
 
 Later calls compare the installed files with the package and return the
-same directory. A changed, missing or added file stops the call, and the
-error names the directory to remove. A runtime version with another SDK
+same directory. A call fails if a packaged file is changed or missing, or if
+`tools`, `packages` or `node_modules` below `root` has a file the package
+doesn't. The error names the directory to remove. Other files in `root`,
+`.build` and `bin` aren't compared. A runtime version with another SDK
 gets its own directory, so nothing it stages mixes with the old one. Remove
 the old directory when no build uses it.
 
 The SDK keeps its Rust library, C sysroots and patched crates in `.build`
 below `root`. Choose a `directory` outside `node_modules`. The installer
 never writes to the runtime package.
+
+The installed `cargo-waffle` uses only the SDK it was installed with and
+ignores `WAFFLE_SDK_ROOT`. If files of that SDK are missing, it fails. To
+work on a checkout's SDK, use the command installed from that checkout.
 
 ### From a kernel checkout
 
