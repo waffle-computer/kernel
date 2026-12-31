@@ -4,10 +4,17 @@ import { OpenFilesProperty } from "../parts/open-files/rules.ts"
 import { PartProperty } from "../parts/rules.ts"
 import { Crate } from "./crates.ts"
 
-const { NAMES, UNDO } = Crate
-const { READABLE } = OpenFilesProperty
+const { FILLS, NAMES, UNDO } = Crate
 
 export const openFileFaults = [
+  // A file without a name that nobody has open any more waits to be freed. Whoever frees it next doesn't see that the page has it again.
+  fault(
+    "kept-though-it-is-about-to-be-freed",
+    OpenFilesProperty.READABLE,
+    FILLS,
+    "!is_dying(inode) && !is_coming(inode)",
+    "!is_coming(inode)",
+  ),
   // Whoever puts a change back can end right after that, and the next one does it again.
   fault(
     "put-back-twice-and-closed-again",
@@ -18,7 +25,7 @@ export const openFileFaults = [
   ),
   fault(
     "finished-twice-and-closed-again",
-    READABLE,
+    PartProperty.SETTLED,
     UNDO,
     "is_sequence(word) && word.get() & 1 != 0",
     "is_sequence(word)",

@@ -2,6 +2,7 @@
 import { Head } from "../../../../kernel/tables/store.ts"
 import { fault, Source } from "../../lock/changes.ts"
 import { LockProperty } from "../../lock/properties.ts"
+import { OpenFilesProperty } from "./rules.ts"
 
 const TAKES_OVER = `          undone = core.takeOver(worker)
           taken = true
@@ -34,7 +35,7 @@ export const openFileHostFaults = [
   ),
   fault(
     "buried-before-it-is-gone",
-    LockProperty.ALONE,
+    OpenFilesProperty.GONE,
     Source.BURIAL,
     "    await gone\n    return this.bury(number, started, undefined)\n",
     "    return this.bury(number, started, undefined)\n",
