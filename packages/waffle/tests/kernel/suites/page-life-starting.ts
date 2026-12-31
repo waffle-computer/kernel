@@ -30,7 +30,8 @@ const begin = (plan: StartPlan): void => (globalThis as unknown as InPage).keptS
 const stand = (plan: StartPlan): Promise<void> =>
   (globalThis as unknown as InPage).keptStart.stand(plan)
 const whenSaved = (): Promise<string> => (globalThis as unknown as InPage).keptStart.whenSaved()
-const drop = (): Promise<string | undefined> => (globalThis as unknown as InPage).keptStart.drop()
+const drop = (plan: Pick<StartPlan, "starting">): Promise<string | undefined> =>
+  (globalThis as unknown as InPage).keptStart.drop(plan)
 const notes = (): readonly string[] => (globalThis as unknown as InPage).kept.notes()
 const found = async ([name, script]: readonly [string, string]): Promise<string> => {
   const { life } = globalThis as unknown as InPage
@@ -82,7 +83,7 @@ const leavesNothing =
     const volume = `dropped while starting ${starting}`
     return inOwnPage(bench, async (page) => {
       await page.evaluate(begin, { volume, starting, where: Elsewhere.Stays })
-      const wrong = (await isNoted(bench, LEFT)) ?? (await bench.tab.evaluate(drop, undefined))
+      const wrong = (await isNoted(bench, LEFT)) ?? (await bench.tab.evaluate(drop, { starting }))
       return wrong ?? finds(bench, volume, LATER)
     })
   }

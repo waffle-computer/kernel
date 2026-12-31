@@ -14,9 +14,10 @@ const SCRIPTS: Readonly<Record<Starting, string>> = {
   [Starting.Disk]: "/disk-worker.js",
 }
 const STANDS = "stands before its first lock"
-const WRITES = "echo first >/work/first; sync"
-/** Has more Workers than a page keeps ready, and never ends. */
-const BUSY = "sleep 1000 | cat | cat | cat"
+const DONE = "/tmp/done"
+const WRITES = `echo first >/work/first; sync; : >${DONE}`
+/** Computes until the other program is through. The page starts another Worker when one of these has to wait for its turn. */
+const BUSY = `until test -e ${DONE}; do :; done`
 
 const scriptURL = (script: string): string =>
   URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
@@ -72,7 +73,7 @@ async function start({ volume, starting }: StartPlan): Promise<Started> {
   const runtime = createRuntime(inVolume(volume, { workers: { [starting]: source } }))
   if (starting === Starting.Program) {
     await runtime.filesystem.ready()
-    void sh(runtime, BUSY).catch(() => undefined)
+    for (let i = 0; i < 2; i++) void sh(runtime, BUSY).catch(() => undefined)
   }
   await stands.promise
   noteStop(() => {
@@ -108,8 +109,10 @@ const keptStart = {
   },
   whenSaved: (): Promise<string> => saved(started!),
   /** In another page. Chromium ends every page that it keeps when somebody asks who has which lock. Nothing, or what is wrong. */
-  async drop(): Promise<string | undefined> {
-    if ((await heldLocks()).length === 0) return "the page that was left had no lock"
+  async drop({ starting }: Pick<StartPlan, "starting">): Promise<string | undefined> {
+    // A page that has no volume yet gives that start up when it is left, and may have let go by now.
+    const mayBeOver = starting === Starting.Disk
+    if (!mayBeOver && (await heldLocks()).length === 0) return "the page that was left had no lock"
     const isFree = await until(async () => (await heldLocks()).length === 0)
     return isFree ? undefined : `still taken: ${(await heldLocks()).join(", ")}`
   },
