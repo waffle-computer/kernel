@@ -1,5 +1,6 @@
 /** What a listener says when a call fails. A service knows only the numbers of WASI, and files of the page have those of Linux. */
 import * as Wasi from "../../../../../core/control/errno.ts"
+import { RuntimeFileError } from "../../../../../core/control/runtime-file-error.ts"
 import { Errno, type ErrnoCode, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { SocketError } from "../../../../sockets/outside.ts"
 import { reportLater } from "../../callbacks.ts"
@@ -36,7 +37,8 @@ const FROM_LINUX: ReadonlyMap<ErrnoCode, number> = new Map([
 export function errnoOf(error: unknown): number {
   if (error instanceof SocketError || error instanceof KernelError) return error.errno
   if (isVfsErrnoError(error)) return FROM_LINUX.get(error.errno) ?? Wasi.EIO
-  reportLater(error)
+  // The server of the page has failed, and the next call asks it again.
+  if (!(error instanceof RuntimeFileError)) reportLater(error)
   return Wasi.EIO
 }
 export const canceled = (): KernelError => new KernelError(Wasi.ECANCELED, "the listener is closed")

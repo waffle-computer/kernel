@@ -3,12 +3,12 @@ import type { Outside } from "../../../sockets/outside.ts"
 import { reportLater } from "../../own/callbacks.ts"
 import type { Directories } from "../../own/directories.ts"
 import { LocalService } from "../../own/network/local-service.ts"
+import type { ListenerFiles } from "../../own/network/service/files.ts"
 import type { SocketFile, SocketPlace } from "../../own/network/socket-file.ts"
 import { SocketFileInRust } from "../../own/network/socket-file-in-rust.ts"
 import { SocketFileInTypeScript } from "../../own/network/socket-file-in-typescript.ts"
 import type { PageFiles } from "../../page-files.ts"
 import type { LocalBind, RuntimeLocalListener } from "../../types/network.ts"
-import { notBuiltLater } from "../not-built.ts"
 import type { GraphicsPrograms } from "../windows.ts"
 import { socketPlace } from "./input.ts"
 
@@ -17,7 +17,15 @@ const MOST_WAITING = 256
 
 interface Listening {
   readonly port: MessagePort
+  readonly files: ListenerFiles
   close(): Promise<void>
+}
+
+/** What a listener has beside its socket. */
+export interface ListenerParts {
+  /** The files and pipes of a new listener, whose service acts as this user. */
+  readonly filesFor: (user: Pick<SocketPlace, "uid" | "gid">) => ListenerFiles
+  readonly graphics: Pick<GraphicsPrograms, "isEligible">
 }
 
 export class LocalListeners {
@@ -28,15 +36,14 @@ export class LocalListeners {
     private readonly outside: Outside,
     private readonly files: PageFiles,
     private readonly directories: () => Promise<Directories>,
-    private readonly graphics: Pick<GraphicsPrograms, "isEligible">,
+    private readonly parts: ListenerParts,
   ) {}
 
   async listen(bind: LocalBind): Promise<RuntimeLocalListener> {
     const starting = this.start(socketPlace(bind), () => this.all.delete(starting))
     this.all.add(starting)
     try {
-      const { port, close } = await starting
-      return listenerOf(port, close)
+      return listenerOf(await starting)
     } catch (error) {
       this.all.delete(starting)
       throw error
@@ -54,7 +61,8 @@ export class LocalListeners {
 
   /** `gone` hears of the end of one that has started. */
   private async start(place: SocketPlace, gone: () => void): Promise<Listening> {
-    const { outside } = this
+    const { outside, parts } = this
+    const { graphics } = parts
     const file = await this.fileAt(place)
     try {
       const listener = await outside.listenAt(MOST_WAITING, (socket) => file.give(outside, socket))
@@ -62,7 +70,8 @@ export class LocalListeners {
       const close = (): Promise<void> => (closing ??= end().finally(gone))
       // Nobody else can use this listener any more, and its name would stay taken.
       const lost = (): void => void close().catch(reportLater)
-      const service = new LocalService(outside, listener, this.graphics, lost)
+      const files = parts.filesFor(place)
+      const service = new LocalService(outside, listener, { files, graphics, lost })
       const end = async (): Promise<void> => {
         try {
           await service.close()
@@ -70,7 +79,7 @@ export class LocalListeners {
           await file.remove()
         }
       }
-      return { port: service.port, close }
+      return { port: service.port, files, close }
     } catch (error) {
       await file.remove()
       throw error
@@ -85,18 +94,17 @@ export class LocalListeners {
   }
 }
 
-const later = (call: string): (() => Promise<never>) => notBuiltLater(`${call} of a local listener`)
-function listenerOf(port: MessagePort, close: () => Promise<void>): RuntimeLocalListener {
-  return Object.freeze({
+function listenerOf({ port, files, close }: Listening): RuntimeLocalListener {
+  return Object.freeze<RuntimeLocalListener>({
     port,
     close,
-    openFile: later("openFile"),
-    createMemfd: later("createMemfd"),
-    retainReadFileHandle: later("retainReadFileHandle"),
-    closeReadFileHandle: later("closeReadFileHandle"),
-    createPipe: later("createPipe"),
-    readPipe: later("readPipe"),
-    writePipe: later("writePipe"),
-    release: later("release"),
+    openFile: (directory, name) => files.openFile(directory, name),
+    createMemfd: (bytes, options) => files.createMemfd(bytes, options),
+    retainReadFileHandle: (handle) => files.retainReadFileHandle(handle),
+    closeReadFileHandle: (file) => files.closeReadFileHandle(file),
+    createPipe: () => files.createPipe(),
+    readPipe: (handle, maxBytes, signal) => files.readPipe(handle, maxBytes, signal),
+    writePipe: (handle, data, signal) => files.writePipe(handle, data, signal),
+    release: (handle) => files.release(handle),
   })
 }

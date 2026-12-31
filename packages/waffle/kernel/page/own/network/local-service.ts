@@ -3,22 +3,26 @@
  * may be in another Worker. Nothing is read from a program before the service asks for it, and a `send` is answered once
  * there was room, so neither side can fill the page's memory.
  */
-import { EAGAIN, EBADF, ECANCELED, EINVAL, EIO, ENOTSUP } from "../../../../core/control/errno.ts"
+import { EAGAIN, EBADF, ECANCELED, EINVAL, ENOTSUP } from "../../../../core/control/errno.ts"
 import { MessageChannelConstructor } from "../../../../proc/intrinsics/channels.ts"
-import { type Connection, type Outside, SocketError } from "../../../sockets/outside.ts"
-import { LocalOp, type LocalSocketEvent, type LocalSocketRequest } from "../../types/network.ts"
 import type { Image } from "../../../graphics/messages.ts"
-import { reportLater } from "../callbacks.ts"
-
-/** The most that one request may bring or take. */
-const MOST_BYTES = 65_536
+import type { Connection, Outside } from "../../../sockets/outside.ts"
+import { LocalOp, type LocalSocketEvent, type LocalSocketRequest } from "../../types/network.ts"
+import { errnoOf } from "./service/errors.ts"
+import type { ListenerFiles } from "./service/files.ts"
+import { MOST_BYTES } from "./service/input.ts"
+import { type FileAnswer, type FileRequest, FileRequests } from "./service/requests.ts"
 
 type Request<Op extends LocalSocketRequest["op"]> = LocalSocketRequest & { readonly op: Op }
 type Send = Request<typeof LocalOp.Send>
 type Receive = Request<typeof LocalOp.Receive>
-interface Answer {
-  readonly count?: number
-  readonly data?: Uint8Array<ArrayBuffer>
+
+export interface ServiceParts {
+  /** What the service has open. It ends with the service. */
+  readonly files: ListenerFiles
+  readonly graphics: { isEligible(peer: Image): boolean }
+  /** The service has closed its end of the port, or its Worker is gone. Not every browser says so. */
+  readonly lost: () => void
 }
 
 /** One program that has connected. */
@@ -33,6 +37,9 @@ interface Client {
 export class LocalService {
   private readonly channel = new MessageChannelConstructor()
   private readonly clients = new Map<number, Client>()
+  private readonly requests: FileRequests
+  /** What the service has asked for about files and pipes and has no answer to. */
+  private readonly filing = new Set<Promise<void>>()
   /** No number is given out twice. */
   private last = 0
   private ending: Promise<void> | undefined
@@ -40,13 +47,12 @@ export class LocalService {
   constructor(
     private readonly outside: Outside,
     private readonly listener: Connection,
-    private readonly graphics: { isEligible(peer: Image): boolean },
-    /** The service has closed its end of the port, or its Worker is gone. Not every browser says so. */
-    private readonly lost: () => void,
+    private readonly parts: ServiceParts,
   ) {
     const { port1 } = this.channel
+    this.requests = new FileRequests(parts.files)
     port1.onmessage = ({ data }: MessageEvent<LocalSocketRequest>) => this.hear(data)
-    port1.addEventListener("close", lost)
+    port1.addEventListener("close", parts.lost)
     // It rejects when the listener is closed.
     outside.acceptAll(listener, (connection) => void this.welcome(connection)).catch(() => {})
   }
@@ -59,10 +65,23 @@ export class LocalService {
     return (this.ending ??= this.end())
   }
   private async end(): Promise<void> {
-    this.channel.port1.removeEventListener("close", this.lost)
-    await this.listener.close()
-    await Promise.all(Array.from(this.clients.values(), (client) => this.dismiss(client)))
-    refuseAll(this.channel.port1)
+    const { channel, listener, parts } = this
+    channel.port1.removeEventListener("close", parts.lost)
+    try {
+      await listener.close()
+      await Promise.all(Array.from(this.clients.values(), (client) => this.dismiss(client)))
+    } finally {
+      // No message holds a file any more.
+      await this.endFiles()
+    }
+  }
+  private async endFiles(): Promise<void> {
+    try {
+      await this.parts.files.end()
+    } finally {
+      await Promise.all(this.filing)
+      refuseAll(this.channel.port1)
+    }
   }
 
   private async welcome(connection: Connection): Promise<void> {
@@ -76,7 +95,7 @@ export class LocalService {
     const { image, ...credentials } = peer
     const accepted = { op: LocalOp.Accepted, client: number, credentials } as const
     if (image === 0) return this.post(accepted)
-    const graphicsEligible = this.graphics.isEligible(peer)
+    const graphicsEligible = this.parts.graphics.isEligible(peer)
     this.post({ ...accepted, generation: image, graphicsEligible })
   }
   private async dismiss(client: Client): Promise<void> {
@@ -90,8 +109,7 @@ export class LocalService {
   private hear(request: LocalSocketRequest): void {
     const { id } = request
     if (this.ending) return this.reply(id, ECANCELED)
-    // Files and pipes can't go through a socket yet.
-    if (!("client" in request)) return this.reply(id, ENOTSUP)
+    if (!("client" in request)) return this.file(request)
     const client = this.clients.get(request.client)
     if (!client) return this.reply(id, EBADF)
     if (request.op === LocalOp.Close) return void this.dismiss(client).then(() => this.reply(id, 0))
@@ -99,6 +117,15 @@ export class LocalService {
     const wrong = request.op === LocalOp.Send ? wrongSend(request) : wrongReceive(request)
     if (wrong !== 0) return this.reply(id, wrong)
     client.asked.set(request.op, this.serve(client, request))
+  }
+  private file(request: FileRequest): void {
+    const { id } = request
+    const asked = this.requests.answer(request).then(
+      (answer) => this.reply(id, 0, answer),
+      (error: unknown) => this.reply(id, errnoOf(error)),
+    )
+    this.filing.add(asked)
+    void asked.finally(() => this.filing.delete(asked))
   }
   private async serve(client: Client, request: Send | Receive): Promise<void> {
     const { connection } = client
@@ -112,7 +139,7 @@ export class LocalService {
     this.reply(id, errno, answer)
   }
 
-  private reply(id: number, errno: number, answer: Answer = {}): void {
+  private reply(id: number, errno: number, answer: FileAnswer = {}): void {
     // The bytes are the page's own copy already, so they need no other one.
     this.post({ ...answer, op: LocalOp.Reply, id, errno }, answer.data ? [answer.data.buffer] : [])
   }
@@ -144,16 +171,10 @@ function wrongReceive({ length, capacity }: Receive): number {
   return isCount(length) && Number.isInteger(capacity) && capacity >= 0 ? 0 : EINVAL
 }
 
-async function sent(connection: Connection, { data }: Send): Promise<Answer> {
+async function sent(connection: Connection, { data }: Send): Promise<FileAnswer> {
   return { count: await connection.send(data) }
 }
 /** No bytes when the program has sent its last ones. */
-async function received(connection: Connection, { length }: Receive): Promise<Answer> {
+async function received(connection: Connection, { length }: Receive): Promise<FileAnswer> {
   return { data: (await connection.read(length)) ?? new Uint8Array(0) }
-}
-/** The service always gets an answer. Whatever isn't about the socket is a fault of ours, and is reported too. */
-function errnoOf(error: unknown): number {
-  if (error instanceof SocketError) return error.errno
-  reportLater(error)
-  return EIO
 }

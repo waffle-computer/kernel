@@ -21,6 +21,7 @@ import {
 } from "../../../../../kernel/page/types/network.ts"
 import { Outside } from "../../../../../kernel/sockets/outside.ts"
 import { PAGE_OWNER } from "../../../../../kernel/tables/layout.ts"
+import { isInRust } from "../../../core/files.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { socketsAtWork, socketsInUse } from "../../sockets.ts"
 import { fileRuntime, type FileRuntime } from "../files/file-runtime.ts"
@@ -248,7 +249,10 @@ const wrong: Record<string, readonly [errno: number, wish: Wish]> = {
     { op: LocalOp.Receive, client: 1, length: 1, capacity: -1 },
   ],
   "nobody's number": [EBADF, { op: LocalOp.Close, client: 2 }],
-  "a pipe": [ENOTSUP, { op: LocalOp.CreatePipe }],
+  "a pipe that nobody has": [
+    isInRust() ? EBADF : ENOTSUP,
+    { op: LocalOp.ReadPipe, handle: "1", maxBytes: 1 },
+  ],
 }
 test("a wrong request is refused, and the next one works", async () => {
   const { service, client, stream } = await pair()

@@ -21,7 +21,7 @@ export function reader() {
   const pixels = new PixelReads(ending, () => Promise.reject(new Error("nobody opens a path here")))
   const nothing = (): void => {}
   const end = (): Promise<void> => ending.end({ kill: nothing, save: nothing, leave: nothing })
-  return { pixels, end }
+  return { pixels, end, signal: ending.signal }
 }
 
 export const USER = { uid: 1000, gid: 1001 }
@@ -126,7 +126,8 @@ export class Descriptors implements Transfers<PixelFile> {
 export function listener(load?: LoadPixels<PixelFile>) {
   const page = reader()
   const own = new Descriptors()
-  const files = new ListenerFiles(own, load ?? (() => Promise.resolve(page.pixels)), SOCKET)
+  const loadPixels = load ?? (() => Promise.resolve(page.pixels))
+  const files = new ListenerFiles(own, loadPixels, SOCKET, page.signal)
   return { ...page, own, files }
 }
 export async function codeOf(work: Promise<unknown>): Promise<unknown> {

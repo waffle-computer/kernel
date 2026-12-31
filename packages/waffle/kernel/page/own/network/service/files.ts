@@ -42,7 +42,8 @@ export interface Transfers<Readable> {
 }
 /** The page's one reader of pixels. It gives numbers to all listeners, and doesn't know which one has which. */
 export interface PixelNumbers<Readable> {
-  retain(acquire: (signal: AbortSignal) => Promise<Readable>): Promise<number>
+  /** An aborted `stop` ends it, also while it waits for the contents of the file. */
+  retain(acquire: () => Promise<Readable>, stop: AbortSignal): Promise<number>
   closeReadFileHandle(file: number): Promise<void>
 }
 /** Loads it with the first call, which can take as long as a download. */
@@ -62,6 +63,8 @@ export class ListenerFiles<Readable = unknown> {
     private readonly loadPixels: LoadPixels<Readable>,
     /** Whose rights count for `openFile`. */
     private readonly user: Pick<SocketPlace, "uid" | "gid">,
+    /** Aborted when the page begins to end, which is a while before it closes its listeners. */
+    private readonly pageEnding: AbortSignal,
   ) {}
 
   openFile(directory: number, name: string): Promise<string> {
@@ -121,9 +124,7 @@ export class ListenerFiles<Readable = unknown> {
     held: Pinned<Readable>,
     stop: AbortSignal,
   ): Promise<number> {
-    const file = await pixels.retain((signal) =>
-      whileNone([signal, stop], (either) => held.duplicate(either)),
-    )
+    const file = await pixels.retain(() => held.duplicate(stop), stop)
     if (stop.aborted) {
       await pixels.closeReadFileHandle(file)
       throw canceled()
@@ -167,13 +168,13 @@ export class ListenerFiles<Readable = unknown> {
     })
   }
   private async call<T>(work: Work<T>, given?: AbortSignal): Promise<T> {
-    const { signal } = this.stopping
-    const running = whileNone(given ? [signal, given] : [signal], work)
+    const signals = [this.stopping.signal, this.pageEnding].concat(given ?? [])
+    const running = whileNone(signals, work)
     this.running.add(running)
     try {
       return await running
     } catch (error) {
-      if (signal.aborted || given?.aborted) throw canceled()
+      if (signals.some(isAborted)) throw canceled()
       if (error instanceof KernelError) throw error
       throw new KernelError(errnoOf(error), "the listener's file", error)
     } finally {
@@ -182,6 +183,7 @@ export class ListenerFiles<Readable = unknown> {
   }
 }
 
+const isAborted = ({ aborted }: AbortSignal): boolean => aborted
 /**
  * Does it with a signal that is aborted with the first of these. It has no reason of its own, and nobody listens to them afterwards.
  * An `AbortSignal.any` that somebody listens to keeps a page alive in WebKit.
@@ -189,7 +191,7 @@ export class ListenerFiles<Readable = unknown> {
 async function whileNone<T>(signals: readonly AbortSignal[], work: Work<T>): Promise<T> {
   const stop = new AbortController()
   const abort = (): void => stop.abort()
-  if (signals.some(({ aborted }) => aborted)) throw canceled()
+  if (signals.some(isAborted)) throw canceled()
   for (const signal of signals) signal.addEventListener("abort", abort, { once: true })
   try {
     return await work(stop.signal)

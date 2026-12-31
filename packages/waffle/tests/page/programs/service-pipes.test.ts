@@ -1,15 +1,18 @@
 /**
  * Pipes that a service of the page makes: who may use an end, and what ends a call that waits. `docs/unix-sockets.md` says
- * what is right. They aren't built yet, so each test is marked as failing, and the run says so once one passes. What goes
+ * what is right. With the core in TypeScript there are none, so there each test is marked as failing. What goes
  * through them is in `../descriptors/local-services.test.ts`.
  */
 import { afterAll, afterEach, expect, test } from "bun:test"
 import type { RuntimeLocalListener } from "../../../index.ts"
 import type { Runtime } from "../../../runtime.ts"
+import { isInRust } from "../../kernel/core/files.ts"
 import { endWorlds, World } from "../../kernel/page/api/catalog/world.ts"
 import { chooseForFile } from "../../kernel/scene.ts"
 
 await chooseForFile(afterAll)
+
+const inRust = isInRust() ? test : test.failing
 
 afterEach(endWorlds)
 
@@ -60,28 +63,25 @@ async function fullPipe(listener: RuntimeLocalListener) {
   }
 }
 
-test.failing(
-  "an end works in its own direction, for its own service, and for up to 64 KiB",
-  async () => {
-    const { runtime } = new World()
-    const listener = await listen(runtime, "service")
-    const other = await listen(runtime, "other")
-    const { read, write } = await listener.createPipe()
-    expect(await codeOf(other.readPipe(read, 1))).toBe("EBADF")
-    expect(await codeOf(other.writePipe(write, BYTE))).toBe("EBADF")
-    expect(await codeOf(listener.readPipe(write, 1))).not.toBe("ok")
-    expect(await codeOf(listener.writePipe(read, BYTE))).not.toBe("ok")
-    for (const length of [0, -1, Number.NaN, 1.5, CHUNK + 1])
-      expect(await codeOf(listener.readPipe(read, length))).toBe("EINVAL")
-    for (const length of [0, CHUNK + 1])
-      expect(await codeOf(listener.writePipe(write, new Uint8Array(length)))).toBe("EINVAL")
-    // A read that waits takes what comes, also when that is less than it wants.
-    const reading = listener.readPipe(read, 3)
-    expect(await listener.writePipe(write, Uint8Array.of(2, 3))).toBe(2)
-    expect(await reading).toEqual(Uint8Array.of(2, 3))
-  },
-)
-test.failing("a call that is given up is ECANCELED, and its end works again", async () => {
+inRust("an end works in its own direction, for its own service, and for up to 64 KiB", async () => {
+  const { runtime } = new World()
+  const listener = await listen(runtime, "service")
+  const other = await listen(runtime, "other")
+  const { read, write } = await listener.createPipe()
+  expect(await codeOf(other.readPipe(read, 1))).toBe("EBADF")
+  expect(await codeOf(other.writePipe(write, BYTE))).toBe("EBADF")
+  expect(await codeOf(listener.readPipe(write, 1))).not.toBe("ok")
+  expect(await codeOf(listener.writePipe(read, BYTE))).not.toBe("ok")
+  for (const length of [0, -1, Number.NaN, 1.5, CHUNK + 1])
+    expect(await codeOf(listener.readPipe(read, length))).toBe("EINVAL")
+  for (const length of [0, CHUNK + 1])
+    expect(await codeOf(listener.writePipe(write, new Uint8Array(length)))).toBe("EINVAL")
+  // A read that waits takes what comes, also when that is less than it wants.
+  const reading = listener.readPipe(read, 3)
+  expect(await listener.writePipe(write, Uint8Array.of(2, 3))).toBe(2)
+  expect(await reading).toEqual(Uint8Array.of(2, 3))
+})
+inRust("a call that is given up is ECANCELED, and its end works again", async () => {
   const listener = await listen(new World().runtime, "service")
   const { read, write } = await listener.createPipe()
   const stop = new AbortController()
@@ -104,7 +104,7 @@ test.failing("a call that is given up is ECANCELED, and its end works again", as
   expect(await listener.writePipe(full.write, BYTE)).toBe(1)
   expect(await listener.readPipe(full.read, CHUNK)).toEqual(BYTE)
 })
-test.failing.each(["release", "close", "dispose"])(
+inRust.each(["release", "close", "dispose"])(
   "%s ends a read of an empty pipe and a write to a full one",
   async (how) => {
     const { runtime } = new World()

@@ -1,7 +1,12 @@
 /** The files and pipes of one listener: who may use a number, and what becomes of a call when the listener closes. */
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { EACCES, EBADF, ECANCELED, EINVAL, EIO, ENOENT } from "../../../../../core/control/errno.ts"
+import {
+  RuntimeFileError,
+  RuntimeFileFailure,
+} from "../../../../../core/control/runtime-file-error.ts"
 import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
+import { nextTurn } from "../../../../../kernel/tables/sleep.ts"
 import { image, wanted } from "../../api/pixels/files.ts"
 import { codeOf, gate, listener, reader, USER } from "./listener-world.ts"
 
@@ -187,6 +192,24 @@ test("an error of the files has the number that a service knows, and the first c
   }
   own.gate = Promise.resolve()
   await files.end()
+})
+test("a script that doesn't come is an error of the call and no fault of ours", async () => {
+  const errors: unknown[] = []
+  const report = spyOn(globalThis, "reportError")
+  report.mockImplementation((error) => void errors.push(error))
+  const missing = new RuntimeFileError(new URL("file:///reader"), RuntimeFileFailure.UNREACHABLE)
+  const fault = new TypeError("ours")
+  let load: Error = missing
+  const { files, end } = listener(() => Promise.reject(load))
+  const id = await files.openFile(1, "image")
+  await expect(files.retainReadFileHandle(id)).rejects.toMatchObject({ errno: EIO, cause: missing })
+  load = fault
+  await expect(files.retainReadFileHandle(id)).rejects.toMatchObject({ errno: EIO, cause: fault })
+  await nextTurn()
+  expect(errors).toEqual([fault])
+  await files.end()
+  await end()
+  report.mockRestore()
 })
 test("an end that fails still closes everything, and says why", async () => {
   const { own, files, end } = listener()
