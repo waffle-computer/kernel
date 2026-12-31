@@ -42,6 +42,43 @@ new -rw----r--
 link Lrwxrwxrwx
 stat link: <nil>
 behind the link -rw----r--
+mkdir near: <nil>
+write near: <nil>
+mkdir far: <nil>
+write far: <nil>
+mkdir far/deep: <nil>
+symlink near/link: <nil>
+chmod near/link/../file: <nil>
+near/file -rw-r--r--
+far/file -rw-------
+stat near/link/../file: <nil>
+near/link/../file -rw-------
+write near/link/../new: <nil>
+lstat near/new: not there
+far/new -rw-r-----
+mkdir near/link/../made: <nil>
+lstat near/made: not there
+far/made drwxr-x---
+chmod near/missing/../file: not there
+near/file -rw-r--r--
+far/file -rw-------
+stat near/missing/../file: not there
+write near/missing/../new: not there
+lstat near/new: not there
+far/new -rw-r-----
+mkdir near/missing/../made: not there
+lstat near/made: not there
+far/made drwxr-x---
+chmod near/file/../file: not a folder
+near/file -rw-r--r--
+far/file -rw-------
+stat near/file/../file: not a folder
+write near/file/../new: not a folder
+lstat near/new: not there
+far/new -rw-r-----
+mkdir near/file/../made: not a folder
+lstat near/made: not there
+far/made drwxr-x---
 chmod 444: <nil>
 open 444 to write: no permission
 chmod 222: <nil>

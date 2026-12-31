@@ -105,7 +105,7 @@ index dcf2e38..031ad61 100644
  }
  
 diff --git a/syscall/fs_wasip1.go b/syscall/fs_wasip1.go
-index 2be32b2..c4cac6f 100644
+index 2be32b2..15709c7 100644
 --- a/syscall/fs_wasip1.go
 +++ b/syscall/fs_wasip1.go
 @@ -216,9 +216,44 @@ func fd_seek(fd int32, offset filedelta, whence uint32, newoffset *filesize) Err
@@ -192,6 +192,38 @@ index 2be32b2..c4cac6f 100644
  
  //go:wasmimport wasi_snapshot_preview1 random_get
  //go:noescape
+@@ -449,8 +492,8 @@ func appendCleanPath(buf []byte, path string, lookupParent bool) ([]byte, bool)
+ // to parent directories in file represented a location relative to a parent
+ // of dir.
+ //
+-// This function is used for path resolution of all wasi functions expecting
+-// a path argument; the returned string is heap allocated, which we may want
++// This function is used for the current directory. The paths of all other calls
++// go to Waffle's kernel as they are, which resolves them; the returned string is heap allocated, which we may want
+ // to optimize in the future. Instead of returning a string, the function
+ // could append the result to an output buffer that the functions in this
+ // file can manage to have allocated on the stack (e.g. initializing to a
+@@ -492,16 +535,16 @@ func isDir(path string) bool {
+ // relative expression of path from the directory.
+ //
+ // If the path argument is not absolute, it is first appended to the current
+-// working directory before resolution.
++// working directory before resolution. The path is not cleaned: a ".." after a
++// symbolic link leads to the parent of the link's target, and one after a
++// missing directory or a file is an error.
+ func preparePath(path string) (int32, *byte, size) {
+ 	var dirFd = int32(-1)
+ 	var dirName string
+ 
+-	dir := "/"
+ 	if !isAbs(path) {
+-		dir = cwd
++		path = cwd + "/" + path
+ 	}
+-	path = joinPath(dir, path)
+ 
+ 	for _, p := range preopens {
+ 		if len(p.name) > len(dirName) && stringslite.HasPrefix(path, p.name) {
 @@ -576,7 +619,7 @@ func openat(dirFd int32, pathPtr *byte, pathLen size, openmode int, perm uint32)
  	}
  

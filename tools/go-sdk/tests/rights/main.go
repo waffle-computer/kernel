@@ -25,6 +25,7 @@ func main() {
 	newFiles()
 	changes()
 	links()
+	upwards()
 	refusals()
 	roots()
 	temporary()
@@ -39,6 +40,7 @@ func say(what string, err error) {
 		"no permission": fs.ErrPermission,
 		"not there":     fs.ErrNotExist,
 		"there already": fs.ErrExist,
+		"not a folder":  syscall.ENOTDIR,
 		"no such call":  errors.ErrUnsupported,
 	} {
 		if errors.Is(err, target) {
@@ -104,6 +106,35 @@ func links() {
 	info, err := os.Stat(in("link"))
 	say("stat link", err)
 	fmt.Println("behind the link", info.Mode())
+}
+
+// upwards goes through ".." after a link to a folder, after nothing and after a
+// file. Only the first leads anywhere, and that is beside the link's target.
+func upwards() {
+	for _, side := range []string{"near", "far"} {
+		say("mkdir "+side, os.Mkdir(in(side), 0o755))
+		say("write "+side, os.WriteFile(in(side+"/file"), nil, 0o644))
+	}
+	say("mkdir far/deep", os.Mkdir(in("far/deep"), 0o755))
+	say("symlink near/link", os.Symlink("../far/deep", in("near/link")))
+	for _, first := range []string{"link", "missing", "file"} {
+		path := "near/" + first + "/../"
+		// Not through filepath.Join, which would take the ".." out.
+		say("chmod "+path+"file", os.Chmod(folder+"/"+path+"file", 0o600))
+		show("near/file")
+		show("far/file")
+		info, err := os.Stat(folder + "/" + path + "file")
+		say("stat "+path+"file", err)
+		if err == nil {
+			fmt.Println(path+"file", info.Mode())
+		}
+		say("write "+path+"new", os.WriteFile(folder+"/"+path+"new", nil, 0o640))
+		show("near/new")
+		show("far/new")
+		say("mkdir "+path+"made", os.Mkdir(folder+"/"+path+"made", 0o750))
+		show("near/made")
+		show("far/made")
+	}
 }
 
 func refusals() {

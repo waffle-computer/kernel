@@ -65,8 +65,14 @@ import that only the overlay adds:
 | `os.OpenFile`, `os.WriteFile`, `os.Mkdir`, `os.MkdirAll`, `os.CreateTemp`, `Root` | create with that mode, less the process's `umask`        |
 | `syscall.Umask`                                                                   | change the `umask` and return the former one             |
 
-A call that the kernel refuses returns the kernel's error. Every file belongs to user
-1000 and group 1000, as in Waffle's C library.
+A call that the kernel refuses returns the kernel's error.
+
+Every file belongs to user 1000 and group 1000, as in Waffle's C library. `os.Getuid`,
+`os.Getgid`, `os.Geteuid` and `os.Getegid` say 1000 too, and `os.Getgroups` says that this is the
+only group. Go's own library for WASI says 1.
+
+Every path goes to the kernel as the program wrote it. Go's own library for WASI takes `..` out
+of the text first, so `os.Chmod("link/../file", 0o600)` would change another file than on Linux.
 
 ## What doesn't
 

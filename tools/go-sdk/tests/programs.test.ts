@@ -82,11 +82,13 @@ const GUEST_GOROOT = "/usr/local/go"
 /** What the tests read besides their own package. */
 const GOROOT_FILES = ["CONTRIBUTING.md", "LICENSE", "go.env"]
 
-/** The tests of Go that fail on Waffle, and why. */
+/** The tests of Go that fail on Waffle with all or some of their parts, and why. */
 const FAILURES: Readonly<Record<string, string>> = {
   TestChown: "no call changes an owner",
   TestFileChown: "no call changes an owner",
   TestRootChown: "no call changes an owner",
+  "TestRootConsistencyRename/from/symlink_slash":
+    "rename refuses link/ with ENOTDIR, as on Linux, where Go skips this part",
   TestRootLchown: "no call changes an owner",
   TestSeek: "a file position ends below 4 GiB",
 }
@@ -125,7 +127,19 @@ async function runGoTests(bytes: Uint8Array<ArrayBuffer>, path: string): Promise
 const Verdict = { Passed: "PASS", Failed: "FAIL" } as const
 type Verdict = (typeof Verdict)[keyof typeof Verdict]
 const namesOf = (output: string, verdict: Verdict): string[] =>
-  Array.from(output.matchAll(new RegExp(`^--- ${verdict}: (\\S+)`, "gm")), ([, name]) => name!)
+  Array.from(output.matchAll(new RegExp(`^ *--- ${verdict}: (\\S+)`, "gm")), ([, name]) => name!)
+
+const isPartOf = (name: string, whole: string): boolean =>
+  name === whole || name.startsWith(`${whole}/`)
+
+/** The failed tests that `FAILURES` doesn't explain. One that failed only with a part is left out. */
+function unexplained(failed: readonly string[]): string[] {
+  const known = Object.keys(FAILURES)
+  return failed.filter((name) => {
+    if (known.some((whole) => isPartOf(name, whole))) return false
+    return !failed.some((part) => part !== name && isPartOf(part, name))
+  })
+}
 
 test(
   "Go's own tests of files and rights pass on Waffle",
@@ -143,13 +157,16 @@ test(
     for (const [index, path] of PACKAGES.entries())
       outputs.push(await runGoTests(programs[index]!, path))
     const output = outputs.join("\n")
-    expect(namesOf(output, Verdict.Failed).toSorted()).toEqual(Object.keys(FAILURES))
+    const failed = namesOf(output, Verdict.Failed)
+    expect(unexplained(failed)).toEqual([])
+    expect(failed).toEqual(expect.arrayContaining(Object.keys(FAILURES)))
     const passed = namesOf(output, Verdict.Passed)
     for (const name of [
       "TestChmod",
       "TestFilePermissions",
       "TestMkdirStickyUmask",
       "TestRootChmod",
+      "TestRootConsistencyChmod",
     ])
       expect(passed).toContain(name)
   },

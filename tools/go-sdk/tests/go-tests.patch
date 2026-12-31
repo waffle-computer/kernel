@@ -155,7 +155,7 @@ index cef6e6e..53de9dc 100644
  	}
  	if Getuid() == 0 {
 diff --git a/os/root_test.go b/os/root_test.go
-index 353218a..2f2e547 100644
+index 353218a..7f25b4e 100644
 --- a/os/root_test.go
 +++ b/os/root_test.go
 @@ -460,9 +460,6 @@ func TestRootCreate(t *testing.T) {
@@ -168,7 +168,21 @@ index 353218a..2f2e547 100644
  	for _, test := range rootTestCases {
  		test.run(t, func(t *testing.T, target string, root *os.Root) {
  			if target != "" {
-@@ -1402,9 +1399,6 @@ func TestRootConsistencyCreate(t *testing.T) {
+@@ -1284,13 +1281,6 @@ func tempDirWithUnixSocket(t *testing.T, name string) string {
+ }
+ 
+ func (test rootConsistencyTest) run(t *testing.T, f func(t *testing.T, path string, r *os.Root) (string, error)) {
+-	if runtime.GOOS == "wasip1" {
+-		// On wasip, non-Root functions clean paths before opening them,
+-		// resulting in inconsistent behavior.
+-		// https://go.dev/issue/69509
+-		t.Skip("#69509: inconsistent results on wasip1")
+-	}
+-
+ 	t.Run(test.name, func(t *testing.T) {
+ 		if test.check != nil {
+ 			test.check(t)
+@@ -1402,9 +1392,6 @@ func TestRootConsistencyCreate(t *testing.T) {
  }
  
  func TestRootConsistencyChmod(t *testing.T) {
@@ -178,7 +192,7 @@ index 353218a..2f2e547 100644
  	for _, test := range rootConsistencyTestCases {
  		test.run(t, func(t *testing.T, path string, r *os.Root) (string, error) {
  			chmod := os.Chmod
-@@ -2929,9 +2923,6 @@ func TestRootMultiOpen(t *testing.T) {
+@@ -2929,9 +2916,6 @@ func TestRootMultiOpen(t *testing.T) {
  }
  
  func TestRootMultiChmod(t *testing.T) {
