@@ -56,7 +56,7 @@ bin/check
 by CI's own rules. With four processors that takes one or two minutes for a small change, about
 15 for one in the kernel's core, and up to half an hour for a file that much of the kernel imports.
 `bin/check --plan` only shows what it would run. `bin/check --all` also runs the
-long checks, which takes hours. Those in browsers need `bin/setup --browsers` first. You don't have to: CI does it for every pull request.
+long checks, which takes hours. Those in browsers need `bin/setup --browsers` first. You don't have to: CI runs the ones that your change needs.
 
 ## Open a pull request
 

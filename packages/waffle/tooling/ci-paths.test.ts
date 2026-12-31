@@ -485,13 +485,18 @@ test("`mise.toml` has the tools of CI, and its lock file the same archives", () 
   const { tools } = record(TOML.parse(repositoryText("mise.toml")))
   const node = String(env.NODE_RELEASE).split("-")[0]
   expect(tools).toMatchObject({ bun: env.BUN_VERSION, node })
-  const lock = repositoryText("mise.lock")
-  expect(lock).toContain(`checksum = "sha256:${String(env.WASI_SDK_SHA256)}"`)
+  const locked = record(record(TOML.parse(repositoryText("mise.lock"))).tools)
+  for (const [tool, version] of Object.entries(record(tools)))
+    expect(locked[tool], tool).toMatchObject([{ version }])
+  const archiveOf = (checksum: unknown) => [
+    { "platforms.linux-x64": { checksum: `sha256:${String(checksum)}` } },
+  ]
+  expect(locked["wasi-sdk"]).toMatchObject(archiveOf(env.WASI_SDK_SHA256))
   const optimizer = repositoryText(".github/actions/program-optimizer/action.yml")
   const [, archive] = /printf '%s {2}%s\\n' ([0-9a-f]{64}) "\$scratch\/binaryen.tar.gz"/.exec(
     optimizer,
   )!
-  expect(lock).toContain(`checksum = "sha256:${archive}"`)
+  expect(locked.binaryen).toMatchObject(archiveOf(archive))
 })
 
 test("a change names the jobs that it starts", () => {

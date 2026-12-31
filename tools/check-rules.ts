@@ -36,6 +36,11 @@ function lackingHere(need: Need): string | undefined {
   return `can't make namespaces for several users here: ${String(stderr).trim()}`
 }
 
+const BROWSERS = [chromium, firefox, webkit].map((browser) => ({
+  engine: browser.name(),
+  missing: existsSync(browser.executablePath()) ? undefined : "needs bin/setup --browsers",
+}))
+
 const Depth = { Short: "short", All: "all", ShortOnly: "short only" } as const
 type Depth = (typeof Depth)[keyof typeof Depth]
 
@@ -57,6 +62,8 @@ export interface Check {
   /** What the others read. When it fails, they would judge something old. */
   readonly isFirst?: boolean
   readonly needs?: Need
+  /** What `bin/setup` would add. */
+  readonly missing?: string
 }
 interface Rule {
   /** `short only` is for what a longer check of `--all` contains. */
@@ -264,7 +271,7 @@ const RULES: readonly Rule[] = [
     depth: Depth.All,
     when: starts("browser"),
     checks: () =>
-      browsersHere().flatMap((engine) => [
+      BROWSERS.flatMap(({ engine, missing }) => [
         {
           ...suites(
             `the kernel in ${engine}`,
@@ -276,17 +283,12 @@ const RULES: readonly Rule[] = [
             "5",
           ),
           needs: Need.Linux,
+          missing,
         },
-        script("test:browser", "15 min", "--engine", engine),
+        { ...script("test:browser", "15 min", "--engine", engine), missing },
       ]),
   },
 ]
-
-function browsersHere(): string[] {
-  return [chromium, firefox, webkit]
-    .filter((browser) => existsSync(browser.executablePath()))
-    .map((browser) => browser.name())
-}
 
 export interface Plan {
   readonly checks: readonly Check[]
@@ -302,7 +304,8 @@ export function plan(
   const wanted = RULES.filter(({ depth, when }) => depth !== skipped && when(change)).flatMap(
     ({ checks }) => checks(change),
   )
-  const reasonOf = ({ needs }: Check) => (needs === undefined ? undefined : lacks(needs))
+  const reasonOf = ({ needs, missing }: Check) =>
+    (needs === undefined ? undefined : lacks(needs)) ?? missing
   return {
     checks: Array.from(new Map(wanted.map((check) => [check.name, check])).values()).filter(
       (check) => reasonOf(check) === undefined,

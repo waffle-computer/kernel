@@ -50,6 +50,15 @@ test("the core for tests is built once, before each suite that opens it", () => 
   }
 })
 
+test("the long checks name each browser, also one that isn't installed", () => {
+  const { checks, leftOut } = planOf(true, undefined, "packages/waffle/browser/net/outbound.ts")
+  const named = namesOf(checks).concat(leftOut).join("\n")
+  for (const engine of ["chromium", "firefox", "webkit"]) {
+    expect(named).toContain(`the kernel in ${engine}`)
+    expect(named).toContain(`test:browser --engine ${engine}`)
+  }
+})
+
 test("a check that this computer can't run is named with its reason", () => {
   const pipes = "packages/waffle/tests/programs/pipes/pipe-ends.c"
   expect(namesOf(planOf(false, undefined, pipes).checks)).toContain("the programs that changed")
