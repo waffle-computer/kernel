@@ -8,25 +8,25 @@ imports resolve to generated files. See [architecture](architecture.md).
 
 ## Set up
 
-You need [Bun](https://bun.sh) and the Rust toolchain pinned in `rust-toolchain.toml`. Building wafflify for WebAssembly and the kernel's core also need `rustup target add wasm32-unknown-unknown`. CI uses Bun 1.4.4. From the repository root:
+Run `bin/setup`, as [Contributing](../CONTRIBUTING.md) says. `mise.toml` lists the tools and `mise.lock` their checksums, for [mise](https://mise.jdx.dev). `bin/mise` gets one pinned version of mise when you have none. After a change of a version, run `bin/mise lock --platform linux-x64,linux-arm64,macos-arm64`. `rust-toolchain.toml` has the version and the targets of Rust. `bun run test:ci` compares Bun, Node, the WASI SDK and Binaryen with CI's.
+
+If you have the tools already, these are the steps without mise:
 
 ```sh
 bun install --frozen-lockfile
 bun install --cwd site --frozen-lockfile
+bun run sim:install
 bun run prepare:package
+bun packages/waffle/tests/kernel/fetch-programs.ts   # prints the variable for tests that start released programs
 ```
 
-`bun run prepare:package` writes the Node entry points under `packages/waffle/dist/`. `packages/waffle/dist/` is ignored, and CI fails if `git ls-files packages/waffle/dist` lists anything.
+`bun run prepare:package` builds the kernel's core and Wafflify, for which Rust needs a C compiler, and writes the Node entry points under `packages/waffle/dist/`. Git ignores that folder, and CI fails if `git ls-files packages/waffle/dist` lists anything. Run it again after a commit: some tests compare the packaged tools with `HEAD`.
 
 ## Check your change
 
-Run the local checks from the repository root. [Quality gates](quality.md) explains which checks CI selects for a change.
+`bin/check` picks the checks. It reads the path filters of [CI](../.github/workflows/ci.yml) with `tools/ci-selection.ts`, so it names the jobs that a pull request will start. `tools/check-change.ts` decides which of their checks are worth running before that. The unit tests are those that import something you changed. A test that only reads or starts a changed file isn't found that way, and CI runs it.
 
-```sh
-bun run quality
-bun run test
-bun run size
-```
+The commands behind it, from the repository root:
 
 - `bun run quality` runs lint, format check, three TypeScript configurations, the landing site's type check, unused-code detection, duplicate detection and the probes that prove each gate fails when it should. [Quality gates](quality.md) lists what each one covers.
 - `bun run test` runs the unit tests and gives each test 30 s, unless it sets its own limit, before it counts as hung. CI uses the same limit. To run one file, pass its path: `bun test packages/waffle/tests/runtime-size.test.ts`. The limit is the same then, because both `bunfig.toml` load `packages/waffle/scripts/hang-cap.ts`.
