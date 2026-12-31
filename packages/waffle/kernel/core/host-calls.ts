@@ -297,7 +297,7 @@ export interface KernelExports {
 export interface WithoutLock {
   holds_back(caller: number, bits: number): number
   is_brought_alone(caller: number, what: bigint): number
-  abandon(caller: number): undefined
+  abandon(caller: number, now: number): undefined
   release_retired(caller: number, gone: number): undefined
   count_memory(caller: number, pages: number): number
   count_memories(caller: number, change: number): number
@@ -598,8 +598,9 @@ export abstract class HostCalls {
     }
   }
   /**
-   * Comes after each call that was cut off, as by a full stack: takes back what it left half done, and gives the lock back, for
-   * which others may wait. It may run out of stack too. Then the lock stays with this Worker, whose next call repairs it.
+   * Comes after each call that was cut off, as by a full stack: takes back what it left half done, goes on with a process that it was
+   * ending, and gives the lock back, for which others may wait. It may run out of stack too. Then the lock stays with this Worker,
+   * whose next call repairs it.
    *
    * It throws when the call has found a broken table: this Worker makes no more calls then.
    */
@@ -607,7 +608,7 @@ export abstract class HostCalls {
     // Before the lock is given back, because then this Worker does what the page has left for it, and that is a change of its own.
     this.around.handles?.forgetChange()
     // Whose call it was makes no difference.
-    this.withoutLock("abandon", this.caller(0))
+    this.withoutLock("abandon", this.caller(0), sharedNow())
     this.around.broken?.mustBeWhole()
   }
   /** Makes a call that takes no lock. */

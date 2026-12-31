@@ -1943,7 +1943,7 @@ the last thread leaves for a program that was ended before
 a thread that is not the first leaves last for the next program
   before: processes #4382da7f, rest #84354369
   after: calls #74df5a58, processes #872ac390, woken #60f3fdb3, rest #cbe4d67c
-  stopped between 1: processes #793ea18e, rest #b923596d
+  stopped between 1: processes #5780c976, rest #b923596d
 
 close the program that was read
   before: files #69025cee, processes #119420f8, rest #13ad6913
@@ -2110,8 +2110,8 @@ give up what was kept
 end with something that was kept
   before: files #a0feb631, processes #256436ef, rest #84354369
   after: calls #47b7a56f, files #3e8e7a8b, processes #d03b5290, woken #faebc92d
-  stopped between 1: files #3e8e7a8b, processes #f1f3b64c
-  stopped between 2: files #3e8e7a8b, processes #86c1a488
+  stopped between 1: files #3e8e7a8b, processes #712bbef4
+  stopped between 2: files #3e8e7a8b, processes #05f9ad30
 
 hand on what was kept
   before: processes #2ec244e4
@@ -3680,17 +3680,17 @@ a signal to handle that the next program gets
 leave with a signal whose handler has not begun
   before: processes #dcd028af, rest #3ab926f4
   after: calls #74df5a58, processes #1ef0c5e0, woken #faebc92d, rest #12c17d0f
-  stopped between 1: processes #d24c74a3
+  stopped between 1: processes #6132dca0
 
 the same when the next program holds that signal back
   before: processes #f508b017, rest #3ab926f4
   after: calls #74df5a58, processes #20b53c15, woken #faebc92d, rest #12c17d0f
-  stopped between 1: processes #d24c74a3
+  stopped between 1: processes #6132dca0
 
 the same with the end of a thread that was to be handled
   before: processes #bbf5c317, rest #3ab926f4
   after: calls #74df5a58, processes #7f5790f7, woken #faebc92d, rest #12c17d0f
-  stopped between 1: processes #13b85503
+  stopped between 1: processes #a29ebd00
 
 the same when no program comes
   before: processes #747242a3, rest #84354369
@@ -3832,6 +3832,7 @@ the first thread leaves, and sees to the alarm
 the alarm goes to the next program
   before: processes #73e0397d, rest #3ab926f4
   after: calls #74df5a58, processes #12b170b2, woken #faebc92d, rest #12c17d0f
+  stopped between 1: processes #8ee667fd
 
 open a file for a child
   after: calls #2f16f244, files #6643f876, processes #245e5d18, rest #13ad6913
