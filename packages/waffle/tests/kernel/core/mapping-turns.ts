@@ -31,7 +31,10 @@ import {
   rights,
   startSibling,
   State,
-  Turn, HOME, OTHER } from "./mapping-table.ts"
+  Turn,
+  HOME,
+  OTHER,
+} from "./mapping-table.ts"
 import { FIRST, SECOND } from "./memory-groups/workers.ts"
 
 const core = coreNamed(process.env.LAB_CORE)

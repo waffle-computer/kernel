@@ -29,7 +29,10 @@ import {
   PART,
   startSibling,
   Turn,
-  Side, HOME, OTHER } from "./mapping-table.ts"
+  Side,
+  HOME,
+  OTHER,
+} from "./mapping-table.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 
 /** A lender, whose number is free. */

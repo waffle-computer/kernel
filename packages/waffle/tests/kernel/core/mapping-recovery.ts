@@ -27,7 +27,10 @@ import {
   RECIPIENTS,
   rights,
   startSibling,
-  Turn, HOME, OTHER } from "./mapping-table.ts"
+  Turn,
+  HOME,
+  OTHER,
+} from "./mapping-table.ts"
 import { memoryWord } from "./memory-groups/table.ts"
 import { FIRST, NOW, SECOND } from "./memory-groups/workers.ts"
 import { watch } from "./version.ts"

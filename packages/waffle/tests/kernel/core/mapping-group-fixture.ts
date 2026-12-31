@@ -27,7 +27,10 @@ import {
   PART,
   RECIPIENTS,
   rights,
-  State, HOME, OTHER } from "./mapping-table.ts"
+  State,
+  HOME,
+  OTHER,
+} from "./mapping-table.ts"
 import { memoryWord } from "./memory-groups/table.ts"
 import { FIRST, halvesOf, NOW, SECOND, Workers } from "./memory-groups/workers.ts"
 

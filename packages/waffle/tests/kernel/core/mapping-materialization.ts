@@ -491,8 +491,7 @@ function filledMeanwhile(): void {
   const { image } = g
   const row = g.world.rowOf(SYSTEM)
   image.meanwhile = () => {
-    image.meanwhile = () =>
-      assert.equal(g.fills(row, standsFor(0), PROGRAMS[0]), 0)
+    image.meanwhile = () => assert.equal(g.fills(row, standsFor(0), PROGRAMS[0]), 0)
   }
   assert.equal(g.request({ ...long, fd }), 0)
   g.holds(PROGRAMS[0], LONG_PAGES)
