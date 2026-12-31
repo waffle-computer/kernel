@@ -1,19 +1,15 @@
 /** A guest maps a file in the memory of its group while a lost member may still write there. It calls the real bridge and waits as a
  * program does. LAB_CORE=rust or rust-checked, as mapping-materialization.ts. */
 import { strict as assert } from "node:assert"
-import { JS_TAG } from "../../../kernel/abi/gate.ts"
-import { THROWN } from "../../../kernel/abi/module-shape.ts"
-import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import type { Imports } from "../../../kernel/core/core.ts"
 import { SpawnHow } from "../../../kernel/core/shared-numbers.ts"
 import { Errno, P, PAGE_OWNER, Signal } from "../../../kernel/tables/layout.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { setProcessWord } from "../processes.ts"
 import { answering, newWorker } from "../world.ts"
-import { coreFile, withTheRest } from "./files.ts"
+import { coreFile } from "./files.ts"
 import { runCases } from "./findings.ts"
-import { Guest, OUT, PAGE, PAGES } from "./mapping-fixture.ts"
+import { Guest, OUT, PAGE, waitingCall } from "./mapping-fixture.ts"
 import { type GroupCalls, halvesOf, MEMBERS, NOW, ROWS } from "./memory-groups/workers.ts"
 import { Asleep } from "./program.ts"
 import { chooseCore, tablesWith } from "./version.ts"
@@ -69,34 +65,17 @@ class Member extends Guest {
     assert.equal(calls.runner_gone(caller, this.runner, NOW), 0)
   }
 
-  /** The bridge with the waits that a program has. */
   private besideHost(): Guest["call"] {
-    const { seat, calls } = this.world
-    const { kernel, modules } = this.core
-    const placement = parkPlacement(calls, () => this.park())
-    const waits = this.core.waitsOf(seat, calls, placement, () => assert.fail("nothing is moved"))
-    const module = modules.sharedBridge
+    const { kernel } = this.core
     const begin = kernel.mapping_begin as (...args: unknown[]) => unknown
     const counted = (...args: unknown[]): unknown => {
       this.begins++
       return begin(...args)
     }
-    const offered = {
-      program: { memory: this.memory, pages: () => PAGES },
+    return waitingCall(this, () => this.park(), {
       kernel: { ...kernel, mapping_begin: counted },
-      host: { ...waits, mapping_work: () => assert.fail("nothing is mapped here") },
-      turns: { budget: placement.budget, broken: seat.broken, [THROWN[1]]: JS_TAG },
-    } as unknown as Imports
-    const { exports } = new WebAssembly.Instance(module, withTheRest(module, offered))
-    ;(exports.current as WebAssembly.Global).value = this.caller
-    const call = exports["runtime_fs.mmap_shared"] as Guest["call"]
-    return (...args) => {
-      try {
-        return call(...args)
-      } catch (error) {
-        throw causeOf(seat, error)
-      }
-    }
+      work: () => assert.fail("nothing is mapped here"),
+    })
   }
 
   private park(): void {

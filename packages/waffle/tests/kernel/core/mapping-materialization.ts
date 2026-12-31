@@ -1,12 +1,8 @@
 /** An installed file whose contents are elsewhere when a program first maps it. The guest calls the real bridge, waits as a program
  * does, and gets the bytes through a real buffer. Run it with LAB_CORE=rust and rust-checked, as mapping-admission.ts. */
 import { strict as assert } from "node:assert"
-import { JS_TAG } from "../../../kernel/abi/gate.ts"
-import { THROWN } from "../../../kernel/abi/module-shape.ts"
-import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
 import { Access, Signal } from "../../../kernel/abi/wire.ts"
-import type { Imports } from "../../../kernel/core/core.ts"
 import { Making } from "../../../kernel/core/making.ts"
 import {
   MAX_MEMORY_OBJECTS,
@@ -25,7 +21,7 @@ import type { Question } from "../../../kernel/worker/task/questions.ts"
 import { NO_PROGRAM } from "../../../kernel/worker/task/unfinished.ts"
 import { endProcess } from "../processes.ts"
 import { AT_CWD, newWorker, OTHER } from "../world.ts"
-import { coreFile, withTheRest } from "./files.ts"
+import { coreFile } from "./files.ts"
 import { runCases } from "./findings.ts"
 import { Image, programOf, standsFor } from "./image.ts"
 import {
@@ -36,9 +32,9 @@ import {
   Operation,
   OUT,
   PAGE,
-  PAGES,
   partAt,
   READ,
+  waitingCall,
   Work,
 } from "./mapping-fixture.ts"
 import { finish } from "./mapping-pages/file.ts"
@@ -104,7 +100,10 @@ class LazyGuest extends Guest {
   readonly thePage = new OwnPage(this.world)
   private readonly mapping = new MappingCalls(this.core)
   private readonly homes = new Map<number, SharedArrayBuffer>()
-  override readonly call = this.besideHost()
+  override readonly call = waitingCall(this, () => this.park(), {
+    kernel: this.core.kernel,
+    work: this.doWork.bind(this),
+  })
 
   constructor() {
     super()
@@ -114,31 +113,6 @@ class LazyGuest extends Guest {
       this.unanswered.push(question)
     }
     this.output.fill(UNTOUCHED)
-  }
-
-  /** The bridge with the waits that a program has. */
-  private besideHost(): Guest["call"] {
-    const { seat, calls } = this.world
-    const { kernel, modules } = this.core
-    const placement = parkPlacement(calls, () => this.park())
-    const waits = this.core.waitsOf(seat, calls, placement, () => assert.fail("nothing is moved"))
-    const module = modules.sharedBridge
-    const offered = {
-      program: { memory: this.memory, pages: () => PAGES },
-      kernel,
-      host: { ...waits, mapping_work: this.doWork.bind(this) },
-      turns: { budget: placement.budget, broken: seat.broken, [THROWN[1]]: JS_TAG },
-    } as unknown as Imports
-    const { exports } = new WebAssembly.Instance(module, withTheRest(module, offered))
-    ;(exports.current as WebAssembly.Global).value = this.caller
-    const call = exports["runtime_fs.mmap_shared"] as Guest["call"]
-    return (...args) => {
-      try {
-        return call(...args)
-      } catch (error) {
-        throw causeOf(seat, error)
-      }
-    }
   }
 
   private park(): void {

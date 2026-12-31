@@ -1,4 +1,5 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { F } from "../../../kernel/tables/layout.ts"
 import {
   MAX_SOCKETS,
@@ -7,12 +8,13 @@ import {
   Socket,
   SOCKET_BASE,
 } from "../../../kernel/tables/rows.ts"
-import { SocketState } from "../../../kernel/tables/sockets.ts"
+import { Domain, SocketState } from "../../../kernel/tables/sockets.ts"
 import { orphansOf } from "../audit/handles.ts"
 import { OTHER } from "../world.ts"
 import { Findings } from "./findings.ts"
+import { LOCAL, Meeting, SERVICE } from "./page-sockets.ts"
 import { BUFFER } from "./program.ts"
-import { COUNT, FLAGS, RESULT } from "./socket-steps.ts"
+import { COUNT, FLAGS, RESULT, unix } from "./socket-steps.ts"
 import { Talker } from "./talker.ts"
 
 const FDS = 1024
@@ -99,4 +101,21 @@ export function joinedSockets() {
   const pair = new Channel(f, h).pair()
   if (f.wrong.length > 0) throw new Error(f.wrong.join("; "))
   return { world: h.world, sockets: pair.map((fd) => h.row(fd, F.Target)) }
+}
+
+/** A program connects to a service of the page. It has `client` in `c`, and the page has the other end as `fd`. */
+export function connectedToPage(f: Findings) {
+  const meeting = new Meeting(f)
+  const { h, core, page, slot } = meeting
+  const c = new Channel(f, h)
+  const service = meeting.open(LOCAL, true)
+  const from = h.world.rowOf("/open")
+  const bound = new PageFilesInRust(core).bindSocket({ slot, fd: service }, from, SERVICE)
+  f.equal("bind", bound.answer, 0)
+  f.equal("listen", page.listen(service, 1), 0)
+  const client = c.socket(Domain.UNIX)
+  f.equal("connect", c.connect(client, unix("/open/service")), 0)
+  const fd = page.accept(service)
+  f.isTrue("no connection", fd >= 0)
+  return { h, c, page, client, fd }
 }

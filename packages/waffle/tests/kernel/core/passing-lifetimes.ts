@@ -2,14 +2,13 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message, OptionLevel, SocketOption } from "../../../kernel/abi/socket-wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { Errno, F, NONE, P } from "../../../kernel/tables/layout.ts"
 import { Domain } from "../../../kernel/tables/sockets.ts"
 import { countsOf } from "../audit/counts.ts"
 import { GONE, USERS } from "../world.ts"
-import { Channel } from "./file-channel.ts"
+import { Channel, connectedToPage } from "./file-channel.ts"
 import type { Cases, Findings } from "./findings.ts"
-import { LOCAL, Meeting, SERVICE, isSame } from "./page-sockets.ts"
+import { isSame } from "./page-sockets.ts"
 import { BUFFER } from "./program.ts"
 import { childOf } from "./relatives.ts"
 import { capacity } from "./socket-pollers.ts"
@@ -160,18 +159,7 @@ export const lifetimes: Cases = {
     c.checkCounts(0, 0)
   },
   "the page's plain read ends at the control boundary and drops the file"(f) {
-    const meeting = new Meeting(f)
-    const { h, core, page, slot } = meeting
-    const c = new Channel(f, h)
-    const service = meeting.open(LOCAL, true)
-    const files = new PageFilesInRust(core)
-    const bound = files.bindSocket({ slot, fd: service }, h.world.rowOf("/open"), SERVICE)
-    f.equal("bind", bound.answer, 0)
-    f.equal("listen", page.listen(service, 1), 0)
-    const client = c.socket(Domain.UNIX)
-    f.equal("connect", c.connect(client, unix("/open/service")), 0)
-    const fd = page.accept(service)
-    f.isTrue("no connection", fd >= 0)
+    const { h, c, page, client, fd } = connectedToPage(f)
     const file = h.open("/open/a")
     c.program.fill(BYTE, 1)
     f.equal("send", c.sendFiles(client, [file]), 0)

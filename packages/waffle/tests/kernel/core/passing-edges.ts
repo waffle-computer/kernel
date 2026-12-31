@@ -5,18 +5,17 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { AREA } from "../../../kernel/core/area.ts"
-import { PageFilesInRust } from "../../../kernel/core/page-files-in-rust.ts"
 import { F } from "../../../kernel/tables/layout.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import { BUFFER as WINDOW, Lanes, NET, OUT as LANE_OUT } from "./behind-lanes.ts"
 import { coreNamed } from "./builds.ts"
-import { Channel } from "./file-channel.ts"
+import { Channel, connectedToPage } from "./file-channel.ts"
 import { coreFile } from "./files.ts"
 import { type Cases, type Findings, onWaits, runCases } from "./findings.ts"
-import { isSame, LOCAL, Meeting, SERVICE } from "./page-sockets.ts"
+import { isSame } from "./page-sockets.ts"
 import { BUFFER } from "./program.ts"
 import { childOf } from "./relatives.ts"
-import { FLAGS, RESULT, unix } from "./socket-steps.ts"
+import { FLAGS, RESULT } from "./socket-steps.ts"
 import { stream } from "./two-ends.ts"
 import { chooseCore } from "./version.ts"
 
@@ -146,18 +145,7 @@ const cases: Cases = {
     }
   },
   "the page's read, which hears of no files, ends in front of such a message"(f) {
-    const meeting = new Meeting(f)
-    const { h, core, page, slot } = meeting
-    const c = new Channel(f, h)
-    const service = meeting.open(LOCAL, true)
-    const files = new PageFilesInRust(core)
-    const bound = files.bindSocket({ slot, fd: service }, h.world.rowOf("/open"), SERVICE)
-    f.equal("bind", bound.answer, 0)
-    f.equal("listen", page.listen(service, 1), 0)
-    const client = c.socket(Domain.UNIX)
-    f.equal("connect", c.connect(client, unix("/open/service")), 0)
-    const fd = page.accept(service)
-    f.isTrue("no connection", fd >= 0)
+    const { h, c, page, client, fd } = connectedToPage(f)
     const file = h.open("/open/a")
     let sent = 0
     for (const [bytes, ...own] of [[BEFORE], [WITH_FILE, file], [AFTER]] as const) {

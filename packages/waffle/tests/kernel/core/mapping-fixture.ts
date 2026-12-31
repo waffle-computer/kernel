@@ -4,6 +4,7 @@ import { strict as assert } from "node:assert"
 import { RIGHT_READ, RIGHT_WRITE } from "../../../kernel/abi/wire.ts"
 import { JS_TAG, newBroken } from "../../../kernel/abi/gate.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
+import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import type { Imports } from "../../../kernel/core/core.ts"
 import type { KernelExports } from "../../../kernel/core/host-calls.ts"
 import {
@@ -280,5 +281,38 @@ export class Guest {
     const retired = this.kernel.mapping_retire(this.caller, part, 0)
     assert.ok(retired === 0 || retired === 1)
     if (retired) assert.equal(this.words[partAt(part) + MemoryPart.State], State.Leaving)
+  }
+}
+
+interface Beside {
+  readonly kernel: object
+  readonly work: (caller: number, work: number, first: number, bytes: number) => number
+}
+/** The guest's call through a bridge with the waits that a program has. `park` comes each time that the program sleeps. */
+export function waitingCall(
+  guest: Guest,
+  park: () => void,
+  { kernel, work }: Beside,
+): Guest["call"] {
+  const { core, memory, caller, world } = guest
+  const { seat, calls } = world
+  const placement = parkPlacement(calls, park)
+  const waits = core.waitsOf(seat, calls, placement, () => assert.fail("nothing is moved"))
+  const module = core.modules.sharedBridge
+  const offered = {
+    program: { memory, pages: () => PAGES },
+    kernel,
+    host: { ...waits, mapping_work: work },
+    turns: { budget: placement.budget, broken: seat.broken, [THROWN[1]]: JS_TAG },
+  } as unknown as Imports
+  const { exports } = new WebAssembly.Instance(module, withTheRest(module, offered))
+  ;(exports.current as WebAssembly.Global).value = caller
+  const call = exports["runtime_fs.mmap_shared"] as Guest["call"]
+  return (...args) => {
+    try {
+      return call(...args)
+    } catch (error) {
+      throw causeOf(seat, error)
+    }
   }
 }
