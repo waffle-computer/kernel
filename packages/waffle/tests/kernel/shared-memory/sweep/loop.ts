@@ -5,7 +5,7 @@ import { Busy, MappingCalls } from "../../../../kernel/shared-memory/calls.ts"
 import type { Homes } from "../../../../kernel/shared-memory/sweep/keeper.ts"
 import { pause } from "../../../../kernel/shared-memory/sweep/steps.ts"
 import { doubtFile } from "../../../../store/disk/disk-hold.ts"
-import { type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
+import { type DiskMail, type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS, SegmentUse } from "../../../../store/disk/space.ts"
 import { DISK_OWNER, LANES } from "../../../../kernel/tables/layout.ts"
 import { Head } from "../../../../kernel/tables/store.ts"
@@ -27,6 +27,8 @@ export const FILLER = "/open/filler"
 export const FILLED = 33
 /** Pages behind these are only for the last few places. */
 const FILLER_PAGES = 4000
+/** The page and the program are in this thread too, so the disk Worker may never sleep without hearing them. */
+const ALWAYS_DUE: DiskMail = { isDue: () => true, heard: () => new Promise(() => {}) }
 /** Whoever never waits for anything looks for ever, and then no timer ends the test either. */
 const LOOKS_MOST = 4000
 
@@ -124,7 +126,7 @@ export class Loop {
     const isThere = async (): Promise<boolean> => this.isThere
     const opened = { isLost: false, isSiteKept: isThere, isCurrent: isThere, reopen: isThere }
     const file = Object.assign(volume.file, { ...opened, close() {} }) as unknown as OpenFile
-    const job = { w, at, owner: DISK_OWNER + 1, disk, file, mapped, receiveMessages: true }
+    const job = { w, at, owner: DISK_OWNER + 1, disk, file, mapped, mail: ALWAYS_DUE }
     this.ended = runDisk({ ...job, takeLock: nothing, giveLockBack: nothing }).catch(
       (error: unknown) => {
         if (this.isThere) this.scene.errors.push(error)

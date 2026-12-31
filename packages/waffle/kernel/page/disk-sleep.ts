@@ -8,6 +8,7 @@ import type { TableOwner } from "../core/host/table-owner.ts"
 import type { KernelLayout } from "../tables/memory.ts"
 import type { RustCore } from "../core/core.ts"
 import { sleep } from "../tables/sleep.ts"
+import { workerBuffers } from "../shared-memory/delivery/worker.ts"
 import { DiskSweep } from "../shared-memory/sweep/disk.ts"
 
 /** Its number in the lock of the file store. */
@@ -46,7 +47,7 @@ export async function keepSaving(open: OpenVolume): Promise<void> {
     disk,
     file,
     sleep: diskSleep(w, kernel),
-    receiveMessages: Boolean(core),
+    mail: core && workerBuffers(core),
     mapped: core && new DiskSweep(core, disk.loader),
     takeLock: async (signal) => void (giveBack = await take(signal)),
     giveLockBack: () => giveBack(),

@@ -2,6 +2,7 @@ import { Answer, type RustCore } from "../../core.ts"
 import { DISK_OWNER, Errno } from "../../tables/layout.ts"
 import { BufferAction, MappingCalls, PartState } from "../calls.ts"
 import { type FromPage, RECHECK_MS, type ToPage } from "./mail.ts"
+import { owes } from "./table.ts"
 
 interface Waiting {
   readonly request: number
@@ -31,6 +32,8 @@ export class WorkerBuffers {
   private readonly calls: MappingCalls
   private readonly caller: number
   private readonly owner: number
+  private readonly words: Int32Array
+  private tellHeard = (): void => {}
   private next = 0
   private closed = false
 
@@ -41,6 +44,7 @@ export class WorkerBuffers {
     this.calls = new MappingCalls(core)
     this.caller = core.caller(0)
     this.owner = core.worker
+    this.words = new Int32Array(core.modules.tables.buffer)
   }
 
   get(part: number): SharedArrayBuffer | undefined {
@@ -68,6 +72,20 @@ export class WorkerBuffers {
     if (!this.closed) this.post({ leavingPart: part })
   }
 
+  /**
+   * This Worker has to go back to its event loop: a message is on its way, or a timer has to finish a drop or a request. A Worker that
+   * would else sleep without hearing messages reads its wake word before it asks this.
+   */
+  isDue(): boolean {
+    if (this.closed) return false
+    return this.pending.size > 0 || owes(this.words, this.owner, (part) => this.homes.has(part))
+  }
+
+  /** Settled when what is due may have changed. Only the last one who asks hears it. */
+  heard(): Promise<void> {
+    return new Promise((resolve) => (this.tellHeard = resolve))
+  }
+
   /** A disk Worker can serve another mount after this one. */
   close(): void {
     this.closed = true
@@ -77,6 +95,11 @@ export class WorkerBuffers {
 
   receive(message: FromPage): void {
     if (this.closed) return
+    this.take(message)
+    this.tellHeard()
+  }
+
+  private take(message: FromPage): void {
     if ("forgetPart" in message) {
       const part = message.forgetPart
       this.finish(part, Errno.AGAIN)
@@ -115,6 +138,7 @@ export class WorkerBuffers {
     clearTimeout(waiting.timer)
     this.pending.delete(part)
     waiting.result.resolve(errno)
+    this.tellHeard()
   }
 
   /** The bit protects this row even across a lock retry. Forget the wrapper first. */
@@ -132,5 +156,6 @@ export class WorkerBuffers {
       return
     }
     if (result !== Answer.DONE) throw new Error(`cannot drop mapped part ${part} (${result})`)
+    this.tellHeard()
   }
 }

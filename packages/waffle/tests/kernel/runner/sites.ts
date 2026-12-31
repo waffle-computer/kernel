@@ -8,6 +8,7 @@ import { copyCore } from "../core/files.ts"
 import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { LAB, PACKAGE } from "./places.ts"
 import { buildTodaySite } from "./today.ts"
+import { TAB_DISK } from "../shared-memory/delivery/browser/shared.ts"
 
 const HOSTS = join(import.meta.dir, "../hosts")
 export const Site = {
@@ -31,6 +32,8 @@ export const Site = {
   Calls: "calls",
   /** It shows a page of a server inside, with the Workers that the package ships. */
   Preview: "preview",
+  /** Buffers of mapped files, for both kinds of disk Workers that ship. */
+  Delivery: "delivery",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -71,6 +74,7 @@ const SHIPPED: Entries = {
   // Only for a case that asks for it.
   "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }
+const DELIVERY = join(HOSTS, "../shared-memory/delivery/browser")
 const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>> = {
   [Site.New]: () => newEntries({}),
   [Site.Checked]: () => newEntries({}),
@@ -93,6 +97,12 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
     "card-worker.js": join(HOSTS, "../page/api/windows/display-worker.ts"),
   }),
   [Site.Preview]: () => ({ ...SHIPPED, "page.js": join(HOSTS, "../preview/page.ts") }),
+  [Site.Delivery]: () => ({
+    ...SHIPPED,
+    "page.js": join(DELIVERY, "page.ts"),
+    "worker.js": join(DELIVERY, "worker.ts"),
+    [TAB_DISK]: join(PACKAGE, "kernel/tabs/disk-worker.ts"),
+  }),
   [Site.Package]: () => SHIPPED,
 }
 

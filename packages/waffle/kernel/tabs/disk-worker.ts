@@ -6,6 +6,7 @@
 import "../core-install.ts"
 import { DiskSweep } from "../shared-memory/sweep/disk.ts"
 import { DiskInbox, type ToDisk as BufferMail } from "../shared-memory/delivery/disk.ts"
+import { workerBuffers } from "../shared-memory/delivery/worker.ts"
 import { diskStart } from "../core/disk/parts.ts"
 import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
@@ -74,7 +75,7 @@ async function mount(setup: DiskSetup): Promise<void> {
   const mapped = core && new DiskSweep(core, disk.loader)
   try {
     await runDisk({
-      receiveMessages: Boolean(core),
+      mail: core && workerBuffers(core),
       mapped,
       w,
       at: setup.at,

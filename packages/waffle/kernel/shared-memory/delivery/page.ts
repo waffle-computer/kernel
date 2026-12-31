@@ -6,17 +6,17 @@ import {
 import { Answer, type RustCore } from "../../core.ts"
 import { DISK_OWNER, Errno } from "../../tables/layout.ts"
 import { BufferAction, PartState } from "../calls.ts"
-import { StoreNotes } from "../exchange/contract.ts"
+import { PIECE_WITH_NOTE } from "../home.ts"
 import type { FromPage, Recipient, ToPage } from "./mail.ts"
 import { known, PageTable, pause } from "./table.ts"
 
 const LABEL = "control"
-const PIECE_BYTES = StoreNotes.piece + BigUint64Array.BYTES_PER_ELEMENT
 const SHARED = 1
 
 interface Destinations {
   all(): Iterable<Recipient>
   current(target: Recipient): boolean
+  /** After something was posted to it, or its bit was taken back. It may sleep without hearing messages. */
   wake(owner: number): void
   failed(error: unknown): void
 }
@@ -61,14 +61,14 @@ export class PageBuffers {
   }
 
   receive(target: Recipient, message: ToPage): void {
-    if (!this.workers.current(target)) return
+    // It asks for nothing, and the row is read again. The Worker may have been ended right after it retired the part, while others still
+    // have the buffer.
     if ("leavingPart" in message) return this.leaving(message.leavingPart)
+    if (!this.workers.current(target)) return
     const { wantPart: part, request } = message
     const result = this.queue(part, () => this.deliver(part, target))
-    void result.then((errno) => {
-      if (!this.table.closed && this.workers.current(target))
-        this.post(target, { answeredPart: part, request, errno })
-    })
+    // Whoever hears nothing would wait for ever.
+    void result.then((errno) => this.insist(target, { answeredPart: part, request, errno }))
   }
 
   /** After the save owner has entered Leaving and let go of Busy. */
@@ -143,7 +143,7 @@ export class PageBuffers {
     try {
       return this.ledger.buffer(LABEL, {
         kind: "fixed-buffer",
-        length: bytes(pieces * PIECE_BYTES),
+        length: bytes(pieces * PIECE_WITH_NOTE),
       })
     } catch (error) {
       if (!(error instanceof SharedMemoryAdmissionError || error instanceof RangeError)) throw error
@@ -173,9 +173,11 @@ export class PageBuffers {
     if (result !== SHARED) return result === Answer.DONE ? Answer.DONE : -result
     // The post threw. Nobody received this instance, and this row's next
     // delivery cannot start before we have undone this particular Share.
-    const undone = await this.table.change(part, BufferAction.Drop, owner)
+    const undone = await this.onceNotBusy(part, BufferAction.Drop, owner)
     if (undone !== Answer.DONE && !this.table.closed)
       throw new Error(`cannot undo delivery of mapped part ${part} (${undone})`)
+    // It may have seen the bit and stay awake for a message that never comes.
+    this.workers.wake(owner)
     return Errno.IO
   }
 
@@ -195,21 +197,26 @@ export class PageBuffers {
     if (state !== PartState.Leaving || !row) return Errno.AGAIN
     for (const target of this.workers.all()) {
       if (!known(row, target.number)) continue
-      await this.recall(part, target)
+      await this.insist(target, { forgetPart: part })
     }
-    for (;;) {
-      const result = await this.table.change(part, BufferAction.Free)
-      if (result !== -Errno.BUSY) {
-        if (result === Answer.DONE) this.release(part)
-        return Math.abs(result)
-      }
+    const result = await this.onceNotBusy(part, BufferAction.Free)
+    if (result === Answer.DONE) this.release(part)
+    return Math.abs(result)
+  }
+
+  /** Posts again until that works or the Worker is gone. */
+  private async insist(target: Recipient, message: FromPage): Promise<void> {
+    while (!this.table.closed && this.workers.current(target)) {
+      if (this.post(target, message)) return
       await pause()
     }
   }
 
-  private async recall(part: number, target: Recipient): Promise<void> {
-    while (!this.table.closed && this.workers.current(target)) {
-      if (this.post(target, { forgetPart: part })) return
+  /** A Worker can hold the part for a moment, also with nothing but the mark of a buffer that never came. */
+  private async onceNotBusy(part: number, action: BufferAction, owner?: number): Promise<number> {
+    for (;;) {
+      const result = await this.table.change(part, action, owner)
+      if (result !== -Errno.BUSY) return result
       await pause()
     }
   }
