@@ -3,9 +3,11 @@
 //! an edit that looks again at everything the steps before have relied on.
 //!
 //! A longer file: charge the pages, clear each home behind the end, publish.
-//! A shorter one: publish and free the pages, then clear each home. Only the
-//! homes can keep old bytes behind the end, and every growth clears them. So
-//! a Worker may stop between any two steps.
+//! A shorter one: publish and free the pages, then clear each home. With more
+//! pages than one edit can free, each edit publishes how far it has come, as
+//! for a file that nobody maps. Only the homes can keep old bytes behind the
+//! end, and every growth clears them. So a Worker may stop between any two
+//! steps.
 use super::access::{self, Part};
 use super::backing::Exposed;
 use crate::asks::identity;
@@ -25,7 +27,7 @@ use ground::Cut;
 use ground::edit::{Edit, edit};
 use ground::host;
 use ground::ids::{FileId, HandleId, InodeId, Node, Owner};
-use ground::lock::{self, Outside, Quiet};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::Area;
 use ground::tables::store::{Inode, PAGE_BYTES};
@@ -110,6 +112,14 @@ pub(super) fn forget(area: &Area) {
         area.need_first().put(0);
     }
 }
+/// The call that asks has cut the file before, while nobody had mapped what it
+/// cut. So the resize begins in the middle of that.
+#[inline(always)]
+pub(crate) fn goes_on(area: &Area) {
+    if area.need_first().is(RESIZE) {
+        area.reply().at(1).put(Goal::Cut as i32);
+    }
+}
 /// The same call begins once more, with fewer bytes.
 #[inline(always)]
 pub(crate) fn once_more(area: &Area) {
@@ -148,7 +158,8 @@ struct Plan {
     file: Whose,
     goal: Goal,
     end: u64,
-    /// The size that the plan is for, or for `Clear` how far old bytes go.
+    /// The size that the plan is for. Once a part is cut off, how far old
+    /// bytes go: a cut has none before that, and `Clear` begins with it.
     old: u64,
     losses: u32,
     /// Homes before this byte are clear.
@@ -192,7 +203,7 @@ fn high(pair: u64) -> i32 {
 
 impl Plan {
     #[inline(always)]
-    fn begin(me: Caller) -> Result<(), Errno> {
+    fn begin(me: Caller) -> Result<Progress, Errno> {
         let area = me.area();
         if !area.need_first().is(RESIZE) {
             return Err(Errno::EINVAL);
@@ -209,6 +220,10 @@ impl Plan {
             // The write that comes next asks that by itself.
             seen = Seen::NOTHING;
         }
+        if goal == Goal::Cut {
+            // Its own cut has changed what the page has seen.
+            seen = Seen::NOTHING;
+        }
         let plan = Plan {
             file: Whose { inode, number },
             goal,
@@ -219,7 +234,7 @@ impl Plan {
             seen,
         };
         plan.save(area);
-        Ok(())
+        Ok(plan.progress())
     }
     #[inline(always)]
     fn load(area: &Area) -> Result<Plan, Errno> {
@@ -256,10 +271,10 @@ impl Plan {
     }
     #[inline(always)]
     fn progress(&self) -> Progress {
-        if self.is_published() {
-            Progress::Published
-        } else {
-            Progress::More
+        match self.goal {
+            Goal::Clear => Progress::Published,
+            Goal::Cut => Progress::Shorter,
+            Goal::Size | Goal::Grow | Goal::Gap => Progress::More,
         }
     }
 }
@@ -299,6 +314,13 @@ impl Seen {
         stage.put_long(slot::SINCE, self.since as u64);
         stage.put_long(slot::OWN, self.own as u64);
         stage.put_long(slot::CHANGED, self.changed as u64);
+    }
+    /// This step has put a new stamp on the contents.
+    #[inline(always)]
+    fn has_changed(&mut self, row: &Inode) {
+        if self.since != 0 {
+            self.own = row.contents().get();
+        }
     }
     /// Another length comes with another stamp, so that needs no look.
     #[inline(always)]
@@ -365,9 +387,9 @@ fn run(outside: &mut Outside, me: Caller, fd: i32, action: i32) -> Result<Progre
         drop_charged(me.number())?;
         // It has no part yet, and a need would lose the state. So this only
         // keeps the plan, before the step takes the tag away.
-        Plan::begin(me)?;
+        let progress = Plan::begin(me)?;
         access::begin_step(area);
-        return Ok(Progress::More);
+        return Ok(progress);
     }
     access::begin_step(area);
     let caller = me.number();
@@ -440,6 +462,12 @@ fn give_up(caller: u32, fd: i32) -> Result<(), Refusal> {
         return Ok(());
     }
     drop_charged(caller)?;
+    if plan.has_cut() {
+        return lock::with(&mut outside, me.worker, |locked| {
+            end_short(locked, caller, fd);
+            Ok(())
+        });
+    }
     let Plan { file, seen, .. } = plan;
     if target_of(me, fd, file).is_none() {
         return Ok(());
@@ -479,6 +507,22 @@ fn give_stamp_back(edit: Edit, caller: u32, fd: i32) {
     }
 }
 
+/// The cut ends on the way. The file is shorter by it, and those who watch the
+/// file have to hear of that.
+#[inline(never)]
+fn end_short(locked: Locked, caller: u32, fd: i32) {
+    let me = Caller::of(caller);
+    let Ok(Plan { file, .. }) = Plan::load(me.area()) else {
+        return;
+    };
+    if let Some(target) = target_of(me, fd, file) {
+        return publish(locked, me, target);
+    }
+    if let Some(inode) = file.there() {
+        tell(locked, told::WRITTEN, inode, By::Unknown, 0);
+    }
+}
+
 /// What a write looks at in its own edit. The host makes that write next. This
 /// takes no lock: the write compares the file, its size and its losses.
 #[inline(always)]
@@ -509,16 +553,21 @@ impl Plan {
         let inode = target.inode;
         let live = inode.row().size().get() as u64;
         self.follow(inode, live);
+        // All of a cut that has begun comes before what others do now. It only
+        // takes more away, and is over when there is nothing to take.
+        if self.has_cut() && live < self.end {
+            publish(*edit, me, target);
+            self.clear_later();
+            return Ok(true);
+        }
         // Under the same lock as the new length, or it could cut off what
         // somebody has written since.
         if !self.seen.is_still(inode.row()) {
             return Err(Errno::EAGAIN.into());
         }
-        let grows = self.goal != Goal::Size;
+        let grows = matches!(self.goal, Goal::Grow | Goal::Gap);
         if grows && self.prepare(edit, me, target, ms)? {
-            if self.seen.since != 0 {
-                self.seen.own = inode.row().contents().get();
-            }
+            self.seen.has_changed(inode.row());
             return Ok(true);
         }
         if self.goal == Goal::Gap {
@@ -526,20 +575,39 @@ impl Plan {
         }
         let more = writes::resize(edit, me.process, inode, self.end as f64, ms)?;
         if grows {
-            // Pages behind the new end belong to an allocation under way.
-            publish(edit, me, target);
+            publish(*edit, me, target);
             return Ok(false);
         }
-        if more {
-            // More pages than one edit can free. The steps for that wait for
-            // their model, and this one is taken back.
-            return Err(Errno::EAGAIN.into());
+        if more && inode.row().size().is(live as f64) {
+            // It has only freed pages behind the end, so far.
+            self.seen.has_changed(inode.row());
+            return Ok(true);
         }
-        publish(edit, me, target);
-        self.old = live;
+        // The page has seen a file that is there no more, and can't get its
+        // stamp back.
+        self.seen = Seen::NOTHING;
+        self.old = if self.has_cut() {
+            self.old.max(live)
+        } else {
+            live
+        };
+        self.goal = Goal::Cut;
+        if !more {
+            publish(*edit, me, target);
+            self.clear_later();
+        }
+        Ok(true)
+    }
+    /// The file is shorter by this call, and not yet as short as it has to be.
+    #[inline(always)]
+    fn has_cut(&self) -> bool {
+        self.goal == Goal::Cut
+    }
+    /// The file has its length. The homes come next.
+    #[inline(always)]
+    fn clear_later(&mut self) {
         self.goal = Goal::Clear;
         self.cursor = self.end;
-        Ok(true)
     }
 
     /// Clears the next home of a file that has its length. The call holds
@@ -558,7 +626,8 @@ impl Plan {
     fn follow(&mut self, inode: InodeId, live: u64) {
         let losses = inode.losses().get();
         let grows = matches!(self.goal, Goal::Grow | Goal::Gap);
-        if grows && self.old == live && self.losses == losses {
+        let is_same = grows && self.old == live && self.losses == losses;
+        if is_same || self.has_cut() {
             return;
         }
         if self.goal != Goal::Gap {
@@ -650,16 +719,16 @@ fn reserve(
 /// The file has the length that the call wants. Those who watch it hear of that
 /// with the same edit, and the call needs neither the file nor its pages.
 #[inline(always)]
-fn publish(edit: Edit, me: Caller, target: Target) {
+fn publish(locked: Locked, me: Caller, target: Target) {
     let Target { inode, handle } = target;
     match handle {
         Some(handle) => {
-            tell_open(*edit, told::WRITTEN, inode, handle);
-            end_charged(*edit, me.thread);
+            tell_open(locked, told::WRITTEN, inode, handle);
+            end_charged(locked, me.thread, inode);
         }
         None => {
-            tell(*edit, told::WRITTEN, inode, By::Unknown, 0);
-            end_cut(*edit, me.thread);
+            tell(locked, told::WRITTEN, inode, By::Unknown, 0);
+            end_cut(locked, me.thread);
         }
     }
 }

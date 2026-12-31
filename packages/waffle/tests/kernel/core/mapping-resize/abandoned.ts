@@ -280,6 +280,39 @@ export function besideAnother(f: Findings): void {
   }
 }
 
+/** Another thread makes the file as long as this call would, stores in it, and cuts it to the length from before. It has not cleared the
+ * parts that are mapped yet. This call has, but before that thread stored there. */
+export function storedAndCut(f: Findings): void {
+  let at = 1
+  while (cutsBeside(f, at)) at++
+  f.isTrue("it took steps", at > 3)
+}
+function cutsBeside(f: Findings, at: number): boolean {
+  const s = new Scene(f, { bytes: PIECE })
+  const slot = thread(s.h, s.h.task, true)
+  const host = new Host(s.host.core, slot, s.mapped.homes)
+  let came = false
+  host.between = (steps) => {
+    if (steps !== at || s.size === BOTH) return
+    came = true
+    f.equal("the other one grows it", s.resize(BOTH), 0)
+    leaveBehindEnd(s, PIECE)
+    s.host.between = () => {
+      if (s.size === PIECE) throw new Lost()
+    }
+    assert.throws(() => s.resize(PIECE), Lost)
+    s.host.between = undefined
+  }
+  f.equal(`stored and cut, step ${at}`, host.resize(s.fd, BOTH), 0)
+  host.between = undefined
+  f.equal(`stored and cut, step ${at}: length`, s.size, BOTH)
+  s.shows(`stored and cut, step ${at}: what is left`, 0, PIECE, OLD)
+  s.shows(`stored and cut, step ${at}: the rest`, PIECE, BOTH, 0)
+  endProcess(s.h.world.kernel, slot, THREAD_OVER)
+  s.finish()
+  return came
+}
+
 /** One change can't free so many pages. */
 export function manyPages(f: Findings): void {
   const s = new Scene(f, { bytes: PIECE, world: makeWorld(false, MANY_PAGES) })

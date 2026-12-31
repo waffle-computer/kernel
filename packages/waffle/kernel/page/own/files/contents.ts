@@ -330,22 +330,16 @@ export class Contents {
     await this.shorten(handle, name, size, length)
   }
   /**
-   * From a file as long as `from`. The kernel takes only so many pages of a mapped one away in one change, and none when there are more.
-   * Programs can change its length meanwhile. One that is short enough by then must not grow again, and what somebody appends after the
-   * last cut stays.
+   * From a file as long as `from`. Programs can change the length of a mapped one meanwhile. One that is short enough by then must not
+   * grow again, and what somebody appends after the cut stays.
    */
   private async shorten(handle: number, name: string, from: number, to: number): Promise<void> {
     if (from <= to) return
-    if (!this.files.mayBeMapped(handle)) {
-      await this.cut(handle, name, to)
-      return
-    }
-    for (let next = Infinity; next > to;) {
+    if (this.files.mayBeMapped(handle)) {
       const { size } = await this.steps.statOpen(handle, name)
       if (size <= to) return
-      next = Math.max(to, size - STEP)
-      await this.cut(handle, name, next)
     }
+    await this.cut(handle, name, to)
   }
   private cut(handle: number, name: string, length: number, seen?: StoreStat): Promise<number> {
     const cut = (): number => this.files.truncate(handle, length)

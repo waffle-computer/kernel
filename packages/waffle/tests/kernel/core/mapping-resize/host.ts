@@ -116,6 +116,8 @@ export class Host {
   /** The disk brings what was asked for. */
   serve: (() => void) | undefined
   steps = 0
+  /** What the last `open` that had more to cut has opened, also when that went no further. */
+  opened = -1
   /** What the last step of a resize has left. */
   private state = new Uint8Array(STATE_BYTES)
 
@@ -195,6 +197,7 @@ export class Host {
     const asks = this.tag === Need.Resize
     if (answer < OpenHas.TOO_LONG) return { opened: answer, asks }
     const opened = answer - OpenHas.TOO_LONG
+    this.opened = opened
     assert.equal(this.resize(opened, 0, Step.MORE | Step.LATER), 0)
     assert.equal(this.calls.let_go(this.caller), 0)
     return { opened, asks }
@@ -262,9 +265,9 @@ export class Host {
 
   /** One `pwrite` of what fits onto the stage: the count, or a negative errno. Below 0 it goes where the file's position is. */
   write(fd: number, from: number, bytes: Uint8Array): number {
-    return this.prepared(fd, () => {
+    return this.prepared(fd, (again) => {
       this.core.stage.set(bytes)
-      return this.calls.write(this.caller, fd, from, bytes.length, Step.WHOLE)
+      return this.calls.write(this.caller, fd, from, bytes.length, Step.WHOLE | again)
     })
   }
   /** A write whose gap is prepared for all of `bytes`, and which then has only the first `fewer` of them. */
@@ -288,14 +291,15 @@ export class Host {
     return written < 0 ? written : count
   }
   /** The write, once more when its gap is prepared, if it has one. */
-  private prepared(fd: number, write: () => bigint): number {
+  private prepared(fd: number, write: (again: number) => bigint): number {
     let state: Uint8Array | undefined
     let count = 0
     for (let tries = 0; tries < MOST; tries++) {
       const errno = this.made(() => {
         const ready = state ? this.action(fd, state, Resize.Ready) : 0
         if (ready < 0) return ready
-        const reply = write()
+        // It goes on in the open file that its thread keeps.
+        const reply = write(state ? Step.AGAIN : 0)
         count = valueOf(reply)
         return answerOf(reply)
       }, true)

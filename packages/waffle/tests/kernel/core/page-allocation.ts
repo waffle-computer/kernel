@@ -15,6 +15,7 @@ import {
   makeWorld,
   newTask,
   newWorker,
+  OTHER as PEER,
   tablesFor,
   USERS,
   WORKER,
@@ -554,6 +555,38 @@ export function allocationCases(make: (world: World) => Page): Cases {
       f.isTrue("a second step ran", seen)
       f.equal("still empty", h.look(FILE).size, 0)
       f.equal("all reservations returned", a.left(), a.free - 1)
+      a.finish()
+    },
+    "a longer file keeps what a peer appends, however many pages an allocation left behind it"(f) {
+      const h = new Hand(false).with(makeWorld(false, 4 * STEP_PAGES))
+      const pages = 2 * STEP_PAGES - 1 // the last page holds the map
+      const a = new Allocation(f, make, pages + 1, 0, pages * PAGE, h)
+      a.between(() => a.takeOne(), 6)
+      f.isTrue("more than a step remains", a.free - a.left() > STEP_PAGES + 2)
+      const fd = open(h, FILE, Open.CREAT)
+      const { world } = h
+      const { core, memory } = world.kernel
+      if (!(core instanceof TimedCore)) throw new Error("missing truncate clock")
+      const peer = newWorker(memory, world.at, PEER, world.tasks)
+      const append = (): void => {
+        const { size } = h.look(FILE)
+        h.with(peer).as(0)
+        f.equal("append", fillAt(h, fd, size, 1), 0)
+        h.with(world)
+      }
+      let steps = 1
+      core.afterFirstStep(() => {
+        steps++
+        append()
+      })
+      f.equal("grow", resize(h, fd, PAGE), 0)
+      core.beforeTime = undefined
+      f.equal("steps", steps, 1)
+      if (steps === 1) append()
+      f.equal("the appended byte stays", h.look(FILE).size, PAGE + 1)
+      f.equal("cut to zero", resize(h, fd, 0), 0)
+      f.equal("all reservations returned", a.left(), a.free - 1)
+      f.equal("close", close(h, fd), 0)
       a.finish()
     },
     "page memfd allocation keeps an old page and a writer's new byte"(f) {

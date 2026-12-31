@@ -16,7 +16,7 @@ import { Hand } from "../../../../../../lab/combined/core/cases.ts"
 import { type RustCore } from "../../core.ts"
 import { OpenFlag } from "../../../../kernel/tables/files.ts"
 import { LockTaken } from "../../../../kernel/tables/lock.ts"
-import { Head } from "../../../../kernel/tables/store.ts"
+import { Head, STEP_PAGES } from "../../../../kernel/tables/store.ts"
 import { Errno } from "../../../../vfs/errno.ts"
 import { chooseForFile } from "../../scene.ts"
 import { makeWorld } from "../../world.ts"
@@ -170,6 +170,46 @@ for (const [why, stop] of Object.entries(stops)) {
     two.free()
   })
 }
+
+inRust("the page cuts a very long mapped file with one call, over lengths in between", async () => {
+  const pages = 2 * STEP_PAGES + 88
+  const h = new Hand(false).with(makeWorld(false, 2048)).as(0)
+  const from = PART + pages * PAGE
+  const two = new Two(inTwoParts(from + PART, from, h))
+  const { file, own } = two
+  for (let at = PART; at < from; at += PAGE)
+    expect(writeAt(h, file.fd, at, fillText(h, "more"))).toBe(0)
+  const { rust } = own
+  const { truncate } = rust
+  const cuts = new Set<number>()
+  rust.truncate = (handle, bytes, seen) => {
+    cuts.add(bytes)
+    return truncate.call(rust, handle, bytes, seen)
+  }
+  const lengths: number[] = []
+  const answers: number[] = []
+  const core = own.core.needed
+  const { kernel } = core
+  const { mapping_resize } = kernel as unknown as Record<string, (...words: number[]) => number>
+  const watched = (...words: number[]): number => {
+    const answer = mapping_resize!(...words)
+    if (answer >= 0) {
+      answers.push(answer)
+      lengths.push(sizeOf(file))
+    }
+    return answer
+  }
+  Object.assign(core, { kernel: { ...kernel, mapping_resize: watched } })
+  await two.contents.write(PATH, some(10))
+  expect(Array.from(cuts)).toEqual([10])
+  expect(answers.filter((answer) => answer === Progress.Shorter)).toHaveLength(2)
+  expect(answers).toContain(Progress.Published)
+  expect(new Set(lengths).size).toBe(4)
+  expect(sizeOf(file)).toBe(10)
+  expect(file.home.subarray(0, 10)).toEqual(some(10))
+  expect(isZero(file.home.subarray(10)) && isZero(two.second.home)).toBe(true)
+  two.free()
+})
 
 inRust("what a program appends to the shorter file stays", async () => {
   const { file, second } = inTwoParts()

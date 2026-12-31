@@ -20,6 +20,7 @@ import {
   goesOn,
   manyPages,
   writesFewer,
+  storedAndCut,
 } from "./mapping-resize/abandoned.ts"
 import { type Host, Lost, Need, PART, PIECE } from "./mapping-resize/host.ts"
 import { afterJump, besideCut, thenAnother } from "./mapping-resize/kept.ts"
@@ -33,6 +34,17 @@ import {
   mappedLater,
 } from "./mapping-resize/lost-write.ts"
 import {
+  besidePeer,
+  longer,
+  onlyReserved,
+  onlyShorter,
+  ordinaryDirect,
+  pageCutsLong,
+  stopsThenGrows,
+  withPlaces,
+} from "./mapping-resize/long.ts"
+import {
+  anotherThread,
   otherBehindDescriptor,
   otherByPath,
   otherInSameRow,
@@ -47,6 +59,14 @@ import {
   tellsOnce,
 } from "./mapping-resize/published.ts"
 import {
+  betweenCuts,
+  givesUpShorter,
+  mapsBetweenCuts,
+  pageCutsAtOnce,
+  pageGoesOnAfterOpen,
+  saysShorter,
+} from "./mapping-resize/shorter.ts"
+import {
   filled,
   leaveBehindEnd,
   MANY_PAGES,
@@ -57,7 +77,7 @@ import {
   reserveBehind,
   Scene,
 } from "./mapping-resize/scene.ts"
-import { everyStop } from "./mapping-resize/stops.ts"
+import { everyStop, longCut } from "./mapping-resize/stops.ts"
 import { close, open } from "./programs.ts"
 import { chooseCore } from "./version.ts"
 
@@ -472,16 +492,32 @@ const cases: Cases = {
   "a call stops without a word before one for another file": thenAnother,
   "a call stops without a word before a shorter one for the same file": sameFileAgain,
   "a handler puts another file behind the descriptor": otherBehindDescriptor,
+  "another thread closes the descriptor or puts another file there": anotherThread,
   "a handler puts a new file into the row of the first": otherInSameRow,
   "a handler cuts another file by its path": otherByPath,
   "a step says that a shorter length is there from then on": saysWhen,
   "other calls come between two steps of a shrink whose length is there": betweenSteps,
   "who watches a file hears once of its new length": tellsOnce,
   "a shrink whose length is there ends while somebody has the lock": endsUnderLock,
+  "a step of a long shrink says that a length in between is there": saysShorter,
+  "other calls come between two edits of a long shrink": betweenCuts,
+  "who watches a file hears of a long shrink that is given up, and it begins anew": givesUpShorter,
+  "a program maps a file in the middle of a long cut": mapsBetweenCuts,
+  "the page cuts a long file that nobody has mapped without a step that others see": pageCutsAtOnce,
+  "the page goes on with the cut of an open that has begun it": pageGoesOnAfterOpen,
   "a shrink whose length is there needs nobody to hold its file": endsWithoutFile,
   "a handler in the middle of a long cut stops a resize of its own": besideCut,
   "a resize works after a handler has jumped out of a long cut": afterJump,
+  "a long file only gets shorter, edit by edit": onlyShorter,
+  "a long cut stops between two edits, and somebody makes the file longer"(f) {
+    stopsThenGrows(f, longer)
+  },
+  "a peer changes the length between two edits of a long cut": besidePeer,
+  "a cut to the same length frees what an allocation has left": onlyReserved,
+  "the page cuts a long file that somebody appends to": pageCutsLong,
+  "an ordinary cut frees the pages in the row when the map is only on disk": ordinaryDirect,
   "another thread charges anew what goes with an abandoned call": besideAnother,
+  "another thread stores in the file and cuts it again while a call makes it longer": storedAndCut,
   "a call is abandoned while the map of its file is only on disk": besideMapOnDisk,
   "a write that has got shorter leaves nothing charged": writesFewer,
   "the page cuts nothing off that it has not seen": appendsBetween,
@@ -525,6 +561,9 @@ const cases: Cases = {
   },
   "a Worker is ended at every step of a file in memory"(f) {
     everyStop(f, regrowths, () => new Scene(f, { bytes: BOTH - PIECE }))
+  },
+  "a Worker is ended at every step of a long cut"(f) {
+    everyStop(f, regrowths, () => withPlaces(f), [longCut])
   },
   "a Worker is ended at every step of a saved file"(f) {
     everyStop(
