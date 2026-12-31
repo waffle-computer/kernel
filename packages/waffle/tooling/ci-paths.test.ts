@@ -1349,7 +1349,9 @@ test("a change to the packer runs every job that installs the package", () => {
 test("a change to what the packaged Rust SDK holds or its suites import runs the job that tests it", () => {
   expect(RUST_SDK_SUITES).toContain(rustSdkPackageSuite)
   const inputs = importClosure(rustSdkInputs.concat(RUST_SDK_SUITES))
-  expect(inputs.filter((path) => !selected("libc", path))).toEqual([])
+  // The closure follows links, so the packaged paths are checked by their own names too.
+  const read = rustSdkInputs.concat(inputs, "docs/sdk/rust.md")
+  expect(read.filter((path) => !selected("libc", path))).toEqual([])
   // Few of the kernel's tests reach the SDK, so the filter names each one and no others.
   const isKernelTest = (path: string) => path.startsWith("packages/waffle/tests/kernel/")
   expect(filterPatterns("libc").filter(isKernelTest).toSorted()).toEqual(

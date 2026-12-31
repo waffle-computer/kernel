@@ -387,6 +387,10 @@ jobs:
               - "tools/rust-sdk/**"
               # The packaged Rust SDK carries the license.
               - "LICENSE"
+              # The packaged Rust SDK carries these two links, whatever they point at.
+              - "tools/{shared-memory-limits,wasm-format}.ts"
+              # tools/rust-sdk/external.test.ts reads the guide.
+              - "docs/sdk/rust.md"
               - ".github/actions/program-optimizer/action.yml"
               - ".github/workflows/ci.yml"
               - ".github/workflows/ci-main.yml"
