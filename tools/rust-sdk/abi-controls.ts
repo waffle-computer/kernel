@@ -1,21 +1,36 @@
 import assert from "node:assert/strict"
 import { readFile, readdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { inspectDefaultLauncherAbi } from "../../packages/waffle/core/preview1-abi.ts"
-import type { Runtime } from "../../packages/waffle/index.ts"
+import { ENOSYS } from "../../packages/waffle/core/control/errno.ts"
+import { ProcessExitKind } from "../../packages/waffle/proc/types.ts"
+import { MINUTE_MS } from "./caps.ts"
 import { commandBytes } from "./std.ts"
 import { privateLibrary, type Library } from "./library.ts"
 import { withCommand } from "./command.ts"
 
 type Probe = Parameters<typeof commandBytes>[0] & { sdk: Library }
 
-async function expectGuestFailure(bytes: Uint8Array<ArrayBuffer>, diagnostic: RegExp) {
-  const exercise = async (runtime: Runtime): Promise<void> => {
-    const result = await runtime.run("/bin/abi", [], { cwd: "/work", deadlineMs: 60_000 })
-    assert.notEqual(result.exit?.code, 0)
-    assert.match(new TextDecoder().decode(result.stderr.bytes), diagnostic)
+const command = "/bin/abi"
+const decoder = new TextDecoder()
+
+export async function runAbi(bytes: Uint8Array<ArrayBuffer>) {
+  const result = await withCommand(command, bytes, (runtime) =>
+    runtime.run(command, [], { cwd: "/work", deadlineMs: MINUTE_MS }),
+  )
+  assert.ok(result, "ABI command did not run")
+  assert.equal(result.exit?.kind, ProcessExitKind.EXITED, JSON.stringify(result.exit))
+  return {
+    code: result.exit.code,
+    stdout: decoder.decode(result.stdout.bytes),
+    stderr: decoder.decode(result.stderr.bytes),
   }
-  await withCommand("/bin/abi", bytes, exercise, "posix_fallocate")
+}
+
+async function expectGuestFailure(bytes: Uint8Array<ArrayBuffer>, diagnostic: RegExp) {
+  const result = await runAbi(bytes)
+  assert.match(result.stderr, diagnostic)
+  assert.equal(result.code, 1)
+  assert.equal(result.stdout, "")
 }
 
 async function alterBinding(
@@ -60,11 +75,10 @@ export async function checkNegativeControls(
   const start = stray.indexOf("runtime_proc")
   assert.ok(start >= 0)
   stray.write("unknown_proc", start)
-  const abi = inspectDefaultLauncherAbi(stray, { rewritten: false })
-  assert.ok(!abi.valid && abi.reason.includes("unsupported import unknown_proc"))
+  await assert.rejects(runAbi(stray), /unsupported import unknown_proc/)
   await expectGuestFailure(
     await commandBytes({ ...probe, omitSockets: true }),
-    /src\/sockets.rs line/,
+    new RegExp(String.raw`^src/sockets\.rs line \d+, errno ${ENOSYS}\n$`),
   )
   const root = join(sdk.libc, "src/new")
   await alterBinding(
@@ -74,7 +88,7 @@ export async function checkNegativeControls(
     async () => {
       await expectGuestFailure(
         await commandBytes(probe),
-        /sizeof\(sigset_t\) differs, C 128, Rust 4/,
+        /^sizeof\(sigset_t\) differs, C 128, Rust 4\n$/,
       )
     },
   )

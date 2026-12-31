@@ -16,26 +16,29 @@ and `createReadRectsPort` reject.
 Some public types describe calls that are still unavailable. Passing an
 unsupported option can throw even before the runtime returns.
 
+The right column lists known gaps. Many calls throw or reject with `NotBuiltYet`. Others return an error
+specific to the operation.
+
 | Works now                                                                                                                                    | Not built yet                                                                            |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()`                                                     | Calls of `runtime.filesystem` for a folder of the computer in Node and Bun               |
+| `createRuntime()` on a page, in Node and in Bun, `dispose()` and `probeRuntimeSupport()` | Calls of `runtime.filesystem` for a folder of the computer in Node and Bun |
 | Options for the start, the volume, the Workers and the runtime's files, `runtimeAvailability()`, `filesystem.ready()` and `onOwnershipLost`  | `workers.media` and `workers.audioWorklet`                                               |
-| `run()` and commands with input, output and error streams                                                                                    |                                                                                          |
+| `run()` and commands with input, output and error streams | The options `audio` and `media` of a command |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                          |
 | `boot()` with its console, further terminals, `graphics`, `result` and `forceStop()`                                                         |                                                                                          |
 | Whole files by path, directories and file watches                                                                       | `mounts.bind()`, `noexec` of `tmpfs`, `maxBytes` of the root, `detach` of a mount in use |
-| `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks, replaced files and files that wait for their contents          | `replaceContent` and `watch` of a rooted folder                                          |
+| `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks, replaced files and files that wait for their contents | In a rooted folder: `replaceContent`, `watch`, `rename` with `exchange` and `FileStage.seal()` |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Memory groups and shared file mappings              |
 | Programs of a core and libraries, with [`linkedSource()`](guides/link-libraries.md)                                                          |                                                                                          |
 | Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for several tabs          |                                                                                          |
-| `runtime.display()`: surfaces, and the graphics card for programs through graphics sessions                                                  | Sound                                                                                    |
+| `runtime.display()`: surfaces, and the graphics card for programs through graphics sessions | `runtime.audio()` and `runtime.media()`: sound, and the browser's coders for sound and video |
 | `network().listenLocal()`: a service of the page answers programs on a Unix socket, with bytes                                               | Files, pipes, file modes and `graphicsEligible` of a local listener                      |
 | `network().lookup()`: the addresses of a name, as `getaddrinfo` finds them in a program                                                      |                                                                                          |
 | `getListenerSnapshot()`, `subscribeListeners()` and `resolveListener()` of the network: the servers of programs, and a way to each           |                                                                                          |
 | Option `networkEgress` of a command: its programs reach other computers over TCP and find their names                                        | Datagrams to other computers                                                             |
-| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Launchers of program packages, and the option `memoryGroups`                             |
+| Installed programs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()`, `runtime.programs` and the option `preparedReceipts` | Launchers of program packages, the `script` option of `registerProgram()`, and the option `memoryGroups` |
 | Programs that bring JavaScript of their own, on a page: [`registerAdapter()`](guides/program-adapters.md), and `connect` for a port to each  |                                                                                          |
-| `sharedMemory.snapshot()`, `sharedMemory.check()`, and a system that doesn't fit the option `sharedMemory` doesn't start                     | Refusing a program whose shared memory is over the limit: it runs, and `onError` is told |
+| `sharedMemory.snapshot()`, and `sharedMemory.check()` [as an estimate](shared-memory.md#what-is-charged) |  |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
 
@@ -76,7 +79,7 @@ A start adds those that are missing and leaves the others as they are, so a save
 
 ## Limits and known faults
 
-- The page's process and each [rooted folder](vfs.md#open-files-and-locks) have separate limits of 1,024 open files.
+- The page's own file calls can have 1,024 files open. All [rooted folders](vfs.md#open-files-and-locks) together can have another 1,024.
 - An epoll instance can itself be watched 32 times. See [event limits](host-abi.md#event-limits).
 - [WebKit can freeze a page with saved storage](storage.md#when-a-page-freezes-in-webkit).
   Close the frozen tab and reopen the site.

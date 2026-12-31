@@ -1487,10 +1487,10 @@ index 0000000..a72d2b4
 +}
 diff --git a/src/new/waffle/net.rs b/src/new/waffle/net.rs
 new file mode 100644
-index 0000000..b675fe7
+index 0000000..14bd32e
 --- /dev/null
 +++ b/src/new/waffle/net.rs
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,144 @@
 +pub use crate::new::common::wasi_socket::*;
 +use crate::prelude::*;
 +
@@ -1531,6 +1531,17 @@ index 0000000..b675fe7
 +        pub msg_flags: c_int,
 +    }
 +}
++
++pub const AI_V4MAPPED: c_int = 0x08;
++pub const AI_ALL: c_int = 0x10;
++pub const AI_ADDRCONFIG: c_int = 0x20;
++pub const EAI_BADFLAGS: c_int = -1;
++pub const EAI_NONAME: c_int = -2;
++pub const EAI_AGAIN: c_int = -3;
++pub const EAI_FAIL: c_int = -4;
++pub const EAI_NODATA: c_int = -5;
++pub const EAI_FAMILY: c_int = -6;
++pub const EAI_MEMORY: c_int = -10;
 +
 +pub const AF_UNIX: c_int = 3;
 +pub const AF_LOCAL: c_int = AF_UNIX;
@@ -2032,10 +2043,10 @@ index 0000000..9222bc9
 +}
 diff --git a/src/new/waffle/spawn.rs b/src/new/waffle/spawn.rs
 new file mode 100644
-index 0000000..535b853
+index 0000000..298458f
 --- /dev/null
 +++ b/src/new/waffle/spawn.rs
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,84 @@
 +use crate::prelude::*;
 +use crate::{
 +    mode_t,
@@ -2056,6 +2067,7 @@ index 0000000..535b853
 +pub const POSIX_SPAWN_SETPGROUP: c_int = 2;
 +pub const POSIX_SPAWN_SETSIGDEF: c_int = 4;
 +pub const POSIX_SPAWN_SETSIGMASK: c_int = 8;
++pub const POSIX_SPAWN_SETSID: c_int = 128;
 +
 +extern "C" {
 +    pub fn posix_spawn(
@@ -2104,6 +2116,10 @@ index 0000000..535b853
 +    pub fn posix_spawn_file_actions_addclose(
 +        actions: *mut posix_spawn_file_actions_t,
 +        fd: c_int,
++    ) -> c_int;
++    pub fn posix_spawn_file_actions_addclosefrom_np(
++        actions: *mut posix_spawn_file_actions_t,
++        lowfd: c_int,
 +    ) -> c_int;
 +    pub fn posix_spawn_file_actions_adddup2(
 +        actions: *mut posix_spawn_file_actions_t,

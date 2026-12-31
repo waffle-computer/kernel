@@ -2,7 +2,7 @@
 "@waffle-os/runtime": patch
 ---
 
-The kernel's core follows a path up to a folder of the computer, the host makes the call there, and a path that leaves the folder again goes on in the core. A file opened there has its place in the kernel before the computer makes or empties anything.
+The kernel follows a path up to a folder of the computer, the host makes the call there, and a path that leaves the folder again goes on in the kernel. A file opened there has its place in the kernel before the computer makes or empties anything.
 
 A file of the folder that has two descriptors is closed whole also when the runtime ends a thread that waits for the computer to close the first one.
 
