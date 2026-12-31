@@ -6,9 +6,7 @@ import { check } from "../kernel/audit/store.ts"
 import { FIRST_VOLUME, Head, MountField, PAGE } from "../../kernel/tables/store.ts"
 import { mountRow } from "../../kernel/tables/mounts.ts"
 import { newStat, OpenFlag, Errno as StoreErrno } from "../../kernel/tables/files.ts"
-import { RustCore, Volumes } from "../kernel/core.ts"
-import { Core } from "../kernel/core/builds.ts"
-import { unmount } from "../kernel/core/volume-calls.ts"
+import { volumesFor } from "../kernel/core/volume-calls.ts"
 import { chooseForFile } from "../kernel/scene.ts"
 import { newWorker, OTHER } from "../kernel/world.ts"
 import { expectRemoved, expectSync, putPages } from "./disk/checked.ts"
@@ -16,7 +14,7 @@ import { MemoryFile } from "./memory-file.ts"
 import { mounted } from "./mounted.ts"
 import type { Programs } from "./programs.ts"
 
-const selected = await chooseForFile(afterAll)
+await chooseForFile(afterAll)
 const SIZES = { inodes: 256, pages: 256 }
 const INODES = SIZES.inodes / 2
 const SLOTS = SIZES.inodes
@@ -41,10 +39,8 @@ function create(store: Programs, path: string) {
 }
 
 function release(store: Programs, path: string) {
-  const { kernel, files } = newWorker(store.memory, store.at, OTHER, [])
-  if (selected === Core.TYPESCRIPT) return new Volumes(files).unmount(path)
-  if (!(kernel.core instanceof RustCore)) throw new Error("missing Rust core")
-  return unmount(kernel.core, path)
+  const world = newWorker(store.memory, store.at, OTHER, [])
+  return volumesFor(world).unmount(path)
 }
 
 test.each([2 ** 31, 2 ** 40, Number.MAX_SAFE_INTEGER])(

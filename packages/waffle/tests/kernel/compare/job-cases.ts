@@ -5,6 +5,7 @@ import { FOREIGN } from "../../../kernel/late/vouched.ts"
 import {
   asleepAt,
   BLOCK_BYTES,
+  G,
   Job,
   M,
   MAX_MEMORIES,
@@ -25,13 +26,14 @@ import {
   type MemoryNeeds,
   type MemoryRoom,
 } from "../../../kernel/tables/process.ts"
-import { Kernel } from "../core.ts"
 import { keepProgram, newWorker, OTHER, runsFile, WORKER, type World } from "../world.ts"
 import {
   as,
   type Cases,
+  change,
   joined,
   childOf,
+  coreOf,
   fillProcessRows,
   isOwn,
   mask,
@@ -41,6 +43,7 @@ import {
   somebodyLocks,
   thread,
 } from "./case.ts"
+import { completed } from "../host-reply.ts"
 import type { Program } from "./program.ts"
 import {
   ALL_ROOM,
@@ -75,6 +78,14 @@ const job = (kind: Job, more: Partial<JobRequest> = {}): JobRequest => ({
   ...more,
 })
 const START = job(Job.Exec)
+/** A Worker hears of a shared memory from the one that made it. Until then it gets nobody who runs in it. */
+function learns({ kernel }: Pick<World, "kernel">, memory: number): void {
+  const { worker, words } = kernel
+  change(kernel, "learn of the memory", (core) => core.learnMemory(memory))
+  const known = MEMORY_BASE + memory * M.WORDS + M.Known + (worker >>> 5)
+  if ((words[known]! & (1 << (worker & 31))) === 0)
+    throw new Error(`Worker ${worker} does not know memory ${memory}`)
+}
 
 /** The other Worker has nothing to do, and can do jobs of these kinds. */
 function comes(p: Program, ...kinds: readonly Job[]): World {
@@ -97,8 +108,7 @@ const send = (p: Program, request: JobRequest, queue = true): boolean =>
   p.world.jobs.dispatchJob(p.task.slot, request, queue)
 /** Blocks for the caller. Answers the job that has its data there. */
 function withData(p: Program, bytes: number, kind = Job.Exec): JobRequest {
-  const block = p.kernel.reserve(p.task.slot, bytes)
-  if (block === NONE) throw new Error("no blocks")
+  const block = p.world.jobs.reserve(p.task.slot, bytes)
   return job(kind, { block, bytes })
 }
 /** Children that wait for a Worker, each for `more` milliseconds longer than the one before. */
@@ -135,7 +145,7 @@ const JOBS: Cases = {
   "give away a process to somebody who has its memory": {
     prepare: (p) => {
       const other = comes(p, Job.Resume)
-      other.kernel.learnMemory(giveMemory(p.kernel, p.task.slot, SOME_PAGES))
+      learns(other, giveMemory(p.kernel, p.task.slot, SOME_PAGES))
     },
     call: (p) => send(p, job(Job.Resume)),
   },
@@ -243,16 +253,16 @@ const JOBS: Cases = {
     prepare: (p) => p.world.jobs.giveJob(p.task.slot, WORKER, withData(p, 2 * BLOCK_BYTES)),
     call: (p) => p.world.jobs.finishJob(p.task.slot),
   },
-  "reserve blocks": { call: (p) => p.kernel.reserve(p.task.slot, 2 * BLOCK_BYTES + 1) },
+  "reserve blocks": { call: (p) => p.world.jobs.tryReserve(p.task.slot, 2 * BLOCK_BYTES + 1) },
   "reserve blocks behind each other": {
     prepare: (p) => {
       const firsts = [1, 1, 3, 1].map((blocks) =>
-        p.kernel.reserve(p.task.slot, blocks * BLOCK_BYTES),
+        p.world.jobs.reserve(p.task.slot, blocks * BLOCK_BYTES),
       )
-      p.kernel.releaseBlocks(firsts[0]!, BLOCK_BYTES)
-      p.kernel.releaseBlocks(firsts[2]!, 3 * BLOCK_BYTES)
+      p.world.jobs.releaseBlocks(firsts[0]!, BLOCK_BYTES)
+      p.world.jobs.releaseBlocks(firsts[2]!, 3 * BLOCK_BYTES)
     },
-    call: (p) => p.kernel.reserve(p.task.slot, 2 * BLOCK_BYTES),
+    call: (p) => p.world.jobs.tryReserve(p.task.slot, 2 * BLOCK_BYTES),
   },
   "reserve blocks that empty pipes have": {
     prepare: (p) => {
@@ -262,18 +272,18 @@ const JOBS: Cases = {
       p.read(0, 60_000)
       takeBlocks(p)
     },
-    call: (p) => p.kernel.reserve(p.task.slot, 1),
+    call: (p) => p.world.jobs.tryReserve(p.task.slot, 1),
   },
   "reserve more blocks than there are": {
     prepare: takeBlocks,
-    call: (p) => p.kernel.reserve(p.task.slot, 1),
+    call: (p) => p.world.jobs.tryReserve(p.task.slot, 1),
   },
   "reserve blocks that are kept for the page": {
     prepare: (p) => {
       takeBlocks(p)
       p.setProcessWord(p.task.slot, P.IsPage, 1)
     },
-    call: (p) => p.kernel.reserve(p.task.slot, 1),
+    call: (p) => p.world.jobs.tryReserve(p.task.slot, 1),
   },
   "reserve blocks for the first program of the page": {
     prepare: (p) => {
@@ -281,16 +291,22 @@ const JOBS: Cases = {
       p.setProcessWord(p.task.slot, P.IsPage, 1)
       childOf(p)
     },
-    call: (p) => p.kernel.reserve(p.children[0]!.slot, 1),
+    call: (p) => p.world.jobs.tryReserve(p.children[0]!.slot, 1),
   },
   "give blocks back": {
-    prepare: (p) => p.kernel.reserve(p.task.slot, 2 * BLOCK_BYTES),
-    call: (p) => p.kernel.releaseBlocks(0, 2 * BLOCK_BYTES),
+    prepare: (p) => p.world.jobs.reserve(p.task.slot, 2 * BLOCK_BYTES),
+    call: (p) => p.world.jobs.releaseBlocks(0, 2 * BLOCK_BYTES),
   },
 }
 /** All that programs may have. */
 function takeBlocks(p: Program): void {
-  while (p.kernel.reserve(p.task.slot, BLOCK_BYTES) !== NONE);
+  const reserved = new Set<number>()
+  for (;;) {
+    const first = p.world.jobs.tryReserve(p.task.slot, BLOCK_BYTES)
+    if (first === NONE) return
+    if (reserved.has(first)) throw new Error(`block ${first} was given out twice`)
+    reserved.add(first)
+  }
 }
 
 /** The caller has another thread, which runs here. */
@@ -306,7 +322,7 @@ const THREADS: Cases = {
     },
     call: (p) =>
       [p.task.slot, p.kernel.threadOf(p.task.slot, 2)]
-        .flatMap((slot) => [p.kernel.runTime(slot, false), p.kernel.runTime(slot, true)])
+        .flatMap((slot) => [false, true].map((all) => coreOf(p.kernel).runTime(slot, all)))
         .join(),
   },
   "another thread": {
@@ -319,7 +335,7 @@ const THREADS: Cases = {
   "another thread for a Worker that has nothing to do": {
     prepare: (p) => {
       const other = comes(p, Job.Thread)
-      other.kernel.learnMemory(giveMemory(p.kernel, p.task.slot, SOME_PAGES))
+      learns(other, giveMemory(p.kernel, p.task.slot, SOME_PAGES))
     },
     call: (p) => p.world.programs.spawnThread(p.task.slot, PROGRAM, 0),
   },
@@ -357,19 +373,22 @@ const THREADS: Cases = {
     prepare: second,
     call: (p) =>
       [
-        p.kernel.holdThreads(p.task.slot),
-        p.kernel.holdThreads(p.task.slot),
-        p.kernel.holdThreads(p.kernel.threadOf(p.task.slot, 2)),
+        p.world.processes.holdThreads(p.task.slot),
+        p.world.processes.holdThreads(p.task.slot),
+        p.world.processes.holdThreads(p.kernel.threadOf(p.task.slot, 2)),
       ].join(),
   },
   "let the other threads go on": {
-    prepare: (p) => p.kernel.holdThreads(second(p).slot),
+    prepare: (p) => p.world.processes.holdThreads(second(p).slot),
     call: (p) => {
-      p.kernel.releaseThreads(p.task.slot)
-      p.kernel.releaseThreads(p.kernel.threadOf(p.task.slot, 2))
+      p.world.processes.releaseThreads(p.task.slot)
+      p.world.processes.releaseThreads(p.kernel.threadOf(p.task.slot, 2))
     },
   },
-  "forget a child": { prepare: childOf, call: (p) => p.kernel.forgetChild(p.children[0]!.slot) },
+  "forget a child": {
+    prepare: childOf,
+    call: (p) => p.world.processes.forgetChild(p.children[0]!.slot),
+  },
 }
 
 /** Descriptors 0 and 2 close at exec. */
@@ -533,7 +552,7 @@ function freeMemories(p: Program, count: number, sizes: readonly number[] = []):
   const other = comes(p)
   for (let i = 0; i < count; i++) {
     const number = giveMemory(p.kernel, p.task.slot, SOME_PAGES + i, sizes[i])
-    if (i === 0) other.kernel.learnMemory(number)
+    if (i === 0) learns(other, number)
     memoryCalls(p.kernel).releaseMemory(p.task.slot)
   }
 }
@@ -553,6 +572,21 @@ function keeps(p: Program, wanted: Partial<MemoryNeeds> = {}, room: MemoryRoom =
 const lose = (p: Program, memory: number, worker: number): void => {
   p.world.words[MEMORY_BASE + memory * M.WORDS + M.Lost + (worker >>> 5)] = 1 << (worker & 31)
 }
+/** The process at `from` runs on in the memory, or its child does. */
+const passes = ({ kernel }: Program, from: number, to: number): void =>
+  change(kernel, "pass the memory", (core) => core.passMemory(from, to))
+/** The page allows so many pages for all memories. No core answers that, so the tables have to say it. */
+function limits({ kernel }: Program, pages: number): void {
+  coreOf(kernel).limitMemories(pages)
+  const limit = kernel.words[G.MemoryLimit]! - 1
+  if (limit !== pages) throw new Error(`all memories may have ${limit} pages, not ${pages}`)
+}
+/** So many pages more count for the first memory before it grows. */
+const mayGrow = ({ kernel }: Program, pages: number): void =>
+  completed(coreOf(kernel).countGrowth(0, pages, GROWTH_LIMITS), "count the growth")
+/** The first memory has not grown by the pages that were counted for it. */
+const shrinks = ({ kernel }: Program, pages: number): void =>
+  change(kernel, "take back the growth", (core) => core.undoGrowth(0, pages))
 const REST = 300
 /**
  * What a Worker counts and says without the lock. A case makes several such calls, and each is right by itself. What a lost Worker
@@ -635,15 +669,19 @@ const PAGES: Cases = {
   },
   "a thread falls asleep, is woken and goes on": {
     isInPieces: true,
-    call: ({ kernel, task: { slot } }) => {
+    call: ({ kernel, task: { slot }, world: { wakes } }) => {
       const isAsleep = (): boolean =>
         kernel.proc(slot, P.Asleep) === asleepAt(kernel.proc(slot, P.Wake))
-      kernel.fallsAsleep(slot, kernel.proc(slot, P.Wake))
+      const fallsAsleep = (): void =>
+        change(kernel, "note that the thread sleeps", (core) =>
+          core.fallsAsleep(slot, kernel.proc(slot, P.Wake)),
+        )
+      fallsAsleep()
       const seen = [isAsleep()]
-      kernel.wakeProcess(slot)
+      wakes.wakeProcess(slot)
       seen.push(isAsleep())
-      kernel.fallsAsleep(slot, kernel.proc(slot, P.Wake))
-      kernel.wakesUp(slot)
+      fallsAsleep()
+      change(kernel, "note that the thread goes on", (core) => core.wakesUp(slot))
       return seen.concat(isAsleep()).join()
     },
   },
@@ -679,9 +717,8 @@ const PAGES: Cases = {
   "ask all Workers for a memory": {
     isInPieces: true,
     prepare: comes,
-    call: ({ kernel, world: { at } }) => {
-      // It only looks at the tables, so it needs no core of its own.
-      const other = new Kernel(kernel.memory, at, OTHER)
+    call: ({ kernel, world: { at, tasks } }) => {
+      const { kernel: other } = newWorker(kernel.memory, at, OTHER, tasks)
       const heard: boolean[] = []
       for (const each of [kernel, other])
         each.onStarving = (isExhausted) => void heard.push(isExhausted)
@@ -803,7 +840,7 @@ const MEMORIES: Cases = {
       const first = 2 * SOME_PAGES + 1 + 2 * SPARE
       return [first + 49 + SPARE, first + 50 + SPARE, first + 50 + SPARE, first + 51 + SPARE]
         .map((limit, at) => {
-          p.kernel.limitMemories(limit)
+          limits(p, limit)
           return keeps(p, { most: at < 2 ? 50 : 51, spare: SPARE })
         })
         .concat(`${p.kernel.memoryLeft(SPARE)}`)
@@ -813,7 +850,7 @@ const MEMORIES: Cases = {
   "keep a memory that is there when the page allows nothing": {
     prepare: (p) => {
       freeMemories(p, 1, [5])
-      p.kernel.limitMemories(0)
+      limits(p, 0)
     },
     call: (p) => [keeps(p, { useful: 1, pages: 7 }), keeps(p)].join(" "),
   },
@@ -872,16 +909,16 @@ const MEMORIES: Cases = {
       giveMemory(p.kernel, childOf(p).slot, SOME_PAGES)
     },
     call: (p) => {
-      p.kernel.passMemory(p.children[0]!.slot, p.task.slot)
+      passes(p, p.children[0]!.slot, p.task.slot)
       return `${rowOf(p, 0)} ${rowOf(p, 1)} ${p.kernel.memoryOf(p.task.slot)}`
     },
   },
   "count a memory before it grows": {
     prepare: (p) => giveMemory(p.kernel, p.task.slot, SOME_PAGES, 5),
     call: (p) => {
-      const limits = { ...GROWTH_LIMITS, shared: 13, pages: 13 }
+      const most = { ...GROWTH_LIMITS, shared: 13, pages: 13 }
       const grown = [9, 4, 4, 1].map(
-        (delta) => `${p.kernel.countGrowth(0, delta, limits)} ${rowOf(p, 0)}`,
+        (delta) => `${coreOf(p.kernel).countGrowth(0, delta, most)} ${rowOf(p, 0)}`,
       )
       return grown.join(", ")
     },
@@ -896,32 +933,36 @@ const MEMORIES: Cases = {
       )
     },
     call: (p) => {
-      const isCounted = p.kernel.countGrowth(0, 2, { ...GROWTH_LIMITS, shared: 0, pages: 0 })
+      const isCounted = coreOf(p.kernel).countGrowth(0, 2, {
+        ...GROWTH_LIMITS,
+        shared: 0,
+        pages: 0,
+      })
       const counted = rowOf(p, 0)
-      p.kernel.undoGrowth(0, 2)
+      shrinks(p, 2)
       return `${isCounted} ${counted} ${rowOf(p, 0)}`
     },
   },
   "a memory did not grow": {
     prepare: (p) => {
       giveMemory(p.kernel, p.task.slot, SOME_PAGES, 6)
-      p.kernel.countGrowth(0, 3, GROWTH_LIMITS)
+      mayGrow(p, 3)
     },
     call: (p) => {
       // A second thread grows while the first waits for the engine. Only the first growth fails.
-      p.kernel.countGrowth(0, 2, GROWTH_LIMITS)
+      mayGrow(p, 2)
       const both = rowOf(p, 0)
-      p.kernel.undoGrowth(0, 3)
+      shrinks(p, 3)
       return `${both} ${rowOf(p, 0)}`
     },
   },
   "learn a memory": {
     prepare: (p) => giveMemory(comes(p).kernel, p.task.slot, SOME_PAGES),
-    call: (p) => p.kernel.learnMemory(0),
+    call: (p) => learns(p, 0),
   },
   "lend a memory to a child": {
     prepare: (p) => [childOf(p), giveMemory(p.kernel, p.task.slot, SOME_PAGES)],
-    call: (p) => p.kernel.passMemory(p.task.slot, p.children[0]!.slot),
+    call: (p) => passes(p, p.task.slot, p.children[0]!.slot),
   },
   "give a memory back, as a thread": {
     prepare: (p) => [second(p), giveMemory(p.kernel, p.task.slot, SOME_PAGES)],

@@ -6,7 +6,7 @@ import { createHost, startFor, setProcessWord, endProcess, forkChild } from "../
 import { afterAll, afterEach, beforeEach, expect, spyOn, test } from "bun:test"
 import type { PageAdapter } from "../../../kernel/lane/adapters.ts"
 import type { ConnectedProgram } from "../../../kernel/page/types/programs.ts"
-import { makeBell, makeLane } from "../../../kernel/lane/layout.ts"
+import { L, makeBell, makeLane, Reply, Turn } from "../../../kernel/lane/layout.ts"
 import type {
   Connection,
   FromLaneWorker,
@@ -32,7 +32,7 @@ import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { declareSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
 import { holdLock, isTaken, type Locks } from "../../../store/disk/web-locks.ts"
-import { Kernel } from "../core.ts"
+import { LockKeeper } from "../lock-keeper.ts"
 import { newStat } from "../../../kernel/tables/files.ts"
 import { Over } from "../../../kernel/tables/apps.ts"
 import { versionOf } from "../../../kernel/worker/task/program-facts.ts"
@@ -628,14 +628,35 @@ test("a process that goes on with a program without an adapter can still be ende
 test("a page ends a process as soon as it has the kernel's lock, which another Worker can have now", async () => {
   const { system, programs, kernel, slot, begin } = await connecting()
   await begin(0)
-  const other = new Kernel(system.memory, system.at, HOME)
-  other.lock()
+  const other = new LockKeeper(system, HOME)
+  other.take()
   programs[0]!.kill()
   await settle()
   expect(kernel.proc(slot, P.Kill)).toBe(0)
-  other.commit()
+  other.drop()
   while (kernel.proc(slot, P.Kill) === 0) await Bun.sleep(1)
   expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
+})
+test.skipIf(!isInRust())("a lane kill waits for the page's own change to finish", async () => {
+  const { system, programs, kernel, slot, pid, begin } = await connecting()
+  await begin(0)
+  const signal = spyOn(system.core!.needed, "signalProcess")
+  try {
+    expect(kernel.mutex.tryTake()).toBe(true)
+    try {
+      programs[0]!.kill()
+      expect(signal).not.toHaveBeenCalled()
+      expect(kernel.proc(slot, P.Kill)).toBe(0)
+      expect(kernel.mutex.held()).toBe(true)
+    } finally {
+      kernel.mutex.drop()
+    }
+    while (kernel.proc(slot, P.Kill) === 0) await Bun.sleep(1)
+    expect(signal.mock.calls).toEqual([[pid, Signal.KILL, slot, true]])
+    expect(kernel.proc(slot, P.Kill)).toBe(Signal.KILL)
+  } finally {
+    signal.mockRestore()
+  }
 })
 test("a later process with the same number is another one, for `kill` and for whoever compares", async () => {
   const { system, programs, kernel, pid, slot, spawn, begin, spend } = await connecting()
@@ -776,6 +797,47 @@ test("a program that ends its own Worker is over, and `ended` says so", async ()
   await die()
   expect(heard).toEqual([{ lost: 0, hasLived: true }])
   expect(programs[0]!.ended.aborted).toBe(true)
+})
+test("whoever sleeps until it has the turn wakes when the page ends or loses its Worker, however that happens", async () => {
+  const { system, programs, spawn, begin, spend } = await connecting()
+  /** The program of the newest Worker has asked something, and sleeps until it has the turn. */
+  const asks = (): Int32Array => {
+    const { lane } = lastOf(RUNNER).heard[0] as RunnerSetup
+    const words = new Int32Array(lane.control)
+    words[L.Turn] = Turn.Kernel
+    expect(Atomics.waitAsync(words, L.Turn, Turn.Kernel).async).toBe(true)
+    return words
+  }
+  const { die } = await begin(0, spawn())
+  const lost = asks()
+  await die()
+  await begin(1, spawn())
+  const spent = asks()
+  await spend(1)
+  await begin(2, spawn())
+  const killed = asks()
+  programs.at(-1)!.kill()
+  want(3)
+  const failed = asks()
+  lastOf(RUNNER).onerror!({ message: "it can't be loaded" })
+  await begin(4, spawn())
+  const left = asks()
+  await system.stop()
+  const seen = Object.entries({ lost, spent, killed, failed, left }).map(([what, words]) => [
+    what,
+    words[L.Turn],
+    words[L.Reply],
+    // So many still sleep.
+    Atomics.notify(words, L.Turn),
+  ])
+  const taken = [Turn.Program, Reply.Gone, 0]
+  expect(seen).toEqual([
+    ["lost", ...taken],
+    ["spent", ...taken],
+    ["killed", ...taken],
+    ["failed", ...taken],
+    ["left", ...taken],
+  ])
 })
 test("a program that is over before its turn is never connected, and neither is one in its place", async () => {
   const { system, locks, programs, begin, spend } = await connecting()

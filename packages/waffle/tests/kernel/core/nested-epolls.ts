@@ -13,7 +13,7 @@ import { eventsOf } from "./eventful.ts"
 import { EDGE, EventProgram, inMs, ONCE } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
-import { toRead } from "./polling.ts"
+import { inTime, toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import { secondThread } from "./relatives.ts"
 import { inet } from "./socket-steps.ts"
@@ -178,7 +178,7 @@ const cases: Readonly<Record<string, Case>> = {
   },
   "very many watches lose their news in one change"(f) {
     const [h, program] = programOf()
-    const [counters, copies] = [8, 124]
+    const [counters, copies] = [4, 249]
     const inner = [program.epoll()!, program.epoll()!]
     const events = Array.from({ length: counters }, () => program.eventfd(0)!)
     const all = events.flatMap((event) =>
@@ -192,12 +192,21 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a poll of all", program.poll(...inner.map(toRead)), 0)
     f.equal("both have news", program.heard, "1 in, 2 in")
     for (const event of events) f.equal("take", program.take(event), 1n)
+    f.equal(
+      "a poll without news",
+      program.poll(...inner.map(toRead), inTime(Clock.MONOTONIC, 0)),
+      0,
+    )
+    f.equal("no news", program.heard, "3 time")
     for (const event of events) {
       const waits = onWaits(program, () => f.equal("add", program.add(event, 1n), 0))
       f.equal("a poll that waits", program.poll(...inner.map(toRead)), 0)
       f.equal("times that it slept", waits(), 1)
+      f.equal("both hear of it", program.heard, "1 in, 2 in")
       f.equal("take", program.take(event), 1n)
     }
+    f.equal("a poll after all", program.poll(...inner.map(toRead), inTime(Clock.MONOTONIC, 0)), 0)
+    f.equal("nothing is left", program.heard, "3 time")
     f.equal("the rows of epoll", auditEpolls(h.world.kernel).join("; "), "")
     isGood(f, h)
   },

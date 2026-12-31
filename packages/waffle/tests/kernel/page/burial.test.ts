@@ -35,7 +35,7 @@ function burying(lastCalls?: LastCalls) {
     worker,
     beside,
     lock: new LockKeeper(page, OTHER),
-    undertaker: new Undertaker(page, files),
+    undertaker: new Undertaker(page),
   }
 }
 
@@ -78,6 +78,7 @@ function withOpenFile(lastCalls?: LastCalls) {
       return undone
     })
   } else {
+    if (files.inRust) throw new Error("missing Rust owner")
     spyOn(files, "orphansOf").mockImplementationOnce(() => {
       holder.take()
       return orphans
@@ -122,10 +123,12 @@ test("a file that a lost Worker had open for itself is closed, however long anot
 
 test("pages that a lost Worker has taken for a long write are free again", async () => {
   const TAKEN = 300
-  const { page, files, undertaker } = burying()
+  const { page, files, worker, undertaker } = burying()
   const { w } = files
   const left = w[Head.PAGES_LEFT]!
-  takesPages({ files, at: page.at }, OTHER, TAKEN)
+  takesPages(worker, OTHER, TAKEN)
+  expect(w[Head.PAGES_LEFT]).toBe(left - TAKEN)
+  expect(w[Head.HELD + OTHER]).toBeGreaterThan(0)
   expect(auditFiles(page, files)).toEqual([])
   await undertaker.condemn({
     worker: { terminate() {} } as unknown as Worker,
@@ -164,10 +167,12 @@ test.skipIf(!isInRust())(
   "pages that the disk Worker had taken when it ended are free again, also when another Worker has the lock just then",
   async () => {
     const TAKEN = 20
-    const { page, files, undertaker } = burying()
+    const { page, files, worker, undertaker } = burying()
     const { w } = files
     const left = w[Head.PAGES_LEFT]!
-    takesPages({ files, at: page.at }, DISK_OWNER, TAKEN)
+    takesPages(worker, DISK_OWNER, TAKEN)
+    expect(w[Head.PAGES_LEFT]).toBe(left - TAKEN)
+    expect(w[Head.HELD + DISK_OWNER]).toBeGreaterThan(0)
     const holder = new LockKeeper(page, OTHER + 1)
     holder.take()
     const wait = spyOn(page.mutex, "nextLook").mockImplementationOnce(async () => {

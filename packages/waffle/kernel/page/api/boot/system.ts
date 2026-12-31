@@ -1,6 +1,6 @@
 /** A booted system: its process number 1, its terminals and its end. */
+import type { PageOwner } from "../../../core/page-in-rust.ts"
 import { G, NONE } from "../../../tables/layout.ts"
-import type { Kernel } from "../../../core.ts"
 import { Over } from "../../../tables/apps.ts"
 import { unlessAborted } from "../../../late/aborts.ts"
 import { AsRoot } from "../../own/as-root.ts"
@@ -28,7 +28,7 @@ export async function bootSystem(
 ): Promise<BootedSystem> {
   const terminals = new BootedTerminals(page)
   const console = terminals.add(size)
-  const start = async (): Promise<Kernel> => {
+  const start = async (): Promise<PageOwner> => {
     const [{ kernel, files, process }] = await Promise.all([page.afterFileCalls(), page.installed])
     await makeConsole(new AsRoot(files))
     await startFirst(page, process, console, executable, command, graphics)
@@ -96,7 +96,7 @@ class Booted {
 
   constructor(
     private readonly page: Page,
-    private readonly kernel: Kernel,
+    private readonly kernel: PageOwner,
     private readonly terminals: BootedTerminals,
     /** Aborted when nobody waits for the kernel any more. */
     private readonly givenUp: AbortController,

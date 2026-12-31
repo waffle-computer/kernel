@@ -5,6 +5,7 @@ import { Domain, NetErrno, newAddress, SocketType } from "../../../kernel/tables
 import type { Sockets } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Socket } from "../../../kernel/tables/rows.ts"
 import { BLOCK_BYTES } from "../../../kernel/tables/layout.ts"
+import { comparisonKernel } from "../processes.ts"
 import { OTHER } from "../world.ts"
 import { PipesInRust } from "../../../kernel/core/pipes-in-rust.ts"
 import { openGateway, reachesOthersBy, settle, socketWord } from "./gateways.ts"
@@ -32,7 +33,7 @@ function call(
 ): number {
   const { kernel } = h.world
   const { slot } = h.task
-  if (!kernel.core) return inTypeScript(socketsOf(kernel), kernel.file(slot, fd))
+  if (!kernel.core) return inTypeScript(socketsOf(comparisonKernel(kernel)), kernel.file(slot, fd))
   const answer = inRust(kernel.core, slot)
   if (answer === undefined) throw new Error("not in Rust")
   return answer

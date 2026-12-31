@@ -4,6 +4,7 @@ import { SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
 import { Clock, FdFlag, FT_SOCKET, SetTime } from "../../../kernel/abi/wire.ts"
 import { Errno, P } from "../../../kernel/tables/layout.ts"
 import { Domain, NetErrno, Shut, SocketType } from "../../../kernel/tables/sockets.ts"
+import { setProcessWord } from "../processes.ts"
 import { USERS } from "../world.ts"
 import { connectOrders } from "./connect-orders.ts"
 import { type Cases, isInRust } from "./findings.ts"
@@ -239,8 +240,8 @@ export const socketState: Cases = {
     const link = `/proc/self/fd/${fd}`
     const other = new Talker(f, h, child)
     const { uid, gid } = USERS[1]!
-    h.world.kernel.setProc(child.slot, P.Uid, uid)
-    h.world.kernel.setProc(child.slot, P.Gid, gid)
+    setProcessWord(h.world.kernel, child.slot, P.Uid, uid)
+    setProcessWord(h.world.kernel, child.slot, P.Gid, gid)
     f.equal("owner via proc", owner.program.chmod(link, 0o600), 0)
     f.equal("shared mode", other.program.fstat(fd), 0)
     f.equal("owner only", other.program.facts.mode, 0o600)

@@ -6,24 +6,22 @@ import { requiredVolumes } from "./volume-calls.ts"
 import { ENOTSUP, FT_DIR } from "../../../kernel/abi/wire.ts"
 import { Ready } from "../../../kernel/tables/process.ts"
 import { Making } from "../../../kernel/core/making.ts"
-import type { Arrived } from "../../../kernel/node/folder/core.ts"
+import type { Arrived, Core, Where } from "../../../kernel/node/folder/core.ts"
 import { CoreInRust, FIRST, SECOND, SINGLE } from "../../../kernel/node/folder/in-rust/core.ts"
-import {
-  handleOf,
-  isUntold,
-  KIND,
-  lockOf,
-  note,
-} from "../../../kernel/node/folder/in-typescript/rows.ts"
-import { Access, F, FILE_ACCESS } from "../../../kernel/tables/layout.ts"
-import type { Kernel, RustCore } from "../core.ts"
+import { CoreInTypeScript } from "../../../kernel/node/folder/in-typescript/core.ts"
+import { handleOf, isUntold, lockOf } from "../../../kernel/node/folder/in-typescript/rows.ts"
+import { NO_NUMBER } from "../../../kernel/node/folder/table.ts"
+import { FolderFile } from "../../../kernel/core/shared-numbers.ts"
+import { Access, F, FD_CLOEXEC, FILE_ACCESS, P } from "../../../kernel/tables/layout.ts"
+import { HandleField, Kernel, type RustCore } from "../core.ts"
+import { comparisonFiles } from "../in-typescript.ts"
+import type { WorkerCalls, WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import { Kind } from "../../../kernel/tables/kinds.ts"
 import { modules } from "../../../kernel/modules.ts"
-import { OpenFlag } from "../../../kernel/tables/files.ts"
 import { MountField } from "../../../kernel/tables/store.ts"
 import { mountRow } from "../../../kernel/tables/mounts.ts"
 import type { Root } from "../callers.ts"
-import type { World } from "../world.ts"
+import { inWorkers, type World } from "../world.ts"
 
 /** Here the files are elsewhere. */
 export const FOLDER = "/open/d"
@@ -91,19 +89,24 @@ export const PARENTS: readonly PathCase[] = [
 
 /** The files of the computer that a test has told of being closed, by their tickets. Whoever looks at it empties it before. */
 export const told: number[] = []
-/**
- * The kind of open files that whoever knows the folder adds, as `kindFor` in `kernel/node/folder/in-typescript/file-calls.ts` does. Its handle is one of the
- * folder itself, so nobody can unmount it. `closed` hears of each file that nobody has any more.
- */
+type Closed = (ticket: number) => void
+/** From now on `closed` hears of each file there that nobody has any more, by its ticket. */
 export function addKind(
-  kernel: Kernel,
-  closed = (ticket: number): void => void told.push(ticket),
+  kernel: WorkerKernel,
+  closed: Closed = (ticket) => void told.push(ticket),
 ): void {
   // The core in Rust says it after the lock, and the one in TypeScript under it.
   kernel.onClosedInFolder = (ticket) => {
     closed(ticket)
     return 0
   }
+  if (kernel instanceof Kernel) addKindInTypeScript(kernel, closed)
+}
+/**
+ * The kind of open files that whoever knows the folder adds, as `kindFor` in `kernel/node/folder/in-typescript/file-calls.ts` does. Its
+ * handle is one of the folder itself, so nobody can unmount it.
+ */
+function addKindInTypeScript(kernel: Kernel, closed: Closed): void {
   kernel.types[Kind.FOLDER] = {
     readiness: (_, want) =>
       (want & Access.Read ? Ready.In : 0) | (want & Access.Write ? Ready.Out : 0),
@@ -115,7 +118,10 @@ export function addKind(
   }
 }
 /** For every kernel that is made from now on. */
-export const withKind = (): void => void modules.kernel.push((kernel) => addKind(kernel))
+export function withKind(): void {
+  modules.kernel.push((kernel) => addKind(kernel))
+  inWorkers.push((kernel) => addKind(kernel))
+}
 /** Its links lead to what a process has open there. */
 export function mountProc(root: Root): void {
   root.mkdir("/proc")
@@ -124,7 +130,7 @@ export function mountProc(root: Root): void {
 /** The inode of the folder. */
 export function mountOutside(world: Pick<World, "files" | "kernel">): number {
   const volumes = requiredVolumes(world)
-  if (!world.kernel.core) world.files.actFor(0, 0)
+  if (!world.kernel.core) comparisonFiles(world.files).actFor(0, 0)
   const volume = volumes.mount(FOLDER, { outside: true })
   return world.files.w[mountRow(volume) + MountField.ROOT]!
 }
@@ -139,22 +145,80 @@ interface Inside {
   readonly ticket?: number
   /** By what locks know the file. */
   readonly number?: number
+  /** As Preview 1 counts them. Without one it is a directory. */
+  readonly type?: number
 }
-/** Opens a directory in the folder. Answers its row. */
-export function openInFolder(
-  { kernel, files, seat }: World,
-  folder: number,
-  { fd, access = Access.Read, fdFlags = 0, ticket = 0, number }: Inside = {},
-): number {
+/** What the folder asks of the core that this Worker has. */
+export const folderCoreOf = (calls: WorkerCalls): Core =>
+  "fast" in calls ? new CoreInTypeScript(calls) : new CoreInRust(calls.core)
+
+/** Opens something in the folder, as whoever knows the folder has the kernel do it. Answers its row. */
+export function openInFolder(world: World, folder: number, inside: Inside = {}): number {
+  const { calls, kernel, seat } = world
+  const { fd, ticket = 0, number } = inside
   const { slot } = seat.proc
-  files.begin()
-  const file = kernel.freeFile(slot)
-  const handle = files.newHandle(folder, OpenFlag.PATH, file + 1)
-  if (fd === undefined) kernel.workIn(slot, file, handle)
-  else kernel.openAs(slot, fd, file, KIND, handle, 0, access << FILE_ACCESS, fdFlags)
-  note({ kernel }, file, { ticket, type: FT_DIR, ...(number !== undefined && { number }) })
-  files.end()
+  const core = folderCoreOf(calls)
+  const where: Where = {
+    slot,
+    directory: folder,
+    caller: { uid: kernel.proc(slot, P.Uid), gid: kernel.proc(slot, P.Gid) },
+    umask: kernel.proc(slot, P.Umask),
+    device: 0,
+  }
+  const file =
+    fd === undefined ? worksIn(world, core, where, ticket) : opensAs(world, core, where, inside, fd)
+  if (number !== undefined) core.opened(slot, file, ticket, number)
+  expectOpen(world, file, folder, inside)
   return file
+}
+function worksIn({ kernel }: World, core: Core, where: Where, ticket: number): number {
+  const answer = core.workIn(where, ticket)
+  if (answer !== 0) throw new Error(`no process works in the folder: ${answer}`)
+  return kernel.proc(kernel.homeOf(where.slot), P.Cwd) - 1
+}
+/** The kernel gives it the lowest descriptor that is free, and a copy of that is `fd`. */
+function opensAs(
+  { calls, kernel, seat }: World,
+  core: Core,
+  where: Where,
+  { access = Access.Read, fdFlags = 0, ticket = 0, type = FT_DIR }: Inside,
+  fd: number,
+): number {
+  const { proc } = seat
+  if (kernel.file(proc.slot, fd) >= 0) throw new Error(`descriptor ${fd} is in use`)
+  const closesWithExec = (fdFlags & FD_CLOEXEC) !== 0
+  const wanted = { type, flags: access << FILE_ACCESS, closesWithExec }
+  const reserved = core.reserve(where, ticket, wanted)
+  if (typeof reserved === "number") throw new Error(`no descriptor in the folder: ${reserved}`)
+  if (reserved.fd === fd) return reserved.file
+  const copy = calls.dup(proc, reserved.fd, fd, true, closesWithExec)
+  const closed = calls.close(proc, reserved.fd)
+  if (copy !== fd || closed !== 0) throw new Error(`no descriptor ${fd}: ${copy}, ${closed}`)
+  return reserved.file
+}
+/** Reads in the tables that it is open as it was asked for. An answer alone doesn't say that. */
+function expectOpen(
+  { kernel, at, store, seat }: World,
+  file: number,
+  folder: number,
+  { fd, fdFlags = 0, ticket = 0, number = NO_NUMBER, type = FT_DIR, access = Access.Read }: Inside,
+): void {
+  const { slot } = seat.proc
+  const word = (field: F): number => kernel.fileWord(file, field)
+  const handle = at.handle + word(F.Target) * HandleField.WORDS
+  const seen = {
+    kind: word(F.Kind),
+    ticket: word(F.Aux),
+    own: word(F.Own),
+    access: word(F.Flags) >> FILE_ACCESS,
+    folder: store[handle + HandleField.INODE],
+    file: fd === undefined ? file : kernel.file(slot, fd),
+    fdFlags: fd === undefined ? 0 : kernel.fdWord(slot, fd) & FD_CLOEXEC,
+  }
+  const own = type | (number << FolderFile.NUMBER_SHIFT)
+  const wanted = { kind: Kind.FOLDER, ticket, own, access, folder, file, fdFlags }
+  const [is, shouldBe] = [seen, wanted].map((each) => JSON.stringify(each))
+  if (is !== shouldBe) throw new Error(`open in the folder as ${is} instead of ${shouldBe}`)
 }
 
 type Import = (...given: readonly unknown[]) => number

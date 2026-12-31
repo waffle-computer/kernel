@@ -9,9 +9,10 @@ import { bootReleased } from "../check.ts"
 import { type Result, sh } from "./driver.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { brokenRulesLocked } from "../audit/rules.ts"
-import type { Kernel } from "../core.ts"
+import type { Scheduler } from "../../../kernel/core/host/scheduler.ts"
 import { P, ProcState, ROOT_UID, Signal, USER } from "../../../kernel/tables/layout.ts"
-import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import type { ProgramHost } from "../../../kernel/worker/suspend-host.ts"
+import type { WorkerCalls } from "../../../kernel/worker/task/binding.ts"
 import { sceneOf } from "../scene.ts"
 import type { World } from "../world.ts"
 
@@ -29,7 +30,7 @@ const SCRIPT = `s=not; x=$(seq -s "\${s}yours" 1 3000); exec 3</neighbour/f0; { 
 
 export class Neighbourhood {
   private constructor(
-    readonly host: SuspendHost,
+    readonly host: ProgramHost<WorkerCalls>,
     readonly scene: World,
     private readonly expected: string,
     private readonly patterns: readonly Uint8Array[],
@@ -135,7 +136,7 @@ export function kill({ kernel, by, tasks: [root] }: World, slot: number): void {
   const result = by.call(root!, "kill", pid, Signal.KILL)
   if (result !== 0) throw new Error(`Cannot kill ${pid}: ${result}`)
 }
-export const liveIn = (kernel: Kernel): number[] =>
+export const liveIn = (kernel: Scheduler): number[] =>
   Array.from({ length: kernel.procHigh }, (_, slot) => slot).filter((slot) =>
     [ProcState.Running, ProcState.Ready].includes(kernel.proc(slot, P.State)),
   )

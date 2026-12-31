@@ -4,7 +4,7 @@
  */
 import { Undertaker } from "../../../../kernel/page/burial.ts"
 import { LastCalls } from "../../../../kernel/page/own/last-calls.ts"
-import { PageFiles } from "../../../../kernel/page/page-files.ts"
+import { pageFiles, type PageFiles } from "../../../../kernel/page/page-files.ts"
 import { check as checkFiles } from "../../../kernel/audit/store.ts"
 import { Condemned } from "../../../../kernel/tables/process.ts"
 import {
@@ -343,7 +343,7 @@ class Page {
   constructor(private readonly context: Context<LivesPlan>) {
     const { memories, wasm, atRisk } = context
     const kernel = new Kernel(memories[0]!, AT, PAGE_OWNER)
-    const files = new PageFiles(memories[0]!, AT, new LastCalls(SAVE_LIMIT_MS))
+    const files = pageFiles(memories[0]!, AT, new LastCalls(SAVE_LIMIT_MS))
     kernel.mutex.mayPark = false
     kernel.mutex.chaos = files.lock.chaos = atRisk
     if (wasm) {
@@ -356,7 +356,8 @@ class Page {
     }
     this.kernel = kernel
     this.files = files
-    this.undertaker = new Undertaker(kernel, files)
+    kernel.handles = files
+    this.undertaker = new Undertaker(kernel)
   }
   async run(): Promise<void> {
     const { lives, disk, stopMs, throwsMs } = this.context.plan

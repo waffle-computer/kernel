@@ -4,10 +4,10 @@
  */
 import { newTables } from "../../../../kernel/core/tables.ts"
 import { AREAS, Core, coreNamed, modulesFor } from "../../core/builds.ts"
-import { CheckedCore } from "../../core/checked.ts"
+import { CheckedCore, TimedCore } from "../../core/checked.ts"
 import { coreFile } from "../../core/files.ts"
 import { memories } from "../../core/version.ts"
-import type { TableOwner } from "../../../../kernel/core/table-owner.ts"
+import type { TableOwner } from "../../../../kernel/core/host/table-owner.ts"
 import { type CoreModules, newMemory, PageInRust, wordsOf } from "../../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../../kernel/tables/memory.ts"
 
@@ -38,7 +38,7 @@ export function pageCore(
   if (!modules) return undefined
   // The builds that stop at stores also import the simulator's pause and copy operations.
   const checked = selected === Core.CHECKED || selected === Core.LOADS
-  const make = checked ? () => new CheckedCore(modules, kernel) : undefined
+  const make = () => (checked ? new CheckedCore(modules, kernel) : new TimedCore(modules, kernel))
   const core = new PageInRust(kernel, modules, fail, make)
   kernel.pageCore = core
   return core

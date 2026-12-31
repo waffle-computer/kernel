@@ -1,8 +1,8 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import { Head } from "../tables/store.ts"
 import type { BellOf } from "../tables/process.ts"
-import { Kernel, type PageInRust, newMemory, wordsOf, unlessTold } from "../core.ts"
-import { DISK_OWNER, G, HOME, LANES, NO_BIRTH, NONE, PAGE_OWNER } from "../tables/layout.ts"
+import { type Kernel, type PageInRust, newMemory, wordsOf, unlessTold } from "../core.ts"
+import { DISK_OWNER, G, HOME, LANES, NO_BIRTH, NONE } from "../tables/layout.ts"
 import { type KernelLayout, kernelLayout, type Sizes } from "../tables/memory.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
@@ -10,8 +10,8 @@ import type { CoreModules } from "../core/core.ts"
 import type { CoreSource, GetModule, ModuleOf } from "../core/source.ts"
 import type { Areas } from "../core/tables.ts"
 import type { Gates } from "../core/load.ts"
-import { watchesFor } from "../core-install.ts"
-import { addFeatures } from "../features.ts"
+import type { PageOwner, RustPageOwner } from "../core/page-in-rust.ts"
+import { attachHandles, pageInTypeScript } from "./own/page-in-typescript.ts"
 import { makeBell } from "../lane/layout.ts"
 import {
   type FromLaneWorker,
@@ -49,7 +49,7 @@ import { formatInMemory, memoryLimit, startWhenNeeded } from "./memory-files.ts"
 import { diskEnded, isAllSaved, type OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "../late/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
-import { PageFiles } from "./page-files.ts"
+import { pageFiles, type PageFiles } from "./page-files.ts"
 import { besides, programRows } from "./program-rows.ts"
 import { fetchBytes, type fetchJson, type Load, loading, loadScript } from "./runtime-files.ts"
 import { startOwnDisk } from "./start-own.ts"
@@ -216,26 +216,19 @@ const modulesOf =
   async (file) =>
     (await load(getModule, core.addressOf(file))).module
 /** What the page works on the tables with. */
-interface PageSide {
-  readonly kernel: Kernel
-  /** Undefined when all is in TypeScript. */
-  readonly core?: PageInRust | undefined
-  /** What the Workers get of it. */
-  readonly modules?: CoreModules
+interface RustPage {
+  readonly kernel: RustPageOwner
+  readonly core: PageInRust
+  readonly modules: CoreModules
 }
+
+type PageSide = RustPage | { readonly kernel: Kernel; readonly core?: never }
 /** What a start knows before it has loaded anything. */
 interface Ground {
   readonly options: FullOptions
   readonly at: KernelLayout
   readonly areas: Areas
   readonly bell: BellOf
-}
-function kernelOn(memory: SharedArrayBuffer, at: KernelLayout, bell: BellOf): Kernel {
-  addFeatures()
-  const kernel = new Kernel(memory, at, PAGE_OWNER, bell)
-  kernel.mutex.mayPark = false
-  kernel.broken.errorOf = brokenTable
-  return kernel
 }
 /**
  * All that a start with the core in Rust can do while its programs come. It works on tables that nobody else has yet, and asks for no
@@ -246,11 +239,17 @@ async function whileProgramsCome(
   moduleOf: ModuleOf,
   { at, areas, bell, options }: Ground,
   gates: Gates,
-): Promise<PageSide> {
+): Promise<RustPage> {
   const { volume, onError = console.error, makeWorker, sources, startDisk } = options
   const modules = await source.loadModules(moduleOf, at, areas, gates)
-  const kernel = kernelOn(wordsOf(modules), at, bell)
-  const core = new source.PageInRust(kernel, modules, onError)
+  const kernel = new source.PageInRust.Owner(
+    wordsOf(modules),
+    at,
+    bell,
+    (owner) => new source.PageInRust(owner, modules, onError),
+  )
+  kernel.broken.errorOf = brokenTable
+  const { page: core } = kernel
   if (!volume) core.makeReady()
   else if (!startDisk)
     makeWorker?.prepareDisk?.(
@@ -259,6 +258,35 @@ async function whileProgramsCome(
       options.counted,
     )
   return { kernel, core, modules }
+}
+/** Downloads and memory admission happen before the page takes a lock or starts a disk. */
+function loadPage(ground: Ground): Promise<[Programs, RustPage | undefined]> {
+  const { options, bell } = ground
+  const { counted, core: source, firstPrograms } = options
+  const asked = Promise.withResolvers<void>()
+  if (firstPrograms) asked.resolve()
+  const admit = (bytes: number, over: AbortSignal): void => {
+    over.throwIfAborted()
+    counted?.addWasm(bytes / PAGE_BYTES)
+    counted?.add(bell.words.byteLength)
+  }
+  // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
+  return loading(
+    (load, over) =>
+      Promise.all([
+        firstPrograms?.() ?? loadPrograms(load, options, asked.resolve),
+        source &&
+          whileProgramsCome(source, modulesOf(source, load, options.getModule), ground, {
+            asked: asked.promise,
+            admit: (bytes) => admit(bytes, over),
+          }),
+      ]),
+    options,
+  ).catch((error: unknown) => {
+    // The first disk may still hold the tables. Its release is independent of this failure.
+    counted?.end()
+    throw error
+  })
 }
 /** One that a Worker has made itself has all copies, so it is worth more than a file of the build. */
 const copiesOf = ({ companions = [], fork }: Compiled): number =>
@@ -272,10 +300,11 @@ const NO_DESK: Desk = {
 
 export class System {
   readonly memory: SharedArrayBuffer
-  readonly kernel: Kernel
+  readonly kernel: PageOwner
   /** The page's calls in Rust, for all its parts. Nothing in a system whose core is in TypeScript. */
   readonly core: PageInRust | undefined
   readonly files: PageFiles
+  readonly watches: ReturnType<typeof attachHandles>
   readonly remotes = new Map<number, Remote>()
   /** Settled when the disk Worker is gone, however it ended. */
   private diskGone: Promise<void> | undefined
@@ -359,12 +388,10 @@ export class System {
     })
     const { saveLimitMs = SAVE_LIMIT_MS } = options
     const { lastCalls = new LastCalls(saveLimitMs, this.ended.signal) } = options
-    this.kernel.pageCore = core
     kernel.broken.onFound = (error) => this.endBroken(error)
-    this.files = new PageFiles(memory, at, lastCalls, this.core?.files)
-    // The page changes files that programs watch, and closes what an ended Worker had open.
-    watchesFor(this.kernel, this.files)
-    this.undertaker = new Undertaker(this.kernel, this.files)
+    this.files = pageFiles(memory, at, lastCalls, core?.files)
+    this.watches = attachHandles(kernel, this.files)
+    this.undertaker = new Undertaker(this.kernel)
     this.pending = new Pending(
       this.kernel,
       this.files,
@@ -394,7 +421,7 @@ export class System {
     }
   }
   private static async begin(options: FullOptions): Promise<System> {
-    const { signal, counted, core: source, firstPrograms, volume } = options
+    const { signal, counted, core: source, volume } = options
     signal?.throwIfAborted()
     const at = kernelLayout(options)
     // Asked once, because developer tools can change what the browser says. A Worker above that number would have no area.
@@ -403,52 +430,24 @@ export class System {
     const areas = { workers: Math.max(workers, options.warm ?? FEWEST), hasDisk: true }
     // The Workers get the bell before there is a program with an adapter: a later message could miss one that computes or sleeps.
     const bell = { worker: LANES, words: new Int32Array(makeBell()) }
-    const asked = Promise.withResolvers<void>()
-    if (firstPrograms) asked.resolve()
-    const admit = (bytes: number, over: AbortSignal): void => {
-      over.throwIfAborted()
-      counted?.addWasm(bytes / PAGE_BYTES)
-      counted?.add(bell.words.byteLength)
-    }
-    // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
-    const [{ rows, image }, inRust] = await loading(
-      (load, over) =>
-        Promise.all([
-          firstPrograms?.() ?? loadPrograms(load, options, asked.resolve),
-          source &&
-            whileProgramsCome(
-              source,
-              modulesOf(source, load, options.getModule),
-              { at, areas, bell, options },
-              { asked: asked.promise, admit: (bytes) => admit(bytes, over) },
-            ),
-        ]),
-      options,
-    ).catch((error: unknown) => {
-      // The first disk may still hold the tables. Its release is independent of this failure.
-      counted?.end()
-      throw error
-    })
-    const page = inRust ?? {
-      kernel: kernelOn(counted?.makeTables(at) ?? newMemory(at), at, bell),
+    const [{ rows, image }, inRust] = await loadPage({ at, areas, bell, options })
+    const page: PageSide = inRust ?? {
+      kernel: pageInTypeScript(counted?.makeTables(at) ?? newMemory(at), at, bell),
     }
     const { memory } = page.kernel
     const { name = `page-${Math.random()}` } = options
     const pageLock = new KeptLock(options.locks ?? navigator.locks, name)
     let system: System | undefined
+    let opening: Promise<OpenFiles> | undefined
+    const cancel = volume && source && !options.startDisk ? new AbortController() : undefined
     try {
-      const { bytes, vouched, adapted } = image
-      counted?.add(
-        bytes.byteLength +
-          (vouched?.byteLength ?? 0) +
-          (adapted?.byteLength ?? 0) +
-          (inRust ? 0 : bell.words.byteLength),
-      )
-      const allowance = new PageAllowance(counted, page.core ?? page.kernel)
+      counted?.add(imageBytes(image) + (inRust ? 0 : bell.words.byteLength))
+      const allowance = new PageAllowance(counted, "modules" in page ? page.core : page.kernel)
       await unlessAborted(pageLock.held, signal)
       const host = inRust ? { ...options.host, core: inRust.modules } : options.host
       const withCore = { ...options, ...(host && { host }) }
-      const opening = openFiles(memory, at, image, withCore, pageLock, bell)
+      const disk = cancel ? { ...withCore, signal: duringOpen(cancel, signal) } : withCore
+      opening = openFiles(memory, at, image, disk, pageLock, bell)
       // While the disk Worker opens the volume, the page thread is free of program downloads.
       if (volume) page.core?.makeReady()
       const { own, brought } = await opening
@@ -461,7 +460,7 @@ export class System {
     } catch (error) {
       const broken = page.kernel.broken.found()
       if (system) await system.stopFailedStart()
-      else void endMemory(options, [lifeLock(pageLock.name)])
+      else discardOpening(options, pageLock, opening, cancel)
       pageLock.release()
       throw broken ?? error
     }
@@ -1282,6 +1281,31 @@ async function endMemory(
   const exits = await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
   counted.end(exits.every(({ status }) => status === "fulfilled"))
 }
+function imageBytes({ bytes, vouched, adapted }: ImageData): number {
+  return bytes.byteLength + (vouched?.byteLength ?? 0) + (adapted?.byteLength ?? 0)
+}
+
+/** A failure before the System took ownership can race a disk that has already opened. */
+function discardOpening(
+  options: FullOptions,
+  pageLock: KeptLock,
+  opening: Promise<OpenFiles> | undefined,
+  cancel: AbortController | undefined,
+): void {
+  cancel?.abort()
+  // An externally supplied Worker stays with its owner.
+  void opening
+    ?.then(
+      ({ own }) => own?.end(),
+      () => {},
+    )
+    .catch(options.onError ?? console.error)
+  void endMemory(options, [lifeLock(pageLock.name)])
+}
+function duringOpen(cancel: AbortController, signal?: AbortSignal): AbortSignal {
+  return signal ? AbortSignal.any([signal, cancel.signal]) : cancel.signal
+}
+
 interface OpenFiles {
   /** Only a page's own one is ended by its system. */
   readonly own?: OwnDisk

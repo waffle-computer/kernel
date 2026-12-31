@@ -10,7 +10,7 @@ import {
 } from "../../../tables/files.ts"
 import { isSameSource } from "../../../late/source.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
-import { KernelError } from "../../own/kernel-error.ts"
+import { KernelError } from "../../../tables/kernel-error.ts"
 import { directoryOf } from "./definition.ts"
 
 export interface Contents {

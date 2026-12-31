@@ -501,7 +501,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("connect", client.connect(fd, FAR), NetErrno.INPROGRESS)
     f.isTrue("it did not wait", waits > 0)
     f.equal("accept of the gateway", gate.accept(listener), 0)
-    settle(kernel, h.task.slot, gate.told, 0)
+    f.equal("settle", settle(kernel, h.task.slot, gate.told, 0), 0)
     f.equal("the next connect", client.connect(fd, FAR), 0)
     f.isWhole(h)
     isInRust(f, h, "connect")

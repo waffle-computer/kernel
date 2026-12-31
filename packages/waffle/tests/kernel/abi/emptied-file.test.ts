@@ -5,16 +5,15 @@
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { closeOrphans } from "../in-typescript.ts"
 import { handlesOf, orphansOf } from "../audit/handles.ts"
-import { handleOf as handleOfRow } from "../audit/files.ts"
 import "../../../kernel/core-install.ts"
-import { expect, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { FileActionKind } from "../../../kernel/abi/calls.ts"
-import { Access, Open, rightsOfAccess } from "../../../kernel/abi/wire.ts"
-import { type Files, truncatePath } from "../core.ts"
+import { Access, Guest, Open, rightsOfAccess } from "../../../kernel/abi/wire.ts"
+import type { Files } from "../core.ts"
+import { Program } from "../compare/program.ts"
 import { FOLLOW } from "../../../kernel/abi/file-calls.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
 import {
-  newStat,
   OpenFlag,
   ROOT_INO,
   SOURCE_WORDS,
@@ -22,15 +21,16 @@ import {
 } from "../../../kernel/tables/files.ts"
 import { P } from "../../../kernel/tables/layout.ts"
 import { PAGE, PAGE_WORDS, STEP_PAGES } from "../../../kernel/tables/store.ts"
+import { makeTask } from "../../../kernel/worker/task/task.ts"
 import { Unfinished } from "../../../kernel/worker/task/unfinished.ts"
-import { Core, coreNamed } from "../core/builds.ts"
-import { coreFile } from "../core/files.ts"
-import { chooseCore } from "../core/version.ts"
+import { Core } from "../core/builds.ts"
+import { chooseForFile } from "../scene.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import {
   answering,
   AT_CWD,
   broken,
+  endInterruptedCut,
   makeWorld,
   newWorker,
   OTHER,
@@ -38,8 +38,7 @@ import {
   type World,
 } from "../world.ts"
 
-const core = coreNamed(process.env.LAB_CORE)
-await chooseCore(core, coreFile)
+const core = await chooseForFile(afterAll)
 /** Of the two builds in Rust only one lets others come between the steps of the kernel. */
 const testSteps = test.skipIf(core === Core.RUST)
 /** What only TypeScript does, whichever core there is. */
@@ -62,16 +61,36 @@ function fillMaps(files: Files, handle: number): void {
     expect(files.write(handle, new Uint8Array(1), map * MAP_BYTES)).toBe(1)
 }
 
+/** Keep a live descriptor so the name can change while we inspect the same inode. */
+function opened({ by, seat }: World, path: string): number {
+  const fd = by.open(seat.proc, AT_CWD, path, true, 0, Access.WRITE, 0, MODE)
+  if (fd < 0) throw new Error(`${path} was not opened: ${fd}`)
+  return fd
+}
+function fillFile(world: World, fd: number): void {
+  const program = new Program(world, false)
+  for (let map = 0; map < MAPS; map++) {
+    expect(program.writeAt(fd, map * MAP_BYTES, 1)).toBe(0)
+    expect(program.word()).toBe(1)
+  }
+}
+function facts({ by, seat }: World, fd: number) {
+  const seen = by.fstat(seat.proc, fd)
+  if (typeof seen === "number") throw new Error(`descriptor ${fd}: ${seen}`)
+  return seen
+}
+
 /** What another program does, one after the other. */
-type Moves = readonly ((files: Files) => number)[]
-const rename = (from: string, to: string) => (files: Files) =>
-  files.rename(ROOT_INO, from, ROOT_INO, to)
-const remove = (files: Files): number => files.unlink(ROOT_INO, LOG)
-/** Puts something everywhere into the file that has the name now, so it takes all steps once more to empty it. */
-const write = (files: Files): number => {
-  const handle = files.open(ROOT_INO, LOG, OpenFlag.WRITE, 0)
-  fillMaps(files, handle)
-  return files.close(handle)
+type Moves = readonly ((world: World) => number)[]
+const rename =
+  (from: string, to: string) =>
+  ({ root }: World) =>
+    root.rename(from, to)
+const remove = ({ root }: World): number => root.unlink(LOG)
+const write = (world: World): number => {
+  const fd = opened(world, LOG)
+  fillFile(world, fd)
+  return world.by.close(world.seat.proc, fd)
 }
 const MOVES: Readonly<Record<string, Moves>> = {
   "gets another name": [rename(LOG, MOVED)],
@@ -123,19 +142,39 @@ interface Known {
   readonly size: number
 }
 /** The two files are there anew. A handle of the test keeps each, so that it can be looked at under any name. */
-function prepare(files: Files): readonly Known[] {
+function prepareComparison(files: Files): readonly [Known, Known] {
   files.actFor(0, 0)
   for (const path of [LOG, NEXT, MOVED]) files.unlink(ROOT_INO, path)
   files.putNow(NEXT, new Uint8Array(NEXT_BYTES), MODE)
   files.putNow(LOG, new Uint8Array(0), MODE)
   const known = [LOG, NEXT].map((path) => files.open(ROOT_INO, path, OpenFlag.WRITE, 0))
   fillMaps(files, known[0]!)
-  return known.map((handle) => ({
+  const held = (handle: number) => ({
     handle,
     ino: files.inodeOf(handle),
     size: files.size(handle),
-  }))
+  })
+  return [held(known[0]!), held(known[1]!)]
 }
+function prepare(world: World): readonly Known[] {
+  const { root } = world
+  for (const path of [LOG, NEXT, MOVED]) {
+    const answer = root.unlink(path)
+    if (answer !== 0 && answer !== -StoreErrno.NOENT) throw new Error(`unlink ${path}: ${answer}`)
+  }
+  root.put(NEXT, new Uint8Array(NEXT_BYTES), MODE)
+  root.put(LOG, new Uint8Array(0), MODE)
+  const long = opened(world, LOG)
+  fillFile(world, long)
+  return [long, opened(world, NEXT)].map((handle) => {
+    const { ino, size } = facts(world, handle)
+    return { handle, ino, size }
+  })
+}
+function release(world: World, known: readonly Known[]): void {
+  for (const { handle } of known) expect(world.by.close(world.seat.proc, handle)).toBe(0)
+}
+
 /** Does each of `acts` when `world` takes the lock for the time that `turns` has at its place. Answers how often it took the lock. */
 function atTurns(
   world: World,
@@ -163,21 +202,18 @@ const orders = (count: number, turns: number, first = 1): number[][] =>
       )
 function newScene(isShared = false): { world: World; other: World } {
   const world = makeWorld()
-  const { kernel, at, tasks, guest, calls, seat } = world
+  const { kernel, at, tasks } = world
   const other = newWorker(kernel.memory, at, OTHER, tasks)
   if (!isShared) return { world, other }
+  const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }))
-  return { world: world.with({ five: answering.five(calls, seat, guest) }), other }
+  return { world: world.with({ guest }), other }
 }
-function handleOf({ kernel, seat: { proc } }: World, fd: number): number {
-  return handleOfRow(kernel.words, kernel.file(proc.slot, fd))
-}
-
 /** Makes the call with the moves in every order. How many different files it has opened, and in how many turns. */
 function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string> {
   const { world, other } = newScene(isShared)
-  const { files, five } = world
-  prepare(files).forEach(({ handle }) => files.close(handle))
+  const { five } = world
+  release(world, prepare(world))
   const alone = atTurns(world, [], [])
   const first = opens(world)
   const turns = alone()
@@ -185,25 +221,24 @@ function inEveryOrder(moves: Moves, opens: Opens, isShared: boolean): Set<string
   expect(turns).toBeGreaterThanOrEqual(STEPS)
   const met = new Set<string>()
   for (const order of orders(moves.length, turns)) {
-    const known = prepare(files)
-    other.files.actFor(0, 0)
+    const known = prepare(world)
     const done = atTurns(
       world,
       order,
-      moves.map((move) => () => expect(move(other.files)).toBe(0)),
+      moves.map((move) => () => expect(move(other)).toBe(0)),
     )
     const fd = opens(world)
     done()
-    const opened = fd < 0 ? fd : files.inodeOf(handleOf(world, fd))
-    const sizes = known.map(({ handle }) => files.size(handle))
+    const opened = fd < 0 ? fd : facts(world, fd).ino
+    const sizes = known.map(({ handle }) => facts(world, handle).size)
     const wanted = known.map(({ ino, size }) => (ino === opened ? 0 : size))
     expect({ order, opened, sizes }).toEqual({ order, opened, sizes: wanted })
     const which = known.findIndex(({ ino }) => ino === opened)
     if (fd < 0) expect(-fd).toBe(StoreErrno.NOENT)
-    else expect(files.size(handleOf(world, fd))).toBe(0)
+    else expect(facts(world, fd).size).toBe(0)
     met.add(fd < 0 ? "nothing" : (["the long file", "the other file"][which] ?? "a new file"))
     if (fd >= 0) five.close(fd)
-    for (const { handle } of known) files.close(handle)
+    release(world, known)
     expect(broken(world)).toEqual([])
   }
   return met
@@ -224,7 +259,7 @@ type Call = (world: World) => unknown
 /** Whether `call` was over before `steps` steps of it. Otherwise its Worker has ended there, or it goes on with `next`. */
 function isOverAfter(
   steps: number,
-  { kernel, at, tasks }: World,
+  { kernel, at, tasks }: Pick<World, "kernel" | "at" | "tasks">,
   call: Call,
   next: (doomed: World) => void = () => {},
 ): boolean {
@@ -244,43 +279,43 @@ function isOverAfter(
   }
 }
 /** Another Worker clears up after one that has ended. How long the file is then. */
-function sizeAfterwards(judge: World, openBefore: number, nextFd: number): number {
-  const { files, kernel, seat } = judge
-  if (files.lock.takeOver(WORKER + 1)) {
-    files.mend()
-    files.lock.drop()
-  }
+function sizeAfterwards(judge: World, slot: number, openBefore: number, nextFd: number): number {
+  const { files, kernel } = judge
+  answering.takeOver(judge, WORKER)
+  endInterruptedCut(kernel, slot)
+  expect(kernel.proc(slot, P.Cuts)).toBe(0)
   closeOrphans(judge, WORKER)
   expect(broken(judge)).toEqual([])
-  const stat = newStat()
-  files.actFor(0, 0)
-  expect(files.stat(ROOT_INO, LOG, true, stat)).toBe(0)
+  const stat = judge.root.look(LOG)
   // What the call has opened by then has a descriptor, or its thread keeps it. Both go with the process.
-  const isKept = kernel.proc(seat.proc.slot, P.Uses) !== 0
-  const hasDescriptor = kernel.file(seat.proc.slot, nextFd) >= 0
+  const isKept = kernel.proc(slot, P.Uses) !== 0
+  const hasDescriptor = kernel.file(slot, nextFd) >= 0
   expect(handlesOf(files).length - openBefore).toBe(isKept || hasDescriptor ? 1 : 0)
   return stat.size
 }
 /** The Worker ends once at every step. All lengths that the file has afterwards. */
 function sizesAtEveryStep(call: Call): Set<number> {
   const { world, other } = newScene()
-  const { files } = world
-  prepare(files).forEach(({ handle }) => files.close(handle))
+  const { files, kernel, at } = world
+  release(world, prepare(world))
+  // A cut can keep the inode between steps. The child exits to release it while its parent inspects the file.
+  const slot = world.processes.fork(world.seat.proc.slot)
+  const child = { kernel, at, tasks: [makeTask(slot, kernel.proc(slot, P.Pid))] }
   const openBefore = handlesOf(files).length
   const nextFd = nextFdOf(world)
   const before = copyOf(tablesOf(world))
   const sizes = new Set<number>()
   for (let steps = 0; ; steps++) {
     restore(tablesOf(world), before)
-    if (isOverAfter(steps, world, call)) return sizes
-    sizes.add(sizeAfterwards(other, openBefore, nextFd))
+    if (isOverAfter(steps, child, call)) return sizes
+    sizes.add(sizeAfterwards(other, slot, openBefore, nextFd))
   }
 }
 testSteps(
   "a Worker that ends while it empties a file leaves the same with open as with truncate",
   () => {
-    const truncated = sizesAtEveryStep(({ calls, seat }) =>
-      truncatePath(calls, seat.proc, AT_CWD, LOG, 0),
+    const truncated = sizesAtEveryStep(({ by, seat }) =>
+      by.call(seat.proc, "path_truncate", AT_CWD, LOG, 0),
     )
     expect(truncated.size).toBe(STEPS + 1)
     expect(sizesAtEveryStep(HOW["open with O_TRUNC"]!)).toEqual(truncated)
@@ -293,7 +328,7 @@ for (const [how, opens] of Object.entries(HOW))
     `${how} that breaks down while it empties a file leaves no handle in its Worker`,
     () => {
       const { world, other } = newScene()
-      prepare(world.files).forEach(({ handle }) => world.files.close(handle))
+      prepareComparison(world.files).forEach(({ handle }) => world.files.close(handle))
       const before = copyOf(tablesOf(world))
       let kept = 0
       // As the host does when a call has broken down.
@@ -320,7 +355,7 @@ testInTypeScript(
     const flags = OpenFlag.WRITE | OpenFlag.TRUNC
     let isOver = false
     for (let turn = 1; !isOver; turn++) {
-      const [long, next] = prepare(files) as [Known, Known]
+      const [long, next] = prepareComparison(files)
       const { lock } = other.files
       const done = atTurns(world, [turn], [() => void lock.take()])
       files.lock.mayPark = false
@@ -389,7 +424,9 @@ const always = (after: Installed): Installed[] =>
 testInTypeScript(
   "a program of the system that moves while a new version replaces it is one of the two as a whole",
   () => {
-    const met = installedMeanwhile((others) => expect(rename(LOG, MOVED)(others)).toBe(0))
+    const met = installedMeanwhile((others) =>
+      expect(others.rename(ROOT_INO, LOG, ROOT_INO, MOVED)).toBe(0),
+    )
     expect(met).toEqual([IS_OLD].concat(always(IS_NEW)))
   },
 )

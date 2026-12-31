@@ -199,6 +199,7 @@ const cases: Cases = {
     } catch (error) {
       if (error !== LEAVE) throw error
     }
+    f.equal("the signal that ends it", h.world.kernel.proc(two.by!.slot, P.Kill), Signal.KILL)
     f.equal("no count written on exit", two.moved, undefined)
     drain(pair)
     pair.isEmpty("after exit")
