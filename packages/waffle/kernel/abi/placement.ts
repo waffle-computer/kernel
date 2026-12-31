@@ -261,8 +261,7 @@ const ruleNow = <P>(
 ): Restart => (calls.takeAskedPage?.(proc) ? Restart.DOWNLOAD : restart)
 
 /** Whether no signal ends the call. */
-const goesOn = (restart: Restart): boolean =>
-  restart === Restart.NOINTR || restart === Restart.DISK
+const goesOn = (restart: Restart): boolean => restart === Restart.NOINTR || restart === Restart.DISK
 
 /** Whether the interrupted call is repeated, from the first handler's flags. Zero: none ran, and `NOBODY`: there is none. */
 function repeats(restart: Restart, ran: number): boolean {
