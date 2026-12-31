@@ -30,6 +30,7 @@ function fixture(reply?: string) {
     originForPort: (port) => origins.get(port) ?? "",
   })
   let received = ""
+  const written: number[] = []
   let opened = 0
   let stopped = 0
   let peer: ConnectionSink | undefined
@@ -41,6 +42,7 @@ function fixture(reply?: string) {
     return {
       async write(bytes) {
         received += decoder.decode(bytes)
+        written.push(...bytes)
         if (reply !== undefined) void sink.data(encoder.encode(reply))
       },
       close() {
@@ -60,6 +62,7 @@ function fixture(reply?: string) {
     router,
     origins,
     server,
+    written,
     get received() {
       return received
     },
@@ -649,6 +652,33 @@ test("W10 authenticated wire headers preserve Origin, Cookie, duplicates and rep
   }
 })
 
+test("a Cookie with Japanese text reaches the server as UTF-8 over HTTP and upgrades", async () => {
+  const cookie = Buffer.from(
+    "436f6f6b69653a206e616d653de697a5e69cac3b20653dc3a90d0a", // "Cookie: name=日本; e=é\r\n"
+    "hex",
+  )
+  const headers: [string, string][] = [["Cookie", "name=日本; e=é"]]
+  const f = fixture("HTTP/1.1 204 No Content\r\n\r\n")
+  const host = await f.router.bindHost({ port: 3137 })
+  try {
+    const messages = await wireHTTP(host, headers)
+    expect(messages.at(-1)?.type).toBe("end")
+    expect(Buffer.from(f.written).includes(cookie)).toBe(true)
+
+    f.written.length = 0
+    const request = { ...socketRequest(origin.replace(/^http/, "ws") + "/hmr"), headers }
+    const connection = host.connect(host.authorization, request, {
+      data() {},
+      end() {},
+      error() {},
+    })
+    connection?.close()
+    expect(Buffer.from(f.written).includes(cookie)).toBe(true)
+  } finally {
+    host.close()
+  }
+})
+
 test("wire header syntax validation rejects injection and non-HTTP bytes before connecting", async () => {
   const f = fixture()
   const host = await f.router.bindHost({ port: 3137 })
@@ -656,7 +686,10 @@ test("wire header syntax validation rejects injection and non-HTTP bytes before 
     for (const headers of [
       [["bad name", "value"]],
       [["x-test", "line\r\ninjected: yes"]],
-      [["cookie", "bad\u0000value"]],
+      [["cookie", "日本\u0000"]],
+      [["cookie", "日本\r"]],
+      [["cookie", "日本\ninjected: yes"]],
+      [["cookie", "日本\u007f"]],
       [["x-test", "wide\u0100"]],
     ] satisfies [string, string][][]) {
       const messages = await wireHTTP(host, headers)
