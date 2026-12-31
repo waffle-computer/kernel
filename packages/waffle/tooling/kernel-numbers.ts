@@ -49,13 +49,11 @@ import {
   OpenHow,
   PageErrno,
   PathHow,
-  PipeEnds,
   Shown,
   SocketFacts,
   SpawnHow,
   Step,
   TakenOver,
-  WaitHow,
   Wants,
 } from "../kernel/core/shared-numbers.ts"
 import {
@@ -85,6 +83,8 @@ import {
   WaitEvent,
   WaitFor,
   WaitResult,
+  PipeEnds,
+  WaitHow,
 } from "../kernel/tables/process.ts"
 import * as kernel from "../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../kernel/tables/memory.ts"
@@ -463,7 +463,34 @@ const program: readonly Numbers[] = [
   }),
 ]
 /** Where the core can find the tables broken. The page says these names, see `placeNames`, so the module has no text. */
-export const PLACES = { EntryWithoutChild: 1, DirtyEntryWithoutParent: 2 } as const
+export const PLACES = {
+  EntryWithoutChild: 1,
+  EntryWithoutParent: 2,
+  InvalidOpenFileKind: 3,
+  FileWithoutHandle: 4,
+  HandleWithoutNode: 5,
+  InodeOfWrongType: 6,
+  InvalidProcSubject: 7,
+  UnreadableInode: 8,
+  HandleWithWrongNode: 9,
+  InodeWithoutSource: 10,
+  TornPath: 11,
+  DirectoryWithoutParent: 12,
+  DirectoryWithoutName: 13,
+  MountWithoutDirectory: 14,
+  SocketWithoutPipe: 15,
+  EntryOutsideItsChain: 16,
+  TextWithoutPiece: 17,
+  FreeRowsMissing: 18,
+  FreePagesMissing: 19,
+  PageWithoutInode: 20,
+  PageOutsideItsFile: 21,
+  PageNotFrozen: 22,
+  ThreadOutsideItsProcess: 23,
+  WaitListOutsideTables: 24,
+  WatchWithoutBlock: 25,
+  HeldPagesMissing: 26,
+} as const
 
 const core: readonly Numbers[] = [
   states("Place", PLACES),

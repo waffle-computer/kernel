@@ -3,7 +3,7 @@ use super::{About, Subject, above, is_seen, shapes};
 use crate::listing::{dirent, file_number, put_head};
 use crate::signals::rows_in_use;
 use abi::Numbered;
-use abi::layout::{Errno, FileType, ProcEntry, mode_flag};
+use abi::layout::{Errno, FileType, ProcEntry};
 use ground::Cut;
 use ground::ids::{Fd, Node, Owner, ProcId, Slot};
 use ground::lock::Quiet;
@@ -20,17 +20,6 @@ mod cookie {
 }
 const _: () = assert!(cookie::FIXED + ProcEntry::Fd as u32 <= cookie::NUMBERED);
 
-/// What to list for a directory whose names are worked out.
-#[inline(always)]
-pub fn listed(directory: Node) -> Option<ProcId> {
-    match directory {
-        Node::Computed(file) => Some(file),
-        Node::Stored(root) => {
-            let is_top = root.row().mode().get().has(mode_flag::NAMES_COMPUTED);
-            is_top.then_some(ProcId::TOP)
-        }
-    }
-}
 /// As `list` of `listing.rs`.
 #[inline(always)]
 pub fn list(

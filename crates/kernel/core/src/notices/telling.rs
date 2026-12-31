@@ -198,7 +198,8 @@ fn hears_tree(watch: FileWatchId, change: i32) -> bool {
     let heard = watch.row().mask().get();
     heard.is_for_tree() && heard.hears(change)
 }
-/// The highest directory from this one on that somebody watches together with all below it.
+/// The highest directory from this one on that somebody watches together with all below it. One that was removed still knows where it
+/// was, but it is in no tree any more, and no path leads to it. Whoever watches it directly goes on hearing of its files, as on Linux.
 #[inline(always)]
 fn highest(directory: InodeId, change: i32) -> Option<InodeId> {
     let mut top = None;
@@ -207,7 +208,8 @@ fn highest(directory: InodeId, change: i32) -> Option<InodeId> {
         if is_tree_watched(here, change) {
             top = Some(here);
         }
-        next = here.row().parent().get().filter(|_| here != InodeId::ROOT);
+        let is_in_tree = here != InodeId::ROOT && !here.row().links().is(0);
+        next = here.row().parent().get().filter(|_| is_in_tree);
     }
     top
 }

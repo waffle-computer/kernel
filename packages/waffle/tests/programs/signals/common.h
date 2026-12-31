@@ -1,4 +1,6 @@
 /* What the programs of this folder have in common. */
+#ifndef SIGNALS_COMMON_H
+#define SIGNALS_COMMON_H
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
@@ -175,3 +177,4 @@ static inline void handle(int signal, void (*handler)(int), int mask, int flags)
   else sigemptyset(&action.sa_mask);
   sigaction(signal, &action, NULL);
 }
+#endif

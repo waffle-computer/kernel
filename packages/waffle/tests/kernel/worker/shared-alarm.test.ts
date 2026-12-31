@@ -6,6 +6,7 @@ import { afterAll, expect, test } from "bun:test"
 import { type AlarmSetting, alarmOf } from "../../../kernel/tables/alarms.ts"
 import { P, ProcState, Signal, THREAD_OVER } from "../../../kernel/tables/layout.ts"
 import { readAlarm, ringAlarm, setAlarm } from "../core.ts"
+import { comparisonKernel } from "../host-reply.ts"
 import { chooseForFile } from "../scene.ts"
 import { auditKernel } from "../audit/kernel.ts"
 import {
@@ -36,18 +37,18 @@ function set({ kernel, slot }: Thread, left: number, every = 0): AlarmSetting {
   const old = nothing()
   const next = { left, every }
   if (kernel.core) expect(kernel.core.exchangeAlarm(slot, old, next)).toBe(true)
-  else setAlarm(kernel, slot, next, old)
+  else setAlarm(comparisonKernel(kernel), slot, next, old)
   return old
 }
 function read({ kernel, slot }: Thread): AlarmSetting {
   const now = nothing()
   if (kernel.core) expect(kernel.core.exchangeAlarm(slot, now)).toBe(true)
-  else readAlarm(kernel, slot, now)
+  else readAlarm(comparisonKernel(kernel), slot, now)
   return now
 }
 const at = ({ kernel, slot }: Thread): number => alarmOf(kernel, slot)
 function ring({ kernel, slot }: Thread): number {
-  if (!kernel.core) return ringAlarm(kernel, slot)
+  if (!kernel.core) return ringAlarm(comparisonKernel(kernel), slot)
   expect(kernel.core.ringAlarm(slot)).toBe(true)
   return alarmOf(kernel, slot)
 }

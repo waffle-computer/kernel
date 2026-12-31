@@ -368,9 +368,9 @@ export class Side {
   }
   /** Its thread runs no more. Its parent may be waiting to hear that all of the program has stopped. */
   standStill(slot: number): void {
-    const { kernel, programs } = this.runners.get(slot)!.worker
+    const { kernel, programs, processes } = this.runners.get(slot)!.worker
     programs.setRunning(slot, false)
-    kernel.stoodStill(kernel.homeOf(slot))
+    processes.stoodStill(kernel.homeOf(slot))
   }
   /** Those that were told to stop and haven't looked yet. */
   stopping(): number[] {
@@ -975,7 +975,9 @@ export class Repairs {
     return this.home(slot, P.Threads) === 0
   }
   private waits(slot: number, signals: number): boolean {
-    return (this.kernel.waitingSignals(slot) & signals) !== 0
+    // While the threads leave, all signals wait for the next program.
+    if (this.home(slot, P.After) !== Job.None) return false
+    return ((this.kernel.proc(slot, P.Pending) | this.home(slot, P.Shared)) & signals) !== 0
   }
 }
 /** Another process or a group gets a signal. */
@@ -1188,8 +1190,8 @@ export function stepOf(dice: Dice, side: Side, slot: number, index: number): Ste
       return { text: "start a thread", run: (at) => at.startThread(slot) }
     }
     case 25:
-      return through("unlink /open/new-one", ({ calls }, task) =>
-        calls.unlink(task, AT_CWD, "/open/new-one"),
+      return through("unlink /open/new-one", ({ by }, task) =>
+        by.unlink(task, AT_CWD, "/open/new-one"),
       )
     case 26: {
       const seconds = dice.of([NO_TIME, LONG_TIME])

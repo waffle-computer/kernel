@@ -67,7 +67,9 @@ import {
 import { type Case, prepareWith } from "./case.ts"
 import { dropNotedEnds } from "../how-it-ends.ts"
 import { Ended, Program } from "./program.ts"
-import { closeOrphans } from "../in-typescript.ts"
+import { closeOrphans, comparisonFiles } from "../in-typescript.ts"
+import { comparisonKernel } from "../host-reply.ts"
+import { closePreparedProgram } from "../program-files.ts"
 import { orphansOf } from "../audit/handles.ts"
 import { auditFeatures } from "../audit/features.ts"
 
@@ -355,19 +357,41 @@ export class Side {
     else this.takeOver()
     if (this.tried.isInPieces) endInterruptedCut(kernel, this.program.task.slot)
     if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
-    closeOrphans(this.judge, WORKER)
+    this.closeOrphans()
     this.version.afterMend?.(this.judge)
   }
   /** Whoever gives the lock back looks after the terminals with a note, also when the Worker ended before it could do that. */
   private takeOver(): void {
-    const { files, kernel } = this.judge
+    const { kernel } = this.judge
+    if (!kernel.core) return this.takeOverInTypeScript()
+    // Rust leaves a note about every terminal when that Worker had the lock.
+    this.version.core.takeOver(this.judge, WORKER)
+    // Otherwise the next line would wait for a Worker that has ended.
+    if (kernel.mutex.holder === WORKER + 1)
+      throw new Error("nobody took the lock from the lost Worker")
+    kernel.mutex.take()
+    kernel.mutex.drop()
+  }
+  private takeOverInTypeScript(): void {
+    const files = comparisonFiles(this.judge.files)
     const { lock } = files
     if (lock.takeOver(WORKER + 1)) {
       files.mend()
       // As `recover` does it: every terminal is looked after, because the note about one may be lost with that Worker.
-      kernel.onRecovered?.()
+      comparisonKernel(this.judge.kernel).onRecovered?.()
     } else lock.take()
     lock.drop()
+  }
+  /**
+   * The files that the lost Worker had open for itself. In Rust only a Worker with its number can close one, and otherwise a burial,
+   * which would also end its programs.
+   */
+  private closeOrphans(): void {
+    if (!this.judge.kernel.core) return closeOrphans(this.judge, WORKER)
+    const orphans = orphansOf(this.judge.files, WORKER)
+    if (orphans.length === 0) return
+    const { calls } = this.newWorker(WORKER)
+    for (const handle of orphans) closePreparedProgram(calls, this.program.task.slot, handle)
   }
   /** The check takes the lock, and whoever gives it back looks after the terminals with a note. That is for the calls to do. */
   broken(): readonly string[] {

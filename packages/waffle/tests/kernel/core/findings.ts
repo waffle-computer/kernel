@@ -3,8 +3,8 @@ import { FIRST_PROCESS_LOAD } from "../../../kernel/tables/memory.ts"
 import { LoadField, LoadState, Head } from "../../../kernel/tables/store.ts"
 import { HeldPages } from "../../../kernel/core/tables.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { newStat, ROOT_INO } from "../../../kernel/tables/files.ts"
-import { P } from "../../../kernel/tables/layout.ts"
+import { F, FILE_BASE, P } from "../../../kernel/tables/layout.ts"
+import { comparisonFiles } from "../in-typescript.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
@@ -18,11 +18,22 @@ function shown(value: unknown): string {
   const start = JSON.stringify(value.slice(0, MOST_SHOWN))
   return value.length > MOST_SHOWN ? `${start}, ${value.length} letters in all,` : start
 }
+/** Where Rust doesn't do what Linux does yet. */
+export interface Gap {
+  readonly onLinux: unknown
+  readonly inRust: unknown
+  readonly why: string
+}
 /** What a case found. */
 export class Findings {
   readonly wrong: string[] = []
   equal(what: string, got: unknown, want: unknown): void {
     if (got !== want) this.wrong.push(`${what}: ${shown(got)} instead of ${shown(want)}`)
+  }
+  /** No other wrong answer passes for the one that is known. The right one doesn't either, so that the reason goes away then. */
+  notYet(what: string, got: unknown, { onLinux, inRust, why }: Gap): void {
+    if (got !== onLinux) return this.equal(what, got, inRust)
+    this.wrong.push(`${what}: as on Linux now, so it is no longer true that ${why}`)
   }
   isTrue(what: string, holds: boolean): void {
     if (!holds) this.wrong.push(what)
@@ -45,10 +56,11 @@ export function askedFor({ world: { words, at }, task }: Hand): number | undefin
   return isAsked ? words[question + LoadField.FIRST] : undefined
 }
 /** Somebody wants to hear of `changes` from now on, and nobody listens. For calls that go other ways then. */
-export function hearOf({ world: { files } }: Hand, changes: number): void {
+export function hearOf({ world: { files, kernel, store } }: Hand, changes: number): void {
   const tell = (): void => {}
-  files.witness = { tell, tellOpen: tell, tellGone: tell, spread: tell }
-  files.w[Head.WATCHED] = changes
+  if (!kernel.core)
+    comparisonFiles(files).witness = { tell, tellOpen: tell, tellGone: tell, spread: tell }
+  store[Head.WATCHED] = changes
 }
 
 /** That no call of these names needed the TypeScript core. */
@@ -58,11 +70,12 @@ export function isInRust(f: Findings, h: Hand, ...names: readonly string[]): voi
   for (const name of names) f.equal(`${name} in TypeScript`, core.tally.calls[name]!.missed, 0)
 }
 /** The slot currently occupied by this file. Its public inode number survives eviction. */
-export function fileRow({ world: { files } }: Hand, path: string): number {
-  const stat = newStat()
-  const errno = files.stat(ROOT_INO, path, true, stat)
-  if (errno !== 0) throw new Error(`stat ${path}: ${errno}`)
-  return stat.row
+export function fileRow({ world }: Hand, path: string): number {
+  return world.rowOf(path)
+}
+/** Only for staging the row of an open file while nobody calls. */
+export function setFileWord({ world }: Hand, file: number, field: F, value: number): void {
+  world.words[FILE_BASE + file * F.WORDS + field] = value
 }
 
 /** Something that whoever waits may sleep through: it isn't for them, or their time is over by then. */
@@ -125,7 +138,7 @@ export function answerAll({ world }: Hand, errno = 0): void {
     w[row + LoadField.ERRNO] = errno
     w[row + LoadField.STATE] = LoadState.DONE
   }
-  world.kernel.wakeDiskWaiters()
+  world.wakes.diskAnswered()
 }
 
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */

@@ -507,7 +507,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     const { kernel, tasks } = h.world
     const { slot, pid } = h.task
     const all = 0x7fff_ffffn
-    const waits = (): boolean => kernel.waitingSignals(slot) !== 0
+    const waits = (): boolean => (kernel.proc(slot, P.Pending) | kernel.proc(kernel.homeOf(slot), P.Shared)) !== 0
     h.equal("at first", h.mask(0, bit(Signal.INT)), 0n)
     h.equal("one more", h.mask(0, bit(Signal.TERM)), bit(Signal.INT))
     h.equal("one less", h.mask(1, bit(Signal.INT)), bit(Signal.INT) | bit(Signal.TERM))

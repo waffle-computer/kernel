@@ -2,7 +2,7 @@
 import { Start } from "../tables/apps.ts"
 import { BLOCK_BYTES, Errno, NONE, P, ProcState } from "../tables/layout.ts"
 import { type PageChange, retryIfHeld } from "./page.ts"
-import { KernelError } from "../page/own/kernel-error.ts"
+import { KernelError } from "../tables/kernel-error.ts"
 import type { HostCalls } from "./host-calls.ts"
 import { Answer } from "./shared-numbers.ts"
 

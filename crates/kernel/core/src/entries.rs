@@ -1,6 +1,7 @@
 //! Names in directories: a new one, and one that goes. A name is in the chain of its hash, where every lookup finds it, and in the
 //! list of its directory, in the order in which the names came. Whoever changes either has let the readers of names wait.
 use crate::inodes::{dirty, is_kept, lacks_room, no_room};
+use crate::leaf::child_of;
 use crate::path::{Name, Who};
 use crate::shares::{count_rows, may_have};
 use abi::Refusal;
@@ -189,9 +190,10 @@ fn dirty_entry(edit: Edit, entry: EntryId, parent: InodeId) {
 pub fn take_away(edit: Edit, entry: EntryId) {
     let row = entry.row();
     // `entry_of` has found it with both.
-    let (Some(parent), Some(child)) = (row.parent().get(), row.child().get()) else {
-        ground::trap();
+    let Some(parent) = row.parent().get() else {
+        ground::broken(ground::Place::EntryWithoutParent, entry.number());
     };
+    let child = child_of(entry);
     let directory = parent.row();
     let (previous, next) = (row.previous().get(), row.next().get());
 
@@ -227,7 +229,7 @@ pub fn link_to(
         match link.get() {
             Some(there) if there == entry => return link,
             Some(there) => link = there.row().bucket_next(),
-            None => ground::trap(),
+            None => ground::broken(ground::Place::EntryOutsideItsChain, entry.number()),
         }
     }
 }
@@ -280,7 +282,7 @@ pub fn put_pieces(edit: Edit, mut link: Unread<OrZero<EntryId>>, text: &Bytes) {
     let mut done = 0;
     while done < text.len() {
         let Some(piece) = Free::<EntryId>::find(edit.quiet()) else {
-            ground::trap();
+            ground::broken(ground::Place::FreeRowsMissing, 0);
         };
         let mut notes = edit.notes();
         let taking = piece.note(&mut notes);

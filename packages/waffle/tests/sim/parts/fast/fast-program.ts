@@ -129,7 +129,7 @@ async function endThem(context: Context<FastPlan>): Promise<void> {
   if (plan.givesUp) return giveUp(tables, context)
   const worker = { terminate: () => terminate(VICTIM, plan.goesOn) } as unknown as Worker
   const target = { worker, number: VICTIM, gone: gone(VICTIM) }
-  const { undone } = await new Undertaker(kernel, files).condemn(target)
+  const { undone } = await new Undertaker(kernel).condemn(target)
   note(N.BURIED, undone)
 }
 

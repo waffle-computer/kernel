@@ -72,14 +72,14 @@ function run(context: Context<FileLocksPlan>): void {
 async function endFirst(context: Context<FileLocksPlan>): Promise<void> {
   const { note, terminate, gone, isGone, beMainThread, wasm } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(context)
+  const { kernel } = tablesForPage(context)
   if (!wasm) new Locks(kernel)
   const proof = gone(VICTIM)
   await Promise.race([proof, new Promise((resolve) => void setTimeout(resolve, LONG_MS))])
   if (!isGone(VICTIM)) terminate(VICTIM)
   await proof
   note(N.BURIES)
-  await new Undertaker(kernel, files).find({ number: VICTIM, gone: proof })
+  await new Undertaker(kernel).find({ number: VICTIM, gone: proof })
   note(N.BURIED)
 }
 function leftIn(words: Int32Array): Left {

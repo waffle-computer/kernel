@@ -70,6 +70,7 @@ testInSteps(
     const root = await filesystem.root("/")
     await root.replaceFile("a", bytesOf("x"), visible("1"))
     const before = open()
+    if (files.inRust) throw new Error("Expected a two-step mode change")
     const chmodOpen = files.chmodOpen.bind(files)
     files.chmodOpen = () => -StoreErrno.IO
     const mode = 0o4755

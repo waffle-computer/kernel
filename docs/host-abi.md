@@ -127,8 +127,15 @@ is held until it is released and its ranges are read. The limit applies to input
 accepted still delivers its outputs, so more than 8 can be held for a while, most of all during a
 flush. After `-EAGAIN`, release outputs or wait for replies, then send the same chunk again. When
 there is room for it, the reply `CODEC_READY` (5118) with the codec's ID comes, also if the decoder
-gave no output. Encoders do the same for `SUBMIT_FRAME`, which they also refuse while the 30 MiB
-below are full.
+gave no output. Encoders do the same for `SUBMIT_FRAME`. All codecs, also decoders, refuse input while
+the 30 MiB below are full.
+
+A refused chunk is sent again as it is. A refused frame has lost its place, so its bytes have to be
+sent again too:
+
+- After a refused `SUBMIT_FRAME`, write the frame with `arena_write` again and submit the new range.
+- When the last `UPLOAD_FRAME_STRIP` is refused, the whole upload is dropped. Start with
+  `BEGIN_FRAME_UPLOAD` again and send every strip.
 
 `CODEC_READY` is a hint that some of the work refused with `-EAGAIN` fits now. It doesn't belong to a
 command, so its request ID is 0, and it doesn't say which work it means. When it comes, send all
@@ -1209,8 +1216,9 @@ stream alone, so a shell's `echo x > /dev/stderr` works and `O_WRONLY | O_TRUNC`
 permission on the file (`EACCES`, 2, otherwise) and empties it even in a read-only open, in
 `path_open` and spawn open actions alike. A file of more than 1 MiB is emptied in several steps, and
 others can use the files between two of them. The call stays with the file that its path led to
-first, also when that file is renamed, removed or replaced meanwhile. `fd_pread` of a devfs device
-reads what `fd_read` reads: zeros from `/dev/zero` and `/dev/full`.
+first, also when that file is renamed, removed or replaced meanwhile. With the kernel's core in Rust
+the page's own calls empty or shorten a file in one step, however long it is. `fd_pread` of a devfs
+device reads what `fd_read` reads: zeros from `/dev/zero` and `/dev/full`.
 
 Devfs installs Linux's symbolic links for these names: `/dev/fd` to `/proc/self/fd`, and
 `/dev/stdin`, `/dev/stdout` and `/dev/stderr` to `/proc/self/fd/0`, `1` and `2`. `path_readlink`

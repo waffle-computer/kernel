@@ -363,10 +363,10 @@ and makes the copy in two halves, so that others may find it half done. One buil
 that `tests/sim/rust/planted.ts` plants in the Rust module. A run with a fault selects it at startup.
 The faults in `rust/typescript-faults.ts` change the suite programs instead.
 
-In a system the core in Rust may leave any call to the one in TypeScript, and no program notices, because both
-keep the same rules. Here that fails the run. A Worker that was told to stop is the exception. Its program
-may be gone with all its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists
-the calls for which the same number means something else.
+A Worker with the core in Rust makes all of its calls there. One that Rust leaves has nobody else to make it,
+so here that fails the run. A Worker that was told to stop is the exception. Its program may be gone with all
+its open files, so its call only says that it has to stop. `tests/sim/rust/core.ts` lists the calls for which
+the same number means something else.
 
 On a page or Worker using Rust, including a waiter in `lock-turns-in-rust`, the guard lets TypeScript
 take the mutex only while `awaitLock` waits for it. A nonblocking attempt, a takeover or a read under the

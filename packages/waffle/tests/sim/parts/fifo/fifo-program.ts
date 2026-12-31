@@ -88,9 +88,9 @@ function run(context: Run): void {
 async function page(context: Run): Promise<void> {
   const { plan, wasm, beMainThread, gone, isGone, terminate, note } = context
   beMainThread()
-  const { kernel, files } = tablesForPage(context)
+  const { kernel } = tablesForPage(context)
   if (!wasm) new Fifos(kernel)
-  const undertaker = new Undertaker(kernel, files)
+  const undertaker = new Undertaker(kernel)
   const bury = async (number: number): Promise<void> => {
     await undertaker.find({ number, gone: gone(number) })
     note(N.BURIED, number)

@@ -20,7 +20,7 @@ test.each(caseNames)(
     expect(report.verdict).toBe(Verdict.PASSED)
     // A stop or a fault that no longer comes would leave a case that tries nothing.
     expect(turnsOf(report).filter(({ missed }) => missed > 0)).toEqual([])
-    expectInterruption(name, report)
+    expectInterruption(name, report, true)
     const known = heard[name]
     if (known) expect(heardIn(report)).toEqual(known)
   },
