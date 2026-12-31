@@ -6,7 +6,7 @@ import { BLOCK } from "./whole-roots.ts"
 
 const DAY_MS = 86_400_000
 /** The core lets a clock be behind for between one and two steps of 4.3 s. Then changes only keep their order. */
-export const ClockIsBehind = { A_LITTLE_MS: 4_000, SOME_MS: 9_000 } as const
+const ClockIsBehind = { A_LITTLE_MS: 4_000, SOME_MS: 9_000 } as const
 
 const [FROM, TO] = ["/d", "/e"] as const
 const FILE = `${FROM}/a`
