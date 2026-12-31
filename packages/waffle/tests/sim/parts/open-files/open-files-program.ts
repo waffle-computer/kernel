@@ -210,7 +210,8 @@ class Page {
     }
   }
   private sees(facts: unknown): void {
-    if (typeof facts !== "object") throw new Error(`a look at a file answers ${facts}`)
+    if (typeof facts !== "object")
+      throw new Error(`a look at a file answers ${JSON.stringify(facts)}`)
   }
   async bring(): Promise<void> {
     const { files, held } = this

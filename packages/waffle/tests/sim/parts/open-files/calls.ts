@@ -76,6 +76,10 @@ export class FileCalls extends ProgramInRust {
   make({ does, path = "", to = "" }: Step): void {
     if (this.fd === FREE && OF_THE_FILE.has(does)) return
     switch (does) {
+      // The program does these two itself.
+      case Does.TELL:
+      case Does.REST:
+        return
       case Does.REAP:
         return this.reap()
       case Does.OPEN:
