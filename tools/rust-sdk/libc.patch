@@ -1613,10 +1613,10 @@ index 0000000..305b78c
 +}
 diff --git a/src/new/waffle/net.rs b/src/new/waffle/net.rs
 new file mode 100644
-index 0000000..d24a35b
+index 0000000..eacb6f7
 --- /dev/null
 +++ b/src/new/waffle/net.rs
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,237 @@
 +pub use crate::new::common::wasi_socket::*;
 +use crate::prelude::*;
 +
@@ -1656,6 +1656,17 @@ index 0000000..d24a35b
 +    pub struct in6_pktinfo {
 +        pub ipi6_addr: in6_addr,
 +        pub ipi6_ifindex: c_uint,
++    }
++
++    pub struct ifaddrs {
++        pub ifa_next: *mut ifaddrs,
++        pub ifa_name: *mut c_char,
++        pub ifa_flags: c_uint,
++        pub ifa_addr: *mut sockaddr,
++        pub ifa_netmask: *mut sockaddr,
++        // A union of two pointers in C. Rust libc has this one field on Linux too.
++        pub ifa_ifu: *mut sockaddr,
++        pub ifa_data: *mut c_void,
 +    }
 +
 +    pub struct cmsghdr {
@@ -1838,6 +1849,8 @@ index 0000000..d24a35b
 +        servlen: socklen_t,
 +        flags: c_int,
 +    ) -> c_int;
++    pub fn getifaddrs(ifap: *mut *mut ifaddrs) -> c_int;
++    pub fn freeifaddrs(ifa: *mut ifaddrs);
 +    // Only waffle-sockets.o defines this one. libc.a has no fallback.
 +    pub fn res_init() -> c_int;
 +}

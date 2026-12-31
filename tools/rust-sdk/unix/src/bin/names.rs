@@ -1,11 +1,14 @@
 //! Print a host's canonical name, then each address with its port and the name it leads back to.
+//! Without a host, print each network interface with its address and mask.
 use libc::{
-    AI_CANONNAME, EAI_NONAME, NI_MAXHOST, NI_MAXSERV, NI_NAMEREQD, NI_NUMERICHOST, NI_NUMERICSERV,
-    SOCK_STREAM, addrinfo, c_char, c_int, freeaddrinfo, getaddrinfo, getnameinfo, res_init,
-    socklen_t,
+    AF_INET, AF_INET6, AI_CANONNAME, EAI_NONAME, IFF_LOOPBACK, IFF_RUNNING, IFF_UP, NI_MAXHOST,
+    NI_MAXSERV, NI_NAMEREQD, NI_NUMERICHOST, NI_NUMERICSERV, SOCK_STREAM, addrinfo, c_char, c_int,
+    c_uint, freeaddrinfo, freeifaddrs, getaddrinfo, getifaddrs, getnameinfo, res_init, sockaddr,
+    sockaddr_in, sockaddr_in6, socklen_t,
 };
 use std::env;
 use std::ffi::{CStr, CString};
+use std::net::IpAddr;
 use std::ptr;
 
 const UNKNOWN: &str = "unknown";
@@ -45,8 +48,45 @@ fn describe(entry: &addrinfo) {
     println!("{address} {port} {reverse}");
 }
 
+fn address(entry: *const sockaddr) -> IpAddr {
+    // SAFETY: getifaddrs gives each entry a complete address of the family it names.
+    unsafe {
+        match c_int::from((*entry).sa_family) {
+            AF_INET => {
+                let bits = (*entry.cast::<sockaddr_in>()).sin_addr.s_addr;
+                IpAddr::from(bits.to_ne_bytes())
+            }
+            AF_INET6 => IpAddr::from((*entry.cast::<sockaddr_in6>()).sin6_addr.s6_addr),
+            family => panic!("unexpected address family {family}"),
+        }
+    }
+}
+
+fn interfaces() {
+    let mut list = ptr::null_mut();
+    assert_eq!(unsafe { getifaddrs(&mut list) }, 0);
+    let mut next = list;
+    while let Some(entry) = unsafe { next.as_ref() } {
+        let name = unsafe { CStr::from_ptr(entry.ifa_name) };
+        let flags = (IFF_UP | IFF_LOOPBACK | IFF_RUNNING) as c_uint;
+        assert_eq!(entry.ifa_flags, flags);
+        assert!(entry.ifa_ifu.is_null() && entry.ifa_data.is_null());
+        println!(
+            "{} {} {}",
+            name.to_str().unwrap(),
+            address(entry.ifa_addr),
+            address(entry.ifa_netmask)
+        );
+        next = entry.ifa_next;
+    }
+    unsafe { freeifaddrs(list) };
+}
+
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
+    if args.is_empty() {
+        return interfaces();
+    }
     let [host, service] = args.as_slice() else {
         panic!("expected a host and a service")
     };

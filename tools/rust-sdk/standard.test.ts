@@ -173,12 +173,18 @@ async function testNames(build: Awaited<ReturnType<typeof stdFixture>>, profile:
     "both.test": "both.test\n2001:db8::10 80 unknown\n192.0.2.10 80 unknown\n",
     "missing.test": "unknown\n",
   }
-  const results = await withCommand(path, bytes, async (runtime) => {
+  const { results, interfaces } = await withCommand(path, bytes, async (runtime) => {
     await runtime.filesystem.writeFile("/etc/hosts", hosts)
-    const runs: CommandResult[] = []
-    for (const host of Object.keys(cases)) runs.push(await runtime.run(path, [host, "80"], lookup))
-    return runs
+    const results: CommandResult[] = []
+    for (const host of Object.keys(cases))
+      results.push(await runtime.run(path, [host, "80"], lookup))
+    return { results, interfaces: await runtime.run(path, [], options) }
   })
+  // The C library lists only the guest's own loopback link.
+  expectSuccess(
+    interfaces,
+    "lo 127.0.0.1 255.0.0.0\nlo ::1 ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff\n",
+  )
   for (const [index, output] of Object.values(cases).entries())
     expectSuccess(results[index]!, output)
   expect(names.about("10.2.0.192.in-addr.arpa").map(({ type }) => type)).toEqual([PTR])
@@ -192,7 +198,11 @@ for (const target of WASI_TARGETS) {
     const result = await withCommand(path, bytes, (runtime) => runtime.run(path, [], options))
     expectSuccess(result, timesOutput)
   })
-  workload("Rust libc returns canonical and reverse names from hosts and DNS", target, testNames)
+  workload(
+    "Rust libc lists interfaces and returns canonical and reverse names from hosts and DNS",
+    target,
+    testNames,
+  )
   workload("Rust std follows a renamed working directory", target, testCwd)
   workload(
     "Rust memmap2 reads files and reports ENOSYS for shared mappings and memfd",

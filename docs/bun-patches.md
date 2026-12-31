@@ -126,6 +126,11 @@ The names and integer types match those that
 [Rust libc](https://github.com/rust-lang/libc/tree/ccc2ff4aaab962f7fde7b8edda7379c045b1ca12/src/unix/linux_like)
 uses on Linux, except `NI_MAXSERV` and `NI_NUMERICSCOPE`. It has those only for other systems, and the types here match NetBSD and Apple. The values are Waffle's.
 
+`struct ifaddrs`, `getifaddrs` and `freeifaddrs` come from `ifaddrs.h`. C declares `ifa_ifu` as a union of two pointers of one
+type, and the binding has one pointer, as Rust libc does on Linux.
+[`getifaddrs`](https://github.com/waffle-computer/wasi-libc/blob/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342/libc-bottom-half/sources/waffle-ifaddrs.c)
+lists only the guest's `lo` addresses. Without the socket object it fails with `ENOSYS`.
+
 `waffle-sockets.o` holds the resolver. `libc.a` has weak refusals for `getaddrinfo` and `getnameinfo` and nothing for
 `res_init`, so a link without the socket object fails on that name. The ABI probe checks both.
 

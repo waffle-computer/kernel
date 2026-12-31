@@ -36,6 +36,8 @@ pub fn c_member(record: &str, member: &str) -> String {
         ("epoll_event", "u64") => "data.u64",
         // The handler union uses the same bits for an address and for the sentinels.
         ("sigaction", "sa_sigaction") => "sa_handler",
+        // Both members of the union are pointers of one type.
+        ("ifaddrs", "ifa_ifu") => "ifa_ifu.ifu_dstaddr",
         ("stat", "st_atime") => "st_atim.tv_sec",
         ("stat", "st_atime_nsec") => "st_atim.tv_nsec",
         ("stat", "st_mtime") => "st_mtim.tv_sec",

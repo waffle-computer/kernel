@@ -45,6 +45,7 @@
 #include <netinet/in.h>
 #include <sys/un.h>
 #include <net/if.h>
+#include <ifaddrs.h>
 #include <netdb.h>
 #include <resolv.h>
 #include <sys/time.h>

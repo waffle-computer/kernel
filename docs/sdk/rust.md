@@ -258,7 +258,8 @@ environment, calendar times, user and group IDs, priorities and timers.
 It also checks the calls that Waffle refuses.
 
 The [standard library test](../../tools/rust-sdk/standard.test.ts) looks up
-canonical and reverse names in `/etc/hosts` and DNS on both targets.
+canonical and reverse names in `/etc/hosts` and DNS on both targets. It also
+lists the network interfaces. `getifaddrs` returns only the loopback addresses.
 
 On Linux, the [parity test](../../tools/rust-sdk/linux-parity.test.ts)
 runs the same eight cases natively and in Waffle. It prints known differences
