@@ -80,8 +80,8 @@ export const faults = [
     "given-up-while-one-is-gone-with-the-lock",
     GIVEN_UP,
     BURIAL,
-    "    const { heldLock, undone } = await kernel.recover(number, this.isPointless)\n",
-    "    if (this.isOver) return unburied(overMs)\n    const { heldLock, undone } = await kernel.recover(number, this.isPointless)\n",
+    "    if (this.isEnding && !this.holdsUpSave(number)) return unburied(overMs)\n",
+    "    if (this.isEnding) return unburied(overMs)\n",
   ),
   fault(
     "given-up-and-some-not-told",
