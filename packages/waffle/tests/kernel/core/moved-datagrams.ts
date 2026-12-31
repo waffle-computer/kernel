@@ -21,7 +21,8 @@ const FILE = "/open/other"
 const ROOM = 10_000
 const PAGES = 8
 const OWNER = 0
-const MARK = 7
+/** So many steps have different bytes at each place. It is prime, so it fits to no size in the kernel. */
+const PATTERNS = 251
 
 enum Change {
   Socket = "puts another datagram socket there",
@@ -36,9 +37,11 @@ function datagramSocket(program: Program, name: "bind" | "connect", port: number
   if (netWith(program.h, name, fd, inet(port)) !== 0) throw new Error(`${name} to ${port}`)
   return fd
 }
+/** The program has nothing of a datagram where the next one arrives, also not of one that it has sent itself. */
 function datagramsAt(program: Program, fd: number): readonly Uint8Array[] {
   const came: Uint8Array[] = []
   for (;;) {
+    program.fill(0, ROOM)
     const errno = program.net("recv", fd, BUFFER, ROOM, Message.DONTWAIT, RESULT)
     if (errno === Errno.AGAIN) return came
     if (errno !== 0) throw new Error(`recv: errno ${errno}`)
@@ -80,12 +83,14 @@ function writeWhileChanged(
     if (count < 0) throw new Error(`${name}: the file answers ${count}`)
     return count === 0 ? [] : [into.subarray(0, count)]
   }
-  const isWhole = (bytes: Uint8Array): boolean =>
-    bytes.length === length && bytes.every((byte) => byte === MARK)
   return eachStep(name, h, OWNER, act, (step) => {
     const where = `${name}, at step ${step}`
     const program = new Program(h, PAGES, emptyMemory(PAGES))
-    program.fill(MARK, length)
+    // What the kernel still has of the step before is nowhere the same.
+    const sent = Uint8Array.from({ length }, (_, at) => (step + at) % PATTERNS)
+    const isSent = (bytes: Uint8Array): boolean =>
+      bytes.length === length && bytes.every((byte, at) => byte === sent[at])
+    program.bytes.set(sent, BUFFER)
     program.list([BUFFER, length])
     gone = NONE
     const errno = program.write(own)
@@ -98,8 +103,9 @@ function writeWhileChanged(
       bad.push(`${where}: errno ${errno}, ${program.moved} bytes`)
     const came = receivers.flatMap((fd) => datagramsAt(program, fd)).concat(inFile())
     const lengths = came.map((bytes) => bytes.length).join(" and ") || "no"
-    if (came.length !== (isRefused ? 0 : 1) || !came.every(isWhole))
-      bad.push(`${where}: errno ${errno}, and ${lengths} bytes arrive`)
+    const others = came.every(isSent) ? "" : ", not as they were sent"
+    if (came.length !== (isRefused ? 0 : 1) || others)
+      bad.push(`${where}: errno ${errno}, and ${lengths} bytes arrive${others}`)
   })
 }
 /** `eachStep` is that of `between.ts`, which has these among its own. */
