@@ -334,7 +334,21 @@ function readMessage(value: unknown): NativeMessage {
     length: nativeInteger(Reflect.get(native, "length")),
   }
 }
-/** Translate all requested UTF-16 boundaries in one source pass. */
+const LINE_FEED = 0x0a
+const CARRIAGE_RETURN = 0x0d
+/** Vertical tab, form feed, next line, line separator and paragraph separator. */
+const OTHER_LINE_BREAKS: readonly number[] = [0x0b, 0x0c, 0x85, 0x2028, 0x2029]
+
+/** WGSL ends a line at each of these, and at a carriage return with a line feed only once. */
+function isLineBreak(code: number, next: number): boolean {
+  if (code === LINE_FEED) return true
+  if (code === CARRIAGE_RETURN) return next !== LINE_FEED
+  return OTHER_LINE_BREAKS.includes(code)
+}
+/**
+ * Translate all requested UTF-16 boundaries in one source pass. Lines are counted here, from the
+ * offsets, because browsers disagree on what ends a line.
+ */
 export function compilationMessages(
   source: string,
   messages: readonly NativeMessage[],
@@ -346,20 +360,16 @@ export function compilationMessages(
     boundaries.add(message.offset)
     boundaries.add(message.offset + message.length)
   }
-  const positions = new Map<
-    number,
-    { bytes: number; line: number; lineStart: number; lineUnits: number }
-  >()
+  const positions = new Map<number, { bytes: number; line: number; lineStart: number }>()
   const sorted = Array.from(boundaries)
   sorted.sort((a, b) => a - b)
   let next = 0,
     bytes = 0,
     line = 1,
-    lineStart = 0,
-    lineUnits = 0
+    lineStart = 0
   for (let index = 0; index <= source.length;) {
     if (sorted[next] === index) {
-      positions.set(index, { bytes, line, lineStart, lineUnits })
+      positions.set(index, { bytes, line, lineStart })
       next++
     }
     if (index === source.length) break
@@ -369,10 +379,9 @@ export function compilationMessages(
       throw new GpuCallError("Native location splits a surrogate pair")
     bytes += utf8CodePointLength(code)
     index += width
-    if (code === 10) {
+    if (isLineBreak(code, source.charCodeAt(index))) {
       line++
       lineStart = bytes
-      lineUnits = index
     }
   }
   return messages.map((message) => {
@@ -381,11 +390,6 @@ export function compilationMessages(
     if (!start || !end) throw new GpuCallError("Missing native source location")
     const noLocation =
       message.lineNum === 0 && message.linePos === 0 && message.offset === 0 && message.length === 0
-    if (
-      !noLocation &&
-      (message.lineNum !== start.line || message.linePos !== message.offset - start.lineUnits + 1)
-    )
-      throw new GpuCallError("Inconsistent native source location")
     return {
       next_in_chain: [],
       message: message.message,
