@@ -274,13 +274,15 @@ testReleased("a shell forks when what its Worker only keeps is in the way", asyn
     host,
     `for each in ${names}; do $each x </dev/null; $each x </dev/null; done 2>/dev/null`,
   )
-  // The shell needs room for itself once more. That is there only without what the others have left.
-  memory.pages = kernel.memoryHeld() + 32
+  // What a fork saves of the shell needs room. That is there only without what the others have left.
+  memory.pages = kernel.memoryHeld()
   expect(counters.starved).toBe(0)
+  const forked = await sh(host, "(echo child); echo parent")
+  expect([forked.out, forked.err]).toEqual(["child\nparent\n", ""])
+  expect(counters.starved).toBeGreaterThan(0)
   // One after the other, because a second child would need room beside the first.
   const { out, err } = await sh(host, "seq 1; seq 2; seq 3")
   expect([out, err]).toEqual(["1\n1\n2\n1\n2\n3\n", ""])
-  expect(counters.starved).toBeGreaterThan(0)
   isRight(host)
 })
 
