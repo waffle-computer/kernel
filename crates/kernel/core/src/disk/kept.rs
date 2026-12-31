@@ -2,9 +2,10 @@
 //! before the thread runs, as often as it asks.
 //!
 //! For each thread it is the first page that it has asked for: with that it gets on. Only a write that needs both of its ends keeps all
-//! that it has asked for. They are anybody's again with the next question of the thread, and when its call is over or waits for the
-//! page of the browser, also because a handler begins, the program stops or the thread ends. When there is no room but for them, a
-//! question of somebody else stays open, and whoever ends this wakes the disk Worker again.
+//! that it has asked for. They are anybody's again with the next question of the thread, also one for a save, and when its call is over or
+//! waits for the page of the browser, also because a handler begins, the program stops or the thread ends. When there is no room but for
+//! them, a question of somebody else stays open, and whoever ends this wakes the disk Worker again. The save of a mapped file looks for room
+//! again and again meanwhile. So no thread may keep pages while it waits for what somebody else has asked, or for a save.
 use super::WORD;
 use crate::calls::Caller;
 use crate::inodes::is_kept;
