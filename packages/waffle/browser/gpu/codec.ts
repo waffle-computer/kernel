@@ -264,9 +264,7 @@ export function completionBytes(
   const layout = gpuStream.completions.find((entry) => entry.name === name)
   if (!layout) throw new GpuProtocolError("Unknown completion layout")
   const limit = Math.min(capacity, GPU_LIMITS.copyBytes)
-  const fields = layout.fields.map((field) =>
-    prepareCompletionField(field, value[field.name], limit),
-  )
+  const fields = layout.fields.map((field) => prepareCompletionField(field, value[field.name]))
   const body = fields.reduce<number>((sum, field) => sum + completionFieldLength(field), 0)
   const length =
     Math.ceil((GPU_COMPLETION_HEADER_BYTES + body) / GPU_RECORD_ALIGN) * GPU_RECORD_ALIGN
@@ -280,20 +278,22 @@ export function completionBytes(
   return writer.bytes
 }
 
+const MAX_UTF8_BYTES_PER_UNIT = 3
+
 type CompletionField = number | Handle | Uint8Array
-function prepareCompletionField(
-  field: Field,
-  value: WireValue | undefined,
-  capacity: number,
-): CompletionField {
+function prepareCompletionField(field: Field, value: WireValue | undefined): CompletionField {
   if (field.type.startsWith("object.") || field.type === GpuWireType.handle)
     return field.optional && value === null ? { id: 0, generation: 0 } : wireHandle(value)
   if (field.type !== GpuWireType.outString) return wireNumber(value)
   if (typeof value !== "string") throw new GpuProtocolError("Expected completion string")
-  if (value.length > capacity - 4) throw new GpuResourceError("GPU message exceeds capacity")
-  const bytes = new TextEncoder().encode(value)
-  if (bytes.byteLength > capacity - 4) throw new GpuResourceError("GPU message exceeds capacity")
-  return bytes
+  return messageBytes(value)
+}
+/** Cuts a text that is too long. A browser repeats the whole source line in a shader error. */
+function messageBytes(text: string): Uint8Array {
+  const encoder = new TextEncoder()
+  if (text.length * MAX_UTF8_BYTES_PER_UNIT <= GPU_LIMITS.messageBytes) return encoder.encode(text)
+  const bytes = new Uint8Array(GPU_LIMITS.messageBytes)
+  return bytes.subarray(0, encoder.encodeInto(text, bytes).written)
 }
 function completionFieldLength(field: CompletionField): number {
   if (typeof field === "number") return 4

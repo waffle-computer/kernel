@@ -28,10 +28,7 @@ import adapter from "./scripts.ts?worker&url"
 runtime.registerAdapter("scripts", adapter)
 ```
 
-This works in the current source tree and not in the release on npm, see
-[release status](../status.md#this-checkout-is-between-two-kernels).
-
-It needs a page. In Node and Bun `registerAdapter()` throws an error, because nothing there would keep a
+An adapter needs a page. In Node and Bun `registerAdapter()` throws an error, because nothing there would keep a
 program's scripts away from your own process.
 
 `registerAdapter()` loads nothing. A name can have one adapter at a time, and a program needs one that is

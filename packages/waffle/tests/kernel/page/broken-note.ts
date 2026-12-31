@@ -1,7 +1,7 @@
 /** The note that the core in Rust leaves when it finds a broken table, as a test writes it for a Worker. */
 import { BrokenWord } from "../../../kernel/core/shared-numbers.ts"
 import { G } from "../../../kernel/tables/layout.ts"
-import type { Kernel } from "../core.ts"
+import type { TableOwner } from "../../../kernel/core/host/table-owner.ts"
 
 /** `ground::Place`, and any row. */
 const [ENTRY_WITHOUT_CHILD, ROW] = [1, 7] as const
@@ -9,7 +9,7 @@ const [ENTRY_WITHOUT_CHILD, ROW] = [1, 7] as const
 export const BROKEN = `Broken kernel table: entry without child at row ${ROW}`
 
 /** Wakes nobody: whoever looks next finds it. */
-export function noteBroken({ words }: Pick<Kernel, "words">): void {
+export function noteBroken({ words }: Pick<TableOwner, "words">): void {
   Atomics.store(words, G.Broken, (ROW << BrokenWord.PLACE_BITS) | ENTRY_WITHOUT_CHILD)
 }
 

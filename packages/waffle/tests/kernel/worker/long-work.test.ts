@@ -24,7 +24,6 @@ import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { undone } from "../../../kernel/worker/undo.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
-import { Core, coreNamed } from "../core/builds.ts"
 import {
   build,
   call,
@@ -514,9 +513,7 @@ testReleased(
     root.mkdir("/work")
     const write = (at: number, count: number): number[] =>
       constant(1).concat(constant(at), constant(count), constant(COUNT), call(0))
-    // As `writev` in Linux, the core in Rust writes all pieces or none when an address is outside.
-    const isInRust = coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
-    const first = isInRust ? leaveUnless(Errno.FAULT) : expected(3)
+    const first = leaveUnless(Errno.FAULT)
     const shape = run(
       { name: "fd_write", ...list },
       write(0, 2).concat(first, write(32, 1), expected(5)),
@@ -525,9 +522,8 @@ testReleased(
     )
     root.put("/work/h", build(shape), 0o755)
     expect(await sh(host, "/work/h >/work/out; echo $?; cat /work/out")).toMatchObject({
-      out: isInRust ? "0\nabcde" : "0\nabcabcde",
+      out: "0\nabcde",
     })
-    // The one in TypeScript does so for a pipe, and the program leaves with the errno.
-    expect(await sh(host, "/work/h | cat")).toMatchObject({ out: isInRust ? "abcde" : "" })
+    expect(await sh(host, "/work/h | cat")).toMatchObject({ out: "abcde" })
   },
 )

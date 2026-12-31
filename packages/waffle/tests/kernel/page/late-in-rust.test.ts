@@ -1,17 +1,16 @@
-/** What the page does for files and names that come later, with the core in Rust. TypeScript makes none of it. */
-import { afterAll, afterEach, expect, spyOn, test } from "bun:test"
+/** What the page does for files and names that come later. */
+import { afterAll, afterEach, expect, test } from "bun:test"
 import { BLOCK } from "../../../kernel/abi/calls.ts"
 import { Places } from "../../../kernel/page/own/late/places.ts"
 import type { PendingFile } from "../../../kernel/page/types/pending.ts"
 import type { RootedFilesystem } from "../../../kernel/page/types/rooted.ts"
 import { Errno } from "../../../vfs/errno.ts"
-import { ActsAs, KernelRows, Questions } from "../core.ts"
+import { ActsAs, KernelRows } from "../core.ts"
 import {
   OpenFlag,
   Errno as StoreErrno,
   type Stat as StoreStat,
 } from "../../../kernel/tables/files.ts"
-import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import { errnoOf } from "./api/files/file-runtime.ts"
 import {
@@ -23,17 +22,12 @@ import {
   soon,
   start,
 } from "./api/late-files/reader.ts"
-import { InTypeScript } from "./in-typescript.ts"
 
 await chooseForFile(afterAll)
-
-const testInRust = test.skipIf(!isInRust())
 const TEXT = "the contents"
 /** A mode with which programs may write to a file of the page's. */
 const FOR_ALL = 0o666
-const inTypeScript = new InTypeScript()
 afterEach(async () => {
-  inTypeScript.end()
   await endAll()
 })
 
@@ -46,42 +40,34 @@ async function withLate(): Promise<Reader & { readonly root: RootedFilesystem }>
   return { ...reader, root }
 }
 
-testInRust(
-  "nothing that the page does for late files and names is made in TypeScript",
-  async () => {
-    const { filesystem, program, pageFiles, root } = await withLate()
-    await root.createPending("emptied", await optionsFor(TEXT, FOR_ALL))
-    const answers = spyOn(Questions.prototype, "answer")
-    inTypeScript.watch(pageFiles)
-    const asked: string[] = []
-    const load = async (path: string): Promise<void> => {
-      asked.push(path)
-      if (path === "/lib/deep/one") await filesystem.writeFile(path, "1")
-      if (path === "/none/below") await filesystem.mkdirp(path)
-    }
-    filesystem.registerLazyPaths({ prefixes: ["/lib", "/none/below"] }, load)
-    const serving = filesystem.servePending((file: PendingFile) => fill(root, file, TEXT))
-    expect(await program("cat", "/lib/late")).toBe(TEXT)
-    expect(await program("cat", "/lib/deep/one")).toBe("1")
-    expect(await program("cat", "/lib/deep/none")).toBe("NOENT")
-    expect(await program("cat", "/none/below/file")).toBe("NOENT")
-    expect(asked).toEqual(["/lib/deep/one", "/lib/deep/none", "/none/below", "/none/below/file"])
-    serving.dispose()
-    let isStopped = false
-    filesystem.servePending(async (_, signal) => {
-      signal.addEventListener("abort", () => void (isStopped = true))
-      await forever()
-    })
-    const reading = program("cat", "/lib/emptied")
-    await Bun.sleep(5)
-    expect(await program("empty", "/lib/emptied")).toBe("")
-    expect(await reading).toBe("")
-    await soon(() => isStopped)
-    const inTheEnd = [inTypeScript.made(), answers.mock.calls.length]
-    answers.mockRestore()
-    expect(inTheEnd).toEqual([[], 0])
-  },
-)
+test("the page makes late files and names, fills them, and gives up the ones that go away", async () => {
+  const { filesystem, program, root } = await withLate()
+  await root.createPending("emptied", await optionsFor(TEXT, FOR_ALL))
+  const asked: string[] = []
+  const load = async (path: string): Promise<void> => {
+    asked.push(path)
+    if (path === "/lib/deep/one") await filesystem.writeFile(path, "1")
+    if (path === "/none/below") await filesystem.mkdirp(path)
+  }
+  filesystem.registerLazyPaths({ prefixes: ["/lib", "/none/below"] }, load)
+  const serving = filesystem.servePending((file: PendingFile) => fill(root, file, TEXT))
+  expect(await program("cat", "/lib/late")).toBe(TEXT)
+  expect(await program("cat", "/lib/deep/one")).toBe("1")
+  expect(await program("cat", "/lib/deep/none")).toBe("NOENT")
+  expect(await program("cat", "/none/below/file")).toBe("NOENT")
+  expect(asked).toEqual(["/lib/deep/one", "/lib/deep/none", "/none/below", "/none/below/file"])
+  serving.dispose()
+  let isStopped = false
+  filesystem.servePending(async (_, signal) => {
+    signal.addEventListener("abort", () => void (isStopped = true))
+    await forever()
+  })
+  const reading = program("cat", "/lib/emptied")
+  await Bun.sleep(5)
+  expect(await program("empty", "/lib/emptied")).toBe("")
+  expect(await reading).toBe("")
+  await soon(() => isStopped)
+})
 
 async function fillTable({ filesystem, pageFiles }: Reader, held: number[]): Promise<void> {
   await filesystem.writeFile("/tmp/file", TEXT)
@@ -111,7 +97,7 @@ function withFullTable<T>(reader: Reader, work: () => Promise<T>): Promise<T> {
   })
 }
 
-testInRust("a program hears that the page has too many files open to bring one more", async () => {
+test("a program hears that the page has too many files open to bring one more", async () => {
   const reader = await withLate()
   const { filesystem, program, root } = reader
   filesystem.servePending((file: PendingFile) => fill(root, file, TEXT))
@@ -120,7 +106,7 @@ testInRust("a program hears that the page has too many files open to bring one m
   expect(await program("cat", "/lib/late")).toBe(TEXT)
 })
 
-testInRust("a failed directory scan retries after a descriptor is freed", async () => {
+test("a failed directory scan retries after a descriptor is freed", async () => {
   const reader = await start()
   await reader.filesystem.mkdirp("/lib/deep")
   const places = new Places(reader.pageFiles, () => ["/lib"])
@@ -132,7 +118,7 @@ testInRust("a failed directory scan retries after a descriptor is freed", async 
   expect(failure).toBe(Errno.EMFILE)
 })
 
-testInRust("a waiting program hears EMFILE when its lazy prefix needs a new scan", async () => {
+test("a waiting program hears EMFILE when its lazy prefix needs a new scan", async () => {
   const reader = await start()
   const { filesystem, program } = reader
   reader.lookNoMore()
@@ -151,7 +137,7 @@ testInRust("a waiting program hears EMFILE when its lazy prefix needs a new scan
   expect(asked).toEqual(["/lib/x"])
 })
 
-testInRust("a waiting program hears EMFILE when the loader fills the table", async () => {
+test("a waiting program hears EMFILE when the loader fills the table", async () => {
   const reader = await start()
   const { filesystem, program } = reader
   reader.lookNoMore()
@@ -169,7 +155,7 @@ testInRust("a waiting program hears EMFILE when the loader fills the table", asy
   expect(result).toBe(`errno ${KernelRows.Errno.MFILE}`)
 })
 
-testInRust("a program hears a directory path error after the page has waited", async () => {
+test("a program hears a directory path error after the page has waited", async () => {
   const { filesystem, program, pageFiles } = await start()
   await filesystem.mkdirp("/lib")
   const asked: string[] = []
@@ -181,7 +167,7 @@ testInRust("a program hears a directory path error after the page has waited", a
   expect(asked).toEqual([])
 })
 
-testInRust("a directory in the place of the one that was seen is not marked", async () => {
+test("a directory in the place of the one that was seen is not marked", async () => {
   const { filesystem, pageFiles } = await start()
   const rust = pageFiles.inRust!
   const PLACE = "/lib/deep"
@@ -208,31 +194,28 @@ testInRust("a directory in the place of the one that was seen is not marked", as
   expect(isMarked()).toMatchObject({ canComeLater: true })
 })
 
-testInRust(
-  "a program asks again when its directory leaves memory while the page looks for it",
-  async () => {
-    const { filesystem, program, pageFiles, questions } = await start()
-    await filesystem.mkdirp("/lib")
-    const asked: string[] = []
-    filesystem.registerLazyPaths({ prefixes: ["/lib"] }, async (path) => void asked.push(path))
-    const rust = pageFiles.inRust!
-    const placeOf = rust.placeOf.bind(rust)
-    const identityOf = pageFiles.identityOf.bind(pageFiles)
-    let hasLeft = false
-    let isAnother = false
-    rust.placeOf = (...given) => {
-      const place = placeOf(...given)
-      isAnother = !hasLeft && typeof place === "string"
-      return place
-    }
-    // Another directory has the row then. The program finds its own one with its next look, and asks with the number of that.
-    pageFiles.identityOf = (row) => {
-      if (!isAnother) return identityOf(row)
-      hasLeft = true
-      isAnother = false
-      return -1
-    }
-    expect(await program("cat", "/lib/none")).toBe("NOENT")
-    expect([asked, questions()]).toEqual([["/lib/none"], 2])
-  },
-)
+test("a program asks again when its directory leaves memory while the page looks for it", async () => {
+  const { filesystem, program, pageFiles, questions } = await start()
+  await filesystem.mkdirp("/lib")
+  const asked: string[] = []
+  filesystem.registerLazyPaths({ prefixes: ["/lib"] }, async (path) => void asked.push(path))
+  const rust = pageFiles.inRust!
+  const placeOf = rust.placeOf.bind(rust)
+  const identityOf = pageFiles.identityOf.bind(pageFiles)
+  let hasLeft = false
+  let isAnother = false
+  rust.placeOf = (...given) => {
+    const place = placeOf(...given)
+    isAnother = !hasLeft && typeof place === "string"
+    return place
+  }
+  // Another directory has the row then. The program finds its own one with its next look, and asks with the number of that.
+  pageFiles.identityOf = (row) => {
+    if (!isAnother) return identityOf(row)
+    hasLeft = true
+    isAnother = false
+    return -1
+  }
+  expect(await program("cat", "/lib/none")).toBe("NOENT")
+  expect([asked, questions()]).toEqual([["/lib/none"], 2])
+})

@@ -1,5 +1,5 @@
 /** A page that brings files late, for the checks in browsers. */
-import { auditStore } from "./audit-store.ts"
+import { auditStore } from "../../packages/waffle/tests/kernel/page-locks.ts"
 import type { Result } from "../combined/driver.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { whereabouts } from "../../packages/waffle/tests/kernel/who-waits.ts"

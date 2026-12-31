@@ -1,7 +1,7 @@
 /** The filesystem for unit tests of products: whole files, watches and disposal. */
 import { afterAll, expect, test } from "bun:test"
 import { createTestFilesystem, type TestFilesystem } from "../../../../../testing/filesystem.ts"
-import { memoryMachine } from "../../../../../testing/memory-machine.ts"
+import { startFilesystem } from "../../../../../testing/start-filesystem.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { collectGarbage } from "../../../../collect-garbage.ts"
 import { startLater } from "../start-later.ts"
@@ -32,9 +32,9 @@ test("after its end every call says so, and the end is one", async () => {
 })
 // Only the full page API exposes watch. Use it here on the fixture's own machine.
 test.each([true, false])("sync reports file changes to watches, disk: %p", async (isOnDisk) => {
-  const { runtime, lastCalls, resolve } = startLater({ mounts: [{ at: "/", type: "tmpfs" }] })
+  const { runtime, life, resolve } = startLater({ mounts: [{ at: "/", type: "tmpfs" }] })
   const { filesystem } = runtime
-  resolve(memoryMachine(isOnDisk, 8 * MIB, lastCalls))
+  resolve(startFilesystem(isOnDisk, 8 * MIB, life!))
   const heard: (string | null)[] = []
   try {
     await filesystem.mkdirp("/dir")

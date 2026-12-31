@@ -61,6 +61,8 @@ a command. Use `--message-format=json` for Cargo events on stdout.
 The private target defines memory with a 256 MiB maximum. The threaded
 target imports shared memory with a 32 MiB maximum. Both start with a
 1 MiB main stack and produce raw Wasm.
+To prepare the threaded output at build time, use [Wafflify](../contributor/wafflify.md)
+using `--profile supervised-thread` and install it with its receipt.
 See [running a program](../guides/run-a-wasi-program.md) and
 [preparing a command for fork](../guides/threads-and-fork.md#resume-both-sides-of-fork).
 
@@ -210,7 +212,6 @@ executable output.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
 With CMake 3.31 or later, run `bun run test:rust-sdk` from the checkout to check both targets and build the
-[external projects](../../tools/rust-sdk/external.test.ts). It runs the commands in the runtime,
-except for two kinds. The kernel can't start commands with threads yet unless their build has prepared
-them, and it has no `posix_fallocate`, which the test of the C interface needs. Of those it checks only
-that the runtime has every import they ask for.
+[external projects](../../tools/rust-sdk/external.test.ts). For threaded programs and a C interface test that
+needs `posix_fallocate`, the SDK checks imports only. The kernel has
+[separate tests for unprepared threads](../../packages/waffle/tests/kernel/worker/threads.test.ts).

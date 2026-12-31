@@ -1,11 +1,11 @@
 /** The page can use the rings and leave notes even while somebody holds the lock. */
-import type { TableOwner } from "./table-owner.ts"
+import type { TableOwner } from "./host/table-owner.ts"
 import { Errno } from "../tables/layout.ts"
 import { PtyFlag } from "../tables/termios.ts"
-import { KernelError } from "../page/own/kernel-error.ts"
-import { BYTES_AT_ONCE, type PageCore, retryIfHeld } from "./page.ts"
+import { KernelError } from "../tables/kernel-error.ts"
+import { retryIfHeld } from "./host/held.ts"
+import { BYTES_AT_ONCE, type PageCore } from "./page.ts"
 import type { RustCore } from "./core.ts"
-import { Answer } from "./shared-numbers.ts"
 
 const PIECE_BYTES = 32_768
 
@@ -33,12 +33,9 @@ export class TerminalsInRust {
   serveNotes(): void {
     if (this.canServe) this.instance("serve notes for").lookAfter()
   }
-  /**
-   * The holder sees the note when it releases the lock. Taking our own lock again would undo its change. With broken tables nobody
-   * serves notes any more.
-   */
+  /** The holder serves notes on release. Taking our own lock again would undo its change. */
   private get canServe(): boolean {
-    return !this.kernel.mutex.held() && !this.kernel.broken.found()
+    return !this.kernel.mutex.held()
   }
   private noting<R>(what: string, work: (rust: RustCore) => R): R {
     const rust = this.instance(what)
@@ -53,13 +50,10 @@ export class TerminalsInRust {
   }
 
   /** A change takes its own lock. The page tries again after the current holder has finished. */
-  private change<T>(what: string, work: (rust: RustCore) => T | undefined): T {
+  private change<T>(what: string, work: (rust: RustCore) => T): T {
     this.kernel.broken.mustBeWhole()
     retryIfHeld(this.core, what)
-    const answer = work(this.instance(what))
-    if (answer === undefined || answer === Answer.NOT_HERE)
-      throw new KernelError(Errno.IO, `cannot ${what} terminal`)
-    return answer
+    return work(this.instance(what))
   }
   /** A terminal for a person, or one that is unseen and whose input is over. */
   make(rows: number, columns: number, owner: number, unseen: boolean): number {
@@ -71,7 +65,7 @@ export class TerminalsInRust {
       rust.openSide(slot, terminal, PtyFlag.NOCTTY | PtyFlag.CLOEXEC),
     )
   }
-  /** Rust excludes other printers between pieces and hangs up while taking the last one. */
+  /** The core excludes other printers between pieces and hangs up while taking the last one. */
   drain(
     slot: number,
     terminal: number,

@@ -8,7 +8,7 @@ import { chooseForFile } from "../../kernel/scene.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
-import { type Mounted, mounted, type Sizes } from "../mounted.ts"
+import { DISK, type Mounted, mounted, type Sizes } from "../mounted.ts"
 import type { Programs } from "../programs.ts"
 
 await chooseForFile(afterAll)
@@ -310,11 +310,10 @@ test("when the disk Worker is gone, waiting ends with an error and memory can st
   store.loader = { load: () => -Errno.IO, names: () => -Errno.IO }
   // It died with the lock, while a file was open for a change.
   const { w, at } = store
-  const { owner } = disk.lock
-  Atomics.store(w, Head.LOCK, owner)
+  Atomics.store(w, Head.LOCK, DISK)
   const seq = at.inode + 2 * 32 + 12
   w[seq]!++
-  loseDisk(w, at, owner)
+  loseDisk(w, at, DISK)
   expect(put(store, "/more", 1, 3)).toBe(-Errno.IO)
   expect(store.sync()).toBe(-Errno.IO)
   expect(holds(store, "/warm", 1, 2)).toBe(false)

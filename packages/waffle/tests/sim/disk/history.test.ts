@@ -18,7 +18,7 @@ const makes =
   (path: string, ms: number, number: number): Change =>
   (model) => {
     model.created(path)
-    model.learn(path, at(ms, number))
+    model.learn(path, at(ms, number), ms)
   }
 /** It can't say the time of a file that is gone. */
 const removes =

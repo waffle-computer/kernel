@@ -75,7 +75,7 @@ const packages: readonly Entry[] = [
     "@waffle-os/git-wasi",
     "git-wasi",
     "GPL-2.0-only",
-    "Git 2.56.0 with fork-to-exec",
+    "Git 2.56.0 for WASI",
   ),
   recipe(
     Group.Wasi,
@@ -121,6 +121,6 @@ export const workloads = [
   ["CPython 3.15.2", "One archive with the standard library and os.fork()"],
   ["dash", "Unmodified shell with continuation fork"],
   ["yaml-cpp 0.9.0", "C++20 build with Wasm exceptions"],
-  ["weston-simple-shm", "Wayland client with shared pixels"],
+  ["weston-simple-shm", "Wayland SDK build fixture only"],
   ["@waffle-os/base", `${baseCount} commands including grep, rg and dd`],
 ] as const

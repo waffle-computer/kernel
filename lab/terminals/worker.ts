@@ -1,6 +1,5 @@
 /// <reference lib="webworker" />
 /** A Worker of the prototype whose programs have terminals. */
-import { addedTo } from "../../packages/waffle/kernel/core-install.ts"
 import { newSeat } from "../../packages/waffle/kernel/abi/placement.ts"
 import { AT_CWD, Callers } from "../../packages/waffle/tests/kernel/callers.ts"
 import { theirFacts } from "../../packages/waffle/tests/kernel/core/page-facts.ts"
@@ -8,7 +7,6 @@ import { LINKS } from "./file-checks.ts"
 import { endProcess, programTask } from "../../packages/waffle/tests/kernel/processes.ts"
 import { ops, running } from "../combined/worker.ts"
 import type { ExitStatus } from "../combined/driver.ts"
-import { gatewayThrough, type Held } from "./held.ts"
 import { openSession, type Session, type SessionPlan } from "./session.ts"
 import { auditFeatures } from "../../packages/waffle/tests/kernel/audit/features.ts"
 
@@ -38,15 +36,13 @@ Object.assign(ops, {
     })
   },
   async openSession(plan: SessionPlan): Promise<{ terminal: number; pid: number }> {
-    const { host, kernel } = running()
-    const session = await openSession(host, addedTo(kernel).terminals, plan)
+    const session = await openSession(running().host, plan)
     sessions.set(session.pid, session)
     return { terminal: session.terminal, pid: session.pid }
   },
   async endOf(pid: number): Promise<ExitStatus> {
     return sessions.get(pid)!.ended
   },
-  holdOutside: (held: Held): Promise<number> => gatewayThrough(running().kernel, held),
   async terminalAudit(): Promise<string[]> {
     const { kernel } = running()
     // As in auditNow, settle an interrupted update without committing a new one.

@@ -2,7 +2,6 @@
 import { afterAll, afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../vfs/errno.ts"
 import { Errno as StoreErrno } from "../../../kernel/tables/files.ts"
-import { isInRust } from "../core/files.ts"
 import { chooseForFile } from "../scene.ts"
 import {
   afterLook,
@@ -19,7 +18,6 @@ await chooseForFile(afterAll)
 afterEach(endAll)
 
 type Program = FileRuntime["beside"]["system"]
-const testInRust = test.skipIf(!isInRust())
 const [HERE, THERE] = ["/tmp/here", "/tmp/there"] as const
 
 /** `folder/tree` below this directory, as far as it isn't there yet. */
@@ -77,17 +75,14 @@ test("a tree with a volume in it stays, and so does a volume", async () => {
     expect(await errnoOf(all.filesystem.remove(`${HERE}${path}`))).toBe(Errno.EBUSY)
   expect(sizeOf(all)).toBe(4)
 })
-testInRust(
-  "a volume is seen also when a directory above it gets another name each time",
-  async () => {
-    const { all, turn, turns } = await withVolume()
-    const folder = await all.filesystem.root(`${HERE}/folder`, { binding: "inode" })
-    afterLook(all.files, "tree", turn, 2)
-    expect(await errnoOf(folder.unlink("tree", { recursive: true }))).toBe(Errno.EBUSY)
-    expect(turns()).toBeGreaterThan(0)
-    expect(sizeOf(all)).toBe(4)
-  },
-)
+test("a volume is seen also when a directory above it gets another name each time", async () => {
+  const { all, turn, turns } = await withVolume()
+  const folder = await all.filesystem.root(`${HERE}/folder`, { binding: "inode" })
+  afterLook(all.files, "tree", turn, 2)
+  expect(await errnoOf(folder.unlink("tree", { recursive: true }))).toBe(Errno.EBUSY)
+  expect(turns()).toBeGreaterThan(0)
+  expect(sizeOf(all)).toBe(4)
+})
 
 const [OTHER, THIRD] = ["/tmp/other", "/tmp/third"] as const
 /** More than any removal here has, so a test ends when one goes on for ever. */
@@ -120,8 +115,8 @@ function during({ beside: { system } }: FileRuntime, { moves }: Rival): Around {
   }
 }
 const GAPS = [
-  { gap: "a step", between: aroundSteps, isThere: true },
-  { gap: "a call of Rust", between: aroundRemoval, isThere: isInRust() },
+  { gap: "a step", between: aroundSteps },
+  { gap: "a call of Rust", between: aroundRemoval },
 ]
 const TREE = `${HERE}/folder/tree`
 type Way = (all: FileRuntime) => Promise<boolean>
@@ -168,26 +163,23 @@ async function mustKeep(all: FileRuntime, remove: Way, round = 0): Promise<void>
 }
 for (const [way, remove] of Object.entries(WAYS))
   for (const rival of RIVALS)
-    for (const { gap, between, isThere } of GAPS)
-      test.skipIf(!isThere)(
-        `${way} keeps a tree with a volume when the directory above ${rival.what} during ${gap}`,
-        async () => {
-          const { all } = await withVolume()
-          const away = during(all, rival)
-          let calls = 0
-          /** The one call during which it is the wrong directory. */
-          let wrong = 0
-          between(all.files, (call) => (calls++ === wrong ? away(call) : call()))
-          for (; wrong < MOST_CALLS; wrong++) {
-            plant(all)
-            calls = 0
-            await mustKeep(all, remove, wrong)
-            if (calls <= wrong) break
-          }
-          expect(wrong).toBeGreaterThan(0)
-          expect(wrong).toBeLessThan(MOST_CALLS)
-        },
-      )
+    for (const { gap, between } of GAPS)
+      test(`${way} keeps a tree with a volume when the directory above ${rival.what} during ${gap}`, async () => {
+        const { all } = await withVolume()
+        const away = during(all, rival)
+        let calls = 0
+        /** The one call during which it is the wrong directory. */
+        let wrong = 0
+        between(all.files, (call) => (calls++ === wrong ? away(call) : call()))
+        for (; wrong < MOST_CALLS; wrong++) {
+          plant(all)
+          calls = 0
+          await mustKeep(all, remove, wrong)
+          if (calls <= wrong) break
+        }
+        expect(wrong).toBeGreaterThan(0)
+        expect(wrong).toBeLessThan(MOST_CALLS)
+      })
 
 /** More than five tries need when a name comes at each step. After so many no more come, so a removal that waits for that ends too. */
 const MOST_NAMES = 1000
@@ -388,7 +380,7 @@ for (const [way, remove] of Object.entries(WAYS)) {
 }
 
 // Only this way looks at a path with the core in Rust, and then changes something in a call of its own.
-testInRust("a folder's unlink() changes no other directory than its look has found", async () => {
+test("a folder's unlink() changes no other directory than its look has found", async () => {
   const { all } = await withVolume()
   plant(all)
   // Each look finds the tree without a volume, and each change comes to the other one.

@@ -6,7 +6,7 @@ import type { Tables } from "./calls.ts"
 
 const WORD_BYTES = 4
 
-/** What only the tables say of a file, because no program needs it. Both cores keep these rows alike. */
+/** What only the tables say of a file, because no program needs it. */
 export class FileRows {
   private readonly words: Int32Array
   private readonly view: DataView

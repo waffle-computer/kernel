@@ -29,6 +29,8 @@ export const Answer = {
    * it goes on. The call has changed nothing.
    */
   OUTSIDE: -0x1_0006,
+  /** The same as `FROM_DISK`, but the call has asked for that before, and the disk Worker has not answered yet. */
+  STILL_ASKED: -0x1_0007,
   /** This Worker could not get the lock at once, or something of an earlier call has to be repaired first. */
   BUSY: -(2 ** 31) + 1,
   /** The disk Worker has to bring something first. `ask_disk` says for what to wait then. */
@@ -135,20 +137,8 @@ export const JobFor = {
 /** What `claim_signal` answers: the number that the tables have for the signal, and whether another thread of the process sent it. */
 export const Claimed = { SIGNAL: 63, FROM_THREAD: 64 } as const
 
-/** The descriptors of a new pipe in one word: the one to read from, and above it the one to write to. */
-export const PipeEnds = { READS: 0xffff, WRITES_SHIFT: 16 } as const
-
 /** Whether the page should open a deferred input source. */
 export const InputDemand = { Gone: 0, Waiting: 1, Wanted: 2 } as const
-
-/** How `wait` looks for a child. From `EVENTS_SHIFT` on are the bits of `WaitEvent` that it is about. */
-export const WaitHow = {
-  /** It does not wait when there is nothing to tell. */
-  RETURNS: 1,
-  /** The child stays as it is, to be told of again. */
-  KEEPS: 2,
-  EVENTS_SHIFT: 8,
-} as const
 
 /** How the child of a `posix_spawn` begins. Without a bit it is there as after `fork`. */
 export const SpawnHow = { BEGINS_SESSION: 1, HAS_GROUP: 2, HAS_MASK: 4, SHARES_MEMORY: 8 } as const

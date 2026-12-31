@@ -81,9 +81,9 @@ test("only browsers need sites and each kernel has its own", () => {
 })
 
 test("the suites that share the late and core sites leave the build to the runner", () => {
-  for (const suite of ["lanes", "late", "contract", "compare", "costs"])
+  for (const suite of ["lanes", "late", "contract", "written", "costs"])
     expect(SUITES[suite]!.build, suite).toBeUndefined()
-  const jobs = jobsOf("compare,contract,costs", Engine.Chromium)
+  const jobs = jobsOf("written,contract,costs", Engine.Chromium)
   expect(Array.from(sitesOf(jobs))).toEqual([Site.Core])
 })
 

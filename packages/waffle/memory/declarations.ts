@@ -100,14 +100,14 @@ function imported(reader: Reader, result: MemoryDeclaration[]): void {
       reader.u32()
       return
     case WasmImportKind.Table:
-      reader.byte()
+      skipValueType(reader)
       limits(reader, false)
       return
     case WasmImportKind.Memory:
       result.push(memory(reader, "imported"))
       return
     case WasmImportKind.Global:
-      reader.byte()
+      skipValueType(reader)
       reader.byte()
       return
     case WasmImportKind.Tag:
@@ -117,6 +117,10 @@ function imported(reader: Reader, result: MemoryDeclaration[]): void {
     default:
       throw new WebAssembly.CompileError("Unsupported import declaration")
   }
+}
+function skipValueType(reader: Reader): void {
+  const type = reader.byte()
+  if (type === WasmValType.Ref || type === WasmValType.RefNull) reader.u32()
 }
 export function parseModuleMemory(data: Uint8Array): readonly MemoryDeclaration[] {
   const reader = new Reader(data)
@@ -430,8 +434,7 @@ function staticImports(data: Uint8Array | undefined, threaded: boolean) {
     } else if (kind === WasmImportKind.Memory) {
       memories.push({ module, name, declaration: memory(imports, "imported") })
     } else if (!threaded && kind === WasmImportKind.Global) {
-      const valueType = imports.byte()
-      if (valueType === WasmValType.Ref || valueType === WasmValType.RefNull) imports.u32()
+      skipValueType(imports)
       const mutable = imports.byte()
       if (mutable !== 0) return undefined
       globals++

@@ -37,8 +37,8 @@ and returns no value. It restores the captured globals and resumes the
 saved call without repeating stack or TLS setup.
 
 The loader checks the prepared bytes for the guard address and its complete
-value of 2. The launcher still restricts live [continuation fork](../host-abi.md#continuation-fork)
-to commands with private memory.
+value of 2. In a [threaded fork](../host-abi.md#continuation-fork), only the calling
+thread resumes in the child.
 
 ## Where the passes run
 
@@ -114,12 +114,9 @@ The native CLI stays out of the runtime package. See [ADR 009](../adr/009-rust-f
 
 ## Module size and memory
 
-Wafflify reads modules up to 256 MiB, which covers desktop applications of
-80 to 150 MB. The [admitted store](../../packages/waffle/interrupt/admitted-store.ts)
-keeps entries up to the same size, so a prepared program of that size
-launches from the store after a reload. The limit applies to what the tool
-is given. The fork transform of a 150 MB module produces more than 256 MiB,
-and the rest of the pipeline accepts it.
+Wafflify accepts input modules up to 256 MiB. The transformed output
+can be larger. If you load the result by URL, check the program's
+[download limit](../guides/configure-program-loading.md#bound-url-downloads-and-cancel-loading).
 
 The WebAssembly driver imports its memory. For each call the host sizes that
 memory with `wafflifyMemoryBytes` in

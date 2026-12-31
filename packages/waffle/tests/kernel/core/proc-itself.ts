@@ -5,7 +5,15 @@
  */
 import { still } from "./still-clock.ts"
 import { setProcessWord } from "../processes.ts"
-import { ENXIO, FdFlag, Open, RIGHT_READ, RIGHT_WRITE, SetTime } from "../../../kernel/abi/wire.ts"
+import {
+  ENXIO,
+  FdFlag,
+  FT_CHAR,
+  Open,
+  RIGHT_READ,
+  RIGHT_WRITE,
+  SetTime,
+} from "../../../kernel/abi/wire.ts"
 import { Device, DupFlag } from "../../../kernel/abi/file-calls.ts"
 import { Head } from "../../../kernel/tables/store.ts"
 import { Change, ALL_CHANGES, Bit } from "../../../kernel/tables/watches.ts"
@@ -14,8 +22,6 @@ import { PtyFlag } from "../../../kernel/tables/termios.ts"
 import { Errno, F, P } from "../../../kernel/tables/layout.ts"
 import { clock, stopClock } from "../world.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Core, coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, runCases } from "./findings.ts"
 import { GROUP, nameOf, OTHERS, Piped, USER } from "./piped.ts"
@@ -71,6 +77,14 @@ class Itself extends Piped {
   }
 }
 
+/** A name for a device, which `stat` then tells. */
+function makeDevice(f: Findings, { world: { root } }: Hand, path: string, number: Device): void {
+  root.device(path, number)
+  const { type, rdev } = root.look(path)
+  f.equal(`what ${path} is`, type, FT_CHAR)
+  f.equal(`which device ${path} is`, rdev, number)
+}
+
 /**
  * In the turn that others have between two steps of a read, another thread gives the descriptor of the device to a file. All of the
  * read is of the device then, and nobody has read in the file.
@@ -84,9 +98,10 @@ function replacedMeanwhile(
   for (const [path, number, isOfDevice] of readInSteps) {
     const what = `${how} of ${path}`
     const h = new Hand(false)
-    const { files, calls } = h.world
-    f.equal(`make ${path}`, files.device(path, number), 0)
-    files.putNow("/open/file", new Uint8Array(LENGTH).fill(OTHERS).fill(FIRST, 0, 1), 0o666)
+    const { calls, root } = h.world
+    const text = new Uint8Array(LENGTH).fill(OTHERS).fill(FIRST, 0, 1)
+    makeDevice(f, h, path, number)
+    root.put("/open/file", text, 0o666)
     const [program, other] = [new Program(h), new Program(h)]
     other.by = secondThread(h)
     const [fd, file] = [h.open(path), h.open("/open/file")]
@@ -107,6 +122,7 @@ function replacedMeanwhile(
     program.list([BUFFER, 1])
     f.equal("the next read", program.read(fd), 0)
     f.equal("is of the file, from its beginning", program.bytes[BUFFER], FIRST)
+    f.equal("all of the file", Bun.hash(root.read("/open/file")), Bun.hash(text))
     isInRust(f, h, "fd_read", "fd_pread")
     f.isWhole(h)
   }
@@ -342,7 +358,6 @@ const cases: Readonly<Record<string, Case>> = {
     const all = new Itself(f)
     const { h, program, reads } = all
     const { words, at } = h.world
-    eventsOf(h.world)
     const fd = program.inotify(Flag.NONBLOCK)!
     const paths = ["/proc/self/status", "/proc/self", nameOf(reads)]
     const numbers = [1, 2, 3]
@@ -391,7 +406,7 @@ const cases: Readonly<Record<string, Case>> = {
       ["/open/random", Device.RANDOM],
       ["/open/urandom", Device.URANDOM],
     ] as const) {
-      f.equal(`make ${path}`, h.world.files.device(path, number), 0)
+      makeDevice(f, h, path, number)
       const fd = h.open(path)
       for (const [how, reads] of [
         ["read", () => read(h, fd, MANY)],
@@ -419,5 +434,4 @@ const cases: Readonly<Record<string, Case>> = {
 stopClock()
 still.now = () => clock.now
 await chooseCore(process.env.LAB_CORE, coreFile)
-const isOld = coreNamed(process.env.LAB_CORE) === Core.TYPESCRIPT
-await runCases(cases, () => isOld)
+await runCases(cases, () => false)

@@ -222,7 +222,7 @@ type any key after a stop
 type a return when that is the interrupt
   fd_write → 0, 10
   wakes root
-  root: shared none → INT
+  root: shared none → INT, meanwhile none → INT
   terminal 0: arrived none → 1, taken none → 10, to read none → "line\n", printed none → "^Mline\r\n", lines end at none → 5
 
 type a return when a new line is the interrupt
@@ -252,20 +252,20 @@ type and erase a word with an underscore
 type an interrupt
   fd_write → 0, 4
   wakes root
-  root: shared none → INT
+  root: shared none → INT, meanwhile none → INT
   terminal 0: column 19 → none, taken 9 → 13, unfinished line "half a li" → none, printed "half a liand output" → "half a liand output^Cne\r\n", arrived none → 1, to read none → "ne\n", lines end at none → 3
 
 type an interrupt that keeps what is there
   fd_write → 0, 4
   wakes root
-  root: shared none → QUIT
+  root: shared none → QUIT, meanwhile none → QUIT
   terminal 0: column 9 → none, taken 9 → 13, unfinished line "half a li" → none, printed "half a li" → "half a li^\\ne\r\n", arrived none → 1, to read none → "half a line\n", lines end at none → 12
 
 type a key that stops a job
   fd_write → 0, 1
   wakes root and child 1 and Worker 2
   root: last child none → 6 was stopped by TSTP
-  child 1: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1
+  child 1: stopped none → TSTP, news none → stopped, news signal none → TSTP, stops none → 1, meanwhile none → TSTP
   the system: stopped none → 1
   terminal 0: column none → 2, taken none → 1, printed none → "^Z"
 
@@ -351,32 +351,32 @@ look for a line again while the program is stopped
 read a line where nobody types any more
   fd_read → 0, 5, "last\n"
   terminal 0: to read "last\n" → none, lines end at 5 → none
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read where nobody ever types
   fd_read → 0, 0, nothing
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read where nobody ever types, without waiting
   fd_read → 0, 0, nothing
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read in raw mode where nobody ever types
   fd_read → 0, 0, nothing
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read less than a program wants, and nobody types any more
   fd_read → 0, 2, "ab"
   terminal 0: to read "ab" → none
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read in the background where nobody ever types
   fd_read → waits
   wakes root and child 1 and Worker 2
   root: last child none → 6 was stopped by TTIN
-  child 1: stopped none → TTIN, news none → stopped, news signal none → TTIN, stops none → 1
+  child 1: stopped none → TTIN, news none → stopped, news signal none → TTIN, stops none → 1, meanwhile none → TTIN
   the system: stopped none → 1
-  no Linux has checked this: `world.kernel.update`
+  no Linux has checked this: `world.kernel.words`
 
 read no bytes
   fd_read → 0, 0, nothing
@@ -403,7 +403,7 @@ read in the background
   fd_read → waits
   wakes root and child 1 and Worker 2
   root: last child none → 6 was stopped by TTIN
-  child 1: stopped none → TTIN, news none → stopped, news signal none → TTIN, stops none → 1
+  child 1: stopped none → TTIN, news none → stopped, news signal none → TTIN, stops none → 1, meanwhile none → TTIN
   the system: stopped none → 1
 
 read in the background, deaf to the signal
@@ -522,7 +522,7 @@ print in the background, where that stops
   fd_write → waits
   wakes root and child 1 and Worker 2
   root: last child none → 6 was stopped by TTOU
-  child 1: stopped none → TTOU, news none → stopped, news signal none → TTOU, stops none → 1
+  child 1: stopped none → TTOU, news none → stopped, news signal none → TTOU, stops none → 1, meanwhile none → TTOU
   the system: stopped none → 1
 
 print after the master has gone
@@ -531,7 +531,7 @@ print after the master has gone
 print while half a line is typed, and interrupt it
   fd_write → 0, 1
   wakes root
-  root: shared none → INT
+  root: shared none → INT, meanwhile none → INT
   terminal 0: column 7 → 9, taken 4 → 5, unfinished line "abcd" → none, printed "aboutcd" → "aboutcd^C"
 
 ask for the settings
@@ -571,7 +571,7 @@ set in the background
   tty_ioctl → waits
   wakes root and child 1 and Worker 2
   root: last child none → 6 was stopped by TTOU
-  child 1: stopped none → TTOU, news none → stopped, news signal none → TTOU, stops none → 1
+  child 1: stopped none → TTOU, news none → stopped, news signal none → TTOU, stops none → 1, meanwhile none → TTOU
   the system: stopped none → 1
 
 throw the input away
@@ -619,25 +619,25 @@ type an interrupt when a call has stopped the output and it is full
 type an interrupt when nobody has read what is printed
   fd_write → 0, 2
   wakes root
-  root: shared none → INT
+  root: shared none → INT, meanwhile none → INT
   terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, taken none → 2, unfinished line none → "c"
 
 type an interrupt behind keys whose echo has no room
   fd_write → 0, 6
   wakes root
-  root: shared none → INT
+  root: shared none → INT, meanwhile none → INT
   terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, taken none → 6, unfinished line none → "c"
 
 type an interrupt behind a quote, when nobody has read what is printed
   fd_write → 0, 4
   wakes root
-  root: shared none → INT
+  root: shared none → INT, meanwhile none → INT
   terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", origin none → 97, taken none → 4, unfinished line none → "c"
 
 type an interrupt behind a quoted key whose echo has no room
   fd_write → 0, 4
   wakes root
-  root: shared none → INT
+  root: shared none → INT, meanwhile none → INT
   terminal 0: column 32766 → 32768, printed 32766 × 120 → 32768 bytes #65c2b58e, taken none → 3, typed none → "c"
 
 type a quoted interrupt when nobody has read what is printed
@@ -647,13 +647,13 @@ type a quoted interrupt when nobody has read what is printed
 type an interrupt that keeps what is there, when nobody has read it
   fd_write → 0, 3
   wakes root
-  root: shared none → INT
+  root: shared none → INT, meanwhile none → INT
   terminal 0: taken none → 1, typed none → [97 3]
 
 type an interrupt in raw mode, when nobody has read what is printed
   fd_write → 0, 4
   wakes root
-  root: shared none → INT
+  root: shared none → INT, meanwhile none → INT
   terminal 0: wanted 256 → none, column 95 → 98, printed 32768 bytes #3acf0fc5 → "^Cc", arrived none → 1, taken none → 4, to read none → "c"
 
 type an interrupt behind more than a program has room for
@@ -738,7 +738,7 @@ ask for the size
 set the size
   tty_ioctl → 0
   wakes root
-  root: shared none → WINCH
+  root: shared none → WINCH, meanwhile none → WINCH
   terminal 0: rows none → 50, columns none → 132, width pixels none → 800, height pixels none → 600
 
 set the size in the background
@@ -833,7 +833,7 @@ take the foreground in the background
   tty_ioctl → waits
   wakes root and child 1 and Worker 2
   root: last child none → 6 was stopped by TTOU
-  child 1: stopped none → TTOU, news none → stopped, news signal none → TTOU, stops none → 1
+  child 1: stopped none → TTOU, news none → stopped, news signal none → TTOU, stops none → 1, meanwhile none → TTOU
   the system: stopped none → 1
 
 take the foreground, deaf to the signal
@@ -872,7 +872,7 @@ print on the page's terminal
 print where the page has asked for a size
   fd_write → 0, 1
   wakes root and the page for its terminals
-  root: shared none → WINCH
+  root: shared none → WINCH, meanwhile none → WINCH
   the system: notes 1 → none, screens none → 1
   terminal 0: rows 24 → 50, columns 80 → 132, asked size 3276933 → none, column none → 1, printed none → "x"
   may stop with: the system: screens none → 1; terminal 0: column none → 1, printed none → "x"; something else, which no line tells
@@ -899,7 +899,7 @@ look after a terminal whose last writer was lost before it said what can be read
 throw away what the page has typed just now, with an interrupt in it
   tty_ioctl → 0
   wakes root and the page for its terminals
-  root: shared none → INT
+  root: shared none → INT, meanwhile none → INT
   the system: notes 1 → none, screens none → 1
   terminal 0: typed [108 111 115 116 3 107 101 112 116 63] → none, column none → 7, origin none → 2, taken none → 10, printed none → "^Ckept?"
   may stop with: terminal 0: unfinished line "kept?" → none; something else, which no line tells

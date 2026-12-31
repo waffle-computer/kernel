@@ -60,7 +60,7 @@ export class CommandReader {
       const args = this.text(row + C.Text, pathBytes, words[row + C.ArgumentBytes]!)
       const name = this.text(row + C.Name, 0, NAME_BYTES)
       const command = {
-        started: this.f64[(row + C.Started) >> 1]!,
+        started: this.beganAt(slot),
         path,
         args,
         name: name.slice(0, name.indexOf("\0") & 0xf),
@@ -68,6 +68,10 @@ export class CommandReader {
       const isWhole = (seq & 1) === 0 && Atomics.load(words, row + C.Seq) === seq
       if (isWhole || tries === TRIES) return command
     }
+  }
+  /** When a process began. A later one can have the same number and row, but not this. */
+  beganAt(slot: number): number {
+    return this.f64[(COMMAND_BASE + slot * COMMAND_WORDS + C.Started) >> 1]!
   }
   private text(at: number, from: number, length: number): string {
     let text = ""

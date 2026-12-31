@@ -31,7 +31,8 @@ pub enum Handled {
     Restarts,
     /// It ends with `EINTR`.
     Ends,
-    /// It goes on. Linux doesn't interrupt a wait for the disk at all, but here the handler doesn't wait for it.
+    /// It goes on, and the handler runs when the call is over, as after a wait for the disk on Linux. Only while the page brings a file
+    /// does it run at once.
     GoesOn,
 }
 /// How long a call waits at most, because its open file says so and not the program that calls.

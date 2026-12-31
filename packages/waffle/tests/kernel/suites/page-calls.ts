@@ -1,8 +1,6 @@
 /** What the page can ask for, as a product asks for it. The cases stand in `../page/api/GROUP/cases.ts`. */
 import { join } from "node:path"
-import { isInRust } from "../core/files.ts"
 import type { PageCases } from "../page/api/browser.ts"
-import type { Fails } from "../page/api/case.ts"
 import { divided, groupOf } from "../runner/divided.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
 import { guestsApart, kernelGuests } from "../runner/kernel-guests.ts"
@@ -143,9 +141,6 @@ function partOf<T extends Case>({ plan }: TestRun, all: readonly T[]): readonly 
   const part = PARTS.indexOf(plan.part)
   return others.filter(({ name }) => places.get(groupOf(name)) === part)
 }
-/** Why the core of this run is known to fail a case. */
-export const knownIn = ({ fails, failsInTypeScript }: Fails): string | undefined =>
-  fails ?? (isInRust() ? undefined : failsInTypeScript)
 
 async function pageCalls(run: TestRun): Promise<void> {
   const respond = (path: string): Promise<Response | undefined> => answerTo(path, () => tab.url)
@@ -157,7 +152,7 @@ async function pageCalls(run: TestRun): Promise<void> {
   const inPage = listed.map((one) => ({
     name: one.name,
     limitMs: one.limitMs ?? HANG_MS,
-    known: knownIn(one),
+    known: one.fails,
     isLarge: one.isLarge,
     work: () => tab.evaluate(runInPage, one.name),
   }))

@@ -2,7 +2,7 @@
 import { BLOCK, type ExecRequest } from "../abi/calls.ts"
 import { HEAD_BYTES, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { EACCES, ELOOP, ENOENT, ENOEXEC, ENOTDIR } from "../abi/wire.ts"
-import { type CombinedCalls, ProgramFiles } from "../core.ts"
+import type { WorkerCalls } from "./task/binding.ts"
 import { F, NONE, P } from "../tables/layout.ts"
 import type { ProgramFacts } from "./task/program-facts.ts"
 import type { Rounds, Task } from "./task/task.ts"
@@ -113,12 +113,17 @@ export class Starting {
 }
 
 const NO_BYTES = new Uint8Array(0)
-type ProgramStore = OpenPrograms & Pick<ProgramFiles, "find" | "open" | "bring">
+/** The programs in files of the store. */
+interface ProgramStore extends OpenPrograms {
+  /** What is at `path`, for a process that would start it. `BLOCK` while its name may still come, or a negative errno. */
+  find(p: Task, path: string, by: Unfinished): ProgramFacts | number
+  /** The same, and the Worker has the file open from then on. */
+  open(p: Task, path: string, by: Unfinished): ProgramFacts | number
+  /** 0 when the contents of the file are in the store. `BLOCK` while they come, or why they can't. */
+  bring(handle: number, by: Unfinished): number
+}
 
-/** A Worker chooses once. A missing answer halfway through a start cannot reopen a file by name. */
-export function programsFor(calls: CombinedCalls): ProgramStore {
-  const { core } = calls.kernel
-  if (!core) return new ProgramFiles(calls)
+export function programsFor({ core }: Pick<WorkerCalls, "core">): ProgramStore {
   return {
     find: (p, path, by) => core.findProgram(p.slot, path, by),
     open: (p, path, by) => core.openProgram(p.slot, path, by),
@@ -140,7 +145,7 @@ export class ProgramFinder {
 
   /** `needsFile` tells whether another Worker will read a program from its file, although it is known here. */
   constructor(
-    private readonly calls: CombinedCalls,
+    private readonly calls: WorkerCalls,
     private readonly programs: KnownPrograms,
     private readonly budget: MemoryBudget,
     private readonly elsewhere: ProgramsElsewhere | undefined,
@@ -151,8 +156,13 @@ export class ProgramFinder {
 
   /** 0 when it is certain which program is at the first name that can start. `BLOCK` until then, or why there is none. */
   find(p: Task, start: Starting): number {
-    // What follows needs no directory any more, and may keep the program's file in the same place.
-    return this.calls.letGo(p, this.search(p, start))
+    while (!start.program) {
+      const errno = start.file ? this.examine(p, start, start.file) : this.follow(p, start)
+      if (errno === BLOCK) return BLOCK
+      const why = errno === 0 ? 0 : start.goOn(errno)
+      if (why !== 0) return why
+    }
+    return 0
   }
   /** The file that `p` has open for its next program, or its process for the threads of the one that it runs. */
   openFor(p: Task, slot = p.slot): ProgramFile | undefined {
@@ -173,15 +183,6 @@ export class ProgramFinder {
     return known === NONE ? this.programs.in(key) : this.programs.of(known)
   }
 
-  private search(p: Task, start: Starting): number {
-    while (!start.program) {
-      const errno = start.file ? this.examine(p, start, start.file) : this.follow(p, start)
-      if (errno === BLOCK) return BLOCK
-      const why = errno === 0 ? 0 : start.goOn(errno)
-      if (why !== 0) return why
-    }
-    return 0
-  }
   /** Follow the name to a file, and open that unless it is certain already what is in it. */
   private follow(p: Task, start: Starting): number {
     const { elsewhere } = this
@@ -222,7 +223,7 @@ export class ProgramFinder {
       return start.finds(
         start.hasAdapter ? new Program(contents.key, NONE) : this.programs.of(known),
       )
-    if (now.source) return this.files.bring(now.handle, start.by) ?? this.whole(p, now.row)
+    if (now.source) return this.files.bring(now.handle, start.by)
     return start.opens(this.stored(p, now, start.by))
   }
   private stored({ slot }: Task, facts: ProgramFacts, by: Unfinished): ProgramFile {
@@ -245,13 +246,5 @@ export class ProgramFinder {
   /** The program of the system image that is this file, or `NONE`. */
   private inImage({ source }: ProgramFacts): number {
     return source ? this.calls.image.find(source) : NONE
-  }
-  /** `BLOCK` while the contents of an open file are still to come. 0 when they are there. */
-  private whole(p: Task, row: number): number {
-    const { calls } = this
-    const { files } = calls
-    if (!files.isElsewhere(row)) return 0
-    calls.mayWait(p)
-    return files.waited(calls.bringContents(row))
   }
 }

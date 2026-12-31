@@ -65,6 +65,13 @@ export const STARTS: Round = {
   imports: [SPAWN],
   code: constant(REQUEST).concat(constant(START.length), call(0), DROP),
 }
+/** Starts `QUIET` over and over, without a word and without catching anything. */
+export const startsForever = (): Uint8Array =>
+  build({
+    imports: STARTS.imports,
+    functions: [{ export: "_start", code: [Op.LOOP, VOID].concat(STARTS.code, Op.BR, 0, Op.END) }],
+    data: [{ at: REQUEST, bytes: text(START) }],
+  })
 /** Writes to its output, where another program may wait for it. */
 export const WRITES: Round = {
   imports: [WRITE],

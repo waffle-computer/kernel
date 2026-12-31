@@ -1,10 +1,9 @@
 //! The memory of the program. Every look into it is in this file or in `registers`: other threads may write it at any moment, so
 //! what is read once is used once, and only a [`Span`] leads there.
-use crate::Here;
 use crate::registers::{put_whole, take_into};
 use crate::turns::caller;
 use abi::layout::{Errno, area, shown, wire};
-use abi::{LED, ON_STAGE, REGISTERS};
+use abi::{Failure, LED, ON_STAGE, REGISTERS};
 use core::arch::asm;
 use memory::{holds, start};
 
@@ -94,8 +93,8 @@ pub struct Span {
 }
 /// What a call answers that names bytes outside the memory.
 #[inline(always)]
-pub fn bad_address<T>() -> Here<T> {
-    Some(Err(Errno::EFAULT.into()))
+pub fn bad_address<T>() -> Result<T, Failure> {
+    Err(Errno::EFAULT.into())
 }
 impl Span {
     pub const NONE: Span = Span { at: 0, bytes: 0 };
@@ -413,9 +412,9 @@ pub fn take(mut offset: u32, mut to: Span) {
 
 // Paths
 
-/// A path of the program that can go to the kernel: its first 64 bytes in registers, and one that is longer over the stage before
-/// that. The bytes behind it may be anything, but they are in the memory. Where the memory ends too soon for that, all of the path
-/// goes over the stage.
+/// A path of the program that can go to the kernel: in registers when it has up to 64 bytes, and over the stage before that when it is
+/// longer. Each byte is read once, or its start could be another one than what the kernel walks along. The bytes behind it may be
+/// anything, but they are in the memory. Where the memory ends too soon for that, all of the path goes over the stage.
 #[derive(Clone, Copy)]
 pub struct Path {
     /// The 64 bytes that go into registers.
@@ -429,34 +428,31 @@ impl Path {
     /// Nothing for one that is not in the memory.
     #[inline(always)]
     pub fn of(at: u32, bytes: u32) -> Option<Path> {
-        let whole = match bytes {
-            0..=REGISTERS => Some(REGISTERS),
-            _ if bytes <= area::LONGEST_PATH => Some(bytes.next_multiple_of(REGISTERS)),
-            _ => None,
-        };
-        match whole.and_then(|whole| Span::of(at, whole)) {
-            Some(text) => Some(Path {
-                registers: Span {
-                    at,
-                    bytes: REGISTERS,
-                },
-                text,
+        let short = Span::of(at, REGISTERS).filter(|_| bytes <= REGISTERS);
+        match short {
+            Some(registers) => Some(Path {
+                registers,
+                text: registers,
                 bytes,
             }),
-            None => Path::in_no_pieces(at, bytes),
+            None => Path::on_stage(at, bytes),
         }
     }
-    /// One so close to the end of the memory that a whole piece cannot be read, or one that is too long. The kernel refuses that by
-    /// its length, between its other checks, so nobody reads its text.
+    /// A longer one, or one so close to the end of the memory that a whole piece cannot be read, or one that is too long. The kernel
+    /// refuses that by its length, between its other checks, so nobody reads its text.
     #[inline(always)]
-    fn in_no_pieces(at: u32, bytes: u32) -> Option<Path> {
-        let whole = Span::of(at, bytes)?;
+    fn on_stage(at: u32, bytes: u32) -> Option<Path> {
+        let exact = Span::of(at, bytes)?;
         let (text, bytes) = match bytes {
             0 => (Span::NONE, 0),
-            1..=area::LONGEST_PATH => (whole, bytes | ON_STAGE),
+            1..=area::LONGEST_PATH => {
+                let whole = Span::of(at, bytes.next_multiple_of(REGISTERS));
+                (whole.unwrap_or(exact), bytes | ON_STAGE)
+            }
             _ => (Span::NONE, area::LONGEST_PATH + 1),
         };
         Some(Path {
+            // The call loads them all the same, and the kernel doesn't look at them.
             registers: Span::of(0, REGISTERS)?,
             text,
             bytes,

@@ -1,14 +1,15 @@
 /** On which lists the sleeping threads are, for the report of a hang. */
 import type { System } from "../../kernel/page/system.ts"
 import { Access, G, I as Pipe } from "../../kernel/tables/layout.ts"
-import { type Kernel, KernelRows, ModuleRows } from "./core.ts"
+import { KernelRows, ModuleRows } from "./core.ts"
+import type { TableOwner } from "../../kernel/core/host/table-owner.ts"
 import { Kind } from "../../kernel/tables/kinds.ts"
 import { Y as TerminalRow } from "../../kernel/tables/terminal.ts"
 
 const { Epoll, Event, Fifo, Inotify, LockWait, ProcessFile, SignalFile, Socket, Timer } = ModuleRows
 const { F, FILE_ACCESS, FILE_BASE, LIST_WORDS, MAX_FILES, MAX_TERMINALS, MOST_PROCS } = KernelRows
 const { PIPE_BASE, T, TERMINAL_BASE } = KernelRows
-type Tables = Pick<Kernel, "words" | "at">
+type Tables = Pick<TableOwner, "words" | "at">
 interface Table {
   readonly name: string
   readonly from: number

@@ -543,7 +543,7 @@ const THREADS: Cases = {
       p.world.programs.setRunning(thread(p), true)
       p.signalProcess(p.task.pid, Signal.TERM)
     },
-    // Rust ends the thread at the end of this call, and TypeScript with its next one.
+    // The thread ends at the end of this call.
     call: (p) => void retire(p),
   },
   "the last call of a thread, made by the first": { call: (p) => p.leave() },
@@ -712,8 +712,7 @@ const PROCESSES: Cases = {
     prepare: (p) => p.signalProcess(p.task.pid, Signal.KILL),
     call: forked,
   },
-  // These children belong to root. TypeScript always writes uid 0 and ignores unknown option bits.
-  // `core/repaired-calls.ts` checks both differences against Linux.
+  // These children belong to root. `core/repaired-calls.ts` checks another uid and unknown option bits against Linux.
   "wait for one that has ended": {
     prepare: (p) => p.end(childOf(p).slot, STATUS),
     call: (p) => wait(p),

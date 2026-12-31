@@ -7,6 +7,8 @@ import {
   type SuiteMutant,
   type World,
 } from "../../engine.ts"
+import type { BuiltCore } from "../../rust/volume-calls.ts"
+import type { useRust } from "./mounted.ts"
 import { LOCK_CHECKS } from "../suite.ts"
 import type { Finding, Referee, Search } from "./referee.ts"
 
@@ -43,15 +45,12 @@ function judge(world: World, checked: ReadonlySet<string>, found: Finding | unde
  * A search is one program that has the store and a file in memory. It plays an input from start to end and says what was
  * wrong first. So a seed repeats it, and a failing input is made smaller, as with any other suite.
  */
-export function searchSuite<Input>({
-  name,
-  program,
-  usesStore,
-  input,
-  checks,
-  witnesses = [],
-  mutants = [],
-}: SearchOptions<Input>): Suite<Input> {
+export function searchSuite<Input>(
+  options: SearchOptions<Input>,
+  /** The core, for a program that opens the shared store. */
+  build?: () => Promise<BuiltCore & { readonly fingerprint: string }>,
+): Suite<Input> {
+  const { name, program, usesStore, input, checks, witnesses = [], mutants = [] } = options
   return {
     name,
     input,
@@ -63,15 +62,22 @@ export function searchSuite<Input>({
       const entry = join(import.meta.dir, program)
       const also = mutants.find(({ name }) => name === mutant?.name)?.also
       const lock = usesStore ? LOCK_CHECKS : undefined
-      const built = await buildProgram<Search<Input>>(entry, lock, mutant, also)
+      const built = await buildProgram<Search<Input> & { useRust: typeof useRust }>(
+        entry,
+        lock,
+        mutant,
+        also,
+      )
+      const core = await build?.()
       return {
-        fingerprint: built.fingerprint,
+        fingerprint: core ? `${built.fingerprint} ${core.fingerprint}` : built.fingerprint,
         async run(world, input) {
           const worker = world.spawn("search", built)
           const checked = new Set<string>()
-          await world.call(worker, "play", async ({ play }) =>
-            judge(world, checked, await play(input, refereeOf(world, checked))),
-          )
+          await world.call(worker, "play", async (program) => {
+            if (core) program.useRust(core, (...found) => world.always(...found))
+            judge(world, checked, await program.play(input, refereeOf(world, checked)))
+          })
         },
       }
     },

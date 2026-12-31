@@ -1,6 +1,7 @@
 //! What a save writes down about names and files, in the words of the log: see `Record` in `records.ts`. Each record is a final
 //! state, and not a step. Files are named by their numbers, and names by the number of their directory and a cookie.
 use super::WORD;
+use crate::leaf::child_of;
 use abi::layout::{FileType, disk_list, log_record, saved, saved_name, store};
 use ground::bytes::Bytes;
 use ground::edit::Edit;
@@ -76,10 +77,7 @@ impl<'held> Sheet<'held> {
         if !self.has_room(ENTRY_HEAD + bytes) {
             return false;
         }
-        let Some(child) = row.child().get() else {
-            ground::trap();
-        };
-        let child = on_disk(child);
+        let child = on_disk(child_of(entry));
         let kind = child.row().mode().get().bits() >> TYPE_SHIFT;
         let record = self.next(ENTRY_HEAD + bytes);
         put_words(
@@ -172,7 +170,7 @@ fn on_disk(child: InodeId) -> InodeId {
         return child;
     }
     let covered = VolumeId::at(volume as u32).row().covered().get();
-    covered.unwrap_or_else(|| ground::trap())
+    covered.unwrap_or_else(|| ground::broken(ground::Place::MountWithoutDirectory, volume as u32))
 }
 /// Which lists of the disk Worker this one belongs on now, in the bits of `disk_list`. One that nobody can find any more is on none.
 #[inline(always)]
@@ -306,7 +304,10 @@ fn copy_pieces(to: &Bytes, first: Option<EntryId>) {
     let mut done = 0;
     while done < to.len() {
         let Some(piece) = next else {
-            ground::trap();
+            ground::broken(
+                ground::Place::TextWithoutPiece,
+                first.map_or(0, EntryId::number),
+            );
         };
         let bytes = (to.len() - done).min(NamePiece::BYTES);
         copy(to.part(done, bytes), piece.piece().bytes());

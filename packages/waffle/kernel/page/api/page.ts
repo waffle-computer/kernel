@@ -1,6 +1,7 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
+import type { PageOwner } from "../../core/page-in-rust.ts"
 import type { RuntimeOptions } from "../../../runtime.ts"
-import type { FileWatches, Kernel, PageInRust } from "../../core.ts"
+import type { PageInRust } from "../../core.ts"
 import type { GetModule } from "../../core/source.ts"
 import type { Desk, Gone } from "../../graphics/messages.ts"
 import type { ImageEntry, SystemImage } from "../../late/system-image.ts"
@@ -36,12 +37,11 @@ export interface HostFolders {
 }
 /** A system with its Workers. A test may give one without any. */
 export interface Machine {
-  readonly kernel: Kernel
+  readonly kernel: PageOwner
   readonly files: PageFiles
-  /** The page's calls in Rust. Nothing in a system whose core is in TypeScript. */
-  readonly core?: PageInRust | undefined
+  /** The page's calls to the core. */
+  readonly core: PageInRust
   readonly image: SystemImage
-  readonly watches: () => FileWatches | undefined
   /**
    * Puts the contents into a file that waits for them: `bytes`, or what the page finds. 0, also when it had them already, or
    * -errno.
@@ -93,7 +93,7 @@ export interface Life extends Stages {
   readonly signal: AbortSignal
   /** Gives those that have begun already. Without it, each one begins when it is wanted. */
   readonly makeWorker?: MakeWorker
-  /** The same for the core in Rust. */
+  /** The same for the kernel's core. */
   readonly getModule?: GetModule | undefined
   /** Gets the program list that the page has already asked for. */
   readonly getManifest?: typeof fetchJson | undefined

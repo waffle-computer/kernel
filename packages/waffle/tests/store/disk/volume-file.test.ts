@@ -4,6 +4,7 @@ import {
   HandleLost,
   SiteCleared,
   VolumeFile,
+  folderLook,
   isVolumeThere,
   openUnlessCleared,
 } from "../../../store/disk/disk-file.ts"
@@ -31,6 +32,53 @@ test("whoever asks whether a volume is there makes none", async () => {
   expect(storage.files.size).toBe(1)
   await open(storage)
   expect(await isVolumeThere("main", storage)).toBe(true)
+})
+test("a file is gone only when the browser has listed the site's folder without it", async () => {
+  const storage = new FakeStorage()
+  storage.files.set("main.1", new MemoryFile())
+  storage.files.set("main.2", new MemoryFile())
+  const look = { root: VolumeFile.root(storage), sign: Promise.resolve(undefined) }
+  const isThere = (path: string) => folderLook("main", look, storage).has(path)
+  await look.root
+  expect(await isThere("main.1")).toBe(true)
+  storage.files.delete("main.1")
+  expect(await isThere("main.1")).toBe(false)
+  // No answer is none, and neither is one that comes late.
+  storage.failing = 1
+  expect(await isThere("main.1")).toBe(true)
+  storage.answersAfter = new Promise(() => {})
+  expect(await isThere("main.1")).toBe(true)
+  storage.answersAfter = undefined
+  expect(await isThere("main.1")).toBe(false)
+  storage.calls.length = 0
+  storage.site++
+  await expect(isThere("main.1")).rejects.toThrow(SiteCleared)
+  expect(storage.calls).toEqual([])
+})
+test("whoever waits for a volume sees any file of it, also an empty one, and none of another volume", async () => {
+  const storage = new FakeStorage()
+  storage.files.set("mainly", new MemoryFile())
+  storage.files.set("other.main.1", new MemoryFile())
+  const look = { root: VolumeFile.root(storage), sign: Promise.resolve(undefined) }
+  const { hasAny } = folderLook("main", look, storage)
+  expect(await hasAny()).toBe(false)
+  storage.files.set("main.1", new MemoryFile())
+  expect(await hasAny()).toBe(true)
+  storage.files.delete("main.1")
+  storage.failing = 1
+  expect(await hasAny()).toBe(true)
+  expect(await hasAny()).toBe(false)
+})
+test("whoever waits for a volume asks the site's sign first, and after a clear not for the folder", async () => {
+  const storage = new FakeStorage()
+  const root = VolumeFile.root(storage)
+  await root
+  const sign = { isFound: true, isKept: () => Promise.resolve(false) } as SiteSign
+  const asks = spyOn(storage, "getDirectory")
+  const { hasAny, has } = folderLook("main", { root, sign: Promise.resolve(sign) }, storage)
+  await expect(hasAny()).rejects.toThrow(SiteCleared)
+  await expect(has("main.1")).rejects.toThrow(SiteCleared)
+  expect(asks).not.toHaveBeenCalled()
 })
 test("a clear that the handle does not notice is noticed, without a step that could hurt the next tab's files", async () => {
   const storage = new FakeStorage()

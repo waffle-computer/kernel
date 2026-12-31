@@ -3,6 +3,7 @@
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/waiting.ts [CASE...]`.
  */
 import { HostSignals } from "../host-signals.ts"
+import { selectedCore } from "../host-reply.ts"
 import { act as applyAction, LibcOpen } from "../../../kernel/worker/task/spawn.ts"
 import { setProcessWord, endProcess, forkChild } from "../processes.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -37,10 +38,12 @@ import {
   PROC_BASE,
   Errno,
   F,
+  Futex,
   G,
   Job,
   NONE,
   P,
+  signaled,
   THREAD_OVER,
   W,
   WORKER_BASE,
@@ -58,13 +61,13 @@ import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
 import { ColdFile } from "./cold-file.ts"
-import { type Case, type Findings, runCases } from "./findings.ts"
+import { type Case, type Findings, onWaits, runCases } from "./findings.ts"
 import { kill, Rights, setpgid, signal, threadKill } from "./programs.ts"
 import { childOf, NEXT, secondThread, START, thread } from "./relatives.ts"
 import { Command, FIFO, Flock, makeFifo } from "./added.ts"
 import { Asleep, BUFFER, isLeft, JUMP, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore, watch } from "./version.ts"
-import { onWaits, Talker } from "./talker.ts"
+import { Talker } from "./talker.ts"
 import { inet } from "./socket-steps.ts"
 import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
@@ -101,42 +104,6 @@ function watched(): { readonly h: Hand; readonly steps: { before: () => void } }
   watch.stores = stores
   return { h, steps }
 }
-/**
- * In TypeScript a call that never waits comes back first, and the handler runs at the end of the next one that can. A handler
- * ends a call that waits for the disk. It takes any time for a sleep, and saves a file for `O_SYNC` that is only in memory. That
- * core is a copy that goes when the last call is in Rust, so it stays as it is.
- */
-const ONLY_IN_RUST: ReadonlySet<string> = new Set([
-  "programs that read one pipe are woken in turns, so that each gets something",
-  "a handler without SA_RESTART runs while a call waits for the disk, and the call goes on",
-  "a handler is due, and runs before a call comes back",
-  "every call that Rust has asks for handlers when it is over",
-  "a call that waits for a lock puts that aside for a handler",
-  // What Linux does, and the TypeScript core never did.
-  "a read that is stopped while it waits ends for a handler, and leaves what came meanwhile",
-  "a write with O_SYNC to a file in memory does not wait",
-  "a FIFO that a handler finds isn't open",
-  // TypeScript takes the marks of all of them away before it wakes the first.
-  "a full stack that cuts short what one woken program does leaves the others",
-  "other threads don't see a FIFO that is being opened",
-  "a child of posix_spawn gets its end of a FIFO when somebody opens the other, and its parent waits",
-  "another thread takes the last descriptor while an open of a FIFO waits",
-  "another thread starts a program while an open of a FIFO waits",
-  "a range counted from the position or the end stays while its lock waits",
-  "pipes, FIFOs and whatever else is open can be locked",
-  "a descriptor that is only a name can't be locked",
-  "another thread closes the descriptor while a lock on bytes waits",
-  "a circle of processes in which a second thread waits",
-  "a circle with the lock of an open file in it",
-  "flock looks at the operation before the descriptor",
-  "every call looks at the clock when its turn is over, and goes on",
-  "a program that calls for more than one turn stays in Rust",
-  "a program that was told to end doesn't hear that it can't start a thread",
-  "a stop that comes between two calls holds before the next one comes back",
-  "a write with O_SYNC of nothing, or to a file in memory, does not wait",
-  // As `docs/host-abi.md` says. The TypeScript core takes 8 bytes for the mask whatever the length is, unless that is 0.
-  "a wait whose mask has another length is refused",
-])
 /** With calls left before the next look at the clock, and with none. */
 const BUDGETS = [1000, 0] as const
 
@@ -170,15 +137,19 @@ function handles(h: Hand, program: Program, answer: number, act = (): void => {}
   }
   return () => handled
 }
-/** The first wait runs `act`, and the program is not there to wait for more. */
-function onFirstWait(program: Program, act: () => void): () => number {
-  let waits = 0
-  program.onPark = () => {
-    if (++waits > 1) throw new Asleep("it waits again")
-    act()
+/** Another thread takes the signal before the handler of this one runs. Tells how often this one looked for its handler. */
+function losesSignal(f: Findings, h: Hand, program: Program): () => number {
+  handles(h, program, RAN)
+  let looks = 0
+  program.place.seat.dispatch = () => {
+    looks++
+    f.equal("the signal", h.world.signals.claimSignal(h.task.slot), Signal.INT)
+    return 0
   }
-  return () => waits
+  return () => looks
 }
+/** The first wait runs `act`, which has to end it, and the program is not there to wait for more. */
+const onFirstWait = (program: Program, act: () => void): (() => number) => onWaits(program, act)
 /** A signal in a mask of the program. */
 const bitOf = (signal: number): bigint => 1n << BigInt(signal - 1)
 /** The program's mask, as `sigprocmask` has it. */
@@ -248,15 +219,15 @@ function reads(f: Findings, program: Program, fd: number, byte: number, most = P
   f.equal(`read of ${fd}, its count`, program.moved, LITTLE)
   f.equal(`read of ${fd}, the pipe`, program.bytes[BUFFER], byte)
 }
-/** In TypeScript the number is in the program's memory from the beginning, and only the result comes later. */
+/** The number is in the program's memory only when the call is over. */
 function isUntold(f: Findings, what: string, program: Program): void {
-  if (chosen !== Core.TYPESCRIPT) f.equal(what, program.opened, undefined)
+  f.equal(what, program.opened, undefined)
 }
-/** That the program's last call needed nothing of the TypeScript core. */
+/** That Rust made the program's last call and left none of it. */
 function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void {
   if (!(kernel.core instanceof CheckedCore)) return
   const { taken, missed } = kernel.core.tally.calls[name]!
-  f.equal(`${name}, calls in TypeScript`, missed, 0)
+  f.equal(`${name}, calls that Rust left`, missed, 0)
   f.isTrue(`${name} was never made`, taken > 0)
 }
 const SAVED = "/open/saved"
@@ -269,12 +240,13 @@ const SAVES: Readonly<Record<string, (program: Program, fd: number) => number | 
 function opensSaving({ task, world: { by } }: Hand, flag: number, path = SAVED): number {
   return by.open(task, AT_CWD, path, true, Open.CREAT, Access.WRITE, flag, 0o644)
 }
-/** What the disk Worker says to all who have asked so far. */
-function answersSaves(f: Findings, { world: { files } }: Hand, errno = 0): void {
+/** What the disk Worker says to all who have asked so far, and wakes. */
+function answersSaves(f: Findings, { world: { files, wakes } }: Hand, errno = 0): void {
   const wanted = Atomics.load(files.w, Head.SYNC_WANT)
   f.isTrue("nobody asked the disk", wanted !== Atomics.load(files.w, Head.SYNC_DONE))
   Atomics.store(files.w, Head.SYNC_ERRNO, errno)
   Atomics.store(files.w, Head.SYNC_DONE, wanted)
+  wakes.diskAnswered()
 }
 /** Where threads wait for each other. */
 const [OUTER, INNER] = [64, 128] as const
@@ -287,6 +259,11 @@ function twoThreads(h: Hand): { first: Program; second: Program } {
   return { first, second }
 }
 const waitersOf = ({ task, world: { kernel } }: Hand): number => kernel.proc(task.slot, P.Waiters)
+/** Nobody waits for a word any more, and the wait that ended has used up its wake. */
+function nobodyWaits(f: Findings, h: Hand): void {
+  f.equal("threads that wait", waitersOf(h), 0)
+  f.equal("what is left of the wait", h.world.kernel.proc(h.task.slot, P.Futex), Futex.None)
+}
 const setWord = ({ view }: Program, address: number, value: number): void =>
   view.setInt32(address, value, true)
 /**
@@ -298,26 +275,22 @@ function waitsInHandler(f: Findings, isWokenBefore: boolean): void {
   const { first, second } = twoThreads(h)
   let inner: number | undefined
   const handled = handles(h, first, RAN, () => void (inner = first.waitAt(INNER)))
-  const acts = [
-    (): void => {
+  const sleeps = onWaits(
+    first,
+    () => {
       if (isWokenBefore) f.equal("threads woken before the signal", second.wakeAt(OUTER, ALL), 1)
       send(h)
     },
-    (): void => {
+    () => {
       f.equal("threads that still wait outside", second.wakeAt(OUTER, ALL), 0)
       f.equal("threads that wait in the handler", second.wakeAt(INNER, ALL), 1)
     },
-  ]
-  first.onPark = () => {
-    const act = acts.shift()
-    if (!act) throw new Asleep("nobody would wake it")
-    act()
-  }
+  )
   f.equal("the wait outside", first.waitAt(OUTER), WaitResult.Woken)
   f.equal("the wait in the handler", inner, WaitResult.Woken)
   f.equal("handlers that ran", handled(), 1)
-  f.equal("times that it slept", 2 - acts.length, 2)
-  f.equal("threads that wait", waitersOf(h), 0)
+  f.equal("times that it slept", sleeps(), 2)
+  nobodyWaits(f, h)
   f.isWhole(h)
   isInRust(f, h, WAIT)
 }
@@ -362,7 +335,7 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
     if (from === "host") waits[name] = says(name === "called" ? HANDLERS : name)
   for (const whole of names) {
     const [from, name] = whole.split(".") as [string, string]
-    imports[from] = { ...imports[from], [name]: says("TypeScript") }
+    imports[from] = { ...imports[from], [name]: says("outside") }
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
   const memory = threadsMemory()
@@ -447,7 +420,7 @@ function outlivesTheLost(f: Findings, leaves: (world: World, lost: Task) => void
   isInRust(f, h, "fd_flock")
   isInRust(f, h, "fd_close")
 }
-/** Somebody may watch files, as an editor does. Then an end is made in TypeScript, and later calls are in Rust again. */
+/** Somebody may watch files, as an editor does. */
 function endsWatched({ at, words }: World, isWatched: boolean, end: () => void): void {
   const watched = at.base + Head.WATCHED
   words[watched] = Number(isWatched)
@@ -588,7 +561,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("dup2", h.world.by.dup(h.task, next.shift()!, fd, true, false), fd)
     })
     const waits = onWaits(
-      sockets,
+      reader,
       () => send(h),
       () => send(h),
       () => {
@@ -650,7 +623,7 @@ const cases: Readonly<Record<string, Case>> = {
       const child = (writer.by = childOf(h, h.task, WORKER))
       const { kernel } = h.world
       const { slot } = h.task
-      // A stop for the whole group is Rust's, which counts them. One for a process alone would be TypeScript's. The writer goes on.
+      // A stop for the whole group counts them. The writer goes on.
       setpgid(h, child.pid, child.pid)
       const group = kernel.proc(slot, P.Group)
       const handled = handles(h, reader, answer)
@@ -771,7 +744,7 @@ const cases: Readonly<Record<string, Case>> = {
     const { slot } = h.task
     const looks: boolean[] = []
     const look = (): void => {
-      const ranMs = kernel.timeOf(slot, true) / TIME_UNITS
+      const ranMs = kernel.timeOf(slot) / TIME_UNITS
       looks.push(ranMs <= kernel.ranIn(kernel.worker))
     }
     steps.before = look
@@ -795,7 +768,7 @@ const cases: Readonly<Record<string, Case>> = {
       kernel.ran(slot, LONG_RUN)
       steps.before = () => {}
       const others = kernel.words[row + P.LongTimes]! & OTHER_TIMES
-      f.equal(`the time, step ${at}`, kernel.timeOf(slot, false), LONG_RUN)
+      f.equal(`the time, step ${at}`, kernel.timeOf(slot), LONG_RUN)
       f.equal(`beside it, step ${at}`, others, at < count ? OTHER_TIMES : 0)
       return count
     }
@@ -912,16 +885,23 @@ const cases: Readonly<Record<string, Case>> = {
       program.fill(OLD)
       program.list([BUFFER, PAGES * PAGE])
       f.equal("the file", program.write(fd), 0)
-      // TypeScript has made that long write.
+      // Only the calls after that long write count.
       if (h.world.kernel.core instanceof CheckedCore) h.world.kernel.core.tally.clear()
       const file = new ColdFile(h, "/open/cold", cold)
       const handled = handles(h, program, RAN)
-      let waits = 0
-      program.onPark = () => {
+      const isAsked = (): void =>
         f.isTrue(`${name}: nobody has asked for page ${cold}`, file.isAsked)
-        if (++waits === 1) send(h)
-        else file.answer()
-      }
+      const waits = onWaits(
+        program,
+        () => {
+          isAsked()
+          send(h)
+        },
+        () => {
+          isAsked()
+          file.answer()
+        },
+      )
       // It begins in the middle of the first page, so a write needs what that one has.
       const count = (cold === 0 ? 1 : PAGES) * PAGE - 2 * LITTLE
       f.equal("seek", program.seekTo(fd, LITTLE), 0)
@@ -930,7 +910,7 @@ const cases: Readonly<Record<string, Case>> = {
       const what = `${name} that waits for page ${cold}`
       f.equal(what, call(program, fd), 0)
       f.equal(`${what}, its count`, program.moved, count)
-      f.equal(`${what}, its waits`, waits, 2)
+      f.equal(`${what}, its waits`, waits(), 2)
       f.equal(`${what}, handlers that ran`, handled(), 1)
       const byte = name === "read" ? OLD : NEW
       const other = program.bytes.subarray(BUFFER, BUFFER + count - LITTLE)
@@ -952,21 +932,21 @@ const cases: Readonly<Record<string, Case>> = {
         const fd = h.open("/open/saved", { flags: Open.CREAT, write: true })
         writes(f, program, fd, OLD)
         const handled = handles(h, program, RAN)
-        let waits = 0
-        program.onPark = () => {
-          f.equal(
-            `${name}: how often somebody has asked`,
-            w[Head.SYNC_WANT]! - w[Head.SYNC_DONE]!,
-            1,
-          )
-          if (++waits === 1) return send(h)
-          w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
-          w[Head.SYNC_ERRNO] = errno
-          h.world.kernel.wakeDiskWaiters()
-        }
+        const asked = (): number => w[Head.SYNC_WANT]! - w[Head.SYNC_DONE]!
+        const waits = onWaits(
+          program,
+          () => {
+            f.equal(`${name}: how often somebody has asked`, asked(), 1)
+            send(h)
+          },
+          () => {
+            f.equal(`${name}: how often somebody has asked by then`, asked(), 1)
+            answersSaves(f, h, errno)
+          },
+        )
         const want = name === "sync" ? 0 - errno : errno
         f.equal(`${name} that ends with ${errno}`, save(program, fd), want)
-        f.equal(`${name}, its waits`, waits, 2)
+        f.equal(`${name}, its waits`, waits(), 2)
         f.equal(`${name}, handlers that ran`, handled(), 1)
         f.isWhole(h)
         isInRust(f, h, name)
@@ -982,18 +962,15 @@ const cases: Readonly<Record<string, Case>> = {
       const { store: w } = h.world
       const fd = h.open(SAVED, { flags: Open.CREAT, write: true })
       allSaved(h)
-      let waits = 0
-      program.onPark = () => {
-        waits++
-        w[Head.DOUBTS_SETTLED] = w[Head.FILE_DOUBTS]!
-        w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
-        h.world.kernel.wakeDiskWaiters()
-      }
       const waitsAfter = (doubts: number): number => {
-        waits = 0
+        const waits = onWaits(program, () => {
+          w[Head.DOUBTS_SETTLED] = w[Head.FILE_DOUBTS]!
+          w[Head.SYNC_DONE] = w[Head.SYNC_WANT]!
+          h.world.wakes.diskAnswered()
+        })
         w[Head.FILE_DOUBTS]! += doubts
         f.equal(`${name} after ${doubts} doubts`, save(program, fd), 0)
-        return waits
+        return waits()
       }
       // The third one finds a doubt that was looked into, and then another.
       f.equal(`${name}, its waits`, [0, 1, 2, 0].map(waitsAfter).join(), "0,1,1,0")
@@ -1015,7 +992,7 @@ const cases: Readonly<Record<string, Case>> = {
   "a write to a file with O_SYNC waits once for the disk, however long it is"(f) {
     const [PIECES_OF_THE_STAGE, STEPS] = [20_000, 150_000]
     // Only Rust offers `fd_pwrite` to a program that didn't ask for it.
-    const places = chosen === Core.TYPESCRIPT ? [undefined] : [undefined, 0]
+    const places = [undefined, 0]
     for (const flag of [FdFlag.SYNC, FdFlag.DSYNC, FdFlag.RSYNC])
       for (const bytes of [LITTLE, PIECES_OF_THE_STAGE, STEPS])
         for (const place of places) {
@@ -1038,18 +1015,17 @@ const cases: Readonly<Record<string, Case>> = {
     const program = new Program(h)
     const fd = opensSaving(h, FdFlag.SYNC)
     const handled = handles(h, program, RAN)
-    let [waits, errno] = [0, 0]
-    program.onPark = () => {
-      // The handler runs, and the call waits on.
-      if (++waits === 1) return send(h)
-      answersSaves(f, h, errno)
-    }
     program.list([BUFFER, LITTLE])
-    for (errno of [Errno.IO, Errno.NOSPC, 0]) {
-      waits = 0
+    for (const errno of [Errno.IO, Errno.NOSPC, 0]) {
+      // The handler runs, and the call waits on.
+      const waits = onWaits(
+        program,
+        () => send(h),
+        () => answersSaves(f, h, errno),
+      )
       f.equal(`the disk says ${errno}`, program.write(fd), errno)
       f.equal(`the disk says ${errno}, the count`, program.moved, errno === 0 ? LITTLE : undefined)
-      f.equal(`the disk says ${errno}, the waits`, waits, 2)
+      f.equal(`the disk says ${errno}, the waits`, waits(), 2)
     }
     f.equal("handlers that ran", handled(), 3)
     // As on Linux, the file has what could not be saved.
@@ -1066,15 +1042,15 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("the write of the handler", other.write(plain), 0)
       f.equal("the write of the handler, the count", other.moved, 3 * LITTLE)
     })
-    let waits = 0
-    program.onPark = () => {
-      if (++waits === 1) return send(h)
-      answersSaves(f, h)
-    }
+    const waits = onWaits(
+      program,
+      () => send(h),
+      () => answersSaves(f, h),
+    )
     program.list([BUFFER, LITTLE])
     f.equal("the write", program.write(fd), 0)
     f.equal("the write, the count", program.moved, LITTLE)
-    f.equal("the write, the waits", waits, 2)
+    f.equal("the write, the waits", waits(), 2)
     f.equal("handlers that ran", handled(), 1)
     f.equal("its size", h.look(SAVED).size, LITTLE)
     f.isWhole(h)
@@ -1129,7 +1105,7 @@ const cases: Readonly<Record<string, Case>> = {
     has("close of nothing", Errno.BADF, () => program.close(1))
     has("stat of nothing", Errno.NOENT, () => program.stat("/none"))
     const epoll = new Watching(h).create()
-    has("a close that TypeScript makes", 0, () => program.close(epoll))
+    has("a close of an epoll", 0, () => program.close(epoll))
     has("signal_mask", 0, () => program.mask(MaskChange.Block, 0n))
     f.isWhole(h)
   },
@@ -1193,6 +1169,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal(`the mask after ${bytes} bytes`, mask(), own)
     }
     f.equal("handlers that ran", handled(), 0)
+    f.equal("signals that wait", program.pending(), bitOf(Signal.INT))
     f.isWhole(h)
     isInRust(f, h, "sigsuspend")
   },
@@ -1207,22 +1184,19 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "signal_pending")
   },
-  "what waits for a process stays with it when TypeScript begins its next program"(f) {
+  "what waits for a process stays with it when its next program begins"(f) {
     const h = new Hand(false)
     const { task, world } = h
     const { kernel } = world
-    const { core } = kernel
     world.signals.changeMask(task.slot, MaskChange.Block, 1 << Signal.INT)
     kill(h, task.pid, Signal.INT)
     const second = thread(h, task, true)
     h.world.programs.replace(second, START, NEXT)
-    // As in the page while it has the lock.
-    kernel.pageCore = { ready: undefined }
-    kernel.core = undefined
     for (const slot of [second, task.slot]) endProcess(kernel, slot, kernel.exitOf(slot))
-    kernel.core = core
-    f.equal("what waits for the thread", kernel.proc(task.slot, P.Pending), 0)
-    f.equal("what waits for the process", kernel.proc(task.slot, P.Shared), 1 << Signal.INT)
+    f.equal("the program that begins", kernel.proc(task.slot, P.Job), Job.Exec)
+    const [own, shared] = [kernel.proc(task.slot, P.Pending), kernel.proc(task.slot, P.Shared)]
+    f.equal("what waits for the program", own | shared, 1 << Signal.INT)
+    f.equal("what waits for the thread alone", own, 0)
     f.isWhole(h)
   },
   "cancellation before a masked wait ends it but a mask change still runs"(f) {
@@ -1359,6 +1333,7 @@ const cases: Readonly<Record<string, Case>> = {
       end = error
     }
     f.isTrue("the program goes on", end === LEAVE)
+    f.equal("the signal that ends it", h.world.kernel.proc(h.task.slot, P.Kill), Signal.TERM)
     isInRust(f, h, "signal_mask")
   },
   "a stop holds before the mask that lets it in comes back"(f) {
@@ -1434,6 +1409,7 @@ const cases: Readonly<Record<string, Case>> = {
       end = error
     }
     f.isTrue("the program goes on", end === LEAVE)
+    f.equal("the signal that ends it", h.world.kernel.proc(h.task.slot, P.Kill), Signal.TERM)
   },
   "a wait for a signal takes one that is held back, and no other"(f) {
     const h = new Hand(false)
@@ -1552,6 +1528,7 @@ const cases: Readonly<Record<string, Case>> = {
       heard = error
     }
     f.isTrue("the program goes on", heard === LEAVE)
+    f.equal("its status", h.world.kernel.exitOf(h.task.slot), signaled(Signal.TERM))
   },
   // The C library ends each handler with such a change. If the next handler began within it, many signals would nest.
   "a quiet change of the mask runs no handler, and the next call does"(f) {
@@ -1656,19 +1633,17 @@ const cases: Readonly<Record<string, Case>> = {
   "a thread waits for a word until another one wakes it"(f) {
     const h = new Hand(false)
     const { first, second } = twoThreads(h)
-    let waits = 0
-    first.onPark = () => {
-      // The first time it goes on for nothing, and waits on.
-      if (++waits === 1) return
+    // The first time it goes on for nothing, and waits on.
+    const waits = onWaits(first, { unheard: () => {} }, () => {
       setWord(second, OUTER, 1)
       f.equal("threads woken elsewhere", second.wakeAt(INNER, ALL), 0)
       f.equal("threads woken", second.wakeAt(OUTER, 1), 1)
       f.equal("threads woken once more", second.wakeAt(OUTER, 1), 0)
-    }
+    })
     f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
-    f.equal("waits", waits, 2)
+    f.equal("waits", waits(), 2)
     f.equal("a wait after that", first.waitAt(OUTER), WaitResult.Changed)
-    f.equal("threads that wait", waitersOf(h), 0)
+    nobodyWaits(f, h)
     f.isWhole(h)
     isInRust(f, h, WAIT)
     isInRust(f, h, "wake")
@@ -1685,7 +1660,7 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("a short time", first.waitAt(OUTER, 0, time), WaitResult.Late)
     f.isTrue("it was over too soon", performance.now() - begin >= SHORT_SLEEP_MS)
     f.isTrue("it did not wait", waits > 0)
-    f.equal("threads that wait", waitersOf(h), 0)
+    nobodyWaits(f, h)
     f.isWhole(h)
     isInRust(f, h, WAIT)
   },
@@ -1715,6 +1690,49 @@ const cases: Readonly<Record<string, Case>> = {
   "a thread is woken where its handler waits, and nowhere else": (f) => waitsInHandler(f, false),
   "a handler sleeps until its own wake, also when the thread was woken before": (f) =>
     waitsInHandler(f, true),
+  "a changed word in a handler needs no second sleep"(f) {
+    const h = new Hand(false)
+    const { first } = twoThreads(h)
+    let inner: number | undefined
+    const handled = handles(h, first, RAN, () => void (inner = first.waitAt(INNER, 1)))
+    const sleeps = onFirstWait(first, () => send(h))
+    f.equal("the outer wait", first.waitAt(OUTER), WaitResult.Woken)
+    f.equal("the inner wait", inner, WaitResult.Changed)
+    f.equal("handlers", handled(), 1)
+    f.equal("sleeps", sleeps(), 1)
+    nobodyWaits(f, h)
+    f.isWhole(h)
+    isInRust(f, h, WAIT)
+  },
+  "a wake while the thread leaves its wait for a handler survives a signal taken elsewhere"(f) {
+    const h = new Hand(false)
+    const { first, second } = twoThreads(h)
+    const { kernel } = h.world
+    const host = selectedCore(kernel)
+    const leave = host.endWaitAt
+    const looks = losesSignal(f, h, first)
+    let transfer = 0
+    const sleeps = onFirstWait(first, () => {
+      send(h)
+      host.endWaitAt = (slot: number) => {
+        host.endWaitAt = leave
+        f.equal("thread leaving its wait", slot, h.task.slot)
+        transfer = second.wakeAt(OUTER, ALL) ?? 0
+        return leave.call(host, slot)
+      }
+    })
+    try {
+      f.equal("the outer wait", first.waitAt(OUTER), WaitResult.Woken)
+    } finally {
+      host.endWaitAt = leave
+    }
+    f.equal("looks for the handler", looks(), 1)
+    f.equal("woken during the transfer", transfer, 1)
+    f.equal("sleeps", sleeps(), 1)
+    nobodyWaits(f, h)
+    f.isWhole(h)
+    isInRust(f, h, WAIT)
+  },
   "a wait ends for a signal that the C library has put off"(f) {
     const h = new Hand(false)
     const { first } = twoThreads(h)
@@ -1725,26 +1743,22 @@ const cases: Readonly<Record<string, Case>> = {
     })
     f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
     f.equal("handlers that ran", handled(), 0)
-    f.equal("threads that wait", waitersOf(h), 0)
+    nobodyWaits(f, h)
     f.isWhole(h)
     isInRust(f, h, WAIT)
   },
   "a thread keeps a wake that came before a signal whose handler doesn't run"(f) {
     const h = new Hand(false)
     const { first, second } = twoThreads(h)
-    handles(h, first, RAN)
-    // Another thread takes the signal first.
-    first.place.seat.dispatch = () => {
-      f.equal("the signal", h.world.signals.claimSignal(h.task.slot), Signal.INT)
-      return 0
-    }
+    const looks = losesSignal(f, h, first)
     onFirstWait(first, () => {
       f.equal("threads woken", second.wakeAt(OUTER, ALL), 1)
       send(h)
     })
     // Nobody wakes it a second time.
     f.equal("the wait", first.waitAt(OUTER), WaitResult.Woken)
-    f.equal("threads that wait", waitersOf(h), 0)
+    f.equal("looks for the handler", looks(), 1)
+    nobodyWaits(f, h)
     f.isWhole(h)
     isInRust(f, h, WAIT)
   },
@@ -1757,7 +1771,7 @@ const cases: Readonly<Record<string, Case>> = {
       f.equal("threads that wait for the new one", second.wakeAt(INNER, ALL), 1)
     })
     f.equal("the wait", first.waitAt(INNER), WaitResult.Woken)
-    f.equal("threads that wait", waitersOf(h), 0)
+    nobodyWaits(f, h)
     f.isWhole(h)
   },
   "a sleep is over with its time"(f) {
@@ -1867,7 +1881,7 @@ const cases: Readonly<Record<string, Case>> = {
     let waits = 0
     program.onPark = () => {
       if (++waits > 3) throw new Asleep("it waits again")
-      h.world.kernel.wakeProcess(h.task.slot)
+      h.world.wakes.wakeProcess(h.task.slot)
     }
     f.equal("sleep", program.sleep(Clock.MONOTONIC, LONG_SLEEP_MS, true), undefined)
     f.equal("waits", waits, 4)
@@ -1903,13 +1917,11 @@ const cases: Readonly<Record<string, Case>> = {
     const timer = timing.create()
     timing.set(timer, LONG_SLEEP_MS)
     const sleeps: number[] = []
-    const sets = [() => timing.set(timer, LONG_SLEEP_MS / 2), () => timing.set(timer, undefined)]
-    const last = (): void => timing.set(timer, -1)
-    program.onPark = () => {
+    const sets = [LONG_SLEEP_MS / 2, undefined, -1].map((ms) => () => {
       sleeps.push(sleepsFor(h.task))
-      const set = sets.shift() ?? last
-      set()
-    }
+      timing.set(timer, ms)
+    })
+    onWaits(program, ...sets)
     f.equal("read", readsTimer(program, timer), 0)
     f.equal("how often it was due", ticksOf(program), 1)
     const [first = 0, second = 0, third = 0] = sleeps
@@ -2102,6 +2114,7 @@ const cases: Readonly<Record<string, Case>> = {
     const waits = onFirstWait(program, () => {})
     f.equal("the next open", program.open(FIFO, Rights.WRITE), 0)
     f.equal("waits while somebody reads", waits(), 0)
+    onWaits(program)
     for (const fd of [0, 1]) f.equal(`close ${fd}`, program.close(fd), 0)
     f.equal("an open once all have gone", program.open(FIFO, Rights.READ), undefined)
     f.isWhole(h)
@@ -2493,7 +2506,7 @@ const cases: Readonly<Record<string, Case>> = {
     let last: number | undefined = 0
     // What is done before a handler runs whose signal comes after the call has looked, and before it sleeps.
     onFirstWait(one, () => {
-      // TypeScript's own note of a lock does the same. Only the last one is asked, which is for the calls in Rust.
+      // Only the last note of a lock is asked.
       const restore = one.place.seat.notes.at(-1)!.putAside()
       last = two.lock(0, Command.SET_WAIT, WRITE, 0, 1)
       restore()
@@ -2744,7 +2757,7 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "fd_flock")
     isInRust(f, h, "fd_lock")
 
-    // TypeScript closes this one, and gives up the lock.
+    // Its end gives up the lock.
     const epoll = new Watching(h).create()
     f.equal("lock an epoll", program.flock(epoll, alone), 0)
     f.equal("close it", program.close(epoll), 0)
@@ -2916,7 +2929,6 @@ const cases: Readonly<Record<string, Case>> = {
     const wokenBy = (what: string, act: () => number | undefined, ...wanted: Task[]): void => {
       woken.clear()
       f.equal(what, act(), 0)
-      kernel.update(() => {})
       f.equal(`woken by ${what}`, namesOf(Array.from(woken)), namesOf(wanted.map((t) => t.slot)))
     }
     const sleeps = (task: Task, epoll: number): void => {
@@ -2952,4 +2964,4 @@ const cases: Readonly<Record<string, Case>> = {
 
 stopClock()
 await chooseCore(chosen, coreFile)
-await runCases(cases, (name) => chosen === Core.TYPESCRIPT && ONLY_IN_RUST.has(name))
+await runCases(cases, () => false)

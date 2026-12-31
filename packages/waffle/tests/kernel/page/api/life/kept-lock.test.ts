@@ -2,15 +2,18 @@
 import { afterAll, expect, test } from "bun:test"
 import { runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { PageFiles } from "../../../../../kernel/page/page-files.ts"
+import { brokenTable } from "../../../../../kernel/page/own/broken-table.ts"
 import { G } from "../../../../../kernel/tables/layout.ts"
-import { isInRust } from "../../../core/files.ts"
 import { LockKeeper } from "../../../lock-keeper.ts"
 import { ProgramLoadKind } from "../../../../../proc/types.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
+import { VfsErrorCode } from "../../../../../vfs/runtime-error.ts"
 import { makeRuntime } from "../fake-worker.ts"
+import { startLater } from "../start-later.ts"
+import { machineOf } from "./machine.ts"
 import { chooseForFile } from "../../../scene.ts"
-import { noteBroken, uncaughtIn } from "../../broken-note.ts"
+import { BROKEN, noteBroken, uncaughtIn } from "../../broken-note.ts"
 
 await chooseForFile(afterAll)
 
@@ -79,6 +82,7 @@ async function runtimeWithLock(options: RuntimeOptions = {}) {
   await made.runtime.filesystem.ready()
   return made
 }
+const codeOf = (error: unknown): unknown => (error as { readonly code?: unknown }).code
 /** An end that failed in several steps has an error of each. */
 const whyOf = (error: unknown): string =>
   error instanceof AggregateError ? error.errors.map(String).join("\n") : String(error)
@@ -100,23 +104,47 @@ test("a command that was to be killed asks no more for a lock that never comes b
   await endsInVain(made)
   expect(await end).toBe(ENDED)
 })
-test.skipIf(!isInRust())(
-  "a command that was to be killed leaves no error behind when whoever has the lock finds a broken table",
-  async () => {
-    const { runtime, started, lock, worker } = await runtimeWithLock()
-    const command = runtime.spawn(PROGRAM)
-    while (started.length === 0) await Bun.sleep(1)
-    lock.keep()
-    const uncaught = await uncaughtIn(async () => {
-      command.kill().catch(() => {})
-      await Bun.sleep(LAST_TRY_MS)
-      noteBroken(worker)
-      await Bun.sleep(LAST_TRY_MS)
-    })
-    expect(uncaught).toEqual([])
-    await runtime.dispose().catch(() => {})
-  },
-)
+test("an end that loses changes beside a kept lock says so in one of its errors, with the code of a loss", async () => {
+  const machine = machineOf(async () => "A Worker did not end in time.")
+  const { runtime, resolve } = startLater({ filesystem: { storage: "opfs", name: "work" } })
+  resolve(machine)
+  await runtime.filesystem.ready()
+  new LockKeeper(machine.files, HOLDER).take()
+  const failure = await runtime.dispose().catch((error: unknown) => error)
+  expect(failure).toBeInstanceOf(AggregateError)
+  const { errors, message } = failure as AggregateError
+  expect(errors.map(codeOf)).toEqual([undefined, VfsErrorCode.OwnerLost])
+  expect(String(errors[0])).toContain(KEPT)
+  expect(message).toContain("A Worker did not end in time.")
+})
+test("an end after a broken table says only that, without the code of a loss, although changes are lost too", async () => {
+  const machine = machineOf(async () => "A Worker did not end in time.")
+  const { broken } = machine.kernel
+  const { runtime, life, resolve } = startLater({ filesystem: { storage: "opfs", name: "work" } })
+  broken.errorOf = brokenTable
+  broken.onFound = (error) => life!.onBroken!(error)
+  resolve(machine)
+  await runtime.filesystem.ready()
+  noteBroken(machine.kernel)
+  const failure = await runtime.dispose().catch((error: unknown) => error)
+  expect(failure).toBe(broken.error)
+  expect(String(failure)).toBe(`Error: ${BROKEN}`)
+  expect(codeOf(failure)).toBeUndefined()
+})
+test("a command that was to be killed leaves no error behind when whoever has the lock finds a broken table", async () => {
+  const { runtime, started, lock, worker } = await runtimeWithLock()
+  const command = runtime.spawn(PROGRAM)
+  while (started.length === 0) await Bun.sleep(1)
+  lock.keep()
+  const uncaught = await uncaughtIn(async () => {
+    command.kill().catch(() => {})
+    await Bun.sleep(LAST_TRY_MS)
+    noteBroken(worker)
+    await Bun.sleep(LAST_TRY_MS)
+  })
+  expect(uncaught).toEqual([])
+  await runtime.dispose().catch(() => {})
+})
 test("nor does a command that was to get its pipes", async () => {
   const made = await runtimeWithLock()
   made.lock.keep()
@@ -268,20 +296,19 @@ test(
   },
   LONG_TEST_MS,
 )
-/** What the page does for the console in the middle of a start: one step in Rust, and two in TypeScript. Whatever comes next waits. */
-for (const steps of isInRust() ? [1] : [1, 2])
-  test(
-    `a runtime ends in the middle of a system's start, whose lock is kept after step ${steps} for the console`,
-    async () => {
-      const { runtime, files, lock } = await runtimeWithLock(IMPATIENT)
-      const kept = keepAfter(files, steps, lock)
-      const booting = runtime.boot(PROGRAM).catch(String)
-      await kept
-      expect(whyOf(await runtime.dispose().catch((error: unknown) => error))).toContain(KEPT)
-      expect(await booting).toContain("Runtime is disposed")
-      expect(runtimeAvailability().state).toBe("free")
-      await Bun.sleep(LAST_TRY_MS)
-      expect(await lock.isAskedFor()).toBe(false)
-    },
-    LONG_TEST_MS,
-  )
+/** What the page does for the console in the middle of a start is one step. Whatever comes next waits. */
+test(
+  "a runtime ends in the middle of a system's start, whose lock is kept after the step for the console",
+  async () => {
+    const { runtime, files, lock } = await runtimeWithLock(IMPATIENT)
+    const kept = keepAfter(files, 1, lock)
+    const booting = runtime.boot(PROGRAM).catch(String)
+    await kept
+    expect(whyOf(await runtime.dispose().catch((error: unknown) => error))).toContain(KEPT)
+    expect(await booting).toContain("Runtime is disposed")
+    expect(runtimeAvailability().state).toBe("free")
+    await Bun.sleep(LAST_TRY_MS)
+    expect(await lock.isAskedFor()).toBe(false)
+  },
+  LONG_TEST_MS,
+)

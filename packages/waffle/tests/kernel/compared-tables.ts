@@ -284,8 +284,8 @@ export function clearOldLinks({ at, store }: Tables): void {
       store[wordOf(page, PageField.INODE)] = store[wordOf(page, PageField.INDEX)] = 0
 }
 /**
- * Free handles say what they were when they were in use, and only TypeScript takes one for a call that works on a file by its name. When
- * the list was empty that is the next one after all that were ever used, and it is the last of the list from then on.
+ * Free handles say what they were when they were in use. When the list is empty, the next one comes after all that were ever used, and
+ * it is the last of the list from then on. Whether a call has taken one for a while says nothing about the system.
  */
 export function clearFreeHandles({ at, store }: Tables): void {
   const rowOf = (handle: number): number => at.handle + handle * H.WORDS
@@ -306,8 +306,7 @@ export function clearFreeHandles({ at, store }: Tables): void {
     if (!isFree.has(handle)) store[rowOf(handle) + H.NEXT] = 0
 }
 /**
- * By which name a file was opened. Only Rust notes that, for `/proc/PID/fd/N`. The core in TypeScript says any name of the file, as it
- * always did, because it goes when the last call is in Rust. `core/repaired.ts` and `core/terminal-names.ts` have the cases for it.
+ * By which name a file was opened, for `/proc/PID/fd/N`. `core/repaired.ts` and `core/terminal-names.ts` have the cases for it.
  */
 export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
   for (let row = FILE_BASE; row < FILE_BASE + MAX_FILES * F.WORDS; row += F.WORDS)
@@ -319,7 +318,7 @@ export function clearOpenedNames({ at, store, kernel: words }: Tables): void {
     if (ino < COMPUTED && !isDirectoryIn(store, at, ino)) store[row + H.DIR_AT] = 0
   }
 }
-/** TypeScript synthesizes mode 0777. Keep all changes and the TCP queue visible. */
+/** The mode of a new socket counts as zero. Changes and the TCP queue stay visible. */
 export function clearSocketDefaults(words: Int32Array): void {
   const socketMode = (FileType.SOCKET << 16) | 0o777
   for (let socket = 0; socket < MAX_SOCKETS; socket++) {
@@ -327,7 +326,7 @@ export function clearSocketDefaults(words: Int32Array): void {
     if (words[mode] === socketMode) words[mode] = 0
   }
 }
-/** TypeScript has no pipe attributes. Compare the initial values as zero, leaving later changes visible. */
+/** The attributes of a new pipe count as zero. Later changes stay visible. */
 export function clearPipeDefaults({ kernel: words, at }: Pick<Tables, "kernel" | "at">): void {
   const initial = (FileType.FIFO << 16) | 0o600
   for (let pipe = 0; pipe < at.pipes; pipe++) {
@@ -340,14 +339,14 @@ export function clearPipeDefaults({ kernel: words, at }: Pick<Tables, "kernel" |
       words.fill(0, row + Pipe.Accessed, row + Pipe.Mode + 1)
   }
 }
-/** The modes of terminals. Only Rust has them, see `core/terminal-names.ts`. TypeScript goes before it would need them. */
+/** The modes of terminals. `core/terminal-names.ts` has the cases for them. */
 export function clearTerminalModes(words: Int32Array): void {
   for (let terminal = 0; terminal < MAX_TERMINALS; terminal++)
     words[TERMINAL_BASE + terminal * T.WORDS + TerminalRow.Mode] = 0
 }
 const isDirectoryIn = (store: Int32Array, at: Layout, ino: number): boolean =>
   ino > 0 && ino < COMPUTED && store[at.inode + ino * I.WORDS + I.MODE]! >>> 16 === FileType.DIR
-/** Where an open directory was listed last is only a hint, and TypeScript stores it in no step. */
+/** Where an open directory was listed last is only a hint. */
 export function clearListHints({ at, store }: Tables): void {
   for (let handle = 1; handle < at.handles; handle++)
     store[at.handle + handle * H.WORDS + H.DIR_AT] = 0
@@ -381,11 +380,29 @@ function isClear(bytes: Uint8Array): boolean {
   if (typeof Buffer === "undefined") return bytes.every((byte) => byte === 0)
   return Buffer.compare(bytes, CLEAR.subarray(0, bytes.length)) === 0
 }
-function withoutTails(tables: Tables): Tables {
+/** The left and the right one of two systems, each until another copy takes its place. */
+enum Which {
+  LEFT,
+  RIGHT,
+}
+const cut: Tables[] = []
+/**
+ * Whoever compares does so at each step of a call, and a process that already keeps some gigabytes takes as much again for such
+ * copies before the engine frees one.
+ */
+function withoutTails(tables: Tables, which = Which.LEFT): Tables {
   if (tailsOf(tables).every(isClear)) return tables
-  const copy = copyOf(tables)
+  const copy = { ...inPlaceOf(cut[which], tables), at: tables.at }
+  cut[which] = copy
   clearBehindEnds(copy)
   return copy
+}
+function inPlaceOf(before: Tables | undefined, tables: Tables): Tables {
+  const { kernel, store } = tables
+  if (before?.kernel.length !== kernel.length || before.store.length !== store.length)
+    return copyOf(tables)
+  copyInto(before, tables)
+  return before
 }
 const PAGE_FIELDS = upTo(PAGE_WORDS)
 /** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
@@ -409,14 +426,13 @@ const WITH_OWN: readonly number[] = [
 const isLeftByAnother = (table: Int32Array, row: number, field: number): boolean =>
   field === F.Own && !WITH_OWN.includes(table[row + F.Kind]!)
 /**
- * Rust has a closed file of a folder of the computer on a list until the host has heard of it, and its row still says so once it is
- * free. TypeScript tells the host while it closes the file.
+ * A closed file of a folder of the computer is on a list until the host has heard of it, and its row still says so once it is free.
  */
 const wasOnList = (table: Int32Array, row: number, field: number): boolean =>
   (field === F.Target || field === F.Own) &&
   table[row + F.Kind] === FileKind.Free &&
   table[row + F.Own]! < 0
-/** Of the head: when the lock was used and who lost it, for the message when it was misused. Only TypeScript notes that. */
+/** Of the head: when the lock was used and who lost it, for the message when it was misused. */
 const LOCK_NOTES = [Head.WORK_AT, Head.STOP_AT, Head.LOST_BY, Head.LOST_TO, Head.LOST_AT]
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
@@ -439,8 +455,8 @@ function clearEven(table: Int32Array, words: readonly number[]): void {
 }
 
 /**
- * Takes what waits for the first thread alone for what waits for its process. In Rust that is told apart, as on Linux, and in
- * TypeScript only while there is a second thread. `core/repaired.ts` has the cases for it.
+ * Takes what waits for the first thread alone for what waits for its process. `core/repaired.ts` has the cases that tell them apart, as
+ * on Linux.
  */
 export function joinWaiting({ kernel: words, at }: Tables): void {
   for (let slot = 0; slot < at.processes; slot++) {
@@ -751,7 +767,7 @@ export function differentWords(
 ): Difference[] {
   if (areAlike(left, right)) return []
   // Of the bytes behind the end of a file some may be cleared by now.
-  const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
+  const [a, b] = undone ? [withoutTails(left), withoutTails(right, Which.RIGHT)] : [left, right]
   const { at } = a
   const used = Math.max(watchWords(a.kernel), watchWords(b.kernel))
   const [watchesA, watchesB] = [watchRows(a, used), watchRows(b, used)]
@@ -793,14 +809,14 @@ function isLeftInBoth(
 }
 /**
  * The words at which `differentWords` looks, and zeros for all others. It finds something in two systems just when these aren't the
- * same, so one system alone can be compared with what is written down of it.
+ * same, so one system alone can be compared with what is written down of it. They take the place of `room`, if there is one.
  */
-export function comparedWords(tables: Tables, undone = false): Tables {
+export function comparedWords(tables: Tables, undone = false, room?: Tables): Tables {
   const { at, kernel, store, watches } = undone ? withoutTails(tables) : tables
   const from = { kernel, store, watches: watchRows({ at, kernel, store, watches }) }
   const into = {
-    kernel: new Int32Array(kernel.length),
-    store: new Int32Array(store.length),
+    kernel: cleared(kernel.length, room?.kernel),
+    store: cleared(store.length, room?.store),
     watches: new Int32Array(watches.length * BLOCK_WORDS),
   }
   for (const rule of rulesFor({ at, kernel, store, watches }))
@@ -811,6 +827,8 @@ export function comparedWords(tables: Tables, undone = false): Tables {
   )
   return { at, kernel: into.kernel, store: into.store, watches: blocks }
 }
+const cleared = (length: number, room?: Int32Array): Int32Array =>
+  room?.length === length ? room.fill(0) : new Int32Array(length)
 function keepWords(rule: Table, table: Int32Array, into: Int32Array, undone: boolean): void {
   const { from, rows, words, times = [], isUnused, isOwn } = rule
   const end = from + rows * words

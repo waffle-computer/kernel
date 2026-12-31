@@ -63,14 +63,9 @@ async function registerAgain(world: World, more: Partial<WithBytes> = {}): Promi
 }
 /** Observe the actual fill step, before it can change the file. */
 function beforeFill({ files }: World, inspect: () => number | void): void {
-  const { inRust } = files
-  if (inRust) {
-    const fill = inRust.fill.bind(inRust)
-    inRust.fill = (...given) => inspect() ?? fill(...given)
-    return
-  }
-  const fill = files.fillContents.bind(files)
-  files.fillContents = (...given) => inspect() ?? fill(...given)
+  const inRust = files.inRust!
+  const fill = inRust.fill.bind(inRust)
+  inRust.fill = (...given) => inspect() ?? fill(...given)
 }
 
 /** The number of the adapter of what a path leads to. */
@@ -93,6 +88,8 @@ test("an adapter needs a name and an address, and a program one that is there", 
   const { runtime } = world
   expect(() => runtime.registerAdapter("", URL_OF_BUN)).toThrow(TypeError)
   expect(() => runtime.registerAdapter("bun", "no address")).toThrow(TypeError)
+  const launcher = (() => {}) as unknown as string
+  expect(() => runtime.registerAdapter("bun", launcher)).toThrow("needs the address of its module")
   expect(() => register(world)).toThrow("Unknown adapter: bun")
   // So the name is free.
   expect(await world.mode(TOOL)).toBeUndefined()

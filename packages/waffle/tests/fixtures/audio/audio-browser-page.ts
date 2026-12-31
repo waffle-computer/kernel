@@ -148,6 +148,49 @@ async function runOfflineDeterministicPlayback(workletUrl: string) {
   }
 }
 
+/** The browser plays a one-channel stream on both speakers. */
+async function runOfflineMonoPlayback(workletUrl: string) {
+  const frames = AUDIO_DEFAULT_QUANTUM_FRAMES * 4
+  const level = 0.25
+  const oac = new OfflineAudioContext(2, frames, OFFLINE_SAMPLE_RATE)
+  await oac.audioWorklet.addModule(workletUrl)
+  const slotBytes = AUDIO_LIMITS.defaultSlotBytes
+  const buffer = new SharedArrayBuffer(AUDIO_HEADER_BYTES + slotBytes)
+  initializeAudioSlotBuffer(
+    buffer,
+    0,
+    AudioDirection.PLAYBACK,
+    slotBytes,
+    AudioContextStateCode.RUNNING,
+  )
+  const ring = new AudioPcmRing(buffer)
+  Atomics.store(ring.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPEN)
+  Atomics.store(ring.header, AudioHeaderWord.CHANNELS, 1)
+  Atomics.store(ring.header, AudioHeaderWord.CAPACITY_FRAMES, 1024)
+  const samples = new Float32Array(frames).fill(level)
+  ring.writePlaybackBytes(new Uint8Array(samples.buffer), frames)
+  const node = new AudioWorkletNode(oac, AUDIO_WORKLET_PROCESSOR_NAME, {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    outputChannelCount: [2],
+  })
+  node.connect(oac.destination)
+  const ack = waitForAttachAck(node, 3)
+  node.port.postMessage({
+    type: AudioWorkletMessageType.ATTACH,
+    slotKey: 3,
+    generation: 1,
+    direction: AudioDirection.PLAYBACK,
+    buffer,
+  })
+  await ack
+  const rendered = await oac.startRendering()
+  return {
+    left: rendered.getChannelData(0).every((sample) => sample === level),
+    right: rendered.getChannelData(1).every((sample) => sample === level),
+  }
+}
+
 async function runOfflineDeterministicCapture(workletUrl: string) {
   const oac = new OfflineAudioContext(1, OFFLINE_CLIP_FRAMES, OFFLINE_SAMPLE_RATE)
   await oac.audioWorklet.addModule(workletUrl)
@@ -383,6 +426,10 @@ export async function runAudioBrowserTest(options: {
     offlinePlayback.xruns !== 0
   ) {
     throw new Error(`Offline playback failed: ${JSON.stringify(offlinePlayback)}`)
+  }
+  const offlineMono = await runOfflineMonoPlayback(options.workletUrl)
+  if (!offlineMono.left || !offlineMono.right) {
+    throw new Error(`Offline mono playback failed: ${JSON.stringify(offlineMono)}`)
   }
   const offlineCapture = await runOfflineDeterministicCapture(options.workletUrl)
   if (

@@ -1,21 +1,23 @@
 /**
  * What a timer, a `signalfd`, an `eventfd` and a pipe tell an `epoll` that wants to hear only of changes, and how far a timer counts.
- * The order is that of Linux. The core in TypeScript stays as it is, so most of this is only in Rust.
+ * The order is that of Linux.
  * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/only-changes.ts [CASE...]`.
  */
+// First, before anybody keeps the clock.
+import { everyLook } from "./moving-clock.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Clock, FdFlag } from "../../../kernel/abi/wire.ts"
 import { MaskChange, Ready } from "../../../kernel/tables/process.ts"
-import { Access, Job, PROC_BASE, Errno, P, Signal } from "../../../kernel/tables/layout.ts"
-import { Flag, TimerFlag } from "../../../kernel/tables/events.ts"
-import { sharedNow, wallNow } from "../../../store/clock.ts"
+import { Job, PROC_BASE, Errno, P, Signal } from "../../../kernel/tables/layout.ts"
+import { Ctl, Flag, TimerFlag } from "../../../kernel/tables/events.ts"
+import { setShared, sharedNow, wallNow } from "../../../store/clock.ts"
 import { stopClock } from "../world.ts"
 import { FIFO, makeFifo } from "./added.ts"
-import { Core, coreNamed } from "./builds.ts"
-import { eventsOf } from "./eventful.ts"
+import { coreNamed } from "./builds.ts"
 import { comesDue, EDGE, EventProgram, inMs, setOf } from "./eventful-program.ts"
 import { coreFile } from "./files.ts"
 import { type Case, type Findings, isInRust, onWaits, runCases } from "./findings.ts"
+import { inTime, toRead } from "./polling.ts"
 import { BUFFER } from "./program.ts"
 import { kill, openAs, Rights } from "./programs.ts"
 import { secondThread } from "./relatives.ts"
@@ -29,7 +31,6 @@ const ALWAYS = { first: 1n, period: 1n }
 
 function programOf(): readonly [h: Hand, program: EventProgram, other: EventProgram] {
   const h = new Hand(false)
-  eventsOf(h.world)
   const other = new EventProgram(h)
   other.by = secondThread(h)
   h.task.threaded = true
@@ -63,6 +64,33 @@ function hearsChanges(f: Findings, program: EventProgram, fd: number, isBetween 
   const epoll = program.epoll()!
   f.equal("watch", program.watch(epoll, between, Ready.In | EDGE), 0)
   return epoll
+}
+
+/** A poll takes nothing, and says of a timer whether there is something to read. */
+function looks(
+  f: Findings,
+  program: EventProgram,
+  timer: number,
+  when: string,
+  isDue: boolean,
+): void {
+  f.equal(`${when}: a poll`, program.poll(toRead(timer), inTime(Clock.MONOTONIC, 0)), 0)
+  f.equal(`${when}: the answer`, program.heard, isDue ? "1 in" : "2 time")
+}
+/** Just before and just after each of the first two times of a timer. The clock stands meanwhile, and goes on only when it is set. */
+function comesTwice(f: Findings, program: EventProgram, timer: number): void {
+  f.equal("set", program.setTime(timer, inMs(LONG_MS, LONG_MS)), 0)
+  const epoll = hearsChanges(f, program, timer)
+  for (const time of [1, 2]) {
+    setShared(performance.timeOrigin + time * LONG_MS - 1)
+    looks(f, program, timer, `just before time ${time}`, false)
+    tells(f, program, epoll, `just before time ${time}`, "")
+    setShared(performance.timeOrigin + time * LONG_MS + 1)
+    tells(f, program, epoll, `time ${time}`, "0 in")
+    for (const when of ["once", "twice"]) looks(f, program, timer, `time ${time}, ${when}`, true)
+    f.equal("it counts it too", program.take(timer), 1n)
+    looks(f, program, timer, `after read ${time}`, false)
+  }
 }
 
 /** One has heard of the timer and sleeps, and then another one makes the `act`. Of the next time it has to hear again. */
@@ -144,29 +172,22 @@ const cases: Readonly<Record<string, Case>> = {
     tells(f, program, epoll, "nothing new", "")
     isGood(f, h)
   },
-  "the core in TypeScript takes a timer for due that has been told"(f) {
+  "a timer that has been told is due until somebody reads it"(f) {
     const [h, program] = programOf()
     const timer = program.timerfd(Clock.MONOTONIC)!
-    const file = h.world.kernel.file(h.task.home, timer)
-    const isDue = (): boolean => {
-      // It looks at the clock once for each time that somebody asks.
-      h.world.kernel.asking++
-      return eventsOf(h.world).timers.readiness(file, Access.Read) === (Ready.In as number)
+    try {
+      everyLook(0, () => comesTwice(f, program, timer))
+    } finally {
+      setShared(performance.timeOrigin)
     }
-    f.equal("set", program.setTime(timer, inMs(LONG_MS, LONG_MS)), 0)
-    comesDue(h, timer, sharedNow())
-    tells(f, program, hearsChanges(f, program, timer), "the first time", "0 in")
-    f.isTrue("it is not due there", isDue())
-    f.equal("it counts it too", program.take(timer), 1n)
-    f.isTrue("it is due after a read", !isDue())
-    // It counts only as many as there is room for, whether Rust has told somebody or not. A read gets the others too.
+    // It counts only as many as there is room for, whether somebody has been told or not. A read gets the others too.
     const epoll = hearsChanges(f, program, timer)
     for (const isTold of [false, true]) {
       const often = { first: BigInt(LONG_MS) * 10n ** 6n, period: 1n }
       f.equal("set", program.setTime(timer, often), 0)
       comesDue(h, timer)
       if (isTold) tells(f, program, epoll, "it came very often", "0 in")
-      f.isTrue("it is not due there", isDue())
+      looks(f, program, timer, "it came very often", true)
       f.isTrue("it lost some", (program.take(timer) as bigint) > 2n ** 32n)
     }
     isGood(f, h)
@@ -234,9 +255,9 @@ const cases: Readonly<Record<string, Case>> = {
     sends(Signal.INT)
     both("the next", true)
     f.equal("take it", program.takeSignals(fd), "2 0 0 0")
-    // The calls of older programs begin in TypeScript.
+    // The host of a program can send one for it.
     f.equal("send", h.world.signals.kill(h.task.pid, Signal.INT, h.task.home), 0)
-    both("one of an older program", true)
+    both("one that the host sends", true)
     f.equal("take it", program.takeSignals(fd), "2 0 0 0")
     // Its threads leave for a program that holds the signal back.
     const row = PROC_BASE + h.task.home * P.WORDS
@@ -272,6 +293,51 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("send", kill(h, h.task.pid, Signal.INT), 0)
     tells(f, program, epoll, "one in the place of the second", `${again} in`)
     tells(f, program, epolls[2]!, "the last one", `${files[2]} in`)
+    isGood(f, h)
+  },
+  "news of three files come in their order, whatever becomes of the middle one"(f) {
+    const [h, program, other] = programOf()
+    for (const { slot } of [h.task, other.by!])
+      h.world.signals.changeMask(slot, MaskChange.Block, 1 << Signal.INT)
+    const number = program.eventfd(0, Flag.NONBLOCK)!
+    const signals = program.signalfd(-1, setOf(Signal.INT), Flag.NONBLOCK)!
+    f.equal("a pipe", program.pipe(), 0)
+    const [reads, writes] = [2, 3]
+    const epoll = program.epoll()!
+    // Not the order in which they come.
+    for (const fd of [reads, signals, number])
+      f.equal(`watch ${fd}`, program.watch(epoll, fd, Ready.In | EDGE), 0)
+    const send = (): void => f.equal("send", kill(h, h.task.pid, Signal.INT), 0)
+    const comes = (): void => {
+      f.equal("add", program.add(number, 1n), 0)
+      send()
+      program.list([BUFFER, 1])
+      f.equal("write", program.write(writes), 0)
+    }
+    const takes = (): void => {
+      f.equal("the number", program.take(number), 1n)
+      f.equal("the signal", program.takeSignals(signals), "2 0 0 0")
+      program.list([BUFFER, 1])
+      f.equal("the byte", program.read(reads), 0)
+    }
+    const asks = (events: number): void =>
+      f.equal("ask anew", program.control(epoll, Ctl.MOD, signals, events | EDGE), 0)
+    comes()
+    tells(f, program, epoll, "all three", "0 in, 1 in, 2 in")
+    takes()
+    comes()
+    asks(Ready.Out)
+    tells(f, program, epoll, "nobody asks for the second", "0 in, 2 in")
+    asks(Ready.In)
+    tells(f, program, epoll, "somebody asks again", "1 in")
+    takes()
+    comes()
+    f.equal("close the second", program.close(signals), 0)
+    tells(f, program, epoll, "without the second", "0 in, 2 in")
+    f.equal("another one in its place", program.signalfd(-1, setOf(Signal.INT)), signals)
+    f.equal("take it", program.takeSignals(signals), "2 0 0 0")
+    send()
+    tells(f, program, epoll, "nobody watches that one", "")
     isGood(f, h)
   },
   "a 0 that is added to a number"(f) {
@@ -325,4 +391,4 @@ const cases: Readonly<Record<string, Case>> = {
 stopClock()
 const core = coreNamed(process.env.LAB_CORE)
 await chooseCore(core, coreFile)
-await runCases(cases, () => core === Core.TYPESCRIPT)
+await runCases(cases, () => false)

@@ -72,8 +72,7 @@ function poll(p: Program, awaited: number): Answer {
 }
 
 /**
- * Rust asks whoever knows the files for these, who refuses here. TypeScript answers whatever it can say without anybody who knows them, so only
- * the tables are compared: all of them stay as they were.
+ * Rust asks whoever knows the files for these, who refuses here. All tables stay as they were.
  */
 const CALLS: Cases = {
   "look at a directory whose files are elsewhere": {
@@ -330,7 +329,7 @@ export const ELSEWHERE_CASES: Cases = joined(
           const answer = each.call(p)
           p.bytes.fill(0)
           const isRefused = answer === ENOTSUP || answer === -ENOTSUP
-          return p.kernel.core && !isRefused ? `it isn't asked: ${String(answer)}` : undefined
+          return isRefused ? undefined : `it isn't asked: ${String(answer)}`
         },
       },
     ]),

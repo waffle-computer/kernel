@@ -180,7 +180,7 @@ test("another name never gets what somebody writes to the first one meanwhile", 
   await world.exit("/usr/bin/tool")
   const { files, beside } = world
   let isWritten = false
-  const end = around(files, "read", (call, { given: [, , at] }) => {
+  const end = around(files, "read", (call, [, , at]) => {
     // The page has read one piece of the file.
     if (Number(at) > 0 && !isWritten) {
       isWritten = true
@@ -502,6 +502,28 @@ test("the end of the runtime stops an installation, a load and later calls", asy
   // An installation of its own belongs to whoever made it, so nobody releases it now.
   expect(tool.disposals).toBe(0)
   void never
+})
+test("the end of the runtime ends every load, also when a package can't release what it has", async () => {
+  const world = new World(toolBehaviours(tell))
+  const dispose = (): Promise<void> => Promise.reject(new Error("cannot release"))
+  const other = new Tool()
+  await world.runtime.programs.onDemand({ ...one("bad"), dispose }, other.pkg)
+  const loading = Promise.withResolvers<AbortSignal>()
+  const source = (signal: AbortSignal): Promise<Uint8Array> => {
+    loading.resolve(signal)
+    return new Promise(() => {})
+  }
+  await installPrograms(world.runtime, [one("slow", { source })])
+  const run = failureOf(world.exit("/bin/slow"))
+  const signal = await loading.promise
+  const failure = await failureOf(world.runtime.dispose())
+  expect(failure).toMatchObject({
+    message: "Program removal failed",
+    errors: [expect.objectContaining({ message: "cannot release" })],
+  })
+  expect(await run).toBeInstanceOf(Error)
+  expect([signal.aborted, other.disposals]).toEqual([true, 1])
+  expect(await failureOf(world.runtime.dispose())).toBe(failure)
 })
 test("a program is told about, and a listener that throws changes nothing", async () => {
   const world = new World(toolBehaviours(tell))

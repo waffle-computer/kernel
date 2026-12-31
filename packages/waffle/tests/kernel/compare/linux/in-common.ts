@@ -62,6 +62,8 @@ const NOT_COMPARED: Readonly<Record<"file" | "descriptor" | "process", Reasons>>
     "last child": OF_THE_PARENT,
     terminal: "a case that asks for it shows it in its answer",
     "has begun on a terminal": "only Waffle notes that",
+    meanwhile:
+      "it is for a child that is not made yet, and Linux keeps that where nobody can read it",
   },
 }
 /** Whole lines, by what they begin with. */

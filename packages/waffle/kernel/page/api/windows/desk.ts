@@ -49,6 +49,7 @@ interface Held {
 }
 interface Row extends Image {
   readonly slot: number
+  readonly began: number
 }
 /** A process that has opened a connection, until it ends or goes on with another program. */
 interface User extends Row {
@@ -121,21 +122,21 @@ export class GraphicsDesk implements Desk {
    * Whether the process still runs this program. The tables say so, because the browser doesn't promise the order in which messages
    * of several Workers come: a question may come after the end of the program that asks, and nobody would ever close the connection.
    */
-  private runs({ slot, pid, image }: Row): boolean {
-    const { words } = this.machine.kernel
+  private runs({ slot, pid, image, began }: Row): boolean {
+    const { words, commands } = this.machine.kernel
     const read = (field: P): number => Atomics.load(words, PROC_BASE + slot * P.WORDS + field)
     const state = read(P.State)
     if (state === ProcState.Free || state === ProcState.Zombie) return false
-    return read(P.Pid) === pid && read(P.Executed) === image
+    if (read(P.Pid) !== pid || read(P.Executed) !== image) return false
+    return commands.beganAt(slot) === began
   }
-  /** Without what the last program of the same process had. */
-  private userOf({ pid, image, slot }: Row): User {
-    const known = this.images.get(pid)
-    if (known?.image === image) return known
-    this.forget(pid)
-    return this.meet(pid, image, slot)
+  /** Without what the last program of the same process had, or an ended process with this number. */
+  private userOf(row: Row): User {
+    this.look(row.pid)
+    return this.images.get(row.pid) ?? this.meet(row)
   }
   private find({ pid, image: program, id, worker }: FindQuestion): Answer {
+    this.look(pid)
     const image = this.images.get(pid)
     if (image?.image !== program || id === NO_CONNECTION || id > image.lastId) return -EBADF
     const held = image.links.get(id)
@@ -144,9 +145,9 @@ export class GraphicsDesk implements Desk {
     return held.link
   }
   /** `worker` has dropped it already. */
-  private close({ pid, image: program, id, worker }: CloseNews): void {
+  private close({ pid, image: program, began, id, worker }: CloseNews): void {
     const image = this.images.get(pid)
-    if (image?.image !== program || image.current !== id) return
+    if (image?.image !== program || image.began !== began || image.current !== id) return
     image.links.get(id)?.workers.delete(worker)
     image.grant?.close(id)
     this.leave(image)
@@ -176,11 +177,12 @@ export class GraphicsDesk implements Desk {
   }
 
   /** The tables are watched too: nobody tells of a program that has made room for another one, and no Worker that has crashed does. */
-  private meet(pid: number, program: number, slot: number): User {
+  private meet({ pid, image: program, slot, began }: Row): User {
     const image: User = {
       pid,
       image: program,
       slot,
+      began,
       links: new Map(),
       current: NO_CONNECTION,
       lastId: NO_CONNECTION,

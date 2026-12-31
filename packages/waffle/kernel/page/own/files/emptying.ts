@@ -155,24 +155,18 @@ export class Emptying {
   private open(from: Level, name: string): Promise<number> {
     const { files } = this.steps
     const row = files.inoOf(from.at as number)
-    return this.steps.attempt(
-      () => files.open(row, name, TO_EMPTY, 0),
-      this.top.user,
+    return this.steps.call(
       (rust, acts) => rust.open(name, TO_EMPTY, 0, { acts, from: row }),
+      this.top.user,
     )
   }
   private remove(from: Level, { name, type }: Listed): Promise<number> {
     const { files } = this.steps
     const row = files.inoOf(from.at as number)
-    const isDirectory = type === FileType.DIR
-    return this.steps.attempt(
-      () => (isDirectory ? files.rmdir(row, name) : files.unlink(row, name)),
-      this.top.user,
-      (rust, acts) => {
-        const beside = { acts, from: row }
-        return isDirectory ? rust.rmdir(name, beside) : rust.unlink(name, beside)
-      },
-    )
+    return this.steps.call((rust, acts) => {
+      const beside = { acts, from: row }
+      return type === FileType.DIR ? rust.rmdir(name, beside) : rust.unlink(name, beside)
+    }, this.top.user)
   }
   private async close(levels: readonly Level[]): Promise<void> {
     const { files } = this.steps

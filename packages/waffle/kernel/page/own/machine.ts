@@ -8,7 +8,6 @@
  */
 import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-error.ts"
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
-import { addedTo } from "../../core-install.ts"
 import { PAGE } from "../../tables/store.ts"
 import type { Supplier } from "../../late/pending.ts"
 import { SystemImage } from "../../late/system-image.ts"
@@ -18,7 +17,7 @@ import type { Life, Machine, StartMachine } from "../api/page.ts"
 import type { Patience } from "../disk-messages.ts"
 import { lostError } from "../loss.ts"
 import { OtherLocks } from "../needs-reload.ts"
-import { System, type SystemOptions } from "../system.ts"
+import { coreIn, System, type SystemOptions } from "../system.ts"
 import { AsRoot } from "./as-root.ts"
 import { furnish } from "./furnish.ts"
 import { LostChanges } from "./lost-changes.ts"
@@ -28,10 +27,15 @@ import { Zones } from "./zones.ts"
 export { furnished } from "./furnished.ts"
 
 /** What a system finds where it runs. */
-type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms">
+type Surroundings = Pick<SystemOptions, "core" | "sources" | "locks" | "firstPrograms">
 
 export const startMachine: StartMachine = (_options, onError, life, supplies) =>
-  startSystem({ sources: life.plan.sources }, onError, life, supplies)
+  startSystem(
+    { sources: life.plan.sources, core: coreIn(life.plan.sources) },
+    onError,
+    life,
+    supplies,
+  )
 
 /** The same wherever the runtime is. */
 export async function startSystem(
@@ -67,7 +71,6 @@ export async function startSystem(
     files,
     core: system.core,
     image: new SystemImage(system.image),
-    watches: () => addedTo(kernel).watches,
     bring: (...file) => system.pending.bringContents(...file),
     serveGraphics: (desk) => void (system.desk = desk),
     dropGraphics: (worker, gone) => system.dropGraphics(worker, gone),

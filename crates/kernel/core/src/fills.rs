@@ -25,10 +25,11 @@ use crate::long_writes::{
 };
 use crate::needs::Need;
 use crate::pages::{Halt, MAPS_OF_A_STEP, Spared, pages_of, pages_of_step, place_of, small_step};
-use crate::writes::{Stopped, forget_source, write_edit};
+use crate::renewals;
+use crate::room::with_room;
+use crate::writes::{Stopped, forget_source};
 use abi::layout::Errno;
 use abi::{Answer, Refusal, Small};
-use ground::bytes::Bytes;
 use ground::edit::{Edit, edit};
 use ground::held_pages::{Unused, Wanted, first_held};
 use ground::host;
@@ -69,7 +70,7 @@ pub extern "C" fn keep_waiting(caller: u32, row: i32) -> Answer {
 /// Which file, and what its contents are.
 #[derive(Clone, Copy)]
 struct Filling {
-    inode: Option<InodeId>,
+    inode: InodeId,
     /// The number of the file. Another one may be in its row by now.
     file: i32,
     /// Where the contents are. Nothing for those that JavaScript has for the page.
@@ -79,13 +80,13 @@ struct Filling {
 }
 impl Filling {
     #[inline(always)]
-    fn new(row: i32, file: i32, program: i32, first: u32) -> Filling {
-        Filling {
-            inode: InodeId::from_word(row),
+    fn new(row: i32, file: i32, program: i32, first: u32) -> Option<Filling> {
+        Some(Filling {
+            inode: InodeId::from_word(row)?,
             file,
             program: ProgramId::from_word(program),
             first,
-        }
+        })
     }
     /// Every fill starts at zero and a replacement discards the old pages. Even if the same source has come back,
     /// a missing predecessor means we must start over. A page on disk still counts.
@@ -96,12 +97,27 @@ impl Filling {
         }
         Ok(())
     }
-    /// The file, while its contents are elsewhere, and what stands for them.
+    /// Only a reply for this file and its current source can fail for length or disk space.
     #[inline(always)]
-    fn waiting(self) -> Option<(InodeId, &'static Bytes)> {
-        let inode = self.inode?;
-        let source = source_of(inode)?;
-        (identity(inode.row()) == self.file).then_some((inode, source))
+    fn ready(self, edit: Edit, size: f64) -> Result<Option<(InodeId, i32)>, Refusal> {
+        let inode = self.inode;
+        let offered = edit.worker().area().wanted().source();
+        if identity(inode.row()) != self.file
+            || !source_of(inode).is_some_and(|source| is_same(source, offered))
+        {
+            return Ok(None);
+        }
+        renewals::finish(edit, inode);
+        self.check_prefix(inode)?;
+        let row = inode.row();
+        if row.size().get() != size {
+            return Err(Errno::EIO.into());
+        }
+        let volume = row.volume().get();
+        if lacks_room(volume) {
+            return Err(no_room(edit, volume, 0));
+        }
+        Ok(Some((inode, volume)))
     }
 }
 
@@ -119,43 +135,45 @@ pub extern "C" fn take_to_fill(
     take(&mut outside, me, Filling::new(row, file, program, first)).into()
 }
 #[inline(always)]
-fn take(outside: &mut Outside, me: Caller, filling: Filling) -> Result<Count, Refusal> {
+fn take(outside: &mut Outside, me: Caller, filling: Option<Filling>) -> Result<Count, Refusal> {
     // Those of an earlier step that has waited for something.
     give_back(outside, me.worker)?;
-    let bytes = take_pages(outside, me.worker, filling)?;
-    if bytes == 0 {
+    let Some(filling) = filling else {
         return Ok(OVER);
-    }
-    let from = filling.first as f64 * PAGE_BYTES as f64;
+    };
     let wanted = me.area().wanted();
-    let size = host::pour(outside, filling.program, from, bytes, wanted.source());
+    let size = host::fill_source(outside, filling.program, wanted.source());
     wanted.length().put(size as u32);
     // What was there says nothing about these.
     wanted.program().put(None);
+    let bytes = take_pages(outside, me.worker, filling, size)?;
+    if bytes != 0 {
+        let from = filling.first as f64 * PAGE_BYTES as f64;
+        host::pour(outside, filling.program, from, bytes);
+    }
     Ok(Count(bytes))
 }
 /// As many pages as there are for one step. Answers how many bytes go there.
 #[inline(always)]
-fn take_pages(outside: &mut Outside, worker: Owner, filling: Filling) -> Result<u32, Refusal> {
-    edit(outside, worker, |edit| {
-        let Some((inode, _)) = filling.waiting() else {
+fn take_pages(
+    outside: &mut Outside,
+    worker: Owner,
+    filling: Filling,
+    size: f64,
+) -> Result<u32, Refusal> {
+    with_room::<false, _, _>(outside, worker, |edit| {
+        let Some((inode, volume)) = filling.ready(edit, size)? else {
             return Ok(0);
         };
-        filling.check_prefix(inode)?;
-        let row = inode.row();
-        let (size, volume) = (row.size().get(), row.volume().get());
+        if size == 0.0 {
+            finish(edit, inode);
+            return Ok(0);
+        }
         let count = pages_of(size)
             .saturating_sub(filling.first)
             .min(most_pages());
         if count == 0 {
-            // It is as long as before the first step, unless it waits for something else by now.
-            if size == 0.0 {
-                finish(edit, inode);
-            }
             return Ok(0);
-        }
-        if lacks_room(volume) {
-            return Err(no_room(edit, volume, 0));
         }
         let wanted = Wanted {
             count,
@@ -181,20 +199,20 @@ pub extern "C" fn fill(caller: u32, row: i32, file: i32, program: i32, first: u3
     put(&mut outside, me, Filling::new(row, file, program, first)).into()
 }
 #[inline(always)]
-fn put(outside: &mut Outside, me: Caller, filling: Filling) -> Result<Count, Refusal> {
+fn put(outside: &mut Outside, me: Caller, filling: Option<Filling>) -> Result<Count, Refusal> {
+    let Some(filling) = filling else {
+        give_back(outside, me.worker)?;
+        return Ok(OVER);
+    };
     let area = me.area();
-    let filled = write_edit::<false, _>(outside, me.worker, |edit| put_pages(edit, area, filling));
+    let filled =
+        with_room::<false, _, _>(outside, me.worker, |edit| put_pages(edit, area, filling));
     let refusal = match filled {
         Ok(next) => return Ok(Count(next)),
         // The next try finds the pages where they are.
         Err(Stopped::Halt(Halt::Refused(Refusal::Busy))) => return Err(Refusal::Busy),
         Err(Stopped::Halt(Halt::Refused(refusal))) => refusal,
-        Err(Stopped::Halt(Halt::Cold(page))) => match filling.inode {
-            Some(inode) => Need::Page(inode, page).note(area),
-            None => Refusal::NotHere,
-        },
-        // Nobody changes a file while this has the lock.
-        Err(Stopped::Halt(Halt::Torn)) => Refusal::NotHere,
+        Err(Stopped::Halt(Halt::Cold(page))) => Need::Page(filling.inode, page).note(area),
         Err(Stopped::Room(_)) => Errno::ENOSPC.into(),
     };
     give_back(outside, me.worker)?;
@@ -205,21 +223,11 @@ fn put_pages(edit: Edit, area: &Area, filling: Filling) -> Result<u32, Stopped> 
     let Some(first) = first_held(*edit, edit.worker()) else {
         return Ok(0);
     };
-    let wanted = area.wanted();
-    let waiting = filling.waiting();
-    let Some((inode, _)) = waiting.filter(|(_, source)| is_same(source, wanted.source())) else {
+    let size = area.wanted().length().get() as f64;
+    let Some((inode, volume)) = filling.ready(edit, size)? else {
         free_all(*edit, edit.worker(), Some(first), Unused::NONE);
         return Ok(0);
     };
-    filling.check_prefix(inode)?;
-    let row = inode.row();
-    let (size, volume) = (row.size().get(), row.volume().get());
-    if size != wanted.length().get() as f64 {
-        return Err(Errno::EIO.into());
-    }
-    if lacks_room(volume) {
-        return Err(no_room(edit, volume, 0).into());
-    }
     edit.open(inode);
     let bytes = area.copied().get();
     let part = Part {

@@ -4,7 +4,7 @@
  */
 import { G } from "../tables/layout.ts"
 import { nextTurn } from "../tables/sleep.ts"
-import type { Terminals } from "../core.ts"
+import type { TerminalsInRust } from "../core.ts"
 import type { Input } from "./typed.ts"
 
 /** All that a terminal keeps for its reader. */
@@ -18,7 +18,7 @@ const NO_NOTES = 0
 
 /** What this needs of the kernel. */
 export interface Tables extends Pick<
-  Terminals,
+  TerminalsInRust,
   "askEnd" | "askSize" | "isLeft" | "look" | "serveNotes" | "type"
 > {
   readonly kernel: { readonly words: Int32Array }

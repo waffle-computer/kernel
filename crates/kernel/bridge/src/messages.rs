@@ -6,11 +6,11 @@ use crate::streams::{
     EndsWith, Moved, READ_AT_ONCE, Stream, WRITE_AT_ONCE, read_pieces, tries_for, tries_to_read,
     write_pieces,
 };
-use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
-use crate::waits::{Tried, let_go_of_files};
-use crate::{Here, again, host, once_free};
-use abi::layout::{Errno, SocketType, answer, area, feature, message, step, wire};
-use abi::{Answer, Failure, RefusalOf};
+use crate::turns::{Call, Done, caller, finish, turns};
+use crate::waits::let_go_of_files;
+use crate::{again, host, once_free, or_negative, or_no_answer};
+use abi::Failure;
+use abi::layout::{Errno, SocketType, area, feature, message, step};
 
 #[cfg(not(feature = "lane"))]
 pub(super) use kernel::peek;
@@ -28,64 +28,6 @@ mod kernel {
         pub safe fn push(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
     }
 }
-/// The imports as they were. Each has the name of the export that stands in for it.
-mod slow {
-    // SAFETY: the program was made for these types. The host looks at every address.
-    #[link(wasm_import_module = "slow")]
-    unsafe extern "C" {
-        #[link_name = "runtime_net.send"]
-        pub safe fn send(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> i32;
-        #[link_name = "runtime_net.sendto"]
-        pub safe fn sendto(
-            fd: i32,
-            at: u32,
-            bytes: u32,
-            flags: i32,
-            to: u32,
-            to_bytes: u32,
-            out: u32,
-        ) -> i32;
-        #[link_name = "runtime_net.sendmsg"]
-        pub safe fn sendmsg(
-            fd: i32,
-            at: u32,
-            bytes: u32,
-            flags: i32,
-            to: u32,
-            to_bytes: u32,
-            fds: u32,
-            count: u32,
-            out: u32,
-        ) -> i32;
-        #[link_name = "runtime_net.recv"]
-        pub safe fn recv(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> i32;
-        #[link_name = "runtime_net.recvfrom"]
-        pub safe fn recvfrom(
-            fd: i32,
-            at: u32,
-            bytes: u32,
-            flags: i32,
-            from: u32,
-            from_bytes: u32,
-            out: u32,
-            out_flags: u32,
-        ) -> i32;
-        #[link_name = "runtime_net.recvmsg"]
-        pub safe fn recvmsg(
-            fd: i32,
-            at: u32,
-            bytes: u32,
-            flags: i32,
-            from: u32,
-            from_bytes: u32,
-            fds: u32,
-            room: u32,
-            out: u32,
-            out_flags: u32,
-            out_count: u32,
-        ) -> i32;
-    }
-}
 
 const WORD: u32 = size_of::<u32>() as u32;
 
@@ -94,7 +36,7 @@ const WORD: u32 = size_of::<u32>() as u32;
 #[unsafe(export_name = "runtime_net.send")]
 pub extern "C" fn send(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> Done {
     let sent = send_message(fd, at, bytes, flags, 0, 0, out);
-    told(Call::Send, sent, || slow::send(fd, at, bytes, flags, out))
+    told(Call::Send, sent)
 }
 #[unsafe(export_name = "runtime_net.sendto")]
 pub extern "C" fn sendto(
@@ -107,9 +49,7 @@ pub extern "C" fn sendto(
     out: u32,
 ) -> Done {
     let sent = send_message(fd, at, bytes, flags, to, to_bytes, out);
-    told(Call::SendTo, sent, || {
-        slow::sendto(fd, at, bytes, flags, to, to_bytes, out)
-    })
+    told(Call::SendTo, sent)
 }
 #[unsafe(export_name = "runtime_net.sendmsg")]
 pub extern "C" fn sendmsg(
@@ -119,7 +59,7 @@ pub extern "C" fn sendmsg(
     flags: i32,
     to: u32,
     to_bytes: u32,
-    fds: u32,
+    _fds: u32,
     count: u32,
     out: u32,
 ) -> Done {
@@ -127,56 +67,29 @@ pub extern "C" fn sendmsg(
     const UNKNOWN: i32 = -1;
     let known = if count == 0 { flags } else { UNKNOWN };
     let sent = send_message(fd, at, bytes, known, to, to_bytes, out);
-    told(Call::SendMessage, sent, || {
-        slow::sendmsg(fd, at, bytes, flags, to, to_bytes, fds, count, out)
-    })
+    told(Call::SendMessage, sent)
 }
-/// Tells the program what came of its call.
+/// Tells the program what came of its call: nothing went wrong, or the errno that is below zero here.
 #[inline(always)]
-fn told(call: Call, came: Answer, make: impl FnOnce() -> i32) -> Done {
-    match came.result() {
-        Ok(_) => finish(call, 0, wire::SUCCESS),
-        Err(RefusalOf::Errno(failure)) => finish(call, 0, failure.number()),
-        Err(
-            RefusalOf::NotHere
-            | RefusalOf::Outside
-            | RefusalOf::Busy
-            | RefusalOf::FromPage
-            | RefusalOf::Needs,
-        ) => elsewhere(call, 0, 0, make),
-    }
-}
-#[inline(always)]
-fn answer_of(came: Here<u32>) -> Answer {
-    let Some(came) = came else {
-        return Answer::from_number(answer::NOT_HERE);
-    };
-    Answer::from_number(came.map_or_else(|failure| -failure.number(), |value| value as i32))
+fn told(call: Call, came: i32) -> Done {
+    finish(call, 0, -came.min(0))
 }
 /// A socket of the other type replaced this one before the first transfer.
 /// The socket call must check the type again before using its flags and address.
 #[inline(always)]
-fn on_socket(mut call: impl FnMut() -> Here<u32>) -> Answer {
+fn on_socket(mut call: impl FnMut() -> Result<u32, Failure>) -> i32 {
     loop {
         let result = call();
-        if !matches!(result, Some(Err(failure)) if failure.is(Errno::EPROTOTYPE)) {
-            return answer_of(result);
+        if !result.is_err_and(|failure| failure.is(Errno::EPROTOTYPE)) {
+            return or_negative(result);
         }
         // A stream step that found a datagram kept it for a file call.
         let_go_of_files();
     }
 }
-/// Not inlined, because three calls have it.
+/// 0, or the errno below zero. Not inlined, because three calls have it.
 #[inline(never)]
-fn send_message(
-    fd: i32,
-    at: u32,
-    bytes: u32,
-    flags: i32,
-    to: u32,
-    to_bytes: u32,
-    out: u32,
-) -> Answer {
+fn send_message(fd: i32, at: u32, bytes: u32, flags: i32, to: u32, to_bytes: u32, out: u32) -> i32 {
     on_socket(|| send_from(fd, at, bytes, flags, to, to_bytes, out))
 }
 #[inline(always)]
@@ -188,49 +101,41 @@ fn send_from(
     to: u32,
     to_bytes: u32,
     out: u32,
-) -> Here<u32> {
+) -> Result<u32, Failure> {
     const KNOWN: i32 = message::DONTWAIT | message::NOSIGNAL;
     turns(0);
     let done = again::done_before();
-    let is_stream = match type_of(fd, done)? {
-        Ok(kind) => kind == SocketType::Stream as u32,
-        Err(failure) => return Some(Err(failure)),
-    };
+    let is_stream = type_of(fd, done)? == SocketType::Stream as u32;
     let (Some(from), Some(out)) = (Span::of(at, bytes), Span::of(out, WORD)) else {
         return no_place(fd);
     };
     if flags & !KNOWN != 0 {
-        return Some(Err(Errno::ENOTSUP.into()));
+        return Err(Errno::ENOTSUP.into());
     }
     let sent = if is_stream {
         send_bytes(fd, from, bytes, flags, done.unwrap_or(0))?
     } else {
         // Nobody waits to send one.
-        let to = match address_of(to, to_bytes)? {
-            Ok(to) => to,
-            Err(failure) => return Some(Err(failure)),
-        };
-        send_one(fd, Pieces::one(from), bytes, to, 0)?.map(|()| bytes)
+        send_one(fd, Pieces::one(from), bytes, address_of(to, to_bytes)?, 0)?;
+        bytes
     };
-    Some(sent.map(|sent| {
-        if let Some(out) = out.unless_at_zero() {
-            out.put_word::<0>(sent);
-        }
-        0
-    }))
+    if let Some(out) = out.unless_at_zero() {
+        out.put_word::<0>(sent);
+    }
+    Ok(0)
 }
 /// Which type of socket it is. Whoever asks makes the call for that type, and the kernel looks again then. Only a call on a
 /// connection has `done` a part, see `again`, and goes on in the open file that it had then.
 #[inline(always)]
-fn type_of(fd: i32, done: Option<u32>) -> Here<u32> {
+fn type_of(fd: i32, done: Option<u32>) -> Result<u32, Failure> {
     if done.is_some() {
-        return Some(Ok(SocketType::Stream as u32));
+        return Ok(SocketType::Stream as u32);
     }
     socket_type(fd)
 }
 /// Answers how many have gone. The try before this one has sent `done` of them.
 #[inline(always)]
-fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32, done: u32) -> Here<u32> {
+fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32, done: u32) -> Result<u32, Failure> {
     let bytes = bytes.min(LONGEST_CALL);
     let mut tries = tries_for(bytes > WRITE_AT_ONCE)
         .saying(late_if(flags & message::DONTWAIT != 0))
@@ -251,22 +156,17 @@ fn send_bytes(fd: i32, from: Span, bytes: u32, flags: i32, done: u32) -> Here<u3
     if is_broken && flags & message::NOSIGNAL == 0 {
         // The handler makes calls of its own, and it may jump away.
         tries.let_go();
-        return Some(host::broken_pipe().map(|()| 0));
+        return host::broken_pipe().map(|()| 0);
     }
-    let Some(end) = moved.end else {
-        tries.hand_over(moved.bytes, fd);
-        return None;
-    };
-    Some(ended(moved.bytes, end))
+    ended(moved)
 }
 /// What a call has moved stays so, and then it did not fail.
 #[inline(always)]
-fn ended(bytes: u32, end: Result<(), Failure>) -> Result<u32, Failure> {
-    if bytes > 0 {
-        Ok(bytes)
-    } else {
-        end.map(|()| 0)
+fn ended(moved: Moved) -> Result<u32, Failure> {
+    if moved.bytes > 0 {
+        return Ok(moved.bytes);
     }
+    or_no_answer(moved.end).map(|()| 0)
 }
 #[inline(always)]
 fn late_if(may_not_wait: bool) -> u32 {
@@ -274,9 +174,9 @@ fn late_if(may_not_wait: bool) -> u32 {
 }
 /// The kernel has read it already, so that the stage is free for the bytes.
 #[inline(always)]
-fn address_of(at: u32, bytes: u32) -> Here<u32> {
+fn address_of(at: u32, bytes: u32) -> Result<u32, Failure> {
     if bytes == 0 {
-        return Some(Ok(TO_PEER));
+        return Ok(TO_PEER);
     }
     let staged = staged_address(at, bytes);
     once_free(|| kernel::address(caller(), staged))
@@ -290,7 +190,7 @@ fn starts_anew() -> bool {
     again::hands_on(0)
 }
 #[inline(always)]
-fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32, saying: u32) -> Here<()> {
+fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32, saying: u32) -> Result<(), Failure> {
     let mut tries = tries_for(total > READ_AT_ONCE).saying(saying);
     let mut done = 0;
     loop {
@@ -298,52 +198,43 @@ fn send_one(fd: i32, mut pieces: Pieces, total: u32, to: u32, saying: u32) -> He
         let mut ahead = pieces;
         if ahead.gather(left.min(area::STAGE_BYTES)) < left.min(area::STAGE_BYTES) {
             // Another thread has changed the list.
-            return Some(Err(Errno::EFAULT.into()));
+            return Err(Errno::EFAULT.into());
         }
-        match tries.after(kernel::send(caller(), fd, left, tries.how(), to)) {
-            Tried::Done(gone) => done += gone,
-            Tried::Again => continue,
-            Tried::Failed(failure) => return Some(Err(failure)),
-            Tried::NotHere => return None,
-        }
+        let Some(gone) = tries.ended_by(kernel::send(caller(), fd, left, tries.how(), to)) else {
+            continue;
+        };
+        done += gone?;
         if done == total || starts_anew() {
             tries.spend(total);
-            return Some(Ok(()));
+            return Ok(());
         }
         pieces = ahead;
         tries.has_done_a_part(done);
     }
 }
-/// The stream step has already looked up the descriptor. Use its open file and
-/// release it at the end, even if the datagram takes only one step.
+/// A stream step has already looked up the descriptor. What it still keeps is used, and otherwise the descriptor counts again. The
+/// open file is let go at the end, even if the datagram takes only one step.
 const KEPT: u32 = step::AGAIN | step::MORE;
 #[inline(always)]
-fn moved(result: Here<u32>) -> Option<Moved> {
+fn moved(result: Result<u32, Failure>) -> Option<Moved> {
     let (bytes, end) = match result {
-        Some(Ok(bytes)) => (bytes, Some(Ok(()))),
+        Ok(bytes) => (bytes, Ok(())),
         // Running a signal handler releases even a kept file. If it replaced the
         // descriptor, let the original file call start over after the handler.
-        Some(Err(error)) if error.is(Errno::ENOTSOCK) || error.is(Errno::EPROTOTYPE) => {
-            return None;
-        }
-        Some(Err(error)) => (0, Some(Err(error))),
-        None => (0, None),
+        Err(error) if error.is(Errno::ENOTSOCK) || error.is(Errno::EPROTOTYPE) => return None,
+        Err(error) => (0, Err(error)),
     };
     Some(Moved {
         bytes,
-        end,
+        end: Some(end),
         has_to_save: false,
     })
 }
 /// Write the caller's list as a single datagram.
 #[inline(always)]
-pub fn write_one(fd: i32, list: Pieces, total: u32) -> Moved {
+pub fn write_one(fd: i32, list: Pieces, total: u32) -> Option<Moved> {
     let sent = send_one(fd, list, total, TO_PEER, KEPT);
-    moved(sent.map(|result| result.map(|()| total))).unwrap_or(Moved {
-        bytes: 0,
-        end: None,
-        has_to_save: false,
-    })
+    moved(sent.map(|()| total))
 }
 
 // Receiving
@@ -351,9 +242,7 @@ pub fn write_one(fd: i32, list: Pieces, total: u32) -> Moved {
 #[unsafe(export_name = "runtime_net.recv")]
 pub extern "C" fn recv(fd: i32, at: u32, bytes: u32, flags: i32, out: u32) -> Done {
     let came = receive_message(fd, at, bytes, flags, 0, 0, out);
-    told(Call::Receive, came, || {
-        slow::recv(fd, at, bytes, flags, out)
-    })
+    told(Call::Receive, came)
 }
 #[unsafe(export_name = "runtime_net.recvfrom")]
 pub extern "C" fn recvfrom(
@@ -372,11 +261,9 @@ pub extern "C" fn recvfrom(
             put_flags(there, came);
             came
         }
-        None => answer_of(no_place(fd)),
+        None => or_negative(no_place(fd)),
     };
-    told(Call::ReceiveFrom, came, || {
-        slow::recvfrom(fd, at, bytes, flags, from, from_bytes, out, out_flags)
-    })
+    told(Call::ReceiveFrom, came)
 }
 #[unsafe(export_name = "runtime_net.recvmsg")]
 pub extern "C" fn recvmsg(
@@ -386,8 +273,8 @@ pub extern "C" fn recvmsg(
     flags: i32,
     from: u32,
     from_bytes: u32,
-    fds: u32,
-    room: u32,
+    _fds: u32,
+    _room: u32,
     out: u32,
     out_flags: u32,
     out_count: u32,
@@ -397,27 +284,23 @@ pub extern "C" fn recvmsg(
             let came = receive_message(fd, at, bytes, flags, from, from_bytes, out);
             put_flags(flags_there, came);
             // No open files come with a message yet.
-            if let (Ok(_), Some(count_there)) = (came.result(), count_there.unless_at_zero()) {
+            if let Some(count_there) = count_there.unless_at_zero().filter(|_| came >= 0) {
                 count_there.put_word::<0>(0);
             }
             came
         }
-        _ => answer_of(no_place(fd)),
+        _ => or_negative(no_place(fd)),
     };
-    told(Call::ReceiveMessage, came, || {
-        slow::recvmsg(
-            fd, at, bytes, flags, from, from_bytes, fds, room, out, out_flags, out_count,
-        )
-    })
+    told(Call::ReceiveMessage, came)
 }
 /// Tells the program about the message that came, when it wants to hear that.
 #[inline(always)]
-fn put_flags(there: Span, came: Answer) {
-    if let (Ok(flags), Some(there)) = (came.result(), there.unless_at_zero()) {
-        there.put_word::<0>(flags);
+fn put_flags(there: Span, came: i32) {
+    if let Some(there) = there.unless_at_zero().filter(|_| came >= 0) {
+        there.put_word::<0>(came as u32);
     }
 }
-/// Answers the flags of what came. Not inlined, because three calls have it.
+/// The flags of what came, or the errno below zero. Not inlined, because three calls have it.
 #[inline(never)]
 fn receive_message(
     fd: i32,
@@ -427,7 +310,7 @@ fn receive_message(
     from: u32,
     from_bytes: u32,
     out: u32,
-) -> Answer {
+) -> i32 {
     on_socket(|| receive_to(fd, at, bytes, flags, from, from_bytes, out))
 }
 #[inline(always)]
@@ -439,7 +322,7 @@ fn receive_to(
     from: u32,
     from_bytes: u32,
     out: u32,
-) -> Here<u32> {
+) -> Result<u32, Failure> {
     const KNOWN: i32 = message::PEEK
         | message::WAITALL
         | message::TRUNC
@@ -448,10 +331,7 @@ fn receive_to(
         | message::CLOEXEC;
     turns(0);
     let done = again::done_before();
-    let is_stream = match type_of(fd, done)? {
-        Ok(kind) => kind == SocketType::Stream as u32,
-        Err(failure) => return Some(Err(failure)),
-    };
+    let is_stream = type_of(fd, done)? == SocketType::Stream as u32;
     let places = (
         Span::of(at, bytes),
         Span::of(out, WORD),
@@ -461,25 +341,18 @@ fn receive_to(
         return no_place(fd);
     };
     if flags & !KNOWN != 0 {
-        return Some(Err(Errno::ENOTSUP.into()));
+        return Err(Errno::ENOTSUP.into());
     }
     let (told_bytes, told_flags) = if is_stream {
-        let came = match receive_bytes(fd, into, bytes, flags, done.unwrap_or(0))? {
-            Ok(came) => came,
-            Err(failure) => return Some(Err(failure)),
-        };
+        let came = receive_bytes(fd, into, bytes, flags, done.unwrap_or(0))?;
         name.put_length(0);
         (came, 0)
     } else {
-        let came = match receive_one(fd, Pieces::one(into), bytes, how_of(flags))? {
-            Ok(came) => came,
-            Err(failure) => return Some(Err(failure)),
-        };
+        let came = receive_one(fd, Pieces::one(into), bytes, how_of(flags))?;
         if came.is_nothing() {
             name.put_length(0);
         } else if name.is_wanted()
-            && let Some(Ok(length)) =
-                once_free(|| kernel::own_address(caller(), came.form, came.port))
+            && let Ok(length) = once_free(|| kernel::own_address(caller(), came.form, came.port))
         {
             name.put(length);
         }
@@ -494,7 +367,7 @@ fn receive_to(
     if let Some(out) = out.unless_at_zero() {
         out.put_word::<0>(told_bytes);
     }
-    Some(Ok(told_flags))
+    Ok(told_flags)
 }
 /// What the flags of a program say to the kernel.
 #[inline(always)]
@@ -508,7 +381,7 @@ fn how_of(flags: i32) -> u32 {
 }
 /// Answers how many have come. The try before this one has put down `done` of them.
 #[inline(always)]
-fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32, done: u32) -> Here<u32> {
+fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32, done: u32) -> Result<u32, Failure> {
     let is_peek = flags & message::PEEK != 0;
     let (ends_with, all) = if flags & message::WAITALL != 0 && !is_peek {
         (EndsWith::Nothing, step::ALL | step::MORE)
@@ -528,13 +401,7 @@ fn receive_bytes(fd: i32, into: Span, bytes: u32, flags: i32, done: u32) -> Here
         |done, wanted, how| kernel::peek(caller(), fd, wanted, how, done),
     );
     tries.spend(moved.bytes);
-    let Some(end) = moved.end else {
-        // Whoever only looks begins anew.
-        let done = if is_peek { 0 } else { moved.bytes };
-        tries.hand_over(done, fd);
-        return None;
-    };
-    Some(ended(moved.bytes, end))
+    ended(moved)
 }
 /// A datagram that came.
 #[derive(Clone, Copy)]
@@ -553,7 +420,7 @@ impl Came {
     }
 }
 #[inline(always)]
-fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
+fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Result<Came, Failure> {
     const PORT: u32 = feature::DATAGRAM_PORT_BIT as u32;
     const LENGTH: u32 = (1 << PORT) - 1;
     // The kernel has already selected the file, but the host has not waited yet.
@@ -565,12 +432,10 @@ fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
     loop {
         let reply = kernel::receive(caller(), fd, total - done, tries.how() | kept, done);
         let form = reply.words().0.number();
-        let told = match tries.after(reply) {
-            Tried::Done(told) => told,
-            Tried::Again => continue,
-            Tried::Failed(failure) => return Some(Err(failure)),
-            Tried::NotHere => return None,
+        let Some(told) = tries.ended_by(reply) else {
+            continue;
         };
+        let told = told?;
         let (length, port) = (told & LENGTH, told >> PORT);
         if done > 0 && length == 0 {
             // Somebody else has taken it meanwhile, so this gets the next one.
@@ -581,13 +446,13 @@ fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
         let came = (wanted - done).min(area::STAGE_BYTES);
         if left.scatter(came) < came {
             // Another thread has changed the list.
-            return Some(Err(Errno::EFAULT.into()));
+            return Err(Errno::EFAULT.into());
         }
         done += came;
         moved += came;
         if done == wanted || starts_anew() {
             tries.spend(moved);
-            return Some(Ok(Came { length, port, form }));
+            return Ok(Came { length, port, form });
         }
         tries.has_done_a_part(moved);
     }
@@ -596,5 +461,5 @@ fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {
 #[inline(always)]
 pub fn read_one(fd: i32, list: Pieces, total: u32) -> Option<Moved> {
     let read = receive_one(fd, list, total, KEPT);
-    moved(read.map(|result| result.map(|came| came.length.min(total))))
+    moved(read.map(|came| came.length.min(total)))
 }

@@ -5,21 +5,18 @@
  *
  * Then the Worker ends at that step. While another one takes the change back, a third one asks for the names. What it was told must
  * be as before the change, also afterwards. `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/readers.ts [CHANGE...]`.
- * With `LAB_CORE=typescript` TypeScript makes the change. Each time it is taken back in Rust, and once more in TypeScript,
- * because the Worker that comes next may have either.
+ * Each time the change is taken back in Rust, and once more by the host, which does that for a Worker whose own call was cut off.
  */
-import { Doomed, inRust, inTypeScript, type TakeOver } from "./lost.ts"
+import { casesFor } from "./chosen-cases.ts"
+import { Doomed, inTypeScript, loadInRust, type TakeOver } from "./lost.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import type { Calls } from "../../../kernel/abi/calls.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import type { RustCore } from "../../../kernel/core/core.ts"
-import { newTables } from "../../../kernel/core/tables.ts"
+import { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import { FOLLOW, STAT_BYTES } from "../../../kernel/abi/file-calls.ts"
 import { Head, InodeField as I } from "../../../kernel/tables/store.ts"
 import { LockTaken } from "../../../kernel/tables/lock.ts"
-import type { Task } from "../../../kernel/worker/task/task.ts"
 import { copyOf, restore, tablesOf } from "../compared-tables.ts"
 import {
   answering,
@@ -34,7 +31,7 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
-import { AREAS, Core, coreNamed } from "./builds.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import {
   chmod,
@@ -48,7 +45,7 @@ import {
   symlink,
   unlink,
 } from "./programs.ts"
-import { chooseCore, memories } from "./version.ts"
+import { chooseCore } from "./version.ts"
 
 const [ROOT, OWNER] = [0, 1]
 const [TAKER, STRANGE, KNOWING, LAST] = [OTHER + 1, OTHER + 2, OTHER + 3, OTHER + 4] as const
@@ -78,34 +75,24 @@ const FSTAT = "fd_filestat_ext"
 const seen = new WebAssembly.Memory({ initial: 1, maximum: 1 })
 const THEN = 1_700_000_000_000
 const chosen = coreNamed(process.env.LAB_CORE)
-/** TypeScript frees a file in a change of its own, after the one that takes its last name away. That one stays when this one is taken back. */
-const FREES_LATER = chosen === Core.TYPESCRIPT
 
 stopClock()
 await chooseCore(chosen, coreFile)
 /** Whoever makes the change stops at every step. The others have the build that a page loads, which is much faster. */
 const stepped = { ...answering }
 if (chosen === Core.CHECKED) await chooseCore(Core.RUST, coreFile)
-else {
-  // The module for the repair needs a memory of Wasm.
-  answering.tables = (at) => {
-    const tables = newTables(at, AREAS)
-    const words = tables.tables.buffer as never
-    memories.set(words, tables)
-    return words
-  }
-}
-const plain = { ...answering }
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
   const { calls, kernel } = world
-  const placement = parkPlacement(calls as Calls<Task>, () => {
+  const placement = parkPlacement(calls, () => {
     throw new Error("nobody has to wait here")
   })
   const wanted = [{ module: "runtime_fs", name: FSTAT }]
-  const place = makePlace({ wanted }, calls, placement, kernel.core as RustCore, seen)
+  const { core } = kernel
+  if (!(core instanceof RustCore)) throw new Error("missing reader bridge")
+  const place = makePlace({ wanted }, calls, placement, core, seen)
   place.guest.bind(seen)
   places.set(world, place)
   return place
@@ -184,12 +171,9 @@ const LOOKS = (PATHS as readonly (string | number)[]).concat(
 const live = tablesOf(hand.world)
 const before = copyOf(live)
 clock.now = THEN + 1_000_000_001
-const doomed = new Doomed(live, (step) => {
-  Object.assign(answering, stepped)
-  const world = newWorker(memory, at, WORKER, tasks, step)
-  Object.assign(answering, plain)
-  return world
-})
+const doomed = new Doomed(live, (step) =>
+  newWorker(memory, at, WORKER, tasks, step, undefined, undefined, stepped),
+)
 
 /** What happened during one kind of change. A test in which one of these is 0 is none. */
 interface Result {
@@ -265,8 +249,7 @@ class Trial {
     if (count <= 0) return true
     result.undone++
     const now = last.join()
-    if (now !== old && !(FREES_LATER && now === this.fresh.join()))
-      wrong.push(`step ${stop}: a new Worker sees the change`)
+    if (now !== old) wrong.push(`step ${stop}: a new Worker sees the change`)
     const torn = looks.filter((look) => look !== now).length
     if (torn > 0) wrong.push(`step ${stop}: ${torn} looks during the repair saw something else`)
     if (view(reader).join() !== now)
@@ -288,11 +271,8 @@ function isRight(what: string, change: Change, takeOver: TakeOver, name: string)
   for (const line of wrong.slice(0, 10)) console.log(`WRONG: ${line.slice(0, 400)}`)
   return wrong.length === 0
 }
-const asked = process.argv.slice(2)
-const wanted = Object.entries(CHANGES).filter(
-  ([what]) => asked.length === 0 || asked.includes(what),
-)
-const verdicts = Object.entries({ Rust: inRust, TypeScript: inTypeScript }).flatMap(
+const { runs: wanted } = casesFor(CHANGES, process.argv.slice(2))
+const verdicts = Object.entries({ Rust: await loadInRust(), TypeScript: inTypeScript }).flatMap(
   ([name, takeOver]) => wanted.map(([what, change]) => isRight(what, change, takeOver, name)),
 )
-process.exit(verdicts.length > 0 && verdicts.every(Boolean) ? 0 : 1)
+process.exit(verdicts.every(Boolean) ? 0 : 1)

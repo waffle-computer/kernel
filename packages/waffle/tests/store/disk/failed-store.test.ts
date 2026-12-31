@@ -114,6 +114,67 @@ test("programs in a page that somebody looks at again hear it while another tab 
   expect(states).toEqual([FileState.RETURNING, FileState.OPEN])
 })
 
+/** So many answers without a turn of the event loop in between mean that it never gets one. */
+const MOST_ANSWERS = 10_000
+/** From `begin` on, a program syncs again as soon as it hears how its last sync went, until the browser has said something. */
+function syncsAgain(file: LoopFile) {
+  const { store, disk } = mounted(file, SIZES)
+  const browser = { hasSpoken: false }
+  let answers = 0
+  let hasBegun = false
+  disk.onAnswered = () => {
+    if (!hasBegun || browser.hasSpoken || ++answers >= MOST_ANSWERS) return
+    store.askSync()
+  }
+  const begin = (): void => {
+    hasBegun = true
+    store.askSync()
+  }
+  return { store, disk, browser, begin, answers: () => answers }
+}
+
+test("a page that somebody looks at again gets its volume back, although a program syncs again after each error", async () => {
+  const file = new LastFlush()
+  const { store, disk, browser, begin, answers } = syncsAgain(file)
+  const program = function* (day: Day): Generator<number, void> {
+    const { w } = day
+    yield* failsAtTheEnd(day, file, () => {})
+    begin()
+    takeBack(w)
+    yield* until(() => fileState(w) === FileState.OPEN)
+    expect(fileState(w)).toBe(FileState.OPEN)
+  }
+  // The other tab gives the lock back at once, but the disk Worker can only hear of it in a turn of its event loop.
+  await liveDayOf({ store, disk }, file, program, async () => {
+    await Bun.sleep(1)
+    browser.hasSpoken = true
+  })
+  expect(answers()).toBeGreaterThan(0)
+  expect(answers()).toBeLessThan(MOST_ANSWERS)
+})
+
+/** The browser may still have something to say about a clear of the site's data. */
+class LookingFile extends LastFlush {
+  looking: Promise<void> | undefined
+}
+test("the disk Worker of a hidden page hears the browser, although a program syncs again after each error", async () => {
+  const file = new LookingFile()
+  const { store, disk, browser, begin, answers } = syncsAgain(file)
+  await liveDayOf({ store, disk }, file, function* (day) {
+    yield* failsAtTheEnd(day, file, () => {})
+    file.looking = Bun.sleep(1).then(() => {
+      browser.hasSpoken = true
+      file.looking = undefined
+    })
+    begin()
+    yield* until(() => browser.hasSpoken)
+    expect(fileState(day.w)).toBe(FileState.CLOSED)
+  })
+  expect(browser.hasSpoken).toBe(true)
+  expect(answers()).toBeGreaterThan(0)
+  expect(answers()).toBeLessThan(MOST_ANSWERS)
+})
+
 /** It counts how often the browser is asked if the site's data is still there. */
 class AskedFile extends LoopFile {
   asked = 0

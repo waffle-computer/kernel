@@ -11,7 +11,7 @@ import { AT_CWD } from "../callers.ts"
 import { Program } from "../compare/program.ts"
 import { thread } from "../compare/case.ts"
 import { F, P } from "../../../kernel/tables/layout.ts"
-import { HandleField, RustCore } from "../core.ts"
+import { HandleField } from "../core.ts"
 import { chooseForFile } from "../scene.ts"
 import { makeWorld } from "../world.ts"
 import { auditKernel } from "../audit/kernel.ts"
@@ -26,20 +26,18 @@ test(
   "the next program is the file at the path, and the directory where the path began is let go of",
   async () => {
     const world = makeWorld()
-    const { files, kernel, seat, root, store, at } = world
+    const { kernel, seat, root, store, at } = world
     const task = seat.proc
     const path = `/open/${NAME}`
     root.put(path, ending(7), 0o755)
     const row = world.rowOf(path)
     const nothing = { entries: [], bytes: new SharedArrayBuffer(0) }
-    // A host that isn't given one takes it away from its kernel.
-    const { core } = kernel
-    if (core && !(core instanceof RustCore)) throw new Error("expected the program Worker core")
-    const host = new SuspendHost(kernel, files, new SystemImage(nothing), {
-      core: core && (() => core),
+    const host = new SuspendHost(world.binding, new SystemImage(nothing), {
       compile: (id, source, checked, signal) => compile(id, source, ADMISSION, checked, signal),
       companion: () => Promise.reject(new Error("nobody forks")),
     })
+    expect(host.kernel).toBe(world.kernel)
+    expect(host.files).toBe(world.files)
     thread(new Program(world, false, world.guest.memory))
     const request = { executable: NAME, argv: NO_STRINGS, environ: NO_STRINGS }
     let answer = host.exec(task, request)

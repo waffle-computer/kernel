@@ -62,11 +62,11 @@ fn settle(edit: Edit, page: PageId, place: i32) -> bool {
         return true;
     }
     let Some(inode) = row.inode().get() else {
-        ground::trap();
+        ground::broken(ground::Place::PageWithoutInode, page.number());
     };
     let word = word_of(inode.row(), row.index().get() as u32);
     let Some(word) = word.filter(|word| word.get() == Place::In(page)) else {
-        ground::trap();
+        ground::broken(ground::Place::PageOutsideItsFile, page.number());
     };
     edit.open(inode);
     edit.set(word.raw(), place.wrapping_neg());
@@ -125,12 +125,12 @@ pub extern "C" fn expect_aside(caller: u32, inode: i32, first: u32, most: u32) -
             may_take: 0,
         };
         if hold(*edit, wanted).is_none() {
-            ground::trap();
+            ground::broken(ground::Place::FreePagesMissing, 0);
         }
         let mut next = first_held(*edit, me);
         for at in 0..count {
             let Some(page) = next else {
-                ground::trap();
+                ground::broken(ground::Place::HeldPagesMissing, 0);
             };
             stage.put_word(at * EXPECTED, page.number());
             next = page.next();

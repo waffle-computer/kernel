@@ -1,10 +1,9 @@
 import { Head, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
-import type { PageLoader, SharedStore } from "../../../kernel/core.ts"
 import { Errno } from "../../../../kernel/tables/files.ts"
 import { isLetGo } from "../../../../store/disk/disk-hold.ts"
 import { type OpenFile, runDisk } from "../../../../store/disk/disk-loop.ts"
 import { FixedCheck } from "./checks.ts"
-import { DISK, type Mounted, mounted } from "./mounted.ts"
+import { DISK, type Mounted, mounted, type SearchStore } from "./mounted.ts"
 import { fails } from "./referee.ts"
 
 /** `performance.now()` is 0 in no Worker that has started. */
@@ -43,15 +42,8 @@ function run(clock: Clock, file: OpenFile, tab: Mounted, programs: Programs): Pr
   let goesOnAt = clock.ms
   let isAsleep = false
   // While the disk Worker is at work, or has to give its file away, others wait for it. Here such a call ends instead.
-  const ask = (work: () => number): number =>
-    isAsleep && !file.isLost && !isLetGo(w) ? work() : -Errno.AGAIN
-  const { load, names, room } = tab.disk.loader as Required<PageLoader>
-  tab.store.onSync = () => ask(() => tab.disk.commit())
-  tab.store.loader = {
-    load: (ino, first, count) => ask(() => load(ino, first, count)),
-    names: (directory) => ask(() => names(directory)),
-    room: (pages) => ask(() => room(pages)),
-  }
+  tab.store.canLoad = () => isAsleep && !file.isLost && !isLetGo(w)
+  tab.store.onSync = () => (tab.store.canLoad() ? tab.disk.commit() : -Errno.AGAIN)
   const steps = programs(tab)
   const goOn = (): void => {
     isAsleep = true
@@ -82,8 +74,8 @@ function run(clock: Clock, file: OpenFile, tab: Mounted, programs: Programs): Pr
 }
 
 /** `fsync`: 0, or why not everything is saved. */
-export function* synced(store: SharedStore): Generator<number, number> {
+export function* synced(store: SearchStore): Generator<number, number> {
   const ticket = store.askSync()
   while (Atomics.load(store.w, Head.SYNC_DONE) - ticket < 0) yield 1
-  return store.waitSync(ticket)
+  return store.saved(ticket)
 }

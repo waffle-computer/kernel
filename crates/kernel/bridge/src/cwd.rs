@@ -1,7 +1,7 @@
 //! `getcwd`.
 use crate::program::Span;
 use crate::turns::{Call, Done, caller, finish, missed, returns, turns};
-use crate::{Here, errno_of, once_free};
+use crate::{Here, errno_of, once_free_here};
 use abi::layout::Errno;
 
 mod kernel {
@@ -12,7 +12,7 @@ mod kernel {
         pub safe fn getcwd(caller: u32) -> Answer;
     }
 }
-/// The import as it was, with the name of the export that stands in for it.
+/// For a directory in a folder of the computer.
 mod slow {
     // SAFETY: the program was made for this type. The host looks at every address.
     #[link(wasm_import_module = "slow")]
@@ -41,7 +41,7 @@ pub extern "C" fn getcwd(to: u32, room: u32, out: u32) -> Done {
 #[inline(always)]
 fn path(to: u32, room: u32, out: u32) -> Here<()> {
     turns(0);
-    let bytes = match once_free(|| kernel::getcwd(caller()))? {
+    let bytes = match once_free_here(|| kernel::getcwd(caller()))? {
         Ok(bytes) => bytes,
         Err(failure) => return Some(Err(failure)),
     };

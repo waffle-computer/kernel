@@ -3,7 +3,6 @@
  * The disk Worker of one tab. It gets in line for the volume, and the tab leads once it has both the lock and the open file.
  * From then on it saves for one system after the other, gives the file up and takes it back when the page says so.
  */
-import "../core-install.ts"
 import { diskStart } from "../core/disk/parts.ts"
 import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
 import type { DiskSetup } from "../page/disk-messages.ts"
@@ -62,7 +61,6 @@ async function mount(setup: DiskSetup): Promise<void> {
   const disk = await openForStart(setup, file, { make })
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = answered
-  disk.lock.onDropped = kernel.mutex.onDropped
   disk.onDoubt = () => tell(DiskNews.IN_DOUBT, { lost: lostIn(w, disk) })
   const mountMs = performance.now() - started
   tell(DiskNews.MOUNTED, { mountMs, lost: lostIn(w, disk) })

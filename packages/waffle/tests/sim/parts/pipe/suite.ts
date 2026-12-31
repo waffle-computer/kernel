@@ -1,11 +1,11 @@
 /** Pipes of all sizes, with many free blocks for them and with none. */
 import { join } from "node:path"
-import { type Dice, ThreadProperty, type ThreadSuite } from "../../engine.ts"
+import { type Dice, type Recipe, ThreadProperty } from "../../engine.ts"
 import { KEPT_BLOCKS, PIPE_BUF } from "../../../../kernel/tables/layout.ts"
 import { CHANGES, checks } from "../../lock/changes.ts"
 import { AT } from "../../lock/tables.ts"
 import { PartProperty } from "../rules.ts"
-import { faults } from "./faults.ts"
+import { BEGAN_ANEW } from "./beginnings.ts"
 import { actorsOf, type PipePlan, readerOf } from "./plan.ts"
 import { PipeMoment, PipeProperty } from "./rules.ts"
 
@@ -63,15 +63,14 @@ function planOf(dice: Dice): PipePlan {
   return { ...plan, writersTry, readersTry: !plan.pageReads && dice.chance(0.25) }
 }
 
-export const pipe: ThreadSuite<PipePlan> = {
+export const pipe: Recipe<PipePlan> = {
   name: "pipe",
   program: join(import.meta.dir, "pipe-program.ts"),
   always: Object.values<string>(PipeProperty).concat(
     Object.values(PartProperty),
     Object.values(ThreadProperty),
   ),
-  sometimes: Object.values(PipeMoment),
-  mutants: faults,
+  sometimes: Object.values<string>(PipeMoment).concat(BEGAN_ANEW),
   changes: CHANGES,
   globals: checks,
   // One more borrows blocks, and one is the page.

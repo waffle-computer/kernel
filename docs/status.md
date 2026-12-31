@@ -1,31 +1,20 @@
 # Release status
 
-As of 2026-12-24 the runtime on npm has host interface 10 and the source tree has 11: a program
-prepared for one is refused by the other. The program packages on npm are older and don't match
-either. Take programs from a [program release](program-release.md) instead, and use the
-[version matrix](reference/compatibility.md) to match a release and sysroot to a runtime.
+This documentation covers the [new kernel](architecture.md).
+Runtime 0.0.212 and `programs-v0.0.43` used host interface 10.
+This source tree uses interface 11. See the [version matrix](reference/compatibility.md)
+before installing programs. Back up files with the app that wrote them
+[before changing storage formats](storage.md#before-you-upgrade).
 
-| Component               | Published                                                                                                                                                | This checkout                                                                                |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| Runtime                 | [0.0.212](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.212) on npm, host interface 10                                                          | Host interface 11, with unreleased changes                                                   |
-| Programs                | [`programs-v0.0.43`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/catalog.json), interface 10                                      | Built in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) |
-| Program packages on npm | [`@waffle-os/base` 0.0.25](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25) and its families, interface 4. They don't run on the current runtime. | Not published from this repository                                                           |
-| C library               | Waffle libc 0.4.34                                                                                                                                       | [0.4.34](wasi-libc.md) with WASI SDK 35.0                                                    |
-| Storage                 | Memory or OPFS. Older runtimes also had IndexedDB: [export before upgrading](storage.md#before-you-upgrade).                                             | Memory or OPFS                                                                               |
+## Supported calls
 
-The [Vite example](getting-started.md) printed `hello from waffle` and exited
-with code 0 in Chromium, Firefox and WebKit using the runtime and program release above.
-This checks one command. Release qualification requires
-[matching interfaces](host-abi.md#compatibility). With `@waffle-os/base` 0.0.25 the same
-command fails with `ENOEXEC`, because its binaries import `runtime_proc.cwd`, which the current
-runtime no longer has.
+This release does not support shared memory between programs, file descriptors in socket messages or `readRects`.
+Threads of one program can share memory. Unix stream sockets carry bytes.
+The filesystem methods `openReadFileHandle`, `closeReadFileHandle`, `readRects`
+and `createReadRectsPort` reject.
 
-## This checkout is between two kernels
-
-The process and file code of release 0.0.212 has been removed, and `createRuntime()` starts the
-kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. Most other
-pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
-`mounts.bind is not built yet`.
+Some public types describe calls that are still unavailable. Passing an
+unsupported option can throw even before the runtime returns.
 
 | Works now                                                                                                                                    | Not built yet                                                                            |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
@@ -34,9 +23,9 @@ pages here still describe the release. Install it from npm to use what they show
 | `run()` and commands with input, output and error streams                                                                                    |                                                                                          |
 | `openTerminal()` and a command's `terminal` option                                                                                           |                                                                                          |
 | `boot()` with its console, further terminals, `graphics`, `result` and `forceStop()`                                                         |                                                                                          |
-| Whole files by path: every `filesystem` call except those on the right                                                                       | `mounts.bind()`, `noexec` of `tmpfs`, `maxBytes` of the root, `detach` of a mount in use |
+| Whole files by path, directories and file watches                                                                       | `mounts.bind()`, `noexec` of `tmpfs`, `maxBytes` of the root, `detach` of a mount in use |
 | `filesystem.root()` and `filesystem.reconcile()`: folders, open files, locks, replaced files and files that wait for their contents          | `replaceContent` and `watch` of a rooted folder                                          |
-| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Shared memory and memory groups in a program: these imports answer `ENOSYS`              |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program                                                                      | Memory groups and shared file mappings              |
 | Programs of a core and libraries, with [`linkedSource()`](guides/link-libraries.md)                                                          |                                                                                          |
 | Files in memory or OPFS, `runtime.mounts`, `workspaces.eraseCorrupt()`, and `joinWorkspace()` with `lease.serve()` for several tabs          |                                                                                          |
 | `runtime.display()`: surfaces, and the graphics card for programs through graphics sessions                                                  | Sound                                                                                    |
@@ -60,7 +49,7 @@ In Node and Bun, `createRuntime()` needs no option, and starts without any progr
 
 ### Booted systems
 
-Two things differ from the release:
+When you boot a system, check how it ends.
 
 - `boot()` doesn't reject when its executable doesn't exist. The system is over at once, and `result`
   says that process number 1 failed to start.
@@ -69,10 +58,9 @@ Two things differ from the release:
 
 ### Files the app has to serve
 
-None, if Vite builds the app with `waffle()`: it makes the runtime's Workers and `wafflify.wasm` itself.
+With `waffle()`, Vite bundles the runtime Workers and Wasm files. Publish the entire build.
 Without a bundler that does this, name their folder with `createRuntime({ files: "./runtime/" })`.
-[Bundlers](guides/bundlers.md#without-vite) says what belongs in it. Up to now a page looked for these files at the
-root of its site. A page that still has them there says `files: "/"`.
+[Bundlers](guides/bundlers.md#without-vite) says what belongs in it. A page that serves them at the site root uses `files: "/"`.
 
 Whoever serves the runtime's `runner.js`, which Vite calls `assets/runner-<hash>.js`, has to send
 [a header of its own](guides/program-adapters.md#send-this-header-with-the-runner) with it. Without that header, a
@@ -86,34 +74,17 @@ have the files at the root and in a folder.
 `/etc/hosts`, `/etc/resolv.conf` and `/etc/services` are ordinary files that belong to root, with mode `0644`.
 A start adds those that are missing and leaves the others as they are, so a saved volume keeps its own.
 
-## What the release supports
+## Limits and known faults
 
-| Area                                       | Capability and limits                                                                                                                                              |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [Filesystem](vfs.md)                       | Hard links, byte paths, FIFOs, watches, `flock` and `fcntl` locks. Inodes store numeric owners. Guests cannot switch effective identity.                           |
-| [Shared files](vfs.md#shared-memory-files) | `memfd_create`, seals, `shm_open` and bounded writable `MAP_SHARED` with one active producer.                                                                      |
-| [Processes](processes.md)                  | Jobs, sessions, PTYs, pthreads, signals and timers. `waitpid` selects a PID, any child, the caller's group or a named group. `waitid` can observe without reaping. |
-| [Fork](processes.md#fork-via-wafflify)     | Prepared private and supervised pthread commands can fork. Only the caller resumes in the child. Memory groups and graphics launches are excluded.                 |
-| [Sockets](unix-sockets.md)                 | Pathname and abstract Unix streams, `SCM_RIGHTS` for files and pipe ends, `SO_PEERCRED` and host listeners.                                                        |
-| [Network](network.md)                      | Virtual IPv4 and IPv6, TCP, UDP, DNS forwarding and optional relay egress. [Previews](preview.md) route to guest servers.                                          |
-| [Embedding](concepts.md)                   | Scoped `RuntimeView` ports, [Node 26](getting-started.md#run-on-node) worker factories and Linux host directory mounts.                                            |
-| [Display](host-abi.md#webgpu-presentation) | WebGL2 or Canvas 2D shared-pixel presentation and WebGPU command replay. The static Wayland SDK builds clients. A desktop compositor belongs to the OS.            |
-| [Guest tools](programs.md)                 | C, [C++20](cpp.md), Rust targets, upstream Git 2.56.0 via `git-wasi` and CPython 3.15.2 with an archived standard library.                                         |
+- The page's process and each [rooted folder](vfs.md#open-files-and-locks) have separate limits of 1,024 open files.
+- An epoll instance can itself be watched 32 times. See [event limits](host-abi.md#event-limits).
+- [WebKit can freeze a page with saved storage](storage.md#when-a-page-freezes-in-webkit).
+  Close the frozen tab and reopen the site.
+- [Shared memory](shared-memory.md) can reserve its entire maximum on Safari.
 
 ## Host coverage
 
 The [browser suites](development.md#run-the-browser-suites) exercise Chromium,
-Firefox and WebKit. WebKit runs do not establish results for desktop Safari or
-physical iPhones. Check [shared-memory reservations](shared-memory.md) before
-choosing Wasm maxima. `probeRuntimeSupport({ jspi: true })` tests JSPI
-availability only. Synchronous guest calls still use shared memory.
-
-## Bundle sizes
-
-Measured on 2026-12-14 with Bun 1.4.4 at [d1db76c1f](https://github.com/waffle-computer/kernel/commit/d1db76c1fe3db1164dcbe2709b35b45427e9c93f).
-The isolated WASI core was 34,511 gzip bytes. The runtime entry and first
-process import together were 261,948 gzip bytes. The split display service
-started at 12,467 gzip bytes. On 2026-12-22, `runtime.network()` loaded 51,731, some of
-it already in the runtime entry.
-These measurements overlap and exclude guest programs. See the
-[full measurements and method](benchmarks/#bundle-sizes).
+Firefox and WebKit. A WebKit run does not establish results for Safari or an iPhone.
+Use [the support probe](guides/bundlers.md#checking-browser-support-before-booting)
+to check Workers, shared memory and JSPI.

@@ -83,7 +83,7 @@ test("what has no place in a volume keeps nothing else out of it", async () => {
     if (taken === ZONES) root.mkdir("/usr/share")
     if (taken === ZONES) root.put(ZONES, new Uint8Array(1))
     else root.mkdir(taken)
-    const errors = taken === UNFINISHED && files.inRust ? 0 : 1
+    const errors = taken === UNFINISHED ? 0 : 1
     expect([taken, await furnishAll(files)]).toEqual([taken, errors])
     expect([taken, others.filter((path) => !root.isThere(path))]).toEqual([taken, []])
   }

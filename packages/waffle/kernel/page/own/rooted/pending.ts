@@ -9,10 +9,9 @@ import type { PendingIdentity } from "../../types/pending.ts"
 import type { Machine } from "../../api/page.ts"
 import type { PageFiles } from "../../page-files.ts"
 import { within } from "../files/paths.ts"
-import { ROOT } from "../files/rights.ts"
 import { failure, isErrno, must } from "../files/steps.ts"
 import { Errno } from "../../../../vfs/errno.ts"
-import { byName, type Change, type ChangeInRust, type Folder, type Look, stale } from "./folder.ts"
+import { byName, type Change, type Folder, type Look, stale } from "./folder.ts"
 import { Listing } from "./reading.ts"
 import type { Session } from "./session.ts"
 import type { Stage } from "./stage.ts"
@@ -38,42 +37,16 @@ export async function createPending(
   path: string,
   { mode, size, source }: PendingOrder,
 ): Promise<void> {
-  const { files } = folder
   const look: Look = (walk) => {
     if (walk.hasSlash || walk.name === "") return -StoreErrno.INVAL
     if (walk.isThere) return -StoreErrno.EXIST
     const errno = walk.mayChangeNames()
     return errno < 0 ? errno : walk.user
   }
-  const make: Change = ({ directory, name }) => {
-    const above = files.pathOf(directory)
-    if (typeof above === "number") return above
-    return files.pend(within(above, name), source, size, mode)
-  }
-  const inRust: ChangeInRust = (rust, walk) =>
-    walk.again((name, asked) => rust.makeLater(name, { mode, size, source }, byName(asked)))
-  await folder.at(path, End.NAME, look, make, inRust)
-  if (!files.inRust) await giveAway(folder, path, source)
+  const make: Change = (files, walk) =>
+    walk.again((name, asked) => files.makeLater(name, { mode, size, source }, byName(asked)))
+  await folder.at(path, End.NAME, look, make)
 }
-/**
- * The store gives such a file to the owner of its directory. In a folder it belongs to whom the page acts for, like all that is made
- * there. Rust makes it for that one.
- */
-async function giveAway(folder: Folder, path: string, source: Int32Array): Promise<void> {
-  const { files } = folder
-  let isOwn = false
-  const isOurs: Look = (walk) => {
-    isOwn = false
-    const { found, isThere, user } = walk
-    if (!isThere || found.type !== FileType.FILE || !isSameSource(found.source, source)) return 0
-    isOwn = found.nlink === 1 && found.uid !== user
-    return ROOT
-  }
-  const chown: Change = ({ directory: row, name, user }) =>
-    isOwn ? files.chown(row, name, user, user) : 0
-  await folder.at(path, End.ITSELF, isOurs, chown, () => 0)
-}
-
 export interface FillParts {
   readonly session: Session
   readonly bring: Machine["bring"]
@@ -149,7 +122,7 @@ class Search {
     let isRight = false
     try {
       const stat = await steps.statOpen(handle, HERE)
-      isRight = this.isWanted(stat) && (await this.hasNameBelow(handle, stat))
+      isRight = this.isWanted(stat) && (await this.hasNameBelow(handle))
       if (isRight) return { handle, stat }
     } finally {
       if (!isRight) await steps.step(HERE, () => files.close(handle))
@@ -169,14 +142,13 @@ class Search {
       stat.aux !== 0
     )
   }
-  private async hasNameBelow(handle: number, { row }: StoreStat): Promise<boolean> {
+  private async hasNameBelow(handle: number): Promise<boolean> {
     const { files, folder } = this
-    const { inRust } = files
     let isBelow = false
     await folder.steps.attempt(() => {
       const top = folder.place()
       if (typeof top === "number") return top
-      const path = inRust ? inRust.nameOf(handle) : files.pathNow(row)
+      const path = files.inRust.nameOf(handle)
       if (typeof path === "number") return path
       isBelow = path.startsWith(within(top, "")) && !path.endsWith(DELETED)
       return 0

@@ -1,4 +1,4 @@
-/** What the page can see directly while Rust owns the descriptors and changes the files. */
+/** What the page can see directly while the core owns the descriptors and changes the files. */
 import {
   COMPUTED,
   DentryField,
@@ -6,19 +6,21 @@ import {
   FIRST_VOLUME,
   HandleField,
   InodeField,
-  type Layout,
   ModeFlag,
   OverflowField,
 } from "../tables/store.ts"
 import { TYPE_SHIFT } from "../../store/log/records.ts"
 import { Errno, FileType, SOURCE_WORDS } from "../tables/files.ts"
-import type { TableOwner } from "./table-owner.ts"
+import type { KernelLayout } from "../tables/memory.ts"
+import type { TableOwner } from "./host/table-owner.ts"
 
 export class PageFileRows {
-  private readonly w: Int32Array
-  private readonly at: Layout
+  readonly memory: SharedArrayBuffer
+  readonly w: Int32Array
+  readonly at: KernelLayout
 
-  constructor({ words, at }: TableOwner) {
+  constructor({ memory, words, at }: TableOwner) {
+    this.memory = memory
     this.w = words.subarray(at.base)
     this.at = at
   }

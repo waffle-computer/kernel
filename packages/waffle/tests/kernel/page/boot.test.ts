@@ -7,7 +7,6 @@ import { Durable, Head, PAGE } from "../../../kernel/tables/store.ts"
 import { formatFiles, loseDisk } from "../core.ts"
 import { type KernelLayout, kernelLayout } from "../../../kernel/tables/memory.ts"
 import { ROOT_INO } from "../../../kernel/tables/files.ts"
-import { isInRust } from "../core/files.ts"
 import { makeBell } from "../../../kernel/lane/layout.ts"
 import { makeAdapted } from "../../../kernel/late/adapted.ts"
 import { makeVouched } from "../../../kernel/late/vouched.ts"
@@ -54,7 +53,7 @@ const PAGES = 512
 const ENDED = "the disk Worker has ended"
 
 /** A start that waits for its first program Worker, which says nothing. */
-async function waitingStart(options: SystemOptions = {}, durable = Durable.NO) {
+async function waitingStart(options: Partial<SystemOptions> = {}, durable = Durable.NO) {
   const locks = new PlayedLocks()
   const life = Promise.withResolvers<void>()
   let words: Int32Array = new Int32Array()
@@ -112,7 +111,7 @@ test(
 
 /** Who waits for the disk Worker tells of its loss, and so does the start that fails. */
 const TELLERS = 2
-test.skipIf(!isInRust()).each([
+test.each([
   { when: "right after that was told", isAtOnce: true, reason: BROKEN },
   { when: "while its end waits for the lock", isAtOnce: false, reason: ENDED },
 ])(
@@ -146,7 +145,7 @@ test.skipIf(!isInRust()).each([
 )
 
 /** A page without a volume that needs its disk Worker, which has not answered yet. */
-async function needingWorker(options: SystemOptions = {}): Promise<System> {
+async function needingWorker(options: Partial<SystemOptions> = {}): Promise<System> {
   const booting = System.boot({ ...chosenCore, locks: new PlayedLocks(), pages: PAGES, ...options })
   while (workers.length === 0) await Bun.sleep(1)
   workers[0]!.onmessage!({ data: { ready: true } })
@@ -261,7 +260,7 @@ test("a start whose locks the browser refuses says so once, and gives its memory
 })
 
 /** One whose first Worker is there. */
-async function startedSystem(options: SystemOptions = {}): Promise<System> {
+async function startedSystem(options: Partial<SystemOptions> = {}): Promise<System> {
   const booting = System.boot({ ...chosenCore, locks: new PlayedLocks(), ...options })
   await until(() => workers.length > 0)
   workers[0]!.onmessage!({ data: { ready: true } })

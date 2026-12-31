@@ -140,29 +140,8 @@ export interface Task {
   /** The same of the calls whose handlers run, the outermost first. */
   readonly startsAside: (Starting | undefined)[]
 
-  /** It has an event loop, so it also hears of the descriptors that it only looked at. */
-  hears: boolean
-
-  /** Lets others write where its `write` has begun and isn't through. */
-  endWrite: (() => void) | undefined
-
-  /** The `sync` it waits for, or 0. */
-  ticket: number
-
-  /** Its `write` is over when the disk has what was written: the file was opened with `O_SYNC` or the like. */
-  saves: boolean
-
   /** Its process has or had more than one thread. */
   threaded: boolean
-
-  /** Others can look at its memory during a call, see `Guest.isShared`. So nothing is copied there that may turn out to be wrong. */
-  isWatched: boolean
-
-  /**
-   * The descriptors that its call has looked up, and the open files that they were then. Those stay open until the call is
-   * over. The tables know them too, as `P.Uses`. Empty when the process has one thread.
-   */
-  readonly uses: { readonly fd: number; readonly file: number }[]
 
   /** The program that it waited for last. */
   awaited: Program | undefined
@@ -174,8 +153,6 @@ export interface Task {
   ran: number
 
   since: number
-
-  readonly limits: Map<number, readonly [bigint, bigint]>
 }
 
 /**
@@ -220,30 +197,15 @@ export function makeTask(slot: number, pid: number, home = slot, thread = MAIN_T
     preparing: undefined,
     starting: undefined,
     startsAside: [],
-    hears: false,
-    endWrite: undefined,
-    ticket: 0,
-    saves: false,
     threaded: false,
-    isWatched: false,
-    uses: [],
     awaited: undefined,
     entry: undefined,
     ran: 0,
     since: 0,
-    limits: new Map<number, readonly [bigint, bigint]>(),
   }
 }
 
 /** When it has to look again, for either. */
 export function deadlineOf(task: Task): number {
   return Math.min(task.deadline, task.alarm)
-}
-
-/** For a call that takes no more steps, whatever ended it. */
-export function writeEnds(task: Task): void {
-  const { endWrite } = task
-  if (!endWrite) return
-  task.endWrite = undefined
-  endWrite()
 }

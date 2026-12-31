@@ -257,6 +257,7 @@ test("hooks run youngest first and can still use files, and all of their errors 
   expect(order).toEqual(["still here", "first"])
   expect(error).toBeInstanceOf(AggregateError)
   expect((error as AggregateError).errors.map(String)).toEqual(["Error: two", "Error: one"])
+  expect((error as AggregateError).message).toBe("Runtime disposal failed: Error: two; Error: one")
 })
 test("a listener that throws harms nobody, and the browser hears of it", async () => {
   const told = Promise.withResolvers<unknown>()

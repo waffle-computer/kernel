@@ -2,6 +2,7 @@ import {
   AUDIO_FORMAT_TO_CODE,
   VIDEO_FORMAT_TO_CODE,
   codecConstructorFor,
+  decodedAudioBytes,
   isSupportedAudioSampleFormat,
   probeCodecConfig,
   readOptionalRect,
@@ -19,6 +20,7 @@ import type { PartitionedMediaCredit } from "./credit.js"
 import { ServiceRun, type ServiceAccess } from "../display/service-readers.js"
 import {
   MEDIA_ERRNO,
+  MEDIA_LIMITS,
   MediaChunkType,
   MediaCodecKind,
   MediaReadFlag,
@@ -52,6 +54,9 @@ export interface CodecOpsContext {
   readonly endNativeCopy: () => void
   readonly reapReleasedRanges: (slot: MediaCodecSlot) => void
 }
+
+/** Codec IDs start at 1. */
+const NO_CODEC_ID = 0
 
 function isValidCodecKind(value: unknown): value is MediaCodecKind {
   return (
@@ -441,6 +446,21 @@ function onCodecOutput(
   if (ran === ServiceRun.closed) closeIfDecoder()
 }
 
+/** Past the limit for open outputs this ends the decoder and closes its frames. Other codecs go on. */
+function holdDecodedOutput(
+  ctx: CodecOpsContext,
+  slot: MediaCodecSlot,
+  kind: "video" | "audio",
+  resource: VideoFrameLike | AudioDataLike,
+  cost: number,
+): PinnedOutputRecord | undefined {
+  if (ctx.slots.hasNativeOutputRoom(slot, cost))
+    return ctx.slots.pinDecodedOutput(slot, kind, resource, cost)
+  safeCloseResource(resource)
+  faultCodecSlot(ctx, slot, MEDIA_ERRNO.nospc, "Too many decoded outputs are held")
+  return undefined
+}
+
 function handleDecodedVideoFrame(
   ctx: CodecOpsContext,
   slot: MediaCodecSlot,
@@ -452,11 +472,8 @@ function handleDecodedVideoFrame(
     faultCodecSlot(ctx, slot, MEDIA_ERRNO.notsup, "Unsupported or null VideoFrame pixel format")
     return
   }
-  const record = ctx.slots.admitDecodedOutput(slot, "video", frame, ctx.reapReleasedRanges)
-  if (!record) {
-    faultCodecSlot(ctx, slot, MEDIA_ERRNO.nospc, "Held output surface limit exceeded")
-    return
-  }
+  const record = holdDecodedOutput(ctx, slot, "video", frame, 1)
+  if (!record) return
   let allocSize = 0
   try {
     allocSize = frame.allocationSize()
@@ -494,11 +511,9 @@ function handleDecodedAudioData(
     faultCodecSlot(ctx, slot, MEDIA_ERRNO.notsup, "Unsupported AudioData sample format")
     return
   }
-  const record = ctx.slots.admitDecodedOutput(slot, "audio", data, ctx.reapReleasedRanges)
-  if (!record) {
-    faultCodecSlot(ctx, slot, MEDIA_ERRNO.nospc, "Held output limit exceeded")
-    return
-  }
+  const cost = Math.max(decodedAudioBytes(format, data), MEDIA_LIMITS.minNativeAudioOutputBytes)
+  const record = holdDecodedOutput(ctx, slot, "audio", data, cost)
+  if (!record) return
   ctx.emit({
     opcode: MediaReplyOpcode.OUTPUT_AUDIO_DATA,
     requestId: 0,
@@ -773,6 +788,7 @@ function beginOutputDownloadAlloc(
   }
   const alloc = ctx.downloadArena.serviceBeginDownloadWrite(size, slot.id)
   if (!alloc) {
+    ctx.slots.refuseRead(slot, size)
     emitReadError(
       ctx,
       requestId,
@@ -1154,6 +1170,30 @@ export function pumpSlotEncodedOutputs(ctx: CodecOpsContext, slot: MediaCodecSlo
       next.releaseCredit()
     }
   }
+}
+
+/** Wakes a program that waits after `EAGAIN`, whatever made the room. */
+export function announceRoom(ctx: CodecOpsContext, slot: MediaCodecSlot): void {
+  const ready = ctx.slots.takeReady(slot, {
+    stagingBytes: ctx.credit.availableStagingBytes,
+    hasDownloadRoom: (bytes) => ctx.downloadArena.serviceHasDownloadRoom(bytes),
+  })
+  if (ready) emitReady(ctx, slot.id)
+}
+
+/** Wakes a program that waits because too many probes were open. It isn't about one codec. */
+export function announceProbeRoom(ctx: CodecOpsContext): void {
+  if (ctx.slots.takeProbeReady(ctx.connectionKey)) emitReady(ctx, NO_CODEC_ID)
+}
+
+function emitReady(ctx: CodecOpsContext, codecId: number): void {
+  ctx.emit({
+    opcode: MediaReplyOpcode.CODEC_READY,
+    requestId: 0,
+    status: 0,
+    retryDisposition: RetryDisposition.NONE,
+    meta: { codecId },
+  })
 }
 
 function completeFlushIfDrained(

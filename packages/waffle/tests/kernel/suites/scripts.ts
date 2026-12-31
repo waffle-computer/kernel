@@ -14,13 +14,14 @@ import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { named, runInPage, withNewLibrary } from "./script-cases.ts"
 
+const ONE = { workers: 1, warm: 1 }
 const FOUR = { workers: 4, warm: 4 }
 const WAYS: Readonly<Record<string, BootOptions>> = {
-  one: { host: { spread: "none" } },
+  one: { ...ONE, host: { spread: "none" } },
   /** Every instance that is kept is compared with one that never ran. */
-  "one-checked": { host: { spread: "none", checked: true } },
+  "one-checked": { ...ONE, host: { spread: "none", checked: true } },
   "busy-checked": { ...FOUR, host: { spread: "busy", checked: true } },
-  "one-opfs": { volume: "scripts", host: { spread: "none" } },
+  "one-opfs": { ...ONE, volume: "scripts", host: { spread: "none" } },
   busy: { ...FOUR, host: { spread: "busy" } },
   /** What a page gets when it asks for nothing: one Worker, and others when programs compute side by side. */
   usual: {},

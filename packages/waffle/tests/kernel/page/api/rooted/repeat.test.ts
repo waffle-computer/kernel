@@ -164,16 +164,15 @@ for (const staged of [false, true])
     const { all, root } = await begin(file)
     const { files } = all
     const stage = staged ? await stageOf(root, BODY) : undefined
-    let moveInRust: boolean | undefined
-    const allowMove = around(files, "rename", (_, { isInRust }) => {
-      moveInRust = isInRust
+    let refusedMoves = 0
+    const allowMove = around(files, "rename", () => {
+      refusedMoves++
       return -StoreErrno.ACCES
     })
-    let refusedInRust: boolean | undefined
-    const restore = around(files, "unlink", (call, { given, isInRust }) => {
-      const name = given[isInRust ? 0 : 1]
+    let refusedRemovals = 0
+    const restore = around(files, "unlink", (call, [name]) => {
       if (typeof name !== "string" || !name.startsWith("r")) return call()
-      refusedInRust = isInRust
+      refusedRemovals++
       return -StoreErrno.IO
     })
     try {
@@ -182,8 +181,8 @@ for (const staged of [false, true])
         ? root.replaceFile("a", stage, options)
         : root.replaceFile("a", bytesOf(BODY), options)
       expect(await errnoOf(refused)).toBe(Errno.EACCES)
-      expect(moveInRust).toBe(Boolean(files.inRust))
-      expect(refusedInRust).toBe(Boolean(files.inRust))
+      expect(refusedMoves).toBeGreaterThan(0)
+      expect(refusedRemovals).toBeGreaterThan(0)
     } finally {
       restore()
       allowMove()

@@ -15,6 +15,8 @@ import { mounted } from "../../../store/mounted.ts"
 import { put } from "../../../store/one-value.ts"
 import { coreFile } from "../../core/files.ts"
 import { chooseCore } from "../../core/version.ts"
+import { diskSide, receivedMemory } from "../../disk-side.ts"
+import type { TestMemory } from "../api/memory.ts"
 
 /** For the volumes that are looked at in here. Nobody waits for it before this Worker listens, or the first message would be lost. */
 const chosen = chooseCore(process.env.LAB_CORE, coreFile)
@@ -43,8 +45,7 @@ export const Device = {
   TAKEN: "taken over",
 } as const
 export type Device = (typeof Device)[keyof typeof Device]
-export interface RefusingDisk {
-  readonly memory: SharedArrayBuffer
+export interface RefusingDisk extends TestMemory {
   readonly at: KernelLayout
   /** What each write finds, once the volume is mounted. */
   readonly writes: readonly Device[]
@@ -178,14 +179,16 @@ class RefusingFile extends MemoryFile implements OpenFile {
 
 async function serve(refusing: RefusingDisk): Promise<void> {
   await chosen
-  const { memory, at, writes, rest, late, isCleared = false, isSilent = false } = refusing
+  const { at, writes, rest, late, isCleared = false, isSilent = false } = refusing
+  const memory = receivedMemory(refusing)
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   const device = new RefusingFile(new LateProgram(w, late), isCleared, isSilent)
   const file = new ToldFile(
     device,
     progressTeller(w, () => tell(Told.MOVED)),
   )
-  const disk = openVolume(memory, at, DISK, file)
+  const side = diskSide(memory, at)
+  const disk = side.wakes(openVolume(memory, at, file, undefined, undefined, side.make))
   // All names in memory, because the page can't wait for them.
   disk.loader.names(ROOT_INO)
   disk.commit()

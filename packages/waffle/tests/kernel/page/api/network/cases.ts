@@ -17,7 +17,7 @@ const HOSTS = "/etc/hosts"
 const HERE = ["::1", "127.0.0.1"]
 const AWAY = ["fe80::5", "2001:db8::1", "192.0.2.5"]
 const IN_ORDER = HERE.concat("::ffff:0.0.0.0", "0.0.0.0", "::", AWAY)
-/** With the core in TypeScript a socket of IPv6 has the address `::1` also when it talks to one of IPv4. */
+/** `0.0.0.0` and its form for IPv6 are alike for Linux, so they stay in the order of the file. */
 const OLDER_ORDER = HERE.concat("0.0.0.0", "::", "::ffff:0.0.0.0", AWAY)
 const FAR = "203.0.113.7"
 const FOLDER = "/tmp"
@@ -269,7 +269,7 @@ export const networkCases: readonly PageCase[] = [
       // With the file that every system has.
       const own = await filesystem.readText(HOSTS)
       const local = await both("localhost")
-      const wanted = String(place.isInRust ? IN_ORDER : OLDER_ORDER)
+      const wanted = String(IN_ORDER)
       // `0.0.0.0` and its form for IPv6 are alike for Linux, so they stay in the order of the file.
       const lines = OLDER_ORDER.toReversed().map((address) => `${address} all.test\n`)
       await filesystem.writeFile(HOSTS, lines.join(""))

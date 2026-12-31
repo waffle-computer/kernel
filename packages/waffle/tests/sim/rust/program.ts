@@ -2,13 +2,13 @@
  * The calls of a program on the kernel's core in Rust. No program runs here, so these do what the part beside one does, in
  * `crates/kernel/bridge`: they put its bytes on the stage or take them from there, wait, and make a step again until it is over.
  */
+import type { WorkerKernel } from "../../../kernel/worker/task/binding.ts"
 import type { HostCalls } from "../../../kernel/core/host-calls.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
 import { PROGRAM } from "../../../kernel/core/area.ts"
 import { answerOf, valueOf } from "../../../kernel/core/reply.ts"
 import { Answer, Claimed, Shown, Step } from "../../../kernel/core/shared-numbers.ts"
 import { type Ctl, EVENT_BYTES as EPOLL_EVENT_BYTES } from "../../../kernel/tables/events.ts"
-import type { Kernel } from "../../kernel/core.ts"
 import type { LockKind, LockMode } from "../../../kernel/tables/file-locks.ts"
 import type { MaskChange } from "../../../kernel/tables/process.ts"
 import { PIPE_BUF } from "../../../kernel/tables/layout.ts"
@@ -65,6 +65,7 @@ export interface ProgramExports {
   /** Where in memory it has written its answer: two numbers as in a reply, and then who has sent the signal. */
   take_signal_into(caller: number, signals: number, how: number): number
   kill(caller: number, pid: number, signal: number): number
+  kill_group(caller: number, group: number, signal: number): number
 }
 const UPPER_HALF = 32n
 /** The 64 bits that a program gives a watch as its number. */
@@ -107,7 +108,7 @@ export class ProgramInRust {
   /** A step of the write has waited, so the next one goes on with the same call. */
   private hasWaited = false
   constructor(
-    private readonly kernel: Kernel,
+    private readonly kernel: WorkerKernel,
     private readonly slot: number,
     /** Somebody has called the thread. It may be told to leave, and then this throws. */
     private readonly woken: () => void = () => {},
@@ -169,7 +170,13 @@ export class ProgramInRust {
   }
 
   /** A long one takes several steps, and only the first of them waits. */
-  read(fd: number, into: Uint8Array): number {
+  read(fd: number, into: Uint8Array, report?: (count: number) => void): number {
+    const count = this.readInto(fd, into)
+    // Releasing files may take the lock again, but cannot change the answer.
+    report?.(count)
+    return this.over(count)
+  }
+  private readInto(fd: number, into: Uint8Array): number {
     const { core, calls, caller } = this
     let length: number = into.length > core.stage.length ? Step.MORE | Step.IN_PLACE : Step.WHOLE
     let done = 0
@@ -180,7 +187,7 @@ export class ProgramInRust {
         how = now
         return calls.read(caller, fd, wanted, now)
       })
-      if (came < 0) return this.over(done > 0 ? done : came)
+      if (came < 0) return done > 0 ? done : came
       const isShown = came > core.stage.length
       if (isShown && !this.takeShown(fd, into.subarray(done), came, how)) {
         length = Step.MORE
@@ -190,8 +197,7 @@ export class ProgramInRust {
       const isLong = came === core.stage.length && wanted > came
       if (done === 0 && isLong) isNoFile(Number(calls.rest(caller)))
       done += came
-      if (isShown || came < Math.min(wanted, core.stage.length) || done === into.length)
-        return this.over(done)
+      if (isShown || came < Math.min(wanted, core.stage.length) || done === into.length) return done
     }
   }
   /** Copies what a step has shown without the lock, and takes it out. False when somebody else has read there meanwhile. */
@@ -347,5 +353,8 @@ export class ProgramInRust {
   }
   kill(pid: number, signal: number): number {
     return this.onceFree(() => this.calls.kill(this.caller, pid, signal))
+  }
+  killGroup(group: number, signal: number): number {
+    return this.onceFree(() => this.calls.kill_group(this.caller, group, signal))
   }
 }

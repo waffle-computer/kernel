@@ -23,12 +23,11 @@ export const InTypeScript = {
     "changed-one-turn-later",
     "a lock through whenTaken",
     Source.TURNS,
-    "    if (this.rust) return this.rust.make(call)\n",
-    `    if (this.rust) return this.lock.whenTaken(async () => {
+    "() => this.rust.make(call)",
+    `() => this.lock.whenTaken(async () => {
       await Promise.resolve()
-      return this.changes()
-    })
-`,
+      return this.rust.make(call)
+    })`,
   ),
   WAITER: guarded(
     "waiter-reads-with-the-lock-in-typescript",
@@ -36,7 +35,9 @@ export const InTypeScript = {
     Source.TURNS,
     "  return () => pair.change()\n",
     `  return () => {
-    kernel.update(() => kernel.words[FIRST])
+    kernel.take()
+    void kernel.words[FIRST]
+    kernel.mutex.drop()
     pair.change()
   }
 `,
@@ -45,58 +46,41 @@ export const InTypeScript = {
     "closes-in-typescript",
     TAKE,
     join(PARTS, "host.ts"),
-    "    return this.core.close(slot, fd)!\n",
-    `    const { core, kernel } = this
-    kernel.core = undefined
-    const answer = kernel.close(slot, fd)
-    kernel.core = core
-    return answer
+    "    return this.core.close(slot, fd)\n",
+    `    this.kernel.take()
+    return this.core.close(slot, fd)
 `,
   ),
   FAST: guarded(
     "page-frees-files-in-typescript",
-    "a change of a file",
+    "a lock through whenTaken",
     join(PARTS, "fast", "fast-program.ts"),
-    "(wasm ? freeDeleted(kernel, LAST_LOCK_MS) : files.reapLater())",
-    "files.lock.whenTaken(() => files.end())",
-  ),
-  PAGE_FAST: guarded(
-    "page-closes-with-a-fast-call-in-typescript",
-    "a fast call of the page",
-    join(PARTS, "fast", "fast-program.ts"),
-    "  if (plan.givesUp) return giveUp(tables, context)\n",
-    `  fastCallsFor(tables, PAGES_ROW).close(COPY)
-  if (plan.givesUp) return giveUp(tables, context)
-`,
+    "freeDeleted(kernel, LAST_LOCK_MS)\n",
+    "kernel.mutex.whenTaken(() => kernel.core!.reapStep())\n",
   ),
   DISMISS: guarded(
     "page-dismisses-workers-in-typescript",
     TAKE,
     join(PARTS, "host.ts"),
     "    this.core.dismissAll()\n",
-    `    const { kernel } = this
-    const { pageCore } = kernel
-    kernel.pageCore = undefined
-    try {
-      kernel.dismissAll()
-    } finally {
-      kernel.pageCore = pageCore
-    }
+    `    this.kernel.take()
+    this.core.dismissAll()
 `,
   ),
   TERMINAL: guarded(
     "page-looks-with-the-lock-in-typescript",
     "a lock through whenTaken",
     TERMINAL,
-    "    if (!look) return void (await",
-    "    if (!look || kernel.pageCore) return void (await",
+    "    const words = await kernel.whenFree(() => look(ROW, T.Rules))\n",
+    "    const words = await kernel.mutex.whenTaken(() => look(ROW, T.Rules))\n",
   ),
   TRY_UPDATE: guarded(
     "page-tries-to-read-the-terminal-in-typescript",
     "a nonblocking lock",
     TERMINAL,
-    "    const words = await kernel.whenFree(() => look(ROW, T.Rules))",
-    `    if (kernel.tryUpdate(() => read(kernel, ROW))) return
-    const words = await kernel.whenFree(() => look(ROW, T.Rules))`,
+    "    const words = await kernel.whenFree(() => look(ROW, T.Rules))\n",
+    `    if (kernel.mutex.tryTake()) return read(kernel, ROW)
+    const words = await kernel.whenFree(() => look(ROW, T.Rules))
+`,
   ),
 } as const

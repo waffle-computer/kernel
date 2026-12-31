@@ -1,6 +1,6 @@
-import { OpenFlag, ROOT_INO, Errno } from "../../../../kernel/tables/files.ts"
+export { useRust } from "./mounted.ts"
+import { OpenFlag, Errno } from "../../../../kernel/tables/files.ts"
 import { PAGE, type Sizes as StoreSizes } from "../../../../kernel/tables/store.ts"
-import type { SharedStore } from "../../../kernel/core.ts"
 import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
 import { SEGMENT } from "../../../../store/disk/space.ts"
@@ -19,7 +19,7 @@ import {
   roomAfterDeletion,
 } from "./full-volume.ts"
 import { Gap } from "./left-out-input.ts"
-import type { Mounted } from "./mounted.ts"
+import type { Mounted, SearchStore } from "./mounted.ts"
 import {
   firstLoose,
   flushAhead,
@@ -267,9 +267,9 @@ function withoutTrees(file: MemoryFile): Mounted {
   tab.disk.checkpointAt = Infinity
   return tab
 }
-function make(store: SharedStore, names: readonly string[]): void {
+function make(store: SearchStore, names: readonly string[]): void {
   for (const name of names) {
-    const h = store.open(ROOT_INO, name, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    const h = store.open(name, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
     if (h < 0) throw new Error(`${name}: ${h}`)
     store.close(h)
   }
@@ -355,7 +355,7 @@ function refusedMark(refusals: number, told: Answered): void {
   refusing.isRefusing = false
   second.disk.save()
   if (told === Answered.LATER) second.disk.answer(ticket)
-  const errno = second.store.waitSync(ticket)
+  const errno = second.store.saved(ticket)
   const detail = `it hears ${errno}, ${told}, after ${refusals} refusals`
   if (told === Answered.LATER && errno !== 0)
     fails(FixedCheck.SAVED, "a sync fails although there is room again", detail)

@@ -7,28 +7,17 @@
  */
 import { readZoneEntryTzif } from "../../../core/tz/loader.ts"
 import { isZoneDirectory, lookupZoneEntry, type ZoneEntry } from "../../../core/tz/lookup.ts"
-import { FileType, OpenFlag, ROOT_INO, type Stat, Time } from "../../tables/files.ts"
-import { SYSTEM_PAGES } from "../../tables/store.ts"
-import { Volumes } from "../../core.ts"
-import type { PageFiles } from "../page-files.ts"
 import type { AsRoot } from "./as-root.ts"
 import type { Supplies } from "./supplies.ts"
 
 export const ZONES = "/usr/share/zoneinfo"
-const FOLDER = "/etc"
-export const LOCALTIME = `${FOLDER}/localtime`
+export const LOCALTIME = "/etc/localtime"
 /** What stands for a zone's contents: these letters, which each such file begins with, and the number of the contents. */
 const TZIF = 0x66695a54
 const SOURCE_WORDS = 8
-const FILE_MODE = 0o444
-const OURS = 0n
-
-/** A link that we made has no time. One that somebody else has made stays, whatever the page's zone is. */
-const isOurs = ({ type, times }: Stat): boolean =>
-  type === FileType.LINK && times[Time.MODIFIED] === 0 && times[Time.MODIFIED + 1] === 0
 
 export class Zones {
-  private root!: AsRoot<PageFiles>
+  private root!: AsRoot
   /** The contents that `supplies` knows. Some zones have the same. */
   private readonly given = new Set<number>()
 
@@ -40,63 +29,11 @@ export class Zones {
   ) {}
 
   /** Before the first program. */
-  async open(root: AsRoot<PageFiles>): Promise<void> {
+  async open(root: AsRoot): Promise<void> {
     this.root = root
     const { files } = root
-    const { inRust } = files
-    if (inRust)
-      return root.made(inRust.system.zones(files, ZONES, { path: LOCALTIME, target: this.target }))
-    await root.act(ZONES, () => files.makeDirs(ZONES))
-    // Zones that somebody has put into the volume are used instead of these.
-    if (await this.isEmpty()) await this.mount()
-    await this.link()
-  }
-  private isEmpty(): Promise<boolean> {
-    const { root } = this
-    const { files } = root
-    const open = (): number => files.open(ROOT_INO, ZONES, OpenFlag.DIRECTORY, 0)
-    return root.using(ZONES, open, async (handle) => {
-      let isEmpty = true
-      const see = (name: string): boolean => (isEmpty = name === "." || name === "..")
-      await root.act(ZONES, () => files.readdir(handle, 0, see))
-      return isEmpty
-    })
-  }
-  private async mount(): Promise<void> {
-    const { root } = this
-    const { files } = root
-    const volumes = new Volumes(files)
-    const options = { pages: SYSTEM_PAGES, hasOwnRoom: true }
-    await root.act(ZONES, () => volumes.mount(ZONES, options))
-    await root.act(ZONES, () => files.awaitNames(ZONES))
-  }
-  private get target(): string {
-    return `${ZONES}/${this.zone}`
-  }
-  private async link(): Promise<void> {
-    const { root, target } = this
-    const { files } = root
-    const old = await root.statOf(LOCALTIME)
-    if (old && (!isOurs(old) || (await this.targetOf(LOCALTIME)) === target)) return
-    if (old) await root.act(LOCALTIME, () => files.unlink(ROOT_INO, LOCALTIME))
-    else await root.act(FOLDER, () => files.makeDirs(FOLDER))
-    await root.act(LOCALTIME, () => files.symlink(target, ROOT_INO, LOCALTIME))
-    const open = (): number => files.open(ROOT_INO, LOCALTIME, OpenFlag.PATH | OpenFlag.NOFOLLOW, 0)
-    await root.using(LOCALTIME, open, (handle) =>
-      root.act(LOCALTIME, () => files.utimes(handle, OURS, OURS)),
-    )
-  }
-  private async targetOf(path: string): Promise<string> {
-    const { root } = this
-    const { files } = root
-    let target = ""
-    await root.act(path, () => {
-      const found = files.readlink(ROOT_INO, path)
-      if (typeof found === "number") return found
-      target = found
-      return 0
-    })
-    return target
+    const localtime = { path: LOCALTIME, target: `${ZONES}/${this.zone}` }
+    await root.made(files.inRust.system.zones(files, ZONES, localtime))
   }
 
   /** Puts the file of a zone there, when a program asks for one that has none. */
@@ -105,19 +42,11 @@ export class Zones {
     const { root } = this
     const { files } = root
     const id = path.slice(ZONES.length + 1)
-    const { inRust } = files
-    if (isZoneDirectory(id)) {
-      if (inRust) return root.made(inRust.system.zoneFolder(files, path))
-      await root.act(path, () => files.makeDirs(path))
-      await root.act(path, () => files.awaitNames(path))
-      return
-    }
+    const { system } = files.inRust
+    if (isZoneDirectory(id)) return root.made(system.zoneFolder(files, path))
     const entry = lookupZoneEntry(id)
     if (!entry) return
-    const source = this.sourceOf(entry)
-    const { byteLength } = entry
-    if (inRust) return root.made(inRust.system.zone(files, path, source, byteLength))
-    await root.act(path, () => files.pend(path, source, byteLength, FILE_MODE))
+    await root.made(system.zone(files, path, this.sourceOf(entry), entry.byteLength))
   }
   private sourceOf(entry: ZoneEntry): Int32Array {
     const { given, supplies } = this

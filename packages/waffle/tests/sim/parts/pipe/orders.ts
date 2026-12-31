@@ -9,8 +9,7 @@ import { everyTurnOf, everyTwoTurnsOf } from "../every-turn.ts"
 import { BEGAN_ANEW, TAKEN_BACK } from "./beginnings.ts"
 import { borrowerOf, N, ONE_STEP, type PipePlan, readerOf } from "./plan.ts"
 import { GROWN, IN_VAIN, OVERTAKEN, PipeMoment } from "./rules.ts"
-import { pipe } from "./suite.ts"
-import { LAST_PIECE, TriesMoment } from "./tries.ts"
+import { TriesMoment } from "./tries.ts"
 
 const planFor = (writes: readonly number[]): PipePlan => ({
   isChecked: false,
@@ -42,7 +41,6 @@ const trying: PipePlan = {
   leavesAfter: 1,
   writersTry: true,
 }
-const turnedAway = [TriesMoment.NO_ROOM, TriesMoment.PART] as const
 /** Three times as much as the small ring holds. Somebody else writes as much as one read takes, and then a byte. */
 const lending: PipePlan = {
   isChecked: false,
@@ -148,7 +146,6 @@ class Overtaking extends LockOrders<PipePlan> {
 const overtakingOf = (suite: ThreadSuite<PipePlan>, reaches: string, call: Overtaken) =>
   searchOf(suite, [reaches], (runner) => new Overtaking(runner, suite, call.plan, LONG).all(call))
 
-/** Whichever core the suite has. */
 export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
   "every-turn-of-a-pipe": everyTurnOf(suite, turns),
   "every-two-turns-of-a-pipe": everyTwoTurnsOf(suite, turns),
@@ -168,8 +165,7 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
     plans: [trying],
     first: LONG,
     other: readerOf(trying, 0),
-    // The core in Rust takes what fits of the last piece.
-    reaches: suite.wasm ? turnedAway : [...turnedAway, LAST_PIECE],
+    reaches: [TriesMoment.NO_ROOM, TriesMoment.PART],
   }),
   "every-end-of-a-write": everyEndOf(suite, {
     plans: [dying],
@@ -186,10 +182,7 @@ export const pipeSearchesOf = (suite: ThreadSuite<PipePlan>) => ({
   "a-pipe-that-grows": searchOf(suite, [GROWN], (runner) =>
     new Growing(runner, suite, lending, BORROWER).all(),
   ),
-})
-/** Only for the core in Rust: an empty pipe begins anew there, and long pieces are copied without the lock. */
-export const pipeSearchesOfRust = (suite: ThreadSuite<PipePlan>) => ({
-  // The writer comes when somebody has read the byte before its bytes.
+  // An empty pipe begins anew. The writer comes when somebody has read the byte before its bytes.
   "every-end-of-a-new-beginning": everyEndOf(suite, {
     plans: [{ ...plan, writes: [[ONE_STEP], [1]], ends: LONG }],
     mortal: LONG,
@@ -210,4 +203,3 @@ export const pipeSearchesOfRust = (suite: ThreadSuite<PipePlan>) => ({
     reaches: [PipeMoment.UNDONE],
   }),
 })
-export const pipeSearches = pipeSearchesOf(pipe)

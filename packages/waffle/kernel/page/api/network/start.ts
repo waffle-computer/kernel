@@ -1,7 +1,7 @@
 /** Everything behind `runtime.network()`. The page loads it with the first call. */
 import { Errno } from "../../../tables/layout.ts"
 import { FULL, Outside, SocketError } from "../../../sockets/outside.ts"
-import { KernelError } from "../../own/kernel-error.ts"
+import { KernelError } from "../../../tables/kernel-error.ts"
 import { ServerList } from "../../own/network/server-list.ts"
 import type { RuntimeNetwork } from "../../types/network.ts"
 import type { Page, Started } from "../page.ts"
@@ -35,7 +35,7 @@ export async function startNetwork(
       ending.mustGoOn()
       return local.listen(bind)
     },
-    lookup: lookupIn(later, ending, core !== undefined),
+    lookup: lookupIn(later, ending),
     getListenerSnapshot: () => servers.look(),
     subscribeListeners: (callback) => {
       ending.mustGoOn()

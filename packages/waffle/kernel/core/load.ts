@@ -14,10 +14,14 @@ const PLACE_BYTES = 2
  */
 function bridgesIn(kernel: WebAssembly.Module): Promise<WebAssembly.Module[]> {
   const [section] = WebAssembly.Module.customSections(kernel, BRIDGE_SECTION)
-  if (!section) throw new Error(`the kernel's module has no ${BRIDGE_SECTION} in it`)
+  if (!section)
+    throw new WebAssembly.LinkError(`the kernel's module has no ${BRIDGE_SECTION} in it`)
+  if (section.byteLength < PLACE_BYTES) throw new WebAssembly.LinkError("missing bridge offset")
+  const place = new DataView(section).getUint16(0, true)
   const shared = new Uint8Array(section, PLACE_BYTES)
+  if (place + ALONE.length > shared.length) throw new WebAssembly.LinkError("invalid bridge offset")
   const alone = shared.slice()
-  alone.set(ALONE, new DataView(section).getUint16(0, true))
+  alone.set(ALONE, place)
   return Promise.all([alone, shared].map((bytes) => WebAssembly.compile(bytes)))
 }
 export const modulesFrom =

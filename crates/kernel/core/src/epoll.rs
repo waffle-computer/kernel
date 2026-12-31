@@ -80,7 +80,7 @@ fn control(
     };
     // All of this is in the order of Linux. These are always ready, and nobody may watch them.
     let behind = Behind::of(file.row().kind().get());
-    if matches!(behind, Behind::Store | Behind::Terminal | Behind::Folder) {
+    if matches!(behind, Behind::Store | Behind::Folder) {
         return Err(Errno::EPERM.into());
     }
     if !own.row().kind().is(FileKind::Epoll) || own == file {
@@ -136,8 +136,8 @@ fn look_at_quiet(locked: Locked, thread: Slot, now: Now, epoll: EpollId) -> Resu
         let row = watch.row();
         let ready = readiness(locked, thread, now, row.file().get(), Want::READ).unpack()?;
         let news = row.events().get().of(ready);
-        // Looking at a timer that is due tells its list, and so does whoever sends a signal. Only TypeScript sends some and tells
-        // nobody. Whoever wants to hear only of changes doesn't hear of those.
+        // Looking at a timer that is due tells its list, and so does whoever sends a signal. So whoever wants to hear only of changes
+        // hears of those there.
         let is_known = row.is_ready().get() || row.events().get().is_edge();
         if news.is_any() && !is_known {
             make_ready(locked, watch);
@@ -158,7 +158,7 @@ pub fn has_news(locked: Locked, thread: Slot, now: Now, epoll: EpollId) -> Resul
     }
     look_at_quiet(locked, thread, now, epoll)?;
     let first = first_with_news(locked, thread, now, epoll)?;
-    tell_no_more_before(locked, epoll, first)?;
+    tell_no_more_before(locked, epoll, first);
     let has_news = first.is_some();
     with_news.put((with_news.get() & !own) | (own * has_news as u64));
     asked.put(asked.get() | own);
@@ -270,7 +270,7 @@ fn tell(locked: Locked, me: Caller, now: Now, watch: WatchId, index: u32) -> Res
         tell_again(locked, watch);
     } else {
         // It waits for the next change. A pipe has to hear that somebody wants room in it.
-        lists_of(locked, row.file().get(), events.want(), news)?;
+        lists_of(locked, row.file().get(), events.want(), news);
     }
     Ok(news.is_any() as u32)
 }

@@ -11,7 +11,10 @@ import {
   InodeField as I,
   LONGEST_NAME,
   ModeFlag,
+  MountField,
+  MountState,
 } from "../../../kernel/tables/store.ts"
+import { mountRow, volumesOf } from "../../../kernel/tables/mounts.ts"
 import { Errno } from "../../../kernel/tables/layout.ts"
 import {
   newStat,
@@ -20,6 +23,23 @@ import {
   type Stat as StoreStat,
 } from "../../../kernel/tables/files.ts"
 import type { World } from "../world.ts"
+
+/**
+ * Whether the directory in this row is the top of a mounted volume, or has one below it. By the rows and not by the paths, because a
+ * volume can hide a directory that has the same path as one of its own.
+ */
+export function hasVolumes({ at, w }: Pick<FileRows, "at" | "w">, row: number): boolean {
+  const parentOf = (directory: number): number => w[at.inode + directory * I.WORDS + I.PARENT]!
+  const isIn = (volume: number): boolean => {
+    let directory = w[mountRow(volume) + MountField.ROOT]!
+    while (directory !== row && directory !== ROOT_INO) directory = parentOf(directory)
+    return directory === row
+  }
+  // The top of one that is ending still says where it was, but no name leads there.
+  const isMounted = (volume: number): boolean =>
+    w[mountRow(volume) + MountField.STATE] === MountState.MOUNTED
+  return volumesOf(w).filter(isMounted).some(isIn)
+}
 
 const SEARCH = { OWNER: 0o100, GROUP: 0o010, OTHER: 0o001 } as const
 

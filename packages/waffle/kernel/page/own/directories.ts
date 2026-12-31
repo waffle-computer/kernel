@@ -3,10 +3,10 @@
  * released or the runtime ends.
  */
 import { Errno, VfsErrnoError } from "../../../vfs/errno.ts"
-import { OpenFlag, ROOT_INO } from "../../tables/files.ts"
+import { OpenFlag } from "../../tables/files.ts"
 import type { PageFiles } from "../page-files.ts"
 import { toStore } from "./files/paths.ts"
-import { ROOT } from "./files/rights.ts"
+import { must } from "./files/steps.ts"
 import { Session } from "./rooted/session.ts"
 
 interface Held {
@@ -31,12 +31,10 @@ export class Directories {
     return session.call(async () => {
       const { steps } = session
       const name = toStore(path)
-      const flags = OpenFlag.DIRECTORY | OpenFlag.PATH
-      const handle = await steps.step(
+      const flags = OpenFlag.DIRECTORY | OpenFlag.READ
+      const handle = must(
+        await steps.call((rust, acts) => rust.open(name, flags, 0, { acts })),
         name,
-        () => files.open(ROOT_INO, name, flags, 0),
-        ROOT,
-        (rust, acts) => rust.open(name, OpenFlag.DIRECTORY | OpenFlag.READ, 0, { acts }),
       )
       const close = async (): Promise<void> => {
         await steps.step(name, () => files.close(handle))

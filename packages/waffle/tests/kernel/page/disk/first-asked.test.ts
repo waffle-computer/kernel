@@ -6,11 +6,15 @@ import { TABLES_VERSION } from "../../../../kernel/tables-version.ts"
 import { Noted } from "./noting-disk-worker.ts"
 import { DISK_OWNER, G } from "../../../../kernel/tables/layout.ts"
 import { diskStart } from "../../../../kernel/core/disk/parts.ts"
-import { Kernel, wordsOf } from "../../core.ts"
+import { wordsOf } from "../../core.ts"
 import { kernelLayout } from "../../../../kernel/tables/memory.ts"
+import { MEMORY_PAGES } from "../../../../kernel/tables/store.ts"
+import { PagesInRust } from "../../../../kernel/core/disk/pages.ts"
+import { FileInMemory } from "../../../../store/disk/memory-file.ts"
+import { openInMemory } from "../../../../store/disk/volume.ts"
 import { Core, modulesFor } from "../../core/builds.ts"
-import { coreFile, isInRust } from "../../core/files.ts"
-import { diskFrom } from "../../hosts/core-from-in-rust.ts"
+import { cacheOf } from "../../core/version.ts"
+import { coreFile } from "../../core/files.ts"
 
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
@@ -34,39 +38,35 @@ test("a disk Worker has the site's folder before it asks for its first lock", as
   expect(said).toEqual([Noted.FOLDER, Noted.ANSWER, Noted.LOCK, { otherLocks: true }])
 })
 
-test.skipIf(!isInRust())(
-  "linking the disk leaves its area to its current owner and skips the bridge",
-  async () => {
-    const at = kernelLayout()
-    const modules = (await modulesFor(Core.RUST, coreFile, at))!
-    let reads = 0
-    const area = areaOf(modules, at, DISK_OWNER)
-    const previous = 0xa5
-    area.fill(previous)
-    const { kernel, begin } = diskStart(
-      {
-        memory: wordsOf(modules),
-        at,
-        core: {
-          ...modules,
-          get bridge() {
-            reads++
-            return modules.bridge
-          },
-        },
+test("linking the disk leaves its area to its current owner and skips the bridge", async () => {
+  const at = kernelLayout()
+  const modules = await modulesFor(Core.RUST, coreFile, at)
+  let reads = 0
+  const area = areaOf(modules, at, DISK_OWNER)
+  const previous = 0xa5
+  area.fill(previous)
+  const memory = wordsOf(modules)
+  const { kernel, begin } = diskStart({
+    memory,
+    at,
+    core: {
+      ...modules,
+      get bridge() {
+        reads++
+        return modules.bridge
       },
-      diskFrom,
-    )
-    expect(kernel).not.toBeInstanceOf(Kernel)
-    expect(area.every((value) => value === previous)).toBe(true)
-    expect(begin().make).toBeFunction()
-    expect(area.every((value) => value === 0)).toBe(true)
-    // Simulate a note left while the disk had the lock. Even a terminal closed since then must have its bit cleared.
-    kernel.take()
-    kernel.words[G.Notes] = 1
-    kernel.mutex.drop()
-    expect(kernel.words[G.Notes]).toBe(0)
-    expect(kernel.mutex.holder).toBe(0)
-    expect(reads).toBe(0)
-  },
-)
+    },
+  })
+  expect(area.every((value) => value === previous)).toBe(true)
+  const { make } = begin()
+  expect(area.every((value) => value === 0)).toBe(true)
+  const disk = openInMemory(memory, at, new FileInMemory(), MEMORY_PAGES, make)
+  expect(cacheOf(disk)).toBeInstanceOf(PagesInRust)
+  // Simulate a note left while the disk had the lock. Even a terminal closed since then must have its bit cleared.
+  kernel.take()
+  kernel.words[G.Notes] = 1
+  kernel.mutex.drop()
+  expect(kernel.words[G.Notes]).toBe(0)
+  expect(kernel.mutex.holder).toBe(0)
+  expect(reads).toBe(0)
+})

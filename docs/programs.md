@@ -1,14 +1,14 @@
 # Programs and userland
 
 A Waffle process can start from an executable file in the virtual filesystem,
-a registered program or a trusted host command. [Waffle OS](https://github.com/waffle-computer/os)
+or a registered program. [Waffle OS](https://github.com/waffle-computer/os)
 builds a shell and workspace on the kernel. An app can also run one tool
 directly through [`runtime.run()`](guides/run-an-installed-command.md).
 
 ## Run a file
 
 Write the final Wasm bytes with execute permission. The kernel checks the
-mount and inode on each launch and leases the selected file revision.
+mount and inode on each launch and reads the executable.
 For prepared files, give the page trusted receipts at startup.
 
 ```ts
@@ -28,9 +28,8 @@ and [how to compile a guest](guides/run-a-wasi-program.md).
 
 ## Choose a set of commands
 
-The [quickstart](getting-started.md) installs `grep` from a program release on demand.
-That writes an executable marker and registers metadata. The first execution
-loads the command. [Choose individual programs or preload](guides/configure-program-loading.md)
+[Install a package](guides/install-program-packages.md) to make its programs
+available by name. [Choose individual programs or preload](guides/configure-program-loading.md)
 when the page needs only part of a family.
 
 The base command set in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes)
@@ -40,7 +39,7 @@ packages on npm are [older and don't run on the current runtime](status.md).
 
 | Optional family    | Execution and dependencies                                                   |
 | ------------------ | ---------------------------------------------------------------------------- |
-| `git-wasi`         | Upstream Git 2.56.0 built with `NO_PTHREADS` and fork-to-exec. GPL-2.0-only. |
+| `git-wasi`         | Upstream Git 2.56.0 built with `NO_PTHREADS`. GPL-2.0-only. |
 | `python`           | CPython 3.15.2 with its standard library in one archive.                     |
 | `awk`, `jq`, `tar` | WASI builds of One True Awk, jq and libarchive's bsdtar.                     |
 | `diffutils`        | GNU `diff` and `cmp`. GPL-3.0-or-later.                                      |

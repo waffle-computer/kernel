@@ -1,6 +1,6 @@
 # Bundlers and production headers
 
-The runtime has files of its own: its Workers, and `wafflify.wasm` for `fork`. A Vite app needs only `waffle()` from `@waffle-os/runtime/vite`, which also sends the isolation headers in dev and preview. With another build tool, see [which files you have to serve](#without-vite). In production, your own server sends the headers.
+The runtime loads its Workers and Wasm modules from your server. A Vite app needs only `waffle()` from `@waffle-os/runtime/vite`, which also sends the isolation headers in dev and preview. With another build tool, see [which files you have to serve](#without-vite). In production, your own server sends the headers.
 
 ## Production isolation headers
 
@@ -19,9 +19,9 @@ In Vite or another bundler that makes files from `new Worker(new URL(..., import
 ```ts
 import { probeRuntimeSupport } from "@waffle-os/runtime";
 
-const support = await probeRuntimeSupport();
-if (!support.worker || !support.sharedArrayBuffer) {
-  throw new Error("Cross-origin isolation and module workers are required");
+const support = await probeRuntimeSupport({ jspi: true });
+if (!support.worker || !support.sharedArrayBuffer || !support.jspi) {
+  throw new Error("Waffle needs cross-origin isolation, module Workers and JSPI");
 }
 ```
 
@@ -31,15 +31,29 @@ In builds with `Bun.build` or `esbuild`, `probeRuntimeSupport()` cannot load its
 if (
   !globalThis.crossOriginIsolated ||
   typeof SharedArrayBuffer !== "function" ||
-  typeof Worker !== "function"
+  typeof Worker !== "function" ||
+  !("Suspending" in WebAssembly) ||
+  !("promising" in WebAssembly)
 ) {
-  throw new Error("Cross-origin isolation, SharedArrayBuffer, and Worker are required");
+  throw new Error("Cross-origin isolation, SharedArrayBuffer, Workers and JSPI are required");
 }
 ```
 
+## Compress Wasm files
+
+Some servers skip `.wasm` when compressing responses. Serve these files with
+`Content-Type: application/wasm` and enable Brotli or gzip for that type.
+
+Open the browser's Network panel, disable the cache and reload. Run the command
+that downloads the file. Select its `.wasm` response. If the request offered
+`br` or `gzip` in `Accept-Encoding`, look for
+[`Content-Encoding`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Encoding)
+in the response. Without it the server sent the full file.
+Compare the transferred size with the decoded size after changing the server.
+
 ## Without Vite
 
-`createRuntime()` starts its Workers as `new Worker(new URL("…", import.meta.url), { type: "module" })` and finds `wafflify.wasm` with `new URL("…", import.meta.url)`. A bundler that knows both forms, also for TypeScript inside `node_modules`, makes these files itself. You then set no option and copy nothing. This is tested with Vite only.
+`createRuntime()` starts its Workers as `new Worker(new URL("…", import.meta.url), { type: "module" })` and finds its Wasm modules with `new URL("…", import.meta.url)`. A bundler that knows both forms, also for TypeScript inside `node_modules`, makes these files itself. You then set no option and copy nothing. This is tested with Vite only.
 
 `Bun.build` and `esbuild` leave the addresses as they are, so the page would ask for files that nobody has made. Make the files yourself, put them in one folder, and name it:
 
@@ -49,6 +63,8 @@ const runtime = createRuntime({ files: "./runtime/" });
 
 | File in the folder | Made from, in `@waffle-os/runtime` | Loaded |
 | --- | --- | --- |
+| `kernel.wasm` | `kernel/core/kernel.wasm`, unchanged | At every start. The page shares the compiled module with its Workers. |
+| `kernel-lanes.wasm` | `kernel/core/kernel-lanes.wasm`, unchanged | For the first program that runs JavaScript in its Worker |
 | `worker.js` | `kernel/worker/worker.ts` | At every start. It runs programs. |
 | `disk-worker.js` | `kernel/page/disk-worker.ts` | At a start with saved files, or when files in memory need more room |
 | `admission-worker.js` | `kernel/worker/admission/worker.ts` | For the first large program that no build has prepared |
@@ -70,6 +86,7 @@ bun build $from/kernel/worker/admission/worker.ts --outfile $to/admission-worker
 bun build $from/kernel/lane/worker.ts --outfile $to/lane-worker.js --target browser --minify
 bun build $from/kernel/lane/runner.ts --outfile $to/runner.js --target browser --minify
 bun build $from/browser/display/worker-entry.ts --outfile $to/display-worker.js --target browser --minify
+cp $from/kernel/core/kernel.wasm $from/kernel/core/kernel-lanes.wasm $to/
 cp $from/interrupt/wafflify.wasm $to/
 mkdir -p $to/programs
 echo '{ "programs": [] }' > $to/programs/manifest.json
@@ -85,9 +102,11 @@ echo '{ "programs": [] }' > $to/programs/manifest.json
 
 On [Node and Bun](node-host.md), leave out `files` and `workers`.
 
-Serve the output with the [isolation headers](#production-isolation-headers). Some servers skip compression for `.wasm` files. Enable gzip or Brotli for `application/wasm` and check the `Content-Encoding` response header for `wafflify.wasm`.
+Serve the output with the [isolation headers](#production-isolation-headers). Some servers skip compression for `.wasm` files. Enable gzip or Brotli for `application/wasm` and check the `Content-Encoding` response header for `kernel.wasm`, which every start loads.
 
 ### When a file is missing
+
+If `kernel.wasm` is missing, or lays out its shared tables in another way than the page, the start fails with a `RuntimeFileError` that has the file's address in `url`. A kernel from another release can have the same layout, and then it loads. So publish all files from one version of the package. After you put the right file there, the page can start again without a reload: `await runtime.dispose()` on the runtime that failed, then call `createRuntime()`. A `kernel-lanes.wasm` that is missing or doesn't fit the kernel shows only when a program with an adapter starts. That program can't run, [`onError`](../runtime-startup.md#a-file-for-programs-with-an-adapter) gets the same kind of error, and other programs go on. The next program with an adapter asks the server for the file again, in the same runtime.
 
 If the program Worker's or the disk Worker's file is missing, the start fails: `filesystem.ready()` and every other call reject with `cannot load`, and the address. Many servers answer an unknown address with the app's page, and the browser refuses to run that as a Worker. The error is the same. [Troubleshooting](../troubleshooting.md#cannot-load-and-the-address-of-a-worker) says what to do. A missing `wafflify.wasm` shows only when [a program forks](../troubleshooting.md#cannot-fork-or-fork-fails-with-eio).
 
@@ -102,7 +121,7 @@ The dev server gives plain files such as `wafflify.wasm` only from folders that 
 
 `waffle()` also builds each Worker, including your app's own, as one ES module file. What such a file exports stays, so an app can name a program's [adapter](program-adapters.md) with `./adapter.ts?worker&url`. The runtime starts Workers again and again, and a split one would load its chunks in stages each time. The display service that the runtime starts is the exception: it starts once per page and keeps its chunks, so WebGPU replay loads only when a guest opens the GPU. `@waffle-os/runtime/workers/display` builds as one file, so you can also inline it with `?worker&inline`.
 
-Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a repeated command makes no network requests. Under `no-store` every new Worker downloads its file again.
+Serve the content-hashed Worker files with `Cache-Control: public, max-age=31536000, immutable`. Browsers then reuse them, and a new Worker can reuse a cached script. Under `no-store` every new Worker downloads its file again.
 
 See [Troubleshooting](../troubleshooting.md) for startup errors and worker boot failures.
 
@@ -110,10 +129,9 @@ See [Troubleshooting](../troubleshooting.md) for startup errors and worker boot 
 
 Publish immutable chunks, workers and Wasm before the HTML that references
 them. Retain the full set while an old page could still request its first
-lazy import. A cached page may never have fetched the process service.
+lazy import. A cached page may still need the code that opens a rooted folder.
 
-`wafflify.wasm` is one of these files. The first `fork` downloads it, so its
-absence shows only once a program forks. Listen with
+`wafflify.wasm` is one of these files. A `fork` downloads it when the program has no usable fork copies. Listen with
 [`onError`](../runtime-startup.md#files-that-fail-to-load-later) to tell an
 outdated page from a dropped connection.
 
@@ -127,7 +145,7 @@ The [load recovery example](../examples/asset-load-recovery.ts) exports
    user choose whether to reload. A guest exit alone says nothing about
    the availability of a script.
 3. In `preserve()`, pause writers, save editor buffers and await
-   `runtime.filesystem.flush()`. Export memory-backed data separately.
+   `runtime.filesystem.sync()`. Export memory-backed data separately.
    If saving fails, keep the page open with the buffers available.
 4. Call `reload()` on explicit request. It coalesces calls and records a
    verified `sessionStorage` guard after preservation. A previous attempt or

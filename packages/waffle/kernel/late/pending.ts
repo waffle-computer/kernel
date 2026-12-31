@@ -1,12 +1,8 @@
 /** The page's side of files and names that come when a program first wants them. */
-import { Errno, newStat, ROOT_INO } from "../tables/files.ts"
-import {
-  type Files,
-  type Kernel,
-  type PageFilesInRust,
-  type QuestionsInRust,
-  unlessTold,
-} from "../core.ts"
+import { Errno, newStat } from "../tables/files.ts"
+import type { Tables } from "../tables/readers.ts"
+import { unlessTold } from "../core.ts"
+import type { PageFiles } from "../page/page-files.ts"
 import type { Question } from "../worker/task/questions.ts"
 import { unlessAborted } from "./aborts.ts"
 import { hexOf } from "./source.ts"
@@ -45,10 +41,8 @@ export type Fill = (
   signal?: AbortSignal,
 ) => Promise<number>
 
-/** The page's own files, with the calls in Rust when the system has that core. */
-export interface LateFiles extends Files {
-  readonly inRust?: PageFilesInRust | undefined
-}
+/** What this needs of the page's files. */
+type LateFiles = Pick<PageFiles, "patient" | "hold" | "close" | "fstat" | "identityOf" | "inRust">
 interface Download {
   readonly key: string
   /** The row of the file, or of the directory. */
@@ -85,14 +79,12 @@ export class Pending {
   private readonly waiting: Waiting
 
   constructor(
-    private readonly kernel: Kernel,
+    kernel: Pick<Tables, "proc">,
     private readonly files: LateFiles,
     private readonly supplier: Supplier,
     private readonly fill: Fill,
-    /** The same tables through the core in Rust, in a system that has it. */
-    inRust: QuestionsInRust | undefined = files.inRust?.questions,
   ) {
-    this.waiting = new Waiting(kernel, inRust ?? files.questions)
+    this.waiting = new Waiting(kernel, files.inRust.questions)
   }
 
   /** A process waits for something. All that want the same share one download. */
@@ -141,21 +133,27 @@ export class Pending {
     { bytes, download }: Given = {},
   ): Promise<number> {
     const { files } = this
-    const handle = await files.patient(() => files.hold(ino, source))
+    const handle = await files.patient(() => {
+      signal.throwIfAborted()
+      return files.hold(ino, source)
+    })
     // They came between the program's look and its question, or the file has another row now. It looks again.
     if (handle <= 0) return handle
     if (download) download.handle = handle
+    let result: number
+    let closed: number
     try {
       if (download) download.hadName = await this.hasName(handle)
       const found = bytes ?? (await this.wait(source, signal, handle, download))
-      if (!found) return await this.whetherFilled(handle)
-      const errno = await this.fillAgain(ino, source, cut(found), signal)
-      if (errno === 0) this.tellFilled(ino)
-      return errno
+      result = found
+        ? await this.fillAgain(ino, source, cut(found), signal)
+        : await this.whetherFilled(handle)
+      if (found && result === 0) this.tellFilled(ino)
     } finally {
       if (download) download.handle = NO_HANDLE
-      await files.patient(() => files.close(handle))
+      closed = await files.patient(() => files.close(handle))
     }
+    return result === 0 ? closed : result
   }
   private wait(
     source: Int32Array,
@@ -214,7 +212,6 @@ export class Pending {
     signal: AbortSignal,
   ): Promise<number> {
     const { files, supplier } = this
-    const { inRust } = files
     // The directory has left memory, and its row belongs to another one. The program looks again, and asks with the new row.
     const isAnother = (): boolean => files.identityOf(dir) !== number
     if (isAnother()) return 0
@@ -224,20 +221,14 @@ export class Pending {
     if (!supplier.name) return -Errno.NOENT
     const path = `${above === "/" ? "" : above}/${name}`
     await supplier.name(path, signal)
-    return files.patient(() => {
-      if (inRust) return inRust.isThere(path)
-      files.actFor(0, 0)
-      return files.stat(ROOT_INO, path, false, newStat())
-    })
+    return files.patient(() => files.inRust.isThere(path))
   }
   /** Where the directory with this row is now, or a negative errno. */
   private async placeOf(row: number): Promise<string | number> {
     const { files } = this
-    const { inRust } = files
-    if (!inRust) return files.pathOf(row)
     let place = ""
     const errno = await files.patient(() => {
-      const now = inRust.placeOf(HERE, { from: row })
+      const now = files.inRust.placeOf(HERE, { from: row })
       if (typeof now === "number") return now
       place = now
       return 0

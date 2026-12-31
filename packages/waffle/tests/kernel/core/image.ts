@@ -21,6 +21,9 @@ export class Image implements Programs {
   find(source: Int32Array): number {
     return this.programs.findIndex((_, i) => standsFor(i).every((word, at) => word === source[at]))
   }
+  sizeOf(program: number): number {
+    return this.programs[program]!.length
+  }
   bytesOf(program: number): Uint8Array {
     this.shown++
     const act = this.meanwhile
