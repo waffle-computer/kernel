@@ -206,6 +206,36 @@ function runProducer(checkout: string, args: string[], prebuilt = false) {
   })
 }
 
+function copyProducerInputs(checkout: string) {
+  const repository = resolve(root, "../..")
+  for (const input of producerInputs)
+    cpSync(join(repository, input), join(checkout, input), { recursive: true })
+}
+
+test(
+  "a cold build distinguishes missing Cargo from a missing C linker",
+  () => {
+    const checkout = mkdtempSync(join(tmpdir(), "wafflify-build-"))
+    try {
+      copyProducerInputs(checkout)
+      const missing = runProducer(checkout, [])
+      expect(missing.exitCode).not.toBe(0)
+      expect(missing.stderr.toString()).toContain("Cargo was not found")
+      const cargo = "#!/bin/sh\necho 'error: linker `cc` not found' >&2\nexit 1\n"
+      writeFileSync(join(checkout, "cargo"), cargo, { mode: 0o755 })
+      const failed = runProducer(checkout, [])
+      expect(failed.exitCode).not.toBe(0)
+      const text = failed.stderr.toString()
+      expect(text).toContain("error: linker `cc` not found")
+      expect(text).toContain("install a C compiler")
+      expect(text).not.toContain("rustup target add")
+    } finally {
+      rmSync(checkout, { recursive: true, force: true })
+    }
+  },
+  testCap(2),
+)
+
 function expectRefusal(checkout: string, reason: RegExp) {
   const refusal = runProducer(checkout, [], true)
   expect(refusal.exitCode).not.toBe(0)
@@ -231,10 +261,8 @@ test(
   () => {
     const checkout = mkdtempSync(join(tmpdir(), "wafflify-ci-"))
     try {
-      const repository = resolve(root, "../..")
       const destination = join(checkout, "packages/waffle/interrupt")
-      for (const input of producerInputs)
-        cpSync(join(repository, input), join(checkout, input), { recursive: true })
+      copyProducerInputs(checkout)
       mkdirSync(destination, { recursive: true })
       for (const file of Object.values(WAFFLIFY_ASSETS))
         copyFileSync(join(root, "interrupt", file), join(destination, file))

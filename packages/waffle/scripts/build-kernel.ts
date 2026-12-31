@@ -12,6 +12,7 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { BRIDGE_SECTION } from "../kernel/abi/module-shape.ts"
 import { CORE_FILE, LANES_FILE } from "../kernel/core/source.ts"
+import { cargoHint } from "../tooling/built-wasm.ts"
 import {
   type Allowed,
   finishModule,
@@ -102,7 +103,7 @@ export function compile(
     })
   } catch (cause) {
     throw new Error(
-      `The kernel's core was not built. When the linker says that the initial memory is too small, the module has data of its own: a static, a text, or an array that is looked up. Without a Rust toolchain, install the pinned one and run rustup target add ${TARGET}.`,
+      `The kernel's core was not built. ${cargoHint(cause)} When the linker says that the initial memory is too small, the module has data of its own: a static, a text, or an array that is looked up.`,
       { cause },
     )
   }
