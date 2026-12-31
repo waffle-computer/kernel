@@ -106,8 +106,11 @@ export class TraceWriter {
   }
 }
 
-/** Enough lines around the first difference to find its cause without another run. */
-const [LINES_BEFORE, LINES_AFTER] = [40, 10] as const
+/**
+ * Enough lines around the first difference to find its cause without another run. Those after it may never come
+ * again, and dozens in a row can be of threads that only look at the time.
+ */
+const [LINES_BEFORE, LINES_AFTER] = [40, 100] as const
 
 export interface TracedRun {
   readonly hash: string

@@ -62,25 +62,25 @@ test("a process sends the trace of a run that has another hash than expected, an
     seeds: ["0", "1"],
     out,
     maxShrinkRuns: 0,
-    expected: [second.hash, second.hash],
+    expected: ["another", second.hash],
   })
   expect(problem).toBeUndefined()
   expect(runs.map(({ lines }) => lines)).toEqual([first.lines, undefined])
 })
 
 test("the difference of two runs is told with what led to it and how both ended", () => {
-  const lines = Array.from({ length: 100 }, (_, line) => `line ${line + 1}`)
+  const lines = Array.from({ length: 200 }, (_, line) => `line ${line + 1}`)
   const here = { hash: "aa", lines }
-  const elsewhere = { hash: "bb", lines: lines.with(59, "another").with(70, "one more") }
+  const elsewhere = { hash: "bb", lines: lines.with(59, "another").with(160, "one more") }
   const told = ["line 60 is the first that differs", "the same in both, before it:"].concat(
     lines.slice(19, 59),
-    "here, hash aa, 100 lines:",
-    lines.slice(59, 70),
-    "how it ended here: line 100",
-    "elsewhere, hash bb, 100 lines:",
+    "here, hash aa, 200 lines:",
+    lines.slice(59, 160),
+    "how it ended here: line 200",
+    "elsewhere, hash bb, 200 lines:",
     "another",
-    lines.slice(60, 70),
-    "how it ended elsewhere: line 100",
+    lines.slice(60, 160),
+    "how it ended elsewhere: line 200",
   )
   expect(describeDifference(here, elsewhere).split("\n")).toEqual(told)
 })
