@@ -6,9 +6,7 @@ import { FakeLocks } from "../../../../../tools/waffle-sim/origin/locks.ts"
 export const LOADED = "loaded"
 if (!Bun.isMainThread) {
   Object.assign(navigator, { locks: new FakeLocks(), storage: { getDirectory: async () => ({}) } })
-  const load = async ({ data }: MessageEvent<string>): Promise<void> => {
-    await import(data)
-    postMessage(LOADED)
-  }
+  const load = ({ data }: MessageEvent<string>): void =>
+    void import(data).then(() => postMessage(LOADED))
   addEventListener("message", load, { once: true })
 }

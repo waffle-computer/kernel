@@ -3,7 +3,7 @@
  * and once the browser ends it nothing of it may be left.
  */
 import { untilObserved } from "../../../testing/page-wait.ts"
-import { Elsewhere, Starting, type StartPlan } from "../../page/page-life/kept-plan.ts"
+import { Elsewhere, GIVEN_UP, Starting, type StartPlan } from "../../page/page-life/kept-plan.ts"
 import type { KeptPage } from "../../page/page-life/kept.ts"
 import type { KeptStart } from "../../page/page-life/kept-start.ts"
 import type { LifeOfPage } from "../page/api/life/in-page.ts"
@@ -18,7 +18,14 @@ interface InPage {
 /** For what hangs. All of it takes a few seconds. */
 const LIMIT_MS = 60_000
 const LEFT = ["leaves", "freeze while a Worker starts"]
-const WENT_ON = LEFT.concat("back", "saved", "over")
+const WENT_ON: Readonly<Record<Starting, readonly string[]>> = {
+  [Starting.Program]: LEFT.concat("back", "saved", "over"),
+  [Starting.Disk]: LEFT.concat("back", GIVEN_UP, "saved", "over"),
+}
+const GOES_ON: Readonly<Record<Starting, string>> = {
+  [Starting.Program]: "goes on when it comes back",
+  [Starting.Disk]: "comes back, and can start its runtime again",
+}
 const WORKERS: Readonly<Record<Starting, string>> = {
   [Starting.Program]: "the Worker of its program",
   [Starting.Disk]: "its disk Worker",
@@ -57,9 +64,9 @@ const goesOn =
     const volume = `kept while starting ${starting}`
     const wrong = await inOwnPage(bench, async (page) => {
       await page.evaluate(begin, { volume, starting, where: Elsewhere.GoesBack })
-      return isNoted(bench, WENT_ON)
+      return isNoted(bench, WENT_ON[starting])
     })
-    return wrong ?? finds(bench, volume, "first\nlater\n")
+    return wrong ?? finds(bench, volume, "cat /work/first", "first\n")
   }
 const leavesNothing =
   (starting: Starting) =>
@@ -68,15 +75,16 @@ const leavesNothing =
     return inOwnPage(bench, async (page) => {
       await page.evaluate(begin, { volume, starting, where: Elsewhere.Stays })
       const wrong = (await isNoted(bench, LEFT)) ?? (await bench.tab.evaluate(drop, undefined))
-      // Its program never had a Worker.
-      return wrong ?? finds(bench, volume, "later\n")
+      return (
+        wrong ?? finds(bench, volume, "cd /work; echo later >later; sync; cat later", "later\n")
+      )
     })
   }
 
 export const STARTING_CASES = Object.values(Starting)
   .flatMap((starting) => [
     {
-      name: `a page that is left while ${WORKERS[starting]} starts goes on when it comes back`,
+      name: `a page that is left while ${WORKERS[starting]} starts ${GOES_ON[starting]}`,
       work: goesOn(starting),
     },
     {

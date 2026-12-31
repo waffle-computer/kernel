@@ -1,35 +1,27 @@
 /**
- * For the suite `page-life`: a page is left while one of its Workers is only just starting. That one has its own Web Lock by then, and goes
- * on when the browser has begun to stop the page, before it stops the Worker too. See `kept-notes.ts`.
+ * For the suite `page-life`: a page is left while one of its Workers is only just starting. That one asks for its first Web Lock when the
+ * browser has begun to stop the page, before it stops the Worker too. See `kept-notes.ts`.
  */
 import { createRuntime } from "../../../kernel/page/api/start.ts"
+import type { Runtime } from "../../../runtime.ts"
 import { heldLocks, sh } from "../../kernel/page/api/life/in-page.ts"
 import { inVolume, until } from "../../kernel/page/api/life/tools.ts"
 import { forget, goElsewhere, note, noteStop, whenBack } from "./kept-notes.ts"
-import { Starting, type StartPlan } from "./kept-plan.ts"
+import { GIVEN_UP, Starting, type StartPlan } from "./kept-plan.ts"
 
 const SCRIPTS: Readonly<Record<Starting, string>> = {
   [Starting.Program]: "/worker.js",
   [Starting.Disk]: "/disk-worker.js",
 }
-const LOCK = "kept-page-lock"
-const WRITES = "echo first >/work/first; sync"
-
-interface Stands {
-  readonly standsWith: string
-}
-const isStanding = (message: unknown): message is Stands =>
-  typeof message === "object" && message !== null && "standsWith" in message
+const STANDS = "stands before its first lock"
+/** Takes more than one Worker. */
+const WRITES = "sleep 0.1 | cat; echo first >/work/first; sync"
 
 const scriptURL = (script: string): string =>
   URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
 
-/** Tells the name of its first lock once it has that, and then stands until `stopped` is set. */
-function standingWorker(
-  script: string,
-  stopped: Int32Array,
-  tell: (lockName: string) => void,
-): Worker {
+/** Says so when it asks for its first lock, and then stands until `stopped` is set. */
+function standingWorker(script: string, stopped: Int32Array, tell: () => void): Worker {
   // Before the kernel's own script, which must not hear the first message.
   const stand = scriptURL(`
     let stopped
@@ -39,14 +31,11 @@ function standingWorker(
       stopped = event.data.stopped
     })
     const { request } = LockManager.prototype
-    LockManager.prototype.request = function (name, options, use) {
+    LockManager.prototype.request = function (...given) {
       LockManager.prototype.request = request
-      return request.call(this, name, options, (lock) => {
-        const kept = use(lock)
-        postMessage({ standsWith: name })
-        Atomics.wait(stopped, 0, 0)
-        return kept
-      })
+      postMessage(${JSON.stringify(STANDS)})
+      Atomics.wait(stopped, 0, 0)
+      return request.apply(this, given)
     }`)
   const url = scriptURL(`
     import ${JSON.stringify(stand)}
@@ -54,9 +43,9 @@ function standingWorker(
   const worker = new Worker(url, { type: "module" })
   // The kernel listens only after this, and must not hear a word that it doesn't know.
   worker.addEventListener("message", (event: MessageEvent<unknown>) => {
-    if (!isStanding(event.data)) return
+    if (event.data !== STANDS) return
     event.stopImmediatePropagation()
-    tell(event.data.standsWith)
+    tell()
   })
   worker.postMessage({ stopped })
   return worker
@@ -64,25 +53,47 @@ function standingWorker(
 
 async function open({ volume, starting, where }: StartPlan): Promise<void> {
   const stopped = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-  const stands = Promise.withResolvers<string>()
-  const source = (): Worker => standingWorker(SCRIPTS[starting], stopped, stands.resolve)
+  const stands = Promise.withResolvers<void>()
+  let made = 0
+  const source = (): Worker => {
+    // Without the first Worker for programs a runtime isn't ready, and the page would be left before it has its volume.
+    const isFirst = starting === Starting.Program && made++ === 0
+    if (isFirst) return new Worker(SCRIPTS[starting], { type: "module" })
+    return standingWorker(SCRIPTS[starting], stopped, stands.resolve)
+  }
   const runtime = createRuntime(inVolume(volume, { workers: { [starting]: source } }))
   if (starting === Starting.Program) await runtime.filesystem.ready()
   const program = sh(runtime, WRITES)
-  localStorage.setItem(LOCK, await stands.promise)
+  // It can fail before anybody goes back.
+  program.catch(() => undefined)
+  await stands.promise
   noteStop(() => {
     Atomics.store(stopped, 0, 1)
     Atomics.notify(stopped, 0)
     return "while a Worker starts"
   })
-  whenBack(async () => {
-    const said = await program
-    if (said !== "") note(`the program says ${said}`)
-    await runtime.filesystem.sync()
-    note("saved")
-    note("over")
-  })
+  whenBack(starting === Starting.Program ? () => save(runtime, program) : () => startAgain(volume))
   goElsewhere(where)
+
+  /** A page that is left before it has its volume gives that start up, also when it comes back. It can make the next one. */
+  async function startAgain(volume: string): Promise<void> {
+    note(
+      await program.then(
+        () => "the start went on",
+        () => GIVEN_UP,
+      ),
+    )
+    await runtime.dispose()
+    const next = createRuntime(inVolume(volume))
+    await save(next, sh(next, WRITES))
+  }
+}
+async function save(runtime: Runtime, program: Promise<string>): Promise<void> {
+  const said = await program
+  if (said !== "") note(`the program says ${said}`)
+  await runtime.filesystem.sync()
+  note("saved")
+  note("over")
 }
 
 const keptStart = {
@@ -93,9 +104,7 @@ const keptStart = {
   },
   /** In another page. Chromium ends every page that it keeps when somebody asks who has which lock. Nothing, or what is wrong. */
   async drop(): Promise<string | undefined> {
-    const had = await heldLocks()
-    if (!had.includes(localStorage.getItem(LOCK) ?? ""))
-      return `the page that was left had ${had.join(", ") || "no lock"}`
+    if ((await heldLocks()).length === 0) return "the page that was left had no lock"
     const isFree = await until(async () => (await heldLocks()).length === 0)
     return isFree ? undefined : `still taken: ${(await heldLocks()).join(", ")}`
   },

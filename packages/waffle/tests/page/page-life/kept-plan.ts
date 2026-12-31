@@ -6,6 +6,8 @@ export type Elsewhere = (typeof Elsewhere)[keyof typeof Elsewhere]
 /** Which Worker is only just starting when the page is left, as `createRuntime` calls it. */
 export const Starting = { Program: "program", Disk: "disk" } as const
 export type Starting = (typeof Starting)[keyof typeof Starting]
+/** What the page notes when the start that it was left in has failed. */
+export const GIVEN_UP = "given up"
 export interface StartPlan {
   readonly volume: string
   readonly starting: Starting

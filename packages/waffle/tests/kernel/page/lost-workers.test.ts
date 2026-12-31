@@ -12,7 +12,7 @@ import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import { CountedMemory } from "../../../kernel/page/memory/counted-memory.ts"
 import { defaultSharedMemoryPlatform } from "../../../memory/platform.ts"
 import { SharedMemoryLedger } from "../../../memory/reservations.ts"
-import type { Locks } from "../../../store/disk/web-locks.ts"
+import { isTaken, type Locks } from "../../../store/disk/web-locks.ts"
 import { HOME, LANES, P, ProcState } from "../../../kernel/tables/layout.ts"
 import { ALL_ROOM, needs, memoryCalls } from "../given-memory.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
@@ -47,6 +47,13 @@ afterEach(async () => {
 })
 const until = async (isTrue: () => boolean): Promise<void> => {
   while (!isTrue()) await Bun.sleep(1)
+}
+/** The page finds its lock free: it has ended since, or has its lock among others that have the same names. */
+async function sayHereUnseen(worker: PlayedWorker, number: number): Promise<void> {
+  const { lockName } = system.remotes.get(number)!
+  worker.vanish()
+  while (await isTaken(PlayedLocks.ofPage!, lockName)) await Bun.sleep(1)
+  worker.onmessage!(HERE)
 }
 /** The Worker that the page starts as number `count` can take programs. */
 async function ready(count: number): Promise<void> {
@@ -295,9 +302,7 @@ test.each(KINDS)(
     await until(() => workers.length > length)
     const next = workers.at(-1)!
     const answers = spyOn(next, "postMessage")
-    // It has its lock among others that have the same names.
-    next.vanish()
-    next.onmessage!(HERE)
+    await sayHereUnseen(next, number)
     await until(() => answers.mock.calls.length > 0)
     expect(answers.mock.calls).toEqual([[{ goAhead: false }]])
     expect(reloads).toEqual([])
@@ -424,6 +429,7 @@ test("an error in a Worker that goes on is reported", async () => {
 const SHORT_MS = 250
 const LONGEST_MS = 10_000
 
+type Say = (worker: PlayedWorker, number: number) => void | Promise<void>
 /** Ends Workers of a system that has a played clock, and looks how long it waits before it starts the next one. */
 class Losses {
   readonly clock = new PlayedClock()
@@ -446,10 +452,10 @@ class Losses {
     await this.kills.mock.results.at(-1)!.value
   }
   /** The last one says something else than that it is ready. */
-  async failStart(say: (worker: PlayedWorker) => void): Promise<void> {
+  async failStart(say: Say): Promise<void> {
     this.before = workers.length
     const { length } = this.kills.mock.results
-    say(workers.at(-1)!)
+    await say(workers.at(-1)!, this.number)
     await until(() => !system.remotes.has(this.number))
     // Only a silent one has to be ended.
     await this.kills.mock.results.at(length)?.value
@@ -503,16 +509,10 @@ test.each(KINDS)(
 )
 /** Long enough for a Worker that says something. */
 const LIMIT_MS = 200
-const FAILURES: readonly [string, (worker: PlayedWorker) => void][] = [
+const FAILURES: readonly [string, Say][] = [
   ["breaks down", (worker) => worker.onerror!({ message: "RangeError: Out of memory" })],
   ["stays silent", () => {}],
-  [
-    "ends before the page looks for its lock",
-    (worker) => {
-      worker.vanish()
-      worker.onmessage!(HERE)
-    },
-  ],
+  ["ends before the page looks for its lock", sayHereUnseen],
 ]
 const FAILED_KINDS = KINDS.flatMap(([kind, number, options]) =>
   FAILURES.map(([what, say]) => [kind, what, { number, options, say }] as const),
@@ -540,7 +540,7 @@ test.each([
   [
     "has other locks than the page",
     (worker: PlayedWorker) => worker.onmessage!({ data: { otherLocks: true } }),
-    "Worker 0 could not be started",
+    new OtherLocks().message,
   ],
 ])("a call to a Worker that %s while it starts fails", async (_what, say, reason) => {
   await boot(FEWEST)
