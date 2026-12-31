@@ -117,18 +117,31 @@ test("a root README link and a disconnected cycle do not make pages reachable", 
   ])
 })
 
-test("rejects empty fragments and links to private notes even when the files exist", () => {
+test("rejects empty fragments and links to plans even when the files exist", () => {
   expect(
     check({
       "README.md": "[plan](/plans/a.md) [bad](#)",
-      "docs/README.md": "[note](../%2Einternal/note.md) [plan](../plans/)",
+      "docs/README.md": "[plan](../%70lans/a.md) [plans](../plans/)",
       "plans/a.md": "# Plan",
-      ".internal/note.md": "# Note",
     }),
   ).toEqual([
     'README.md: broken link "/plans/a.md"',
     'README.md: broken link "#"',
-    'docs/README.md: broken link "../%2Einternal/note.md"',
+    'docs/README.md: broken link "../%70lans/a.md"',
     'docs/README.md: broken link "../plans/"',
+  ])
+})
+
+test("checks the contributor pages, and plans only for text about our machines", () => {
+  expect(
+    check({
+      "CONTRIBUTING.md": "[gone](docs/gone.md)",
+      "AGENTS.md": "Use the heavy runner.",
+      "plans/a.md": "[gone](gone.md)\n\nSee /work/reports/a.md.",
+    }),
+  ).toEqual([
+    'AGENTS.md:1: internal text "heavy runner"',
+    'plans/a.md:3: internal text "/work/reports"',
+    'CONTRIBUTING.md: broken link "docs/gone.md"',
   ])
 })
