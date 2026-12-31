@@ -12,6 +12,7 @@ import type { ActorHost } from "./host.ts"
 import { SimMessageEvent, SimMessagePort, structuredCloneFor, type Channels } from "./ports.ts"
 import type { ProgramGlobals } from "./program.ts"
 import type { RandomStream } from "./random.ts"
+import { errorsWithStacks } from "./stacks.ts"
 import { dateFor, performanceFor, Timers } from "./time.ts"
 import type { WaiterTable } from "./waits.ts"
 
@@ -152,6 +153,7 @@ export function globalsFor(
 ): ProgramGlobals {
   const timers = new Timers(actor)
   const simulated: Omit<Record<SimulatedName, unknown>, "globalThis"> = {
+    ...errorsWithStacks,
     AbortSignal: timers.abortSignal(),
     Atomics: shared.waiters.atomicsFor(actor),
     Date: dateFor(actor),

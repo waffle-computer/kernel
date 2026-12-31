@@ -1,9 +1,12 @@
 import { expect, test } from "bun:test"
+import { fullGC } from "bun:jsc"
 import { join } from "node:path"
+import type { Actor } from "../actor.ts"
 import { UnlistedGlobalError } from "../allowlist.ts"
 import { TICKS_PER_MS } from "../events.ts"
 import { buildProgram, loadProgramModule } from "../program.ts"
 import { WorldProperty } from "../properties.ts"
+import { UnrepeatableTextError } from "../stacks.ts"
 import { Verdict } from "../trace.ts"
 import type { World } from "../world.ts"
 import { failureOf, simulate, testProgram } from "./simulate.ts"
@@ -142,6 +145,47 @@ test("the stack of an error shows only the program, under a name that is the sam
     new RegExp(String.raw`^Error: of the simulator\n    at stackAfter \(${at}\)$`),
   )
   expect(Error.prepareStackTrace).toBe(before)
+})
+
+/** The program looks at the stack of an error for the first time some events after it was made. */
+const looksLate =
+  (
+    collect: () => void,
+    fails: (program: typeof counterProgram) => () => unknown,
+    look: (world: World, page: Actor<typeof counterProgram>) => Promise<unknown>,
+  ) =>
+  async (world: World): Promise<void> => {
+    const page = world.spawn("page", counter)
+    await world.call(page, "keep", (program) => program.keepError(fails(program)))
+    collect()
+    await world.call(page, "wait", () => {})
+    collect()
+    await look(world, page)
+  }
+const noteStack = async (world: World, page: Actor<typeof counterProgram>): Promise<void> =>
+  world.note(await world.call(page, "stack", (program) => program.stackOfKept()))
+const sendStack = (world: World, page: Actor<typeof counterProgram>): Promise<void> =>
+  world.call(page, "send", (program) => program.sendStackOfKept())
+
+test.each([
+  ["noted", noteStack],
+  ["sent", sendStack],
+])("a collection before the first look at a stack that is %s changes nothing", async (_, look) => {
+  const own = (program: typeof counterProgram) => program.ownError
+  const plain = await simulate(looksLate(() => {}, own, look))
+  const collected = await simulate(looksLate(fullGC, own, look))
+  expect(plain.verdict).toBe(Verdict.PASSED)
+  expect(collected.lines).toEqual(plain.lines)
+})
+
+test.each([
+  ["noted", noteStack],
+  ["sent", sendStack],
+])("a stack that the engine writes in a collection ends the run when it is %s", async (_, look) => {
+  const engine = (program: typeof counterProgram) => program.engineError
+  expect((await simulate(looksLate(() => {}, engine, look))).verdict).toBe(Verdict.PASSED)
+  const failure = await failureOf(simulate(looksLate(fullGC, engine, look)))
+  expect(failure).toBeInstanceOf(UnrepeatableTextError)
 })
 
 test("an error of the simulated browser never says where it was made", async () => {

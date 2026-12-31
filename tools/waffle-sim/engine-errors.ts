@@ -1,7 +1,5 @@
-import { resolve, sep } from "node:path"
-import { namesProgram } from "./program.ts"
+import { namesPlaces } from "./stacks.ts"
 
-const CHECKOUT = resolve(import.meta.dir, "..", "..") + sep
 const LOCATION = ["stack", "sourceURL"] as const
 
 /** What the engine writes into a `DOMException` that it makes. Nobody can ask it for another text, unlike with an `Error`. */
@@ -11,7 +9,7 @@ const WRITTEN_BY_ENGINE = [...LOCATION, "line", "column"] as const
 function isOfEngine(error: DOMException): boolean {
   for (const key of LOCATION) {
     const text: unknown = Object.getOwnPropertyDescriptor(error, key)?.value
-    if (typeof text === "string" && (text.includes(CHECKOUT) || namesProgram(text))) return true
+    if (typeof text === "string" && namesPlaces(text)) return true
   }
   return false
 }

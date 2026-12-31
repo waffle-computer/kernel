@@ -12,7 +12,7 @@ import { Channels, SimMessagePort } from "./ports.ts"
 import type { Program } from "./program.ts"
 import { PropertyLedger, WorldProperty } from "./properties.ts"
 import { RandomStream, type Seed } from "./random.ts"
-import { withStacksOfPrograms } from "./stacks.ts"
+import { UnrepeatableTextError, withStacksOfPrograms } from "./stacks.ts"
 import { timerQueue } from "./time.ts"
 import { Verdict, type TraceWriter } from "./trace.ts"
 import { WaiterTable } from "./waits.ts"
@@ -450,8 +450,19 @@ export class World implements ActorWorld {
 
   private describeMessage({ value }: ClonedMessage): unknown {
     const type = (value as { type?: unknown } | null)?.type
-    const digest = digestOf(value, (item) => this.nameOf(item))
+    const digest = this.digest(value)
     return typeof type === "string" || typeof type === "number" ? { type, digest } : { digest }
+  }
+
+  /** The program is in the middle of a send, and it is not to blame for a text that no run can repeat. */
+  private digest(value: unknown): string | undefined {
+    try {
+      return digestOf(value, (item) => this.nameOf(item))
+    } catch (error) {
+      if (!(error instanceof UnrepeatableTextError)) throw error
+      this.fault ??= { error }
+      return undefined
+    }
   }
 
   private nameOf(value: object): string | undefined {

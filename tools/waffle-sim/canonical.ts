@@ -1,3 +1,5 @@
+import { namesPlaces, UnrepeatableTextError } from "./stacks.ts"
+
 /**
  * One spelling for each value, so equal states give equal bytes. Object keys are sorted, and a
  * missing field reads like an undefined one. Maps and sets keep their order, which a program can observe. Bytes appear as
@@ -35,6 +37,11 @@ function bytesOf(value: object): Uint8Array | undefined {
   return value instanceof ArrayBuffer ? new Uint8Array(value) : undefined
 }
 
+function describeText(value: string): string {
+  if (namesPlaces(value)) throw new UnrepeatableTextError(value)
+  return value
+}
+
 function describeNumber(value: number): unknown {
   return Number.isFinite(value) && !Object.is(value, -0)
     ? value
@@ -53,7 +60,8 @@ class Describer {
   describe(value: unknown): unknown {
     if (typeof value === "number") return describeNumber(value)
     if (typeof value === "bigint") return { [Tag.BIGINT]: String(value) }
-    if (typeof value === "string" || typeof value === "boolean" || value === null) return value
+    if (typeof value === "string") return describeText(value)
+    if (typeof value === "boolean" || value === null) return value
     if (typeof value === "object") return this.describeObject(value)
     return { [Tag.OTHER]: typeof value }
   }
@@ -67,7 +75,9 @@ class Describer {
     const bytes = bytesOf(value)
     if (bytes) return { [Tag.BYTES]: [bytes.length, shortDigest(bytes)] }
     if (Array.isArray(value)) return Array.from(value, (item) => this.describe(item))
-    if (value instanceof Error) return { [Tag.ERROR]: [value.name, value.message] }
+    if (value instanceof Error) {
+      return { [Tag.ERROR]: [this.describe(value.name), this.describe(value.message)] }
+    }
     if (value instanceof Date) return { [Tag.DATE]: value.getTime() }
     if (value instanceof Set) return { [Tag.SET]: Array.from(value, (item) => this.describe(item)) }
     if (value instanceof Map) {

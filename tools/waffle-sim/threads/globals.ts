@@ -3,6 +3,7 @@ import { type GlobalName, GLOBALS, GlobalSource } from "../allowlist.ts"
 import { decodeBase64 } from "../engine-errors.ts"
 import { functionConstructor, globalObject, LOGICAL_CORES, webAssembly } from "../globals.ts"
 import type { ProgramGlobals } from "../program.ts"
+import { engineErrors } from "../stacks.ts"
 import { below, C } from "./control.ts"
 import { realm } from "./realm.ts"
 import { accesses, atomics, plainAccesses, views } from "./views.ts"
@@ -49,6 +50,7 @@ const fraction = (): number => below(realm.baton.c, C.FAULTS, 2 ** 32) / 2 ** 32
 const mathWith = (random: () => number): Math =>
   Object.create(Math, { random: { value: random } }) as Math
 const simulated: ProgramGlobals = {
+  ...engineErrors,
   ...accesses,
   ...views,
   // Code that is bundled along names these two, and nothing here calls them.

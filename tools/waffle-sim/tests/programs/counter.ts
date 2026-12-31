@@ -59,6 +59,29 @@ export function engineError(): unknown {
   return (undefined as unknown as { readonly field: unknown }).field
 }
 
+let kept: unknown
+
+/** Keep the error that `act` ends with, and nothing of the function that has called it. */
+export function keepError(act: () => unknown): void {
+  const calls = [() => act()]
+  try {
+    calls[0]!()
+  } catch (error) {
+    kept = error
+  }
+}
+
+export const stackOfKept = (): string | undefined => (kept as Error).stack
+
+/** Resolves when it has arrived. */
+export function sendStackOfKept(): Promise<void> {
+  const { port1, port2 } = new MessageChannel()
+  port1.postMessage(stackOfKept())
+  return new Promise((resolve) => {
+    port2.onmessage = () => resolve()
+  })
+}
+
 export function logError(): void {
   console.error("Not sent:", new TypeError("no name"))
 }
