@@ -1,12 +1,17 @@
-/** The page has a single row for disk requests. A blocked step keeps its turn until the disk answers. */
+/**
+ * The page has a single row for disk requests. A blocked step keeps its turn until the disk answers. It waits for that answer and not
+ * for a timer: a browser runs the timers of a hidden page once a second, and later once a minute.
+ */
 import { BLOCK } from "../../abi/calls.ts"
 import { PAGE_OWNER } from "../../tables/layout.ts"
 import { Head } from "../../tables/store.ts"
 import { LockTaken } from "../../tables/lock.ts"
+import { nextTurn } from "../../tables/sleep.ts"
 import { NO_PROGRAM } from "../../worker/task/unfinished.ts"
 import type { PageFilesInRust } from "../../core.ts"
 import type { PageFiles } from "../page-files.ts"
 
+/** WebKit can lose the wake-up, so the page also looks by itself. */
 const FIRST_MS = 1
 const LONGEST_MS = 16
 
@@ -90,13 +95,20 @@ export class PageTurns {
       return tryStep(step)
     }
     let delay = FIRST_MS
+    /** How often in a row nothing was on its way from the disk, and nothing had come either: somebody else has to go on first. */
+    let idle = 0
     for (;;) {
       const asked = files.asked
       const result = look() ?? (await page.lock.again(look))
       if (result !== BLOCK) return result
       // The last answer made progress. Look again before the disk can evict what it just brought.
-      if (files.asked !== asked) delay = FIRST_MS
-      await new Promise((resolve) => setTimeout(resolve, delay))
+      const hasAsked = files.asked !== asked
+      if (hasAsked) delay = FIRST_MS
+      const { awaited } = files
+      idle = hasAsked || awaited ? 0 : idle + 1
+      if (awaited) await page.lastCalls.change({ w: page.w, ...awaited }, delay)
+      else if (idle <= 1) await nextTurn()
+      else await new Promise((resolve) => setTimeout(resolve, delay))
       delay = Math.min(LONGEST_MS, delay * 2)
     }
   }

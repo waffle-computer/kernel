@@ -1,4 +1,5 @@
 import { Head, IS_RETIRED, LOCK_NUMBER, LOCK_WAITERS } from "./store.ts"
+import { waitOnPage } from "../events/page-waits.ts"
 import { nextTurn, sleep } from "./sleep.ts"
 /** So long a page looks again whenever it has nothing else to do. Whoever still has the lock then may have been ended with it. */
 const EAGER_MS = 10
@@ -8,6 +9,8 @@ export const NO_HOLDER = 0
 
 /** A sleeper looks again this often, in case the holder was ended before it could wake anyone. */
 const PARK_MS = 50
+/** A page looks more often: WebKit loses some wake-ups, and nobody notifies after a Worker that was told to stop. */
+const PAGE_PARK_MS = 4
 
 /** A page found the lock taken, and may not wait for it. It has changed nothing yet, so it can do all of it again later. */
 export class LockTaken extends Error {}
@@ -79,11 +82,22 @@ export async function again<T>(page: PageWait, work: () => T | undefined): Promi
   }
 }
 
-/** A page has found the lock taken, also when it looked first, at `begin`. This ends when it should look again. */
-export function nextLook(words: Int32Array, begin: number): Promise<void> {
-  noteWaiter(words)
+/**
+ * Somebody who can't sleep now has found the lock taken, also when they looked first, at `begin`. This ends when they should look
+ * again: with their next turn at first, and later once somebody gives the lock back. A timer of the page would do that a second late
+ * while the page is hidden. A Worker's timers run as always, and it may sleep for the lock itself before its promise goes on. Then
+ * nobody would hear of a wake-up for that.
+ */
+export async function nextLook(words: Int32Array, begin: number, mayPark: boolean): Promise<void> {
+  const marked = noteWaiter(words)
   if (performance.now() - begin < EAGER_MS) return nextTurn()
-  return new Promise((resolve) => setTimeout(resolve))
+  if (mayPark) return new Promise((resolve) => setTimeout(resolve))
+  const waiting = waitOnPage(words, Head.LOCK, marked, PAGE_PARK_MS)
+  // Others may change the word all the time, and the page has more to do than this.
+  if (!waiting.async) return nextTurn()
+  const outcome = await waiting.value
+  // Only one is woken for a free lock. This page takes it without a word about the others, or not at all, so it wakes the next one.
+  if (outcome === "ok") Atomics.notify(words, Head.LOCK, 1)
 }
 
 /** Mark the lock so that its holder wakes a waiter. Zero means it changed meanwhile. */

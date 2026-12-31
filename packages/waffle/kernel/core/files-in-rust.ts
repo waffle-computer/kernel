@@ -15,6 +15,7 @@ import type { Filling } from "../worker/task/unfinished.ts"
 import { AREA } from "./area.ts"
 import type { Contents } from "./host-calls.ts"
 import {
+  type Awaited,
   AS_ITSELF,
   AT_POSITION,
   type Beside,
@@ -227,6 +228,10 @@ export class FilesInRust {
   /** See `PageCore.asked`, and `over` for the end of a step that has made calls here. */
   get asked(): number {
     return this.core.asked
+  }
+  /** See `PageCore.awaited`. */
+  get awaited(): Awaited | undefined {
+    return this.core.awaited
   }
   over(): void {
     this.core.over()
