@@ -5,6 +5,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Message } from "../../../kernel/abi/socket-wire.ts"
 import { Open, Whence } from "../../../kernel/abi/wire.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import { Errno, F, FileKind, NONE, P } from "../../../kernel/tables/layout.ts"
 import { Domain, SocketType } from "../../../kernel/tables/sockets.ts"
 import type { atEachStep } from "./between.ts"
@@ -37,10 +38,12 @@ function datagramSocket(program: Program, name: "bind" | "connect", port: number
   if (netWith(program.h, name, fd, inet(port)) !== 0) throw new Error(`${name} to ${port}`)
   return fd
 }
-/** The program has nothing of a datagram where the next one arrives, also not of one that it has sent itself. */
+/** Where a datagram passes in the kernel, and where it arrives, there is nothing of the one before, or of what was just sent. */
 function datagramsAt(program: Program, fd: number): readonly Uint8Array[] {
+  const { stage } = program.h.world.kernel.core as RustCore
   const came: Uint8Array[] = []
   for (;;) {
+    stage.fill(0)
     program.fill(0, ROOM)
     const errno = program.net("recv", fd, BUFFER, ROOM, Message.DONTWAIT, RESULT)
     if (errno === Errno.AGAIN) return came
