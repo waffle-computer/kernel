@@ -9,6 +9,7 @@ import type { Scheduler } from "../../core/host/scheduler.ts"
 import { NONE } from "../../tables/layout.ts"
 import { type Task } from "../../worker/task/task.ts"
 import { workerBuffers } from "../delivery/worker.ts"
+import type { MappedPrograms } from "../entry/contract.ts"
 import type { MappedImage, MappedThread, MappedThreads, SavedMemory } from "./contract.ts"
 import { refill } from "./refill.ts"
 import { Rows } from "./rows.ts"
@@ -34,6 +35,10 @@ export class Lifetime<Image extends MappedImage> {
     this.rows = new Rows(core)
   }
 
+  /** What each new instance here gets. */
+  get programs(): MappedPrograms | undefined {
+    return this.threads?.programs
+  }
   /** The thread that runs in `image`, also while it sleeps in a call. */
   threadIn(image: Image): MappedThread | undefined {
     return this.inside.get(image)?.thread

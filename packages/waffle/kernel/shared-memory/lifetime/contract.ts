@@ -1,5 +1,6 @@
 /** What decides about the turns and the copies of a program needs from what exchanges them. */
 import type { Task } from "../../worker/task/task.ts"
+import type { MappedPrograms } from "../entry/contract.ts"
 import type { MappingRange } from "../exchange/thread.ts"
 
 /** What counts here of a running instance of the Worker, which says what else it has. */
@@ -35,6 +36,8 @@ export interface MappedThread {
 }
 
 export interface MappedThreads<Image extends MappedImage = MappedImage> {
+  /** For each new instance. Without it no program can use a file that somebody has mapped. */
+  readonly programs?: MappedPrograms
   /** Whether a program was prepared for shared mappings. */
   selects(program: Image["program"]): boolean
   make(image: Image, proc: Task): MappedThread | Promise<MappedThread>
