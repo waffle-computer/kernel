@@ -62,12 +62,14 @@ export interface State {
   readonly woken: readonly string[]
 }
 const NO_WORDS = new Int32Array(0)
+/** It takes the place of `room`, if there is one. */
 export function stateOf(
   { tables, memory, blocks, woken, hasChanged }: Seen,
   calls: readonly string[] = [],
+  room?: State,
 ): State {
   return {
-    tables: comparedWords(tables),
+    tables: comparedWords(tables, false, room?.tables),
     memory,
     blocks,
     onTerminals: NO_WORDS,
@@ -76,8 +78,8 @@ export function stateOf(
   }
 }
 /** `compare` sees less after a stop: no undo puts back a program's memory or what was in a pipe. */
-export const stateLeft = ({ tables, onTerminals }: Left): State => ({
-  tables: comparedWords(tables, true),
+export const stateLeft = ({ tables, onTerminals }: Left, room?: State): State => ({
+  tables: comparedWords(tables, true, room?.tables),
   memory: NO_WORDS,
   blocks: NO_WORDS,
   onTerminals,

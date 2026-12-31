@@ -577,9 +577,11 @@ describe("another word in the tables", () => {
     false,
   )
   const onTerminals = new Int32Array(0)
-  const asItIs = (tables: Tables): State =>
-    stateOf({ tables, memory: onTerminals, blocks: onTerminals, woken: [], hasChanged: false })
-  const afterStop = (tables: Tables): State => stateLeft({ tables, onTerminals })
+  const nothingElse = { memory: onTerminals, blocks: onTerminals, woken: [], hasChanged: false }
+  const asItIs = (tables: Tables, room?: State): State =>
+    stateOf({ ...nothingElse, tables }, [], room)
+  const afterStop = (tables: Tables, room?: State): State =>
+    stateLeft({ tables, onTerminals }, room)
   for (const [what, state, undone] of [
     ["", asItIs, false],
     [", also after a stop", afterStop, true],
@@ -589,11 +591,12 @@ describe("another word in the tables", () => {
       () => {
         const [right, other] = [comparable(live), comparable(live)]
         const before = state(right)
+        const room = state(other)
         const isWrong = ({ words, at }: Word): boolean => {
           words[at]!++
           const [isFound, isOther] = [
             differences(right, other, undone).length > 0,
-            unlikeIn(before, state(other)).length > 0,
+            unlikeIn(before, state(other, room)).length > 0,
           ]
           words[at]!--
           return isFound !== isOther
