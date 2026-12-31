@@ -37,7 +37,6 @@ import { Busy, MappingCalls } from "../../../../kernel/shared-memory/calls.ts"
 import { Lifetime } from "../../../../kernel/shared-memory/lifetime/lifetime.ts"
 import { Kernel, RustCore } from "../../core.ts"
 import { Errno, Job, LEAVING, M, MEMORY_BASE, P, PAGE_OWNER, signaled } from "../../../../kernel/tables/layout.ts"
-import { Disposition } from "../../../../kernel/tables/process.ts"
 import { makeTask, type Task } from "../../../../kernel/worker/task/task.ts"
 import { Core } from "../../core/builds.ts"
 import { mapAt, Operation, partAt, PROT } from "../../core/mapping-fixture.ts"
@@ -364,14 +363,14 @@ class Program {
     expect(slot).toBeGreaterThan(0)
     const child = makeTask(slot, kernel.proc(slot, P.Pid))
     world.tasks.push(child)
-    kernel.passMemory(task.slot, slot)
+    rustOf(kernel).passMemory(task.slot, slot)
     this.lender = task
     await this.occupy(child)
   }
   /** The child is over, and whoever has lent it the memory goes on. */
   async givesBack(): Promise<void> {
     const { world, task, lender } = this
-    world.kernel.passMemory(task.slot, lender!.slot)
+    rustOf(world.kernel).passMemory(task.slot, lender!.slot)
     this.lifetime.ends(task.slot)
     endProcess(world.kernel, task.slot, task.over!)
     this.lifetime.sweep()
@@ -475,7 +474,7 @@ class Program {
   }
   /** Its handler for this sleeps once in its first call. */
   raiseAsleep(signal: number, asleep: () => void): void {
-    const { calls, kernel } = this.world
+    const { calls, kernel, signals } = this.world
     const { seat, entry } = this.place
     const { task } = this
     let hasSlept = false
@@ -496,12 +495,12 @@ class Program {
       },
     })
     seat.dispatch = jspiEntrance().dispatch(entry!.aroundHandlers(own as unknown as () => number))
-    kernel.dispose(task.slot, signal, Disposition.Handle, false)
-    kernel.kill(task.pid, signal)
+    signals.handle(task.slot, signal)
+    signals.kill(task.pid, signal)
   }
   /** It has a handler for this, and gets it now. */
   raise(signal: number, handler: () => void): void {
-    const { calls, kernel } = this.world
+    const { calls, signals } = this.world
     const { seat, entry } = this.place
     const { task } = this
     const dispatch = (): number => {
@@ -511,8 +510,8 @@ class Program {
     }
     const own = wrapped("", dispatch, seat.broken) as unknown as () => number
     seat.dispatch = jspiEntrance().dispatch(entry!.aroundHandlers(own))
-    kernel.dispose(task.slot, signal, Disposition.Handle, false)
-    kernel.kill(task.pid, signal)
+    signals.handle(task.slot, signal)
+    signals.kill(task.pid, signal)
   }
   unmap(): Promise<number> {
     const { Unmap } = Operation
@@ -701,7 +700,7 @@ inRust("a direct wait of a program without notes finds its own store, and its Wo
   const waited = b.call("__waffle_wait32", COPY, EXPECTED, -1n, OFFSET)
   while (b.sleeps === sleeps) await turn()
   expect(b.thread!.isIn).toBe(false)
-  a.world.kernel.kill(b.task.pid, Signal.KILL)
+  a.world.signals.kill(b.task.pid, Signal.KILL)
   await expect(waited).rejects.toBe(LEAVE)
   expect(system.errors).toEqual([])
 })
@@ -848,7 +847,7 @@ inRust("a program that is killed while mmap waits has gone in only once", async 
   system.holdBack(system.world)
   a.onSleep = () => {
     expect(a.inside).toBe(1)
-    system.world.kernel.kill(a.task.pid, Signal.KILL)
+    system.world.signals.kill(a.task.pid, Signal.KILL)
   }
   await expect(a.map(a.open())).rejects.toBe(LEAVE)
   system.arrive(system.world)
@@ -954,13 +953,13 @@ inRust("a stop in the last exchange of munmap comes after its end, and the threa
   const system = new System()
   const a = await system.program(system.other)
   expect(await a.map(a.open())).toBe(0)
-  const { kernel } = system.other
+  const { kernel, signals } = system.other
   const asleep: unknown[] = []
   a.atWork(() => {
-    kernel.kill(a.task.pid, Signal.STOP)
+    signals.kill(a.task.pid, Signal.STOP)
     a.onSleep = () => {
       asleep.push([kernel.isStopped(a.task.slot), a.isMapped, a.inside])
-      kernel.kill(a.task.pid, Signal.CONT)
+      signals.kill(a.task.pid, Signal.CONT)
     }
   })
   expect(await a.unmap()).toBe(0)
@@ -1072,7 +1071,7 @@ for (const [name, begin] of Object.entries(WAITS)) {
     const { asked } = await untilAsleep(a, ask)
     expect(a.inside).toBe(2)
     if (!holdsAll) expect(await turnsBy(b)).toBeLessThanOrEqual(1)
-    system.world.kernel.kill(a.task.pid, Signal.KILL)
+    system.world.signals.kill(a.task.pid, Signal.KILL)
     await expect(asked).rejects.toBe(LEAVE)
     // Its last stores can need the same buffer.
     comes()
@@ -1093,7 +1092,7 @@ for (const [name, begin] of Object.entries(WAITS)) {
     expect(a.task).not.toBe(parent)
     const { asked } = await untilAsleep(a, ask)
     expect(a.inside).toBe(1)
-    system.world.kernel.kill(a.task.pid, Signal.KILL)
+    system.world.signals.kill(a.task.pid, Signal.KILL)
     await expect(asked).rejects.toBe(LEAVE)
     comes()
     expect(await a.isOver()).toBe(KILLED)
@@ -1207,7 +1206,7 @@ for (const [way, { isWrite, make }] of Object.entries(MOVES)) {
     const { system, a, c, bytes, said, comes } = border
     bytes.fill(STORED)
     const before = c.load(COPY)
-    a.onSleep = () => void system.world.kernel.kill(a.task.pid, Signal.KILL)
+    a.onSleep = () => void system.world.signals.kill(a.task.pid, Signal.KILL)
     await expect(make(border)).rejects.toBe(LEAVE)
     expect(await a.isOver()).toBe(KILLED)
     expect(said).toEqual([])
