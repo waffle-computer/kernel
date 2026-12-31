@@ -14,7 +14,7 @@ export const StopAt = {
   /** Once the hanging tool has written its marker. */
   Tool: "tool",
 } as const
-type StopAt = (typeof StopAt)[keyof typeof StopAt]
+export type StopAt = (typeof StopAt)[keyof typeof StopAt]
 
 async function stopInstall(stage: StopAt, directory: string, marker: string) {
   const reached: Record<StopAt, () => boolean> = {
