@@ -225,8 +225,8 @@ export class LaneHost extends Host {
   private napMs = FIRST_NAP_MS
   private seenWake: number
   /**
-   * This Worker itself woke one of its processes, or gave it a program. Only others change its wake word. True at first,
-   * because it may have been given a program before it was there to see that word change.
+   * This Worker itself woke one of its processes, or gave it a program. Only others change its wake word. Or a wait
+   * was over before it began. True at first, because it may have been given a program before it was there to see that word change.
    */
   private isOwnWake = true
   /** Those that waited here and were woken from here. They go on after the call that woke them, not in the middle of it. */
@@ -759,7 +759,8 @@ export class LaneHost extends Host {
       }
       this.kernel.changes.fallsAsleep(p.slot, p.seen)
       this.waiting.set(p.slot, { p, runner, go })
-      if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
+      // It was woken before it waits. That can happen each time, so it goes on in `look`, once the others have had their turn.
+      if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.isOwnWake = true
     })
   }
   private woken(slot: number): void {

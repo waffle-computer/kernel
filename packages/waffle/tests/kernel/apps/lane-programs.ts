@@ -14,6 +14,7 @@ import {
 } from "../../../kernel/lane/layout.ts"
 import { ALWAYS } from "../../../kernel/lane/shapes.ts"
 import { LANES } from "../../../kernel/tables/layout.ts"
+import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import { build } from "../worker/module.ts"
 import { type Lanes, type LanesOptions, openLanes, type Plan, type Told } from "./lane-page.ts"
 import { Hold } from "./lane-hold.ts"
@@ -23,8 +24,21 @@ const NEVER_MS = 10_000
 /** Longer than the Worker looks for something to do before it sleeps. */
 export const REST_MS = 50
 const LANE = "/usr/bin/lane"
-const NOTHING = build({ imports: [], functions: [{ code: [], export: "_start" }] })
-const indexOf = (name: string): number => ALWAYS.findIndex((each) => each.name === name)
+/** What each program here can call besides `ALWAYS`. */
+const WANTED = ["signal_mask", "itimer_set"]
+const NOTHING = build({
+  imports: WANTED.map((name) => ({
+    module: "runtime_proc",
+    name,
+    params: [I32, I32, I32],
+    results: [I32],
+  })),
+  functions: [{ code: [], export: "_start" }],
+})
+const NAMES = WANTED.concat(ALWAYS.map(({ name }) => name))
+const indexOf = (name: string): number => NAMES.indexOf(name)
+export const MASK = indexOf("signal_mask")
+export const SET_TIMER = indexOf("itimer_set")
 export const SIGNAL = indexOf("signal")
 export const SUSPEND = indexOf("sigsuspend")
 export const EXIT = indexOf("proc_exit")
@@ -144,7 +158,7 @@ export class Program {
     Atomics.store(words, L.Turn, Turn.Kernel)
     ring(this.bell)
   }
-  private get isAnswered(): boolean {
+  get isAnswered(): boolean {
     return Atomics.load(this.words, L.Turn) === Turn.Program
   }
   /** Its next loop check has to make a call. */
