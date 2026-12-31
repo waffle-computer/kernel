@@ -5,8 +5,13 @@ import { ROOM_TRIES } from "../../tables/store.ts"
 import { ENOSPC } from "../../../core/control/errno.ts"
 import type { PageLoader } from "../../../store/disk/disk-loads.ts"
 import type { Allowance } from "./allowance.ts"
-import type { RoomWait } from "./room-wait.ts"
 import { type PartWait, pause, type Steps } from "./steps.ts"
+
+/**
+ * So long a part waits for pages that stay for programs. Whoever has asked for one needs far less for its turn. It is for one need of one
+ * part. Parts wait side by side, so many of them take no longer, and room that another one finds doesn't make this one wait on.
+ */
+const LONGEST_MS = 2000
 
 /** How an owner gets the page or the room that a save lacks. */
 export interface Needs<T> {
@@ -88,7 +93,6 @@ export function bringFromDisk(
   { stage }: RustCore,
   loader: DiskLoader,
   allowed: Allowance,
-  waited: RoomWait,
 ): Needs<DiskNeed> {
   const [of, at, many] = [AREA.NEED_OF, AREA.NEED_FIRST, AREA.NEED_COUNT].map((word) =>
     areaWords(stage, word, 1),
@@ -116,14 +120,20 @@ export function bringFromDisk(
       // only use up the tries.
       if (isRefusedAgain && !allowed.mayWrite) yield { turn: true }
       let errno = yield* makeRoom(loader, allowed, Math.max(1, count))
+      const end = performance.now() + LONGEST_MS
       // The page can be left in that turn, and the last save has its own way to wait. For any other save the limit is what makes it end:
-      // a page may stay for somebody who never comes back for it.
-      while (errno === -ENOSPC && allowed.mayWrite && loader.isRoomKept() && !waited.isTooLong()) {
+      // a page may stay for somebody who never comes back for it. The part keeps its bytes then, and gets its next try as after any
+      // other failure.
+      while (
+        errno === -ENOSPC &&
+        allowed.mayWrite &&
+        loader.isRoomKept() &&
+        performance.now() < end
+      ) {
         yield { turn: true }
         errno = yield* makeRoom(loader, allowed, Math.max(1, count))
       }
       hadRoom = errno === Answer.DONE
-      if (hadRoom) waited.begin()
       return errno
     },
   }

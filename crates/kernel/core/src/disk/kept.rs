@@ -9,7 +9,7 @@
 //! come only during that wait.
 //!
 //! A step of the page can end while its question is still open. What the disk brings then stays until the page asks for something else. So the
-//! save doesn't rely on others alone: after a while without any room it ends, and says that there is none.
+//! save doesn't rely on others alone: what finds no room for a while ends, and says that there is none.
 use super::WORD;
 use crate::calls::Caller;
 use crate::inodes::is_kept;

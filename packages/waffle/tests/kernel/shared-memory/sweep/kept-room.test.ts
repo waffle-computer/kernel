@@ -4,7 +4,6 @@ import { ENOSPC } from "../../../../core/control/errno.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
 import { Allowance } from "../../../../kernel/shared-memory/sweep/allowance.ts"
 import { bringFromDisk } from "../../../../kernel/shared-memory/sweep/needs.ts"
-import { RoomWait } from "../../../../kernel/shared-memory/sweep/room-wait.ts"
 import { Errno, P, PAGE_OWNER, PROC_BASE } from "../../../../kernel/tables/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../../../../kernel/tables/memory.ts"
 import { Head, LOAD_ROOM, LoadField, LoadState } from "../../../../kernel/tables/store.ts"
@@ -32,7 +31,7 @@ const MAPPED = "/open/kept-out"
 const TOGETHER = 6
 /** So often the save looks for room before the program has its turn. */
 const LOOKS = 5
-/** `LONGEST_MS` in `room-wait.ts`. */
+/** `LONGEST_MS` in `sweep/needs.ts`. */
 const LONGEST_MS = 2000
 /** Not yet all of it, however slow this machine is. */
 const [MOST_MS, REST_MS] = [LONGEST_MS - 500, 500] as const
@@ -104,38 +103,69 @@ test("a save ends although nobody gives up the pages, and the next one has all o
   expect(loop.scene.isDirty(mapping.part)).toBe(false)
 })
 
-test("all parts of a save have one time to wait for room, and any room starts it again", () => {
+/** As a call notes what it lacks. */
+function setNeed({ stage }: RustCore, of: number, first: number, count: number): void {
+  const area = stage.byteOffset - AREA.STAGE
+  const need = { [AREA.NEED_OF]: of, [AREA.NEED_FIRST]: first, [AREA.NEED_COUNT]: count }
+  for (const [at, value] of Object.entries(need))
+    new Int32Array(stage.buffer, area + Number(at), 1)[0] = value
+}
+const SEVERAL = 2
+const WAITS = { done: false, value: { turn: true } } as const
+const HAS_ROOM = { done: true, value: Answer.DONE } as const
+const HAS_NONE = { done: true, value: -ENOSPC } as const
+/** Parts that ask one after the other. There is never more than one page free. */
+function partsWithLittleRoom() {
   loop = new Loop()
-  const clock = slowClock()
-  let hasRoom = false
+  const { core } = loop.scene
   const loader = {
     ...loop.stored.loader,
-    load: () => -ENOSPC,
-    room: () => (hasRoom ? Answer.DONE : -ENOSPC),
+    room: (pages: number) => (pages < SEVERAL ? Answer.DONE : -ENOSPC),
     isRoomKept: () => true,
   }
-  const waited = new RoomWait()
-  const newPart = () => {
+  return () => {
     const allowed = new Allowance()
-    allowed.give(1)
-    const needs = bringFromDisk(loop.scene.core, loader, allowed, waited)
-    return needs.bring(0, needs.capture(0, 0))
+    allowed.give(SEVERAL)
+    const needs = bringFromDisk(core, loader, allowed)
+    return (pages: number) => {
+      setNeed(core, 0, LOAD_ROOM, pages)
+      return needs.bring(0, needs.capture(0, 0))
+    }
   }
-  const waits = { done: false, value: { turn: true } } as const
-  const [first, second] = [newPart(), newPart()]
-  expect(first.next()).toEqual(waits)
+}
+
+test("a part that needs several pages ends although others find one again and again", () => {
+  const newPart = partsWithLittleRoom()
+  const clock = slowClock()
+  const [large, small] = [newPart()(SEVERAL), newPart()]
+  const step = LONGEST_MS / LOOKS
+  for (let passed = 0; passed < LONGEST_MS; passed += step) {
+    expect(large.next()).toEqual(WAITS)
+    expect(small(1).next()).toEqual(HAS_ROOM)
+    clock.pass(step)
+  }
+  expect(large.next()).toEqual(HAS_NONE)
+})
+
+test("each need of each part has all of the time", () => {
+  const newPart = partsWithLittleRoom()
+  const clock = slowClock()
+  const part = newPart()
+  const [first, other] = [part(SEVERAL), newPart()(SEVERAL)]
+  expect(first.next()).toEqual(WAITS)
   clock.pass(MOST_MS)
-  expect(second.next()).toEqual(waits)
-  hasRoom = true
-  expect(newPart().next()).toEqual({ done: true, value: Answer.DONE })
-  hasRoom = false
+  expect(other.next()).toEqual(WAITS)
   clock.pass(REST_MS)
-  expect(first.next()).toEqual(waits)
-  clock.pass(MOST_MS)
-  expect(second.next()).toEqual(waits)
+  expect(first.next()).toEqual(HAS_NONE)
+  const second = part(SEVERAL)
+  expect(second.next()).toEqual(WAITS)
+  clock.pass(MOST_MS - REST_MS)
+  expect(other.next()).toEqual(WAITS)
   clock.pass(REST_MS)
-  expect(second.next()).toEqual({ done: true, value: -ENOSPC })
-  expect(first.next()).toEqual({ done: true, value: -ENOSPC })
+  expect(other.next()).toEqual(HAS_NONE)
+  expect(second.next()).toEqual(WAITS)
+  clock.pass(REST_MS)
+  expect(second.next()).toEqual(HAS_NONE)
 })
 
 /** `SAVE` in `core/src/needs.rs`. */
@@ -165,11 +195,7 @@ class Asker {
     return this.core.kernel as unknown as Questions
   }
   private asks(of: number, first: number, count: number): bigint {
-    const { stage } = this.core
-    const area = stage.byteOffset - AREA.STAGE
-    const need = { [AREA.NEED_OF]: of, [AREA.NEED_FIRST]: first, [AREA.NEED_COUNT]: count }
-    for (const [at, value] of Object.entries(need))
-      new Int32Array(stage.buffer, area + Number(at), 1)[0] = value
+    setNeed(this.core, of, first, count)
     return this.calls.ask_disk(this.caller, this.asked++)
   }
   private needs(of: number, first: number, count: number): void {
