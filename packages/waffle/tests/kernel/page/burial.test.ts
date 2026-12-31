@@ -22,6 +22,9 @@ await chooseForFile(afterAll)
 const UNFINISHED = 77
 const HOUR_MS = 3_600_000
 
+const until = async (isTrue: () => boolean): Promise<void> => {
+  while (!isTrue()) await Bun.sleep(1)
+}
 /** A page, and a Worker that has begun. */
 function burying(lastCalls?: LastCalls) {
   const { page, files, beside } = pageStore(lastCalls)
@@ -99,6 +102,56 @@ test("a burial ends when the system is given up while another Worker keeps the l
   expect(wait).toHaveBeenCalled()
   expect(undertaker.isOver).toBe(true)
   expect(holderOf(page)).toBe(OTHER + 2)
+})
+
+const REFUSED = "no locks any more"
+/** A wait that ends has never looked this often. */
+const MANY_LOOKS = 1000
+
+test("the wait for a Worker that ended by itself fails when the browser refuses its proof", async () => {
+  const { page, undertaker } = burying()
+  const recover = spyOn(page, "recover")
+  const gone = Promise.reject(new DOMException(REFUSED, "SecurityError"))
+  await expect(undertaker.find({ number: OTHER, gone })).rejects.toThrow(REFUSED)
+  expect(recover).not.toHaveBeenCalled()
+  recover.mockRestore()
+})
+test.each([
+  { outcome: "ends without a proof", isOver: true, held: false },
+  {
+    outcome: "ends without a proof, also when the page has never got the lock",
+    isOver: true,
+    held: true,
+  },
+  { outcome: "fails when the system goes on", isOver: false, held: false },
+])("a burial whose proof the browser refuses $outcome", async ({ isOver, held }) => {
+  const { page, undertaker, lock } = burying()
+  if (held) lock.take()
+  const { promise: gone, reject } = Promise.withResolvers<void>()
+  let isEnded = false
+  const worker = { terminate: () => (isEnded = true) } as unknown as Worker
+  const ending = undertaker.condemn({ worker, number: OTHER, gone })
+  if (!held) await until(() => isEnded)
+  undertaker.isOver = isOver
+  if (held) await until(() => isEnded)
+  const recover = spyOn(page, "recover")
+  // One that goes on in spite of the refusal would never let a timer run, not even the test's own limit.
+  const now = performance.now.bind(performance)
+  let looks = 0
+  const clock = spyOn(performance, "now").mockImplementation(() => {
+    if (++looks > MANY_LOOKS) undertaker.isOver = true
+    return now()
+  })
+  try {
+    reject(new DOMException(REFUSED, "SecurityError"))
+    if (isOver) expect((await ending).goneMs).toBe(Infinity)
+    else await expect(ending).rejects.toThrow(REFUSED)
+    expect(recover).not.toHaveBeenCalled()
+  } finally {
+    undertaker.isOver = true
+    clock.mockRestore()
+    recover.mockRestore()
+  }
 })
 
 test("a file that a lost Worker had open for itself is closed, however long another Worker keeps the lock", async () => {

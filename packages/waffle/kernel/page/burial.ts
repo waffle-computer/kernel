@@ -4,12 +4,13 @@
  */
 import type { TableOwner } from "../core/host/table-owner.ts"
 import { loseDisk } from "../../store/disk/answers.ts"
+import { pause } from "../../store/disk/web-locks.ts"
 
 export interface Mortal {
-  readonly worker: Worker
+  readonly worker: Pick<Worker, "terminate">
   /** Its number in the kernel. In the lock it is one more. */
   readonly number: number
-  /** Proof that it is gone: its Web Lock was free. */
+  /** Proof that it is gone: its Web Lock was free. Rejects when nobody can say that, or when the system needs it no longer. */
   readonly gone: Promise<void>
 }
 export interface Burial {
@@ -28,6 +29,15 @@ const unburied = (overMs = Infinity): Burial => ({
   goneMs: Infinity,
 })
 const LOCK_LIMIT_MS = 10_000
+/** Keeps nothing of whoever asks, because the browser may never answer. A failure is for those who wait. */
+function watched(gone: Promise<void>): { isGone: boolean } {
+  const seen = { isGone: false }
+  void gone.then(
+    () => (seen.isGone = true),
+    () => {},
+  )
+  return seen
+}
 /** While a Worker is being ended the page looks each millisecond at first, and then each time after a tenth of the time that has passed. */
 const FIRST_LOOK_MS = 1
 const LAST_LOOK_MS = 250
@@ -44,12 +54,11 @@ export class Undertaker {
     const { kernel } = this
     const { number } = target
     const started = performance.now()
-    let gone = false
-    void target.gone.then(() => (gone = true))
+    const seen = watched(target.gone)
     const overMs = await kernel.whenFree(
       () => (kernel.condemn(number), performance.now() - started),
       LOCK_LIMIT_MS,
-      () => gone || this.isOver,
+      () => seen.isGone || this.isOver,
     )
     if (overMs === undefined) {
       // Perhaps this very Worker has the lock, and stands still or has just ended by itself. Then its end is the way to get it.
@@ -57,21 +66,31 @@ export class Undertaker {
       return this.find(target)
     }
     target.worker.terminate()
-    while (!gone) {
+    while (!seen.isGone) {
       if (this.isOver) return unburied(overMs)
       const { core } = kernel
       if (core) core.releaseFor(number)
       else kernel.mutex.releaseFor(number + 1)
       const pauseMs = pauseAfter(performance.now() - started)
-      await Promise.race([target.gone, new Promise((resolve) => setTimeout(resolve, pauseMs))])
+      await this.sees(Promise.race([target.gone, pause(pauseMs)]))
     }
     return this.bury(number, started, overMs)
   }
   /** After a Worker that ended without a warning. Others may wait for a lock that it held until this is done. */
   async find({ number, gone }: Pick<Mortal, "number" | "gone">): Promise<Burial> {
     const started = performance.now()
-    await gone
+    if (!(await this.sees(gone))) return unburied()
     return this.bury(number, started, undefined)
+  }
+  /** False when the wait fails and the system is over by then. Nobody here needs the answer any more, and `endMemory` goes on by itself. */
+  private async sees(gone: Promise<void>): Promise<boolean> {
+    try {
+      await gone
+      return true
+    } catch (error) {
+      if (this.isOver) return false
+      throw error
+    }
   }
 
   private async bury(number: number, started: number, overMs: number | undefined): Promise<Burial> {

@@ -31,7 +31,7 @@ import {
 } from "../lane/messages.ts"
 import { reservedFor } from "../worker/settled.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
-import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
+import { KeptLock, type Locks } from "../../store/disk/web-locks.ts"
 import { brokenTable } from "./own/broken-table.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import { EBADF, ENODEV } from "../abi/wire.ts"
@@ -43,6 +43,7 @@ import { type Sources, sourcesOf } from "./sources.ts"
 import { CompiledFiles } from "./compiled-files.ts"
 import type { CountedMemory } from "./memory/counted-memory.ts"
 import { PageAllowance } from "./memory/page-allowance.ts"
+import { TableHolders } from "./memory/table-holders.ts"
 import type { Lanes } from "./lanes.ts"
 import {
   Busy,
@@ -353,9 +354,9 @@ export class System {
   readonly watches: ReturnType<typeof attachHandles>
   readonly buffers: PageBuffers | undefined
   readonly remotes = new Map<number, Remote>()
-  /** Settled when the disk Worker is gone, however it ended. */
+  /** Settled when the disk Worker is gone, however it ended, or when the system is over. */
   private diskGone: Promise<void> | undefined
-  /** Settled when everybody has been told of that. */
+  /** Settled when everybody has been told of that, or when nobody will be. */
   diskLost: Promise<void> | undefined
   /** Why the volume was lost, if it was. */
   loss: OwnerLoss | undefined
@@ -379,7 +380,7 @@ export class System {
   private readonly compiledFiles = new CompiledFiles()
   private readonly memories: KnownMemory[] = []
   /** The Web Locks of all Workers with the tables that may still be there. */
-  private readonly lockNames = new Set<string>()
+  private readonly holders: TableHolders
   /** Who answers for the graphics card, once the page has a display. */
   desk: Desk = NO_DESK
   /** Only once a program with an adapter was loaded. */
@@ -408,6 +409,7 @@ export class System {
   /**
    * Ends the watch over the site's data. Later than `ended`: the last save can go on for a while, and the disk Worker has to close its
    * file as soon as the site is cleared. Chromium before 161 deletes what other pages have saved since when it closes only later.
+   * It also ends what the system itself still waits for from the browser about its Workers. The proof is then only for `endMemory`.
    */
   private readonly watchEnd = new AbortController()
 
@@ -451,7 +453,8 @@ export class System {
       this.core?.questions,
     )
     this.locks = options.locks ?? navigator.locks
-    this.lockNames.add(lifeLock(pageLock.name))
+    this.holders = new TableHolders(this.locks)
+    if (this.disk) this.diskJoined()
   }
 
   get disk(): Worker | undefined {
@@ -591,9 +594,11 @@ export class System {
     const { w } = this.files
     return watchSite(w, this.watchEnd.signal, undefined, () => own?.endCleared(w), own?.sign)
   }
-  /** Resolves when the disk Worker has ended, or has said that it does nothing any more. */
+  /** Resolves when the disk Worker has ended, or has said that it does nothing any more. Also when this system is over. */
   private whenGone(own: OwnDisk | undefined): Promise<void> {
-    const isReleased = whenReleased(this.locks, lifeLock(this.pageLock.name))
+    const over = this.watchEnd.signal
+    const wait = this.holders.whenGone(lifeLock(this.pageLock.name), over)
+    const isReleased = whileNeeded(wait, this.ended.signal, over)
     return own ? Promise.race([isReleased, own.whenLost]) : isReleased
   }
   /** Starts the disk Worker of a page without a volume, once one is needed. Settled when that one has ended. */
@@ -637,12 +642,20 @@ export class System {
       core: options.host?.core,
     }
     let hasBegun = false
-    const onGoAhead = (): void => void (hasBegun = true)
+    const onGoAhead = (): void => {
+      hasBegun = true
+      this.holders.joined(lifeLock(life))
+    }
+    const onSent = (): void => this.holdsTables(lifeLock(life))
+    const whenGone = (over: AbortSignal): Promise<void> =>
+      this.holders.whenGone(lifeLock(life), over)
     try {
       const source = options.sources.disk
-      const quiet = { ...options, source, tellStage: undefined, signal, onGoAhead }
+      const hooks = { source, tellStage: undefined, signal, onSent, onGoAhead, whenGone }
+      const quiet = { ...options, ...hooks }
       return await startOwnDisk(setup, pageLock, quiet)
     } catch (error) {
+      this.holders.ended(lifeLock(life))
       if (hasBegun || this.stopped) throw error
       const news = error instanceof NeedsReload ? error : this.keeperStarts.failed(error)
       if (news !== undefined) this.tellFailure(news)
@@ -748,18 +761,44 @@ export class System {
       if (number === LANES) this.lanes!.begin(worker, setup)
       else this.send(remote, { setup })
       // Only a Worker that received setup can have the tables or ask for this lock.
-      if (this.options.counted) this.lockNames.add(lockName)
+      this.holdsTables(lockName)
       isReady = await this.whenReady(remote, limit)
       if (isReady) return true
-      await excuse(pageLock, changes)
+      await this.excuse(changes)
       return this.remotes.get(number) !== remote
     } finally {
       if (!isReady) this.drop(remote)
     }
   }
+  /** As the function of that name. Once the system stops nobody waits for the browser's word about the page's lock. */
+  private async excuse(changes: number): Promise<void> {
+    try {
+      await unlessAborted(excuse(this.pageLock, changes), this.ended.signal)
+    } catch (error) {
+      if (!this.stopped) throw error
+    }
+  }
+  /** From now on they count until this lock is free. */
+  private holdsTables(lockName: string): void {
+    const { counted } = this.options
+    if (!counted) return
+    counted.sentToWorker()
+    this.holders.add(lockName)
+  }
+  /** It has opened the volume with its lock. */
+  private diskJoined(): void {
+    const life = lifeLock(this.pageLock.name)
+    this.holdsTables(life)
+    this.holders.joined(life)
+  }
+  private endWorker({ worker, lockName }: Remote): void {
+    worker.terminate()
+    this.holders.ended(lockName)
+  }
   private welcome(remote: Remote): void {
     remote.works = true
     this.buffers?.welcome(remote)
+    this.holders.joined(remote.lockName)
     this.starts.succeeded()
     this.sayRoom()
     void this.watchOver(remote)
@@ -811,22 +850,15 @@ export class System {
   }
   /** It runs nothing and never will. */
   private drop(remote: Remote): void {
-    remote.worker.terminate()
+    this.endWorker(remote)
     this.forkFiles.forget(remote.worker)
     if (this.remotes.get(remote.number) !== remote) return
-    const { number, lockName } = remote
+    const { number } = remote
     this.remotes.delete(number)
     remote.settle(false)
     this.fail(startFailed(number), number)
     // It may not join later, even if it has not yet asked for its lock.
     this.kernel.allow(number, NO_BIRTH)
-    const { lockNames, locks, ended } = this
-    if (!lockNames.has(lockName)) return
-    // Until release is proven, endMemory still has to check this generation at shutdown.
-    void whenReleased(locks, lockName, ended.signal).then(
-      () => lockNames.delete(lockName),
-      () => {},
-    )
   }
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)
@@ -892,22 +924,25 @@ export class System {
       return await this.bury(remote, mark)
     } catch (error) {
       // As when a table is broken. The end of the system ends only the Workers in the list, and this one has left that.
-      worker.terminate()
+      this.endWorker(remote)
       throw error
     }
   }
   /** What needs the tables, and the lock. */
-  private async bury({ worker, number, lockName }: Remote, mark: boolean): Promise<Burial> {
+  private async bury(remote: Remote, mark: boolean): Promise<Burial> {
+    const { number, lockName } = remote
     this.sayRoom()
     // A Worker looks at this once it has its lock. So whoever finds the lock free from here on has the proof: the Worker
     // is gone, or it never began and won't.
     this.kernel.allow(number, NO_BIRTH)
+    const worker = { terminate: () => this.endWorker(remote) }
     if (!mark) worker.terminate()
-    const target = { worker, number, gone: whenReleased(this.locks, lockName) }
+    // The last save may still need this burial, and after that nobody does.
+    const gone = this.holders.whenGone(lockName, this.watchEnd.signal)
+    const target = { worker, number, gone }
     const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
     this.burying.delete(number)
-    this.lockNames.delete(lockName)
     this.startMissing()
     return burial
   }
@@ -918,7 +953,7 @@ export class System {
   private async watchOver(remote: Remote): Promise<void> {
     const { number, lockName } = remote
     try {
-      await whenReleased(this.locks, lockName, this.ended.signal)
+      await this.holders.whenGone(lockName, this.ended.signal)
       if (this.isEnding || this.remotes.get(number) !== remote) return
       if (number === HOME || number === LANES) this.lost.add(number)
       const error = new Error(`Worker ${number} has ended by itself, and its programs with it`)
@@ -1260,7 +1295,7 @@ export class System {
       const isFree = this.own?.end()
       this.pageLock.release()
       this.buffers?.stop()
-      void endMemory(this.options, this.lockNames, this.buffers)
+      void endMemory(this.options.counted, this.holders, this.buffers)
       // Else a start right after this one hears that somebody has the volume.
       await isFree
     }
@@ -1296,8 +1331,9 @@ export class System {
     this.endWorkers()
   }
   private endWorkers(): void {
-    for (const { worker, number, settle } of this.remotes.values()) {
-      worker.terminate()
+    for (const remote of this.remotes.values()) {
+      const { worker, number, settle } = remote
+      this.endWorker(remote)
       settle(true)
       this.forkFiles.forget(worker)
       this.fail(this.givenUp, number)
@@ -1341,18 +1377,48 @@ export class System {
 
 /**
  * A Worker that was ended goes on for a moment, and in WebKit one that sleeps may stay for good. Its shared memory stays with it, so
- * it counts until the Worker's Web Lock is free. Nobody waits for that.
+ * it counts until the Worker's Web Lock is free. Nobody waits for that, and it can take forever, so nothing here refers to the system.
  */
 async function endMemory(
-  { counted, locks = navigator.locks }: SystemOptions,
-  names: Iterable<string>,
+  counted: CountedMemory | undefined,
+  holders: TableHolders,
   buffers?: PageBuffers,
 ): Promise<void> {
   if (!counted) return
-  const exits = await Promise.allSettled(Array.from(names, (name) => whenReleased(locks, name)))
-  const proven = exits.every(({ status }) => status === "fulfilled")
+  counted.stopFollowing()
+  const proven = await holders.allGone()
   buffers?.end(proven)
   counted.end(proven)
+}
+/** Those of a start that has no system yet: only a volume has a disk Worker by then. */
+function holdersOf(
+  { volume, locks = navigator.locks }: SystemOptions,
+  { name }: KeptLock,
+): TableHolders {
+  const holders = new TableHolders(locks)
+  if (!volume) return holders
+  // A disk Worker that failed to start was ended before anybody heard of that.
+  holders.add(lifeLock(name))
+  holders.ended(lifeLock(name))
+  return holders
+}
+/**
+ * What the system hears of its disk's lock. A refused answer is no end, but once the system stops nobody is told of it either. `gone`
+ * ends after the last save, at `over`: nobody needs an answer then that the browser may never give, so whoever waits goes on. That is no
+ * proof: `endMemory` looks at the request itself.
+ */
+async function whileNeeded(
+  gone: Promise<void>,
+  ended: AbortSignal,
+  over: AbortSignal,
+): Promise<void> {
+  try {
+    await gone
+  } catch (error) {
+    if (!ended.aborted) throw error
+    const never = new Promise<never>(() => {})
+    await unlessAborted(never, over).catch(() => {})
+  }
 }
 function imageBytes({ bytes, vouched, adapted }: ImageData): number {
   return bytes.byteLength + (vouched?.byteLength ?? 0) + (adapted?.byteLength ?? 0)
@@ -1367,13 +1433,14 @@ function discardOpening(
 ): void {
   cancel?.abort()
   // An externally supplied Worker stays with its owner.
-  void opening
-    ?.then(
-      ({ own }) => own?.end(),
+  const ended = Promise.resolve(opening)
+    .then(
+      (opened) => opened?.own?.end(),
       () => {},
     )
     .catch(options.onError ?? console.error)
-  void endMemory(options, [lifeLock(pageLock.name)])
+  // A free lock is no proof before that: the disk Worker could still take it.
+  void ended.then(() => endMemory(options.counted, holdersOf(options, pageLock)))
 }
 function duringOpen(cancel: AbortController, signal?: AbortSignal): AbortSignal {
   return signal ? AbortSignal.any([signal, cancel.signal]) : cancel.signal
