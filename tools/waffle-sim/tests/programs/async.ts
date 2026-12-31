@@ -74,12 +74,11 @@ export function joinInCircle(ran: () => void): void {
   joined.onabort = heard
 }
 
-/** Leaves a pipe that a joined signal could still stop, and that signal with a `reason` of its own. */
+/** Leaves a pipe that a joined signal could still stop. */
 export function pipeUntilJoined(ran: (what: string) => void): void {
   const controller = new AbortController()
   const joined = AbortSignal.any([controller.signal])
   joined.onabort = () => ran("onabort")
-  Object.defineProperty(joined, "reason", { get: () => ran("reason") })
   new ReadableStream({ cancel: () => ran("cancel") })
     .pipeTo(new DecompressionStream("gzip").writable, { signal: joined })
     .catch(() => ran("caught"))
