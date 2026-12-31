@@ -69,17 +69,19 @@ test("a process sends the trace of a run that has another hash than expected, an
 })
 
 test("two traces part at the first line that is not the same", () => {
-  const here = ["a", "b", "c", "d", "e", "f", "g", "h"]
-  const led = { before: ["b", "c", "d", "e", "f"], here: "g" }
-  expect(differenceOf(here, here.with(6, "x"))).toEqual({ line: 7, ...led, elsewhere: "x" })
-  expect(differenceOf(here, here.slice(0, 6))).toEqual({ line: 7, ...led, elsewhere: undefined })
-  expect(differenceOf(here.slice(0, 1), here)).toEqual({
-    line: 2,
-    before: ["a"],
-    here: undefined,
-    elsewhere: "b",
+  const here = Array.from({ length: 100 }, (_, line) => `line ${line + 1}`)
+  const elsewhere = here.with(59, "another").with(70, "one more")
+  expect(differenceOf(here, elsewhere)).toEqual({
+    line: 60,
+    before: here.slice(19, 59),
+    here: here.slice(59, 70),
+    elsewhere: elsewhere.slice(59, 70),
   })
-  expect(differenceOf(here, here).line).toBe(0)
+  const [first, ...rest] = here.slice(0, 5)
+  const ended = { line: 2, before: [first!] }
+  expect(differenceOf([first!], here.slice(0, 5))).toEqual({ ...ended, here: [], elsewhere: rest })
+  expect(differenceOf(here.slice(0, 5), [first!])).toEqual({ ...ended, here: rest, elsewhere: [] })
+  expect(differenceOf(here, here)).toEqual({ line: 0, before: [], here: [], elsewhere: [] })
 })
 
 test("a planted defect is found by name and shrunk to its smallest case", async () => {

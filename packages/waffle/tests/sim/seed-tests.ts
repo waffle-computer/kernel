@@ -9,6 +9,7 @@ import {
   JobKind,
   openRunner,
   type RunReport,
+  type RunSummary,
   runInWorker,
   type SuiteMutant,
   Verdict,
@@ -51,22 +52,37 @@ async function expectSameElsewhere(suite: AnySuite, hashes: readonly string[]): 
       expected: hashes,
     })
     expect(problem).toBeUndefined()
-    for (const { seed, lines } of runs) if (lines) await showDifference(suite, Number(seed), lines)
+    for (const run of runs) if (run.lines) await showDifference(suite, run, hashes)
     expect(runs.map(({ hash }) => hash)).toEqual(hashes)
   } finally {
     await rm(out, { recursive: true, force: true })
   }
 }
-/** Nobody may ever see that difference again, so it has to be in the log of the test that fails. */
+
+/** It may take thousands of processes to see that difference again, so all of it goes to the test's output. */
 async function showDifference(
   suite: AnySuite,
-  seed: number,
-  elsewhere: readonly string[],
+  { seed, hash, lines = [] }: RunSummary,
+  hashes: readonly string[],
 ): Promise<void> {
   await withRunner(suite, undefined, async (runSeed) => {
-    const { lines } = await runSeed(seed)
-    const difference = JSON.stringify(differenceOf(lines, elsewhere), null, 2)
-    console.log(`${suite.name}: seed ${seed} is another run in another process\n${difference}`)
+    // The first run kept only its hash. When this one has another, this process doesn't repeat it either.
+    const again = await runSeed(Number(seed))
+    const { line, before, here, elsewhere } = differenceOf(again.lines, lines)
+    const shown = [
+      `${suite.name}: seed ${seed} is another run in another process`,
+      `hash here: ${hashes[Number(seed)]}`,
+      `hash here, once more: ${again.hash}`,
+      `hash in the other process: ${hash}`,
+      `first line that differs: ${line} (of ${again.lines.length} here, ${lines.length} there)`,
+      "the same in both, before it:",
+      ...before,
+      "here:",
+      ...here,
+      "in the other process:",
+      ...elsewhere,
+    ]
+    console.log(shown.join("\n"))
   })
 }
 

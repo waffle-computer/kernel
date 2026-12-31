@@ -106,16 +106,17 @@ export class TraceWriter {
   }
 }
 
-/** So many lines before the first difference say what led to it. */
-const LINES_BEFORE = 5
+/** Enough lines around the first difference to find its cause without another run. */
+const [LINES_BEFORE, LINES_AFTER] = [40, 10] as const
 
-/** Where two traces of the same seed part, with what led to it. */
+/** Where two traces of the same seed part, with what led to it and what came of it. */
 export interface TraceDifference {
   /** The first line that isn't the same, counted from 1, or 0 when all are. */
   readonly line: number
   readonly before: readonly string[]
-  readonly here: string | undefined
-  readonly elsewhere: string | undefined
+  /** That line and those after it. None when this trace ended before. */
+  readonly here: readonly string[]
+  readonly elsewhere: readonly string[]
 }
 
 export function differenceOf(
@@ -124,11 +125,13 @@ export function differenceOf(
 ): TraceDifference {
   const longer = here.length > elsewhere.length ? here : elsewhere
   const at = longer.findIndex((_, line) => here[line] !== elsewhere[line])
+  if (at < 0) return { line: 0, before: [], here: [], elsewhere: [] }
+  const end = at + 1 + LINES_AFTER
   return {
     line: at + 1,
-    before: here.slice(Math.max(0, at - LINES_BEFORE), Math.max(0, at)),
-    here: here[at],
-    elsewhere: elsewhere[at],
+    before: here.slice(Math.max(0, at - LINES_BEFORE), at),
+    here: here.slice(at, end),
+    elsewhere: elsewhere.slice(at, end),
   }
 }
 
