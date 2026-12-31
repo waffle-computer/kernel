@@ -22,10 +22,13 @@ interface Scene {
   readonly isChanged?: true
   /** The Worker ends in the middle of this. */
   readonly call: (programs: Programs, handle: number) => number
+  /** What the whole call answers. */
+  readonly answer: number
 }
 const WRITE: Scene = {
   prepare: (programs) => openNew(programs, "/file"),
   call: (programs, handle) => programs.write(handle, BYTE, 0),
+  answer: BYTE.length,
 }
 const SYNC: Scene = {
   prepare: (programs) => {
@@ -36,13 +39,14 @@ const SYNC: Scene = {
   },
   isChanged: true,
   call: (programs) => programs.sync(),
+  answer: 0,
 }
 
 /**
  * A program makes its call, and at step `end` of that its Worker is gone. Undefined when the call has fewer steps. The disk Worker sleeps
  * as it does without its file: until `DISK_WAKE` changes, and for as long as that takes.
  */
-async function endAt(end: number, { prepare, isChanged, call }: Scene) {
+async function endAt(end: number, { prepare, isChanged, call, answer }: Scene) {
   const volume = newVolume()
   const { at } = volume
   const memory = memoryOf(volume)
@@ -65,7 +69,7 @@ async function endAt(end: number, { prepare, isChanged, call }: Scene) {
   step = () => {
     if (++steps === end) left = all.slice()
   }
-  expect(call(programs, handle)).toBeGreaterThanOrEqual(0)
+  expect(call(programs, handle)).toBe(answer)
   if (!left) return undefined
   all.set(left)
   const isWoken = (): boolean => Atomics.load(w, Head.DISK_WAKE) !== asleep
