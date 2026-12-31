@@ -399,6 +399,11 @@ fn is_edited(line: Edit, byte: u8) -> bool {
 }
 #[inline(never)]
 fn is_added(line: Edit, byte: u8, echoes: bool) -> bool {
+    // The line that was being typed when the mode changed counts as finished, and that can be more than finished lines have room for.
+    // Behind it a whole line would run over what nobody has read.
+    if readable(line.line()) > ring::READABLE {
+        return false;
+    }
     let length = typed(line.line());
     if length >= ring::LINE - 1 {
         return is_refused(line);

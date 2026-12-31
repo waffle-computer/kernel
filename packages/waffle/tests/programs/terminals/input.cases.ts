@@ -349,5 +349,10 @@ const cases: readonly Case[] = [
     script: "typed-ahead unseen; echo status $?",
     out: lines("it reads 100000 bytes", "exited with 0", "status 0"),
   },
+  {
+    name: "unread input stays when the terminal takes no lines for a while",
+    script: "typed-ahead turned; echo status $?",
+    out: lines("A 4095, B 4095, C 4095, in order 1", "status 0"),
+  },
 ]
 export default cases

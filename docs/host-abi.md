@@ -703,6 +703,9 @@ never look, so its input goes on and that echo is left out. Input goes on in Lin
 up to 4 KiB of such echo and shows it with later output. The page always looks, so there the key
 waits for room and nothing is missing on the screen.
 
+Input that nobody has read stays when `ICANON` is cleared and set again. The line that was being
+typed then counts as finished, and further keys wait until there is room behind it.
+
 ### Job control
 
 Job control on controlling terminals follows POSIX semantics:
