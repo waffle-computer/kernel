@@ -7,6 +7,7 @@ import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { Clock, EAGAIN, TIMER_ABSTIME } from "../../../kernel/abi/wire.ts"
 import { WaitResult } from "../../../kernel/tables/process.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import { casesFor } from "./chosen-cases.ts"
 import { bridgesAlone, withTheRest } from "./files.ts"
 
 const ORIGIN = 1_700_000_000_000
@@ -226,7 +227,7 @@ for (const ns of [0, 100]) {
     }
   }
 }
-for (const [name, tries] of Object.entries(cases)) {
+for (const [name, tries] of casesFor(cases, process.argv.slice(2)).runs) {
   const wrong = played(tries)
   if (wrong.length > 0) failed++
   console.log(wrong.length === 0 ? `ok: ${name}` : `WRONG: ${name}\n   ${wrong.join("\n   ")}`)

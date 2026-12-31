@@ -7,6 +7,7 @@ import { F, FILE_BASE, P } from "../../../kernel/tables/layout.ts"
 import { broken } from "../world.ts"
 import { auditAdded } from "./added.ts"
 import { CheckedCore } from "./checked.ts"
+import { casesFor } from "./chosen-cases.ts"
 import { Asleep, type Program } from "./program.ts"
 import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
@@ -138,17 +139,13 @@ export function answerAll({ world }: Hand, errno = 0): void {
   world.wakes.diskAnswered()
 }
 
-/** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */
+/** Runs the cases whose name has one of the words on the command line, or all, and ends the process. It fails when none is left. */
 export async function runCases(cases: Cases, isLeftOut: (name: string) => boolean): Promise<never> {
-  const asked = process.argv.slice(2)
+  const { runs, leftOut } = casesFor(cases, process.argv.slice(2), isLeftOut)
   await checkStores(process.env.LAB_CORE)
+  for (const name of leftOut) console.log(`left out: ${name}`)
   let failed = 0
-  for (const [name, run] of Object.entries(cases)) {
-    if (asked.length > 0 && !asked.some((part) => name.includes(part))) continue
-    if (isLeftOut(name)) {
-      console.log(`left out: ${name}`)
-      continue
-    }
+  for (const [name, run] of runs) {
     const findings = new Findings()
     try {
       await run(findings)

@@ -7,6 +7,7 @@ import { Errno } from "../../../kernel/tables/layout.ts"
 import { Domain, NetErrno, SocketType } from "../../../kernel/tables/sockets.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { Answer, Step } from "../../../kernel/core/shared-numbers.ts"
+import { casesFor } from "./chosen-cases.ts"
 import { bridgesAlone, withTheRest } from "./files.ts"
 
 const FD = 3
@@ -215,7 +216,7 @@ function played({ call, steps, errno, count, byte, port }: Scene): readonly stri
 }
 
 let failed = 0
-for (const [name, scene] of Object.entries(scenes)) {
+for (const [name, scene] of casesFor(scenes, process.argv.slice(2)).runs) {
   const wrong = played(scene)
   if (wrong.length > 0) failed++
   console.log(wrong.length === 0 ? `ok: ${name}` : `WRONG: ${name}\n   ${wrong.join("\n   ")}`)

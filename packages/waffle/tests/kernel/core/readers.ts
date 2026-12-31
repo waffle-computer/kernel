@@ -7,6 +7,7 @@
  * be as before the change, also afterwards. `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/readers.ts [CHANGE...]`.
  * Each time the change is taken back in Rust, and once more by the host, which does that for a Worker whose own call was cut off.
  */
+import { casesFor } from "./chosen-cases.ts"
 import { Doomed, inRust, inTypeScript, type TakeOver } from "./lost.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
@@ -270,11 +271,8 @@ function isRight(what: string, change: Change, takeOver: TakeOver, name: string)
   for (const line of wrong.slice(0, 10)) console.log(`WRONG: ${line.slice(0, 400)}`)
   return wrong.length === 0
 }
-const asked = process.argv.slice(2)
-const wanted = Object.entries(CHANGES).filter(
-  ([what]) => asked.length === 0 || asked.includes(what),
-)
+const { runs: wanted } = casesFor(CHANGES, process.argv.slice(2))
 const verdicts = Object.entries({ Rust: inRust, TypeScript: inTypeScript }).flatMap(
   ([name, takeOver]) => wanted.map(([what, change]) => isRight(what, change, takeOver, name)),
 )
-process.exit(verdicts.length > 0 && verdicts.every(Boolean) ? 0 : 1)
+process.exit(verdicts.every(Boolean) ? 0 : 1)
