@@ -7,7 +7,7 @@ import { LANES, P, ProcState } from "../../packages/waffle/kernel/tables/layout.
 import type { SlotCounts } from "../../packages/waffle/kernel/worker/instances/slots.ts"
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
 import { type BehindLanes, putBehindLanes } from "../../packages/waffle/tests/kernel/hosts/lanes.ts"
-import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
+import { ownLedger, pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { whereabouts } from "../../packages/waffle/tests/kernel/who-waits.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
@@ -34,7 +34,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     system = undefined
     const started = performance.now()
     locks = new SuspendableLocks()
-    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options, host })
+    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), counted: ownLedger().counted, ...pageCore, ...options, host })
     kept = countsOf(system.kernel).processes
     await putBehindLanes(system, { lanes, adapters })
     return performance.now() - started

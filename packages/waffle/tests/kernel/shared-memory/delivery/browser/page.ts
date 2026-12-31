@@ -2,16 +2,14 @@
  * A page with a stored volume, whose disk Worker is the one that ships. It has to sleep without looking by itself while nothing is on
  * its way to it, with and without a mapped file, and still hear every message about one.
  */
-import { CountedMemory } from "../../../../../kernel/page/memory/counted-memory.ts"
 import { PageStore } from "../../../../../kernel/page/own/store.ts"
 import { System, type SystemOptions } from "../../../../../kernel/page/system.ts"
 import { MappingCalls, PartState } from "../../../../../kernel/shared-memory/calls.ts"
 import { Tab, TabState } from "../../../../../kernel/tabs/tab.ts"
 import { Answer } from "../../../../../kernel/core/shared-numbers.ts"
-import { defaultSharedMemoryPlatform } from "../../../../../memory/platform.ts"
-import { SharedMemoryLedger } from "../../../../../memory/reservations.ts"
+import type { SharedMemoryLedger } from "../../../../../memory/reservations.ts"
 import { Doing, G } from "../../../../../kernel/tables/layout.ts"
-import { pageCore } from "../../../hosts/page-core.ts"
+import { ownLedger, pageCore } from "../../../hosts/page-core.ts"
 import { Home, MARK, PAGE, READY, TAB_DISK, type TestApi, type Times } from "./shared.ts"
 import type { Ops } from "./worker.ts"
 
@@ -56,9 +54,9 @@ class Run {
   }
   static async open(home: Home, volume: string): Promise<Run> {
     const errors: unknown[] = []
-    const ledger = new SharedMemoryLedger(defaultSharedMemoryPlatform)
+    const { ledger, counted } = ownLedger()
     const options: SystemOptions = {
-      counted: new CountedMemory(ledger.openRuntime(defaultSharedMemoryPlatform)),
+      counted,
       workers: 3,
       warm: 1,
       pages: 512,
