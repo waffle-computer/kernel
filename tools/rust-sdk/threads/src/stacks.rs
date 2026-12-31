@@ -8,8 +8,7 @@ use std::thread;
 use super::{DROPS, LOCAL, initialize};
 
 const MIB: usize = 1024 * 1024;
-const OVERSIZED: usize = 32 * MIB;
-/// Small enough that a full process of workers leaves room in the 32 MiB memory for one more stack.
+/// Small enough that a full process of workers leaves room for one more stack.
 const WORKER_STACK: usize = 256 * 1024;
 
 static READERS: RwLock<()> = RwLock::new(());
@@ -132,11 +131,11 @@ pub fn check_live(capacity: usize) {
     }
 }
 
-pub fn check_recovery() -> io::Result<()> {
+pub fn check_recovery(oversized: usize) -> io::Result<()> {
     // A fresh command leaves every Worker slot free, so oversized stack allocation alone fails.
     assert_eq!(live_tasks(), 1);
-    assert!(Vec::<u8>::new().try_reserve_exact(OVERSIZED).is_err());
-    refused(thread::Builder::new().stack_size(OVERSIZED));
+    assert!(Vec::<u8>::new().try_reserve_exact(oversized).is_err());
+    refused(thread::Builder::new().stack_size(oversized));
     assert_eq!(live_tasks(), 1);
     let default = wake_on_default_stack()?;
     let larger = thread::Builder::new()
