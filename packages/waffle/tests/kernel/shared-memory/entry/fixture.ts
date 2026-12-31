@@ -8,7 +8,6 @@ import {
   jspiPlacement,
   type Placement,
 } from "../../../../kernel/abi/placement.ts"
-import { SignalInfo } from "../../../../kernel/abi/calls.ts"
 import type {
   Binder,
   EntryHost,
@@ -353,10 +352,10 @@ export class Rig {
 
   /** The program has a handler for this, and it is due. */
   raise(signal: number, handler: () => void): void {
-    const { calls } = this.world
+    const { signals } = this.world
     const { place, task } = this
     const dispatch = (): number => {
-      calls.claim(task, new SignalInfo())
+      signals.claimSignal(task.slot)
       handler()
       return HANDLED
     }

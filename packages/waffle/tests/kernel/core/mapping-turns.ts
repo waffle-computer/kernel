@@ -209,11 +209,15 @@ function undoPublication(before: number): number {
   const seen = (copy + MapRow.Seen) / 2
   const brought = copy + MapRow.Brought
   const publish = () => equal(calls.mapping_exchange(caller, COPY, BIG, INITIAL, 1), 0)
+  const known = words[part + MemoryPart.Known]!
   let cuts = 0
   let half = false
   for (; cuts < 500; cuts++) {
     words[brought] = before
     longs[seen] = BIG - 1n
+    // Whoever takes the lock from a Worker that has stopped also takes its parts away.
+    words[part + MemoryPart.Busy] = FIRST + 1
+    words[part + MemoryPart.Known] = known
     const stopped = workers.stopAt(cuts, publish)
     if (!stopped) break
     half ||= words[brought] === INITIAL && longs[seen] === BIG - 1n

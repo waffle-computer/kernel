@@ -4,7 +4,7 @@ import { EBADF, EINVAL, EIO } from "../../../../core/control/errno.ts"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { Access, Whence } from "../../../../kernel/abi/wire.ts"
 import { AREA } from "../../../../kernel/core/area.ts"
-import { AS_ITSELF, AT_POSITION } from "../../../../kernel/core/page.ts"
+import { AS_ITSELF, AT_POSITION, PAGE_ITSELF, type PageCall } from "../../../../kernel/core/page.ts"
 import { PageFilesInRust } from "../../../../kernel/core/page-files-in-rust.ts"
 import { ActsAs, Answer } from "../../../../kernel/core/shared-numbers.ts"
 import { ROOM_TRIES, Head, PAGE_WORDS, STEP_LOOKS } from "../../../../kernel/tables/store.ts"
@@ -209,8 +209,9 @@ for (const isShared of [false, true]) {
     const how = { acts: ActsAs.Itself }
     const handle = files.open(PATH, OpenFlag.READ | OpenFlag.WRITE, 0, how)!
     expect(handle).toBeGreaterThan(0)
-    const { slot, fd } = files.descriptorOf(handle)!
-    if (isShared) expect(p.page.needed.dup(slot, fd, 0, false, false)).toBeGreaterThan(fd)
+    const { fd } = files.descriptorOf(handle)!
+    const dup: PageCall = (_, core, slot) => core.dup(slot, fd, 0, false, false)!
+    if (isShared) expect(p.page.make(PAGE_ITSELF, dup)).toBeGreaterThan(fd)
     const position = (): number => files.seek(handle, 0, Whence.CUR)!
     expect(files.seek(handle, PART - 4, Whence.SET)).toBe(PART - 4)
     const bytes = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8])
@@ -238,7 +239,7 @@ for (const isShared of [false, true]) {
   })
 }
 
-inRust("the page empties a long mapped file in several steps", () => {
+inRust("the page empties a long mapped file at once", () => {
   const h = new Hand(false)
   const fd = h.open(PATH, CREATE)
   // More places than one step looks at, with a page in each map of them.
@@ -261,8 +262,8 @@ inRust("the page empties a long mapped file in several steps", () => {
   Object.assign(core, { kernel: { ...kernel, truncate: counted } })
   expect(p.page.truncate(p.slot, p.fd, 0, AS_ITSELF)).toBe(0)
   Object.assign(core, { kernel })
-  // The first one also asks for the part.
-  expect(calls).toBeGreaterThan(2)
+  // The first one only asks for the part. The page takes all steps in one hold of the lock.
+  expect(calls).toBe(2)
   expect(h.look(PATH).size).toBe(0)
   expect(file.home.every((byte) => byte === 0)).toBe(true)
   file.free()

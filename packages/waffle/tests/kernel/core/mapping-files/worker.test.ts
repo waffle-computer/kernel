@@ -19,7 +19,8 @@ import { TOOL } from "../../world.ts"
 import { Core } from "../builds.ts"
 import { CREATE, Volume } from "../disk-volume.ts"
 import { File, heldOff, PATH, PIECE } from "../mapping-pages/file.ts"
-import { bytesOf, fillText, readAt, resize, writeAt } from "../programs.ts"
+import { bytesOf, fillText, readAt, resize, setLimits, writeAt } from "../programs.ts"
+import { as } from "../stopped-sockets.ts"
 import {
   coldFile,
   evict,
@@ -581,7 +582,7 @@ for (const [where, further] of [
     const fd = next + further
     if (further < 0) {
       const all = BigInt(next)
-      expect(calls.setLimit(child, Resource.DESCRIPTORS, all, all)).toBe(0)
+      as(h, child, () => expect(setLimits(h, Resource.DESCRIPTORS, [all, all])).toBe(0))
     }
     const act = (): number => actIn(calls, child, { ...EMPTIES, fd }, by)
     expect(act()).toBe(BLOCK)

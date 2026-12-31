@@ -2,7 +2,6 @@
  * does, and gets the bytes through a real buffer. Run it with LAB_CORE=rust and rust-checked, as mapping-admission.ts. */
 import { strict as assert } from "node:assert"
 import { JS_TAG } from "../../../kernel/abi/gate.ts"
-import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
@@ -232,7 +231,7 @@ class LazyGuest extends Guest {
   }
 
   isElsewhere(path: string): boolean {
-    return this.thePage.files.isElsewhere(this.world.rowOf(path))
+    return this.thePage.factsOf(path).aux !== 0
   }
 
   /** How many parts of files there are. */
@@ -415,12 +414,11 @@ function failedPage(): void {
 function interruptedByHandler(): void {
   const [g, fd] = promised()
   const other = g.promise(SECOND)
-  const { calls } = g.own
-  const { seat } = g.world
-  g.world.signals.handle(seat.proc.slot, USR1)
+  const { seat, signals } = g.world
+  signals.handle(seat.proc.slot, USR1)
   let handled = 0
   seat.dispatch = () => {
-    if (calls.claim(seat.proc, new SignalInfo()) !== USR1) return 0
+    if (signals.claimSignal(seat.proc.slot) !== USR1) return 0
     handled++
     const nested = { ...attached, copy: NESTED_BASE, fd: other, out: NESTED_OUT }
     assert.equal(g.request(nested), 0)

@@ -1,6 +1,6 @@
 import "../../../../kernel/core-install.ts"
 import { afterAll, expect, test } from "bun:test"
-import { BLOCK, SignalInfo } from "../../../../kernel/abi/calls.ts"
+import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { LEAVE } from "../../../../kernel/abi/trap.ts"
 import { EINTR } from "../../../../kernel/abi/wire.ts"
 import { waitsOf } from "../../../../kernel/core/waits.ts"
@@ -49,7 +49,7 @@ function handled(sleeps: number) {
   const rig = new Rig({ canMap: false })
   const { said, files } = parts(rig, sleeps, 29)
   rig.place.seat.dispatch = async () => {
-    rig.world.calls.claim(rig.task, new SignalInfo())
+    rig.world.signals.claimSignal(rig.task.slot)
     said.push("handler")
     return 1
   }

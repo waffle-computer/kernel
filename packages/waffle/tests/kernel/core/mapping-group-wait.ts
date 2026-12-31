@@ -1,7 +1,6 @@
 /** A guest maps a file in the memory of its group while a lost member may still write there. It calls the real bridge and waits as a
  * program does. LAB_CORE=rust or rust-checked, as mapping-materialization.ts. */
 import { strict as assert } from "node:assert"
-import { SignalInfo } from "../../../kernel/abi/calls.ts"
 import { JS_TAG } from "../../../kernel/abi/gate.ts"
 import { THROWN } from "../../../kernel/abi/module-shape.ts"
 import { causeOf, parkPlacement } from "../../../kernel/abi/placement.ts"
@@ -113,11 +112,11 @@ class Member extends Guest {
   }
 
   handles(signal: number, restarts: boolean): () => number {
-    const { calls, seat } = this.world
+    const { seat, signals } = this.world
     let handled = 0
     this.world.signals.handle(seat.proc.slot, signal)
     seat.dispatch = () => {
-      if (calls.claim(seat.proc, new SignalInfo()) !== signal) return 0
+      if (signals.claimSignal(seat.proc.slot) !== signal) return 0
       handled++
       return restarts ? RAN | RESTARTS : RAN
     }
