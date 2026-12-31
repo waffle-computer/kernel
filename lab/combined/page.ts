@@ -3,7 +3,7 @@ import { countsOf } from "../../packages/waffle/tests/kernel/audit/counts.ts"
 import { pageKey } from "../isolation/page-key.ts"
 import { whenOver } from "../../packages/waffle/kernel/page/over.ts"
 import { System, type SystemOptions } from "../../packages/waffle/kernel/page/system.ts"
-import { LANES, P, ProcState } from "../../packages/waffle/kernel/tables/layout.ts"
+import { Job, LANES, P, ProcState } from "../../packages/waffle/kernel/tables/layout.ts"
 import type { SlotCounts } from "../../packages/waffle/kernel/worker/instances/slots.ts"
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
 import { type BehindLanes, putBehindLanes } from "../../packages/waffle/tests/kernel/hosts/lanes.ts"
@@ -130,6 +130,12 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     for (const end = performance.now() + QUEUED_WITHIN_MS; !isThere(); await new Promise((resolve) => setTimeout(resolve, 1))) if (performance.now() > end) return false
     await system!.kill(LANES, false)
     return true
+  },
+  /** How many Workers have nothing to do and can start the program `name`. */
+  async freeFor(name: string) {
+    const { kernel, image, remotes } = system!
+    const module = image.entries.findIndex((entry) => entry.name === name)
+    return Array.from(remotes.keys()).filter((number) => number !== LANES && kernel.isIdle(number, module, Job.Exec)).length
   },
   /** The Worker in which a process runs. */
   async workerOf(pid: number) {
