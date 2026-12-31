@@ -1,254 +1,54 @@
 # Private process authority in a guest Worker
 
-Guest JavaScript and runtime adapters share a Worker realm. After bootstrap, the
-guest may replace globals, prototype methods, getters, constructors and iterator
-hooks. A function that still behaves like the native implementation can also
-observe every receiver and argument it receives.
+The page owns the runtime. A program can ask the kernel to operate on its
+descriptors. It must never receive the kernel's tables or the page's
+runtime object.
 
-The architecture rule is therefore about **where authority goes**, not whether a
-replacement happens to return the right answer:
+## WebAssembly programs
 
-> Never pass an authority-bearing runtime value through a guest-mutable builtin.
+A program Worker can run several Wasm instances. Each program sees its own
+linear memory and the imports the loader gives it. Kernel code in the
+Worker can also reach the shared kernel memory. It identifies the caller
+from the running task.
 
-Private authority includes process directory and identity buffers, incarnation
-cells, execution observation tokens and canonical-source transfers, signal/outcome controls, pipe buffers and lifetimes, descriptor tables,
-open descriptions, endpoint callbacks, and collections containing these values.
-A `Map<number, Stream>` is private even though its keys are ordinary numbers.
-A callback that closes over a private endpoint is authority too.
+When reading a request, copy the data the operation needs and check that
+copy. Another thread can change guest memory during a call. Never check a
+length or a pointer and then read it again from the guest to decide what to
+copy. Validate output ranges before consuming an event or making a change.
 
-## Implementation rules
+A path alone cannot identify trusted code. The page vouches for prepared
+bytes by digest. [Program admission](architecture.md#which-programs-the-kernel-trusts)
+explains why a saved file or new hard link can run with the same receipt.
 
-- Capture native constructors, functions and prototype getters in
-  `proc/intrinsics/core.ts` and `proc/intrinsics/host.ts`, before executing guest code.
-  The host group loads `proc/intrinsics/channels.ts` with the native channel constructors.
-  `proc/intrinsics.ts` reexports the core and host groups. Consumers can import only the
-  group they need. Call the captured helper without looking up the global or receiver
-  method again.
-- Invoke captured prototype methods/getters through captured `Reflect.apply` or
-  an equivalent captured uncurried helper. `captured.call(...)`, `.apply(...)`
-  and `.bind(...)` still look up mutable `Function.prototype` methods.
-- Native descriptor conversion still reads inherited fields. Pass null-prototype
-  descriptors, constructor options, proxy handlers and array-like records to
-  captured natives; capturing the function alone does not protect its arguments.
-- Capture process identity generation and relay timers before guest execution.
-  Capture the default Worker's postMessage/listener hooks at module load, and
-  explicit embedding-host hooks once at bootstrap entry. Preserve their receiver
-  through captured `Reflect.apply`, never a later host/global lookup.
-- Use captured constructors and Map/Set/WeakMap operations for private
-  collections. Use indexed loops over owned arrays, or captured collection
-  traversal helpers. Do not use `for-of`, iterable spread or mutable array
-  callbacks over private collections.
-  Array binding patterns also invoke mutable iterators. Read private entry pairs by index.
-- Capturing native `subarray` alone is insufficient. Typed-array subviews must
-  use captured constructors plus captured buffer, offset and length getters.
-  Never consult `.constructor`, `Symbol.species` or a mutable iterator to derive
-  a private view. Native species construction can disclose its source buffer.
-- Reading an array's own `length` and indexing its owned entries is different
-  from invoking a typed-array length getter or collection size getter. The
-  former is allowed; the latter must use its captured helper.
-- Normal runtime-owned methods, such as `stream.read(...)`, are not rejected
-  merely because their receiver carries authority. The rule targets mutable
-  builtins and iterator/species paths, not all instance calls.
+## Programs with JavaScript
 
-## Regression guard
+A program with an [adapter](guides/program-adapters.md) gets its own
+Worker. Its JavaScript can change globals and prototypes in that realm.
+The Worker has no kernel tables. It passes requests through private
+buffers to the Worker that makes kernel calls for it. Keep the identity of
+the caller on the kernel side. Treat every byte the program supplies as
+untrusted, including messages from its port.
 
-`tooling/private-authority.ts` builds a read-only TypeScript Program from the
-guest entry points and test fixtures. The compiler resolves declarations,
-aliases and native transport receiver types. The guard follows runtime import
-edges for enforcement and tracks private authority through value initializers,
-container elements and callback captures. Arrow functions, function expressions,
-and locally referenced function declarations include captures from their bodies and
-parameter defaults. The guard resolves JavaScript private field declarations
-through their compiler symbols. Only the four reviewed capture module
-paths may supply trusted intrinsic captures. The `--audit-dependencies`
-command also reports the broader authority rules in reachable dependencies.
-
-Enforcement is intentionally an explicit process boundary, not a claim that all
-filesystem and WASI code is hardened. `enforcedModules` covers the guest-facing
-process modules, guarded streams and terminal provenance. New `proc/*.ts` implementations must be classified as
-checked or trusted; they do not silently escape an old file list.
-
-The default scan checks transport calls in every module reachable from the guest
-entry points, including the exported Preview 1 Worker, the VFS client, and the
-guest-owned memory view helper. The memory view helper receives only the transport
-checks, including in dependency audit mode. The VFS doorbell uses a captured port
-method when there is no atomic waiter.
-
-The transport scan follows `const` initializers and `const` object destructuring
-with identifier, string, and computed string or no-substitution template keys.
-The compiler also resolves named imports and namespace members through
-re-exports. The receiver type at the call site accounts for annotations,
-assertions, constraints, narrowing, and optional chaining. The scan checks
-worker-global and typed-port sends through direct calls, `call`, `apply`, and
-`Reflect.apply`, and Worker construction through `new` or `Reflect.construct`.
-The runtime import graph includes literal dynamic imports and excludes type-only
-edges.
-
-The kernel-side OPFS listener runs in the dedicated VFS kernel Worker and
-receives messages from the separate OPFS I/O Worker. The default module Worker
-launcher runs in the trusted embedding realm and uses that realm's constructor.
-
-The TypeScript source check also rejects direct construction through the live
-`MessageChannel` and `BroadcastChannel` globals in runtime code. The dedicated
-VFS, display/GPU and preview service workers run in their own realms and are exempt.
-
-The installed command entry and its owner map stay on the page. Guest transports carry only
-their command's shared rollback report. It identifies the producing image and exact spawn
-intent or staged exec generation, with a bounded copy of the error text. The guest writes it
-with captured atomics before dropping its transfer fence. A tagged cell for the process slot carries the
-staged exec generation until the broker confirms transfer or discard.
-
-The page-only supervisor, table, registry, broker and lazy facade are named in
-`trustedModules`. `WorkerPipeBroker` alone is
-page-owned; the codec and endpoint adapters in the same file remain checked. The intrinsic module is a manually
-reviewed capture-time trust root; its native-conversion arguments are also checked.
-The VFS kernel Worker, its engine, lane dispatcher and storage drivers are not
-guest-realm implementations; guests reach them only through their kernel lane. The guest-memory view helper is payload-only, not
-a place to store process buffers.
-
-The guard rejects live Atomics/Object/Reflect/Proxy operations on inferred private
-values, mutable native view/collection operations and getters, detached builtin
-aliases, Function call/apply/bind exposure, private iteration/species paths,
-live identity/timer/host-send globals, and prototyped literal arguments to native
-conversion. It accepts captured helpers, indexed traversal, ordinary payload arrays and
-runtime-owned methods. The deliberately unsafe examples in
-`tests/fixtures/private-authority-examples.ts` are parsed, never executed.
-
-Run the focused guard with:
-
-```sh
-bun test ./tests/private-authority-examples.test.ts ./tests/private-authority-compiler.test.ts
-bun tooling/private-authority.ts
-```
-
-`bun test ./tests` and the existing CI `bun test` discover the guard automatically;
-there is no optional flag that disables production findings. The test also
-requires unsafe examples to be rejected and safe examples to remain accepted.
-The checker reads source files and in-memory test overlays without emitting build outputs.
-
-## Explicit payload boundaries
-
-`payloadExceptions` matches **file, owning function, rule and exact expression**.
-It contains no whole-file or wildcard suppression. The allowed cases are:
-
-| Owner                                      | Payload-only operation                                                                          | Why it carries no private authority                                                                                             |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| Worker bootstrap `output`, `write`, `post` | Read `data.buffer` / `data.length`                                                              | Guest stdout/stderr bytes, not directory, signal or endpoint buffers.                                                           |
-| Terminal codec `import.write`              | Count/iterate terminal chunks, allocate an outbound byte array, copy payload, read byte lengths | These values are guest iovecs and fresh output bytes. The separate WeakMap of Stream provenance is private and remains checked. |
-
-`ProcessABI.span` and `ProcessABI.view` are additionally named payload-return
-boundaries: their views point into the guest's WebAssembly memory, not process
-control buffers. Poll output callbacks writing those guest views therefore do
-not become private callbacks merely because they use a DataView.
-
-An exception is a provenance statement, not a convenience for a failing test.
-Before adding one, establish the caller and backing buffer, show that no private
-receiver, element or closure crosses the operation, document the reason here,
-and keep the exception as narrow as the expression permits. If an ordinary
-payload operation also receives private state, capture its builtin instead.
-
-## Scope and proof limits
-
-The optional `scanAuthorityProject(root, [], true)` audit includes reachable
-dependency implementations. It is for extending the boundary deliberately;
-filesystem protocol/shared storage, shared open-file offsets, WASI notification
-words and diagnostic byte copying are not silently grandfathered into the
-process enforcement set. An audit finding needs classification as private
-control authority or guest/file payload before deciding its fix.
-
-The checker tracks source-level references and types. Manual review still covers:
-
-- Transport functions stored in instance fields, including `readonly` fields.
-- Generic returns that can drop provenance, such as passing a private `Stream`
-  through an identity function.
-- Explicit type erasure, such as casting a native receiver through `unknown`
-  to an unrelated structural type.
-- Dynamic computed keys, mutable function identities, custom iterators, comma
-  expressions such as `(0, self.postMessage)(0)`, and higher-order calls such as
-  `Function.prototype.call.call(...)`.
-
-Keep transparent browser observers as the end-to-end proof. Replace native entry
-points with wrappers that delegate to the originals, confirm the wrappers detect
-known calls, and check that real process lifecycles expose zero private values.
-
-## Error delivery at guest exit
-
-The callback that wins this failure's outcome grants one private drain. An exit code
-or an earlier successful claim does not grant it. The Worker snapshots fd 2 before
-formatting guest-controlled text. Ordinary stream guards remain in force during
-formatting, delivery and reentry.
-
-Each attempt uses a private form of `F_GETFD` to confirm the image's filesystem
-context, the original slot incarnation and the exact base write right. After a
-child exits or commits exec, the kernel must confirm the parent context before
-a pending landing can report a trap. The local child cache stays off limits.
-A file write rechecks the borrowed entry's grant immediately before mutation.
-The driver still receives the opener's credentials. Relayed pipes use the same
-immediate operation whether or not the Worker has cached the endpoint.
-A terminal write releases the borrow before waiting. The process owner matches the
-request against its own view of fd 2, the live epoch, the winning thread and the
-held slave. A private request carries only the slot identity and payload. It cannot
-select a process, fd, signal policy or waiting mode.
-
-The Worker uses captured conversions, typed-array views, copies, atomics and timers
-for private transport data. A pending request can be withdrawn only by its publisher.
-Once claimed, an unconfirmed request keeps its borrow until kernel settlement.
-A timeout ends this Worker's authority to publish further requests.
-
-## Operation diagnostics
-
-The broker gives the built-in Preview 1 Worker a private recorder binding in
-its bootstrap envelope. The binding never enters an executor request or a
-filesystem identity. The Worker recorder uses captured
-intrinsics. Each mutable reusable cell pairs its capture tag and scalar value
-in one atomic word, so a retired producer cannot update a reused row. The page
-returns copied observation fields and keeps the correlation ID private.
+The page selects the adapter module. Serve the
+[runner's response header](guides/program-adapters.md#send-this-header-with-the-runner)
+with the Worker script. Validate port messages and use the process symbols
+on `ConnectedProgram` when checking parentage. A PID alone can be reused.
 
 ## GPU guest boundary
 
-`browser/display/guest.ts`, `browser/gpu/ring.ts` and `browser/gpu/transport.ts` are checked
-guest-reachable implementations. The inventory names `GraphicsOpen`, `RecordRing`, `RingWriter`,
-`PayloadDirectory`, `LogicalAppend` and `LogicalReader` as private authority. Views, ring copies,
-collection access and waits use the existing reviewed intrinsic captures. No payload exception
-is added for GPU control buffers.
+A command needs a graphics session to open a GPU connection.
+The page checks the process tree and keeps the grants. The program
+gets a connection number valid only for its own image. Its Worker
+copies requests and replies between guest memory and the connection.
+Keep the control buffers private.
 
-A program holds no part of a connection. The kernel's Worker asks the page for one with the number
-of the process, and the page looks up in its own tables whether the command that this process
-descends from has a graphics session. The page allocates the connection's five shared buffers,
-counts them in its ledger, and releases them when the display Worker has stopped using them. Only
-the kernel's Worker maps them; the program gets a number, which means nothing in another process.
-
-The display owner runs only on the page. Display surface ownership, the shared software
-presenter, and lazy-loaded GPU replay (service, scheduler, replay, object table, completion
-owner, descriptor lowering and native presenters) run only in the dedicated responsive display
-service Worker. Guest bundle-graph tests reject paths to those implementations, including dynamic paths.
-The visible canvas and bitmaprenderer context stay strongly owned by the display service after guest
-exit, but the guest's picture is cleared. Device-backed frame textures and private presentation canvases do not.
-
-The fixed GPU payload directory is guest-reachable checked code. Its full-width slot atomics,
-DataView reads and payload copies use captured intrinsics. The command publication remains
-the terminal selector; the payload header only mirrors its winner. Payload handles name slots
-within the supplied connection, not a global provenance domain. No payload exception is added.
-
-The display service-reader fence, grant frame lease and physical command adapter
-modules are trusted page/service implementations. Guest bundle checks reject every
-path to them. Bootstrap carries the private exact-service fence only to the dedicated display service Worker.
-The join proof is an allocation-local object identity, with no exported constructor. The signed
-admission word uses captured atomics and constructors. [GPU service reader lifetime](architecture.md#gpu-service-reader-lifetime)
-describes the separate reader, normal grant acknowledgement and retained allocation obligations.
-
-## Audio and media boundaries
-
-`runtime.audio()` and `runtime.media()` return frozen page facades (`RuntimeAudio` and `RuntimeMedia`) that expose grant and session methods without exposing `suspend()`, `dispose()`, or internal owner state. Neither facade activates the process broker, and neither module loads until the embedder calls `runtime.audio()` or `runtime.media()`.
-
-Grant handles expose neither the connection nor the ledger. Only a private caller can claim the connection, attach threads and settle charges. A command root may select sessions created by its runtime. Descendants inherit the selectors. The broker checks each new image against its live root and mints a grant only for a service the image imports.
-
-For audio, `browser/audio/protocol.ts`, `browser/audio/ring.ts`, `browser/audio/guest.ts`, and `browser/audio/prepare-audio.ts` are enforced guest-reachable modules using captured intrinsics with zero payload exceptions. `browser/audio/owner.ts` runs only on the page, and `browser/audio/worklet.ts` with `browser/audio/mixer-engine.ts` runs only in `AudioWorkletGlobalScope`.
-
-For media, `browser/media/protocol.ts`, `browser/media/arena.ts`, `browser/media/guest.ts`, and `browser/media/prepare-media.ts` are enforced guest-reachable modules. `browser/media/owner.ts` runs only on the page, and the WebCodecs service (`browser/media/service-worker.ts`, `browser/media/worker-entry.ts`, `browser/media/service-bootstrap.ts`, `browser/media/service.ts`, `browser/media/codecs.ts`, `browser/media/slots.ts`, `browser/media/credit.ts`, and `browser/media/wire.ts`) runs only inside the dedicated media service Worker behind a `ServiceReaderFence`. Guest bundle-graph tests reject paths from guest modules into page owners, the worklet, or the dedicated media Worker.
-
-`browser/audio/audio-guest.ts` and `browser/media/media-guest.ts` are the entries that a program Worker loads for an image with that device. A `waffle()` build makes each one a file with its own copy of the modules it shares with the Worker, so it captures its intrinsics when it loads, not when the Worker starts. That is as early as it needs to be: a program Worker runs only WebAssembly, and no guest code can replace a global before or after the load. A Worker with a custom executor is one file and captures everything at the start. `browser/worker/realm-state.ts` hands each copy the Worker's allocator and its write and wait observers, and takes them back when the image ends. New module state in one of these files needs the same review.
+The page owns surfaces. The display Worker presents pixels and replays
+WebGPU commands. See [display sessions](guides/display-and-gpu.md) and
+[how the service stops](architecture.md#gpu-service-reader-lifetime).
 
 ## Private network state
 
-The runtime's network namespace, its sockets and their queues exist only on the trusted page. Guests get byte copies through their ring or socket lane, never a namespace or socket object. Guest graph checks exclude the namespace, its sockets and the helper, including through dynamic imports. External runtime capabilities retain their existing policy.
+The kernel keeps sockets in its shared tables. The page owns the
+[outbound connectors](network.md#outbound-connectors) and credentials.
+A guest can request a connection. Only the connector decides whether to
+open it. Use [separate origins for previews](preview.md).

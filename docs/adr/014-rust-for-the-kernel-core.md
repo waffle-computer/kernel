@@ -2,15 +2,17 @@
 
 ## Status
 
-Accepted on 2026-12-23. The first part is here: the skeleton and the calls that programs make most. TypeScript still
-answers every call in a page. Rust takes over when it passes the same tests in the browsers and on iOS, and then the
-TypeScript core is deleted.
+Accepted on 2026-12-23. The runtime loads one core, written in Rust and
+compiled to WebAssembly. Applications do not select an implementation.
+
+The source still has the earlier core in TypeScript, which works on the same tables
+under the same lock. No page, Worker or Node entry starts with it. The suite `compare`
+makes each call on both and checks the resulting tables.
 
 ## Context
 
-All Workers of a page share one set of tables: processes, descriptors, pipes, signals, names, inodes and the contents of
-files. The core is the code that works on them under one lock. Everything else asks the core, through
-`packages/waffle/kernel/core.ts`.
+The page and trusted kernel Workers share one set of tables for processes, descriptors, pipes, signals, names, inodes and the contents of
+files. The core is the code that works on them under one lock. Everything else asks the core.
 
 Three things make that code hard:
 
@@ -51,9 +53,8 @@ Workers, making instances and memories, suspending a program, timers, the disk a
 - **One list of numbers.** Offsets, states and error numbers come from TypeScript.
   `packages/waffle/tooling/kernel-tables.ts` writes them down for Rust, and `bun run check:kernel-tables` fails when the two
   differ. Both sides also carry a checksum of the list, so a module for other tables does not start.
-- **One core in the end.** The two versions exist side by side only until the one in TypeScript goes. A page and all of
-  its Workers have the same one, and neither hands a call to the other. The suite `compare` makes each call on both and
-  compares all tables. It also stops both at every step.
+- **One core for applications.** `createRuntime()` always starts the Rust core. The TypeScript core is only the other side
+  of the comparison in tests, until written answers take its place.
 
 ### How it is built and loaded
 
@@ -65,22 +66,12 @@ way to return several values, and waking a sleeping thread.
 Two more builds are only for tests. `crates/kernel/pauses` is a program for the developer's computer that adds a call to
 JavaScript before every access to shared memory, so that a test can stop a Worker there.
 
-A page loads one file, `kernel.wasm`, at the same time as its programs. `bridge` is in it twice, as custom sections: one for
-programs with a memory of their own, one for those that share it between threads. Each file more would delay the start. The
-page compiles the modules once and sends them to its Workers. Nothing in the package loads them yet: a caller gives
-`SystemOptions.core` a function that gets the bytes of the file.
+A page loads one file, `kernel.wasm`, at the same time as its programs. A custom section holds the bridge for shared
+memory and tells the loader how to make its private-memory variant.
+The page compiles both and sends the modules to its Workers.
 
-`bun run prepare:package` puts `kernel.wasm` and `kernel-lanes.wasm` into `packages/waffle/kernel/core/`, with their checksums and
-a hash of the sources they were built from, and builds them again only when that hash differs. CI builds them once and hands
-them to its other jobs and to a release, as it does with `wafflify.wasm`. The published archive leaves them out as long as
-nothing loads them.
-
-The JavaScript that calls the modules is about 10 KB for the page and 6 KB for each Worker, compressed. A page that doesn't ask for this
-core gets none of it, because its first prompt would come later. So a caller brings that along too, in `SystemOptions.core` for the
-page, and its Workers are built with another `kernel/core/core-from.ts`.
-
-Programs in a Worker of their own need a second file, `kernel-lanes.wasm`. A page loads it with the first such program. It is a
-third build of `bridge`. One Worker answers the calls of all these programs, and it can't use their shared buffers as a
+Programs with a JavaScript adapter need a second file, `kernel-lanes.wasm`. A page loads it with the first such program. It is a
+separate build of `bridge`. One Worker answers the calls of all these programs, and it can't use their shared buffers as a
 WebAssembly memory. So this build works in 128 KiB behind the tables, where JavaScript copies what a call names. Every page
 with the Rust core has these 128 KiB from its start, because its Workers already have the memory when such a program comes.
 
@@ -88,8 +79,8 @@ with the Rust core has these 128 KiB from its start, because its Workers already
 
 - An install runs no Cargo and needs no Rust toolchain.
 - Neither the crates, `pauses`, nor the builds for tests are in the package. The repository has no compiled module.
-- Until the runtime uses the Rust core, the package has no module of it at all. After that it carries the finished modules
-  with a checksum, as it does for [Wafflify](009-rust-for-wasm-tooling.md).
+- The package carries the finished Wasm modules. The build checks their
+  digests as it does for [Wafflify](009-rust-for-wasm-tooling.md).
 
 ## Consequences
 

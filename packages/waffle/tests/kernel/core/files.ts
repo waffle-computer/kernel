@@ -1,13 +1,25 @@
-/** The built modules on this machine, which `LAB_CORE_MODULES` names. Those for other tables don't start, see `RustCore`. */
+/** The package owns the plain core. Instrumented test builds also include their store maps. */
 import { join } from "node:path"
+import { CORE_FILE, LANES_FILE } from "../../../kernel/core/source.ts"
 import { CORE_MODULES } from "../places.ts"
 import type { Imports } from "../../../kernel/core/core.ts"
 import { compileCore, modulesFrom } from "../../../kernel/core/load.ts"
-import { buildOf, Core, coreNamed, FILES } from "./builds.ts"
+import { buildOf, Core, coreNamed, FILES, FOLDER_FOR_PAGES } from "./builds.ts"
 
-/** A file by its path below the build. */
+const packaged = new Map(
+  [CORE_FILE, LANES_FILE].map((file) => [
+    `${FOLDER_FOR_PAGES}/${file}`,
+    join(import.meta.dir, "../../../kernel/core", file),
+  ]),
+)
+function modulePath(path: string): string {
+  const file = packaged.get(path)
+  if (file) return file
+  if (!CORE_MODULES) throw new Error(`Set LAB_CORE_MODULES for ${path}`)
+  return join(CORE_MODULES, path)
+}
 export const coreFile = async (path: string): Promise<Uint8Array<ArrayBuffer>> =>
-  Bun.file(`${CORE_MODULES}/${path}`).bytes()
+  Bun.file(modulePath(path)).bytes()
 /** The parts beside programs, for tests that play the kernel or the host themselves. */
 export const bridgesAlone = (): ReturnType<typeof compileCore> =>
   compileCore(modulesFrom(buildOf(Core.RUST, coreFile)))
@@ -21,17 +33,9 @@ export function withTheRest(module: WebAssembly.Module, offered: Imports): Impor
   }
   return all
 }
-/** All builds, so that a page can choose one. `from` is a folder that `scripts/build-kernel.ts` has made. */
-export async function copyCore(out: string, from = CORE_MODULES): Promise<void> {
-  await Promise.all(FILES.map((path) => Bun.write(join(out, path), Bun.file(join(from, path)))))
+/** The comparison site can select the build for each world. */
+export async function copyCore(out: string): Promise<void> {
+  await Promise.all(FILES.map((path) => Bun.write(join(out, path), Bun.file(modulePath(path)))))
 }
-/** Whether the new kernel runs the calls of programs in Rust here. */
+/** Whether the selected test Worker uses the Rust core. */
 export const isInRust = (): boolean => coreNamed(process.env.LAB_CORE) !== Core.TYPESCRIPT
-/** The folder for pages that get the core in Rust, which `LAB_CORE=rust` asks for. A page can't have the other builds. */
-export function modulesForPages(): string | undefined {
-  const core = coreNamed(process.env.LAB_CORE)
-  if (core === Core.TYPESCRIPT) return undefined
-  if (core !== Core.RUST) throw new Error(`No page can have the core ${core}`)
-  if (!CORE_MODULES) throw new Error("LAB_CORE_MODULES has to name the folder with the built core")
-  return CORE_MODULES
-}

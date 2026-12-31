@@ -1,6 +1,6 @@
 /**
- * What the kernel knows of its core in Rust before somebody asks for it. The JavaScript that calls that core is here only as types.
- * A page and its Workers that don't ask for the core would load it for nothing, and their first prompt would come later.
+ * What the page knows of the kernel's core before it starts. The JavaScript that calls the core is here only as types, so that importing
+ * the package doesn't load it.
  */
 import type { CoreModules } from "./core.ts"
 import type { compileForLanes, loadModules } from "./load.ts"
@@ -18,14 +18,15 @@ export type ModuleOf = (file: string) => Promise<WebAssembly.Module>
 export interface Compiling {
   readonly module: Promise<WebAssembly.Module>
 }
-/** Gets the file at an address. `onPiece` is called for whatever comes of it. */
+/** Gets the file at an address. `onPiece` is called for whatever comes of it, and `cache` is as for `fetch`. */
 export type GetModule = (
   address: string,
   signal?: AbortSignal,
   onPiece?: () => void,
+  cache?: RequestCache,
 ) => Promise<Compiling>
 
-/** Whoever asks for the core brings its JavaScript along. `core-from.ts` is what the Workers need for it. */
+/** The page's side of the core, with its JavaScript. `core-from.ts` has what the Workers need. */
 export interface CoreSource {
   readonly addressOf: (file: string) => string
   readonly getModule: GetModule

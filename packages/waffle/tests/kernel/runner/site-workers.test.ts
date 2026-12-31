@@ -10,6 +10,7 @@ import { READS_TYPE_ERROR } from "./worker-entries.ts"
 /** Every page with a kernel of ours. */
 const SITES = [
   Site.New,
+  Site.Checked,
   Site.Late,
   Site.Faults,
   Site.Tabs,

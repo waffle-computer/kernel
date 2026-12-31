@@ -6,7 +6,8 @@ import type { MakeHelpers } from "../../../store/disk/helpers.ts"
 import type { Changes } from "../../core.ts"
 import type { Copy } from "../../tables/disk.ts"
 import { AREA, FREE_ROWS, PAGES_EXPECTED, PAGES_GONE, TAKEN_PART } from "../area.ts"
-import type { RustCore } from "../core.ts"
+import { type CoreModules, type Imports, RustCore } from "../core.ts"
+import type { TableOwner } from "../host/table-owner.ts"
 import { type FreeRows, NamesInRust } from "./names.ts"
 import { MemoryInRust } from "./memory.ts"
 import { PagesInRust } from "./pages.ts"
@@ -311,3 +312,28 @@ export const inRust =
       memory,
     }
   }
+
+/** What the disk Worker does in the tables that programs use too. */
+export interface DiskParts {
+  readonly make: MakeHelpers
+  /** Wakes everybody who waits for the disk. */
+  readonly answered: () => void
+}
+
+/** Linking a disk instance does not touch the tables. Call the result only once the Worker may use its area. */
+export function diskFrom(
+  modules: CoreModules,
+  around: TableOwner,
+  sim: Imports = {},
+): () => DiskParts {
+  const area = areaOf(modules, around.at, around.worker)
+  const instance = new RustCore(modules, around, sim, area)
+  return () => {
+    // The previous Worker may have ended halfway through a call.
+    area.fill(0)
+    // A host-side unlock must serve the same terminal notes as an unlock inside Rust.
+    around.mutex.onDropped = () => instance.lookAfter()
+    const core = new DiskCore(instance)
+    return { make: inRust(core), answered: () => core.answered() }
+  }
+}

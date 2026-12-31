@@ -17,7 +17,7 @@ import type { Life, Machine, StartMachine } from "../api/page.ts"
 import type { Patience } from "../disk-messages.ts"
 import { lostError } from "../loss.ts"
 import { OtherLocks } from "../needs-reload.ts"
-import { System, type SystemOptions } from "../system.ts"
+import { coreIn, System, type SystemOptions } from "../system.ts"
 import { AsRoot } from "./as-root.ts"
 import { furnish } from "./furnish.ts"
 import { LostChanges } from "./lost-changes.ts"
@@ -27,10 +27,16 @@ import { Zones } from "./zones.ts"
 export { furnished } from "./furnished.ts"
 
 /** What a system finds where it runs. */
-type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms">
+type Surroundings = Pick<SystemOptions, "sources" | "locks" | "firstPrograms"> &
+  Required<Pick<SystemOptions, "core">>
 
 export const startMachine: StartMachine = (_options, onError, life, supplies) =>
-  startSystem({ sources: life.plan.sources }, onError, life, supplies)
+  startSystem(
+    { sources: life.plan.sources, core: coreIn(life.plan.sources) },
+    onError,
+    life,
+    supplies,
+  )
 
 /** The same wherever the runtime is. */
 export async function startSystem(

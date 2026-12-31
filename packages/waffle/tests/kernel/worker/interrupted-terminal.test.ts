@@ -13,8 +13,8 @@ import { auditKernel } from "../audit/kernel.ts"
 import { terminalWord } from "../audit/terminal-rows.ts"
 import { auditTerminals } from "../audit/terminals.ts"
 import { copyInto, copyOf, restore, tablesOf, type Tables } from "../compared-tables.ts"
-import { Core } from "../core/builds.ts"
 import { coreFile } from "../core/files.ts"
+import { buildWithSteps } from "../core/stepped.ts"
 import { answering, chooseCore } from "../core/version.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { workerOn } from "../page/beside.ts"
@@ -23,9 +23,10 @@ import { ALL_STEPS_HANG_MS, chooseForFile } from "../scene.ts"
 import { GONE, idle, newTask, newWorker, OTHER, USERS, WORKER, type World } from "../world.ts"
 
 const selected = await chooseForFile(afterAll)
-const inRust = test.skipIf(selected === Core.TYPESCRIPT)
+const steps = buildWithSteps(selected)
+const withSteps = test.skipIf(steps === undefined)
 // Only the Worker that ends has the build with steps. The selected one recovers what it leaves.
-if (selected === Core.RUST) await chooseCore(Core.CHECKED, coreFile)
+if (steps !== undefined) await chooseCore(steps, coreFile)
 const stepped = { ...answering }
 await chooseCore(selected, coreFile)
 
@@ -167,7 +168,7 @@ function countingIn(whole: readonly Output[]): readonly number[] {
   let count = 0
   return whole.map(({ undo, written }) => (count = undo === 0 ? written : count))
 }
-inRust.each([
+withSteps.each([
   ["some of the room", SHORT],
   ["all of the room", FULL],
 ])(
@@ -228,7 +229,7 @@ function makeRoomUnderLock({ page, screen, terminal, other, seen }: Scene): void
   expect(seen()).toBe(FULL)
   keeper.drop()
 }
-inRust.each([
+withSteps.each([
   ["is typed while somebody has the lock", typeUnderLock],
   ["waited for room, which the page made while somebody had the lock", makeRoomUnderLock],
 ])(

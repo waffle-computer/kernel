@@ -67,49 +67,19 @@ test("a page that loads the runtime loads no program Worker, sound, media or lin
   expect(inputs.filter((path) => path.startsWith("link/"))).toEqual([])
 })
 
-const CORE = "kernel/core/"
-/**
- * The files of `kernel/core/` that every page and Worker may have: numbers, sizes, small helpers, `disk/parts.ts`, which gives the disk
- * Worker its parts in TypeScript when nobody asks for Rust, and `broken-tables.ts`, because every host looks at the note of a broken
- * table in the same way with either core. The others call the core in Rust or are only for those that do. A new file is one of them
- * until it is added here.
- */
-const WITHOUT_RUST = new Set(
-  [
-    "area.ts",
-    "broken-tables.ts",
-    "core-from.ts",
-    "disk/parts.ts",
-    "facts.ts",
-    "long-times.ts",
-    "new-files.ts",
-    // Both cores consult the same queue and process rows when scheduling Workers.
-    "host/scheduler.ts",
-    "shared-numbers.ts",
-    "source.ts",
-    // Both cores use the same host lock, table readers and retirement checks.
-    "host/table-owner.ts",
-    // That lock's owner asks here whether the page has it already. It only needs what is in `tables/`.
-    "host/held.ts",
-  ].map((file) => `${CORE}${file}`),
-)
-
-test("pages and Workers omit the test harness and the unused Rust core", async () => {
-  for (const entry of ["index.ts", ...KERNEL_WORKERS]) {
+test("pages and Workers use the packaged core without the test harness", async () => {
+  const binding = "kernel/core/core.ts"
+  for (const entry of ["index.ts"].concat(KERNEL_WORKERS)) {
     const inputs = await inputsOf(entry)
+    expect(inputs, entry).toContain(binding)
     expect(inputs, entry).not.toContain("kernel/worker/driver.ts")
     const fixtures = inputs.filter(
       (path) => path.startsWith("tests/") || path.startsWith("../../lab/"),
     )
     expect(fixtures, entry).toEqual([])
-    const ofTheCore = inputs.filter((path) => path.startsWith(CORE))
-    // Every one of them has the numbers. Without any, the test would look in the wrong place.
-    expect(ofTheCore, entry).toContain(`${CORE}shared-numbers.ts`)
-    expect(
-      ofTheCore.filter((path) => !WITHOUT_RUST.has(path)),
-      entry,
-    ).toEqual([])
   }
+  const graph = await splitGraph(["index.ts"])
+  for (const chunk of graph.flowChunks([])) expect(graph.inputs(chunk)).not.toContain(binding)
 })
 
 test("the sizes measure every Worker of the kernel and both device entries", async () => {

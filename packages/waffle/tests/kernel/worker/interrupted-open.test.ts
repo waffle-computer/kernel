@@ -22,6 +22,7 @@ import { Core } from "../core/builds.ts"
 import { TimedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
 import { OwnPage } from "../core/own-page.ts"
+import { buildWithSteps } from "../core/stepped.ts"
 import { answering, chooseCore } from "../core/version.ts"
 import { LockKeeper } from "../lock-keeper.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile } from "../scene.ts"
@@ -29,9 +30,11 @@ import { AT_CWD, broken, makeWorld, newWorker, OTHER, WORKER, type World } from 
 
 const core = await chooseForFile(afterAll)
 const testInRust = test.skipIf(core === Core.TYPESCRIPT)
+const steps = buildWithSteps(core)
 /** Everybody but the one that stops runs on the build that was asked for. Only the build with pauses can stop at each step. */
+const withSteps = test.skipIf(steps === undefined)
 const selected = { ...answering }
-if (core === Core.RUST) await chooseCore(Core.CHECKED, coreFile)
+if (steps !== undefined) await chooseCore(steps, coreFile)
 const stepped = { ...answering }
 Object.assign(answering, selected)
 
@@ -192,7 +195,7 @@ function lastByte({ by, tasks: [root] }: World, size: number): number {
 
 for (const [how, call] of Object.entries(HOW))
   for (const fate of Object.values(Fate))
-    testInRust(
+    withSteps(
       `${how} ends at any step because ${fate}: the file is as a step left it, and nobody keeps it`,
       () => {
         const told = newScene()
@@ -238,7 +241,7 @@ for (const [how, call] of Object.entries(HOW))
     )
 
 for (const fate of Object.values(Fate))
-  testInRust(
+  withSteps(
     `a new directory ends at any step because ${fate}: it is there or not, and the next call has only its own path`,
     () => {
       const world = makeWorld()

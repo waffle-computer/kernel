@@ -349,17 +349,18 @@ which bytes a reader has to find, and who sleeps although its call could go on. 
 connection goes through a block of its own if it can get one, as in a program, and the rules know how many
 bytes go in with either kind of step. `parts/socket/orders.ts` lets two of the processes come in the middle of
 each other's calls, or ends one before each of its accesses. The model follows the kernel for nonblocking TCP connections.
-A connection completes immediately when the listener has room and returns `EAGAIN` while the queue is full.
-Linux returns `EINPROGRESS` in both cases.
+A connection completes immediately when the listener has room. While the queue is full it stays pending, and
+`connect` returns `EINPROGRESS`, as Linux does in both cases. A Unix connection returns `EAGAIN` then.
 
 In `lock-lives-in-rust` Workers use files in another way. They open and free them with the calls of a process,
 which take more accesses, so its plans cut such a call off later. A call that breaks down after its change
 doesn't say there which handle it has opened. That one may stay open until its Worker ends. Once the Worker has
 tidied up, the rules allow that for no other handle. Two planted faults of `lock-lives` have no counterpart,
 `kept-handle-stays-open` and `kept-handle-closed-without-the-lock`, because no call in Rust makes a handle that
-only it knows of. What a call keeps meanwhile is a file, and `kept-file-stays-open` is the fault for that. Most
-of the others that are missing change code in TypeScript that runs with both cores, such as waiting for the
-lock and asking whether to stop. `rust/planted.ts` names each of them with its reason.
+only it knows of. What a call keeps meanwhile is a file, and `kept-file-stays-open` is the fault for that.
+Faults in host code that runs with both cores, such as waiting for the lock and asking whether to stop, are
+planted in both suites. `rust/planted.ts` gives the reason for each other difference, and `rust/coverage.sim.ts`
+fails when a fault of these suites has no counterpart in Rust.
 
 One more list is only there, `ends-after-stop-in-rust`. A call of a Worker hears that it has to stop and gives
 the lock back, another one wins it again, and the browser ends the Worker at that point. A Worker that asks
@@ -566,16 +567,15 @@ receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
 | `packages/waffle/kernel/`                             | The kernel: system calls, threads, terminals, sockets, and in `kernel/page/` the page's side of it.                             |
 | `packages/waffle/store/`                              | The volume on disk: its log, tree, checkpoints and rescue.                                                                      |
-| `packages/waffle/kernel/core-ts/`                     | The kernel's core in TypeScript, until the Rust core replaces it. Only `kernel/core.ts` and `kernel/core-install.ts` import it. |
 | `lab/`                                                | Older test pages and cases of the kernel, which its test runner starts.                                                         |
-| `packages/waffle/core/`, `proc/` and `vfs/`           | Shared parts: errno, intrinsics, timezones, the workspace archive, memory helpers.                                              |
+| `packages/waffle/core/`, `proc/` and `vfs/`           | Shared parts: errno, intrinsics, timezones, memory helpers.                                              |
 | `packages/waffle/browser/`                            | Service Workers, display, graphics card, sound and media. `browser/net/` has the network code.                                  |
 | `packages/waffle/interrupt/`                          | Interrupt admission, rewriting and supervised atomic waits.                                                                     |
 | `packages/waffle/index.ts`                            | The package entry with `createRuntime()`, which `kernel/page/api/` implements.                                                  |
 | `packages/waffle/tests/`                              | Unit tests, browser runners and fixtures.                                                                                       |
 | `packages/waffle/testing/`                            | The published `./testing/*` helpers and the files they need. `tests/` is never published.                                       |
 | `packages/waffle/tooling/`                            | Size gate, quality probes, benchmark and storage tooling.                                                                       |
-| `crates/kernel/`                                      | The kernel's core in Rust ([ADR 014](adr/014-rust-for-the-kernel-core.md)). Only tests load it so far.                          |
+| `crates/kernel/`                                      | The kernel's core in Rust ([ADR 014](adr/014-rust-for-the-kernel-core.md)).                          |
 | `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build.                        |
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                                                 |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                                               |
@@ -586,7 +586,7 @@ receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 
 ## Change the docs
 
-Run `bun run check:docs`, `bun run format:check` and `bun run test:ci` after a docs change. Public pages live in `docs/` and never link into `.internal/` or `plans/`. Several source files point at a doc path, so check with `grep -rn "docs/" --include='*.ts' .` before you move or rename a page.
+Run `bun run check:docs`, `bun run format:check` and `bun run test:ci` after a docs change. Keep public pages in `docs/` and link only to public material. Several source files point at a doc path, so check with `grep -rn "docs/" --include='*.ts' --include='*.astro' .` before you move or rename a page.
 
 ## Changesets
 

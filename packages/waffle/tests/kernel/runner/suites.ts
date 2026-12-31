@@ -1,5 +1,6 @@
 /** All suites. A new one needs a line here and a file in `../suites/`, or in `../../page/` beside the tests of its subject. */
 import abuse from "../suites/abuse.ts"
+import brokenCall from "../suites/broken-call.ts"
 import cPrograms from "../suites/c-programs.ts"
 import clocks from "../suites/clocks.ts"
 import compare from "../suites/compare.ts"
@@ -65,6 +66,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   "page-store": pageStore,
   "older-workspace": olderWorkspace,
   abuse,
+  "broken-call": brokenCall,
   hostile,
   faults,
   foreign,

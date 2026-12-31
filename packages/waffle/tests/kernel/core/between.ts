@@ -26,7 +26,7 @@ import { fileLookups } from "./file-lookups.ts"
 import { ColdFile } from "./cold-file.ts"
 import { Image, programOf } from "./image.ts"
 import { hasDeleted } from "./last-close.ts"
-import { BUFFER, OUT, Program } from "./program.ts"
+import { BUFFER, emptyMemory, OUT, PROGRAM_PAGES, Program } from "./program.ts"
 import {
   besideBlocks,
   blocksOf,
@@ -200,8 +200,11 @@ export function atEachStep(
   // Made once: a new memory at each step takes ten times as long as the step.
   const theirs = newProgramMemory()
   const other = new Hand(false)
+  const tallied = tallies.length
   let done = 0
   for (let step = 0; step < MOST_STEPS; step++) {
+    // Nobody asks for those of the steps before, and all of them together slow the engine down.
+    tallies.length = tallied
     restore(live, before)
     other.with(newWorkerWith(theirs, memory, at, OTHER, tasks)).as(SPARE)
     let left = step
@@ -329,7 +332,7 @@ function talkWhileReplaced(use: "send" | "recv", bad: string[]): string {
   const flags = use === "recv" ? Message.PEEK : 0
   const name = `${use} while another thread puts a socket there`
   return atEachStep(name, h, OWN, replacing.act, (step) => {
-    const caller = new Program(h, SOCKET_PAGES)
+    const caller = new Program(h, SOCKET_PAGES, emptyMemory(SOCKET_PAGES))
     const errno = caller.net(use, own, BUFFER, SHORT, flags, RESULT)
     if (errno !== 0) bad.push(`${use}, at step ${step}: errno ${errno}`)
     const left = replacing.check()
@@ -435,7 +438,7 @@ function useWhileReplaced(
   const image = new Image([NEWS])
   image.giveTo(h.world)
   const newProgram = (): Program => {
-    const program = new Program(h, SOCKET_PAGES)
+    const program = new Program(h, SOCKET_PAGES, emptyMemory(SOCKET_PAGES))
     program.fill(Kind.Old)
     program.list([BUFFER, SHORT])
     return program
@@ -658,7 +661,7 @@ function readWhileReplaced(
   const said = atEachStep(label, h, OWN, act, (step, position) => {
     const wrong = (what: string): void => void bad.push(`${name}, at step ${step}: ${what}`)
     image.giveTo(h.world)
-    const program = new Program(h, SOCKET_PAGES)
+    const program = new Program(h, SOCKET_PAGES, emptyMemory(SOCKET_PAGES))
     if (page)
       program.onPark = () => {
         if (!page.isAsked) throw new Error("the wrong page")
@@ -708,7 +711,7 @@ function coldWhileReused(how: keyof typeof reads, bad: string[]): string {
   }
   const name = `${how} a cold file while its row is reused`
   const check = (step: number, position: (fd: number) => number): void => {
-    const program = new Program(h)
+    const program = new Program(h, PROGRAM_PAGES, emptyMemory(PROGRAM_PAGES))
     program.onPark = () => page.answer()
     program.list([BUFFER, LONG])
     const errno = reads[how](program, own)
@@ -762,7 +765,7 @@ function addWhileReplaced(bad: string[]): string {
     putAt(other, helper, file, OWN)
   }
   return atEachStep(name, h, OWN, act, (step, position) => {
-    const program = new EventProgram(telling(h))
+    const program = new EventProgram(telling(h), PROGRAM_PAGES, emptyMemory(PROGRAM_PAGES))
     program.view.setBigUint64(BUFFER, 1n, true)
     program.view.setBigUint64(BUFFER + NUMBER_BYTES, 2n, true)
     program.list([BUFFER, NUMBER_BYTES], [BUFFER + NUMBER_BYTES, NUMBER_BYTES])
@@ -885,7 +888,7 @@ function switchKind(use: string, bad: string[]): string {
   if (own < 0 || next < 0) throw new Error(`${use}: could not open ${own}, ${next}`)
   const replacing = new Replacing(h, secondThread(h), next, own)
   return atEachStep(use, h, OWN, replacing.act, (step) => {
-    const program = new Program(h, SOCKET_PAGES)
+    const program = new Program(h, SOCKET_PAGES, emptyMemory(SOCKET_PAGES))
     program.list([BUFFER, SHORT])
     const errno = call(program, own)
     if (errno !== 0) bad.push(`${use}, at step ${step}: errno ${errno}`)
@@ -954,7 +957,7 @@ function emptyWhileReplaced(bad: string[]): string {
   const replacing = new Replacing(h, secondThread(h), master, slave)
   const name = "empty write while another thread puts the master there"
   return atEachStep(name, h, OWN, replacing.act, (step) => {
-    const program = new Program(h)
+    const program = new Program(h, PROGRAM_PAGES, emptyMemory(PROGRAM_PAGES))
     program.list([BUFFER, 0])
     const errno = program.write(slave)
     if (errno !== 0 || program.moved !== 0)

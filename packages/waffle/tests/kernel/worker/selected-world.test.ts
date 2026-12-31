@@ -11,6 +11,7 @@ import { Core, modulesFor } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
 import { chooseCore, diskCore, diskWorker, forgetCore, prepareCore } from "../core/version.ts"
+import { CORE_MODULES } from "../places.ts"
 import { countPages } from "../given-memory.ts"
 import { besideHost, chooseForFile } from "../scene.ts"
 import {
@@ -126,14 +127,14 @@ inRust(
   "later Workers and the disk use their own world's build after another selection",
   async () => {
     const world = makeWorld()
-    const other = checked ? Core.RUST : Core.CHECKED
+    const other = checked || !CORE_MODULES ? Core.RUST : Core.CHECKED
     const select = await prepareCore(other, coreFile)
     try {
       select()
       const second = makeWorld()
       checkBuild(world, checked)
       forgetCore()
-      checkBuild(second, !checked)
+      checkBuild(second, other === Core.CHECKED)
       expect(() => makeWorld()).toThrow(/chooseForFile/)
       expect(() =>
         newWorkerWith(newProgramMemory(), new SharedArrayBuffer(0), world.at, OTHER, []),

@@ -17,16 +17,18 @@ import { Core } from "../core/builds.ts"
 import { CheckedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
 import { transparent } from "../core/sim.ts"
+import { buildWithSteps } from "../core/stepped.ts"
 import { holderOf, LockKeeper } from "../lock-keeper.ts"
 import { chooseForFile, openFiles } from "../scene.ts"
 import { GONE, OTHER } from "../world.ts"
 import { pageStore, type PageStore } from "./page-store.ts"
 
 const selected = await chooseForFile(afterAll)
-const inRust = test.skipIf(selected === Core.TYPESCRIPT)
-/** Only this build says when it is about to touch the lock. With the plain one selected, the rest of the page stays plain. */
+const steps = buildWithSteps(selected)
+const withSteps = test.skipIf(steps === undefined)
+/** Only a build with steps says when it is about to touch the lock. With the plain one selected, the rest of the page stays plain. */
 const paused =
-  selected === Core.RUST
+  steps !== undefined && selected === Core.RUST
     ? await WebAssembly.compile(await coreFile("checked/kernel.wasm"))
     : undefined
 const FREE = 0
@@ -153,7 +155,7 @@ function stopWithTheLock({ page }: PageStore): void {
   expect(new LockKeeper(page, GONE).winOnceMore()).toBe(true)
 }
 
-inRust(
+withSteps(
   "the page takes the lock of an ended Worker only once, and never from a new owner",
   async () => {
     let [stolen, later, refused] = [0, 0, 0]
@@ -187,7 +189,7 @@ inRust(
   },
 )
 
-inRust.each([
+withSteps.each([
   ["a Worker for programs", GONE],
   ["the disk Worker", DISK_OWNER],
 ])(
@@ -220,7 +222,7 @@ inRust.each([
   },
 )
 
-inRust(
+withSteps(
   "a waiter leaves the lock to the next Worker with the number of the one it saw",
   async () => {
     const store = pageStore()
@@ -250,7 +252,7 @@ inRust(
   },
 )
 
-inRust.each([
+withSteps.each([
   ["what a host does after an exception", (core: CheckedCore): unknown => core.abandon()],
   ["its next call", (core: CheckedCore): unknown => core.createHost(ROOT_UID, ROOT_UID)],
 ] as const)(
@@ -283,7 +285,7 @@ inRust.each([
   },
 )
 
-inRust(
+withSteps(
   "a Worker that is told to stop while it gets the lock does all of its change or none",
   async () => {
     const ends = { refused: 0, whole: 0, waited: 0 }
@@ -324,7 +326,7 @@ inRust(
   },
 )
 
-inRust(
+withSteps(
   "a Worker is told to stop while it waits for the lock without sleeping: it stops waiting, and changes nothing",
   async () => {
     const store = pageStore()
@@ -354,7 +356,7 @@ inRust(
   },
 )
 
-inRust(
+withSteps(
   "a number can be used again and again, and each Worker that has it is told apart",
   async () => {
     const store = pageStore()

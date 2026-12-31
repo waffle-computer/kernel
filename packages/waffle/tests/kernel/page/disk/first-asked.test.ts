@@ -8,9 +8,14 @@ import { DISK_OWNER, G } from "../../../../kernel/tables/layout.ts"
 import { diskStart } from "../../../../kernel/core/disk/parts.ts"
 import { Kernel, wordsOf } from "../../core.ts"
 import { kernelLayout } from "../../../../kernel/tables/memory.ts"
+import { MEMORY_PAGES } from "../../../../kernel/tables/store.ts"
+import { PagesInRust } from "../../../../kernel/core/disk/pages.ts"
+import { STORE_OWNER } from "../../../../kernel/page/disk-sleep.ts"
+import { FileInMemory } from "../../../../store/disk/memory-file.ts"
+import { openInMemory } from "../../../../store/disk/volume.ts"
 import { Core, modulesFor } from "../../core/builds.ts"
+import { cacheOf } from "../../core/version.ts"
 import { coreFile, isInRust } from "../../core/files.ts"
-import { diskFrom } from "../../hosts/core-from-in-rust.ts"
 
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
@@ -43,24 +48,24 @@ test.skipIf(!isInRust())(
     const area = areaOf(modules, at, DISK_OWNER)
     const previous = 0xa5
     area.fill(previous)
-    const { kernel, begin } = diskStart(
-      {
-        memory: wordsOf(modules),
-        at,
-        core: {
-          ...modules,
-          get bridge() {
-            reads++
-            return modules.bridge
-          },
+    const memory = wordsOf(modules)
+    const { kernel, begin } = diskStart({
+      memory,
+      at,
+      core: {
+        ...modules,
+        get bridge() {
+          reads++
+          return modules.bridge
         },
       },
-      diskFrom,
-    )
+    })
     expect(kernel).not.toBeInstanceOf(Kernel)
     expect(area.every((value) => value === previous)).toBe(true)
-    expect(begin().make).toBeFunction()
+    const { make } = begin()
     expect(area.every((value) => value === 0)).toBe(true)
+    const disk = openInMemory(memory, at, STORE_OWNER, new FileInMemory(), MEMORY_PAGES, make)
+    expect(cacheOf(disk)).toBeInstanceOf(PagesInRust)
     // Simulate a note left while the disk had the lock. Even a terminal closed since then must have its bit cleared.
     kernel.take()
     kernel.words[G.Notes] = 1

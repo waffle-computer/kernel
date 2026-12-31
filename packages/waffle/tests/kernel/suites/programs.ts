@@ -56,7 +56,7 @@ async function inNewSystem(
 
 /** Whether this is the new kernel with its core in TypeScript. */
 const isInTypeScript = ({ plan: { engine, kernel } }: TestRun): boolean =>
-  engine !== Engine.Linux && kernel === Kernel.New && !isInRust()
+  engine === Engine.Bun && kernel === Kernel.New && !isInRust()
 /** Leaves out what the core in TypeScript does right only by chance, and says so. */
 function withoutChance(run: TestRun, all: readonly FoundCase[]): readonly FoundCase[] {
   if (!isInTypeScript(run)) return all

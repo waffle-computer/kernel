@@ -381,11 +381,29 @@ function isClear(bytes: Uint8Array): boolean {
   if (typeof Buffer === "undefined") return bytes.every((byte) => byte === 0)
   return Buffer.compare(bytes, CLEAR.subarray(0, bytes.length)) === 0
 }
-function withoutTails(tables: Tables): Tables {
+/** The left and the right one of two systems, each until another copy takes its place. */
+enum Which {
+  LEFT,
+  RIGHT,
+}
+const cut: Tables[] = []
+/**
+ * Whoever compares does so at each step of a call, and a process that already keeps some gigabytes takes as much again for such
+ * copies before the engine frees one.
+ */
+function withoutTails(tables: Tables, which = Which.LEFT): Tables {
   if (tailsOf(tables).every(isClear)) return tables
-  const copy = copyOf(tables)
+  const copy = { ...inPlaceOf(cut[which], tables), at: tables.at }
+  cut[which] = copy
   clearBehindEnds(copy)
   return copy
+}
+function inPlaceOf(before: Tables | undefined, tables: Tables): Tables {
+  const { kernel, store } = tables
+  if (before?.kernel.length !== kernel.length || before.store.length !== store.length)
+    return copyOf(tables)
+  copyInto(before, tables)
+  return before
 }
 const PAGE_FIELDS = upTo(PAGE_WORDS)
 /** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
@@ -751,7 +769,7 @@ export function differentWords(
 ): Difference[] {
   if (areAlike(left, right)) return []
   // Of the bytes behind the end of a file some may be cleared by now.
-  const [a, b] = undone ? [withoutTails(left), withoutTails(right)] : [left, right]
+  const [a, b] = undone ? [withoutTails(left), withoutTails(right, Which.RIGHT)] : [left, right]
   const { at } = a
   const used = Math.max(watchWords(a.kernel), watchWords(b.kernel))
   const [watchesA, watchesB] = [watchRows(a, used), watchRows(b, used)]
@@ -793,14 +811,14 @@ function isLeftInBoth(
 }
 /**
  * The words at which `differentWords` looks, and zeros for all others. It finds something in two systems just when these aren't the
- * same, so one system alone can be compared with what is written down of it.
+ * same, so one system alone can be compared with what is written down of it. They take the place of `room`, if there is one.
  */
-export function comparedWords(tables: Tables, undone = false): Tables {
+export function comparedWords(tables: Tables, undone = false, room?: Tables): Tables {
   const { at, kernel, store, watches } = undone ? withoutTails(tables) : tables
   const from = { kernel, store, watches: watchRows({ at, kernel, store, watches }) }
   const into = {
-    kernel: new Int32Array(kernel.length),
-    store: new Int32Array(store.length),
+    kernel: cleared(kernel.length, room?.kernel),
+    store: cleared(store.length, room?.store),
     watches: new Int32Array(watches.length * BLOCK_WORDS),
   }
   for (const rule of rulesFor({ at, kernel, store, watches }))
@@ -811,6 +829,8 @@ export function comparedWords(tables: Tables, undone = false): Tables {
   )
   return { at, kernel: into.kernel, store: into.store, watches: blocks }
 }
+const cleared = (length: number, room?: Int32Array): Int32Array =>
+  room?.length === length ? room.fill(0) : new Int32Array(length)
 function keepWords(rule: Table, table: Int32Array, into: Int32Array, undone: boolean): void {
   const { from, rows, words, times = [], isUnused, isOwn } = rule
   const end = from + rows * words

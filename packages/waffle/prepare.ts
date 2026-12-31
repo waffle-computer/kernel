@@ -4,7 +4,7 @@ import {
   KERNEL,
   prepareKernel,
   prepareWafflify,
-  WAFFLIFY_ASSETS,
+  WAFFLIFY,
   wasiCommandBundle,
   programToolsDestination,
 } from "./tooling/program-tools-package.js"
@@ -17,16 +17,15 @@ if (typeof Bun.Transpiler !== "function") {
 }
 const { buildNodeModules } = await import("./build")
 prepareWafflify(root)
-const core = prepareKernel(root)
+prepareKernel(root)
 await buildNodeModules(root)
-for (const asset of [WAFFLIFY_ASSETS.companion, WAFFLIFY_ASSETS.prepare, WAFFLIFY_ASSETS.checksums])
-  copyFileSync(join(root, "interrupt", asset), join(root, "dist/interrupt", asset))
-const coreFolder = join(root, "dist", KERNEL.folder)
-if (core.length > 0) mkdirSync(coreFolder, { recursive: true })
-for (const file of core) copyFileSync(join(root, KERNEL.folder, file), join(coreFolder, file))
+for (const { folder, modules, checksums } of [WAFFLIFY, KERNEL]) {
+  const target = join(root, "dist", folder)
+  mkdirSync(target, { recursive: true })
+  for (const file of modules.concat(checksums))
+    copyFileSync(join(root, folder, file), join(target, file))
+}
 const required = [
-  `dist/interrupt/${WAFFLIFY_ASSETS.companion}`,
-  `dist/interrupt/${WAFFLIFY_ASSETS.prepare}`,
   "tooling/program/program-build-tools.ts",
   join(programToolsDestination, wasiCommandBundle),
   "dist/tooling/program/program-build-tools.js",

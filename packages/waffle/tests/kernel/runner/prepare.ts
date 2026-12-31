@@ -2,7 +2,6 @@
 import { mkdir, readdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import { CommandCleanupError } from "../../../scripts/owned-command.ts"
-import { modulesForPages } from "../core/files.ts"
 import { buildSide, type Side } from "../speed/sides.ts"
 import type { Job } from "./command.ts"
 import { buildForLinux, type Guest } from "./guests.ts"
@@ -70,8 +69,10 @@ export async function prepare(
   signal: AbortSignal,
 ): Promise<Comparisons> {
   // The ones that are there may be from another commit. The C programs are built with a tool among them, so not beside this.
-  if (jobs.some(({ suite }) => SUITES[suite]!.usesPackage))
-    await Bun.$`bun prepare.ts`.cwd(PACKAGE).quiet()
+  const isWhole = jobs.some(({ suite }) => SUITES[suite]!.usesPackage)
+  // Every site and every world takes the package's kernel.
+  const script = isWhole ? "prepare.ts" : "scripts/build-kernel-files.ts"
+  await Bun.$`bun ${script}`.cwd(PACKAGE).quiet()
   const sides = await prepareSides(jobs, wanted, folder, signal)
   signal.throwIfAborted()
   const sites = sitesOf(jobs)
@@ -85,10 +86,9 @@ export async function prepare(
         (job.kernel === kernel || sides.get(job.suite)?.some((side) => side.kernel === kernel)),
     ),
   }))
-  const modules = sites.size > 0 ? modulesForPages() : undefined
   await Promise.all([
     ...Array.from(sites, (site) =>
-      buildSite(site, planned.site(folder, site), { isChecked: true, modules }),
+      buildSite(site, planned.site(folder, site), { isChecked: true }),
     ),
     buildLinux(neededBy(onLinux, guests), planned.linux(folder)),
     ...onKernels

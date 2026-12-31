@@ -19,15 +19,18 @@ import { TimedCore } from "../core/checked.ts"
 import { coreFile } from "../core/files.ts"
 import { Image, programOf } from "../core/image.ts"
 import { OwnPage } from "../core/own-page.ts"
+import { buildWithSteps } from "../core/stepped.ts"
 import { answering, chooseCore } from "../core/version.ts"
 import { ALL_STEPS_HANG_MS, chooseForFile } from "../scene.ts"
 import { AT_CWD, broken, makeWorld, newWorker, OTHER, type World } from "../world.ts"
 
 const core = await chooseForFile(afterAll)
 const testInRust = test.skipIf(core === Core.TYPESCRIPT)
+const steps = buildWithSteps(core)
 /** Everybody but the one that stops runs on the build that was asked for. Only the build with pauses can stop at each step. */
+const withSteps = test.skipIf(steps === undefined)
 const selected = { ...answering }
-if (core === Core.RUST) await chooseCore(Core.CHECKED, coreFile)
+if (steps !== undefined) await chooseCore(steps, coreFile)
 const stepped = { ...answering }
 Object.assign(answering, selected)
 
@@ -270,7 +273,7 @@ function stopRenewal(
 }
 
 for (const fate of Object.values(Fate))
-  testInRust(
+  withSteps(
     `a renewal stops at any step and ${fate}: the same order makes the same file whole`,
     () => {
       const scene = newScene()

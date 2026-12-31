@@ -42,6 +42,21 @@ interface BridgeExports {
   readonly resume_transfer: ResumeTransfer
 }
 export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
+/**
+ * An instance of one of the core's modules. Its failure is a `LinkError` whenever the module is from another build. The engine throws
+ * a `TypeError` for one that wants something from a whole module of imports that nobody offers.
+ */
+export function linked(
+  module: WebAssembly.Module,
+  imports: WebAssembly.Imports,
+): WebAssembly.Exports {
+  try {
+    return new WebAssembly.Instance(module, imports).exports
+  } catch (cause) {
+    if (!(cause instanceof TypeError)) throw cause
+    throw Object.assign(new WebAssembly.LinkError(cause.message), { cause })
+  }
+}
 
 /** The part beside one instance of a program. */
 export class Beside {
@@ -222,15 +237,15 @@ export class RustCore extends HostCalls {
       spend: (calls: number) => this.spend(calls),
       random: (bytes: number) => this.random(bytes),
     }
-    this.kernel = new WebAssembly.Instance(modules.kernel, {
+    this.kernel = linked(modules.kernel, {
       kernel: { memory: modules.tables },
       at: addressesOf(modules, at, worker),
       host,
       ...sim,
-    }).exports
+    })
     // One from another build, such as an old one in a cache, would write into the wrong words.
-    if (this.atOnce.version() !== TABLES_VERSION)
-      throw new Error("the kernel's module was built for other tables")
+    if (this.atOnce.version?.() !== TABLES_VERSION)
+      throw new WebAssembly.LinkError("the kernel's module was built for other tables")
   }
   /** The page and programs use the bridge. The disk Worker only calls the kernel. */
   get offered(): readonly Offered[] {

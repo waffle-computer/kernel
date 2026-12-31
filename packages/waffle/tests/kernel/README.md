@@ -105,8 +105,8 @@ bun scripts/build-kernel.ts /tmp/core                                           
 LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts compare bun "onto another"   # some cases, in seconds
 LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts contract,compare bun,browsers   # everything
 LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts core-scripts bun                # the scripts in `core/`, for Rust alone
-LAB_CORE_MODULES=/tmp/core LAB_CORE=rust bun tests/kernel/run.ts scripts webkit    # any other suite, on pages with the core in Rust
-LAB_CORE_MODULES=/tmp/core LAB_CORE=rust bun tests/kernel/run.ts host-calls bun    # the runtime of Node and Bun with the core in Rust
+bun tests/kernel/run.ts scripts webkit                                            # uses the packaged core
+bun tests/kernel/run.ts host-calls bun                                            # source Bun and generated Node entry points
 ```
 
 - Use lengths and numbers that are not round. A mistake with the last byte of an odd length stays hidden behind even ones.
@@ -269,7 +269,7 @@ bun tests/kernel/core/hard-tests.ts histories --write
 
 - **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is about half an hour of work. Chromium and Firefox have a job each, where three parts run at a time. WebKit and Bun together take twice as long, so they have two jobs with a half each, `--share 1/2` and `--share 2/2`. There two parts already keep all processors busy. A suite is in one half as a whole. `runner/suite-seconds.ts` says how long each takes, so that both halves end at about the same time, and a new suite needs no line there.
 - **Not in CI yet:** `night` with the core in TypeScript, which is `takeover`, `contract`, `core-scripts`, `compare`, `forks` and `foreign-long`, and `change` with `--times 3`.
-- **When something of the core changes:** `contract`, `core-scripts`, `compare` and `written` in Bun and `on-linux`, as many parts at a time as there are processors. The Rust programs job runs the unit tests with real programs. It then runs `programs` and `c-programs` in Bun and Chromium, plus `scripts`, `threads`, `terminals`, `lanes` and `late` in Chromium. They share one build of the programs and sites.
+- **When something of the core changes:** `contract`, `core-scripts`, `compare` and `written` in Bun and `on-linux`, as many parts at a time as there are processors. Beside them the simulator runs with the core in Rust. The tests of Workers and apps run on the checked build, and so do the other files that need its steps. The package tests and the browser jobs use the packaged build.
 - **What no test comes to:** in Bun, `core-scripts` and the parts of `contract` that stop or count look at each store of the Rust core. With `LAB_REACHED` they write down which lines they came to, and `core/listed.ts` then names the lines that change the tables and that nobody came to.
 - **Never on `today`.** Linux says what is right.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
@@ -306,7 +306,6 @@ bun tests/kernel/run.ts speed chromium new before=COMMIT after=COMMIT       # tw
 bun tests/kernel/run.ts speed chromium new before=COMMIT clear stat         # only rows with one of these words
 bun tests/kernel/run.ts speed chromium new before=COMMIT long --minutes 60  # finds smaller losses
 bun tests/kernel/run.ts speed chromium new before=today                     # is a row slower than on today's kernel?
-LAB_CORE=rust bun tests/kernel/run.ts speed chromium new before=COMMIT      # both sides with the core in Rust, each with its own
 ```
 
 | Form  | Finds a loss of | Ends within                                  |
@@ -355,4 +354,4 @@ The run ends with 1 if a row is slower. With equal kernels, one row in about 400
 
 ## What it leaves behind
 
-Nothing. A run keeps everything in one folder, `wk-XXXXXX` in the temporary directory or in `STORAGE_SCRATCH_ROOT`. It ends its browsers and removes the folder when it is done, on an error, on a signal and when its time is over. After `kill -9` the next run does that. It knows its own dead folders by a lock in them, and touches no others. `run.test.ts` checks all this.
+Nothing. A run keeps everything in one folder, `wk-XXXXXX` in the temporary directory or in `STORAGE_SCRATCH_ROOT`. It ends its browsers and removes the folder when it is done, on an error and on a signal. A run that is stopped still shows every failure until then, and names each case that was under way as interrupted. Of a part that was through and only closing it shows the last lines of the log. When its time was over, the logs of the parts with a failure or an interruption, and of those that were only closing, stay in the folder until the next run. That run removes them, as it does with the folder of a run that ended by `kill -9`. It knows its own dead folders by a lock in them, and touches no others. `run.test.ts` checks all this.

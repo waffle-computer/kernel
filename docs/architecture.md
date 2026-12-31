@@ -1,16 +1,19 @@
 # Kernel architecture
 
-The page owns the runtime. It starts every Worker and ends it. The
+The page owns one runtime and controls its lifetime. The
 [ownership map](architecture/owners.md) lists which modules can import each
 implementation. The [host ABI](host-abi.md#import-index) lists guest calls.
 
-The kernel is being replaced. This page describes the new one, and [Status](status.md) says which
-calls of the public interface it answers already.
+The [kernel core](../crates/kernel/) is written in Rust and compiled to WebAssembly.
+The page loads it as `kernel.wasm` at every start and shares the compiled module with its Workers.
+The first program that runs JavaScript in its Worker also loads `kernel-lanes.wasm`.
+TypeScript starts Workers, runs programs and manages the volume file.
+Applications use the same API on every host. See [supported calls](status.md).
 
 ## Who does what
 
 The kernel has no Worker of its own. Its tables (processes, open files, pipes, terminals, sockets)
-and the file store lie in shared memory. Every Worker that runs programs works on them directly,
+and the file store lie in shared memory. Ordinary program Workers use these tables directly,
 under one lock, so most system calls send no message.
 
 | Part             | Work                                                                              | Entry in `packages/waffle/`         |
@@ -19,12 +22,12 @@ under one lock, so most system calls send no message.
 | Program Workers  | Compile, start and run programs, and answer their system calls                    | `kernel/worker/worker.ts`           |
 | Lane Worker      | Answers the system calls of programs that run JavaScript in their Worker's realm  | `kernel/lane/worker.ts`             |
 | Disk Worker      | The only one that touches OPFS. Without storage, it keeps the files in its memory | `kernel/page/disk-worker.ts`        |
-| Admission Worker | Checks and rewrites large programs, so that no program waits for it               | `kernel/worker/admission/worker.ts` |
-| Core             | The tables, the file store in memory, and the calls that work on both             | `kernel/core.ts`                    |
+| Admission Worker | Checks and rewrites large programs while other programs can run               | `kernel/worker/admission/worker.ts` |
+| Core             | The tables, the file store in memory, and the calls that work on both             | `kernel/core/`                      |
 | Volume           | The file format on disk: a log, a tree of files, and a map of the space in use    | `store/disk/`                       |
 | Display service  | Presents shared pixels and replays WebGPU commands                                | `browser/display/`, `browser/gpu/`  |
 
-All other code reaches the core only through `kernel/core.ts` and `kernel/core-install.ts`.
+`kernel/core/` loads the core and calls it. [The ownership map](architecture/owners.md#owners) says who may import that.
 `kernel/abi/imports.ts` holds the imports a program can call. One that isn't built yet answers
 `ENOSYS`.
 
@@ -74,7 +77,10 @@ table is full, one of its own takes the place of a hash that nobody has looked f
 The page starts without waiting for the database. A Worker that finds an unknown program in the first
 moments waits for the answer, for one second at most.
 
-Any other program is checked first and gets its checks in the page. It can't fork or have threads.
+For an unprepared binary, Waffle checks the module and inserts interrupt
+checks before compilation. A program with shared memory also gets checks
+around atomic waits. It can start threads. A continuation fork requires
+[build-time preparation](guides/threads-and-fork.md#resume-both-sides-of-fork).
 
 ## How a Worker ends
 
@@ -98,8 +104,8 @@ for. The Worker starts only when a quarter of the shared pages is changed, when 
 are free, or when somebody finds a table full, so a page with few small files never has it. If it
 ends, all files are lost, and programs get I/O errors.
 
-Beside a saved volume, files in `/tmp` lie in the shared pages as long as there is room. After that
-the disk Worker keeps the contents that nobody has used lately in its own memory.
+With a saved root, [`/tmp`](vfs.md#mounts) belongs to the disk volume.
+Waffle empties it at startup. The default `/run` and `/dev/shm` mounts stay in memory.
 
 ## GPU service reader lifetime
 
