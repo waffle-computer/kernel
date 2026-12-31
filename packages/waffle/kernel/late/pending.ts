@@ -54,6 +54,8 @@ interface Download {
   handle: number
   /** Whoever has it open without a name still waits for its contents. */
   hadName: boolean
+  /** Its supplier has answered, or somebody else was faster. Nothing is on its way any more that could be stopped. */
+  isAnswered: boolean
   waiting: Waiter[]
 }
 /** Contents that the caller has already, and the download that wants them. */
@@ -102,6 +104,7 @@ export class Pending {
       filled: Promise.withResolvers(),
       handle: NO_HANDLE,
       hadName: false,
+      isAnswered: false,
       waiting: [waiter],
     }
     this.downloads.set(key, download)
@@ -121,9 +124,8 @@ export class Pending {
     if (this.downloads.get(download.key) === download) this.downloads.delete(download.key)
   }
   private async bring({ ino, what, name, source }: Question, download: Download): Promise<number> {
-    const { signal } = download.stop
-    if (source) return this.bringContents(ino, source, signal, { download })
-    return name === undefined ? -Errno.IO : this.bringName(ino, what, name, signal)
+    if (source) return this.bringContents(ino, source, download.stop.signal, { download })
+    return name === undefined ? -Errno.IO : this.bringName(ino, what, name, download)
   }
   /** Fills one file. The page calls it too, for the first file of a program that it has just loaded, or with `bytes` that it has. */
   async bringContents(
@@ -155,7 +157,7 @@ export class Pending {
     }
     return result === 0 ? closed : result
   }
-  private wait(
+  private async wait(
     source: Int32Array,
     signal: AbortSignal,
     handle: number,
@@ -166,10 +168,12 @@ export class Pending {
     if (!supplier.contents) throw new CannotBring(Errno.IO)
     const contents = supplier.contents(source, signal, handle)
     // Nobody may want the file any more, and the supplier need not listen. The signal can live as long as the page.
-    return unlessAborted(
-      download ? Promise.race([contents, download.filled.promise]) : contents,
-      signal,
-    )
+    if (!download) return unlessAborted(contents, signal)
+    try {
+      return await unlessAborted(Promise.race([contents, download.filled.promise]), signal)
+    } finally {
+      download.isAnswered = true
+    }
   }
   private async hasName(handle: number): Promise<boolean> {
     const { files } = this
@@ -209,7 +213,7 @@ export class Pending {
     dir: number,
     number: number,
     name: string,
-    signal: AbortSignal,
+    download: Download,
   ): Promise<number> {
     const { files, supplier } = this
     // The directory has left memory, and its row belongs to another one. The program looks again, and asks with the new row.
@@ -220,7 +224,11 @@ export class Pending {
     if (typeof above === "number") return above
     if (!supplier.name) return -Errno.NOENT
     const path = `${above === "/" ? "" : above}/${name}`
-    await supplier.name(path, signal)
+    try {
+      await supplier.name(path, download.stop.signal)
+    } finally {
+      download.isAnswered = true
+    }
     return files.patient(() => files.inRust.isThere(path))
   }
   /** Where the directory with this row is now, or a negative errno. */
@@ -236,12 +244,16 @@ export class Pending {
     return errno < 0 ? errno : place
   }
 
-  /** Stop downloads that nobody waits for any more, or whose file has changed. The page calls it now and then. */
+  /**
+   * Stop downloads that nobody waits for any more, or whose file has changed. The page calls it now and then. A program that a signal
+   * has woken can find its file filled before the page hears of that, and waits no more. So an answered download comes to its end.
+   */
   look(): void {
     this.supplier.look?.()
     this.waiting.answerAgain()
     for (const download of Array.from(this.downloads.values())) {
       download.waiting = download.waiting.filter((waiter) => this.waiting.has(waiter))
+      if (download.isAnswered) continue
       if (download.waiting.length === 0) this.drop(download)
       // The end of the runtime can come in between, and ends the download too.
       else void this.lookAtFile(download).catch(() => {})
@@ -259,7 +271,7 @@ export class Pending {
     const errno = await files.patient(() =>
       download.handle === NO_HANDLE ? -Errno.BADF : files.fstat(download.handle, stat),
     )
-    if (errno < 0) return
+    if (errno < 0 || download.isAnswered) return
     const isEmptied = stat.aux === 0 && stat.size === 0
     const hasLostName = download.hadName && stat.nlink === 0
     if (isEmptied || hasLostName) return this.drop(download)
