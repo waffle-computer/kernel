@@ -147,9 +147,6 @@ export function stockRuntimeFs(paths: StockPaths<StockPreview1>) {
     sysinfo: unsupported,
     cwd_route: () => CwdRoute.PREOPENS,
     getcwd: (buf: number, capacity: number, used: number) => paths.getcwd(buf, capacity, used),
-    inotify_init1: noSystem,
-    inotify_add_watch: noSystem,
-    inotify_rm_watch: noSystem,
   }
 }
 
@@ -483,8 +480,6 @@ export function commandProcessImports(
     probe_process: noSystem,
     sigqueue: noSystem,
     waitid: noSystem,
-    // The library takes the error for no time, and the command has no children.
-    children_cpu_time: noSystem,
     spawn: noSystem,
     exec: noSystem,
     start_status: noSystem,
